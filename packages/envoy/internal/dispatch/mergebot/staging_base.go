@@ -10,6 +10,17 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) ([]BaseFile
 	if s.BaseSHA == "" || t.MainRunsAt == nil {
 		return nil, nil
 	}
+	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
+	if err != nil {
+		return nil, fmt.Errorf("list the full builds on main at the base %s: %w", s.BaseSHA, err)
+	}
+	return t.baseFilesAt(ctx, s, main)
+}
+
+func (t *BuildTester) baseFilesAt(ctx context.Context, s Staging, refs []BuildRunRef) ([]BaseFile, error) {
+	if s.BaseSHA == "" {
+		return nil, nil
+	}
 	read := func(ref BuildRunRef) (BuildRead, bool, error) {
 		if !ref.valid() || ref.Staging == s.ID {
 			return BuildRead{}, false, nil
@@ -32,13 +43,9 @@ func (t *BuildTester) buildBaseFiles(ctx context.Context, s Staging) ([]BaseFile
 		}
 		return result, true, nil
 	}
-	main, err := t.MainRunsAt(ctx, s.Repo, s.BaseSHA)
-	if err != nil {
-		return nil, fmt.Errorf("list the full builds on main at the base %s: %w", s.BaseSHA, err)
-	}
 	var accepted BuildRunRef
 	var result BuildRead
-	for _, ref := range main {
+	for _, ref := range refs {
 		run, ok, err := read(ref)
 		if err != nil {
 			return nil, fmt.Errorf("read the full build on main at the base %s (staging %s, push %d): %w", s.BaseSHA, ref.Staging, ref.Push, err)

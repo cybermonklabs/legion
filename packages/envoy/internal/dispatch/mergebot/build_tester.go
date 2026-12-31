@@ -797,7 +797,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		return false, nil
 	}
 	result := GroupResult{Push: push, Attempt: push.N, At: dbNow, NotReady: notReady, Passed: read.State == BuildPassed,
-		SecondRun: secondRunPushed(s, push) || read.missingUnlisted(), MissingOutput: read.MissingTestOutputs}
+		SecondRun: !t.SecondRuns || secondRunPushed(s, push), MissingOutput: read.MissingTestOutputs, MissingUnlisted: read.missingUnlisted()}
 	if read.State != BuildPassed {
 		result.RunAgain, result.RunAgainNamed = []string{BuildServiceWork}, []int{}
 	}
@@ -809,7 +809,7 @@ func (t *BuildTester) step(ctx context.Context, b *Bot, s Staging, push StagingP
 		if result.Cause, err = t.buildFailureCause(ctx, b.StagingGitHub, s, push, read, result, dbNow, cache); err != nil {
 			return false, err
 		}
-		if len(secondRunOf(s, result)) == 0 {
+		if !secondRunDue(s, result) {
 			if result.PriorUnknown, err = b.priorUnknown(ctx, s); err != nil {
 				return false, err
 			}
@@ -827,14 +827,18 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	placeholder := read.Cause != nil && read.Cause.Unknown == secondRunCause
 	if read.Cause != nil {
 		r.Cause = *read.Cause
-		if !placeholder || len(secondRunOf(s, r)) > 0 {
+		if !placeholder || secondRunDue(s, r) {
 			return *read.Cause, nil
 		}
 	}
 	var base []BaseFile
 	if read.Failures.hasFailureRecords() {
 		var err error
-		if base, err = t.buildBaseFiles(ctx, s); err != nil {
+		if placeholder {
+			if base, err = t.baseFilesAt(ctx, s, read.Cause.BaseBuilds); err != nil {
+				return Cause{}, err
+			}
+		} else if base, err = t.buildBaseFiles(ctx, s); err != nil {
 			since := read.ResultAt
 			if since.IsZero() {
 				since = dbNow
@@ -874,7 +878,7 @@ func (t *BuildTester) buildFailureCause(ctx context.Context, reads CauseReads, s
 	r.Cause = causeOf()
 	cause := r.Cause
 	switch {
-	case len(secondRunOf(s, r)) > 0:
+	case secondRunDue(s, r):
 		cause = Cause{Unknown: secondRunCause, BaseRuns: r.Cause.BaseRuns, BaseBuilds: r.Cause.BaseBuilds, Omitted: r.Cause.Omitted}
 	case !changesRead:
 		if err := readChanges(); err != nil {

@@ -577,27 +577,34 @@ Use the UUID of a private project document or a document on an open issue.
 If the bot cannot attribute a failure to a package owner, it uses the project's default assignee for a project document, or the issue's holder or assignee for an issue document.
 The document records failures of `main` only after a confirmed landing has finished or its full run on `main` reports a failure; it records flaky tests as below, in stage, drain and land mode.
 
-When a build-service run fails, the bot first runs the failed and blocked targets once more at the same staging commit, before it judges a cause.
+With `DISPATCH_MERGE_BOT_SECOND_RUN=on`, when a build-service run fails, the bot first runs the failed and blocked targets once more at the same staging commit, before it judges a cause.
+The setting is off by default.
+When it is off, the bot judges each failed run at once and makes no second run, as a version before this setting does.
+A version before this setting does not read a push's named targets: on a second run's push it plans the full target list, and it can judge that run as a full run, or keep the second run from a result until the group ends as `cancelled_thrice`.
+So turn the setting on only after every Dispatch pod runs a version that reads it.
+Before you roll back to an earlier version, turn the setting off and wait until no staging has an unfinished second run.
 A failure that the base already has, where the bot leaves it out of the verdict as below, does not run again.
-If the base's runs stay unreadable for 30 minutes after the result, the bot judges the failures without them.
 When a second run follows, the bot journals only the comparison with the base until that run and reads no earlier unknown ends; it reads the members' changes only when a failed-target file marks an infrastructure failure, which can leave the run with no result.
-The result journals each test with missing output; if any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead.
-A result that an earlier version recorded with only one missing output is judged with no second run.
+If the bot finds that journal entry again when no second run is due, for example after a restart and a member that is no longer ready, it judges the first run against the same base runs, so a failure that the base already has stays out.
+The result journals each test with missing output.
+If any of them is outside the targets that run again, after the base's failures are left out, the group runs again in full instead, also when no failed target is left to run again.
+A failed result that an earlier version recorded with only one missing output also runs again in full, because it does not list the other tests with missing output.
 The second run is the staging's next push, with the reason `second_run`, the targets in `named` and the first run's push in `named_of`.
 Its plan Job's journal intent holds the targets and the commit before the Job starts, and each Job of the run tests only those targets (`MB_TARGETS`).
 The plan must list exactly those targets.
 A push takes a result only from a plan Job whose intent names the push's targets and, for a second run, the staging commit; otherwise the run has no result, and the same targets run again.
 A test that fails on the first run and passes on the second run is flaky: the record worker writes it on the same document, with the second run, the staging commit, the link to the first run's evidence object and the owner of its fix read at the staging's base, in stage, drain and land mode.
-A target that Bazel blocked on the first run, a test that failed to build and a target that is not a test run again but are never flaky: a flaky test needs a failed test attempt.
+A target that Bazel blocked on the first run, a test that failed to build and a target that is not a test run again but are never flaky: a flaky test needs a test attempt with the status `FAILED` or `TIMEOUT` on the first run.
 A second run with missing test output writes no flaky test.
-The bot judges the failures of the second run and of each later push by the rules below, and no third run decides the group.
-A second run with no result runs again with the same targets.
+The bot judges the failures of the second run and of each later push by the rules below, and a result that the bot judges schedules no further named run.
+A second run with no result runs again with the same targets, and the first of those runs with a result decides the group.
 When the second run passes, the group merges; the landing proves each check from the second run where it ran that target, and from the first run otherwise.
-The second run's target reports cover only its targets, so the target reports of the whole commit leave them out.
+The second run's target reports cover only its targets, so the target reports of the whole commit leave out each named run; a full run of the same commit stays among them.
 A failure of the build service itself in either run runs the same run again, as before.
 In a second run, a part that failed before any test attempt runs the second run again with the same targets, also when another part failed a test.
 
 A `FAILED` target with one or more failure records leaves the verdict when the base contains every record at least as many times.
+If the base's runs stay unreadable for 30 minutes after a failed build-service result, the bot judges the failures without them.
 The bot reads each failed-target file with each NUL as U+FFFD, as the build journal keeps it, so a group's failure compares equal to main's journaled failure with the same text.
 Record order can differ.
 If base sources disagree on the target, it stays in the verdict.

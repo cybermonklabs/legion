@@ -484,7 +484,8 @@ type bepTargetEvent struct {
 		Description string `json:"description"`
 	} `json:"aborted"`
 	TestResult *struct {
-		CachedLocally bool `json:"cachedLocally"`
+		Status        string `json:"status"`
+		CachedLocally bool   `json:"cachedLocally"`
 		ExecutionInfo struct {
 			CachedRemotely bool `json:"cachedRemotely"`
 		} `json:"executionInfo"`
@@ -525,6 +526,7 @@ type bepTarget struct {
 	status, failure             string
 	buildSetup                  bepSetupTransition
 	cached, ran                 bool
+	failedAttempt               bool
 	positions                   map[buildTestPosition]bool
 	// summaryPositions is the number of run and shard positions the test summary names
 	// (runCount times shardCount, each at least 1). A target with fewer observed positions
@@ -824,6 +826,7 @@ func bepTargetResults(data []byte) (map[string]bepTarget, bepRun, error) {
 				id := e.ID.TestResult
 				cached := e.TestResult.CachedLocally || e.TestResult.ExecutionInfo.CachedRemotely
 				t.cached, t.ran = t.cached || cached, t.ran || !cached
+				t.failedAttempt = t.failedAttempt || e.TestResult.Status == "FAILED" || e.TestResult.Status == "TIMEOUT"
 				if t.positions == nil {
 					t.positions = map[buildTestPosition]bool{}
 				}
@@ -959,7 +962,7 @@ func checkPart(s Staging, p buildPlan, part buildPlanPart, tests map[string]bool
 			switch {
 			case target.result(tests[label]) == buildTargetBlocked:
 				out.blocked = append(out.blocked, label)
-			case tests[label] && !target.buildFailed && len(target.positions) > 0:
+			case tests[label] && !target.buildFailed && target.failedAttempt:
 				out.attempted = append(out.attempted, label)
 			}
 			if setupOnly {
