@@ -14,10 +14,6 @@ func DisplayExact(sum [32]byte, markdown string) bool {
 	return exact
 }
 
-func HeldDisplayExact(sum [32]byte) (exact, held bool) {
-	return HeldDisplayExactUnder(ServedSchema(), sum)
-}
-
 // HeldDisplayExactUnder reads a parse judgement made under the captured effective schema.
 func HeldDisplayExactUnder(schema Schema, sum [32]byte) (exact, held bool) {
 	verdict, held := displayExactCache.Get(schema.DisplaySum(sum))
