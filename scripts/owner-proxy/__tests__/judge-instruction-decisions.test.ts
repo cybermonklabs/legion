@@ -14,6 +14,7 @@ const currentItem = "dispatch://BUILD-5";
 const asOf = "2026-05-15T12:00:00.000Z";
 const answeredAt = "2026-05-14T12:00:00.000Z";
 const text = "Keep the old queue until the restore drill.";
+const delegatedAct = { token_id: "owner-proxy-token", session: "fixture-proxy" };
 const evidence = [
   { link: askLink, quote: "Keep the old queue" },
   { link: askLink, quote: "Wait" },
@@ -90,6 +91,7 @@ test.each([
   { problem: "different ask", overrides: { ask: { id: commentId } } },
   { problem: "different issue", overrides: { ask: { issue_key: "BUILD-9" } } },
   { problem: "different answerer", overrides: { answer: { user: "other@example.test" } } },
+  { problem: "delegated answer", overrides: { answer: { act: delegatedAct } } },
   { problem: "answer after the cutoff", overrides: { answer: { at: "2026-05-16T12:00:00.000Z" } } },
   { problem: "different wording", overrides: { answer: { text: "Move now.", selected: [] } } },
 ])("the resolver rejects a cited $problem", async ({ overrides }) => {
@@ -116,6 +118,13 @@ test("a native comment edit supersedes the old revision even when the quoted lin
   expect(reread[0]?.revision).not.toBe(sealed[0]?.revision);
 });
 
+test("a delegated comment is not one of the owner's own decisions", async () => {
+  const { read } = sourceReader({
+    comment: { author: { id: owner, kind: "user", proven: true, act: delegatedAct } },
+  });
+  await expect(rereadInstructionDecisions([commentLink], read)).rejects.toThrow(commentLink);
+});
+
 test("an unavailable exact citation propagates its read failure through the shared leaf", async () => {
   await expect(
     rereadInstructionDecisions([askLink], {
@@ -140,7 +149,7 @@ test("a versioned review citation binds the native owner review and detects its 
       artifact_id: artifact,
       kind: "person",
       version: 2,
-      actor: { kind: "user", id: owner, proven: true },
+      actor: { kind: "user", id: owner, proven: true, act: null as null | typeof delegatedAct },
       reason,
       carries_version: null,
     },
@@ -175,6 +184,16 @@ test("a versioned review citation binds the native owner review and detects its 
       ...review,
       id: 21,
       seq: 8,
+      payload: { ...review.payload, actor: { ...review.payload.actor, act: delegatedAct } },
+    },
+    ...reviews,
+  ];
+  expect(await rereadInstructionDecisions([link], read)).toEqual(sealed);
+  reviews = [
+    {
+      ...review,
+      id: 22,
+      seq: 9,
       type: "artifact.approved",
       created_at: "2026-05-15T10:00:00.000Z",
       payload: { ...review.payload, reason: "The restore drill is now in the plan." },

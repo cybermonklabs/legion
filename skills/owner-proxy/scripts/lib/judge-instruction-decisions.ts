@@ -73,6 +73,7 @@ function answerParts(
   if (
     !answer ||
     !fromOwner(answer.user, read) ||
+    answer.act != null ||
     !readableDate(answer.at, cutoff) ||
     typeof row.question !== "string" ||
     !row.question.trim() ||
@@ -114,6 +115,7 @@ function commentParts(
   if (
     actor?.kind !== "user" ||
     !fromOwner(actor.id, read) ||
+    actor.act != null ||
     !readableDate(row.created_at, cutoff) ||
     !readableDate(changed, cutoff) ||
     !text.trim()
@@ -183,6 +185,7 @@ async function reviewParts(
         payload.kind !== "person" ||
         payload.carries_version != null ||
         actor?.kind !== "user" ||
+        actor.act != null ||
         !fromOwner(actor.id, read)
       )
         continue;
