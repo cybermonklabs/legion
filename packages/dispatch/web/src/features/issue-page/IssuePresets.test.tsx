@@ -1,7 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
@@ -180,6 +180,52 @@ test("a press on a view control's count leaves the focus where it is, and moves 
     expect(screen.getByRole("status", { name: "address" }).textContent).toBe(
       presetPath("CORE-1", "spec")
     );
+  } finally {
+    view.unmount();
+    restoreMatchMedia();
+  }
+});
+
+test("a press on a view control's word, on its count and beside them each move to the view once, and so does an Enter held down on it", async () => {
+  const user = userEvent.setup();
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const visits: string[] = [];
+  function Visits(): ReactNode {
+    const { key, pathname } = useLocation();
+    useEffect(() => {
+      visits.push(`${pathname} ${key}`);
+    }, [key, pathname]);
+    return null;
+  }
+  const view = render(
+    <MemoryRouter initialEntries={[presetPath("CORE-1", "conversation")]}>
+      <IssuePresets active="conversation" issueKey="CORE-1" signals={SIGNALS} />
+      <Visits />
+    </MemoryRouter>
+  );
+  try {
+    const spec = screen.getByRole("button", { name: "Spec" });
+    const places = {
+      "beside the word": spec.closest("label") ?? spec,
+      "the count": view.container.querySelector('[data-preset-count="spec"]'),
+      "the word": view.container.querySelector(
+        `#${CSS.escape(spec.getAttribute("aria-labelledby") ?? "")}`
+      ),
+    };
+    for (const [name, place] of Object.entries(places)) {
+      if (place === null) throw new Error(`the control draws no place for ${name}`);
+      visits.length = 0;
+      await user.click(place);
+      expect(visits, name).toHaveLength(1);
+      expect(visits[0], name).toStartWith(`${presetPath("CORE-1", "spec")} `);
+    }
+
+    const presses = (init: KeyboardEventInit) =>
+      spec.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter", ...init })
+      );
+    expect(presses({}), "the first Enter").toBe(true);
+    expect(presses({ repeat: true }), "an Enter that repeats while the key is down").toBe(false);
   } finally {
     view.unmount();
     restoreMatchMedia();

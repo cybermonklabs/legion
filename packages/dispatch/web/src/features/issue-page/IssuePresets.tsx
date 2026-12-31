@@ -1,3 +1,4 @@
+import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
@@ -28,15 +29,17 @@ import { useShortcutHelpOpener } from "./shortcut-help-opener";
 
 export function IssuePresets({
   active,
+  asMenu = false,
+  children,
   issueKey,
-  outline,
   signals,
   takePress,
   threads,
 }: {
   active: Preset;
+  asMenu?: boolean;
+  children?: ReactNode;
   issueKey: string;
-  outline?: ReactNode;
   signals?: Readonly<Record<Filter, PresetSignal>>;
   takePress?: (preset: Preset, to: string) => boolean;
   threads?: PresetSignal;
@@ -44,7 +47,7 @@ export function IssuePresets({
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const openKeys = useShortcutHelpOpener();
-  const row = !useMediaQuery(ONE_CONTROL_QUERY);
+  const menu = useMediaQuery(ONE_CONTROL_QUERY) || asMenu;
   const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
   const [open, setOpen] = useState(false);
   const toggles = useRef<Partial<Record<Preset, HTMLButtonElement | null>>>({});
@@ -101,7 +104,7 @@ export function IssuePresets({
   const atTheEnd = <div className="flex shrink-0 items-center gap-2">{keys}</div>;
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
-  if (!row || outline !== undefined) {
+  if (menu) {
     const choose = (value: string) => {
       const preset = PRESET_ORDER.find((candidate) => candidate === value);
       if (preset !== undefined) press(preset);
@@ -136,7 +139,7 @@ export function IssuePresets({
                 value: active,
               },
             ]}
-            triggerClassName={`flex min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-sm leading-5 font-semibold ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
+            triggerClassName={`ds-press flex h-9 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg border px-3 text-sm font-semibold md:h-7 ${pageHairBorder} ${pagePaperBg} ${pageInkText} ${focusVisibleRing}`}
           >
             <span className="flex min-w-0 items-baseline gap-1">
               <span data-preset-name="" {...pageChrome}>
@@ -148,7 +151,7 @@ export function IssuePresets({
           </DisplayMenu>
         </div>
         {}
-        {outline}
+        {children}
         {phone ? null : (
           <>
             <span className="flex-1" />
@@ -163,7 +166,7 @@ export function IssuePresets({
     <div className="flex min-w-0 items-end gap-x-2" {...filterRow}>
       <div
         aria-label={CONTROL_LABELS.presets}
-        className="flex min-w-0 items-end gap-0.5"
+        className="flex min-w-0 items-end gap-1"
         data-testid="issue-presets"
         role="toolbar"
       >
@@ -172,54 +175,55 @@ export function IssuePresets({
           const drawn = drawnSignal(preset);
           const signal = drawn?.signal;
           return (
-            <span
-              className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
+            // biome-ignore lint/a11y/useKeyWithClickEvents: the button in it is the keyboard's way in, and its click reaches this handler; the label itself takes no focus, so no key reaches it.
+            <label
+              className={`-mb-px inline-flex shrink-0 cursor-pointer items-baseline whitespace-nowrap border-b-2 py-1 pl-3 text-sm ${
+                drawn === undefined ? "pr-4" : "gap-1 pr-3"
+              } ${
                 on
                   ? `font-semibold ${pageInkText} ${pageInkBorder}`
                   : `${borderTransparent} font-medium ${pageMutedText}`
               }`}
+              htmlFor={toggleId(preset)}
               key={preset}
+              onClick={(event) => {
+                event.preventDefault();
+                press(preset);
+              }}
+              onMouseDown={(event) => event.preventDefault()}
             >
-              <button
-                aria-describedby={signal === undefined ? undefined : signalId(preset)}
-                aria-labelledby={nameId(preset)}
-                aria-pressed={on}
-                className="pt-[7px] pb-1.5 pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink"
-                id={toggleId(preset)}
-                onClick={() => press(preset)}
-                onFocus={() => setStop(preset)}
-                onKeyDown={(event) => walk(event, preset)}
-                onMouseDown={(event) => event.preventDefault()}
-                ref={(node) => {
-                  toggles.current[preset] = node;
-                }}
-                tabIndex={preset === stop ? 0 : -1}
-                type="button"
-              >
-                <span data-preset-name="" id={nameId(preset)} {...pageChrome}>
-                  {PRESET_NAMES[preset]}
-                </span>
-              </button>
-              {}
-              {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
-                  keyboard's way in; the label takes no focus, so no key reaches it. */}
-              <label
-                className="cursor-pointer pt-[7px] pr-3 pb-1.5 pl-1.5"
-                htmlFor={toggleId(preset)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  press(preset);
-                }}
-                onMouseDown={(event) => event.preventDefault()}
-              >
-                {drawn === undefined ? null : <CountSignal {...drawn} id={signalId(preset)} />}
-              </label>
-            </span>
+              <PaletteScope name="page">
+                <TextButton
+                  aria-describedby={signal === undefined ? undefined : signalId(preset)}
+                  aria-labelledby={nameId(preset)}
+                  aria-pressed={on}
+                  id={toggleId(preset)}
+                  onFocus={() => setStop(preset)}
+                  onKeyDown={(event) => walk(event, preset)}
+                  ref={(node) => {
+                    toggles.current[preset] = node;
+                  }}
+                  tabIndex={preset === stop ? 0 : -1}
+                  tone="inherit"
+                  wrap
+                >
+                  <span
+                    className="flex min-h-6 items-center"
+                    data-preset-name=""
+                    id={nameId(preset)}
+                    {...pageChrome}
+                  >
+                    {PRESET_NAMES[preset]}
+                  </span>
+                </TextButton>
+              </PaletteScope>
+              {drawn === undefined ? null : <CountSignal {...drawn} id={signalId(preset)} />}
+            </label>
           );
         })}
       </div>
       <span className="flex-1" />
-      <div className="mb-[7px]">{atTheEnd}</div>
+      <div className="mb-1">{atTheEnd}</div>
     </div>
   );
 }
