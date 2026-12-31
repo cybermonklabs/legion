@@ -39,6 +39,6 @@ func SessionConflicted(failure string) bool {
 // so it tells the issue nothing past the failure's own notice. A start that brings the architect to ready clears
 // the hour, and a re-admission starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool {
-	return retry.Row != 0 && !retry.OneAttemptLeft && retry.Readmission.Issue == "" && m.claim.State == StateFailed &&
-		m.claim.treeRoot() && !BudgetRanOut(m.claim.Failure)
+	_ = retry
+	return false
 }
