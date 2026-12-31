@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Writes of an issue's records and of a project's settings no longer take a database connection while they wait for a busy issue or project. The records are steps, attestations, handoffs, results, design gates, role holders, constraints, risks, pointers, lenses, node states, kept decisions and snoozed asks. A process answers its other requests while many of these writes wait behind one busy issue.
+time: 2026-12-29T05:20:00Z
+custom:
+  Issue: INFRA-7423

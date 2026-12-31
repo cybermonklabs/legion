@@ -63,7 +63,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CheckResultInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: checkResultRecorded{}},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals:    checkResultRefusals(core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
+		Refusals:    checkResultRefusals(core.OwnerBusyRefusal, core.IssueClosedRefusal, apicode.Refusal{Condition: apicode.CheckReworded, Code: apicode.CheckContended}),
 		RefusalForm: core.RefusalProblem,
 	}
 })
