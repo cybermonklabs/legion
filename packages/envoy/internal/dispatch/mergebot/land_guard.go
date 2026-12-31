@@ -37,26 +37,19 @@ func (b *Bot) judgedLandingAllowed(repo string) bool {
 // cutover rolled back) stops the next post and the merge. A read GitHub answers 304 costs no rate
 // limit.
 func (b *Bot) landingRulesCurrent(ctx context.Context, repo string, seen evaluated) bool {
-	b.forgetRules(repo)
 	rules, current := b.currentRules(ctx, repo, seen)
 	return current && rulesetCutOver(rules)
-}
-
-// stepRules is the bot's read of the rules of one repository's default branch during one step.
-type stepRules struct {
-	rules mergewindow.GitHubReadinessRules
-	err   error
 }
 
 var errNoDefaultBranch = errors.New("the judged snapshot names no default branch")
 
 // currentRules answers the rules of repo's default branch where they are the ones that seen, the
-// window's judgment the bot acts on, was judged under, and false where they are not. Before it
-// starts a staging, the bot reads them again (Rules), once per step, and before each write of a
-// landing (landingRulesCurrent): a read that fails is unknown, so the bot starts and lands nothing;
-// rules whose Version differs from the judged ones changed since the judgment, so the bot waits for
-// the window to judge again under them. A bot with no reader of the rules (Rules nil) holds them
-// never current, and a judgment that read no rules answers false.
+// window's judgment the bot acts on, was judged under, and false where they are not. Each call
+// reads them again (readRules): the bot calls it just before it starts a staging and at each guard
+// of a landing (landingRulesCurrent). A read that fails is unknown, so the bot starts and lands
+// nothing; rules whose Version differs from the judged ones changed since the judgment, so the bot
+// waits for the window to judge again under them. A bot with no reader of the rules (Rules nil)
+// holds them never current, and a judgment that read no rules answers false.
 func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (mergewindow.BranchRules, bool) {
 	judged := seen.snapshot.Rules
 	if !judged.Read {
@@ -74,16 +67,16 @@ func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (me
 		return mergewindow.BranchRules{}, false
 	}
 	branch := seen.snapshot.DefaultBranch
-	read := b.stepRead(ctx, repo, branch)
-	live := read.rules.Checks
+	read, err := b.readRules(ctx, repo, branch)
+	live := read.Checks
 	switch {
-	case read.err != nil:
+	case err != nil:
 		b.noticeRules(repo, "failed", func(log *slog.Logger) {
 			log.Warn("dispatch: merge bot starts and lands nothing: the rules of the default branch could not be read",
-				"repo", repo, "branch", branch, "error", read.err)
+				"repo", repo, "branch", branch, "error", err)
 		})
 		return mergewindow.BranchRules{}, false
-	case !live.Read || read.rules.Ref != branch || live.Version != judged.Version:
+	case !live.Read || read.Ref != branch || live.Version != judged.Version:
 		b.noticeRules(repo, "changed "+judged.Version+" "+live.Version, func(log *slog.Logger) {
 			log.Info("dispatch: merge bot waits for the window's next judgment: the rules of the default branch changed since it judged",
 				"repo", repo, "branch", branch, "judged_version", judged.Version, "version", live.Version)
@@ -94,20 +87,12 @@ func (b *Bot) currentRules(ctx context.Context, repo string, seen evaluated) (me
 	return live, true
 }
 
-// stepRead reads the rules of repo's branch once per step (forgetRules starts a step).
-func (b *Bot) stepRead(ctx context.Context, repo, branch string) *stepRules {
-	if read, held := b.rulesRead[repo]; held {
-		return read
+// readRules reads the rules of repo's branch.
+func (b *Bot) readRules(ctx context.Context, repo, branch string) (mergewindow.GitHubReadinessRules, error) {
+	if branch == "" {
+		return mergewindow.GitHubReadinessRules{}, errNoDefaultBranch
 	}
-	read := &stepRules{err: errNoDefaultBranch}
-	if branch != "" {
-		read.rules, read.err = b.Rules.ReadBranchRules(ctx, repo, branch)
-	}
-	if b.rulesRead == nil {
-		b.rulesRead = map[string]*stepRules{}
-	}
-	b.rulesRead[repo] = read
-	return read
+	return b.Rules.ReadBranchRules(ctx, repo, branch)
 }
 
 // noticeRules logs why the bot does not act on repo's rules, once for each reason in a row: a
@@ -123,9 +108,4 @@ func (b *Bot) noticeRules(repo, reason string, emit func(*slog.Logger)) {
 	if emit != nil {
 		emit(b.log())
 	}
-}
-
-// forgetRules drops the step's read of repo's rules, so the next check reads them again.
-func (b *Bot) forgetRules(repo string) {
-	delete(b.rulesRead, repo)
 }
