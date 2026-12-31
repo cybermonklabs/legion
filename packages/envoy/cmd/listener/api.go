@@ -3737,7 +3737,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.wroteRow {
 			admission = admission.WroteRow()
 		}
-		admissionAfterRow := leaderHoldsAdmissionWithinBound(ctx, d, record.SessionID, admission)
+		admissionAfterRow := leaderHoldsAdmissionWithinBound(r.Context(), d, record.SessionID, admission)
 		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, registered.delivery.streamFirst, proof, &body, notice, move, logger)
 		accepted = stored

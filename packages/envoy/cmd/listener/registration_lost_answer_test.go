@@ -153,6 +153,10 @@ func noTimeLeftToRetry(r *lostAnswerRig) {
 	r.deps.consumers.beforeAnswer = func() { r.clk.Set(r.final.Add(-knownRecordRetryFirst - knownRecordLeaderRead)) }
 }
 
+func spendsTheBudget(r *lostAnswerRig) {
+	r.deps.afterRegistrationUnlock = func(string) { r.clk.Set(r.final.Add(-knownRecordWriteBound())) }
+}
+
 func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 	once := func(n int32) bool { return n == 1 }
 	twice := func(n int32) bool { return n == 2 }
@@ -168,6 +172,7 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 		audits       int
 	}{
 		{name: "its retry finds its own write standing", first: landsItsOwnWrite, retry: reachesTheServer, status: http.StatusOK, writes: twice, audits: 1},
+		{name: "its retry finds its own write standing after the registration spent its budget", setup: spendsTheBudget, first: landsItsOwnWrite, retry: reachesTheServer, status: http.StatusOK, writes: twice, audits: 1},
 		{name: "every retry's answer is lost too", first: landsItsOwnWrite, retry: neverReachesTheServer, status: http.StatusServiceUnavailable, writes: retried, audits: 1},
 		{name: "a competing write of the same key landed instead", first: landsACompetingWrite, retry: reachesTheServer, status: http.StatusOK, writes: twice},
 		{name: "its retry finds its own write standing and the reconcile runs past final", first: landsItsOwnWrite, retry: stallsTheReconcilePastFinal, status: http.StatusServiceUnavailable, writes: twice, audits: 1},
@@ -205,7 +210,7 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 			}
 			restore := continuityRegistration{r.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
 			registerForContinuity(t, r.brokerRig, restore, row.status)
-			r.deps.consumers.beforeAnswer = nil
+			r.deps.consumers.beforeAnswer, r.deps.afterRegistrationUnlock = nil, nil
 			if got := attempts.Load(); !row.writes(got) {
 				t.Fatalf("the registration made %d record writes", got)
 			}
