@@ -119,7 +119,10 @@ var stepsStillTaken = []string{
 
 func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 	t.Parallel()
+	begin := time.Now()
 	tour := witnessed(t, testserver.NewRouteTourServingWithDocumentClock(t, apptest.RegisterModules, clocktest.New(time.Now())))
+	t.Logf("repeat-phase fixture=%s", time.Since(begin))
+	totals := map[string]time.Duration{}
 	refused := map[string]int{}
 	var sentByAToken, stillTaken []string
 	for _, step := range testserver.TourSteps() {
@@ -128,7 +131,16 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			continue
 		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
+			at := time.Now()
+			mark := func(phase string) {
+				now := time.Now()
+				elapsed := now.Sub(at)
+				totals[phase] += elapsed
+				t.Logf("repeat-phase %s=%s", phase, elapsed)
+				at = now
+			}
 			tour, request := step.SetupMethod(t, tour)
+			mark("step-setup")
 			if request.As.Login == "" {
 				sentByAToken = append(sentByAToken, step.NameMethod())
 				return
@@ -136,21 +148,33 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			key := uuid.NewString()
 			first := tour.Send(t, route, request, key)
 			requireWritten(t, "the first send", first, step.Status)
+			mark("first-write")
 			settleWrites(t, tour.Served)
+			mark("settle")
 			var before []byte
 			if err := tour.Database.Pool.QueryRow(t.Context(),
 				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
+			mark("project-snapshot")
 			restore := func() {
+				at = time.Now()
 				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
 					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
+				mark("restore")
 			}
-			hidden, written := namesOfStoredRows(t, tour.Database), countWritten(t, tour.Database)
+			hidden := namesOfStoredRows(t, tour.Database)
+			mark("read-hidden-names")
+			written := countWritten(t, tour.Database)
+			mark("read-before-count")
 			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
+			mark("hide")
 			defer restore()
 			again := tour.Send(t, route, request, key)
-			if after := countWritten(t, tour.Database); after != written {
+			mark("hidden-repeat")
+			after := countWritten(t, tour.Database)
+			mark("read-after-count")
+			if after != written {
 				t.Errorf("the repeat wrote: %s, before it %s", after, written)
 			}
 
@@ -162,7 +186,9 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 			fresh := again
 			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
-				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
+				fresh = tour.Send(t, route, request, uuid.NewString())
+				mark("fresh-write")
+				if fresh.Code < http.StatusBadRequest {
 					stillTaken = append(stillTaken, step.NameMethod())
 					return
 				}
@@ -175,6 +201,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 				}
 				restore()
 				back := tour.Send(t, route, request, key)
+				mark("visible-repeat")
 				if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
 					apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
 					t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
@@ -196,7 +223,11 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 					t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
 				}
 			}
+			mark("check-hidden-names")
 		})
+	}
+	for _, phase := range slices.Sorted(maps.Keys(totals)) {
+		t.Logf("repeat-phase-total %s=%s", phase, totals[phase])
 	}
 	slices.Sort(sentByAToken)
 	slices.Sort(stillTaken)
