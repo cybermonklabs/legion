@@ -34,6 +34,12 @@ pub enum Moment {
     /// Where a call that changes something has worked out where the path leads, and has let the lock go to ask about the links on the
     /// way ([`World::way_with`]).
     Changes,
+    /// After the look at one link on the way, before that at the next one ([`World::by_way_of`]).
+    Link,
+    /// The recorder has answered the call, and the kernel has not made it yet. The thread of the work stands there itself.
+    Answered,
+    /// The unit is over, and its record is to be made: before the facts of its own are asked once more ([`World::seen_of`]).
+    Facts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,8 +49,24 @@ enum Stage {
     Goes,
 }
 
+/// Which looks a hold is for: those at a path, or all of one thread.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Key {
+    Path(Vec<u8>),
+    Thread(i32),
+}
+
+impl Key {
+    fn is_at(&self, path: &[u8]) -> bool {
+        match self {
+            Key::Path(at) => at == path,
+            Key::Thread(tid) => *tid == unsafe { gettid() },
+        }
+    }
+}
+
 /// Each look that a scene holds up: where, when, how far it is, and how many looks still pass there before it.
-type Holds = Vec<(Vec<u8>, Moment, Stage, usize)>;
+type Holds = Vec<(Key, Moment, Stage, usize)>;
 
 /// The looks that the scenes hold up, by the path and the moment. Each scene has paths of its own.
 static HOLDS: Mutex<Holds> = Mutex::new(Vec::new());
@@ -55,8 +77,8 @@ fn holds() -> MutexGuard<'static, Holds> {
     HOLDS.lock().unwrap_or_else(|held| held.into_inner())
 }
 
-fn stage_of(all: &Holds, path: &[u8], moment: Moment) -> Option<Stage> {
-    all.iter().find(|(at, when, ..)| at == path && *when == moment).map(|(_, _, stage, _)| *stage)
+fn stage_of(all: &Holds, key: &Key, moment: Moment) -> Option<Stage> {
+    all.iter().find(|(at, when, ..)| at == key && *when == moment).map(|(_, _, stage, _)| *stage)
 }
 
 /// Holds up a look at this path at this moment, where a scene waits for one there, until the scene lets it go. Only the first
@@ -68,7 +90,8 @@ pub fn stand(path: &[u8], moment: Moment) {
         }
     });
     let mut all = holds();
-    let Some(one) = all.iter_mut().find(|(at, when, stage, _)| at == path && *when == moment && *stage == Stage::Waits)
+    let Some(one) =
+        all.iter_mut().find(|(at, when, stage, _)| at.is_at(path) && *when == moment && *stage == Stage::Waits)
     else {
         return;
     };
@@ -77,14 +100,15 @@ pub fn stand(path: &[u8], moment: Moment) {
         return;
     }
     one.2 = Stage::Stands;
+    let key = one.0.clone();
     TURNED.notify_all();
-    while stage_of(&all, path, moment) == Some(Stage::Stands) {
+    while stage_of(&all, &key, moment) == Some(Stage::Stands) {
         all = TURNED.wait(all).unwrap_or_else(|held| held.into_inner());
     }
 }
 
-fn set(all: &mut Holds, path: &[u8], moment: Moment, stage: Stage) {
-    for one in all.iter_mut().filter(|(at, when, ..)| at == path && *when == moment) {
+fn set(all: &mut Holds, key: &Key, moment: Moment, stage: Stage) {
+    for one in all.iter_mut().filter(|(at, when, ..)| at == key && *when == moment) {
         one.2 = stage;
     }
 }
@@ -94,7 +118,7 @@ const LIMIT: Duration = Duration::from_secs(20);
 
 /// A look that a scene holds up.
 struct Hold {
-    path: Vec<u8>,
+    key: Key,
     moment: Moment,
     /// Whether the look is over, wherever it went.
     is_over: AtomicBool,
@@ -107,12 +131,21 @@ impl Hold {
 
     /// The same, where so many looks pass there first.
     fn after(passing: usize, path: &[u8], moment: Moment) -> Self {
-        holds().push((path.to_vec(), moment, Stage::Waits, passing));
-        Self { path: path.to_vec(), moment, is_over: AtomicBool::new(false) }
+        Self::of(Key::Path(path.to_vec()), passing, moment)
+    }
+
+    fn of(key: Key, passing: usize, moment: Moment) -> Self {
+        holds().push((key.clone(), moment, Stage::Waits, passing));
+        Self { key, moment, is_over: AtomicBool::new(false) }
+    }
+
+    /// The same for each look of a thread, at whatever path.
+    fn on(tid: i32, passing: usize, moment: Moment) -> Self {
+        Self::of(Key::Thread(tid), passing, moment)
     }
 
     fn stage(&self, all: &Holds) -> Option<Stage> {
-        stage_of(all, &self.path, self.moment)
+        stage_of(all, &self.key, self.moment)
     }
 
     /// The thread that looks is through.
@@ -134,7 +167,7 @@ impl Hold {
     }
 
     fn go(&self) {
-        set(&mut holds(), &self.path, self.moment, Stage::Goes);
+        set(&mut holds(), &self.key, self.moment, Stage::Goes);
         TURNED.notify_all();
     }
 }
@@ -142,7 +175,7 @@ impl Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         // A look that still stands goes on.
-        holds().retain(|(at, when, ..)| !(*at == self.path && *when == self.moment));
+        holds().retain(|(at, when, ..)| !(*at == self.key && *when == self.moment));
         TURNED.notify_all();
     }
 }
@@ -945,7 +978,7 @@ fn meanwhile(
         });
         if !hold.stands() {
             looks.join().unwrap();
-            return Err(format!("the call never came to {:?} at {}", hold.moment, answer::text(&hold.path)));
+            return Err(format!("the call never came to {:?} at {:?}", hold.moment, hold.key));
         }
         let is_held = two.world.st.try_lock().is_err();
         let (says, heard) = mpsc::channel();
@@ -1205,3 +1238,5 @@ fn a_change_through_a_link_that_turned_while_its_way_was_asked_is_noted_where_it
     }
     verdict("k", &lines, &bad);
 }
+
+mod search;

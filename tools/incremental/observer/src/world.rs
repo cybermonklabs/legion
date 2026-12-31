@@ -933,6 +933,8 @@ impl World {
         // Where a link of `/proc` leads is of one process (`self`, `cwd`, a descriptor), so no other start can ask for it.
         for at in to.by.iter().filter(|at| !at.starts_with(b"/proc/")) {
             self.itself(tid, at);
+            #[cfg(test)]
+            scenes::stand(at, scenes::Moment::Link);
         }
     }
 
@@ -3870,6 +3872,8 @@ impl World {
         }
         let own = if target == SHARED { Vec::new() } else { self.state().spans.targets[target].items.clone() };
         seen.knows_root.extend(programs(&own));
+        #[cfg(test)]
+        scenes::stand(unit.unwrap_or_default().as_bytes(), scenes::Moment::Facts);
         let (facts, moved) = self.facts(&own, target, results);
         seen.asked = facts;
         seen.asked.extend(self.others(target, results));
