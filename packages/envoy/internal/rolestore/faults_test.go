@@ -9,6 +9,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -128,6 +129,9 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 			t.Errorf("%s in a block that does not open: %v", name, err)
 		}
 	}
+	if named, err := stores.Projects.Named(testwait.Context(t)); err == nil && !slices.Contains(named, "ACME") {
+		t.Errorf("the private projects are read as %v, without the one in a block that does not open", named)
+	}
 	if record, err := stores.Leases.Read(testwait.Context(t), "nobody"); err != nil || record.Found {
 		t.Errorf("a key that nobody wrote is read as %+v (%v), want none", record, err)
 	}
@@ -150,7 +154,6 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 }
 
-// The members of testnats pass a question on under a subject that the role service may not ask.
 func askedByAnybody(t *testing.T, url string) *nats.Conn {
 	t.Helper()
 	conn := testnats.Connect(t, url)
@@ -159,18 +162,21 @@ func askedByAnybody(t *testing.T, url string) *nats.Conn {
 }
 
 // The member had a write error, and answers the first asking of each question until its server is restarted.
+// Where it answers each one, a read ends after the second for which the leader is asked, and not after five.
 func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 	r := start(t)
 	url := r.cluster.Servers[0].URL()
+	var members []*testnats.LeaderlessMember
 	for _, stream := range []string{leasesStream, presenceStream} {
-		url = testnats.StartLeaderlessMember(t, url, stream).URL()
+		member := testnats.StartLeaderlessMember(t, url, stream)
+		members, url = append(members, member), member.URL()
 	}
 	r.seen(t, "ses_1", "p1")
 	stores := r.open(t, askedByAnybody(t, url))
 	if landed, err := stores.Leases.Write(testwait.Context(t), "ACME.reviewer", storetest.Record("held"), 0); err != nil || !landed {
 		t.Fatalf("write a lease: %t, %v", landed, err)
 	}
-	for name, read := range map[string]func(ctx context.Context) error{
+	reads := map[string]func(ctx context.Context) error{
 		"the lease": func(ctx context.Context) error { return isHeld(ctx, stores, "ACME.reviewer") },
 		"the keys":  func(ctx context.Context) error { _, err := stores.Leases.Keys(ctx, ">"); return err },
 		"the copy": func(ctx context.Context) error {
@@ -186,9 +192,20 @@ func TestTheStoresWorkBesideAMemberThatKnowsNoLeader(t *testing.T) {
 			}
 			return err
 		},
-	} {
+	}
+	for name, read := range reads {
 		if err := read(testwait.Context(t)); err != nil {
 			t.Errorf("read %s: %v", name, err)
+		}
+	}
+	for _, member := range members {
+		member.Answers(testnats.AnswersAlone, testnats.AnswersAlone)
+	}
+	reads["the copy"] = func(ctx context.Context) error { _, err := stores.Held.All(ctx); return err }
+	for name, read := range reads {
+		started := time.Now()
+		if err := read(testwait.Context(t)); err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 4*time.Second {
+			t.Errorf("read %s where a member without a leader answers each question: %v after %s", name, err, time.Since(started))
 		}
 	}
 }
@@ -357,7 +374,7 @@ func TestAStreamThatStandsStill(t *testing.T) {
 // A request compares the clock with its deadline too, and gives its error a moment before the context has
 // one. A read that waited for the context's error took that one for an answer, and ended with time left.
 func TestAReadWhoseTimeIsUpIsAskedAgain(t *testing.T) {
-	const try, tries = time.Second, 5
+	const try, tries = 1250 * time.Millisecond, 4
 	for name, timeIsUp := range map[string]error{
 		"with the context's error":  fmt.Errorf("the window elapsed: %w", context.DeadlineExceeded),
 		"with an error of its own":  errors.New("the window elapsed"),

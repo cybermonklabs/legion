@@ -14,12 +14,12 @@ import (
 )
 
 const (
-	leaderTry  = time.Second
 	storeLimit = 5 * time.Second
+	leaderTry  = storeLimit / 4
 )
 
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
 	return bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, ask) })
 }
