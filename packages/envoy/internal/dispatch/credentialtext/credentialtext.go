@@ -1,9 +1,11 @@
 // Package credentialtext replaces what looks like a credential or a login code in a text that
 // Dispatch sends to a model or shows to an agent.
 //
-// Its rules decide what a model reads, and the model's error rates were measured with exactly
-// these. So a change of one, a stricter one too, makes those rates unknown. Its letters, digits
-// and spaces are Unicode's, where \b, \d and \s of regexp are ASCII's alone.
+// Its rules decide what a model reads, and the model's error rates were measured with them. So a
+// change of one, a stricter one too, makes those rates unknown. MaskWithCodes is stricter than the
+// measured rules in one case: it also replaces six to eight digits before the full stop of a
+// sentence. That changes none of the measured requests, so the rates stand. The letters, digits
+// and spaces of the rules are Unicode's, where \b, \d and \s of regexp are ASCII's alone.
 package credentialtext
 
 import (
@@ -82,10 +84,20 @@ func Mask(text string) Masked { return Masked{maskCredentials(text)} }
 // capitals or digits. It is for the answer to a question about a login code (AboutLoginCode), since
 // in any other text such a string is mostly a number that the reader needs.
 func MaskWithCodes(text string) Masked {
-	text = replaceWhole(maskCredentials(text), pairedCode, inWord, inWord)
+	text = replaceWhole(maskCredentials(text), pairedCode, inWord, func(after string) bool {
+		next, _ := utf8.DecodeRuneInString(after)
+		return inWord(next)
+	})
 	return Masked{replaceWhole(text, digitCode,
 		func(r rune) bool { return inWord(r) || strings.ContainsRune("#/.-", r) },
-		func(r rune) bool { return inWord(r) || strings.ContainsRune("/.-", r) })}
+		func(after string) bool {
+			next, size := utf8.DecodeRuneInString(after)
+			if next == '.' {
+				next, _ = utf8.DecodeRuneInString(after[size:])
+				return unicode.IsLetter(next) || unicode.IsNumber(next)
+			}
+			return inWord(next) || next == '/' || next == '-'
+		})}
 }
 
 // AboutLoginCode reports whether question asks for a login code, so that its answer may be one.
@@ -108,7 +120,7 @@ func maskCredentials(text string) string {
 
 func inWord(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsNumber(r) }
 
-func replaceWhole(text string, pattern *regexp.Regexp, notBefore, notAfter func(rune) bool) string {
+func replaceWhole(text string, pattern *regexp.Regexp, notBefore func(rune) bool, notAfter func(after string) bool) string {
 	var b strings.Builder
 	written := 0
 	for from := 0; ; {
@@ -119,8 +131,7 @@ func replaceWhole(text string, pattern *regexp.Regexp, notBefore, notAfter func(
 		}
 		start, end := from+match[0], from+match[1]
 		before, beforeSize := utf8.DecodeLastRuneInString(text[:start])
-		after, afterSize := utf8.DecodeRuneInString(text[end:])
-		if beforeSize > 0 && notBefore(before) || afterSize > 0 && notAfter != nil && notAfter(after) {
+		if beforeSize > 0 && notBefore(before) || notAfter != nil && notAfter(text[end:]) {
 			_, size := utf8.DecodeRuneInString(text[start:])
 			from = start + size
 			continue

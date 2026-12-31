@@ -60,7 +60,10 @@ func TestMaskKeepsWhatIsNoCredential(t *testing.T) {
 func TestMaskWithCodesReplacesShortCodesToo(t *testing.T) {
 	for _, test := range []struct{ text, want string }{
 		{"123456", "[redacted]"},
-		{"It is 12345678.", "It is 12345678."},
+		{"It is 12345678.", "It is [redacted]."},
+		{"The code is 482913. Use it now", "The code is [redacted]. Use it now"},
+		{"_The code is 482913._ (482913.) 482913...", "_The code is [redacted]._ ([redacted].) [redacted]..."},
+		{"123456.7, 123456.txt and 123456.é", "123456.7, 123456.txt and 123456.é"},
 		{"It is 1234567, go", "It is [redacted], go"},
 		{"Enter AB12-CD34 there", "Enter [redacted] there"},
 		{"Enter AB12-CD34-EF56", "Enter [redacted]-EF56"},
