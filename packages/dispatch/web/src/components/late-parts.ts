@@ -18,7 +18,6 @@ export function lateParts<Parts>(ask: () => Promise<Parts>) {
           for (const hear of hearers) hear();
         },
         (error: unknown) => {
-          loading = undefined;
           throw error;
         }
       );
