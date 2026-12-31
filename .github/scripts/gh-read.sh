@@ -210,11 +210,12 @@ _gh_read_mark() {
 # _gh_read_unread_token: says, for the job's refusal receipt, that a failed command's answer, or
 # the rate_limit route's, is unknown (_gh_read_unread), as one line:
 #   github-rate-refusal lost=unread answer=<n>
-# on stderr and, in a job, in $RUNNER_TEMP/github-rate-refusals.lost, so the receipt says lost: the
-# reader downloads the job's log, writes the records it shows and reads it marks_lost (UNKNOWN), as
-# for any lost receipt. answer= is the number the answer's mark would have had. Where the loss file
-# cannot be written, GITHUB_RATE_REFUSAL_MARKS_LOST in $GITHUB_ENV says it, as for a mark not kept;
-# where neither can, it returns 1, for gh_wait_reset to fail the step.
+# on stderr and, in a job, in $RUNNER_TEMP/github-rate-refusals.lost. A lost receipt makes the
+# collector read the job's log. Its hourly report keeps the records in job_log_scans, counts them
+# in job_log_scan_refusals and counts the incomplete scan in job_log_scans_unavailable, so the
+# hour's observed_result is UNKNOWN unless a refusal was observed. answer= gives the number the
+# mark would have had. If the loss file write fails, GITHUB_RATE_REFUSAL_MARKS_LOST in $GITHUB_ENV
+# carries the loss. If both writes fail, this returns 1 so gh_wait_reset fails the step.
 _gh_read_unread_token() {
   local marks n=1 kept line
   line="github-rate-refusal lost=unread"
@@ -766,19 +767,20 @@ _gh_read_permanent() {
 # _gh_read_refusal <status> <dir>: what a failed run's answer (<dir>/answer) asks the helper to
 # wait for, by its status and headers (the header above): `secondary <seconds>` for a 403 or a
 # 429, or a 200 from GraphQL (the path /graphql, or GitHub Enterprise Server's /api/graphql; a REST
-# route such as repos/o/graphql only ends in it), with a retry-after; `budget` for one with
-# x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
+# route such as repos/o/graphql only ends in it), with a retry-after in seconds; `budget` for one
+# with x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
 # before gh failed on its own, say), or where no gh ran by name (an empty answer). A 403 whose own
 # message is a documented answer other than a rate limit (_gh_read_own_permission) asks for no
 # wait, whatever its headers say, unless its answer names a limit (_gh_read_names_limit); a 429 is
-# a refusal whatever its message; a 422 waits only as its headers ask. An unread answer is decided
-# by GitHub's rate_limit route: `budget <reset>` when it shows a budget the command spends at 0,
-# nothing when it shows none or does not answer. It is asked only when the command exited 1, which
-# is how gh exits on an answer it refuses: a command its caller's timeout ended (124) or a signal
-# killed was answered nothing, and the read would add its 30 s bound to every such attempt of an
-# outage that holds connections open. The route's own answer is kept in <dir>/rate_limit
-# (_gh_read_reset) for gh_wait_reset to mark (_gh_read_rate_mark): this function runs in a command
-# substitution, whose marks the caller could not tell were kept.
+# a refusal whatever its message. A 422, or a Retry-After given as a date, asks for no wait:
+# _gh_read_class marks it for the job's receipt, and the helper sends no second call for it. An
+# unread answer is decided by GitHub's rate_limit route: `budget <reset>` when it shows a budget the
+# command spends at 0, nothing when it shows none or does not answer. It is asked only when the
+# command exited 1, which is how gh exits on an answer it refuses: a command its caller's timeout
+# ended (124) or a signal killed was answered nothing, and the read would add its 30 s bound to
+# every such attempt of an outage that holds connections open. The route's own answer is kept in
+# <dir>/rate_limit (_gh_read_reset) for gh_wait_reset to mark (_gh_read_rate_mark): this function
+# runs in a command substitution, whose marks the caller could not tell were kept.
 _gh_read_refusal() {
   local code url path reset
   [ "$1" -ne 0 ] || return 0
@@ -798,7 +800,7 @@ _gh_read_refusal() {
       return 0
       ;;
     403) ! _gh_read_own_permission "$2" || _gh_read_names_limit "$2" || return 0 ;;
-    429 | 422) ;;
+    429) ;;
     200) [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0 ;;
     *) return 0 ;;
   esac
@@ -946,32 +948,26 @@ _gh_read_own_permission() {
   grep -qE "$_GH_READ_PERMISSION" "$1/err" 2> /dev/null
 }
 
-# Header-only calculation shared by rate recovery and permanent classification. No network.
+# Header-only calculation shared by rate recovery and permanent classification. No network. A
+# Retry-After given as a date asks for no wait here; _gh_read_class still reads it.
 _gh_read_limit() {
   local retry
-  if retry=$(_gh_read_retry_after "$1"); then
+  retry=$(_gh_read_header retry-after "$1")
+  if [[ $retry =~ ^[0-9]+$ ]]; then
     echo "secondary $retry"
   elif [ "$(_gh_read_header x-ratelimit-remaining "$1")" = 0 ]; then
     echo budget
   fi
 }
 
-# _gh_read_retry_after <answer>: the seconds the answer's Retry-After asks to wait, given as seconds
-# or as an HTTP date (RFC 9110's IMF-fixdate, "Mon, 28 Dec 2026 03:01:00 GMT"; a date past is 0);
-# it fails where the answer has no Retry-After of either form. The reader reads both as rule 4's
-# Retry-After (table.go, retryAfterHeader).
+# _gh_read_retry_after <answer>: whether the answer has a Retry-After, given as seconds or as an
+# HTTP date (RFC 9110's IMF-fixdate, "Mon, 28 Dec 2026 03:01:00 GMT"). The reader reads both as
+# rule 4's Retry-After (table.go, retryAfterHeader).
 _gh_read_retry_after() {
-  local retry at now
+  local retry
   retry=$(_gh_read_header retry-after "$1")
-  if [[ $retry =~ ^[0-9]+$ ]]; then
-    echo "$retry"
-  elif [[ $retry =~ ^(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\ [0-9]{2}\ (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\ [0-9]{4}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ GMT$ ]] &&
-    at=$(date -u -d "$retry" +%s 2> /dev/null); then
-    now=$(date -u +%s)
-    echo $((at > now ? at - now : 0))
-  else
-    return 1
-  fi
+  [[ $retry =~ ^[0-9]+$ ]] ||
+    [[ $retry =~ ^(Mon|Tue|Wed|Thu|Fri|Sat|Sun),\ [0-9]{2}\ (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\ [0-9]{4}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ GMT$ ]]
 }
 
 # _gh_read_header <name> <answer>: the value of the last header <name> of the answer, the rest of
