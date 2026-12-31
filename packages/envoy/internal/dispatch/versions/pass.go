@@ -131,7 +131,6 @@ func Pass(ctx context.Context, db DB, gate Gate, wait LockWait, tryRoom RoomTry,
 	}
 	if len(lacking) > 0 {
 		report.Waiting = lacking
-		return report, nil
 	}
 
 	marked, finished, err := sweep(ctx, db)
