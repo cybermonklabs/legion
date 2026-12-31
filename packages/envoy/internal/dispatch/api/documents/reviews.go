@@ -103,6 +103,12 @@ func (s *Server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 }
 
 func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.recordReview(w, r, actor, input, readVersion)
+		})
+		return
+	}
 	state := strings.TrimSpace(input.State)
 	if state != "approved" && state != "changes_requested" {
 		core.WriteError(w, r, apicode.InvalidReview, "state must be approved or changes_requested")
@@ -236,6 +242,18 @@ func (s *Server) requestArtifactApproval(w http.ResponseWriter, r *http.Request)
 func (s *Server) RequestApproval(w http.ResponseWriter, r *http.Request, input ApprovalRequestInput, readBack asking.ReadBack) (
 	status int, answer approvalRequestResponse, answered bool,
 ) {
+	if !core.DecodedWriteSchema(r) {
+		type reply struct {
+			status   int
+			answer   approvalRequestResponse
+			answered bool
+		}
+		made := core.UnderDecodedWriteSchema(s.Server, w, r, func(w http.ResponseWriter, r *http.Request) reply {
+			status, answer, answered := s.RequestApproval(w, r, input, readBack)
+			return reply{status, answer, answered}
+		})
+		return made.status, made.answer, made.answered
+	}
 	summary, err := ApprovalSummaryOf(input.Summary)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
