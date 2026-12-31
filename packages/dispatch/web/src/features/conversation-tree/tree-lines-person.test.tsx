@@ -890,6 +890,40 @@ const editInFlight = (view: View, state: { answer: Answer }, sent: readonly Sent
     })
   );
 
+test("a new post whose date picker is open sends nothing at its pause and goes out at a pause once the picker closes, and a page left with the picker open holds no line", () =>
+  onShortWait(NEW_POST_PAUSE_MS, SHORT_WAIT_MS, async () => {
+    const { restore, sent } = server(() => Promise.resolve({ id: "c1" }));
+    try {
+      const alice = open("alice");
+      const pickDateIn = (words: string): string => {
+        let key = "";
+        act(() => {
+          key = alice.view.result.current.open({ after: null, parent: null });
+        });
+        act(() => alice.view.result.current.type(key, words));
+        act(() => alice.view.result.current.holdDatePicker(key, true));
+        return key;
+      };
+      const first = pickDateIn("Due @date");
+      await rest(SHORT_WAIT_MS * 1.5);
+      expect(sent).toEqual([]);
+      act(() => alice.view.result.current.holdDatePicker(first, false));
+      await waitFor(() => expect(sent).toHaveLength(1));
+      expect(sent[0]?.words).toBe("Due @date");
+      act(() => alice.view.result.current.leave(first));
+
+      const second = pickDateIn("Then @date");
+      alice.view.unmount();
+      const again = open("alice");
+      act(() => again.view.result.current.leave(second));
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[1]?.words).toBe("Then @date");
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  }));
+
 test("an edit asked to save again while its send is out, whose send then fails after the page was left, sends nothing until the page opens again", async () => {
   const { restore, sent, state } = server(() => Promise.resolve({ id: "c1" }));
   try {

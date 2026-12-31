@@ -300,10 +300,6 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
-func LockConditionalEditQueue(artifact string) Take {
-	return take(&ConditionalEditQueue, Exclusive, Transaction, artifact, ConditionalEditQueueNamespace, artifact)
-}
-
 func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }

@@ -73,6 +73,7 @@ export interface LinesPage {
   readonly readAgain: () => void;
   readonly onCreated?: (key: string, stored: StoredNode) => void;
   readonly live: string | null;
+  readonly datePicker: RefObject<string | null>;
 }
 
 export interface LinesShown {
@@ -87,6 +88,7 @@ export interface TreeLineStore {
   readonly treeRead: (readAt: number) => void;
   readonly open: (line: Line) => void;
   readonly type: (key: string, text: string) => void;
+  readonly restartPause: (key: string) => void;
   readonly setNegative: (key: string, negative: string) => void;
   readonly setKind: (key: string, kind: LineKind, text: string, place?: LiftPlace) => void;
   readonly move: (key: string, place: LinePlace) => void;
@@ -224,6 +226,9 @@ function createStore(login: string, issueKey: string): HeldStore {
   const clashedNow = () => ({ clashedAt: page()?.readAt ?? lastReadAt });
   const isLive = (key: string) =>
     pages.size === 0 ? lastLive === key : [...pages].some((each) => each.current.live === key);
+
+  const holdsDatePicker = (key: string) =>
+    [...pages].some((each) => each.current.datePicker.current === key);
 
   const stopTimers = () => {
     for (const timer of pauses.values()) window.clearTimeout(timer);
@@ -425,7 +430,7 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const save = (key: string, resumed = false): void => {
-    if (ended) return;
+    if (ended || holdsDatePicker(key)) return;
     sync();
     const line = lineOf(key);
     if (line === undefined || line.text.trim() === "") return;
@@ -597,6 +602,23 @@ function createStore(login: string, issueKey: string): HeldStore {
     commit((before) => withoutLine(before, key));
   };
 
+  const restartPause = (key: string) => {
+    window.clearTimeout(pauses.get(key));
+    pauses.delete(key);
+    const line = lineOf(key);
+    if (line?.kind !== "post" || pages.size === 0 || holdsDatePicker(key)) return;
+    pauses.set(
+      key,
+      window.setTimeout(
+        () => {
+          pauses.delete(key);
+          if (lineOf(key)?.failed !== TREE_WORDS.notes.savedElsewhere) save(key);
+        },
+        line.stored === undefined ? NEW_POST_PAUSE_MS : POST_PAUSE_MS
+      )
+    );
+  };
+
   const treeRead = (readAt: number) => {
     if (pages.size === 0 || ended) return;
     for (const line of lines()) {
@@ -713,6 +735,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     },
     open: (line) => commit((before) => withOpened(before, line)),
     remove,
+    restartPause,
     setKind: (key, kind, text, place) => {
       const line = lineOf(key);
       if (line === undefined || line.stored !== undefined) return;
@@ -730,20 +753,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     treeRead,
     type: (key, text) => {
       patch(key, { text });
-      window.clearTimeout(pauses.get(key));
-      pauses.delete(key);
-      const line = lineOf(key);
-      if (line?.kind !== "post" || pages.size === 0) return;
-      pauses.set(
-        key,
-        window.setTimeout(
-          () => {
-            pauses.delete(key);
-            if (lineOf(key)?.failed !== TREE_WORDS.notes.savedElsewhere) save(key);
-          },
-          line.stored === undefined ? NEW_POST_PAUSE_MS : POST_PAUSE_MS
-        )
-      );
+      restartPause(key);
     },
   };
 }
