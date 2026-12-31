@@ -467,10 +467,12 @@ func TestExecutedInputsSkipsWhatTheSystemCannotReach(t *testing.T) {
 }
 
 // A file reached through a directory link is read from where the link leads: its relative names
-// are joined to the resolved directory of the name, as the system joins ../ there. A Python file
-// reached by a .sh name or a name with no extension is read as shell for that name and as Python
-// for its own name. Reading a file once per resolved directory and extension must not lose a name
-// that a read from each name finds.
+// are joined to the resolved directory of the name, as the system joins ../ there, and also to the
+// directory as the name spells it. A program that shortens ../ by its text (Python's
+// os.path.abspath and os.path.normpath) opens a name there, and a link into a testdata directory
+// must not make the names below it test files. A Python file reached by a .sh name or a name with
+// no extension is read as shell for that name and as Python for its own name. Reading a file once
+// per resolved directory and extension must not lose a name that a read from each name finds.
 func TestExecutedInputsFollowsAScriptFromWhereItsLinkLeads(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -492,6 +494,16 @@ func TestExecutedInputsFollowsAScriptFromWhereItsLinkLeads(t *testing.T) {
 			"bazel/run.py":    "import helper\n",
 			"bazel/helper.py": "X = 1\n",
 		}, []string{"bazel/helper.py", "bazel/run", "bazel/run.py"}},
+		{"a program that shortens ../ by its text", "bazel/stage.sh", "bazel/shared", "../scripts", map[string]string{
+			"bazel/stage.sh": "#!/bin/sh\npython3 bazel/shared/run.py\n",
+			"scripts/run.py": "import os\n\nHERE = os.path.dirname(os.path.abspath(__file__))\nargs = [\"bash\", os.path.normpath(os.path.join(HERE, \"../lib/x.sh\"))]\n",
+			"bazel/lib/x.sh": "#!/bin/sh\n",
+		}, []string{"bazel/lib/x.sh", "bazel/shared/run.py", "bazel/stage.sh", "scripts/run.py"}},
+		{"a directory link into testdata", "bazel/stage.sh", "bazel/tools", "../packages/x/testdata/tools", map[string]string{
+			"bazel/stage.sh":                          "#!/bin/sh\nbash bazel/tools/run.sh\n",
+			"packages/x/testdata/tools/run.sh":        "#!/bin/sh\nbash \"$(dirname \"$0\")/lib/helper.sh\"\n",
+			"packages/x/testdata/tools/lib/helper.sh": "#!/bin/sh\n",
+		}, []string{"bazel/stage.sh", "bazel/tools/lib/helper.sh", "bazel/tools/run.sh", "packages/x/testdata/tools/lib/helper.sh", "packages/x/testdata/tools/run.sh"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
