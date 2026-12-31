@@ -88,7 +88,7 @@ func (startup *startupState) startStoreLoops() {
 			core.RunMeaningVectorPrewarm(ctx, database, startup.meaningVectorResidency, boot.MeaningVectorPrewarm)
 		})
 	}
-	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
+	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
 		// kept for one release: file-search-roll-repair
 		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)

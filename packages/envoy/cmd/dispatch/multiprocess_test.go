@@ -52,7 +52,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -3757,9 +3756,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil && !passing
 	})
 	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
-		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
-	}
+	commitUnownedEvent(testwait.Context(t), t, pair.database)
 	storetest.WaitForLockWaiters(t, next, 2)
 	pair.awaitLinesQueuedSoFar(t)
 	for name, process := range map[string]*dispatchProcess{"A": pair.a, "B": pair.b} {

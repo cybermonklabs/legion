@@ -99,10 +99,10 @@ func (state *startupState) configureWakes() {
 		pushEvents = wakeFor(jobPushSender, events.EventsChannel)
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
-	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, events.EventsChannel)
+	searchItemsQueueWake := wakeFor(jobSearchItemsWorker, events.SearchQueueChannel)
 	fileTextWakes := documents.FileTextWakes{
-		Fresh:   wakeFor(jobFileTextExtractor, events.EventsChannel),
-		Backlog: wakeFor(jobFileTextExtractor, events.EventsChannel),
+		Fresh:   wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
+		Backlog: wakeFor(jobFileTextExtractor, events.SearchQueueChannel),
 		// kept for one release: file-search-roll-repair
 		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
 	}
@@ -141,7 +141,7 @@ func (state *startupState) configureWakes() {
 		textVersionsReleased:   textVersionsReleasedWake,
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
-		searchItemsEvents:      searchItemsEventsWake,
+		searchItemsQueue:       searchItemsQueueWake,
 		fileText:               fileTextWakes,
 		outboxEvents:           outboxEventsWake,
 		taskProgressOwed:       taskProgressOwedWake,
@@ -165,7 +165,10 @@ func (state *startupState) configureLogWaker() {
 		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
 	failures.Declare()
 	waker := events.NewLogWaker(pool)
+	state.listenerHub.SignalOnly(events.EventsChannel)
+	state.listenerHub.SignalOnly(events.SearchQueueChannel)
 	waker.Readers = func() { state.listenerHub.Signal(events.EventsChannel) }
+	waker.QueueReaders = func() { state.listenerHub.Signal(events.SearchQueueChannel) }
 	waker.Failed = func() { failures.Inc() }
 	state.logWaker = waker
 }

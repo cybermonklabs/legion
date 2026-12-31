@@ -6,33 +6,43 @@ import (
 	"time"
 )
 
-// EventsChannel is the channel on which every process's readers of the event log are woken: by the
-// notification that the insert triggers of events and search_items_queue send, and by a LogWaker.
+// EventsChannel is the channel on which every process's readers of the event log are woken. In a
+// server a LogWaker alone wakes them, so that one commit wakes a reader once. The insert triggers of
+// events and search_items_queue notify the channel too, for a process that listens on it.
 const EventsChannel = "dispatch_events"
 
+// SearchQueueChannel is the channel on which a process's LogWaker wakes the loops that read
+// search_items_queue. Nothing notifies it.
+const SearchQueueChannel = "dispatch_search_items_queue"
+
 const (
-	wakeReadEvery     = 50 * time.Millisecond
+	wakeReadEvery     = 125 * time.Millisecond
 	wakeStandingEvery = 250 * time.Millisecond
 	wakeQueueEvery    = 500 * time.Millisecond
 	wakeReadBound     = time.Second
 )
 
 const logStandingSQL = `
-	select coalesce((select max(id) from public.events), 0),
-	       (select created_at from public.events order by id desc limit 1),
-	       case when $1 then exists (select from public.search_items_queue) else false end`
+	select coalesce(newest.id, 0), newest.created_at,
+	       case when $1 then exists (select from public.search_items_queue) else false end
+	  from (select) look
+	  left join (select id, created_at from public.events order by id desc limit 1) newest on true`
 
 // LogWaker wakes one process's readers of the event log for every commit, whichever process or
-// statement made it, and needs no notification of any: every 50 ms it reads how far the log has
+// statement made it, and needs no notification of any: every 125 ms it reads how far the log has
 // come.
 //
 // It calls Readers when the newest event or H moved. The newest event moved where its id did, or
 // its created_at under the same id, which is a log that was reset and written again. It calls
-// Readers for what stands too: every 250 ms for H below the newest id, since an event can commit
-// between two others and move neither, and every 500 ms for a row in the search queue. It reads the
-// queue no more often than that, because until a vacuum each read passes over the rows that the
-// drains deleted. It calls Failed once for each read that failed. It keeps what a read found only after it has called
-// Readers, so a read that fails, or does not answer within a second, leaves its wake to the next.
+// Readers for what stands too, every 250 ms for H below the newest id, since an event can commit
+// between two others and move neither.
+//
+// It calls QueueReaders each time it calls Readers, and every 500 ms for a row that stands in the
+// search queue. It reads the queue no more often than that, because until a vacuum each read passes
+// over the rows that the drains deleted.
+//
+// It calls Failed once for each read that failed. It keeps what a read found only after it has called
+// the readers, so a read that fails, or does not answer within a second, leaves its wake to the next.
 //
 // It works through a database of its own (NewLogWaker) and proves H for itself there, only while the
 // newest id stands above its H. It does so at each look for 250 ms after H began to stand there or
@@ -41,8 +51,9 @@ const logStandingSQL = `
 // other caller of a pool, and it cancels a statement that runs past its bound, which frees the one
 // connection it needs for the next read.
 type LogWaker struct {
-	Readers func()
-	Failed  func()
+	Readers      func()
+	QueueReaders func()
+	Failed       func()
 
 	horizon      *Horizon
 	seen         logStanding
@@ -64,7 +75,7 @@ func (s logStanding) sameNewest(other logStanding) bool {
 
 // NewLogWaker returns a LogWaker that reads through db, one of whose connections it alone uses.
 func NewLogWaker[C HorizonConn](db HorizonDB[C]) *LogWaker {
-	return &LogWaker{Readers: func() {}, Failed: func() {}, horizon: NewHorizon(db)}
+	return &LogWaker{Readers: func() {}, QueueReaders: func() {}, Failed: func() {}, horizon: NewHorizon(db)}
 }
 
 // Run reads and wakes until ctx ends. It logs once when its reads begin to fail and once when one
@@ -82,8 +93,12 @@ func (w *LogWaker) Run(ctx context.Context) {
 		if !read {
 			continue
 		}
-		if !now.sameNewest(w.seen) || now.safe != w.seen.safe || standing && now.safe < now.newest || now.queued {
+		moved := !now.sameNewest(w.seen) || now.safe != w.seen.safe || standing && now.safe < now.newest
+		if moved {
 			w.Readers()
+		}
+		if moved || now.queued {
+			w.QueueReaders()
 		}
 		w.seen = now
 		if standing {
