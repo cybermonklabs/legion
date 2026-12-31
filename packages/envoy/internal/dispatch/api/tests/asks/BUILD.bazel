@@ -74,6 +74,7 @@ go_test(
         "decision_node_test.go",
         "decisions_test.go",
         "every_question_reaches_a_person_test.go",
+        "finished_records_views_test.go",
         "later_post_answers_test.go",
         "main_test.go",
         "own_dismiss_test.go",

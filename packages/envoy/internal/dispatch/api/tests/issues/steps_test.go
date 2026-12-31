@@ -116,6 +116,209 @@ func TestARunsSessionReportAndGenerationComeBackAsWritten(t *testing.T) {
 	}
 }
 
+func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	const agent = "same-worker-name"
+	const rosterOnly = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa10"
+	const unknown = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa11"
+	const liveSession = "4f2f1e23-e67a-4d02-9df8-4cb99e36aa12"
+	const firstSession = "first-worker-conversation"
+	const secondSession = "second-worker-conversation"
+
+	tour.Listener.Mu.Lock()
+	tour.Listener.Sessions = []map[string]any{
+		{"session_id": rosterOnly, "title": agent, "roles": []string{}, "state": "live"},
+		{"session_id": liveSession, "title": agent, "roles": []string{}, "state": "live"},
+	}
+	tour.Listener.Mu.Unlock()
+	tour.AgentStream.SetResponder(rosterOnly, false)
+	tour.AgentStream.SetReplay(liveSession, []byte(`{"v":1,"type":"replay","frames":[]}`))
+	tour.AgentStream.SetHistory(liveSession, contracts.AgentStreamHistoryProbe,
+		[]byte(`{"v":1,"kind":"history","session_id":"`+liveSession+`","frames":[]}`))
+	roster := apitest.WantStatus(t, "read the actual roster", apitest.DispatchRequest(t, tour.Handler,
+		http.MethodGet, "/api/v1/agents", nil, "alice"), http.StatusOK)
+	rows := apitest.DecodeBody[[]struct {
+		Session string `json:"session_id"`
+	}](t, roster)
+	listed := func(session string) bool {
+		for _, row := range rows {
+			if row.Session == session {
+				return true
+			}
+		}
+		return false
+	}
+	if len(rows) != 2 || !listed(rosterOnly) || !listed(liveSession) {
+		t.Fatalf("roster = %s, want %q and %q", roster.Body, rosterOnly, liveSession)
+	}
+
+	firstRoot := seedStepConversation(t, tour, issue.Key, firstSession, "The first run kept the parser.")
+	secondRoot := seedStepConversation(t, tour, issue.Key, secondSession, "The second run replaced the parser.")
+	nameRoot := seedStepConversation(t, tour, issue.Key, agent, "A different conversation under the agent name.")
+	runs := []struct {
+		id, session, root string
+	}{
+		{uuid.NewString(), firstSession, firstRoot},
+		{uuid.NewString(), secondSession, secondRoot},
+		{uuid.NewString(), rosterOnly, ""},
+		{uuid.NewString(), unknown, ""},
+		{uuid.NewString(), liveSession, ""},
+	}
+	for i, run := range runs {
+		started := apitest.StepStart.Add(time.Duration(i) * time.Hour)
+		tour.WriteStep(t, issue, run.id, apitest.WithFields(apitest.TourStepStart(), map[string]any{
+			"agent": agent, "session": run.session, "started_at": started,
+			"ended_at": started.Add(time.Minute), "result": "passed",
+		}))
+	}
+
+	for _, version := range stepRouteVersions {
+		t.Run(strings.TrimPrefix(version, "/api/"), func(t *testing.T) {
+			records, eligible := readStepConversations(t, tour.Handler, version, issue.Key, "alice")
+			if len(records) != len(runs) {
+				t.Fatalf("Steps returned %+v, want %d runs", records, len(runs))
+			}
+			for _, run := range runs {
+				index := slices.IndexFunc(records, func(record model.StepRecord) bool { return record.ID == run.id })
+				if index < 0 {
+					t.Fatalf("Steps did not return run %s", run.id)
+				}
+				record := records[index]
+				if record.Agent != agent || record.Session != run.session {
+					t.Errorf("run %s returned agent %q and session %q, want %q and %q", run.id, record.Agent, record.Session, agent, run.session)
+				}
+				checkStepConversationDestination(t, tour.Handler, version, "alice", record.Session, run.root)
+			}
+			checkStepConversationDestination(t, tour.Handler, version, "alice", agent, nameRoot)
+			liveProbe := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+				version+"/agents/"+liveSession+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
+			apitest.WantStatus(t, "the live session's history probe", liveProbe, http.StatusOK)
+			for _, session := range []string{rosterOnly, unknown} {
+				get := apitest.DispatchRequest(t, tour.Handler, http.MethodGet,
+					version+"/agents/"+session+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil, "alice")
+				apitest.ExpectRefusal(t, "an unanswered history probe for "+session, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
+			}
+			if want := []string{liveSession, firstSession, secondSession}; version == "/api/v1" && !slices.Equal(eligible, want) {
+				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
+			}
+		})
+	}
+
+	t.Run("private executing team", checkStepsWithholdPrivateExecutingTeamConversation)
+}
+
+func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
+	t.Helper()
+	source := testserver.NewTaskWorkflowRig(t)
+	executor, team, attempt := takeNativeStepFromPrivateTeam(t, source)
+	apitest.SeedSnapshotReader(t, source.Database)
+	const session = "private-executing-team-conversation"
+	const unknown = "unknown-executing-team-conversation"
+	worker := executor.Worker(t, session)
+	apitest.WantStatus(t, "confirm the private team's launch", source.Call(t, http.MethodPut,
+		"/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, executor.Daemon, map[string]any{
+			"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
+			"readiness_revision": source.LaunchRevision(t, attempt),
+		}), http.StatusOK)
+	root := seedStepConversation(t, source.RouteTour, executor.Issue.Key, session, "The private team's implementation.")
+
+	login := apitest.SnapshotReader
+	reader := testserver.TourPerson(login)
+	apitest.WantStatus(t, "verify the viewer cannot read the executing team's issue", executor.Call(t,
+		http.MethodGet, "/workflow", reader, nil), http.StatusNotFound)
+	for _, version := range stepRouteVersions {
+		records, eligible := readStepConversations(t, source.Handler, version, source.Issue.Key, login)
+		if len(records) != 0 || len(eligible) != 0 {
+			t.Errorf("%s leaked the private team's run or conversation: records=%+v, conversation_sessions=%v", version, records, eligible)
+		}
+		checkStepConversationDestination(t, source.Handler, version, login, session, "")
+		checkStepConversationDestination(t, source.Handler, version, login, unknown, "")
+	}
+
+	grant := "/api/v2/projects/" + core.LegionProjectOfForTest(executor.Issue.Key) + "/access/persons/" + login
+	apitest.WantStatus(t, "grant the same viewer access to the executing team", apitest.DispatchRequest(t, source.Handler,
+		http.MethodPut, grant, nil, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "verify the viewer can now read the executing team's issue", executor.Call(t,
+		http.MethodGet, "/workflow", reader, nil), http.StatusOK)
+	for _, version := range stepRouteVersions {
+		records, eligible := readStepConversations(t, source.Handler, version, source.Issue.Key, login)
+		if len(records) != 1 || records[0].ID != attempt || records[0].Session != session {
+			t.Fatalf("%s after granting team access returned %+v, want run %s for session %s", version, records, attempt, session)
+		}
+		if version == "/api/v1" && !slices.Equal(eligible, []string{session}) {
+			t.Errorf("%s after granting team access: conversation_sessions = %v, want [%s]", version, eligible, session)
+		}
+		checkStepConversationDestination(t, source.Handler, version, login, records[0].Session, root)
+	}
+}
+
+func seedStepConversation(t *testing.T, tour *testserver.RouteTour, issue, session, body string) string {
+	t.Helper()
+	id := uuid.NewString()
+	apitest.SeedExec(t, tour.Database, "store the session's conversation root", `
+		insert into messages (id, issue_key, author, body, target)
+		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+	return id
+}
+
+func readStepConversations(t *testing.T, handler http.Handler, version, issue, login string) ([]model.StepRecord, []string) {
+	t.Helper()
+	base := version + "/issues/" + issue
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.WantStatus(t, "read "+path+" as "+login,
+			apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
+	}
+	read := get(base + "/steps")
+	if version == "/api/v1" {
+		answer := apitest.DecodeBody[struct {
+			Tasks    []model.StepTask `json:"tasks"`
+			Eligible []string         `json:"conversation_sessions"`
+		}](t, read)
+		return core.StepRecordsOf(answer.Tasks), answer.Eligible
+	}
+	steps := apitest.DecodeBody[core.PageForTest[model.StepRecord]](t, read)
+	tasks := apitest.DecodeBody[core.PageForTest[model.StepTask]](t, get(base+"/step-tasks"))
+	if steps.Total != len(steps.Items) || !slices.EqualFunc(steps.Items, core.StepRecordsOf(tasks.Items), func(a, b model.StepRecord) bool {
+		return a.ID == b.ID && a.Agent == b.Agent && a.Session == b.Session
+	}) {
+		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
+	}
+	return steps.Items, nil
+}
+
+func checkStepConversationDestination(t *testing.T, handler http.Handler, version, login, session, root string) {
+	t.Helper()
+	path := version + "/agents/" + session + "/messages"
+	response := apitest.WantStatus(t, "read "+path+" as "+login,
+		apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login), http.StatusOK)
+	var ids []string
+	if version == "/api/v1" {
+		for _, row := range apitest.DecodeBody[[]struct {
+			Message model.Message `json:"message"`
+		}](t, response) {
+			ids = append(ids, row.Message.ID)
+		}
+	} else {
+		page := apitest.DecodeBody[core.PageForTest[model.Message]](t, response)
+		if page.Total != len(page.Items) {
+			t.Errorf("%s as %s returned a count outside its page: %s", path, login, response.Body)
+		}
+		for _, item := range page.Items {
+			ids = append(ids, item.ID)
+		}
+	}
+	var want []string
+	if root != "" {
+		want = []string{root}
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("%s as %s returned roots %v, want %v", path, login, ids, want)
+	}
+}
+
 func TestASecondRunOfAStepAnswersAttemptTwo(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
