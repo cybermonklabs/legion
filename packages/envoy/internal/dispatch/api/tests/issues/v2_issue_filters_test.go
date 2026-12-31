@@ -1131,7 +1131,7 @@ func openPlainAccessTree(t *testing.T) (*store.Store, issuelistseed.Corpus) {
 // is measured with sequential scans off, so the bounds of a root's chain, of the chain of an issue
 // three below its root and of a key= of a root with three blockers are measured again on Production,
 // under its default planner, by TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction: a scale test,
-// which api_norace_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
+// which issue_list_scale_test and the Job's scale-tests mode run with DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set
 // (requireIssueListScaleTests). AccessTree's subtest holds the same chains and key= to the same
 // bounds. The plain list's `parent=` arm fails the same measurement.
 func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
