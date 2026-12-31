@@ -264,8 +264,6 @@ export type {
   PriorityWorkParked,
   ProgressCount,
   Project,
-  ProjectDefaultAssignee,
-  ProjectDefaultRepository,
   RecordResponse,
   ReferenceLink,
   ReferenceQuestion,
@@ -309,6 +307,7 @@ export type {
   ArtifactV2,
   Member,
   ProjectAccess,
+  ProjectV2,
   SearchAsk,
   SearchOwner,
   SearchResult,
@@ -318,6 +317,11 @@ export type {
 } from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+
+export interface ProjectDefaultAssignee {
+  readonly assignee: string;
+  readonly project: string;
+}
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;
