@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -168,7 +167,7 @@ func taskApprovalGateScopeChanged(ctx context.Context, q store.Queryer, issue st
 	if maps.Equal(previous, current) {
 		return false, nil
 	}
-	configured, err := ConfiguredTaskApprovalDocuments(ctx, q, issue)
+	configured, err := workflowstore.ConfiguredTaskApprovalDocuments(ctx, q, issue)
 	if err != nil {
 		return false, err
 	}
@@ -176,27 +175,6 @@ func taskApprovalGateScopeChanged(ctx context.Context, q store.Queryer, issue st
 	maps.Copy(effectiveBefore, previous)
 	maps.Copy(configured, current)
 	return !maps.Equal(effectiveBefore, configured), nil
-}
-
-func ConfiguredTaskApprovalDocuments(ctx context.Context, q store.Queryer, issue string) (map[string]string, error) {
-	rows, err := q.Query(ctx, inboxsql.GateArtifactsTerms+`
-		select required.step, coalesce((select d.id::text from gate_artifacts d where d.key = i.key
-			and case when required.step = $2 then d.is_primary else d.is_verification end
-			order by d.id limit 1), '')
-		from gate_issues i, unnest(i.steps) required(step)`, []string{issue}, model.GatedStepSpec)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	gates := make(map[string]string)
-	for rows.Next() {
-		var step, artifact string
-		if err := rows.Scan(&step, &artifact); err != nil {
-			return nil, err
-		}
-		gates[step] = artifact
-	}
-	return gates, rows.Err()
 }
 
 type TaskApprovalBasis struct {
@@ -276,7 +254,7 @@ func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, c
 	if err != nil || !plan.TaskForm() {
 		return err
 	}
-	configured, err := ConfiguredTaskApprovalDocuments(ctx, tx, issue)
+	configured, err := workflowstore.ConfiguredTaskApprovalDocuments(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
@@ -547,7 +525,7 @@ func readTaskSourceApproval(ctx context.Context, tx pgx.Tx, workflow *workflowst
 	if err != nil {
 		return nil, err
 	}
-	gates, err := ConfiguredTaskApprovalDocuments(ctx, tx, issue)
+	gates, err := workflowstore.ConfiguredTaskApprovalDocuments(ctx, tx, issue)
 	if err != nil {
 		return nil, err
 	}
@@ -664,12 +642,7 @@ func (source *taskSourceApproval) approvedRequirements(ctx context.Context, q st
 }
 
 func sourceTaskDocumentApproval(ctx context.Context, tx pgx.Tx, issue, artifact string, pin int) (TaskApprovalBasis, error) {
-	var eligible bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from artifacts a where a.issue_key = $1
-		and a.id::text = $2 and a.kind = 'doc'
-		and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
-		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`,
-		issue, artifact).Scan(&eligible); err != nil || !eligible {
+	if live, err := workflowstore.TaskApprovalDocumentLive(ctx, tx, issue, artifact); err != nil || !live {
 		return TaskApprovalBasis{}, err
 	}
 	if pin > 0 {
