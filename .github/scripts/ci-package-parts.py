@@ -147,6 +147,9 @@ def divide(labels, parts):
     separate_listener = ('programs' in parts and ('api' in parts or 'vets' in parts) and
                          any(label.startswith(f'//{PROGRAMS}/dispatch:') for label in labels))
     rest = [name for name in parts if name != 'controls']
+    share_api = (separate_listener and set(rest) == {'tools', 'programs', 'vets', 'other'} and
+                 {ENVOY + '/loadtest', ENVOY + '/internal/dispatch/store'} <=
+                 {label[2:].partition(':')[0] for label in labels})
     listener_on_tools = (set(rest) == {'tools', 'other'} and
                          {CLIENT, BUS, API} <= {label[2:].partition(':')[0] for label in labels})
     buckets = {name: [] for name in parts}
@@ -159,6 +162,8 @@ def divide(labels, parts):
             sys.exit(f'Expected an explicit test label, got {label!r}.')
         if 'controls' in parts and label.startswith(CONTROLS):
             part = 'controls'
+        elif share_api and inside(match[1], API):
+            part = 'programs'
         else:
             part = assign(label, rest, separate_listener=separate_listener, listener_on_tools=listener_on_tools,
                           share_tools=share_tools)
