@@ -29,7 +29,7 @@ func TestASettledIssueWritesItsVectorRowOnlyWhereItDiffers(t *testing.T) {
 			saveVector(t, f, issue.Key, original)
 			exec(t, f.Pool, `update embeddings set embedded_at = '2026-01-01' where kind = 'issue' and id = $1`, issue.Key)
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 
 			f.title(t, issue.Key, "A different title")
 			b := queuedWrite(t, f, issue.Key)

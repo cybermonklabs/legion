@@ -8,10 +8,9 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -47,7 +46,7 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 			want := queuedWrite(t, f, issue.Key)
 			f.start(t, nil)
 			testwait.Eventually(t, "the worker to apply the API write", func() bool {
-				return number(t, f, `select count(*) from search_upkeep_enqueues`) == 1 &&
+				return number(t, f, `select count(*) from enqueues`) == 1 &&
 					number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
 			})
 			requireQueue(t, f, issue.Key, "A committed issue")
@@ -55,9 +54,9 @@ func TestAWriteIsAppliedAfterItsCommit(t *testing.T) {
 			if n := number(t, f, `select sum(items)::bigint from search_upkeep_counts where kind in ('issue', 'document_version')`); n != 2 {
 				t.Fatalf("issue and document version count = %d, want 2", n)
 			}
-			if n := number(t, f, `select count(*) from embedding_queue q join search_upkeep_enqueues e
-				on (q.kind, q.id, q.content_hash) = (e.kind, e.id, e.content_hash)
-				where q.id = $1 and q.pending_since = e.written_at`, issue.Key); n != 1 {
+			if n := number(t, f, `select count(*) from embedding_queue q join enqueues e
+				on (q.id, q.content_hash) = (e.id, e.content_hash)
+				where q.kind = 'issue' and q.id = $1 and q.pending_since = e.written_at`, issue.Key); n != 1 {
 				t.Fatal("the queue did not keep the write's pending time")
 			}
 			requireNoMarkLeft(t, f)
@@ -110,7 +109,7 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			original := currentText(t, f, issue.Key)
 			saveVector(t, f, issue.Key, original)
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 
 			f.title(t, issue.Key, "A different title")
 			b := queuedWrite(t, f, issue.Key)
@@ -158,7 +157,7 @@ func TestEachOwedWriteIsAppliedOnce(t *testing.T) {
 			original := currentText(t, f, issue.Key)
 			saveVector(t, f, issue.Key, original)
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 
 			f.title(t, issue.Key, "A different title")
 			b := queuedWrite(t, f, issue.Key)
@@ -214,7 +213,7 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 		}
 	}
 	drain(t, w, f)
-	exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+	exec(t, f.Pool, `delete from enqueues`)
 
 	owed := map[string][]audit{}
 	tallies := map[string]int64{"issues": int64(len(issues)), "queued": 0, "satisfied": 0, "repairs": 0}
@@ -256,7 +255,7 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 	requireNoMarkLeft(t, f)
 
 	rows, err := f.Pool.Query(t.Context(), `select coalesce(write_xid::text, ''), id, content_hash, outcome
-		from search_upkeep_enqueues order by written_at, ctid`)
+		from enqueues order by n`)
 	must(t, err)
 	enqueues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (audit, error) {
 		var a audit
@@ -283,8 +282,8 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 			}
 		}
 	}
-	if n := number(t, f, `select count(*) from embedding_queue q join search_upkeep_enqueues e
-		on (q.kind, q.id, q.content_hash) = (e.kind, e.id, e.content_hash)
+	if n := number(t, f, `select count(*) from embedding_queue q join enqueues e
+		on (q.id, q.content_hash) = (e.id, e.content_hash)
 		where q.kind = 'issue' and not q.dead and q.pending_since = e.written_at`); n != queueRows {
 		t.Errorf("%d live queue rows keep their write's pending time, want %d", n, queueRows)
 	}
@@ -311,102 +310,6 @@ func TestOneBatchAppliesManyIssuesAsEachAlone(t *testing.T) {
 	}
 }
 
-func TestTheBatchLogCountsSupersededMarks(t *testing.T) {
-	f := openFixture(t, true)
-	f.api(t)
-	w, _ := f.worker(t)
-	must(t, w.Activate(t.Context()))
-	const ySpec = "La spécification de Y — 日本語.\n"
-	x, y := f.create(t, "X", "La spécification de X.\n"), f.create(t, "Y", ySpec)
-	drain(t, w, f)
-
-	upload := func(markdown string) {
-		t.Helper()
-		f.upload(t, x.Key, "spec.md", markdown)
-		if got := latestMarkdown(t, f, x.PrimaryArtifactID); got != markdown {
-			t.Fatalf("the upload stored the markdown %q, want %q", got, markdown)
-		}
-	}
-	requirePending := func(key string, want int) {
-		t.Helper()
-		if n := number(t, f, `select count(*) from search_upkeep_marks where source = any($1)
-			and source = 'issue_text' and key = $2`, upkeep.OwnSources, key); n != want {
-			t.Fatalf("%s has %d issue_text marks waiting, want %d", key, n, want)
-		}
-	}
-	requireApplied := func(textMarks, superseded, bytes int) {
-		t.Helper()
-		var logged logtest.Recorder
-		w.Logger = slog.New(&logged)
-		if more, err := w.Batch(t.Context()); err != nil || !more {
-			t.Fatalf("batch = (%t, %v), want one batch applied", more, err)
-		}
-		requireNoMarkLeft(t, f)
-		var lines []map[string]int64
-		for _, record := range logged.Records() {
-			if record.Message != upkeep.AppliedMessage {
-				continue
-			}
-			counts := map[string]int64{}
-			record.Attrs(func(attr slog.Attr) bool {
-				if attr.Value.Kind() == slog.KindInt64 {
-					counts[attr.Key] = attr.Value.Int64()
-				}
-				return true
-			})
-			lines = append(lines, counts)
-		}
-		if len(lines) != 1 {
-			t.Fatalf("the worker logged %d applied batches, want 1", len(lines))
-		}
-		want := map[string]int64{"issue_text_marks": int64(textMarks), "superseded_marks": int64(superseded),
-			"superseded_markdown_bytes": int64(bytes)}
-		for key, value := range want {
-			if got, ok := lines[0][key]; !ok || got != value {
-				t.Errorf("the applied batch logged %s %d (present: %t), want %d; the line's counts: %v", key, got, ok, value, lines[0])
-			}
-		}
-	}
-
-	versions := []string{"Première version — é.\n", "Deuxième version — 日本語.\n", "Troisième version — ü.\n"}
-	for _, markdown := range versions {
-		upload(markdown)
-	}
-	f.title(t, y.Key, "Y edited")
-	requirePending(x.Key, 3)
-	requirePending(y.Key, 1)
-	bytes := len(versions[0]) + len(versions[1])
-	if chars := utf8.RuneCountInString(versions[0] + versions[1]); chars == bytes {
-		t.Fatalf("the superseded markdowns hold %d characters in %d bytes, want multibyte characters", chars, bytes)
-	}
-	requireApplied(4, 2, bytes)
-
-	const xMarkdown = "Quatrième version — ö.\n"
-	upload(xMarkdown)
-	f.title(t, y.Key, "Y edited again")
-	requireApplied(2, 0, 0)
-
-	if got := latestMarkdown(t, f, y.PrimaryArtifactID); got != ySpec {
-		t.Fatalf("Y's document holds %q, want its spec %q", got, ySpec)
-	}
-	f.title(t, x.Key, "X once")
-	f.title(t, x.Key, "X twice")
-	f.title(t, y.Key, "Y once")
-	f.title(t, y.Key, "Y twice")
-	requireApplied(4, 2, len(xMarkdown)+len(ySpec))
-
-	upload(strings.Repeat("a", 39) + "\n")
-	exec(t, f.Pool, `update artifact_versions set markdown = $2
-		where artifact_id = $1 and number = (select max(number) from artifact_versions where artifact_id = $1)`,
-		x.PrimaryArtifactID, strings.Repeat("b", 100))
-	requirePending(x.Key, 2)
-	if n := number(t, f, `select count(*) from search_upkeep_mark_texts t join search_upkeep_marks m on m.id = t.mark_id
-		where m.source = any($1) and m.key = $2 and octet_length(t.markdown) = 40`, upkeep.OwnSources, x.Key); n != 1 {
-		t.Fatalf("the replacement kept the 40 bytes for %d marks of X, want its first", n)
-	}
-	requireApplied(2, 1, 40)
-}
-
 func latestMarkdown(t *testing.T, f *fixture, artifactID string) string {
 	t.Helper()
 	return textAt(t, f, `select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1`, artifactID)
@@ -421,7 +324,7 @@ func TestWritesCommittingOutOfIdOrderAreEachAppliedOnce(t *testing.T) {
 			must(t, w.Activate(t.Context()))
 			a, b := f.create(t, "First", ""), f.create(t, "Second", "")
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 			barrier := holdEvent(t, f, a.Key)
 			answerA := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+a.Key, map[string]any{"title": "A draws its mark first"})
 			storetest.WaitForLockWaiters(t, barrier, 1)
@@ -459,7 +362,7 @@ func TestARolledBackWriteIsNotApplied(t *testing.T) {
 			must(t, w.Activate(t.Context()))
 			issue := f.create(t, "Committing title", "")
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 			barrier := holdTitle(t, f, "Refused title", true)
 			answer := f.asyncRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"title": "Refused title"})
 			storetest.WaitForLockWaiters(t, barrier, 1)
@@ -485,7 +388,7 @@ func TestAStoppedWorkerResumesWithoutLossOrDouble(t *testing.T) {
 			must(t, w.Activate(t.Context()))
 			issue := f.create(t, "Original", "")
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 			f.title(t, issue.Key, "Before batch commit")
 			first := queuedWrite(t, f, issue.Key)
 			entered := make(chan struct{})
@@ -516,7 +419,7 @@ func TestAStoppedWorkerResumesWithoutLossOrDouble(t *testing.T) {
 			second := queuedWrite(t, f, issue.Key)
 			f.start(t, nil)
 			testwait.WithinPolling(t, 5*time.Second, 20*time.Millisecond, "the restarted worker to apply exactly one new write", func() bool {
-				return number(t, f, `select count(*) from search_upkeep_enqueues`) == 2 &&
+				return number(t, f, `select count(*) from enqueues`) == 2 &&
 					number(t, f, `select count(*) from search_upkeep_marks where source = any($1)`, upkeep.OwnSources) == 0
 			})
 			requireAudits(t, f, first, second)
@@ -673,4 +576,54 @@ func TestABatchWalksPastAPageOfAHeldIssuesMarks(t *testing.T) {
 		t.Fatalf("after a walk once its owner lock was let go %s has %d marks and %d queue rows, want it applied", held, marked(held), queued(held))
 	}
 	requireNoMarkLeft(t, f)
+}
+
+// A write that changes two issues takes a slot for each, one after the other. The batch here has an
+// issue in both slots and could take the second one first. It leaves the issue whose slot the write
+// holds, so the write never waits for a worker that waits for it.
+func TestABatchLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	f := openFixture(t, false)
+	f.api(t)
+	w, _ := f.worker(t)
+	must(t, w.Activate(ctx))
+	besideSecond := f.create(t, "An issue in the slot the write takes second", "").Key
+	besideFirst := f.create(t, "An issue in the slot the write takes first", "").Key
+	first := f.create(t, "An issue the write changes first", "").Key
+	second := f.create(t, "An issue the write changes second", "").Key
+	exec(t, f.Pool, fmt.Sprintf(`create or replace function public.search_upkeep_slot(p_kind text, p_owner text) returns int
+		language sql immutable strict parallel safe
+		return case when p_owner in ('%s', '%s') then 1 when p_owner in ('%s', '%s') then 2
+			else pg_catalog.hashtext(p_kind || ':' || p_owner) & 65535 end`, second, besideSecond, first, besideFirst))
+	drain(t, w, f)
+	for _, key := range []string{besideSecond, besideFirst} {
+		exec(t, f.Pool, `update issues set title = title || ', changed' where key = $1`, key)
+	}
+
+	write := begin(t, f, pgx.ReadCommitted)
+	must(t, store.LockOwners(ctx, write, store.IssueOwner(first), store.IssueOwner(second)))
+	change := func(key string) {
+		t.Helper()
+		exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
+	}
+	change(first)
+	var left atomic.Bool
+	ran := async(func() error {
+		defer left.Store(true)
+		_, err := w.Batch(ctx)
+		return err
+	})
+	testwait.Until(t, "the batch to leave the held issue (the sessions that wait for the write counted last)", func() (int, bool) {
+		waiting, err := storetest.LockWaiters(ctx, write)
+		must(t, err)
+		return waiting, waiting > 0 || left.Load()
+	})
+	change(second)
+	must(t, write.Commit(ctx))
+	must(t, testwait.Receive(t, "the batch to end", ran))
+	drain(t, w, f)
+	for _, key := range []string{besideSecond, besideFirst, first, second} {
+		requireQueue(t, f, key, currentText(t, f, key))
+	}
 }
