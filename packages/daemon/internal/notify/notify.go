@@ -513,6 +513,7 @@ type Message struct {
 	InReplyTo      string
 	IdempotencyKey string
 	LiveOnly       bool
+	ConnectedOnly  bool
 }
 
 func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
@@ -523,7 +524,7 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: m.SourceSession, Message: m.Text, IdempotencyKey: m.IdempotencyKey,
 		},
-		TargetSession: m.Target,
+		TargetSession: m.Target, ConnectedOnly: m.ConnectedOnly,
 	}
 	if m.Payload != "" {
 		send.Payload = &m.Payload
@@ -556,6 +557,9 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if answer != fault.EnvoyWithBody {
 		refusal, cut, _ := redact.ReadBounded(response.Body, refusalBodyLimit)
 		err := fmt.Errorf("send the message to %s: listener returned %s: %s", m.Target, response.Status, excerpt(refusal, cut))
+		if m.ConnectedOnly && (response.StatusCode == http.StatusNotFound || response.StatusCode == http.StatusConflict) {
+			return fmt.Errorf("%w: %w", ErrNoHolder, err)
+		}
 		if failure.Class == fault.Permanent {
 			if refused, ok := messageRefusal(response.StatusCode, refusal, err); ok {
 				return fmt.Errorf("%w: %w: %w", err, ErrRefused, refused)

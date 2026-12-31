@@ -181,6 +181,10 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 }
 
 func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64) (notify.Published, error) {
+	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, launch, "")
+}
+
+func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64, session string) (notify.Published, error) {
 	key, err := r.sendKey(ctx, row)
 	if err != nil {
 		return notify.Published{}, err
@@ -192,10 +196,10 @@ func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, m
 	if err != nil {
 		return notify.Published{}, err
 	}
-	return r.sendPublication(ctx, row, topic, first, payload, keep, roles)
+	return r.sendPublication(ctx, row, topic, first, payload, keep, roles, session)
 }
 
-func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role) (notify.Published, error) {
+func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role, session string) (notify.Published, error) {
 	if before, sent := r.sentBefore(ctx, row); sent {
 		return before.published, nil
 	}
@@ -204,11 +208,23 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 			return notify.Published{}, fmt.Errorf("keep the key of update ask %d before publishing: %w", row.ID, err)
 		}
 	}
-	publish := r.notices.Publish
-	if keep {
-		publish = r.notices.PublishKept
+	var published notify.Published
+	var err error
+	switch {
+	case session != "":
+		if r.reportSender == nil {
+			return notify.Published{}, errors.New("role message executor has no Envoy session sender")
+		}
+		err = r.reportSender(ctx, notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+			Text: first.Message, Payload: first.Payload, IdempotencyKey: first.DedupeKey, ConnectedOnly: true})
+		if err == nil {
+			published.Holder = session
+		}
+	case keep:
+		published, err = r.notices.PublishKept(ctx, topic, first.Message, payload, first.DedupeKey)
+	default:
+		published, err = r.notices.Publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	}
-	published, err := publish(ctx, topic, first.Message, payload, first.DedupeKey)
 	if err == nil {
 		r.recordRoleNotice(ctx, row, topic, first, published, payload, roles)
 	}
@@ -2463,7 +2479,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil)
+	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil, "")
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
@@ -2485,7 +2501,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		var older bool
 		if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload.Role, row.ID)
+			older, err = r.records.OlderRoleMessageQueued(ctx, tx, row.Issue, payload, row.ID)
 			return err
 		}); err != nil {
 			return err
@@ -2512,7 +2528,16 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			}
 		}
 	}
-	taken, err := r.publishTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, recipientRole)
+	var session string
+	if check := payload.CheckFailure; check != nil {
+		current, err := r.taskCheckFailureCurrent(ctx, row.Issue, *check)
+		if err != nil || !current {
+			return err
+		}
+		session = check.Session
+	}
+	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
+		false, []claim.Role{recipientRole}, 0, session)
 	if _, over := unreadEnd(taken, err); over {
 		return nil
 	}
@@ -2553,6 +2578,25 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
 	return nil
+}
+
+func (r *outbox) taskCheckFailureCurrent(ctx context.Context, issue string, check record.TaskCheckFailure) (bool, error) {
+	client, ok := r.dispatch.(interface {
+		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
+	})
+	if !ok {
+		return false, errors.New("cannot read Dispatch's current pull request for a task CI notice")
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if dispatch.Missing(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return snapshot.Open && slices.ContainsFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
+		return pull.State == "open" && pull.Number == check.Pull && strings.EqualFold(pull.Repository, check.Repository) && pull.Head == check.Head
+	}), nil
 }
 
 func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view supervise.ClaimView) (int64, error) {
@@ -2855,7 +2899,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController}, "")
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {

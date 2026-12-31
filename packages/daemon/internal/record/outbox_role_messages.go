@@ -13,9 +13,17 @@ type RoleMessage struct {
 	Body          string            `json:"body"`
 	Conflict      *ConflictDelivery `json:"conflict,omitempty"`
 	WaitForHolder bool              `json:"waitForHolder,omitempty"`
+	CheckFailure  *TaskCheckFailure `json:"checkFailure,omitempty"`
 }
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
+
+type TaskCheckFailure struct {
+	Repository string `json:"repository"`
+	Pull       int    `json:"pull"`
+	Head       string `json:"head"`
+	Session    string `json:"session,omitempty"`
+}
 
 type ConflictDelivery struct {
 	Generation uint64      `json:"generation"`

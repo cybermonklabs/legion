@@ -674,7 +674,7 @@ type Store interface {
 
 	OutboxQueued(ctx context.Context, tx pgx.Tx, issue string, kind OutboxKind) (bool, error)
 
-	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue, role string, id int64) (bool, error)
+	OlderRoleMessageQueued(ctx context.Context, tx pgx.Tx, issue string, message RoleMessage, id int64) (bool, error)
 
 	OldestRoleMessage(ctx context.Context, tx pgx.Tx, issue, role string, except int64) (OutboxRow, bool, error)
 

@@ -186,7 +186,7 @@ func TestTheCIFailureRecipientIsTheTaskThatDeliversThePullRequest(t *testing.T) 
 		{name: "the fix Dispatch started before a reported input", role: "implementer", slots: []string{"z-join", "a-source"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "a-source", Role: "implementer", Merges: merges(false)}, commit: reloadFailureHead},
 			{definition: dispatch.WorkflowTask{ID: "z-join", Role: "joiner", Needs: []string{"a-source"}, Merges: merges(true)}, fixing: &fix{}}}},
-		{name: "a fix of the same head on another pull request after the reporter", role: "implementer", slots: []string{"z-report", "a-fix"}, tasks: []task{
+		{name: "a fix of the same head on another pull request is excluded", role: "implementer", slots: []string{"z-report"}, tasks: []task{
 			{definition: dispatch.WorkflowTask{ID: "a-fix", Role: "implementer", Merges: merges(true)}, fixing: &fix{pull: reloadFailurePull + 1}},
 			{definition: dispatch.WorkflowTask{ID: "z-report", Role: "implementer", Merges: merges(true)}, commit: reloadFailureHead}}},
 		{name: "the open repair of this check before fixes of another check or a finished round", role: "implementer", slots: []string{"z-build", "a-compile", "b-done"}, tasks: []task{
@@ -410,6 +410,7 @@ func TestAnUnplacedFixOnAnotherPullDoesNotTakeTheCheckerNotice(t *testing.T) {
 				now: time.Now, log: quietLogger(), project: "legion", dispatchProject: "LEGION"}
 			w := &workflowRuntime{pool: st.Pool(), records: runner.records, bootStore: st, log: quietLogger(), outbox: runner}
 			snapshot := checkFailureSnapshot(pull, reloadFailureCheck)
+			runner.dispatch = nativeScopeSnapshotClient{snapshot: &snapshot}
 			snapshot.PullRequests = append(snapshot.PullRequests, other)
 			snapshot.Plan.Tasks = []dispatch.WorkflowTask{foreign, work, deliver}
 			snapshot.Tasks = []dispatch.WorkflowTaskSlot{
@@ -478,6 +479,14 @@ func TestAnUnreadableHolderDoesNotDelayOtherCheckFailures(t *testing.T) {
 	snapshot.FailureRounds = []dispatch.WorkflowFailureRound{{ID: "round"}}
 	snapshot.CIFailures = []dispatch.WorkflowCIFailure{{Check: "a-build", Repository: liveRepo, Head: pull.Head,
 		Round: "round", Source: source.ID, Fix: fix.ID}}
+	runner.dispatch = nativeScopeSnapshotClient{snapshot: &snapshot}
+	runner.reportSender = func(ctx context.Context, message notify.Message) error {
+		if message.Target != "session-fix" {
+			return fmt.Errorf("send to %s, want session-fix", message.Target)
+		}
+		_, err := holders.Publish(ctx, notify.RoleTopicPrefix+string(token), message.Text, message.Payload, message.IdempotencyKey)
+		return err
+	}
 
 	ctx := t.Context()
 	err := w.tellTaskCheckFailures(ctx, snapshot)
