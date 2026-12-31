@@ -7,7 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-const alikeBudget = 1 << 26
+const (
+	alikeBudget      = 1 << 26
+	refusingQuarters = 3
+)
 
 type alikeBlock struct {
 	pmdoc.BlockSpan
@@ -122,11 +125,12 @@ func (a *alikeBlocks) standInFor(block *pmdoc.Node, markType, quote string) (pmd
 			return pmdoc.BlockSpan{}, false
 		}
 	}
+	refusing := (refusingQuarters*shared + 3) / 4
 	for index, live := range a.live {
 		if index == at || !pmdoc.MarkAllowedInTextblock(markType, live.Node.Type) || !asAlike(stand, live) {
 			continue
 		}
-		if a.standing[a.stands[live.Node]] < standsByWords || a.shared(stand, live, shared) >= shared {
+		if a.standing[a.stands[live.Node]] < standsByWords || a.shared(stand, live, refusing) >= refusing {
 			return pmdoc.BlockSpan{}, false
 		}
 	}
