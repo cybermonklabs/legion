@@ -28,8 +28,8 @@ interface Row {
   readonly plays: () => void;
 }
 
-const ORDERS: readonly Row[] = STARTS.flatMap((start) =>
-  Array.from({ length: PARTS }, (_, at) => ({
+const ORDERS: readonly Row[] = Array.from({ length: PARTS }).flatMap((_, at) =>
+  STARTS.map((start) => ({
     name: `from ${start}, part ${at + 1} of ${PARTS}: no order of ${DEPTH} events breaks a promise`,
     plays: () => {
       const { found } = searchOrders(start, DEPTH, { part: at + 1, of: PARTS });
@@ -38,8 +38,8 @@ const ORDERS: readonly Row[] = STARTS.flatMap((start) =>
   }))
 );
 
-const TWINS: readonly Row[] = STARTS.flatMap((start) =>
-  Array.from({ length: TWIN_PARTS }, (_, at) => ({
+const TWINS: readonly Row[] = Array.from({ length: TWIN_PARTS }).flatMap((_, at) =>
+  STARTS.map((start) => ({
     name: `from ${start}, part ${at + 1} of ${TWIN_PARTS}: two states that the search takes for one go on alike`,
     plays: () => {
       const { pairs, different } = compareTwins(start, 2, PAIR_STARTS.has(start) ? 80 : 40, {
