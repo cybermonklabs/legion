@@ -347,13 +347,16 @@ class RequiredTest(RequiredFixture):
             'scripts/e2e/lib/go-tests-passed.sh',
             'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
             'packages/envoy/internal/cipher/ciphertest/rig.go',
+            'packages/envoy/dispatchbody/body.go',
+            'packages/envoy/dispatchwire/github/installation.go',
             'packages/envoy/dispatchwire/report/report.go',
             'packages/envoy/internal/contracts/generated.go',
             'packages/daemon/internal/dispatch/BUILD.bazel',
             'packages/daemon/internal/dispatch/blockref/blockref.go',
             'packages/daemon/internal/daemon/daemon_credentials.go',
         )
-        for path in paths:
+        others = ('packages/dispatch/src/main.tsx', 'packages/pi-legion/src/tools.ts')
+        for path in (*paths, *others):
             self.write(str(Path(path).parent / 'BUILD.bazel'))
             self.write(path)
         base = self.commit()
@@ -363,6 +366,12 @@ class RequiredTest(RequiredFixture):
                     self.write(path, 'changed')
                     head = self.commit()
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
+                    base = head
+            for path in others:
+                with self.subTest(path=path):
+                    self.write(path, 'changed')
+                    head = self.commit()
+                    self.assertNotIn('dispatch_broker_role_test', inputs(base, head)[-1])
                     base = head
 
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
@@ -797,6 +806,16 @@ sh_test rule //pkg/nested:unit
                 self.assertEqual(['//:gazelle_test'] * selected + [f'{package}:unit'], result.stdout.splitlines())
                 self.assertEqual(selected, '//:gazelle_test' in query)
                 self.assertEqual('', larger.stdout)
+
+    def test_a_change_of_source_both_plugins_bundle_selects_their_schema_checks(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        checks = {f'//packages/{plugin}:bun_test_schemas_at_import' for plugin in ('pi-envoy', 'pi-legion')}
+        packages = {'packages/pi-envoy': '100644', 'packages/pi-legion': '100644'}
+        for changed, expected in (('packages/contracts', checks), ('packages/envoy-client', checks),
+                                  ('packages/pi-shared', checks), ('packages/contracts/below', checks),
+                                  ('packages/contracts-other', set()), ('packages/daemon', set())):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, related({changed}, packages, set()))
 
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
