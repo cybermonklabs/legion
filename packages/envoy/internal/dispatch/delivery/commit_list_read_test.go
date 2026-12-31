@@ -334,6 +334,45 @@ func TestRowsWhoseReadKeepsFailingHoldNoOtherRowBack(t *testing.T) {
 	t.Errorf("%d passes offered the same rows and never #%d", passes, last)
 }
 
+// TestARowThatRefusesGitHubsAnswerIsNotOfferedForItsListForEver: a merged row refuses the answer of
+// an open pull request under its name. While that can be a late copy the row keeps no answer on its
+// list and is offered again; after that the pass settles it as one whose list never comes.
+func TestARowThatRefusesGitHubsAnswerIsNotOfferedForItsListForEver(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		want    string
+		offered bool
+	}{
+		{"a late copy", 0, "unread", true},
+		{"another pull request", 2 * lateCopyLimit, "merged_unread", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := newEveryMove(t)
+			const number = 2741
+			pull := &firstSourcePull{title: "Do the work", branch: "topic", merged: true}
+			served := m.serveCommits(number, pull, 40, map[int]string{1: "feat: start\n\nDispatch: " + m.issues.own})
+			m.refresh(number)
+			m.forgetListRead(number)
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set event_at = now() - $2::interval where number = $1`, number, row.age); err != nil {
+				t.Fatalf("date #%d's own event: %v", number, err)
+			}
+			pull.merged = false
+			asked := served.pulls.Load()
+			m.heads()
+			if got := served.pulls.Load() - asked; got != 1 {
+				t.Fatalf("the pass read #%d %d times, want once", number, got)
+			}
+			m.holds(number, "the pass", m.issues.own, sourceCommitMessage, row.want)
+			if got := m.offered(number); got != row.offered {
+				t.Errorf("after the pass the next one offers #%d = %t, want %t", number, got, row.offered)
+			}
+		})
+	}
+}
+
 // TestAPullRequestReadThroughAForkIsNotReadAgainForItsList: the parent pass reads such a row, and a
 // merged one that it has read stays as it is.
 func TestAPullRequestReadThroughAForkIsNotReadAgainForItsList(t *testing.T) {
