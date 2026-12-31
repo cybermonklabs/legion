@@ -31,14 +31,10 @@ import {
   splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
-  AGENT_STREAM_TOOL_LIMITS,
   type AgentStreamToolCallView,
-  type AgentStreamToolChild,
   type AgentStreamToolKind,
   type AgentStreamToolResultView,
   type AgentStreamToolStatus,
-  capAgentStreamList,
-  fitAgentStreamToolResultView,
   readAgentStreamToolCallView,
   readAgentStreamToolEnd,
   readAgentStreamToolKind,
@@ -206,14 +202,10 @@ function rememberSubagents(
   }
   if (changed.length === 0) return known;
   const next = new Map(known);
-  for (const [key, entry] of changed) {
-    next.delete(key);
-    next.set(key, entry);
-  }
-  for (const key of next.keys()) {
-    if (next.size <= SUBAGENTS_REMEMBERED) break;
-    next.delete(key);
-  }
+  for (const [key, entry] of changed) next.set(key, entry);
+  if (next.size <= SUBAGENTS_REMEMBERED) return next;
+  const oldestFirst = [...next].sort(([, left], [, right]) => left.seq - right.seq);
+  for (const [key] of oldestFirst.slice(0, next.size - SUBAGENTS_REMEMBERED)) next.delete(key);
   return next;
 }
 
@@ -235,7 +227,7 @@ export function applyRenderableFrame(
     if (heldSeq > frame.seq) return state;
     const { toolCallId } = frame.result;
     const held = state.results[toolCallId];
-    const result = mergedResult(held, frame.result, frame.seq > heldSeq);
+    const result = mergedResult(held, readResult(frame.result), frame.seq > heldSeq);
     if (result === undefined || result === held) return state;
     return {
       ...state,
@@ -496,9 +488,11 @@ export function mergeReplay(
 
 type SubagentResultView = Extract<AgentStreamToolResultView, { kind: "subagent" }>;
 
-function subagentView(result: AgentStreamToolResult): SubagentResultView | undefined {
-  const view = readAgentStreamToolResultView(result.view);
-  return view?.kind === "subagent" ? view : undefined;
+function readResult(result: AgentStreamToolResult): AgentStreamToolResult {
+  if (result.view === undefined) return result;
+  const { view: sent, ...rest } = result;
+  const view = readAgentStreamToolResultView(sent);
+  return view === undefined ? rest : { ...rest, view };
 }
 
 function joinedView(held: SubagentResultView, read: SubagentResultView): SubagentResultView {
@@ -511,16 +505,13 @@ function joinedView(held: SubagentResultView, read: SubagentResultView): Subagen
     byID.set(child.id, child);
     changed = true;
   }
-  const total = Math.max(named(held), named(read), byID.size);
-  if (!changed && total === named(held)) return held;
-  const { items } = capAgentStreamList([...byID.values()], AGENT_STREAM_TOOL_LIMITS.tasks);
-  const omitted = total - items.length;
-  const joined = fitAgentStreamToolResultView({
-    children: items,
+  const omitted = Math.max(named(held), named(read)) - byID.size;
+  if (!changed && omitted <= (held.omitted ?? 0)) return held;
+  return {
+    children: [...byID.values()],
     kind: "subagent",
     ...(omitted > 0 && { omitted }),
-  });
-  return joined?.kind === "subagent" ? joined : held;
+  };
 }
 
 function withEveryChild(
@@ -528,8 +519,8 @@ function withEveryChild(
   held: AgentStreamToolResult,
   read: AgentStreamToolResult
 ): AgentStreamToolResult {
-  const own = subagentView(held);
-  const other = subagentView(read);
+  const own = held.view?.kind === "subagent" ? held.view : undefined;
+  const other = read.view?.kind === "subagent" ? read.view : undefined;
   const view = own === undefined || other === undefined ? (own ?? other) : joinedView(own, other);
   return view === undefined || (result === held && view === own) ? result : { ...result, view };
 }
@@ -555,7 +546,7 @@ export function mergeHistory(
 ): AgentConversation {
   const known = new Map(state.messages.map((message) => [message.id, message]));
   let updated: Map<string, AgentStreamMessage> | undefined;
-  let pictured: Record<string, AgentStreamToolResult> | undefined;
+  let merged: Record<string, AgentStreamToolResult> | undefined;
   let older = EMPTY_CONVERSATION;
   for (const value of frames) {
     const frame = readRenderableFrame(value);
@@ -580,20 +571,18 @@ export function mergeHistory(
         older = applyRenderableFrame(older, frame);
         continue;
       }
-      const readWins = pageResultShows(state, frame.result);
-      const next = mergedResult(result, frame.result, readWins);
-      if (next === undefined) continue;
-      if (readWins) {
-        older = applyRenderableFrame(older, { ...frame, result: next });
-        continue;
-      }
-      if (next !== result) {
-        pictured ??= {};
-        pictured[frame.result.toolCallId] = next;
+      const next = mergedResult(
+        result,
+        readResult(frame.result),
+        pageResultShows(state, frame.result)
+      );
+      if (next !== undefined && next !== result) {
+        merged ??= {};
+        merged[frame.result.toolCallId] = next;
       }
     }
   }
-  if (older === EMPTY_CONVERSATION && updated === undefined && pictured === undefined) {
+  if (older === EMPTY_CONVERSATION && updated === undefined && merged === undefined) {
     return state;
   }
   const kept =
@@ -612,9 +601,9 @@ export function mergeHistory(
     messages:
       older.messages.length === 0 ? kept : [...older.messages, ...kept].sort(compareMessages),
     results:
-      Object.keys(older.results).length === 0 && pictured === undefined
+      Object.keys(older.results).length === 0 && merged === undefined
         ? state.results
-        : { ...state.results, ...older.results, ...pictured },
+        : { ...state.results, ...older.results, ...merged },
   };
 }
 
@@ -640,32 +629,47 @@ type ToolCallPart = Extract<AgentStreamMessage["parts"][number], { type: "tool-c
 
 type ThreadState = Pick<AgentConversation, "messages" | "results" | "rememberedSubagents">;
 
-function lineChild(
-  child: AgentStreamToolChild,
-  toolCallId: string,
-  { rememberedSubagents }: ThreadState
-): AgentStreamToolChild {
-  const remembered = rememberedSubagents?.get(rememberedKey(toolCallId, child.id));
-  if (remembered === undefined || remembered.seq <= child.seq) return child;
-  return { ...remembered.subagent, seq: remembered.seq };
+type RememberedByCall = ReadonlyMap<string, readonly RememberedSubagent[]>;
+
+function rememberedByCall({ rememberedSubagents }: ThreadState): RememberedByCall {
+  const byCall = new Map<string, RememberedSubagent[]>();
+  for (const entry of rememberedSubagents?.values() ?? []) {
+    const { toolCallId } = entry.subagent;
+    if (toolCallId === undefined) continue;
+    const known = byCall.get(toolCallId);
+    if (known === undefined) byCall.set(toolCallId, [entry]);
+    else known.push(entry);
+  }
+  return byCall;
 }
 
 function shownResult(
   view: AgentStreamToolResultView | undefined,
-  toolCallId: string,
-  state: ThreadState
+  remembered: readonly RememberedSubagent[] | undefined
 ): AgentStreamToolResultView | undefined {
-  if (view?.kind !== "subagent" || state.rememberedSubagents === undefined) return view;
-  const children = view.children.map((child) => lineChild(child, toolCallId, state));
-  return children.every((child, index) => child === view.children[index])
-    ? view
-    : { ...view, children };
+  if (remembered === undefined || (view !== undefined && view.kind !== "subagent")) return view;
+  const known = new Map(remembered.map((entry) => [entry.subagent.id, entry]));
+  const asChild = ({ seq, subagent }: RememberedSubagent) => ({ ...subagent, seq });
+  const sent = (view?.children ?? []).map((child) => {
+    const entry = known.get(child.id);
+    known.delete(child.id);
+    return entry === undefined || entry.seq <= child.seq ? child : asChild(entry);
+  });
+  if (known.size === 0 && sent.every((child, index) => child === view?.children[index])) {
+    return view;
+  }
+  const omitted = (view?.omitted ?? 0) - known.size;
+  return {
+    children: [...sent, ...Array.from(known.values(), asChild)],
+    kind: "subagent",
+    ...(omitted > 0 && { omitted }),
+  };
 }
 
 function toolFields(
   part: ToolCallPart,
   result: AgentStreamToolResult | undefined,
-  state: ThreadState
+  remembered: RememberedByCall
 ): ToolFields {
   const kind = readAgentStreamToolKind(part.kind);
   const ended =
@@ -673,10 +677,7 @@ function toolFields(
       ? undefined
       : (readAgentStreamToolEnd(result.status) ?? (result.isError ? "failed" : "completed"));
   const call = readAgentStreamToolCallView(part.view);
-  const shown =
-    result === undefined
-      ? undefined
-      : shownResult(readAgentStreamToolResultView(result.view), part.toolCallId, state);
+  const shown = shownResult(result?.view, remembered.get(part.toolCallId));
   const startedAt = readAgentStreamToolTime(part.startedAt);
   const endedAt = result === undefined ? undefined : readAgentStreamToolTime(result.endedAt);
   return {
@@ -858,7 +859,11 @@ function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
     : [event, { data: drawn, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
-function threadParts(message: AgentStreamMessage, state: ThreadState): ThreadPart[] {
+function threadParts(
+  message: AgentStreamMessage,
+  state: ThreadState,
+  remembered: RememberedByCall
+): ThreadPart[] {
   const listed = shownImages(message.images, message.imagesOmitted, message.id);
   const placeholders = placeholdersOf(listed);
   const images = message.role === "user" ? drawnImages(message) : listed;
@@ -883,7 +888,7 @@ function threadParts(message: AgentStreamMessage, state: ThreadState): ThreadPar
           : withoutPlaceholderLines(result.output, placeholdersOf(resultImages)),
       toolCallId: part.toolCallId,
       toolName: part.toolName,
-      tool: toolFields(part, result, state),
+      tool: toolFields(part, result, remembered),
       type: "tool-call",
       ...(part.title === undefined ? {} : { title: part.title }),
       ...(resultImages === undefined ? {} : { images: resultImages }),
@@ -895,9 +900,13 @@ function threadParts(message: AgentStreamMessage, state: ThreadState): ThreadPar
     : [...parts, { data: images, name: AGENT_IMAGES_PART, type: "data" }];
 }
 
-function threadMessage(message: AgentStreamMessage, state: ThreadState): StreamMessage {
+function threadMessage(
+  message: AgentStreamMessage,
+  state: ThreadState,
+  remembered: RememberedByCall
+): StreamMessage {
   return {
-    content: eventParts(message) ?? threadParts(message, state),
+    content: eventParts(message) ?? threadParts(message, state, remembered),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
@@ -931,11 +940,12 @@ function drawnFrom(message: AgentStreamMessage, state: ThreadState): readonly un
 }
 
 export function toThreadMessages(state: ThreadState): StreamMessage[] {
+  const remembered = rememberedByCall(state);
   return state.messages.map((message) => {
     const from = drawnFrom(message, state);
     const built = builtRows.get(message);
     if (built?.from.every((value, index) => value === from[index])) return built.row;
-    const row = threadMessage(message, state);
+    const row = threadMessage(message, state, remembered);
     builtRows.set(message, { from, row });
     return row;
   });

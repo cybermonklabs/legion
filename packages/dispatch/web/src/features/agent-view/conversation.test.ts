@@ -1398,7 +1398,8 @@ describe("the subagents a call's line remembers from the session's list", () => 
       listed(20, []),
     ]);
     expect(state.rememberedSubagents?.size).toBe(1_024);
-    expect(shown(state)).toEqual(["running", "completed"]);
+    expect(shown(state).slice(0, 2)).toEqual(["running", "completed"]);
+    expect(shown(state)).toHaveLength(1_025);
   });
 
   test("stays the same while only a child's live figures change", () => {
@@ -1576,7 +1577,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
     }
   );
 
-  test("where a call's results together name more children than it can hold, the shown ones stay and the rest are counted", () => {
+  test("a call keeps every shown child where its results together name more than one result can hold", () => {
     for (const [count, title] of [
       [AGENT_STREAM_TOOL_LIMITS.tasks, "Find the bug"],
       [30, "x".repeat(900)],
@@ -1589,13 +1590,92 @@ describe("the subagents a call's line remembers from the session's list", () => 
           title,
         }));
       const held = applyFrames(EMPTY_CONVERSATION, [call, naming(5, children(0))]);
-      const before = drawn(held)?.rows ?? [];
-      expect(before).toHaveLength(count);
-      const state = applyFrames(held, [naming(9, children(count))]);
-      const after = drawn(state);
-      expect(after?.rows.slice(0, count)).toEqual(before);
-      expect((after?.rows.length ?? 0) + (after?.omitted ?? 0)).toBe(2 * count);
-      expect(shown(state)).toHaveLength(after?.rows.length ?? 0);
+      const state = applyFrames(held, [naming(9, children(count), 1)]);
+      const rows = [...children(0), ...children(count)].map(({ id }) => `${id} completed`);
+      expect(drawn(state)).toEqual({ omitted: undefined, rows });
+      expect(shown(state)).toHaveLength(2 * count);
+      expect(shown(mergeReplay(state, [naming(10, children(0))]))).toHaveLength(2 * count);
+      expect(shown(mergeHistory(state, [naming(1, children(0), 1)]))).toHaveLength(2 * count);
+    }
+  });
+
+  test("a child known only from the list keeps its line and its end after it leaves the list", () => {
+    const lines = (state: AgentConversation) =>
+      toThreadMessages(state)
+        .flatMap(({ content }) => (typeof content === "string" ? [] : content))
+        .flatMap((part) =>
+          part.type === "tool-call" ? [(part as ToolThreadPart).tool?.result] : []
+        )
+        .flatMap((view) => (view?.kind === "subagent" ? [view] : []))
+        .map(({ children, omitted }) => [
+          children.map(({ id, state }) => `${id} ${state}`),
+          omitted,
+        ])
+        .at(0);
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      listed(2, [
+        ["Scout", "running"],
+        ["Writer", "running"],
+      ]),
+      listed(3, [
+        ["Scout", "completed"],
+        ["Writer", "running"],
+      ]),
+      listed(4, [["Writer", "running"]]),
+    ]);
+    expect(lines(running)).toEqual([["Scout completed", "Writer running"], undefined]);
+    const named = naming(5, [{ id: "Writer", seq: 5, state: "completed", title: "Writer" }], 2);
+    expect(lines(applyFrames(running, [named, listed(6, [])]))).toEqual([
+      ["Writer completed", "Scout completed"],
+      1,
+    ]);
+  });
+
+  test("in any order of lists, results, replays and earlier pages, no shown child goes or gets an older state", () => {
+    let random = 7;
+    const below = (limit: number) => {
+      random = (random * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((random / 2_147_483_648) * limit);
+    };
+    const states = ["running", "completed", "failed"] as const;
+    for (let run = 0; run < 400; run += 1) {
+      let clock = 10;
+      const children = Array.from({ length: 1 + below(5) }, (_, n) => ({
+        id: `child-${n}`,
+        seq: ++clock,
+        state: "running" as (typeof states)[number],
+        title: `Child ${n}`,
+      }));
+      const newest = new Map<string, number>();
+      let state = applyFrames(EMPTY_CONVERSATION, [call]);
+      for (let step = 0; step < 12; step += 1) {
+        const at = below(children.length);
+        const child = children[at];
+        if (child !== undefined && below(2) === 0) {
+          children[at] = { ...child, seq: ++clock, state: states[below(3)] ?? "running" };
+        }
+        const some = children.filter(() => below(3) !== 0);
+        const way = below(4);
+        if (way === 0) {
+          const rows = some.map(({ id, state }) => [id, state] as const);
+          state = applyFrames(state, [listed(++clock, rows)]);
+        } else {
+          const take = [applyFrames, mergeReplay, mergeHistory][way - 1] ?? applyFrames;
+          state = take(state, [naming(take === mergeHistory ? 1 : ++clock, some)]);
+        }
+        const rows = toThreadMessages(state)
+          .flatMap(({ content }) => (typeof content === "string" ? [] : content))
+          .map((part) =>
+            part.type === "tool-call" ? (part as ToolThreadPart).tool?.result : undefined
+          )
+          .flatMap((view) => (view?.kind === "subagent" ? view.children : []));
+        const seqs = new Map(rows.map(({ id, seq }) => [id, seq]));
+        for (const [id, seq] of newest) {
+          expect([run, step, id, (seqs.get(id) ?? 0) >= seq]).toEqual([run, step, id, true]);
+        }
+        for (const [id, seq] of seqs) newest.set(id, seq);
+      }
     }
   });
 
