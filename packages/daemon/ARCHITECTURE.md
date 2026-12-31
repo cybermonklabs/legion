@@ -138,6 +138,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
+  A role that runs Codex switches without that: its first process that takes tasks by command gets the words of the held message over Envoy once it is ready, as one stored message in the daemon's outbox (`tellHeld`, `internal/daemon/held_words.go`), and only then the hold ends.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.

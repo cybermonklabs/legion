@@ -1593,6 +1593,7 @@ Until the implementer has started once in the new way, that file is its only cop
 Change `keep_volume`, the microVM or the volume's class and size only after that start.
 When you change one of them before it, each start in that issue that would replace the volume is refused, the implementer's and every other role's.
 The refusal names the claim: put the setting back and start the implementer once, or give the conversation up with a fresh session.
+A message that Legion held for the implementer when `acp_roles` named it reaches the new process over Envoy, not at a terminal.
 Where that file is gone, the implementer does not start, and Legion does not replace the conversation on its own.
 The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
 From the first start in the new way on, the conversation is in the session database.
@@ -1600,6 +1601,8 @@ Where it is gone from there, the implementer starts in a new conversation, and t
 When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start: put it back to go on with the conversation, or give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
 The launcher installs the skills of the role into Codex's home before each start.
 Codex runs with full access inside the role's own namespaces, asks for no approval, and has the Envoy tool server and no `legion` tool.
+Codex goes on when a tool server fails, so the Envoy tool server ends the agent when it cannot register the role, and the daemon starts it again.
+The launcher's log then has the reason in the line `a tool server of the agent ends the agent`: for example, that another live session holds the role at Envoy.
 
 ## No limit on a session's GitHub REST calls
 
