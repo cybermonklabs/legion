@@ -287,7 +287,11 @@ func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor
 	t.Helper()
 	item := listenerCopy(role, "", label)
 	if keepFor != "" {
-		item.Source = "dispatch"
+		// Only Dispatch asks a keep time. A Dispatch copy forwarded to a holder's session subject carries a
+		// class, and a copy stored by hand has no delivery epoch, so it is a deliberate one, in the form the
+		// broker stores.
+		item.Source, item.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+		item = item.ForBroker()
 	}
 	msg := natsgo.NewMsg(subject)
 	msg.Data = mustJSON(t, item)
