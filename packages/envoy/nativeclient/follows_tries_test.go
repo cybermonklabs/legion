@@ -675,11 +675,20 @@ type listAnswers func(seq uint64, q *native.SessionListRequest) native.SessionLi
 
 func (r *followRun) contends(lists int, answer listAnswers) (goes []string) {
 	r.Helper()
+	return r.contendsWith([]string{topicC}, lists, answer)
+}
+
+func (r *followRun) contendsWith(host []string, lists int, answer listAnswers) (goes []string) {
+	r.Helper()
 	seq, last := uint64(20), r.now
 	for range 40 * lists {
 		due := r.f.next(r.now, false)
 		if due.asksHost {
-			r.f.hostList([]followChange{hostChange(topicC, false, 40+seq)}, true, r.now)
+			var changes []followChange
+			for i, topic := range host {
+				changes = append(changes, hostChange(topic, false, 40+uint64(len(host))*seq+uint64(i)))
+			}
+			r.f.hostList(changes, true, r.now)
 		}
 		if due.token {
 			r.f.renewed(r.f.context, r.now)
@@ -703,7 +712,11 @@ func (r *followRun) contends(lists int, answer listAnswers) (goes []string) {
 			return goes
 		}
 		seq, last = seq+1, r.now
-		r.hears(answer(seq, due.list))
+		if a := answer(seq, due.list); a.Status == "" {
+			r.isRefused(native.SessionCallRefusalListTooLarge, 0)
+		} else {
+			r.hears(a)
+		}
 	}
 	r.Fatalf("%v go, and then no more", goes)
 	return nil

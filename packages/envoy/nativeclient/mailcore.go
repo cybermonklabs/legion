@@ -56,6 +56,8 @@ func (c *mailCore) disconnect() {
 	c.settles()
 }
 
+func (c *mailCore) settled() uint64 { return c.list.settled + c.box.settled }
+
 func (c *mailCore) stops() { c.box.ending = true }
 
 func (c *mailCore) ends(until time.Time, pause time.Duration) {
@@ -72,7 +74,7 @@ func (c *mailCore) isBusy() bool {
 	case m.hasEnded, m.cannotRead && c.box.reading == noReading:
 		return false
 	}
-	return c.box.owes()
+	return c.box.owes() || !m.cannotRead && c.box.awaitsPage()
 }
 
 func (c *mailCore) beatGoes(now time.Time) {
