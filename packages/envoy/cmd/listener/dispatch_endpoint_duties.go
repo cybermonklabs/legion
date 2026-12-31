@@ -69,7 +69,7 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 		if err != nil {
 			return call.badRequest(err)
 		}
-		return call.settle(sessionRoles(d, request))
+		return call.settle(sessionRoles(ctx, d, request))
 	}
 	return call.unavailable(listenerwire.DispatchUnavailableFailed, fmt.Errorf("this listener has no duty for the endpoint %s", call.endpoint))
 }
@@ -103,7 +103,9 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	if slices.ContainsFunc(request.Topics, store.TopicOfRole) {
 		return "", nil, errBadEndpointRequest("a role's topic is no follow: its removal hands the role back")
 	}
-	removal, err := removeInterests(ctx, d, request.SessionID, request.Topics, store.RoleReleaseAuthority{})
+	removal, err := removeInterests(ctx, d, request.SessionID, request.Topics, store.RoleReleaseAuthority{
+		Elsewhere: d.roleReleaserFor(new(http.Request).WithContext(ctx), request.SessionID, "", false),
+	})
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
@@ -263,8 +265,8 @@ func successorsForDispatch(ctx context.Context, d *listenerDeps, logger *logging
 	return outcome, listenerwire.SessionsSuccessorsAnswer{RequestID: request.RequestID, Outcome: outcome, Successors: &successors}, err
 }
 
-func sessionRoles(d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
-	held, err := d.registry.RolesBySession()
+func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.SessionsRolesRequest) (string, any, error) {
+	held, err := d.lists.bySession(ctx)
 	sessions := make([]listenerwire.SessionRoles, 0, len(held))
 	for sessionID, roles := range held {
 		sessions = append(sessions, listenerwire.SessionRoles{SessionID: sessionID, Roles: roles})
