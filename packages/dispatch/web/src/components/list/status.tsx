@@ -89,7 +89,6 @@ export function StatusSelectPill({
     >
       {children(
         <span className="flex items-center gap-2">
-          <TonedGlyph status={status} />
           {statusText(status)}
         </span>
       )}
