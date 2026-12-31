@@ -12,7 +12,11 @@ export type SessionBefore = z.output<typeof SessionsBefore>[number]
 
 export interface CodexSessionsBefore {
   of(sessionId: string): Promise<readonly SessionBefore[]>
-  note<T>(previous: string, next: string, move: (publish: () => void) => T | Promise<T>): Promise<T>
+  note<T>(
+    previous: string,
+    next: string,
+    move: (publish: () => undefined) => T | Promise<T>,
+  ): Promise<T>
 }
 
 export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore {
@@ -33,20 +37,19 @@ export function codexSessionsBefore(stateDirectory: string): CodexSessionsBefore
       const ofNow = (sessionId: string): readonly SessionBefore[] =>
         recent(readKeptFileSync(fileOf(sessionId), parse))
       const contents = (from: readonly SessionBefore[], onto: readonly SessionBefore[]): string => {
-        const left = [{ sessionId: previous, leftAt: Date.now() }, ...from, ...onto].filter(
-          ({ sessionId }) => sessionId !== next,
-        )
-        return JSON.stringify(
-          left.filter(
-            ({ sessionId }, at) => left.findIndex((each) => each.sessionId === sessionId) === at,
-          ),
-        )
+        const left = new Map<string, SessionBefore>()
+        for (const entry of [{ sessionId: previous, leftAt: Date.now() }, ...from, ...onto]) {
+          if (entry.sessionId === next) continue
+          const prior = left.get(entry.sessionId)
+          if (prior === undefined || entry.leftAt > prior.leftAt) left.set(entry.sessionId, entry)
+        }
+        return JSON.stringify([...left.values()])
       }
       const staged = contents(await of(previous), await of(next))
       return await withStagedStateFile(destination, staged, (place) =>
-        move(() =>
-          withHostFileLockSync(destination, () => place(contents(ofNow(previous), ofNow(next)))),
-        ),
+        move(() => {
+          withHostFileLockSync(destination, () => place(contents(ofNow(previous), ofNow(next))))
+        }),
       )
     },
   }

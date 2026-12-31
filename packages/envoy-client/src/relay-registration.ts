@@ -61,6 +61,14 @@ export class RegistrationStoppingError extends Error {
   }
 }
 
+export class RegistrationStaleError extends Error {
+  override readonly name = "RegistrationStaleError";
+
+  constructor(reason: string, options?: ErrorOptions) {
+    super(`this registration ${reason}, so it does not count`, options);
+  }
+}
+
 export async function registerWithRelay<Result>({
   relay,
   relayMissing,

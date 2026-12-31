@@ -694,6 +694,8 @@ export type EnvoyClient = {
     readonly sessionID: string;
     readonly clientInstanceID?: string;
     readonly timeoutMs?: number;
+    readonly fenced?: () => boolean;
+    readonly mayHaveLanded?: () => void;
   }) => Promise<void>;
   readonly setRole: (input: SetRoleInput) => Promise<SetRoleResult>;
   readonly getRole: (role: string) => Promise<RoleInfo>;
@@ -1226,6 +1228,8 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           ...(input.timeoutMs === undefined
             ? {}
             : { timeoutMs: Math.max(1, input.timeoutMs), retry: false }),
+          ...(input.fenced === undefined ? {} : { fenced: input.fenced }),
+          ...(input.mayHaveLanded === undefined ? {} : { onUnanswered: input.mayHaveLanded }),
         }
       );
     },
