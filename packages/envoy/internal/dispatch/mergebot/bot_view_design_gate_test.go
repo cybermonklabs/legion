@@ -20,6 +20,10 @@ func (designGateReads) IsLegionPR(context.Context, string, string, int, string) 
 	return true, nil
 }
 
+func (designGateReads) TaskDesignReady(context.Context, string) (bool, bool, error) {
+	return false, false, nil
+}
+
 func (s designGateReads) DesignGate(context.Context, string) (*bool, bool, bool, error) {
 	if s.err != nil {
 		return nil, false, false, s.err

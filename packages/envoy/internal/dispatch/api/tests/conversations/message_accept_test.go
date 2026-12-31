@@ -27,7 +27,7 @@ import (
 
 func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery, session string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/deliveries", map[string]any{
+	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/deliveries", map[string]any{
 		"delivery": delivery, "actor": map[string]any{"kind": "session", "id": session},
 	})
 }
@@ -57,16 +57,14 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 		t.Fatalf("accepted attempt = %+v, want the stored body sent as an aside", attempt)
 	}
 
-	read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+root.ID+"?session=s1", nil)
+	read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+root.ID+"?session=s1", nil)
 	var thread struct {
-		Message struct {
-			Deliveries []apitest.AcceptedAttempt `json:"deliveries"`
-		} `json:"message"`
+		Deliveries []apitest.AcceptedAttempt `json:"deliveries"`
 	}
-	if err := json.Unmarshal(read.Body.Bytes(), &thread); err != nil || len(thread.Message.Deliveries) != 1 {
+	if err := json.Unmarshal(read.Body.Bytes(), &thread); err != nil || len(thread.Deliveries) != 1 {
 		t.Fatalf("thread read: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if got := thread.Message.Deliveries[0]; got.AcceptedAs == nil || *got.AcceptedAs != "user_turn" {
+	if got := thread.Deliveries[0]; got.AcceptedAs == nil || *got.AcceptedAs != "user_turn" {
 		t.Fatalf("the thread reads attempt 1 as %+v, want it accepted as the session's turn", got)
 	}
 
@@ -180,8 +178,9 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		} else if apiVersion == "v2" {
 			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
-				replayed.MessageID != root.ID || replayed.Body != body {
-				t.Errorf("the v2 no-op must return the original accepted attempt and body")
+				replayed.MessageID != root.ID || replayed.Body != body ||
+				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {
+				t.Errorf("the v2 no-op must return the original accepted attempt and body, and say already_accepted")
 			}
 		}
 	}

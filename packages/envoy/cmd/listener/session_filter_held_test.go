@@ -566,7 +566,7 @@ func TestTheRecheckKeepsASessionHeldAgainAfterItsRead(t *testing.T) {
 	requireRowStoredAgain(t, rig, sessionID)
 
 	var heldAgain atomic.Bool
-	runAfterLeaderRead(t, rig.harness.registry, sessionID, func() {
+	runAfterLeaderRead(t, rig.harness.registry, sessionID, 1, func() {
 		hold()
 		heldAgain.Store(true)
 	})

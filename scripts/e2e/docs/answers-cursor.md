@@ -42,7 +42,8 @@ Every one of them serves on a port the kernel picks:
 NATS (`-p -1`) on a loopback address natsd claims for itself, read back with [`lib/rig.sh`](./lib/rig.md#librigsh)'s `report_address`;
 the fake listener on port 0 of 127.0.0.1, read back with `report_port`;
 and the server on a socket the script holds until the server serves on it, handed over as `DISPATCH_LISTEN_FD` (`start_held`).
-Dispatch makes no stream and no listener makes a bucket it copies, so the run's own server is provisioned as a deployment's is: natsd makes `ENVOY_NOTIFICATIONS` (`-envoy-stream`), which holds the session's topic `notifications.agent.<session>` the outbox publishes to, and `internal/testnats/cmd/fixturebuckets` makes the buckets a listener copies.
+The rig runs `natsd -envoy-stream` to create `ENVOY_NOTIFICATIONS`, which holds the session topic `notifications.agent.<session>` that the Dispatch outbox publishes to.
+`internal/testnats/cmd/fixturebuckets` provisions the operator-managed buckets on that server.
 The server writes one access-log line for each request to its log, which the driver reads.
 
 The driver, `answers-cursor.ts`, acts as the session `answers-cursor-e2e` with the agent token (each write naming the session as `actor`) and as the person `alice` through `GET /auth/_dev/signin`, and reads the session's answers with the agent token, as an agent host reads them.

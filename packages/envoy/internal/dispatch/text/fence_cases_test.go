@@ -10,7 +10,7 @@ func TestCodeBlockLinesReadsTheFenceCases(t *testing.T) {
 	t.Parallel()
 	for _, c := range fencecases.Read(t, "testdata/cases/fences.json") {
 		lines := c.Lines
-		code := CodeBlockLines(c.Text)
+		code, _ := CodeBlockLines(c.Text)
 		if len(code) != len(lines) {
 			t.Fatalf("%s: CodeBlockLines(%q) answers %d lines, want %d", c.Name, c.Text, len(code), len(lines))
 		}

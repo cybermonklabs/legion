@@ -4,12 +4,12 @@
 # must fail: TestAFileThatIsNotOneWholeFileIsRefused/two_of_nats-conf
 --- a/packages/envoy/infra/hubfile/hubfile.go
 +++ b/packages/envoy/infra/hubfile/hubfile.go
-@@ -155,7 +155,7 @@
+@@ -194,7 +194,7 @@
  		switch sources := mounted.given[file]; {
  		case len(sources) == 0:
- 			return File{}, fmt.Errorf("its volume %q gives no %s: it holds %s", configVolume, file, cmp.Or(strings.Join(mounted.objects, " and "), "nothing"))
+ 			return File{}, fmt.Errorf("its volume %q gives no %s: it holds %s", volume, file, cmp.Or(strings.Join(mounted.objects, " and "), "nothing"))
 -		case len(sources) > 1:
 +		case len(sources) > 2:
- 			return File{}, fmt.Errorf("its volume %q names two sources of %s: %s and %s", configVolume, file, sources[0].object, sources[1].object)
+ 			return File{}, fmt.Errorf("its volume %q names two sources of %s: %s and %s", volume, file, sources[0].object, sources[1].object)
  		case sources[0].text == "":
  			return File{}, fmt.Errorf("%s holds an empty %s", sources[0].object, file)

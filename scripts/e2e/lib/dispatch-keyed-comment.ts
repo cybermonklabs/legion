@@ -6,7 +6,7 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_REPLAYED_HEADER,
 } from "../../../packages/contracts/src/dispatch-api";
-import { everyRow } from "../../../packages/contracts/src/every-row";
+import { everyRow, type ListPage } from "../../../packages/contracts/src/whole-list";
 
 const USAGE =
   "usage: bun scripts/e2e/lib/dispatch-keyed-comment.ts --url <dispatch> --bearer-file <file> --issue <KEY> [--session <id>] [--cli]";
@@ -243,17 +243,25 @@ async function postThroughCli(options: Options, body: string): Promise<void> {
 }
 
 async function countComments(options: Options, body: string): Promise<void> {
-  const listed = await everyRow(async (offset) => {
-    const page = new URL(
-      `/api/v2/issues/${encodeURIComponent(options.issue)}/comments?limit=200&offset=${offset}`,
-      options.url
-    );
-    const response = await fetch(page, { headers: { Authorization: `Bearer ${options.bearer}` } });
-    if (!response.ok) {
-      throw new CheckFailed(`listing ${options.issue}'s comments was answered ${response.status}`);
-    }
-    return (await response.json()) as { items: { body: string }[]; total: number };
-  });
+  const listed = await everyRow(
+    async ({ limit, offset }) => {
+      const page = new URL(
+        `/api/v2/issues/${encodeURIComponent(options.issue)}/comments?limit=${limit}&offset=${offset}`,
+        options.url
+      );
+      const response = await fetch(page, {
+        headers: { Authorization: `Bearer ${options.bearer}` },
+      });
+      if (!response.ok) {
+        throw new CheckFailed(
+          `listing ${options.issue}'s comments was answered ${response.status}`
+        );
+      }
+      return (await response.json()) as ListPage<{ body: string; id: string }>;
+    },
+    ({ id }) => id,
+    `${options.issue}'s comments kept changing while they were read`
+  );
   const count = listed.filter((comment) => comment.body === body).length;
   write({ comments_with_body: count });
   if (count !== 1) {

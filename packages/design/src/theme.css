@@ -9,6 +9,8 @@
    layers are plain custom properties. */
 :root {
   --layer-rail-overlap: 1;
+  --layer-document-line: 14;
+  --layer-page-bar: 15;
   --layer-notice-under-list: 290;
   --layer-popup: 400;
   --layer-modal: 500;
@@ -398,9 +400,9 @@
 
 /* An app's touch floor can give every button a minimum size. A checkbox, switch or radio drawn as a
    button keeps its own box, as a native checkbox does, where its label is the target: the label
-   carries the 44 px target. A checkbox with a hidden label has the press area that its place gives
-   it. The rule is unlayered and more specific than a `button` floor, so it takes the floor's minimum
-   back wherever the floor is; outside such a label the button keeps the floor. */
+   carries the 44 px target. The rule is unlayered and more specific than a `button` floor, so it
+   takes the floor's minimum back wherever the floor is; outside such a label the button keeps the
+   floor. */
 label > button[data-design-checkbox],
 label:has(input[type="checkbox"]) button:is([role="checkbox"], [role="switch"]),
 label:has(input[type="radio"]) button[role="radio"],

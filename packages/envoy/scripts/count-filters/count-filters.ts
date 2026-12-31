@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { INBOX_THREAD_KINDS } from "@legion/contracts";
 import { SQL } from "bun";
 
-import { everyRow } from "../../../contracts/src/every-row";
+import { everyRow } from "../../../contracts/src/whole-list";
 import {
   type Body,
   type Op,
@@ -357,16 +357,20 @@ const threadKinds = [...INBOX_THREAD_KINDS];
 type ThreadsAnswer = Result<"/api/v2/me/threads", "get">;
 
 function unreadThreads(person: Person) {
-  return everyRow(async (offset) => {
-    const { items, total } = await call(
-      "get",
-      "/api/v2/me/threads",
-      { params: {}, query: { kind: threadKinds, limit: 200, offset } },
-      person
-    );
-    if (total === null) throw new Error("GET /api/v2/me/threads answered no total");
-    return { items, total };
-  });
+  return everyRow(
+    async (page) => {
+      const { items, total } = await call(
+        "get",
+        "/api/v2/me/threads",
+        { params: {}, query: { kind: threadKinds, ...page } },
+        person
+      );
+      if (total === null) throw new Error("GET /api/v2/me/threads answered no total");
+      return { items, total };
+    },
+    (row) => row.thread_id,
+    `${person.letter}'s unread threads kept changing while they were read`
+  );
 }
 
 async function seedThreads(person: Person): Promise<{ dismissed: string; unread: string }> {
@@ -505,14 +509,11 @@ async function readsOf(person: Person) {
       routeUrl("/api/v1/projects/{key}/asks/waiting-count", { key })
     ),
     projectInbox: await perProject((key) => routeUrl("/api/v1/inbox", {}, { project: key })),
-    replies: await attempt("read", `${person.letter}'s unread threads`, () =>
-      unreadThreads(person)
-    ),
     unreadCount: await read(
       person,
       routeUrl("/api/v2/me/threads", {}, { kind: threadKinds, limit: 1 })
     ),
-    waitingCount: await read(person, routeUrl("/api/v1/me/asks/waiting-count", {})),
+    waitingCount: await read(person, routeUrl("/api/v2/me/asks/waiting-count", {})),
   };
 }
 
@@ -542,6 +543,10 @@ const qIssuesOfX = await read(Q, routeUrl("/api/v2/projects/{key}/issues", { key
   );
 }
 
+const readReplies = (person: Person) =>
+  attempt("read", `${person.letter}'s unread threads`, () => unreadThreads(person));
+const replies = { P: await readReplies(P), Q: await readReplies(Q) };
+
 function bodyOf<T>(answer: Read, step: string, what: string): T {
   if (answer.status !== 200)
     fail(step, what, `${answer.request} answered ${answer.status} ${answer.text}`);
@@ -553,7 +558,7 @@ function bodyOf<T>(answer: Read, step: string, what: string): T {
 }
 
 type InboxAnswer = Result<"/api/v1/inbox", "get">;
-type CountAnswer = Result<"/api/v1/me/asks/waiting-count", "get">;
+type CountAnswer = Result<"/api/v2/me/asks/waiting-count", "get">;
 type SessionsAnswer = Result<"/api/v1/me/asks/by-session", "get">;
 
 interface SessionEntry {
@@ -647,11 +652,11 @@ for (const person of people) {
   );
 
   const unread = bodyOf<ThreadsAnswer>(mine.unreadCount, "1", `${person.letter}'s unread count`);
-  if (unread.total !== mine.replies.length) {
+  if (unread.total !== replies[person.letter].length) {
     fail(
       "1",
       `${person.letter}'s unread count`,
-      `the limit=1 read counts ${unread.total}, the whole read lists ${mine.replies.length}`
+      `the limit=1 read counts ${unread.total}, the whole read lists ${replies[person.letter].length}`
     );
   }
   pass(
@@ -738,7 +743,7 @@ for (const person of people) {
     `${person.letter}'s per-session read holds no entry of the answered ask's session or the closed issue's, and names the closed issue nowhere`
   );
 
-  const held = mine.replies.map((row) => row.thread_id);
+  const held = replies[person.letter].map((row) => row.thread_id);
   const dismissed = held.find((thread) => dismissedThreads.has(thread));
   if (dismissed !== undefined) {
     fail(

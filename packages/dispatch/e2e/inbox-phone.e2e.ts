@@ -20,6 +20,7 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
+  expectMarkSquare,
   headControls,
   inboxPane,
   inboxRow,
@@ -108,6 +109,15 @@ async function seedPhoneInbox(
   return { longFirstLine, longId: long.id, shortId: short.id, shortQuestion, thread };
 }
 
+async function expectOwnCheckBoxPresses(page: Page): Promise<void> {
+  const { bottom } = await edges(page.locator("[data-inbox-phone-bar]"));
+  const { top } = await edges(page.locator("[data-inbox-row]").first());
+  expect(top, "the first row begins where the bar ends").toBe(bottom);
+  const rows = await drawnIds(page);
+  expect(rows).toHaveLength(2);
+  for (const [at, id] of rows.entries()) await expectMarkSquare(page, id, `of row ${at + 1}`);
+}
+
 // If this test fails because it is brittle, delete it.
 test("on a phone the Inbox lists its first row and returns focus when Search closes @phone @phone-only", async ({
   browser,
@@ -156,7 +166,7 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
 });
 
 // SLOW(>=2s): two questions and a thread seeded, then four taps, each after the press audit.
-test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own @phone @phone-only", async ({
+test("the phone Inbox bar's Open navigation, Search, Close search and Options are 36 px, and each takes a tap in 44 px of its own, as does the check box of each row under it @phone @phone-only", async ({
   browser,
 }) => {
   await seedPhoneInbox();
@@ -164,6 +174,7 @@ test("the phone Inbox bar's Open navigation, Search, Close search and Options ar
   try {
     const page = await openPhoneInbox(alice, "/?type=question", 2);
     const bar = page.locator("[data-inbox-phone-bar]");
+    await expectOwnCheckBoxPresses(page);
     const tapAboveFace = async (name: string) => {
       const button = bar.getByRole("button", { exact: true, name });
       const face = await button.boundingBox();
@@ -187,8 +198,8 @@ test("the phone Inbox bar's Open navigation, Search, Close search and Options ar
   }
 });
 
-// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open.
-test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another", async ({
+// SLOW(>=2s): two questions and a thread seeded, then the bar read with the search closed and open, and a list without groups.
+test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search and Options are 28 px, and no press area covers another, nor the check box of a row right under the bar", async ({
   browser,
 }) => {
   await seedPhoneInbox();
@@ -215,6 +226,10 @@ test("by touch at 820 px the Inbox bar's Open navigation, Search, Close search a
     await bar.getByRole("button", { exact: true, name: "Inbox search" }).tap();
     await expect(inboxSearchBox(page)).toBeFocused();
     await expectOwnPresses(["Open navigation", "Close search", "Inbox options"]);
+
+    await page.goto("/?type=question&group=none");
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
+    await expectOwnCheckBoxPresses(page);
   } finally {
     await alice.close();
   }

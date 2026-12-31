@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { connect } from "@nats-io/transport-node";
 import { agentStreamControlSubject } from "../../../packages/contracts/src/agent-stream";
 import type { Envelope } from "../../../packages/contracts/src/envelope";
-import { everyRow } from "../../../packages/contracts/src/every-row";
+import { everyRow, type ListPage } from "../../../packages/contracts/src/whole-list";
 import { expect, PERSON, type Rig, sleep, until } from "./session-settings-common";
 
 const DELIVERY_REQUEST = { consumer: true, epoch: crypto.randomUUID() } as const;
@@ -52,17 +52,21 @@ export class Services {
   }
 
   thread(session: string, login = PERSON): Promise<StoredRead[]> {
-    return everyRow(async (offset) => {
-      const { body, status } = await this.#json(
-        `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/messages?limit=200&offset=${offset}`,
-        { headers: { "X-Dispatch-User": login } }
-      );
-      expect(
-        status === 200,
-        `GET the stored thread of ${session} answered ${status}: ${JSON.stringify(body)}`
-      );
-      return body as { items: StoredRead[]; total: number };
-    });
+    return everyRow(
+      async ({ limit, offset }) => {
+        const { body, status } = await this.#json(
+          `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/messages?limit=${limit}&offset=${offset}`,
+          { headers: { "X-Dispatch-User": login } }
+        );
+        expect(
+          status === 200,
+          `GET the stored thread of ${session} answered ${status}: ${JSON.stringify(body)}`
+        );
+        return body as ListPage<StoredRead>;
+      },
+      ({ id }) => id,
+      `the stored messages of ${session} kept changing while they were read`
+    );
   }
 
   async send(session: string, body: string, login: string): Promise<StoredMessage> {

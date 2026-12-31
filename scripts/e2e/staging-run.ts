@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { everyRow } from "../../packages/contracts/src/every-row";
+import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list";
 
 type Wire = {
   key: string;
@@ -27,6 +27,8 @@ type Wire = {
   document?: { artifact_id: string; version: number };
   tasks?: Wire[];
   steps?: Wire[];
+  items?: Wire[] | null;
+  total: number;
   holders?: Wire[];
   number: number;
   pull_request?: number;
@@ -345,15 +347,28 @@ async function readEvents(
   }
 }
 
+async function readSteps(api: (path: string) => Promise<Wire>, issue: string) {
+  const page = await api(`/api/v2/issues/${issue}/step-tasks?limit=200`);
+  if (!Number.isSafeInteger(page?.total)) throw new Error("invalid step task page");
+  const tasks = page.items ?? [];
+  if (page.total > tasks.length)
+    throw new Error(`${issue} has ${page.total} step tasks, more than one page holds`);
+  return { issue, tasks };
+}
+
 function readMessages(
-  api: (path: string) => Promise<{ items: Wire[]; total: number }>,
+  api: (path: string) => Promise<ListPage<Wire>>,
   session: string
 ): Promise<Wire[]> {
-  return everyRow((offset) => api(`/api/v2/agents/${session}/messages?limit=200&offset=${offset}`));
+  return everyRow(
+    ({ limit, offset }) =>
+      api(`/api/v2/agents/${session}/messages?limit=${limit}&offset=${offset}`),
+    ({ id }) => id,
+    `the messages of ${session} kept changing while they were read`
+  );
 }
 
 const routeNames = {
-  steps: "steps",
   handoffs: "handoffs",
   roles: "role-holders",
   results: "results",
@@ -371,8 +386,7 @@ export async function discover(
   reads: DiscoveryReads = { dispatch, github }
 ) {
   const repo = `repos/${target.repo}`;
-  const issuePath = `/api/v1/issues/${run.issue}`;
-  const steps = await reads.dispatch(target, dir, `${issuePath}/steps`);
+  const steps = await readSteps((path) => reads.dispatch(target, dir, path), run.issue);
   const refs = await reads.github<Wire[]>(
     target,
     `${repo}/git/matching-refs/heads/${encodeURIComponent(`legion/${run.issue}`)}`
@@ -389,7 +403,7 @@ export async function discover(
   }
   const candidates = new Set(run.pulls);
   const pulls = [...run.pulls];
-  for (const task of steps.tasks ?? []) {
+  for (const task of steps.tasks) {
     for (const step of task.steps ?? []) {
       if (step.repo === target.repo && step.pull_request && Number.isSafeInteger(step.pull_request))
         candidates.add(step.pull_request);
@@ -476,7 +490,7 @@ async function capture(
   });
   await get("issue.json", () => api(path));
   await get("events.json", () => readEvents((p) => dispatch<Wire[]>(target, dir, p), path));
-  const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
+  const steps = await get("steps.json", () => readSteps(api, run.issue));
   const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
   const handoffs = await get("handoffs.json", () =>
     dispatch<Wire[]>(target, dir, `${path}/${routeNames.handoffs}`)
@@ -556,7 +570,7 @@ async function capture(
   for (const session of sessions) {
     if (!idPattern.test(session)) continue;
     await get(`sessions/${session}-messages.json`, () =>
-      readMessages((p) => dispatch(target, dir, p), session)
+      readMessages((p) => dispatch<ListPage<Wire>>(target, dir, p), session)
     );
     const reader = env.STAGING_RUN_TRANSCRIPT_READER;
     if (reader?.startsWith("/")) {
@@ -840,14 +854,14 @@ async function main() {
             );
             if (result) break;
           } else if (v["until-plan"]) {
-            const steps = await api(`${path}/steps`);
-            result = steps.tasks?.find(
+            const steps = await readSteps(api, run.issue);
+            result = steps.tasks.find(
               (task) => task.document?.artifact_id && task.document.version > 0
             )?.document;
             if (result) break;
           } else if (v.completed || v.commit || v["fix-check"] || v["after-capture"]) {
-            const steps = await api(`${path}/steps`);
-            result = (steps.tasks ?? [])
+            const steps = await readSteps(api, run.issue);
+            result = steps.tasks
               .flatMap((task) => task.steps ?? [])
               .find(
                 (step) =>

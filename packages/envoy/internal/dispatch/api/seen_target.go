@@ -76,5 +76,5 @@ func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core
 	if id, named := access.CanonicalID(path.PathValue("id")); named {
 		return access.Hide(ctx, []string{id}, nil), nil
 	}
-	return access.Hide(ctx, nil, []string{path.PathValue("key")}), nil
+	return access.Hide(ctx, nil, []string{apiaccess.PathIssueKey(path)}), nil
 }

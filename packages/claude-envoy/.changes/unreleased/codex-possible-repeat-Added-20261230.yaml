@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  In Codex, a message that comes again after a crash, because nothing shows whether the agent had read
+  it, says in its last line that it may be a repeat.
+time: 2026-12-30T19:00:00Z
+custom:
+  Issue: INFRA-8612

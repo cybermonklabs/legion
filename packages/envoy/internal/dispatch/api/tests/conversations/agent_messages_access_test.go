@@ -20,6 +20,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
+func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps core.Deps) {
+	t.Helper()
+	testserver.MakeMessageProjectPrivate(t, deps)
+	apitest.CreateInteractionIssue(t, handler, "OPEN", "Public review", "Review in the open.")
+	apitest.SeedExec(t, deps.Store, "the marker of the filled session projects", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, deps.Store, "place s1 in OPEN", `insert into session_projects (session_id, project_key) values ('s1', 'OPEN')`)
+	apitest.SeedExec(t, deps.Store, "the listener's list of s1's projects", `insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, '[{"session_id":"s1","projects":["OPEN"]}]', now(), now() + interval '1 hour')`)
+}
+
 func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -40,7 +50,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	apitest.SeedExec(t, database, "a target-only root", `delete from message_deliveries where message_id = $1`, targeted.ID)
 	apitest.SeedExec(t, database, "a delivery-only root", `update messages set target = null where id = $1`, delivered.ID)
 	apitest.SeedExec(t, database, "the delivery-only root sorts first", `update messages set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
-	testserver.MakeMessageProjectPrivate(t, deps)
+	makeVaultPrivateBesideItsAgent(t, handler, deps)
 
 	for _, login := range []string{"alice", "bob"} {
 		t.Run(login, func(t *testing.T) {
@@ -71,7 +81,7 @@ func TestAgentMessageListKeepsDirectConversationsWithPrivateProjects(t *testing.
 	id := apitest.DecodeBody[model.Message](t, response).ID
 
 	assertAgentMessageList(t, handler, "bob", []string{id})
-	testserver.MakeMessageProjectPrivate(t, deps)
+	makeVaultPrivateBesideItsAgent(t, handler, deps)
 	for _, login := range []string{"alice", "bob"} {
 		assertAgentMessageList(t, handler, login, []string{id})
 		assertAgentMessagePage(t, handler, login, "?limit=1", 1, []string{id})
@@ -103,6 +113,10 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 	handler, _, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	issue := apitest.CreateInteractionIssue(t, handler, "VAULT", "Server review", "Review the server.")
 	testserver.SeedMember(t, deps.Store, deps, "bob", "full", "")
+	apitest.CreateInteractionIssue(t, handler, "YARD", "Yard review", "Review the yard.")
+	apitest.SeedExec(t, deps.Store, "a session that works for the public project", `insert into session_projects (session_id, project_key) values ('s1', 'YARD')`)
+	apitest.SeedExec(t, deps.Store, "its person, who reads no private project", `insert into session_owners (session_id, login) values ('s1', 'carol')`)
+	apitest.SeedExec(t, deps.Store, "the filled session pairs", `insert into session_projects_filled default values on conflict do nothing`)
 	var issueRoots []string
 	for _, login := range []string{"bob", "alice"} {
 		root := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{
@@ -115,6 +129,7 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
 		}
 	}
+	apitest.SeedExec(t, deps.Store, "no record that the session worked in the private project", `delete from session_projects where session_id = 's1' and project_key = 'VAULT'`)
 	testserver.MakeMessageProjectPrivate(t, deps)
 	t.Run("issue replies alone", func(t *testing.T) {
 		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
@@ -146,6 +161,11 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		for login, rootID := range roots {
 			assertAgentMessagePage(t, handler, login, "?unread=true", 1, []string{rootID})
 		}
+	})
+	apitest.SeedExec(t, deps.Store, "the session worked in the private project", `insert into session_projects (session_id, project_key) values ('s1', 'VAULT')`)
+	t.Run("with an agent of the private project", func(t *testing.T) {
+		assertAgentMessagePage(t, handler, "alice", "?unread=true", 1, []string{roots["alice"]})
+		assertAgentMessagePage(t, handler, "bob", "?unread=true", 0, nil)
 	})
 }
 

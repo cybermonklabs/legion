@@ -18,7 +18,7 @@ import quality_score
 from quality_run import read_saved_run, write_saved_run
 from quality_run_test import SearchHandler
 from quality_set import read_set
-from quality_set_test import ISSUE, ITEM, agent, data, header, held_out
+from quality_set_test import ISSUE, ITEM, agent, data, held_out
 
 MEASUREMENT = {"model": "synthetic-model", "deployment": "synthetic-deployment", "timeout_ms": 60000}
 
@@ -41,7 +41,8 @@ class CandidateMeasurementTest(unittest.TestCase):
         from quality_judge_test import OTHER_MODEL, PROMPT
         from quality_rerank import measurement_hook
         from quality_run import run_set
-        from quality_score_test import FixtureReads, answer
+        from quality_score_test import answer
+        from stand_in_dispatch import V2Reads, file_path, file_row
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         tuning = next(qid for n in range(30) if not held_out(qid := f"A{n:03d}"))
@@ -69,17 +70,17 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in run.lines], [tuning])
         self.assertEqual([row["id"] for row in run.lines[0]["results"]], ["ACME-2", "ACME-1"])
         write_saved_run(mixed, run.header, [*run.lines, answer(held, held_item)])
-        client = FixtureReads({
-            f"/api/v1/issues/{ISSUE}/artifacts": [
+        client = V2Reads({
+            f"/api/v2/issues/{ISSUE}/artifacts": [
                 {"kind": "doc", "name": "judge-prompt.md", "id": "rubric"},
-                {"kind": "file", "name": "set-v1.jsonl.gz", "slug": "set-v1-jsonl-gz", "versions": [{"number": 1}]},
+                file_row(ISSUE, "set-v1-jsonl-gz", name="set-v1.jsonl.gz"),
             ],
-            f"/api/v1/issues/{ISSUE}/artifacts/set-v1-jsonl-gz/versions/1": payload,
-            "/api/v1/artifacts/rubric/text": {"markdown": PROMPT},
-            "/api/v1/issues/INFRA-4896": {"children": []},
-            "/api/v1/issues/ACME-1": {"status": "todo", "title": "Parcel"},
-            "/api/v1/issues/ACME-2": {"status": "todo", "title": "Another parcel"},
-            "/api/v1/issues/ACME-99": {"status": "todo", "title": "Held out item"},
+            file_path(ISSUE, "set-v1-jsonl-gz"): payload,
+            "/api/v2/artifacts/rubric": {"markdown": PROMPT},
+            "/api/v2/issues/INFRA-4896": {"children": []},
+            "/api/v2/issues/ACME-1": {"status": "todo", "title": "Parcel"},
+            "/api/v2/issues/ACME-2": {"status": "todo", "title": "Another parcel"},
+            "/api/v2/issues/ACME-99": {"status": "todo", "title": "Held out item"},
         })
         second = "kimi-k3.1-pro"
         graded = []
@@ -470,7 +471,7 @@ class CandidateMeasurementTest(unittest.TestCase):
         self.assertEqual(set_path.read_bytes(), payload)
 
     def test_hook_runs_only_for_successful_nonempty_full_search(self):
-        from quality_run import run_set
+        from quality_run import RunRefused, run_set
 
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         qid = next(qid for n in range(1, 30) if not held_out(qid := f"A{n:03d}"))
@@ -490,7 +491,6 @@ class CandidateMeasurementTest(unittest.TestCase):
         failed_body = {"items": [hits[1]], "error": "PRIVATE_FAILED_SEARCH_BODY"}
         cases = (
             ("empty", "full", [(200, {"items": []})], [], []),
-            ("missing", "full", [(200, {})], [], []),
             ("keywords", "keywords_only", [(200, {"items": hits})], [], [0, 1]),
             ("failed", "full", [(503, failed_body), (503, failed_body)], [], []),
             ("retry", "full", [(503, failed_body), (200, {"items": hits})],
@@ -529,6 +529,14 @@ class CandidateMeasurementTest(unittest.TestCase):
                                  [("/api/v2/search-results", expected_query)] * len(answers))
                 self.assertEqual(server.answers, [])
                 self.assertNotIn(b"PRIVATE_FAILED_SEARCH_BODY", gzip.decompress(out.read_bytes()))
+        for body in ({}, {"items": None}, {"items": {}}):
+            with self.subTest(body=body), patch.dict(os.environ, no_proxy="127.0.0.1"):
+                server.answers = [(200, body)]
+                out = directory / "refused.gz"
+                with self.assertRaisesRegex(RunRefused, "search answered 200 without a list of items"):
+                    run_set(set_path, f"http://127.0.0.1:{server.server_port}", bearer, "full", 0, "candidate", out,
+                            limit=2, retry_wait_s=0, half="tuning", set_issue=ISSUE)
+                self.assertFalse(out.exists())
         self.assertEqual(set_path.read_bytes(), payload)
 
     def test_candidate_transport_errors_restore_order_without_recording_text(self):

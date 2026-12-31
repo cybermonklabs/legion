@@ -9,9 +9,9 @@
 @@ -347,6 +347,9 @@
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
- 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+ 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 +		if c.Call == in.CatchupStorageCalls[0].Call {
-+			b.service(holder(targets[c.Target].stream), ServingAccount, c.Call, catchupResponse(c))
++			b.service(holder(targets[c.Target]), ServingAccount, c.Call, catchupResponse(c))
 +		}
  	}
  

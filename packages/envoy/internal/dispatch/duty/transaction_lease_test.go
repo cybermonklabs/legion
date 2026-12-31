@@ -14,8 +14,9 @@ import (
 // queueing, LeaseHeld reads the lease as held, and so does Exclusive, whose pass does not run.
 // The commit gives it back, so the next try takes it.
 //
-// Negative control: a try that took a lease of the session (pg_try_advisory_lock, takeLease) would
-// keep it past the commit, and the read of LeaseHeld after the commit fails.
+// Negative control: a try that took a lease of the session (pg_try_advisory_lock,
+// advisorystore.LockDutyLease) would keep it past the commit, and the read of LeaseHeld after the
+// commit fails.
 func TestATransactionLeaseIsHeldUntilItsTransactionEnds(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

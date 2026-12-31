@@ -11,8 +11,8 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
-import { everyRow } from "../../packages/contracts/src/every-row";
 import { isAttachment, outage } from "../../packages/contracts/src/http-status";
+import { everyRow, type ListPage } from "../../packages/contracts/src/whole-list";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import { formatDispatchWarning } from "../../packages/envoy-client/src/dispatch-warning";
@@ -28,7 +28,6 @@ const GO_PACKAGE = "./internal/dispatch/pmdoc";
 const DEFAULT_RATE = 5;
 const IN_FLIGHT = 8;
 const ATTEMPTS = 5;
-const PAGE_ROWS = 200;
 const MIN_STORED_PARAGRAPH = 64;
 
 const GROUPS = [
@@ -147,11 +146,6 @@ function text(id: string, group: Group, markdown: unknown): StoredText[] {
 interface ApiComment {
   readonly id: string;
   readonly body?: string;
-}
-
-interface ApiPage<Row> {
-  readonly items: readonly Row[];
-  readonly total: number;
 }
 
 interface ApiMessageThread extends ApiComment {
@@ -298,14 +292,17 @@ async function get<T>(config: DispatchConfig, path: string, rate: Rate, spend: S
   throw new HttpError(0, `GET ${path}: ${ATTEMPTS} attempts failed: ${last}`);
 }
 
-function getEveryRow<Row>(
+function getEveryRow<Row extends { readonly id: string }>(
   config: DispatchConfig,
   path: string,
   rate: Rate,
   spend: Spend
 ): Promise<Row[]> {
-  return everyRow((offset) =>
-    get<ApiPage<Row>>(config, `${path}?limit=${PAGE_ROWS}&offset=${offset}`, rate, spend)
+  return everyRow(
+    ({ limit, offset }) =>
+      get<ListPage<Row>>(config, `${path}?limit=${limit}&offset=${offset}`, rate, spend),
+    ({ id }) => id,
+    `GET ${path}: the rows kept changing while they were read`
   );
 }
 
@@ -341,7 +338,7 @@ function projectUnits(project: string): Unit[] {
         try {
           const tree = await get<ApiComponentTree>(
             config,
-            `/api/v1/projects/${encoded}/architecture`,
+            `/api/v2/projects/${encoded}/architecture`,
             rate,
             spend
           );
@@ -1139,9 +1136,19 @@ async function main(options: RunOptions): Promise<number> {
     const projects =
       options.projects.length > 0
         ? options.projects
-        : (await get<{ key: string }[]>(config, "/api/v1/projects", rate, { requests: 0 })).map(
-            (project) => project.key
-          );
+        : (
+            await everyRow(
+              ({ limit, offset }) =>
+                get<ListPage<{ key: string }>>(
+                  config,
+                  `/api/v2/projects?limit=${limit}&offset=${offset}`,
+                  rate,
+                  { requests: 0 }
+                ),
+              (project) => project.key,
+              "The projects kept changing while they were read. Run the census again."
+            )
+          ).map((project) => project.key);
     console.error(`census: ${projects.length} projects into ${options.corpus}`);
     await readCorpus(config, corpus, projects, rate);
   }
