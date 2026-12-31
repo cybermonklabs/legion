@@ -4,6 +4,8 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,11 +15,31 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type relayTap struct {
+	roombus.Transport
+	relays chan roombus.Relay
+}
+
+func (relayTap) MaxPayload() int64 { return 8 << 20 }
+
+func (r relayTap) Publish(subject string, body []byte) error {
+	if !strings.HasSuffix(subject, "."+string(roombus.KindRelay)) {
+		return r.Transport.Publish(subject, body)
+	}
+	var relay roombus.Relay
+	if err := json.Unmarshal(body, &relay); err != nil {
+		return fmt.Errorf("decode the relay published on %s: %w", subject, err)
+	}
+	r.relays <- relay
+	return nil
+}
 
 func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 	t.Parallel()
@@ -45,6 +67,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		agentReplaces string
 		agentDeletes  bool
 		pageRetypes   string
+		relayed       bool
 		changed       bool
 		version       bool
 		named         bool
@@ -78,8 +101,16 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 		{name: "bold on the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedBold, changed: true, version: true, named: true},
 		{name: "the removal of the agent's words waits for them", order: behind, agentReplaces: "Second.", pageRetypes: awaitedRemoval, changed: true, version: true, named: true},
 		{name: "a text is typed again and the page sets a heading's id in one update", order: behind, agentReplaces: "Second.", pageRetypes: retypedWithID, changed: true, version: true, named: true},
+		{name: "the text that another page replaces is typed again", order: measuredBefore, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
+		{name: "the text that another page replaces is typed again", order: settled, agentReplaces: "Second.", pageRetypes: retyped, relayed: true, changed: true, version: true, named: true},
+		{name: "a text beside another page's is typed again", order: measuredAfter, agentReplaces: "First.", pageRetypes: retyped, relayed: true},
+		{name: "the page sets a heading's id and list labels by itself beside another page's edit", order: measuredBefore, agentReplaces: "Second.", pageRetypes: derived, relayed: true, changed: true},
 	} {
-		t.Run(c.name+", "+c.order, func(t *testing.T) {
+		arrives := ""
+		if c.relayed {
+			arrives = ", which arrives as a relay"
+		}
+		t.Run(c.name+", "+c.order+arrives, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			database := storetest.Open(t)
@@ -87,6 +118,8 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			page, gated := newGatedServiceInstance(t, database)
 			agent := newTestServiceOn(t, storetest.SecondProcess(t, database))
 			agent.settle = time.Hour
+			tap := relayTap{Transport: signalWireOf(database), relays: make(chan roombus.Relay, 64)}
+			agent.persistence.pgVersioned().roomBus = roombus.New(tap, agent.processID, roombus.Options{})
 			seedServiceText(t, page, document, "## Plan\n\nFirst.\n\nSecond.\n\n1. One\n2. Two\n")
 			settleCurrentGeneration(t, page, document)
 			bob := model.Actor{Kind: "user", ID: "bob"}
@@ -119,7 +152,15 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			agentWrites := func() {
 				t.Helper()
-				if _, err := joinedApplyOps(agent, document, []model.EditOp{agentsEdit}, agentVersionActor, nil); err != nil {
+				if c.relayed {
+					if err := agent.warmLiveDocument(ctx, document); err != nil {
+						t.Fatalf("open the other page's room: %v", err)
+					}
+					otherRoom := agent.srv.GetDoc(document)
+					if err := crdt.ApplyUpdateV1(otherRoom, transactedEdit(t, otherRoom, replaceRun(c.agentReplaces, agentsText)), "peer"); err != nil {
+						t.Fatalf("the other page's edit: %v", err)
+					}
+				} else if _, err := joinedApplyOps(agent, document, []model.EditOp{agentsEdit}, agentVersionActor, nil); err != nil {
 					t.Fatalf("the agent's edit: %v", err)
 				}
 				settleCurrentGeneration(t, agent, document)
@@ -163,6 +204,15 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			}
 			pageTakesIn := func() {
 				t.Helper()
+				if c.relayed {
+					relay := testwait.Receive(t, "the other process to relay its page's edit", tap.relays)
+					relay.Room = document
+					page.Relayed(ctx, relay)
+					if held := page.instanceOf(room).cursor.heldThrough(); held != stored {
+						t.Fatalf("the relay of updates %d to %d leaves the page's room at update %d, want %d without a catch-up", relay.First, relay.Head, held, stored)
+					}
+					return
+				}
 				if outcome, err := page.catchUpRoom(ctx, database.Pool, document, room); err != nil || outcome != catchUpApplied {
 					t.Fatalf("the page's process takes in the agent's edit: outcome %v (%v), want it applied", outcome, err)
 				}
