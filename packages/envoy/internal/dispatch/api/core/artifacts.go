@@ -122,7 +122,7 @@ type JsonArtifactUpload struct {
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
 	Precondition *model.EditPrecondition `json:"precondition"`
-	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload made at a count below the document's is refused 409; one naming a count above it, which no read printed, is refused 400 DELETE_COUNT_NOT_READ, or 409 EARLIER_PAGE_REFUSED from a page of an earlier build. Neither stores anything."`
+	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload over a document is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
 }
 
 type JsonAgentArtifactUpload struct {
@@ -1614,7 +1614,7 @@ type EditArtifactInput struct {
 	Summary      string                  `json:"summary"`
 	Precondition *model.EditPrecondition `json:"precondition"`
 	Actor        *model.Actor            `json:"actor"`
-	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch made at a count below the document's is refused 409; one naming a count above it, which no read printed, is refused 400 DELETE_COUNT_NOT_READ, or 409 EARLIER_PAGE_REFUSED from a page of an earlier build. Neither stores anything."`
+	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the batch was made at; absent is 0. A batch is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
 }
 
 type JsonMember struct {

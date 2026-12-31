@@ -16,7 +16,7 @@ import (
 
 type rebuildArtifactInput struct {
 	Markdown    *string `json:"markdown"`
-	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown made at a count below the document's is refused 409; markdown naming a count above it, which no read printed, is refused 400 DELETE_COUNT_NOT_READ, or 409 EARLIER_PAGE_REFUSED from a page of an earlier build. Neither stores anything. A rebuild with no markdown stores no caller's text and is not judged by it."`
+	DeleteCount *int64  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the supplied markdown was made at; absent is 0. Supplied markdown is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything. A rebuild with no markdown stores no caller's text and is not judged by it."`
 }
 
 func (s *Server) rebuildArtifact(w http.ResponseWriter, r *http.Request) {
