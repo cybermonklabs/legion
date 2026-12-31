@@ -4,8 +4,10 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
+  commentStateRequest,
+  isCapExceeded,
+  type SentRequest,
   type WriteBounds,
-  type WriteMethod,
 } from "../../api/client";
 import type { ReadHold } from "../../api/query-client";
 import type { Comment } from "../../api/types";
@@ -28,32 +30,21 @@ export interface CommentActionFailure {
 
 const decidedRefusals = new Set(["ALREADY_ACTIONED"]);
 
-const permanentRefusals = new Set([
-  "CAP_EXCEEDED",
-  "INVALID_ASK_BLOCK",
-  "INVALID_MARKDOWN",
-  "INVALID_OP",
-  "REQUEST_TOO_LARGE",
-]);
+const permanentRefusals = new Set(["INVALID_ASK_BLOCK", "INVALID_MARKDOWN", "INVALID_OP"]);
 
 function actionFailure(
   { id }: CommentActionInput,
-  action: { readonly error: Error; readonly method: WriteMethod | undefined }
-): CommentActionFailure {
-  if (apiErrorCodeIn(action.error, decidedRefusals)) {
-    return {
-      decided: true,
-      id,
-      message: "This suggestion was already decided.",
-      retryable: false,
-    };
+  action: Pick<SentRequest, "underKey"> & {
+    readonly error: Error;
+    readonly method: SentRequest["method"] | undefined;
   }
+): CommentActionFailure {
   return {
     id,
     message:
       stoppedNote(action, "this action", "saved") ??
       apiErrorMessage(action.error, "Could not save this action."),
-    retryable: !apiErrorCodeIn(action.error, permanentRefusals),
+    retryable: !isCapExceeded(action.error) && !apiErrorCodeIn(action.error, permanentRefusals),
   };
 }
 
@@ -91,6 +82,13 @@ const ACTION_LABELS: Record<CommentAction, string> = {
   resolve: "Comment resolved",
 };
 
+const REQUESTED_STATES = {
+  accept: "accepted",
+  reject: "rejected",
+  reopen: "open",
+  resolve: "resolved",
+} as const;
+
 function submitCommentAction({ id, kind }: CommentActionInput, bounds: WriteBounds) {
   if (kind === "accept") return api.acceptComment(id, bounds);
   if (kind === "reject") return api.rejectComment(id, bounds);
@@ -110,29 +108,44 @@ export function useCommentActionQueue<TContext = undefined>({
   const inFlight = useRef<CommentActionInput | undefined>(undefined);
   const queued = useRef(new Map<string, CommentAction>());
   const [queuedIds, setQueuedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [lostIds, setLostIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [notices, setNotices] = useState<ReadonlyMap<string, CommentActionFailure>>(
+    () => new Map()
+  );
+  const addNotice = (notice: CommentActionFailure) =>
+    setNotices((shown) => new Map(shown).set(notice.id, notice));
   const syncQueuedIds = () => setQueuedIds(new Set(queued.current.keys()));
   const action = useKeyedWrite<unknown, CommentActionInput, TContext>({
     inline: true,
     issue,
     label: ({ kind }) => ACTION_LABELS[kind],
     holds,
-    method: "PUT",
+    request: ({ id, kind }) => commentStateRequest(id, REQUESTED_STATES[kind]),
+    target: () => undefined,
     write: submitCommentAction,
     onError,
     onMutate,
     onSettled: async (answer, error, input) => {
-      if (error === null && input.kind === "accept" && lostAccept(answer))
-        setLostIds((ids) => new Set(ids).add(input.id));
-      if (error !== null) {
+      const decidedElsewhere = apiErrorCodeIn(error, decidedRefusals);
+      if (error !== null && !decidedElsewhere) {
         actionGuard.release();
         inFlight.current = undefined;
         queued.current.clear();
         syncQueuedIds();
         return;
       }
-      const reading = onSuccess?.(input);
-      if (reading !== undefined) await reading;
+      if (decidedElsewhere) {
+        addNotice({
+          decided: true,
+          id: input.id,
+          message: "This suggestion was already decided.",
+          retryable: false,
+        });
+      } else {
+        if (input.kind === "accept" && lostAccept(answer))
+          addNotice({ id: input.id, message: LOST_ACCEPT_WORDS, retryable: false });
+        const reading = onSuccess?.(input);
+        if (reading !== undefined) await reading;
+      }
       actionGuard.release();
       inFlight.current = undefined;
       const next = queued.current.entries().next();
@@ -154,28 +167,26 @@ export function useCommentActionQueue<TContext = undefined>({
   const pendingActionIds =
     activeId === undefined ? queuedIds : new Set<string>([activeId, ...queuedIds]);
   const stands = useRefusalOfSubject(action, ({ id, kind }) => {
-    if (apiErrorCodeIn(action.error, decidedRefusals)) return true;
+    if (apiErrorCodeIn(action.error, decidedRefusals)) return false;
     const comment = comments?.find((one) => one.id === id);
     return comment === undefined || !SETTLED[kind](comment);
   });
   const failedInput = stands ? action.variables : undefined;
-  const { error, method } = action;
+  const { error, method, underKey } = action;
   const actionFailures = useMemo(() => {
-    const failures = new Map<string, CommentActionFailure>();
-    for (const id of lostIds)
-      failures.set(id, { id, message: LOST_ACCEPT_WORDS, retryable: false });
+    const failures = new Map(notices);
     if (failedInput !== undefined && error !== null)
-      failures.set(failedInput.id, actionFailure(failedInput, { error, method }));
+      failures.set(failedInput.id, actionFailure(failedInput, { error, method, underKey }));
     return failures;
-  }, [error, failedInput, lostIds, method]);
-  const clearLost = () => {
-    if (lostIds.size > 0) setLostIds(new Set());
+  }, [error, failedInput, method, notices, underKey]);
+  const clearNotices = () => {
+    if (notices.size > 0) setNotices(new Map());
   };
 
   return {
     actionFailures,
     mutateItem: (input: CommentActionInput) => {
-      clearLost();
+      clearNotices();
       if (start(input)) return;
       const current = inFlight.current;
       if (current !== undefined && current.id === input.id && current.kind === input.kind) return;
@@ -184,7 +195,7 @@ export function useCommentActionQueue<TContext = undefined>({
     },
     pendingActionIds,
     retryItem: () => {
-      clearLost();
+      clearNotices();
       if (action.variables !== undefined) start(action.variables, action.retry);
     },
   };

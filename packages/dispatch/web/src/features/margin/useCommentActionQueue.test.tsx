@@ -1,13 +1,15 @@
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 
-import { realClock, tick } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, api, commentStateRequest, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { Comment } from "../../api/types";
+import type { Comment, CommentWithTrees } from "../../api/types";
+import { refusedByDispatch } from "../writes/keyed-write";
 import { LOST_ACCEPT_WORDS, useCommentActionQueue } from "./useCommentActionQueue";
 
 const KEY = ["comments", "CORE-1"];
@@ -101,6 +103,120 @@ test.each([
     }
   }
 );
+
+async function stoppedResolve() {
+  const client = new DispatchQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  let ending: Error = new NetworkError(
+    "/api/v2/comments/thread/state",
+    new TypeError("Failed to fetch")
+  );
+  const resolve = spyOn(api, "resolveComment").mockImplementation((id, bounds) => {
+    bounds.sent?.(commentStateRequest(id, "resolved"));
+    return Promise.reject(ending);
+  });
+  const onError = jest.fn<(error: Error) => void>();
+  const hook = renderHook(() => useCommentActionQueue({ comments: undefined, onError }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  act(() => hook.result.current.mutateItem({ id: "thread", kind: "resolve" }));
+  await stopTheLateWrite(client);
+  return {
+    failure: () => hook.result.current.actionFailures.get("thread"),
+    onError,
+    resolve,
+    retryAnswered: async (answer: Error) => {
+      ending = answer;
+      await act(async () => hook.result.current.retryItem());
+      await tick(1_000, 100);
+    },
+    unmount: () => {
+      hook.unmount();
+      client.clear();
+      resolve.mockRestore();
+    },
+  };
+}
+
+test("a Retry of a stopped Resolve goes under the first try's key, so the server's refusal of it is its verdict on both", async () => {
+  const stopped = await stoppedResolve();
+  try {
+    expect(refusedByDispatch(stopped.onError.mock.lastCall?.[0]), "the stop").toBe(false);
+    await stopped.retryAnswered(
+      new ApiError(409, { code: "ISSUE_CLOSED", error: "the issue is closed" })
+    );
+    expect(new Set(stopped.resolve.mock.calls.map(([, { key }]) => key)).size).toBe(1);
+    expect(stopped.failure()?.message).toBe("the issue is closed");
+    expect(refusedByDispatch(stopped.onError.mock.lastCall?.[0]), "the refused Retry").toBe(true);
+  } finally {
+    stopped.unmount();
+  }
+});
+
+test("a Retry of a stopped Resolve a day later sends nothing and says that the next one is a new write", async () => {
+  const stopped = await stoppedResolve();
+  try {
+    const sent = stopped.resolve.mock.calls.length;
+    await jump(IDEMPOTENCY_KEY_TTL_MS);
+    await stopped.retryAnswered(new ApiError(403, { code: "FORBIDDEN", error: "not your thread" }));
+    expect(stopped.resolve).toHaveBeenCalledTimes(sent);
+    expect(stopped.failure()).toEqual({
+      id: "thread",
+      message:
+        "Dispatch has not confirmed this action: it may have been saved. The first try is 24 hours old " +
+        "or more, so a Retry is a new write. It can be saved a second time if the first try was.",
+      retryable: true,
+    });
+  } finally {
+    stopped.unmount();
+  }
+});
+
+test("a Resolve of a suggestion somebody else decided keeps its notice, and the Resolve pressed on another thread meanwhile is sent", async () => {
+  const client = new DispatchQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const refused = Promise.withResolvers<CommentWithTrees>();
+  const resolve = spyOn(api, "resolveComment")
+    .mockReturnValueOnce(refused.promise)
+    .mockResolvedValue({} as CommentWithTrees);
+  const hook = renderHook(() => useCommentActionQueue({ comments: undefined, issue: "CORE-1" }), {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    ),
+  });
+  try {
+    await act(async () => hook.result.current.mutateItem({ id: "decided", kind: "resolve" }));
+    await act(async () => hook.result.current.mutateItem({ id: "other", kind: "resolve" }));
+    await tick(1_000, 100);
+    expect(resolve.mock.calls.map(([id]) => id)).toEqual(["decided"]);
+
+    await act(async () =>
+      refused.reject(
+        new ApiError(409, {
+          code: "ALREADY_ACTIONED",
+          error: "suggestion has already been actioned",
+        })
+      )
+    );
+    await tick(1_000, 100);
+    expect(resolve.mock.calls.map(([id]) => id)).toEqual(["decided", "other"]);
+    expect(hook.result.current.pendingActionIds.size).toBe(0);
+    expect([...hook.result.current.actionFailures.values()]).toEqual([
+      {
+        decided: true,
+        id: "decided",
+        message: "This suggestion was already decided.",
+        retryable: false,
+      },
+    ]);
+  } finally {
+    hook.unmount();
+    client.clear();
+    resolve.mockRestore();
+  }
+});
 
 test("an Accept the server answers with its new text lost says so for that comment, with no Retry, and an Accept that kept its text says nothing", async () => {
   const client = new DispatchQueryClient({

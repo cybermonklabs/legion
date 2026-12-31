@@ -1955,6 +1955,12 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/settings/delivery"],
     ["PUT", "/api/v1/settings/delivery"],
   ]);
+  expect(
+    stub.requests
+      .filter(({ path }) => path === "/api/v2/comments/comment-1/state")
+      .map(({ body }) => JSON.parse(body as string)),
+    "the states that resolveComment, acceptComment and rejectComment ask for"
+  ).toEqual([{ state: "resolved" }, { state: "accepted" }, { state: "rejected" }]);
 });
 
 test("listAgentStates names each session and role in a parameter of its own and answers the page's rows", async () => {

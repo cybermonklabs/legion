@@ -655,7 +655,10 @@ export function askUnsnoozeRequest(id: string) {
   return writeRequest("delete", "/api/v1/me/asks/{id}/snooze", { id });
 }
 
-function commentStateRequest(id: string, state: "open" | "resolved" | "accepted" | "rejected") {
+export function commentStateRequest(
+  id: string,
+  state: "open" | "resolved" | "accepted" | "rejected"
+) {
   return {
     ...writeRequest("put", "/api/v2/comments/{id}/state", { id }, { state }),
     underKey: true,

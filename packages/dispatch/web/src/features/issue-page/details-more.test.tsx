@@ -1765,40 +1765,46 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
 
 const REPLACED = { accepted: null, replace_with: "the drafts store" };
 
-test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
-  const suggestion = bobsComment("comment-7", {
-    anchor: HELD_ANCHOR,
-    suggestion: REPLACED,
-  });
-  const reread = Promise.withResolvers<Comment[]>();
-  const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
-  );
-  const facts = drawCommentFacts(suggestion);
-  try {
-    await facts.landed();
-    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
-    await screen.findByText("This suggestion was already decided.");
-    expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
-    expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
-    expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
-    expect(facts.control(CONTROL_LABELS.resolve)).toBeNull();
-    expect(facts.control(CONTROL_LABELS.pin)).toHaveFocus();
+test.each([
+  { control: CONTROL_LABELS.accept, name: "Accept", write: "acceptComment" },
+  { control: CONTROL_LABELS.resolve, name: "Resolve", write: "resolveComment" },
+] as const)(
+  "$name refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision",
+  async ({ control, write }) => {
+    const suggestion = bobsComment("comment-7", {
+      anchor: HELD_ANCHOR,
+      suggestion: REPLACED,
+    });
+    const reread = Promise.withResolvers<Comment[]>();
+    const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
+    const press = spyOn(api, write).mockRejectedValue(
+      new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
+    );
+    const facts = drawCommentFacts(suggestion);
+    try {
+      await facts.landed();
+      await userEvent.click(screen.getByRole("button", { name: control }));
+      await screen.findByText("This suggestion was already decided.");
+      expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
+      expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
+      expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
+      expect(facts.control(CONTROL_LABELS.resolve)).toBeNull();
+      expect(facts.control(CONTROL_LABELS.pin)).toHaveFocus();
 
-    const rejected = { ...suggestion, suggestion: { ...REPLACED, accepted: false } };
-    await act(async () => reread.resolve([{ ...rejected, resolved: true }]));
-    await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
-    facts.read({ ...rejected, resolved: false });
-    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
-    expect(listComments).toHaveBeenCalledTimes(1);
-    expect(acceptComment).toHaveBeenCalledTimes(1);
-  } finally {
-    facts.unmount();
-    listComments.mockRestore();
-    acceptComment.mockRestore();
+      const rejected = { ...suggestion, suggestion: { ...REPLACED, accepted: false } };
+      await act(async () => reread.resolve([{ ...rejected, resolved: true }]));
+      await waitFor(() => expect(facts.control(CONTROL_LABELS.reopen_thread)).not.toBeNull());
+      facts.read({ ...rejected, resolved: false });
+      expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
+      expect(listComments).toHaveBeenCalledTimes(1);
+      expect(press).toHaveBeenCalledTimes(1);
+    } finally {
+      facts.unmount();
+      listComments.mockRestore();
+      press.mockRestore();
+    }
   }
-});
+);
 
 test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
   const suggestion = bobsComment("comment-8", {
