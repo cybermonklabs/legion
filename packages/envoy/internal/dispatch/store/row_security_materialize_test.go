@@ -26,11 +26,11 @@ func TestJoinedRowSecurityMigrationsMatchTheRegistry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	landed, err := LandedCommitsMigration()
+	landed, err := LandedCommitsMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	requireRenderedMigrations(t, append(migrations, ItemValueLockMigration(), landed), *updateJoinedRowSecurity, "-update-joined-row-security")
+	requireRenderedMigrations(t, append(append(migrations, ItemValueLockMigration()), landed...), *updateJoinedRowSecurity, "-update-joined-row-security")
 }
 
 func TestRepositoryRowSecurityMigrationsMatchTheRegistry(t *testing.T) {

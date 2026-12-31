@@ -1107,7 +1107,6 @@ return null;
 end
 $$;
 revoke all on function public.check_results_row_security_propagate() from public;
-drop function public.branch_commits_row_security_propagate();
 create or replace function public.asks_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[]; passed bigint;
@@ -2596,6 +2595,51 @@ end
 $$;
 revoke all on function public.word_questions_row_security_stamp() from public;
 drop function public.refs_row_security_stamp();
+create or replace function public.question_owner_revisions_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.question_owner_revisions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+source_1_present boolean := false;
+source_fact_1_present boolean := false; source_fact_1_project text; source_fact_1_owner text; source_fact_1_parties text[];
+source_scalar_0 text;
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.artifact_id is distinct from old.artifact_id); copy_replacing := false; was_unfilled := old.project_key is null and old.owner is null; end if;
+t := new;
+source_scalar_0 := (case when t.artifact_id is not null and not exists (select from public.artifacts live where live.id = t.artifact_id) and exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id) then 'deployment' end)::text;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id)) then
+if (t.artifact_id) is not null then
+  if tg_op = 'INSERT' or replacing or copy_replacing or (new.artifact_id is distinct from old.artifact_id) then
+    perform 1 from public.artifacts p where (p.id = t.artifact_id) order by p.id for key share;
+  end if;
+  with source_rows as materialized (select p.owner, p.parties, p.subject_project from public.artifacts p where (p.id = t.artifact_id) order by p.id) select (select count(*) <> 0 from source_rows), coalesce(source_home_1.present, false), source_home_1.project, source_home_1.owner, source_home_1.parties into source_1_present, source_fact_1_present, source_fact_1_project, source_fact_1_owner, source_fact_1_parties from (values (0)) one left join lateral (select true as present, (p.subject_project)::text as project, (p.owner)::text as owner, (p.parties)::text[] as parties from source_rows p order by project limit 1) source_home_1 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key, case when home.project is null then home.owner end as key_owner, case when home.project is null then home.parties end as key_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, (source_fact_1_project)::text as project, (source_fact_1_owner)::text as owner, (source_fact_1_parties)::text[] as parties where source_fact_1_present union all select 2 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present or (t.artifact_id is not null and not (exists (select from public.question_document_removals removed where removed.artifact_id = t.artifact_id))) and not source_1_present union all select 3 as place, (null::text)::text as project, (source_scalar_0)::text as owner, (array(select distinct person from unnest(array[(source_scalar_0)::text]) person where person like 'person:%'))::text[] as parties ) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+new.owner := k.key_owner;
+new.parties := k.key_parties;
+return new;
+end
+$$;
+revoke all on function public.question_owner_revisions_row_security_stamp() from public;
 drop function public.pull_request_window_files_row_security_stamp();
 drop function public.pull_request_window_facts_row_security_stamp();
 drop function public.pull_request_window_checks_row_security_stamp();
@@ -2684,7 +2728,201 @@ drop function public.merge_bot_run_causes_row_security_stamp();
 drop function public.merge_bot_pull_request_claims_row_security_stamp();
 drop function public.merge_bot_outcomes_row_security_stamp();
 drop function public.merge_bot_merges_row_security_stamp();
+create or replace function public.issue_task_progress_rules_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_task_progress_rules%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.issue_task_progress_rules_row_security_stamp() from public;
+create or replace function public.issue_sessions_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_sessions%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.issue_key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.issue_sessions_row_security_stamp() from public;
 drop function public.issue_resolved_row_security_stamp();
+create or replace function public.issue_filings_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_filings%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+marked_nobody boolean := false;
+source_0_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_3_exists boolean := false;
+source_1_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_4_exists boolean := false;
+source_2_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
+source_fact_5_exists boolean := false;
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.filer_issue is distinct from old.filer_issue or new.root_key is distinct from old.root_key); copy_replacing := false; was_unfilled := (old.project_key is null) or old.target_project_keys is null; end if;
+t := new;
+marked_nobody := coalesce((nullif(t.filer_issue, '') is not null and not (exists (select from public.issues p where p.key = t.filer_issue)) or nullif(t.root_key, '') is not null and not (exists (select from public.issues p where p.key = t.root_key))), false);
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_0_present, source_fact_0_values, source_fact_3_exists;
+end if;
+end if;
+if true then
+if (nullif(t.filer_issue, '')) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = nullif(t.filer_issue, '')) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_1_present, source_fact_1_values, source_fact_4_exists;
+end if;
+end if;
+if true then
+if (nullif(t.root_key, '')) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = nullif(t.root_key, '')) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_2_present, source_fact_2_values, source_fact_5_exists;
+end if;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select null::text as project where false) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+    new.copied_owner_required := true;
+  else
+    new.copied_parties := '{}'::text[];
+    new.copied_owner_required := false;
+  end if;
+end if;
+t := new;
+select * into k from (select home.project as key_project_key, case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (t.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties ) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.issue_filings_row_security_stamp() from public;
+create or replace function public.issue_facts_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.issue_facts%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+marked_nobody boolean := false;
+source_0_present boolean := false;
+source_fact_0_values text[] := '{}'::text[];
+source_fact_2_exists boolean := false;
+source_1_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_3_exists boolean := false;
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.issue_key is distinct from old.issue_key or new.root_key is distinct from old.root_key); copy_replacing := false; was_unfilled := (old.project_key is null) or old.target_project_keys is null; end if;
+t := new;
+marked_nobody := coalesce((nullif(t.root_key, '') is not null and not (exists (select from public.issues p where p.key = t.root_key))), false);
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.issue_key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.issue_key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.issue_key) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_0_present, source_fact_0_values, source_fact_2_exists;
+end if;
+end if;
+if true then
+if (nullif(t.root_key, '')) is not null then
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = nullif(t.root_key, '')) order by p.key) select (select count(*) <> 0 from source_rows), array(select (p.project_key)::text from source_rows p), exists (select from source_rows p where p.project_key is null) into source_1_present, source_fact_1_values, source_fact_3_exists;
+end if;
+end if;
+if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
+  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select project from (select null::text as project where false) source where project <> '!') copied where project is not null and project <> '' order by project);
+  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
+end if;
+if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
+  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
+    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
+    new.copied_owner_required := true;
+  else
+    new.copied_parties := '{}'::text[];
+    new.copied_owner_required := false;
+  end if;
+end if;
+t := new;
+select * into k from (select home.project as key_project_key, case when (not (not source_fact_2_exists and not source_fact_3_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '!')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select '!'::text as project where (marked_nobody) union all select '!'::text as project where (t.issue_key is not null) and not source_0_present union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select null::text[] as parties where false union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties from (values (0)) one left join lateral (
+		select * from (select 0 as place, (t.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties ) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+new.target_project_keys := k.key_target_project_keys;
+new.target_owner_required := k.key_target_owner_required;
+new.target_parties := k.key_target_parties;
+return new;
+end
+$$;
+revoke all on function public.issue_facts_row_security_stamp() from public;
 drop function public.graph_tuples_row_security_stamp();
 drop function public.graph_nodes_row_security_stamp();
 create or replace function public.events_row_security_stamp() returns trigger
@@ -2974,6 +3212,37 @@ return new;
 end
 $$;
 revoke all on function public.events_row_security_stamp() from public;
+create or replace function public.embedding_issue_sources_row_security_stamp() returns trigger
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  t public.embedding_issue_sources%rowtype;
+  k record;
+  recorded_writer record;
+  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
+source_scan boolean;
+source_0_present boolean := false;
+source_fact_0_present boolean := false; source_fact_0_project text; source_fact_0_owner text; source_fact_0_parties text[];
+
+begin
+if tg_op = 'UPDATE' then replacing := (new.key is distinct from old.key); copy_replacing := false; was_unfilled := old.project_key is null; end if;
+t := new;
+t := new;
+if (true) or (tg_op = 'INSERT' or replacing) then
+if (t.key) is not null then
+  if tg_op = 'INSERT' or replacing then
+    perform 1 from public.issues p where (p.key = t.key) order by p.key for key share;
+  end if;
+  with source_rows as materialized (select p.project_key from public.issues p where (p.key = t.key) order by p.key) select (select count(*) <> 0 from source_rows), coalesce(source_home_0.present, false), source_home_0.project, source_home_0.owner, source_home_0.parties into source_0_present, source_fact_0_present, source_fact_0_project, source_fact_0_owner, source_fact_0_parties from (values (0)) one left join lateral (select true as present, (p.project_key)::text as project, (null::text)::text as owner, (null::text[])::text[] as parties from source_rows p order by project limit 1) source_home_0 on true;
+end if;
+end if;
+select * into k from (select home.project as key_project_key from (values (0)) one left join lateral (
+		select * from (select 0 as place, (source_fact_0_project)::text as project, (source_fact_0_owner)::text as owner, (source_fact_0_parties)::text[] as parties where source_fact_0_present union all select 1 as place, ('!')::text as project, (null::text)::text as owner, (null::text[])::text[] as parties where (t.key is not null) and not source_0_present) homes
+		order by homes.place, homes.project limit 1) home on true) expected;
+new.project_key := k.key_project_key;
+return new;
+end
+$$;
+revoke all on function public.embedding_issue_sources_row_security_stamp() from public;
 drop function public.deploys_row_security_stamp();
 drop function public.delivery_runs_row_security_stamp();
 drop function public.delivery_run_warnings_row_security_stamp();
@@ -2994,3 +3263,4 @@ drop function public.ci_check_map_heads_row_security_stamp();
 drop function public.branch_commits_row_security_stamp();
 drop function public.block_refs_row_security_stamp();
 drop function public.ask_block_refs_row_security_stamp();
+delete from public.schema_migrations where version = 20261230220013;

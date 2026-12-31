@@ -11,13 +11,14 @@ import (
 )
 
 const (
-	landedCommits        = "20261230220012_landed_commits"
-	landedCommitsVersion = 20261230220012
+	commitsOfDefaultBranch = "20261230220005_branch_commits_on_default_branch"
+	landedCommits          = "20261230220012_landed_commits"
+	landedCommitsVersion   = 20261230220012
 )
 
 const landedRowWait = 200 * time.Millisecond
 
-var landingTables = []string{"ci_workflow_runs", "delivery_runs", "merge_window_repositories", "repository_default_branches"}
+var landingTables = []string{"branch_commits", "ci_workflow_runs", "delivery_runs", "merge_window_repositories", "repository_default_branches"}
 
 var storedColumn = regexp.MustCompile(`\bt\.(\w+)`)
 
@@ -75,7 +76,7 @@ func marksOfDefaultBranchSQL(other string) string {
 `
 }
 
-// LandedCommitsMigration renders the marks of the commits that reach the default branch of their repository. A row that was
+// LandedCommitsMigrations renders the marks of the commits that reach the default branch of their repository. A row that was
 // stored before its commit had a pull request or stood on that branch counts as unread, and nothing else stamps it again
 // once the commit lands. settle_landed_commit does, and answers false where a write is still open that cannot have seen the
 // landing: such a write holds the shared lock that every stamp takes on its commit before it looks. The function only tries
@@ -84,18 +85,26 @@ func marksOfDefaultBranchSQL(other string) string {
 // landing waits for its row. It answers false as well where another write holds a row of the commit for longer than
 // landedRowWait, and while the name of the repository's default branch is being written: that write cannot see a commit
 // whose record is still open, and the record cannot see the new name.
-func LandedCommitsMigration() (RowSecurityMigration, error) {
+func LandedCommitsMigrations() ([]RowSecurityMigration, error) {
 	stamps, err := repositoryEventRegistry.stampLandedRowsSQL("v_landed")
 	if err != nil {
-		return RowSecurityMigration{}, err
+		return nil, err
 	}
-	return RowSecurityMigration{
+	return []RowSecurityMigration{{
+		Name: commitsOfDefaultBranch,
+		Up: `-- A commit keeps that it has reached the default branch. The triggers of the landed commits set it (20261230220012).
+set local lock_timeout = '500ms';
+alter table public.branch_commits add column on_default_branch boolean not null default false;
+` + readerColumnGrantsSQL("    grant select (on_default_branch) on public.branch_commits to dispatch_reader;\n"),
+		Down: `set local lock_timeout = '500ms';
+alter table public.branch_commits drop column on_default_branch;
+` + forgetsVersion(commitsOfDefaultBranch),
+	}, {
 		Name: landedCommits,
 		Up: `-- A row that knows only a commit counts as unread while Dispatch knows neither a pull request of the commit nor that it is on
 -- the default branch. Each way by which a commit gets there leaves a mark, and a worker then stamps the rows of the commit.
 set local lock_timeout = '500ms';
-` + lockAtOnce("access exclusive", []string{"branch_commits"}) + lockAtOnce("share row exclusive", landingTables) + `alter table public.branch_commits add column on_default_branch boolean not null default false;
-create table public.landed_commits (
+` + lockAtOnce("share row exclusive", landingTables) + `create table public.landed_commits (
     id bigint generated always as identity primary key,
     repo text not null,
     commit_sha text not null
@@ -105,8 +114,7 @@ alter table only public.landed_commits enable row level security;
 create policy dispatch_row_security on public.landed_commits to dispatch_app using (false) with check (false);
 create policy dispatch_other_roles on public.landed_commits using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 revoke all on public.landed_commits from public, dispatch_app, dispatch_row_limited;
-` + readerColumnGrantsSQL("    grant select (on_default_branch) on public.branch_commits to dispatch_reader;\n"+
-			"    grant select (id, repo, commit_sha) on public.landed_commits to dispatch_reader;\n") + `
+` + readerColumnGrantsSQL("    grant select (id, repo, commit_sha) on public.landed_commits to dispatch_reader;\n") + `
 create function public.landed_commits_notify() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
@@ -220,7 +228,7 @@ revoke all on function
 from public, dispatch_app, dispatch_row_limited;
 `,
 		Down: `set local lock_timeout = '500ms';
-` + lockAtOnce("access exclusive", append([]string{"branch_commits", "landed_commits"}, landingTables...)) + `drop trigger repository_default_branches_landed on public.repository_default_branches;
+` + lockAtOnce("access exclusive", append([]string{"landed_commits"}, landingTables...)) + `drop trigger repository_default_branches_landed on public.repository_default_branches;
 drop trigger merge_window_repositories_landed on public.merge_window_repositories;
 drop trigger delivery_runs_landed on public.delivery_runs;
 drop trigger ci_workflow_runs_landed on public.ci_workflow_runs;
@@ -234,8 +242,7 @@ drop function public.ci_workflow_runs_landed();
 drop function public.branch_commits_landed();
 drop function public.branch_commits_default();
 drop table public.landed_commits;
-alter table public.branch_commits drop column on_default_branch;
 drop function public.landed_commits_notify();
 ` + forgetsVersion(landedCommits),
-	}, nil
+	}}, nil
 }

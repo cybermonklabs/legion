@@ -515,7 +515,7 @@ func TestALandingThatFailsHoldsUpNoOther(t *testing.T) {
 // that opens the rows of the commit.
 func TestEveryRecordOfTheDefaultBranchLeavesAMark(t *testing.T) {
 	t.Parallel()
-	migration, err := LandedCommitsMigration()
+	migrations, err := LandedCommitsMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +528,7 @@ func TestEveryRecordOfTheDefaultBranchLeavesAMark(t *testing.T) {
 			records = append(records, name)
 		}
 	}
-	for _, trigger := range landingTrigger.FindAllStringSubmatch(migration.Up, -1) {
+	for _, trigger := range landingTrigger.FindAllStringSubmatch(migrations[len(migrations)-1].Up, -1) {
 		if trigger[1] != trigger[2] {
 			t.Errorf("the trigger %s_landed stands on %s", trigger[1], trigger[2])
 		}
