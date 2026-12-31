@@ -2678,6 +2678,50 @@ func TestCase_G2_AGapOutlivesAHoldThatNeverComesBack(t *testing.T) {
 	})
 }
 
+func TestCase_G1_AGapThatTheHostHasNotHeardOutlivesTheRead(t *testing.T) {
+	t.Parallel()
+	for name, ends := range map[string]func(t *testing.T, r *rig){
+		"the connection breaks": func(_ *testing.T, r *rig) { r.svc.lose(nil) },
+		"the rights change":     func(_ *testing.T, r *rig) { r.SetRights(rights("other")) },
+		"the role is lost and claimed again": func(t *testing.T, r *rig) {
+			r.svc.take(reviewer)
+			pushRaw(r, reviewer.Name, r.svc.nth(native.RoleCallVerbCatchup, reviewer, 1).Epoch)
+			after(5 * time.Second)
+			wantHeard(t, r, reviewer, nativeclient.WordHeld, nativeclient.WordLost)
+			tenureClaim(t, r, reviewer, true)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = nil
+				for _, text := range readingTexts(1, 16) {
+					r.svc.store(reviewer, text)
+				}
+				r.start(t)
+				after(2 * time.Second)
+				gap := time.Now()
+				r.svc.with(func() { r.svc.gaps[reviewer] = gap })
+				r.svc.push(reviewer)
+				after(2 * time.Second)
+				wantTexts(t, r, reviewer, readingTexts(1, 16)...)
+				ends(t, r)
+				after(5 * time.Second)
+				readingWantsGaps(t, r, reviewer)
+
+				hostAnswers(r, handles)
+				for _, g := range r.host.open(reviewer) {
+					r.host.answer(g, nativeclient.Handled)
+				}
+				after(5 * time.Minute)
+				readingWantsGaps(t, r, reviewer, gap)
+				readingUnread(t, r, reviewer, 0)
+			})
+		})
+	}
+}
+
 func TestCase_G1_TheGapOutlivesALossOfTheRole(t *testing.T) {
 	t.Parallel()
 	for name, first := range map[string]*nativeclient.Answer{"not now": &nativeclient.NotNow, "never": &nativeclient.Never} {
