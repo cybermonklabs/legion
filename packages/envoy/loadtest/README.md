@@ -207,6 +207,10 @@ It prepares only the seed dump whose SHA-256 `loadgen replay-creator-sql` accept
 On the cluster copy, `replay-prepare` does the same, each replay step keeps *replay-prepared.json*, and the report prints its changed-event count, or *Unrecorded* without one.
 It then resets from that template and replays every write of each selected issue within the chosen window, and writes the step tables; the source log holds writes alone, so any reads the replay adds are simulated.
 
+`cluster.sh prepare --seed-manifest` also takes a seed whose manifest says `creator_event_prepared`: its dump holds that preparation, and may hold several projects.
+It takes such a seed only where a *replay-\*.json* file beside this one names its `dump_sha256` and says the same of it.
+`loadgen` carries those files, so add a new seed's manifest here, run `bazel run //:gazelle`, and build the loadtest image from that commit.
+
 `stack.sh --help` gives the procedure to compare two Dispatch builds with replay, and `replay-get --from-dir` for parts you already have.
 After restoring the bundle, inspect the plan without sending load.
 The following uses the default root if `LOADTEST_ROOT` is unset:

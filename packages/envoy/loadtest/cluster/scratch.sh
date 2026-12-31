@@ -631,7 +631,7 @@ cmd_seed_carry() {
 }
 
 seed_check_opts() {
-  local cmd=$1 why
+  local cmd=$1 why unindexed
   SEED_MANIFEST=${OPT[seed-manifest]} SEED_ISSUE=${OPT[seed-issue]:-} SEED_WAIT=${OPT[seed-wait]:-60m}
   DUMP_SA=${OPT[restore-service-account]:-$RESTORE_SERVICE_ACCOUNT_DEFAULT} DUMP_JOBS=${OPT[jobs]:-4}
   [ -z "${OPT[dump-bucket]:-}${OPT[dump-prefix]:-}" ] ||
@@ -648,10 +648,37 @@ seed_check_opts() {
   [ -z "$why" ] || die "$cmd: $why"
   jq -e '.seed.bytes | type == "number" and . > 0' "$SEED_MANIFEST" >/dev/null 2>&1 ||
     die "$cmd: --seed-manifest '$SEED_MANIFEST' names no seed.bytes, the size of the dump the restore's pod holds"
+  jq -e '.seed.migration != null' "$SEED_MANIFEST" >/dev/null 2>&1 ||
+    die "$cmd: --seed-manifest '$SEED_MANIFEST' names no seed.migration, which the restored seed's is held to"
+  SEED_PREPARED=$(jq -r '.seed.creator_event_prepared == true' "$SEED_MANIFEST") && unindexed=$(jq -r '.seed.unindexed_documents // empty' "$SEED_MANIFEST") ||
+    die "$cmd: reading the seed of --seed-manifest '$SEED_MANIFEST' failed"
+  SEED_UNINDEXED_DOCUMENTS=${unindexed:-$SEED_UNINDEXED_DOCUMENTS}
   valid pod "$DUMP_SA" || die "$cmd: --restore-service-account '$DUMP_SA' is not a ServiceAccount name"
   [[ $DUMP_JOBS =~ ^[1-9][0-9]?$ ]] || die "$cmd: --jobs '$DUMP_JOBS' is not a whole number from 1 to 99: pg_restore's parallel jobs"
   [ "${OPT[multiple]:-1}" = 1 ] || die "$cmd: --multiple ${OPT[multiple]} with --seed-manifest: the seed is copied at multiple 1"
   OPT[multiple]=1
+}
+
+prepare_seed_known() {
+  local src=${LOADTEST_CLUSTER_LOADGEN:-} sha
+  prebuilt_valid LOADTEST_CLUSTER_LOADGEN prepare
+  sha=$(jq -r .seed.dump_sha256 "$SEED_MANIFEST") || die "prepare: reading the seed of --seed-manifest '$SEED_MANIFEST' failed"
+  [ -z "$IN_CLUSTER" ] || src=${src:-$INCLUSTER_LOADGEN}
+  SEED_CREATOR_SQL=$(
+    trap checker_tmp_remove EXIT
+    if [ -z "$src" ]; then
+      (umask 077 && mkdir -p -- "$CLUSTER_ROOT") && CHECKER_TMP=$(mktemp -d "$CLUSTER_ROOT/.checker.XXXXXX") ||
+        die "prepare: cannot create a scratch directory in $CLUSTER_ROOT"
+      src=$CHECKER_TMP/loadgen
+      (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$src" ./loadtest) >&2 || die "prepare: go build of loadgen failed, so nothing was created"
+    fi
+    if jq -e '.seed | has("creator_event_prepared") or has("unindexed_documents")' "$SEED_MANIFEST" >/dev/null; then
+      "$src" replay-seed-named -manifest "$SEED_MANIFEST" >&2 ||
+        die "prepare: the seed $sha of ${SEED_MANIFEST##*/} is not one that loadgen knows (loadgen replay-seed-named refuses it, above), so nothing was created"
+    fi
+    [ "$SEED_PREPARED" = true ] || "$src" replay-creator-sql -seed-dump-sha256 "$sha" ||
+      die "prepare: the seed $sha of ${SEED_MANIFEST##*/} is not the immutable fixture loadgen prepares (loadgen replay-creator-sql refuses it, above), so nothing was created"
+  ) || exit 1
 }
 
 cmd_prepare() {
@@ -703,7 +730,7 @@ cmd_prepare() {
     die "prepare: --graph-build-timeout '$PREPARE_GRAPH_BUILD_TIMEOUT' is not a whole number of s, m or h: the most the fill and each meaning-graph build may take"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
-  SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" PREPARE_SEED_FIXTURE=null
+  SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" SEED_PREPARED=false SEED_CREATOR_SQL="" PREPARE_SEED_FIXTURE=null
   if [ -n "${OPT[seed-manifest]:-}" ]; then
     seed_check_opts prepare
   else
@@ -716,6 +743,7 @@ cmd_prepare() {
   OPT[db-empty]=1
   HUB_CLAIM_GI=$HUB_CLAIM_FLOOR_GI HUB_CLAIM_WHY="; prepare replays no load, so each hub claim is the floor"
   scratch_up_check
+  [ -z "$SEED_MANIFEST" ] || prepare_seed_known
   RUN="" RUN_TAKEN="" SCRATCH_KEPT="" SCRATCH_KEPT_UNTIL=$delete_after SCRATCH_KEPT_WHAT="the prepared copy at ten times"
   trap scratch_kept_exit EXIT
   exit_on_signal
@@ -735,8 +763,6 @@ prepare_run() {
   scratch_step up "$started"
   started=$(utc_ms)
   if [ -n "$SEED_MANIFEST" ]; then
-    SEED_CREATOR_SQL=$(loadgen_local replay-creator-sql -seed-dump-sha256 "$(jq -r .seed.dump_sha256 "$SEED_MANIFEST")") ||
-      die "prepare: the seed $(jq -r .seed.dump_sha256 "$SEED_MANIFEST") of ${SEED_MANIFEST##*/} is not the immutable fixture loadgen prepares (loadgen replay-creator-sql refuses it, above), so nothing was restored"
     restore_seed_run "$SEED_MANIFEST" "$SEED_ISSUE" "$SEED_WAIT" "$DUMP_SA" "$DUMP_JOBS"
   else
     restore_run "$DUMP_BUCKET" "$DUMP_PREFIX" "$DUMP_SA" "$DUMP_JOBS"
@@ -859,15 +885,21 @@ prepare_seed_fixture() {
     restore_delete
     die "$what: the restored seed is at migration $before, the manifest says $want"
   }
-  PREPARE_SEED_FIXTURE=$(prepare_seed_sql "$SEED_CREATOR_SQL") || {
-    restore_delete
-    die "$what: loadgen replay-creator-sql's statement failed on the restored seed; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
-  }
-  jq -e --arg sha "$sha" '.ran == true and .seed_dump_sha256 == $sha and .project == "LINUX" and .person == "person-seed" and .events_changed == 1' \
-    <<<"$PREPARE_SEED_FIXTURE" >/dev/null 2>&1 || {
-    restore_delete
-    die "$what: the fixture preparation returned no verified changed-event record for the seed $sha: $PREPARE_SEED_FIXTURE"
-  }
+  if [ "$SEED_PREPARED" = true ]; then
+    note "$what: the manifest ${SEED_MANIFEST##*/} says that the seed's creator event is prepared, so loadgen replay-creator-sql's statement does not run"
+    # shellcheck disable=SC2016
+    PREPARE_SEED_FIXTURE=$(jq -cn --arg sha "$sha" '{ran: false, seed_dump_sha256: $sha, creator_event_prepared: true}')
+  else
+    PREPARE_SEED_FIXTURE=$(prepare_seed_sql "$SEED_CREATOR_SQL") || {
+      restore_delete
+      die "$what: loadgen replay-creator-sql's statement failed on the restored seed; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+    }
+    jq -e --arg sha "$sha" '.ran == true and .seed_dump_sha256 == $sha and .project == "LINUX" and .person == "person-seed" and .events_changed == 1' \
+      <<<"$PREPARE_SEED_FIXTURE" >/dev/null 2>&1 || {
+      restore_delete
+      die "$what: the fixture preparation returned no verified changed-event record for the seed $sha: $PREPARE_SEED_FIXTURE"
+    }
+  fi
   note "$what: $PREPARE_SEED_FIXTURE"
   replay_move_ids prepare prepare_seed_sql prepare_seed_sql
   restore_delete
