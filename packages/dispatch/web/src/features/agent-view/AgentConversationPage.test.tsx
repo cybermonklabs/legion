@@ -1567,6 +1567,7 @@ const CONNECTION_LABELS = [
   "Too many open views",
   "Not in the session list",
   "Reconnecting",
+  "The agent does not answer",
   "This session's conversation is unavailable",
 ];
 
@@ -6599,8 +6600,9 @@ test("an agent whose program hangs is shown as not answering, and as live once i
     agentState: {},
     messages: [],
     putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
   });
-  await screen.findByTestId("agent-thread-empty");
+  await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
   view.frame({ ...RUNNING_TURN, silent: true });
   expect(connectionStatus()).toEqual(["The agent does not answer"]);
   expect(screen.getByTestId("agent-thread-empty").textContent).toBe(SILENT_AGENT_TEXT);
