@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -1334,19 +1335,9 @@ func (flow *goFlow) storedValues(o origin, keys bool) originSet {
 	}
 	return flow.node(flowNode{what: nodeStored, key: base, index: index, pos: at}, func() originSet {
 		values := originSet{}
-		for _, w := range flow.writes {
-			if !w.elem {
-				continue
-			}
-			holds := false
-			for b := range flow.eval(w.base, nil) {
-				if key, _, ok := storeBase(b); ok && key == base {
-					holds = true
-					break
-				}
-			}
+		for _, i := range flow.storedWrites(storeKey(base)) {
+			w := flow.writes[i]
 			switch {
-			case !holds:
 			case w.value != nil && keys:
 				values.add(flow.eval(w.key, nil))
 			case w.value != nil:
@@ -1362,22 +1353,48 @@ func (flow *goFlow) storedValues(o origin, keys bool) originSet {
 }
 
 // storedBases gives the key of each list, map or outside input some element write writes into, as
-// storeKey gives it, so that storedValues reads the writes only for those.
+// storeKey gives it, so that storedValues reads the writes only for those; and the same key with
+// offset one more than the index in flow.writes of each element write that writes into it.
 func (flow *goFlow) storedBases() originSet {
 	return flow.node(flowNode{what: nodeStored, index: -1}, func() originSet {
 		bases := originSet{}
-		for _, w := range flow.writes {
+		for i, w := range flow.writes {
 			if !w.elem {
 				continue
 			}
 			for b := range flow.eval(w.base, nil) {
 				if key, _, ok := storeBase(b); ok {
-					bases[storeKey(key)] = struct{}{}
+					stored := storeKey(key)
+					bases[stored] = struct{}{}
+					stored.offset = i + 1
+					bases[stored] = struct{}{}
 				}
 			}
 		}
 		return bases
 	})
+}
+
+// storedWrites gives the index in flow.writes of each element write that writes into the key
+// storeKey gives, in order, as storedBases gives them. It reads storedBases, and builds its map again
+// each time that set grows.
+func (flow *goFlow) storedWrites(stored origin) []int {
+	set := flow.storedBases()
+	if len(set) != flow.storedSize {
+		flow.storedBy = map[origin][]int{}
+		for o := range set {
+			if o.offset > 0 {
+				key := o
+				key.offset = 0
+				flow.storedBy[key] = append(flow.storedBy[key], o.offset-1)
+			}
+		}
+		for _, writes := range flow.storedBy {
+			slices.Sort(writes)
+		}
+		flow.storedSize = len(set)
+	}
+	return flow.storedBy[stored]
 }
 
 // storeKey gives the origin that stands for a key storeBase gives, in storedBases.

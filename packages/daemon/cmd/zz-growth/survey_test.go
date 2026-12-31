@@ -69,7 +69,7 @@ type surveyRelease struct {
 }
 
 // surveyMain is main's tree when the survey was last updated.
-const surveyMain = "18898e5a2abd98354a235d6c9051afc3db0da955"
+const surveyMain = "92451087c514bb92c0cb676206800bc73ef78b21"
 
 // surveyWidenings prints and clears each place the instrumented widen replaced values at.
 func surveyWidenings(label string) {
@@ -93,7 +93,7 @@ func surveyWidenings(label string) {
 func TestSurveyGoSinks(t *testing.T) {
 	t.Chdir("../../../..")
 	for _, r := range []surveyRelease{
-		{tag: "refs/tags/legion-v45.1.0", control: true}, {tag: "refs/tags/legion-v45.0.0"}, {tag: "refs/tags/legion-v44.0.0"}, {tag: "refs/tags/legion-v43.3.0"}, {tag: "refs/tags/legion-v43.2.0"}, {tag: "refs/tags/legion-v43.1.1"}, {tag: surveyMain},
+		{tag: "refs/tags/legion-v45.3.0", control: true}, {tag: "refs/tags/legion-v45.2.0", control: true}, {tag: "refs/tags/legion-v45.1.0", control: true}, {tag: "refs/tags/legion-v45.0.0"}, {tag: "refs/tags/legion-v44.0.0"}, {tag: "refs/tags/legion-v43.3.0"}, {tag: "refs/tags/legion-v43.2.0"}, {tag: "refs/tags/legion-v43.1.1"}, {tag: surveyMain},
 		{tag: "refs/tags/legion-v43.1.0"}, {tag: "refs/tags/legion-v43.0.1"},
 		{tag: "refs/tags/legion-v43.0.0"}, {tag: "refs/tags/legion-v42.0.25"}, {tag: "refs/tags/legion-v42.0.24"}, {tag: "refs/tags/legion-v41.30.0"}, {tag: "refs/tags/legion-v41.29.0"},
 	} {

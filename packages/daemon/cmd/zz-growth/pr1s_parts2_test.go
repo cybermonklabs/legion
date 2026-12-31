@@ -7,8 +7,11 @@ import (
 	"go/ast"
 	"go/types"
 	"os"
+	"runtime"
+	"runtime/pprof"
 	"strings"
 	"testing"
+	"time"
 )
 
 // partTarget is an expression, by its text, inside a function of a file whose path ends in file.
@@ -55,7 +58,42 @@ var partTargets = []partTarget{
 // expression of partTargets with the place that makes it.
 func TestPR1sParts2(t *testing.T) {
 	t.Chdir("../../../..")
-	ref := "5e5f78677851c70c80f0eccbc45b2efb1aaf26f2"
+	go func() {
+		for i, at := range []time.Duration{4 * time.Minute, 8 * time.Minute, 14 * time.Minute} {
+			time.Sleep(time.Until(debugStarted.Add(at)))
+			f, err := os.Create(fmt.Sprintf("/tmp/cpu%d.prof", i+1))
+			if err != nil {
+				fmt.Printf("PROFERR %v\n", err)
+				return
+			}
+			if err := pprof.StartCPUProfile(f); err != nil {
+				fmt.Printf("PROFERR %v\n", err)
+				return
+			}
+			time.Sleep(45 * time.Second)
+			buf := make([]byte, 1<<24)
+			n := runtime.Stack(buf, true)
+			for _, block := range strings.Split(string(buf[:n]), "\n\n") {
+				if strings.Contains(block, "TestPR1sParts2") {
+					for _, line := range strings.Split(block, "\n") {
+						fmt.Printf("STACK%d %s\n", i+1, line)
+					}
+				}
+			}
+			pprof.StopCPUProfile()
+			f.Close()
+			os.WriteFile(fmt.Sprintf("/tmp/cpu%d.done", i+1), nil, 0o644)
+		}
+	}()
+	go func() {
+		for {
+			time.Sleep(10 * time.Second)
+			var m runtime.MemStats
+			runtime.ReadMemStats(&m)
+			fmt.Printf("MEM round=%d heap=%dMiB sys=%dMiB gc=%d goroutines=%d at %v\n", debugRoundNow.Load(), m.HeapAlloc>>20, m.Sys>>20, m.NumGC, runtime.NumGoroutine(), time.Since(debugStarted).Round(time.Second))
+		}
+	}()
+	ref := "0c57b675965561b91e42ff321f980efc17e5c50f"
 	sources, err := releaseSources(ref)
 	if err != nil {
 		t.Fatal(err)

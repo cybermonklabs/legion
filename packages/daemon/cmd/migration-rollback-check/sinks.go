@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -556,6 +557,8 @@ type goFlow struct {
 	writtenSize     int
 	otherNodes      map[ast.Node]bool
 	otherSize       int
+	storedBy        map[origin][]int
+	storedSize      int
 	empties         map[token.Pos]*ast.CompositeLit
 	zeroTypes       []typedAt
 	zeroFields      map[*types.Var]token.Pos
@@ -1958,7 +1961,9 @@ func (flow *goFlow) update(key flowNode) {
 		return
 	}
 	flow.reading = append(flow.reading, map[flowNode]int{})
-	got := flow.widen(key, flow.computes[key]())
+	// The bound comes first: a string it refuses is never held, so widen would read it as new again
+	// each time the node computes it.
+	got := flow.widen(key, boundMixed(flow.memo[key], flow.computes[key]()))
 	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
 	have := flow.memo[key]
@@ -1979,6 +1984,61 @@ func (flow *goFlow) update(key flowNode) {
 		flow.clock++
 		flow.grownAt[key] = flow.clock
 	}
+}
+
+// maxMixed bounds the strings built around outside inputs that one node holds.
+const maxMixed = 64
+
+// boundMixed gives the values a node takes of got, when it already holds have: past maxMixed
+// strings built around outside inputs, each further one is what text built around an outside input
+// is to a reader that needs its whole text, an unknown where each of its outside inputs comes from.
+// Prose a release builds from many fields of decoded or outside-set structs would otherwise give a
+// node a string for each combination of its pieces; the bound keeps the strings a command is built
+// from, which are few, and refuses the rest.
+func boundMixed(have, got originSet) originSet {
+	held := 0
+	for o := range have {
+		if o.kind == mixedOrigin {
+			held++
+		}
+	}
+	var fresh []origin
+	for o := range got {
+		if _, ok := have[o]; !ok && o.kind == mixedOrigin {
+			fresh = append(fresh, o)
+		}
+	}
+	if held+len(fresh) <= maxMixed {
+		return got
+	}
+	slices.SortFunc(fresh, func(a, b origin) int {
+		if c := cmp.Compare(len(a.text), len(b.text)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.text, b.text); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.pos, b.pos)
+	})
+	bounded := originSet{}
+	for o := range got {
+		if o.kind != mixedOrigin {
+			bounded[o] = struct{}{}
+		}
+	}
+	for o := range have {
+		if _, ok := got[o]; ok && o.kind == mixedOrigin {
+			bounded[o] = struct{}{}
+		}
+	}
+	for i, o := range fresh {
+		if held+i < maxMixed {
+			bounded[o] = struct{}{}
+			continue
+		}
+		bounded.add(unmixed(o))
+	}
+	return bounded
 }
 
 // chainValue is a string, or the strings of a list of strings in order, that widen follows.

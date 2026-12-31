@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -557,6 +559,8 @@ type goFlow struct {
 	writtenSize     int
 	otherNodes      map[ast.Node]bool
 	otherSize       int
+	storedBy        map[origin][]int
+	storedSize      int
 	empties         map[token.Pos]*ast.CompositeLit
 	zeroTypes       []typedAt
 	zeroFields      map[*types.Var]token.Pos
@@ -1960,7 +1964,9 @@ func (flow *goFlow) update(key flowNode) {
 		return
 	}
 	flow.reading = append(flow.reading, map[flowNode]int{})
-	got := flow.widen(key, flow.computes[key]())
+	// The bound comes first: a string it refuses is never held, so widen would read it as new again
+	// each time the node computes it.
+	got := flow.widen(key, boundMixed(flow.memo[key], flow.computes[key]()))
 	flow.reads[key] = flowReads{nodes: flow.reading[len(flow.reading)-1]}
 	flow.reading = flow.reading[:len(flow.reading)-1]
 	have := flow.memo[key]
@@ -1982,6 +1988,61 @@ func (flow *goFlow) update(key flowNode) {
 		flow.clock++
 		flow.grownAt[key] = flow.clock
 	}
+}
+
+// maxMixed bounds the strings built around outside inputs that one node holds.
+const maxMixed = 64
+
+// boundMixed gives the values a node takes of got, when it already holds have: past maxMixed
+// strings built around outside inputs, each further one is what text built around an outside input
+// is to a reader that needs its whole text, an unknown where each of its outside inputs comes from.
+// Prose a release builds from many fields of decoded or outside-set structs would otherwise give a
+// node a string for each combination of its pieces; the bound keeps the strings a command is built
+// from, which are few, and refuses the rest.
+func boundMixed(have, got originSet) originSet {
+	held := 0
+	for o := range have {
+		if o.kind == mixedOrigin {
+			held++
+		}
+	}
+	var fresh []origin
+	for o := range got {
+		if _, ok := have[o]; !ok && o.kind == mixedOrigin {
+			fresh = append(fresh, o)
+		}
+	}
+	if held+len(fresh) <= maxMixed {
+		return got
+	}
+	slices.SortFunc(fresh, func(a, b origin) int {
+		if c := cmp.Compare(len(a.text), len(b.text)); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.text, b.text); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.pos, b.pos)
+	})
+	bounded := originSet{}
+	for o := range got {
+		if o.kind != mixedOrigin {
+			bounded[o] = struct{}{}
+		}
+	}
+	for o := range have {
+		if _, ok := got[o]; ok && o.kind == mixedOrigin {
+			bounded[o] = struct{}{}
+		}
+	}
+	for i, o := range fresh {
+		if held+i < maxMixed {
+			bounded[o] = struct{}{}
+			continue
+		}
+		bounded.add(unmixed(o))
+	}
+	return bounded
 }
 
 // chainValue is a string, or the strings of a list of strings in order, that widen follows.
@@ -4791,6 +4852,8 @@ func DebugWidenings() {
 	}
 }
 
+var debugRoundNow atomic.Int64
+
 var (
 	debugStarted  = time.Now()
 	debugNew      = map[flowNode][]origin{}
@@ -4798,9 +4861,48 @@ var (
 	debugKinds    = map[originKind]int{}
 )
 
+var debugNotes int
+
 func debugNote(flow *goFlow, key flowNode, o origin) {
-	if flow.number < 24 {
-		return
+	debugNotes++
+	if debugNotes%200000 == 0 {
+		byWhat := map[uint8]int{}
+		type big struct {
+			k flowNode
+			n int
+		}
+		var top []big
+		for k, set := range flow.memo {
+			byWhat[k.what] += len(set)
+			if len(set) > 2000 {
+				top = append(top, big{k, len(set)})
+			}
+		}
+		slices.SortFunc(top, func(a, b big) int { return b.n - a.n })
+		if len(top) > 12 {
+			top = top[:12]
+		}
+		fmt.Printf("NOTES n=%d round=%d nodes=%d originsByWhat=%v newKinds=%v at %v\n", debugNotes, flow.number, len(flow.memo), byWhat, debugKinds, time.Since(debugStarted).Round(time.Second))
+		for _, b := range top {
+			var sample []string
+			i := 0
+			for o := range flow.memo[b.k] {
+				if i >= 3 {
+					break
+				}
+				i++
+				text := o.text
+				if len(text) > 80 {
+					text = text[:40] + "..." + text[len(text)-40:]
+				}
+				where := "-"
+				if o.pos.IsValid() {
+					where = flow.program.position(o.pos)
+				}
+				sample = append(sample, fmt.Sprintf("k%d:%q@%s loose=%v", o.kind, text, where, o.loose))
+			}
+			fmt.Printf("NOTEBIG what=%d key=%T at=%s idx=%d size=%d sample=%s\n", b.k.what, b.k.key, flow.program.position(b.k.pos), b.k.index, b.n, strings.Join(sample, " | "))
+		}
 	}
 	if len(debugNew[key]) < 3 {
 		debugNew[key] = append(debugNew[key], o)
@@ -4810,10 +4912,8 @@ func debugNote(flow *goFlow, key flowNode, o origin) {
 }
 
 func debugGrowth(flow *goFlow, round int) {
-	fmt.Printf("PHASE round %d growing=%d clock=%d frozen=%d at %v\n", round, len(flow.growing), flow.clock, len(flow.frozen), time.Since(debugStarted).Round(time.Millisecond))
-	if round < 24 {
-		return
-	}
+	debugRoundNow.Store(int64(round))
+	fmt.Printf("PHASE round %d growing=%d clock=%d frozen=%d memo=%d at %v\n", round, len(flow.growing), flow.clock, len(flow.frozen), len(flow.memo), time.Since(debugStarted).Round(time.Millisecond))
 	keys := slices.Collect(maps.Keys(debugNew))
 	slices.SortFunc(keys, func(a, b flowNode) int {
 		if c := strings.Compare(flow.program.position(a.pos), flow.program.position(b.pos)); c != 0 {
@@ -4826,7 +4926,7 @@ func debugGrowth(flow *goFlow, round int) {
 		byWhat[k.what]++
 	}
 	fmt.Printf("GROW round %d nodes=%d bywhat=%v newkinds=%v\n", round, len(keys), byWhat, debugKinds)
-	if round == 24 || round == 29 {
+	if round >= 1 && round <= 3 || round == 24 || round == 29 {
 		for i, k := range keys {
 			if i >= 500 {
 				break
