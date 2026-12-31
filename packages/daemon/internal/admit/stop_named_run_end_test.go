@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -113,8 +114,10 @@ func (r *ownerRig) admitReadChild(key string) {
 // open, the admission's OpenFlowRun inserts nothing, and the resumed child carries the stopped run.
 //
 // The setup is that of TestAResumedRootWorksOnAndCannotCloseWhileItsStoppedChildIsOpen, up to the
-// child admitted at generation 2: it brings the root to planning on an approved gate, where the
-// admission takes a child of the root and opens its flow run.
+// child admitted at generation 2: it opens the root's design gate on an approval, after which the
+// admission asks for a read of the root's tasks (the issue worker starts the root's selected work
+// from it; the admission starts no first phase of a root) and takes a child of the root that a read
+// binds to it, starting the child's architect and opening its flow run.
 func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) {
 	t.Parallel()
 	for _, route := range []struct {
@@ -133,6 +136,8 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
 			rig := seedStopTree(t, nil)
+			var reads []string
+			rig.admission.UseTaskReader(func(key string) { reads = append(reads, key) })
 			rig.mirrored = true
 			for key, parent := range map[string]string{ownerChild: ownerRoot, ownerSibling: ownerRoot, ownerGrandchild: ownerChild, ownerNephew: ownerSibling} {
 				seedMirrorChild(t, rig.pool, key, "in_progress", parent)
@@ -145,6 +150,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			rig.personMove(ownerRoot, "backlog", true)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			reads = nil
 			for _, step := range []struct {
 				id   string
 				fact intake.Fact
@@ -157,8 +163,9 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 				}
 			}
 			settleOwedPasses(t, rig.pool, rig.admission)
-			if root := issue(t, rig.pool, ownerRoot); root.Phase != phase.Planning {
-				t.Fatalf("premise: %s once its gate opened stands at %s, want planning", ownerRoot, root.Phase)
+			if root := issue(t, rig.pool, ownerRoot); root.Phase != phase.Admitted || !slices.Contains(reads, ownerRoot) {
+				t.Fatalf("premise: %s once its gate opened stands at %s with task reads %v, want it admitted with a read of its tasks asked",
+					ownerRoot, root.Phase, reads)
 			}
 			if run := namedStopRunByID(t, rig.pool, ownerChild, seeded); run.endedAt == nil {
 				t.Fatalf("premise: the root's stop left the seeded flow run %d of %s open", seeded, ownerChild)
@@ -168,7 +175,7 @@ func TestANamedChildsStopEndsItsFlowRunAndItsOwnTodoStartsANewOne(t *testing.T) 
 			rig.personMove(ownerChild, "todo", false)
 			settleOwedPasses(t, rig.pool, rig.admission)
 			rig.admitReadChild(ownerChild)
-			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Planning ||
+			if child := issue(t, rig.pool, ownerChild); child.StoppedBy != "" || child.Generation != 2 || child.Phase != phase.Admitted ||
 				!holdsSlot(t, rig.pool, ownerChild) {
 				t.Fatalf("premise: %s after its person's todo: %s at generation %d, stopped by %q, holding a slot %t; want it admitted at generation 2",
 					ownerChild, child.Phase, child.Generation, child.StoppedBy, holdsSlot(t, rig.pool, ownerChild))
