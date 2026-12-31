@@ -6,6 +6,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -575,6 +576,81 @@ func TestAnImportedFailingReportOfALiveConvertedMergerReturnsWorkOnlyForAFailedC
 	}
 }
 
+// TestAConvertedMergersNextAttemptIsAConvertedMergerToo imports a converted plan on the settlement
+// pull request at TaskWorkflowHead, as TestALiveConvertedMergerHoldsItsProducersWork does. The
+// merger's team then takes the merger's task again. The new attempt follows the imported attempt
+// through Previous, and it keeps the rules of a converted merger (ConvertedMerger).
+//
+// After a return: the required check "CI / Startup" fails, the live merger returns the
+// implementer's work, and the daemon ends the merger's launch. While the implementer's fix has a
+// live launch, the second merger's launch is refused, and its slot says so (launch_ready false):
+// two workers must not write to one branch. The fix then reports at a new head, where the check
+// passes, and the second merger launches there.
+//
+// After a release: the daemon closes the merger's task and opens it with the end proof of its
+// launch, and the second merger launches at the same head.
+//
+// In both, GitHub merges the pull request on its protected base, and Dispatch accepts the second
+// merger's report with the merge commit, as it accepts the first merger's.
+func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
+	t.Parallel()
+	const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, returned := range []bool{true, false} {
+		name := "after a release"
+		if returned {
+			name = "after a return"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			m, task := heldConvertedMerger(t, nil)
+			apitest.SeedExec(t, m.Database, "the protected default branch", `insert into merge_window_repositories
+				(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`,
+				apitest.SettlementRepo, strings.Repeat("b", 40))
+			head, merged := apitest.TaskWorkflowHead, m.work
+			var fix workflowstore.TaskAttempt
+			var fixBinding string
+			implementer := m.Worker(t, "session-converted-fix")
+			if returned {
+				m.publish("no", "fail", "failure")
+				m.requireHeldFailure(t)
+				receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "accept the converted merger's own return",
+					m.Submit(t, m.merger, m.binding, m.mergerWorker, m.returnFacts(t)), http.StatusOK))
+				fix = m.requireOneReturn(t, receipt.ID)
+				apitest.WantStatus(t, "the daemon ends the merger's launch 1 after its return", m.Call(t, http.MethodDelete,
+					"/runs/"+m.merger+"/launches/1", m.Daemon, nil), http.StatusOK)
+				head, merged = apitest.LifecycleNextHead, fix.ID
+				m.observeHead(t, head)
+				fixBinding = m.ConfirmAt(t, fix.ID, implementer, head)
+			} else {
+				m.closeAndOpenTask(t)
+			}
+			second := m.Take(t, task, m.Team)
+			if row := apitest.TaskAttemptIn(t, m.Workflow(t), second); row.Previous != m.merger {
+				t.Fatalf("the merger's second attempt %+v does not follow its imported attempt %s", row, m.merger)
+			}
+			worker := m.Worker(t, "session-second-merger")
+			if returned {
+				response, _ := m.LaunchAt(t, second, worker, head)
+				apitest.WantStatus(t, "the second merger's launch while the implementer's fix has a live launch", response, http.StatusConflict)
+				m.RequireLaunchReady(t, second, false)
+				m.ReportFor(t, fix.ID, fixBinding, implementer, report.Facts{Summary: "Repaired the startup banner", Commit: head, Body: "{}"})
+				m.publishHead(head, "yes", "", "success")
+			}
+			m.RequireLaunchReady(t, second, true)
+			binding := m.ConfirmAt(t, second, worker, head)
+			mergeTaskPull(t, m.TaskSettlementFixture, apitest.SettlementPull, head, merge)
+			receipt := m.ReportFor(t, second, binding, worker, report.Facts{Summary: "GitHub merged the converted work.", Commit: head,
+				PullRequest: &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, MergeCommit: merge}})
+			w := m.Workflow(t)
+			if kept := apitest.TaskAttemptIn(t, w, second); kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
+				!apitest.TaskAttemptIn(t, w, merged).Delivered {
+				t.Fatalf("the second merger's report %s left it %+v and the merged work %+v; want its pass standing and the work delivered",
+					receipt.ID, kept, apitest.TaskAttemptIn(t, w, merged))
+			}
+		})
+	}
+}
+
 // TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest imports a converted plan on the
 // settlement pull request at TaskWorkflowHead: an implementer whose pass at that head binds the
 // pull request, and a converted merger with live launch 1 there. GitHub merges the pull request on
@@ -708,4 +784,14 @@ func (m boundMergerFixture) requireOneFixStarted(t *testing.T) {
 		t.Fatalf("the failed check returned the merged work as %+v with CI failures %+v; want one fix of startup at %s from %s",
 			returned, w.CIFailures, apitest.TaskWorkflowHead, m.work)
 	}
+}
+
+func (m boundMergerFixture) closeAndOpenTask(t *testing.T) {
+	t.Helper()
+	task := "/tasks/" + url.PathEscape(apitest.TaskAttemptIn(t, m.Workflow(t), m.merger).TaskKey)
+	closed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "the daemon closes the merger's task while its launch is live",
+		m.Call(t, http.MethodPost, task+"/release/close", m.Daemon, report.TaskCloseInput{TeamRun: m.Team, Attempt: m.merger}), http.StatusOK))
+	apitest.WantStatus(t, "the daemon opens the merger's task with the end proof of its launch 1", m.Call(t, http.MethodPost,
+		task+"/release/open", m.Daemon, report.TaskOpenInput{TeamRun: m.Team, ReleaseID: closed.ReleaseID,
+			Ended: []report.LaunchEnd{{Attempt: m.merger, Number: 1, BindingID: m.binding}}}), http.StatusOK)
 }
