@@ -55,6 +55,7 @@ type keeping struct {
 	kindRemoveFailed map[string]struct{}
 	unkeptHeld       map[string]cachedPerson
 	unkeptRelease    map[string]cachedPerson
+	pendingRelease   map[string]cachedPerson
 	unkeptProjects   map[accessKey]time.Time
 	unkeptMissing    map[string]time.Time
 	unkeptExists     map[string]time.Time
@@ -86,6 +87,7 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 		kindRemoveFailed: map[string]struct{}{},
 		unkeptHeld:       map[string]cachedPerson{},
 		unkeptRelease:    map[string]cachedPerson{},
+		pendingRelease:   map[string]cachedPerson{},
 		unkeptProjects:   map[accessKey]time.Time{},
 		unkeptMissing:    map[string]time.Time{},
 		unkeptExists:     map[string]time.Time{},
@@ -212,6 +214,11 @@ func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPer
 		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
 		return
 	}
+	c.mu.Lock()
+	if pending, ok := c.kept.pendingRelease[person]; !ok || answer.asOf.After(pending.asOf) {
+		c.kept.pendingRelease[person] = answer
+	}
+	c.mu.Unlock()
 	go func() {
 		defer c.kept.unstored.Release(1)
 		c.storePerson(ctx, person, answer, c.kept.keepInTurn)
@@ -309,6 +316,9 @@ func (k *keeping) settleLocked(person string, answer cachedPerson, kindWritten b
 	if answer.held == nil {
 		return
 	}
+	if pending, ok := k.pendingRelease[person]; ok && !pending.asOf.After(answer.asOf) {
+		delete(k.pendingRelease, person)
+	}
 	switch remembered, ok := k.unkeptHeld[person]; {
 	case err != nil && *answer.held && (!ok || answer.asOf.After(remembered.asOf)):
 		k.unkeptHeld[person] = answer
@@ -352,10 +362,9 @@ type KeptStanding struct {
 
 // KeptHold answers the hold kept for person, which a check reads while Dispatch cannot be asked.
 // It first tries again the save of each answer for person whose save failed. An unsaved held
-// answer at least as new as the row is answered held, with the save's failure (Unkept). An unsaved
-// release at least as new as a row that reads is answered as Dispatch gave it, not the row's older
-// hold, so a failed save does not refuse a released person until something asks Dispatch again;
-// its not-held deadline still bounds it (hold.Gate's notHeld).
+// answer at least as new as the row is answered held, with the save's failure (Unkept). A release
+// whose save is pending or failed is answered as Dispatch gave it while it is at least as new as
+// a readable row and newer than a remembered hold. Its not-held deadline still bounds it.
 func (c *Client) KeptHold(ctx context.Context, person string) (standing KeptStanding, found bool, err error) {
 	if c.kept == nil {
 		return KeptStanding{}, false, errKeepsNothing
@@ -363,20 +372,27 @@ func (c *Client) KeptHold(ctx context.Context, person string) (standing KeptStan
 	person = record.CanonicalLogin(person)
 	writeErr := c.keepHeldAgain(ctx, person)
 	_ = c.keepAgain(ctx, person, c.kept.unkeptRelease)
+	c.mu.Lock()
+	release, releaseUnkept := c.kept.unkeptRelease[person]
+	if pending, ok := c.kept.pendingRelease[person]; ok && (!releaseUnkept || pending.asOf.After(release.asOf)) {
+		release, releaseUnkept = pending, true
+	}
+	c.mu.Unlock()
 	row, found, readErr := c.kept.keeper.PersonStanding(ctx, person)
 	c.mu.Lock()
 	unkept, remembered := c.kept.unkeptHeld[person]
-	release, releaseUnkept := c.kept.unkeptRelease[person]
 	c.mu.Unlock()
+	releaseCurrent := releaseUnkept && readErr == nil && (!found || !release.asOf.Before(row.AsOf))
 	switch {
-	case remembered && (readErr != nil || !found || !unkept.asOf.Before(row.AsOf)):
+	case remembered && (readErr != nil || !found || !unkept.asOf.Before(row.AsOf)) &&
+		(!releaseCurrent || !unkept.asOf.Before(release.asOf)):
 		if writeErr == nil {
 			writeErr = errNotKeptYet
 		}
 		return KeptStanding{Standing: store.Standing{Held: true, AsOf: unkept.asOf}, Unkept: writeErr}, true, nil
 	case readErr != nil:
 		return KeptStanding{}, false, readErr
-	case releaseUnkept && (!found || !release.asOf.Before(row.AsOf)):
+	case releaseCurrent:
 		return KeptStanding{Standing: store.Standing{Held: false, AsOf: release.asOf, NotHeldUntil: deadline(release)}}, true, nil
 	}
 	return KeptStanding{Standing: row}, found, nil
