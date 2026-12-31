@@ -1,0 +1,13 @@
+--- a/packages/daemon/internal/admit/unjudged_parents.go
++++ b/packages/daemon/internal/admit/unjudged_parents.go
+@@ -38,7 +38,9 @@
+ 		switch {
+ 		case dispatch.NoRouteAtV2(read.err):
+ 			return childWaitJudgement{revision: issue.LastDispatchSeq, stepBased: true}, true
+-		case read.err == nil && read.revision >= issue.LastDispatchSeq:
++		case read.err != nil:
++			return childWaitJudgement{revision: issue.LastDispatchSeq}, true
++		case read.revision >= issue.LastDispatchSeq:
+ 			return childWaitJudgement{revision: read.revision, stepBased: read.positionalPlan}, true
+ 		}
+ 	}

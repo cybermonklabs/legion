@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/admit/unjudged_parents.go
++++ b/packages/daemon/internal/admit/unjudged_parents.go
+@@ -43,7 +43,7 @@
+ 		}
+ 	}
+ 	judged, found := remembered[issue.Key]
+-	return judged, found && judged.revision >= issue.LastDispatchSeq
++	return judged, found
+ }
+ 
+ func leavesChildWaitUnjudged(issue record.Issue, facts record.LineFacts, judged childWaitJudgement, known bool) bool {

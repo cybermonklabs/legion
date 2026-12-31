@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/admit/unjudged_parents.go
++++ b/packages/daemon/internal/admit/unjudged_parents.go
+@@ -91,7 +91,7 @@
+ 	rests := make([]parentRest, 0, len(a.unjudged))
+ 	for key, parent := range a.unjudged {
+ 		parent.tries++
+-		parent.resting = true
++		parent.resting = false
+ 		parent.rest++
+ 		wait := unjudgedRest(parent.tries)
+ 		capped := wait == unjudgedRestCap && !parent.capped

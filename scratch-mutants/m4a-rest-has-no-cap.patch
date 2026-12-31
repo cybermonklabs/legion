@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/admit/unjudged_parents.go
++++ b/packages/daemon/internal/admit/unjudged_parents.go
+@@ -84,7 +84,7 @@
+ }
+ 
+ func unjudgedRest(tries int) time.Duration {
+-	return min(unjudgedRestFirst<<min(tries-1, 20), unjudgedRestCap)
++	return unjudgedRestFirst << min(tries-1, 20)
+ }
+ 
+ func (a *Admission) restUnjudged() []parentRest {

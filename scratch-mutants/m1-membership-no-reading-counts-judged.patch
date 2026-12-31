@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/admit/unjudged_parents.go
++++ b/packages/daemon/internal/admit/unjudged_parents.go
+@@ -52,7 +52,7 @@
+ 	if issue.WaitsOnChildren() || !first && !started {
+ 		return false
+ 	}
+-	return !known || judged.stepBased && started
++	return known && judged.stepBased && started
+ }
+ 
+ func (a *Admission) rebuildUnjudged(set map[string]struct{}, judged map[string]childWaitJudgement) {
