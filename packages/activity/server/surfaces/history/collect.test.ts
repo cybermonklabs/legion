@@ -504,7 +504,7 @@ describe("readTree: pull requests", () => {
     expect(second.pulls.get(missing)?.node?.state).toBe("CLOSED");
   });
 
-  test("a merged or closed pull request comes from the cache; an open one is read again", async () => {
+  test("a merged pull request comes from the cache; an open or closed one is read again, since a closed one can reopen", async () => {
     const merged = "example-org/example-repo#21";
     const closed = "example-org/example-repo#22";
     const open = "example-org/example-repo#23";
@@ -528,7 +528,7 @@ describe("readTree: pull requests", () => {
       github: second.graphql,
       cacheDir: cache,
     });
-    expect(second.batches.flatMap((call) => call.ids)).toEqual([open]);
+    expect(second.batches.flatMap((call) => call.ids).sort()).toEqual([closed, open]);
     expect(read.pulls.get(merged)?.node?.state).toBe("MERGED");
     expect(read.pulls.get(closed)?.node?.state).toBe("CLOSED");
     expect(read.pulls.get(open)?.node?.state).toBe("OPEN");
@@ -569,11 +569,11 @@ describe("readTree: pull requests", () => {
     expect(oids(short)).toEqual(["push-0-0", "push-0-1", "push-1-0", "push-1-1"]);
   });
 
-  test("a closed pull request whose earlier pushes GitHub did not return is read again", async () => {
+  test("a merged pull request whose earlier pushes GitHub did not return is read again", async () => {
     const thrown = "example-org/example-repo#41";
     const empty = "example-org/example-repo#42";
     const records = world({ "EX-1": { pulls: [thrown, empty] } });
-    const onGitHub = { [thrown]: pullOnGitHub("MERGED", 2), [empty]: pullOnGitHub("CLOSED", 2) };
+    const onGitHub = { [thrown]: pullOnGitHub("MERGED", 2), [empty]: pullOnGitHub("MERGED", 2) };
     const cache = cacheDir();
     const read = (github: GitHubGraphql) =>
       readTree("EX-1", { dispatch: fakeDispatch(records).get, github, cacheDir: cache });

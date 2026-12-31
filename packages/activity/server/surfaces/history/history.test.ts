@@ -637,7 +637,7 @@ describe("assembleHistory", () => {
       {
         what: "Agent sessions without a claim",
         reason:
-          "2 of the 4 agent sessions that wrote to these issues claimed none of them, so the records tie them to no issue; they show on DEMO-1 itself, not attributed.",
+          "2 of the 4 agent sessions that wrote to these issues claimed none of them, so the records tie them to no issue.",
       }
     );
   });
@@ -887,5 +887,44 @@ describe("personName", () => {
   test("a person's address reads as their name", () => {
     expect(personName("avery.lee@example.test")).toBe("Avery Lee");
     expect(personName(null)).toBe(null);
+  });
+});
+
+describe("assembleHistory: pull requests read and not read", () => {
+  test("a pull request's waits count from when the issue named it, and one GitHub did not return counts apart, never as 0", () => {
+    const issues = new Map<string, IssueRecord>([
+      [
+        "DEMO-9",
+        issue("DEMO-9", {
+          pulls: [
+            { id: "acme/app#5", linkedAt: h(30) },
+            { id: "acme/app#6", linkedAt: h(10) },
+          ],
+        }),
+      ],
+    ]);
+    const pulls = new Map<string, PullRecord>([
+      ["acme/app#5", pull("acme/app#5", {})],
+      ["acme/app#6", parsePull("acme/app#6", null, "API rate limit exceeded")],
+    ]);
+    const history = assembleHistory({ root: "DEMO-9", issues, pulls, now: h(100), workHours: 2 });
+    const waits = history.rows
+      .flatMap((row) => row.waits)
+      .filter((w) => w.ref.label === "acme/app#5");
+    expect(waits.length).toBeGreaterThan(0);
+    expect(Math.min(...waits.map((w) => Date.parse(w.from)))).toBe(h(30));
+    const facts = Object.fromEntries(history.facts.map((fact) => [fact.id, fact]));
+    expect([facts.unmerged?.text, facts.unmerged?.value, facts.pullsUnread?.value]).toEqual([
+      "pull requests closed without merge, of the 1 read",
+      0,
+      1,
+    ]);
+    expect(
+      history.summary.some((line) =>
+        line.includes(
+          "0 of the 1 linked pull request read closed without merge, and 1 could not be read"
+        )
+      )
+    ).toBe(true);
   });
 });

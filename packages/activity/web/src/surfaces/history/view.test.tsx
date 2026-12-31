@@ -339,7 +339,9 @@ describe("HistoryView", () => {
 
   test("the legend names each wait the upper lane shows with no total, since one wait at a time hides the others, and the lower lane with its totals", () => {
     const history = fixture();
-    const shown = new Set(history.all.spans.map((span) => span.state));
+    const shown = new Set(
+      [history.all, ...history.rows].flatMap((row) => row.spans.map((span) => span.state))
+    );
     const totals = new Map<string, number>();
     for (const span of history.all.work)
       totals.set(
@@ -385,7 +387,7 @@ describe("HistoryView", () => {
       name: "What the records show",
     });
     expect(summary.querySelector("p.history-limits")?.textContent?.replace(/\s+/g, " ")).toBe(
-      "These records cannot tell whether an open question or pull request alone held the work up."
+      "These records cannot tell whether an open question or pull request alone held the work up. A pull request's waits count from when the issue first named it."
     );
     expect(unread.container.querySelector(".history-hours")?.textContent).toStartWith(
       "Agent working hours: Not read: "
@@ -670,5 +672,40 @@ describe("HistoryView", () => {
       console.error = original;
     }
     expect(errors.filter((text) => text.includes("same key"))).toEqual([]);
+  });
+});
+
+describe("HistoryView: red team fixes", () => {
+  test("the legend names a wait that shows only on an issue's row, not on the whole tree's", () => {
+    const history = fixture({ notes: notesFixture });
+    const onAll = new Set(history.all.spans.map((span) => span.state));
+    const missing = (["queue", "failed", "draft", "ci", "approved", "review"] as const).find(
+      (state) => !onAll.has(state)
+    );
+    if (!missing) throw new Error("The fixture's whole row shows every wait.");
+    const row = history.rows[0];
+    const span = row?.spans[0];
+    if (!row || !span) throw new Error("The fixture has no row span.");
+    row.spans = [...row.spans, { ...span, state: missing }];
+    const { container } = render(<HistoryView history={history} />);
+    const legend = within(container).getByRole("list", { name: /What the colours mean/ });
+    expect(legend.textContent).toContain(stateWord(missing));
+    expect(legend.textContent).toContain("a promised date that has passed");
+  });
+
+  test("Scope and the waits say when linked pull requests were not read, never a bare 0", () => {
+    const history = fixture();
+    const unread = history.facts.find((fact) => fact.id === "pullsUnread")?.value ?? 0;
+    expect(unread).toBeGreaterThan(0);
+    const { container } = render(<HistoryView history={history} />);
+    expect(container.textContent).toContain(`not read`);
+    const caption = [...container.querySelectorAll("figcaption")].find((item) =>
+      item.textContent?.startsWith("Pull requests closed without merge")
+    );
+    expect(caption?.textContent).toMatch(/of the \d+ read; \d+ not read$/);
+    const empty = render(<HistoryView history={{ ...history, waits: [] }} />);
+    expect(empty.container.textContent).toContain(
+      `No waits are recorded in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known.`
+    );
   });
 });

@@ -199,7 +199,7 @@ describe("pullWaits", () => {
     ]);
   });
 
-  test("a failed run that ends after the next push started waits on nothing", () => {
+  test("a run counts only until the next push, and a failed run that ends after the next push started waits on nothing", () => {
     const record = pull({
       commits: {
         totalCount: 2,
@@ -209,8 +209,28 @@ describe("pullWaits", () => {
     const waits = pullWaits(record, ms(60));
     expect(
       waits.filter((item) => item.state === "ci").map((item) => [item.from, item.to, item.what])
-    ).toEqual([[ms(1), ms(30), "CI ran"]]);
+    ).toEqual([[ms(1), ms(25), "CI ran"]]);
     expect(waits.filter((item) => item.state === "failed")).toEqual([]);
+  });
+
+  test("a run that never started adds no CI time, and one still going stops at the next push", () => {
+    const queued = { ...suite(1, 1, null), status: "QUEUED" };
+    const stale = { ...suite(2, 900, "STALE"), status: "COMPLETED" };
+    const record = pull({
+      commits: {
+        totalCount: 3,
+        nodes: [
+          commit("a1", [queued, stale]),
+          commit("b2", [suite(10, 12, null)]),
+          commit("c3", [suite(40, 45, "SUCCESS")]),
+        ],
+      },
+    });
+    const waits = pullWaits(record, ms(60));
+    // b2's run is still going but stops at c3's push; touching runs join into one wait.
+    expect(waits.filter((item) => item.state === "ci").map((item) => [item.from, item.to])).toEqual(
+      [[ms(10), ms(45)]]
+    );
   });
 
   test("an approved pull request is approved and not merged until it merges or closes", () => {
@@ -557,5 +577,74 @@ describe("pullWork", () => {
       [ms(30), `${record.id} review`],
     ]);
     expect(pullWork(record).every((item) => item.ref.href === record.url)).toBe(true);
+  });
+});
+
+describe("pullWaits: red team and tester cases", () => {
+  const review = (minute: number, state: string, login: string, type = "User") => ({
+    __typename: "PullRequestReview",
+    submittedAt: t(minute),
+    state,
+    author: { __typename: type, login },
+  });
+  const reviewWaits = (record: PullRecord) =>
+    pullWaits(record, ms(60))
+      .filter((item) => item.state === "review")
+      .map((item) => [
+        item.state,
+        (item.from - ms(0)) / 60_000,
+        item.to === null ? null : (item.to - ms(0)) / 60_000,
+      ]);
+
+  test("a reviewer's word on a draft, then ready with no push: it waits for review from ready", () => {
+    const record = pull({
+      isDraft: false,
+      author: { login: "avery" },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [
+          { __typename: "ConvertToDraftEvent", createdAt: t(5) },
+          review(20, "CHANGES_REQUESTED", "kim"),
+          { __typename: "ReadyForReviewEvent", createdAt: t(40) },
+        ],
+      },
+    });
+    expect(reviewWaits(record).at(-1)).toEqual(["review", 40, null]);
+  });
+
+  test("a bot's review comment does not end the wait for review", () => {
+    const record = pull({
+      author: { login: "avery" },
+      timelineItems: {
+        pageInfo: { hasNextPage: false },
+        nodes: [review(10, "COMMENTED", "code-scanner", "Bot"), review(30, "APPROVED", "kim")],
+      },
+    });
+    expect(reviewWaits(record)).toEqual([["review", 0, 30]]);
+  });
+
+  test("with later events not read, reviews stop at the last event read and the rest is not known", () => {
+    const record = pull({
+      author: { login: "avery" },
+      timelineItems: {
+        pageInfo: { hasNextPage: true, endCursor: "c1" },
+        nodes: [
+          review(10, "COMMENTED", "kim", "User"),
+          { __typename: "ReadyForReviewEvent", createdAt: t(20) },
+        ],
+      },
+    });
+    const waits = pullWaits(record, ms(60));
+    expect(
+      waits
+        .filter((item) => item.state === "review")
+        .every((item) => item.to !== null && item.to <= ms(20))
+    ).toBe(true);
+    const unknown = waits.find((item) => item.state === "unknown");
+    expect([unknown?.from, unknown?.to, unknown?.reason]).toEqual([
+      ms(20),
+      null,
+      "GitHub returned the first 2 events of this pull request; reviews, drafts and merge queue entries after them are not read.",
+    ]);
   });
 });

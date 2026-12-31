@@ -20,7 +20,17 @@ async function readHistory(issue: string, signal: AbortSignal): Promise<History>
 }
 
 function Waits({ history }: { history: History }) {
-  if (history.waits.length === 0) return <p className="history-quiet">No waits are recorded.</p>;
+  if (history.waits.length === 0) {
+    const unread = history.facts.find((fact) => fact.id === "pullsUnread")?.value ?? 0;
+    return (
+      <p className="history-quiet">
+        No waits are recorded
+        {unread > 0
+          ? ` in what was read: ${unread} linked pull ${unread === 1 ? "request was" : "requests were"} not read, so their waits are not known.`
+          : "."}
+      </p>
+    );
+  }
   return (
     <ol className="history-waits">
       {history.waits.map((item) => (
@@ -101,6 +111,7 @@ export function HistoryView({ history }: { history: History }) {
         </p>
         <p className="history-limits">
           These records cannot tell whether an open question or pull request alone held the work up.
+          A pull request's waits count from when the issue first named it.
         </p>
       </section>
       <section className="history-waits-section" aria-label="The longest waits">

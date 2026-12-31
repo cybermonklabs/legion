@@ -13,7 +13,15 @@ import {
   type RawIssue,
   skippedEventTypes,
 } from "./dispatch";
-import { commitsQuery, type PullRecord, parsePull, pullQuery, withEarlierCommits } from "./github";
+import {
+  commitsQuery,
+  type PullRecord,
+  parsePull,
+  pullQuery,
+  timelineQuery,
+  withEarlierCommits,
+  withLaterTimeline,
+} from "./github";
 
 /** Reads one Dispatch API path, such as `/api/v1/issues/KEY`, and returns its JSON. */
 export type DispatchGet = (path: string) => Promise<unknown>;
@@ -47,6 +55,8 @@ export type ReadOptions = {
   batch?: number;
   /** The most extra pages of a hundred earlier pushes read for one pull request. */
   maxCommitPages?: number;
+  /** The most extra pages of a hundred later events read for one pull request. */
+  maxTimelinePages?: number;
   onProgress?: (words: string) => void;
 };
 
@@ -168,6 +178,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     maxIssues = 400,
     batch = 8,
     maxCommitPages = 10,
+    maxTimelinePages = 10,
     onProgress,
   } = options;
   await mkdir(cacheDir, { recursive: true, mode: 0o700 });
@@ -243,7 +254,8 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     onProgress?.(`Read the records of ${logs} of ${raws.size} issues of ${root}`);
   });
 
-  // Pull requests: cached when merged or closed; open ones read again.
+  // Pull requests: cached once merged; open and closed ones read again, since a closed one can
+  // reopen.
   const ids = [
     ...new Set([...issues.values()].flatMap((record) => record.pulls.map((link) => link.id))),
   ];
@@ -251,8 +263,16 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   const toRead: string[] = [];
   for (const id of ids) {
     const cached = await readJson<PullRecord>(join(cacheDir, `pull-${safe(id)}.json`));
-    // A record read before the author was asked for is read again once.
-    if (cached?.node && cached.node.state !== "OPEN" && cached.node.author !== undefined)
+    // A record read before the author, the kind of each reviewer (person or bot), or the cursor
+    // of its later events was asked for is read again once.
+    const timeline = cached?.node?.timelineItems;
+    if (
+      cached?.node &&
+      cached.node.state === "MERGED" &&
+      cached.node.author !== undefined &&
+      !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
+      !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined)
+    )
       pulls.set(id, cached);
     else toRead.push(id);
   }
@@ -299,6 +319,25 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
               record,
               commits as Parameters<typeof withEarlierCommits>[1]
             );
+          } catch {
+            answered = false;
+            break;
+          }
+        }
+        // Later events, a hundred at a time, up to `maxTimelinePages` more pages.
+        for (let page = 0; answered && page < maxTimelinePages; page++) {
+          const info = record.node?.timelineItems.pageInfo;
+          if (!info?.hasNextPage || !info.endCursor) break;
+          try {
+            const later = await github(timelineQuery(id, info.endCursor), owner);
+            const items = (
+              later.data?.repository as { pullRequest?: { timelineItems?: unknown } } | undefined
+            )?.pullRequest?.timelineItems;
+            if (!items) {
+              answered = false;
+              break;
+            }
+            record = withLaterTimeline(record, items as Parameters<typeof withLaterTimeline>[1]);
           } catch {
             answered = false;
             break;

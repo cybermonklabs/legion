@@ -265,7 +265,12 @@ export function assembleHistory({
     for (const link of record.pulls) {
       const found = pulls.get(link.id);
       if (!found) continue;
-      waits.push(...pullWaits(found, now, link.linkedAt));
+      // A pull request's waits count only from when the issue named it: before that, what it
+      // waited on was not this issue's.
+      for (const item of pullWaits(found, now, link.linkedAt)) {
+        const from = Math.max(item.from, link.linkedAt);
+        if (item.to === null || item.to > from) waits.push({ ...item, from });
+      }
       work.push(...pullWork(found));
       const end = pullEnd(found);
       if (end !== null && found.node) {
@@ -489,24 +494,39 @@ export function assembleHistory({
     .map((id) => pulls.get(id))
     .filter((found): found is PullRecord => found !== undefined);
   const linked = links.filter((found) => !notAPull(found.error));
-  const unmerged = linked.filter(
+  // A pull request GitHub did not return is not known to be merged or not: it counts apart.
+  const read = linked.filter((found) => found.node !== null);
+  const unread = linked.filter((found) => found.node === null);
+  const unmerged = read.filter(
     (found) => found.node !== null && found.node.mergedAt === null && found.node.closedAt !== null
   );
+  const refsOf = (items: readonly PullRecord[]) =>
+    items.map((found) => ({ label: found.id, href: found.url }));
   countFact(
     "pulls",
     `pull requests linked to it or the issues under it when read, ${readTime(now)}`,
     linked.length,
-    linked.map((found) => ({ label: found.id, href: found.url }))
+    refsOf(linked)
   );
   countFact(
     "unmerged",
-    "pull requests closed without merge",
+    unread.length > 0
+      ? `pull requests closed without merge, of the ${read.length} read`
+      : "pull requests closed without merge",
     unmerged.length,
-    unmerged.map((found) => ({ label: found.id, href: found.url }))
+    refsOf(unmerged)
   );
-  if (unmerged.length > 0)
+  countFact(
+    "pullsUnread",
+    "linked pull requests GitHub did not return",
+    unread.length,
+    refsOf(unread)
+  );
+  if (unmerged.length > 0 || unread.length > 0)
     second.push(
-      `${unmerged.length} of the ${linked.length} pull ${linked.length === 1 ? "request" : "requests"} linked when read closed without merge`
+      unread.length === 0
+        ? `${unmerged.length} of the ${linked.length} pull ${linked.length === 1 ? "request" : "requests"} linked when read closed without merge`
+        : `${unmerged.length} of the ${read.length} linked pull ${read.length === 1 ? "request" : "requests"} read closed without merge, and ${unread.length} could not be read`
     );
   if (second.length > 0) summary.push(`${second.join("; ")}.`);
 
@@ -675,7 +695,7 @@ export function assembleHistory({
   countFact("sessions", "agent sessions wrote to it or the issues under it", timesOf.size, []);
   countFact(
     "sessionsUnattributed",
-    `agent sessions that claimed none of these issues; they show on ${top.key}'s own row, not attributed to an issue`,
+    "agent sessions that claimed none of these issues, so they are not attributed to an issue",
     unattributed.length,
     []
   );
@@ -804,7 +824,7 @@ export function assembleHistory({
         ? [
             {
               what: "Agent sessions without a claim",
-              reason: `${unattributed.length} of the ${timesOf.size} agent sessions that wrote to these issues claimed none of them, so the records tie them to no issue; they show on ${top.key} itself, not attributed.`,
+              reason: `${unattributed.length} of the ${timesOf.size} agent sessions that wrote to these issues claimed none of them, so the records tie them to no issue.`,
             },
           ]
         : []),

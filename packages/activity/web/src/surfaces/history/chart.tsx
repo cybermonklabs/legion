@@ -361,7 +361,10 @@ export function HistoryChart({
  * under it: the legend gives no total for them. The lower lane adds up, so it gives its totals.
  */
 export function Legend({ history }: { history: History }) {
-  const shown = new Set(history.all.spans.map((span) => span.state));
+  // Every row's waits: the whole tree's row shows one at a time, so some show only on a row.
+  const shown = new Set(
+    [history.all, ...history.rows].flatMap((row) => row.spans.map((span) => span.state))
+  );
   const totals = new Map<string, number>();
   for (const span of history.all.work)
     totals.set(
@@ -404,7 +407,7 @@ export function Legend({ history }: { history: History }) {
           Milestones: <span className="history-swatch history-milestone-key" /> under way{" "}
           <span className="history-swatch history-milestone-key history-milestone-late" /> after the
           first date promised for it <span className="history-promise-key history-promise-late" /> a
-          promised date
+          promised date that has passed
         </li>
       )}
     </ul>
@@ -448,7 +451,7 @@ export function Detail({ picked, history }: { picked: Picked | null; history: Hi
         <p>
           <strong>{milestone ? milestone.name : `The whole of ${history.issue.key}`}</strong>
           {milestone &&
-            `: started ${timeLabel(milestone.startedAt)}, ${milestone.doneAt ? `done ${timeLabel(milestone.doneAt)}` : "not done"}.`}{" "}
+            `: started ${timeLabel(milestone.startedAt)}, ${milestone.doneAt ? `done ${timeLabel(milestone.doneAt)} (a merge or a release record)` : "not done"}.`}{" "}
           {milestone?.ref && <Links refs={[milestone.ref]} />}
         </p>
         {promises.length === 0 ? (

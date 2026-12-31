@@ -8,15 +8,16 @@ const failed = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"]);
 const actionsApp = "github-actions";
 
 const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt updatedAt status conclusion app { slug } } } } }`;
-const fields = `number title url state isDraft createdAt mergedAt closedAt author { login }
-  commits(last: 100) { ${commitFields} }
-  timelineItems(first: 100, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_REVIEW, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]) {
-    pageInfo { hasNextPage }
+const timelineTypes = `itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_REVIEW, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
+const timelineFields = `pageInfo { hasNextPage endCursor }
     nodes { __typename
       ... on ReadyForReviewEvent { createdAt } ... on ConvertToDraftEvent { createdAt }
       ... on AddedToMergeQueueEvent { createdAt } ... on RemovedFromMergeQueueEvent { createdAt }
-      ... on PullRequestReview { submittedAt state author { login } }
-      ... on MergedEvent { createdAt } ... on ClosedEvent { createdAt } ... on ReopenedEvent { createdAt } } }`;
+      ... on PullRequestReview { submittedAt state author { __typename login } }
+      ... on MergedEvent { createdAt } ... on ClosedEvent { createdAt } ... on ReopenedEvent { createdAt } }`;
+const fields = `number title url state isDraft createdAt mergedAt closedAt author { login }
+  commits(last: 100) { ${commitFields} }
+  timelineItems(first: 100, ${timelineTypes}) { ${timelineFields} }`;
 
 /** One GraphQL query for several pull requests named `owner/repo#number`, each under an alias. */
 export function pullQuery(ids: readonly string[]) {
@@ -32,6 +33,27 @@ export function pullQuery(ids: readonly string[]) {
 export function commitsQuery(id: string, before: string) {
   const { owner, name, number } = splitPull(id);
   return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${number}) { commits(last: 100, before: ${JSON.stringify(before)}) { ${commitFields} } } } }`;
+}
+
+/** A query for the next hundred events of one pull request after `after`, a timeline cursor. */
+export function timelineQuery(id: string, after: string) {
+  const { owner, name, number } = splitPull(id);
+  return `query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${number}) { timelineItems(first: 100, after: ${JSON.stringify(after)}, ${timelineTypes}) { ${timelineFields} } } } }`;
+}
+
+/** The pull request with `page`, its later events, after the events already read. */
+export function withLaterTimeline(pull: PullRecord, page: PullNode["timelineItems"]): PullRecord {
+  if (!pull.node) return pull;
+  return {
+    ...pull,
+    node: {
+      ...pull.node,
+      timelineItems: {
+        pageInfo: page.pageInfo,
+        nodes: [...pull.node.timelineItems.nodes, ...page.nodes],
+      },
+    },
+  };
 }
 
 /** The pull request with `page`, its earlier pushes, before the pushes already read. */
@@ -68,7 +90,8 @@ type TimelineNode = {
   createdAt?: string;
   submittedAt?: string;
   state?: string;
-  author?: { login: string } | null;
+  /** `__typename` is absent in a record read before it was asked for. */
+  author?: { login: string; __typename?: string } | null;
 };
 type PullNode = {
   number: number;
@@ -86,7 +109,11 @@ type PullNode = {
     pageInfo?: { hasPreviousPage: boolean; startCursor: string | null };
     nodes: { commit: { oid: string; committedDate: string; checkSuites: { nodes: Suite[] } } }[];
   };
-  timelineItems: { pageInfo: { hasNextPage: boolean }; nodes: TimelineNode[] };
+  timelineItems: {
+    /** `endCursor` is absent in a record read before later events were asked for. */
+    pageInfo: { hasNextPage: boolean; endCursor?: string | null };
+    nodes: TimelineNode[];
+  };
 };
 
 export type PullRecord = {
@@ -219,10 +246,13 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     kind: "ready" | "draft" | "approved" | "changes" | "comment" | "push" | "failed";
   };
   const steps: Step[] = [];
-  // A comment is a reviewer's when GitHub names an author other than the pull request's; with
-  // no author read (an older record) no comment counts.
-  const reviewer = (login: string | undefined) =>
-    node.author !== undefined && (node.author === null || login !== node.author.login);
+  // A comment is a reviewer's when GitHub names an author other than the pull request's, and
+  // not a bot (a bot's comment, such as a code scanner's, is not a review); with no author read
+  // (an older record) no comment counts.
+  const reviewer = (author: TimelineNode["author"]) =>
+    node.author !== undefined &&
+    author?.__typename !== "Bot" &&
+    (node.author === null || author?.login !== node.author.login);
   for (const item of events) {
     if (item.__typename === "ReadyForReviewEvent")
       steps.push({ at: time(item.createdAt as string), kind: "ready" });
@@ -232,7 +262,7 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
       if (item.state === "APPROVED") steps.push({ at: time(item.submittedAt), kind: "approved" });
       if (item.state === "CHANGES_REQUESTED")
         steps.push({ at: time(item.submittedAt), kind: "changes" });
-      if (item.state === "COMMENTED" && reviewer(item.author?.login))
+      if (item.state === "COMMENTED" && reviewer(item.author))
         steps.push({ at: time(item.submittedAt), kind: "comment" });
     }
   }
@@ -282,6 +312,8 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
       draft = false;
       if (draftSince !== null) drafts.push({ from: draftSince, to: step.at });
       draftSince = null;
+      // Marking it ready is the author's answer to the reviewer's last word, as a push is.
+      if (phase === "author") phase = "review";
     } else if (step.kind === "draft") {
       draft = true;
       draftSince ??= step.at;
@@ -320,8 +352,9 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     }
   }
 
-  // CI: the Actions runs from start to end, overlapping runs as one wait; a failed run then waits
-  // for the next push, overlapping failures as one wait.
+  // CI: each Actions run from its start until it ended or the next push, whichever came first,
+  // overlapping runs as one wait; a run that never started (queued, or marked stale) adds no
+  // time. A failed run then waits for the next push, overlapping failures as one wait.
   if (truncated) {
     waits.push({
       ...make(
@@ -339,20 +372,21 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
   for (const [index, { commit }] of commits.entries()) {
     const nextPush = pushedAt[index + 1] ?? null;
     for (const item of commit.checkSuites.nodes) {
-      // A skipped run did not run.
+      // A skipped run did not run, nor did one that never started.
       if (item.app?.slug !== actionsApp || item.conclusion === "SKIPPED") continue;
+      if (item.conclusion === "STALE") continue;
+      if (item.status !== "COMPLETED" && item.status !== "IN_PROGRESS") continue;
       const from = time(item.createdAt);
-      if (item.status !== "COMPLETED") {
-        running.push({ from, to: end });
-        continue;
-      }
-      const to = time(item.updatedAt);
-      running.push({ from, to });
-      if (item.conclusion !== null && failed.has(item.conclusion)) {
+      const ended = item.status === "COMPLETED" ? time(item.updatedAt) : end;
+      const stops = [ended, nextPush].filter((value): value is number => value !== null);
+      const to = stops.length > 0 ? Math.min(...stops) : null;
+      if (to === null || to > from) running.push({ from, to });
+      if (item.status === "COMPLETED" && item.conclusion !== null && failed.has(item.conclusion)) {
         // It waits for a newer push only when none had started before the run ended.
+        const doneAt = time(item.updatedAt);
         const until = [nextPush, end].filter((value): value is number => value !== null);
         const stop = until.length > 0 ? Math.min(...until) : null;
-        if (stop === null || stop > to) failures.push({ from: to, to: stop });
+        if (stop === null || stop > doneAt) failures.push({ from: doneAt, to: stop });
       }
     }
   }
@@ -371,6 +405,31 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     }
   }
   if (entered !== null) waits.push(make("queue", entered, end, "In the merge queue"));
+
+  // With later events not read (GitHub returned only the first pages), what the pull request
+  // waited on after the last event read is not known: reviews, drafts and the merge queue stop
+  // there, and an unknown wait runs from there to its end. CI comes from the pushes and stays.
+  if (node.timelineItems.pageInfo.hasNextPage) {
+    const times = events.map((item) => time((item.submittedAt ?? item.createdAt) as string));
+    const cut = times.length > 0 ? Math.max(...times) : opened;
+    const fromEvents = new Set<Wait["state"]>(["review", "approved", "draft", "queue"]);
+    for (let index = waits.length - 1; index >= 0; index--) {
+      const item = waits[index] as Wait;
+      if (!fromEvents.has(item.state)) continue;
+      if (item.from >= cut) waits.splice(index, 1);
+      else if (item.to === null || item.to > cut) waits[index] = { ...item, to: cut };
+    }
+    if (end === null || cut < end)
+      waits.push(
+        make(
+          "unknown",
+          cut,
+          end,
+          `Reviews of ${pull.id}`,
+          `GitHub returned the first ${events.length} events of this pull request; reviews, drafts and merge queue entries after them are not read.`
+        )
+      );
+  }
 
   // A closed pull request waits on nothing until it reopens: each wait counts only while it was
   // open, and a run after its merge or close counts for nothing.

@@ -91,6 +91,10 @@ export function Scope({ history }: { history: History }) {
     ? Date.parse(history.issue.closedAt)
     : Date.parse(history.readAt);
   const { issues, spec, firstApproval, unmerged } = history.scope;
+  // A linked pull request GitHub did not return is not known to be merged or not: never a 0.
+  const factValue = (id: string) => history.facts.find((fact) => fact.id === id)?.value ?? 0;
+  const unread = factValue("pullsUnread");
+  const read = factValue("pulls") - unread;
   const lastIssues = issues.at(-1);
   const after = spec.filter((version) => version.afterApproval).length;
   const approvedAt = firstApproval ? Date.parse(firstApproval) : null;
@@ -171,6 +175,7 @@ export function Scope({ history }: { history: History }) {
       <figure>
         <figcaption>
           Pull requests closed without merge: <strong>{unmerged.length}</strong>
+          {unread > 0 && ` of the ${read} read; ${unread} not read`}
         </figcaption>
         <StepChart
           label={`Pull requests closed without merge over time: ${unmerged.length}`}

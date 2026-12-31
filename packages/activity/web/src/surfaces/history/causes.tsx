@@ -56,7 +56,7 @@ export function Causes({ history }: { history: History }) {
         </a>
         ). {causes.firstDueBasis} From the milestone history, read {timeLabel(causes.asOf)} (
         <a href={causes.source.href} target="_blank" rel="noreferrer">
-          the file
+          {causes.source.label}
         </a>
         ). Each period names the main work of its time; other work and waits ran beside it.
       </p>
