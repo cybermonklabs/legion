@@ -79,6 +79,8 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
+var OpenAPIRequiresAtACutForTest = openAPIRequiresAtACut
+
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp

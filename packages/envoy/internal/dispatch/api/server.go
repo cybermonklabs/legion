@@ -121,7 +121,7 @@ type DepsInput struct {
 	EnvoyToken string
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
-	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
+	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
 	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
@@ -525,9 +525,9 @@ type Background struct {
 	// with a Store and a metrics registry.
 	StartHorizonObserver func()
 	// StartSocketAccessRefresh starts the loop that asks, every socketAccessRefreshInterval while a
-	// live socket is open, whether anything is restricted, and if so has each socket read its reader
-	// again. It ends with the server's lifetime. Each process that serves live sockets calls it once,
-	// on a server registered with a Store.
+	// live socket is open, whether anything is restricted, and has each socket read its reader again
+	// if something is or was at the check before. It ends with the server's lifetime. Each process
+	// that serves live sockets calls it once, on a server registered with a Store.
 	StartSocketAccessRefresh func()
 }
 
@@ -1384,6 +1384,19 @@ func readOnlyRefusalFor(routes []core.ApiRoute) string {
 	return message + callerIntrospectionRefusalSuffix(routes)
 }
 
+func withoutAsOf(r *http.Request) *http.Request {
+	pairs := slices.DeleteFunc(strings.Split(r.URL.RawQuery, "&"), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		key, err := url.QueryUnescape(name)
+		return err == nil && key == core.AsOfParameter
+	})
+	target := *r.URL
+	target.RawQuery = strings.Join(pairs, "&")
+	r = r.WithContext(r.Context())
+	r.URL = &target
+	return r
+}
+
 func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	name := route.Method + " " + route.Pattern
 	absent := route.AbsentFields
@@ -1404,6 +1417,9 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		if credential != nil && credential.ReadOnly && !credential.Cut.IsZero() {
 			if answers {
+				if queryDecoded {
+					r = withoutAsOf(r)
+				}
 				serveAtCut(w, r, name, absent, asof.CutAt(credential.Cut), accesslog.CutFromToken, next)
 				return
 			}
@@ -1411,8 +1427,7 @@ func (s *server) asOfGate(route core.ApiRoute, next http.HandlerFunc) http.Handl
 			return
 		}
 		// A decoded row's decoder refuses a key its query does not declare, as_of among them, so
-		// the gate reads as_of only where the row answers it and its query declares it
-		// (asOfQuery): GET /api/v2/me/inbox (v2AsOf).
+		// the gate reads as_of only where the row answers it.
 		if queryDecoded && !answers {
 			next(w, r)
 			return

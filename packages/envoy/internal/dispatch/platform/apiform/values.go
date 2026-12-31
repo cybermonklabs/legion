@@ -4,6 +4,7 @@
 package apiform
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -118,10 +119,19 @@ func TriState[T any](raw json.RawMessage, null func() *T, parse func(json.RawMes
 // RefuseAtCut refuses a request at a past time that sends a parameter which the records of that time
 // cannot answer, and says why.
 func RefuseAtCut(r *http.Request, parameter, reason string) error {
-	if _, atCut := asof.CutFrom(r.Context()); !atCut || !r.URL.Query().Has(parameter) {
+	if _, atCut := asof.CutFrom(r.Context()); !atCut {
 		return nil
 	}
-	return apicode.Refuse(apicode.AsOfNotServed, "%s: %s; send the request with no %s", parameter, reason, parameter)
+	return RefuseFormAtCut(r.Context(), r.URL.Query().Has(parameter), parameter, reason)
+}
+
+// RefuseFormAtCut refuses a request at a past time that sends a form of a read, a parameter or one
+// value of it, which the records of that time cannot answer, and says why.
+func RefuseFormAtCut(ctx context.Context, sent bool, form, reason string) error {
+	if _, atCut := asof.CutFrom(ctx); !atCut || !sent {
+		return nil
+	}
+	return apicode.Refuse(apicode.AsOfNotServed, "%s: %s; send the request with no %s", form, reason, form)
 }
 
 // RefuseThreadPageAtCut is RefuseAtCut for a page of threads.

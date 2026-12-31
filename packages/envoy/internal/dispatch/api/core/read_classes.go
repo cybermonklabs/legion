@@ -118,17 +118,32 @@ const DocumentRetiredText = "A retired document answers as any other, with " + c
 const AsOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
 	"500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE where no file store is configured."
 
+const asOfTypelessVersionV2AtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
+
+const AsOfDocumentV2AtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
+	"and a document's approval at the cut. include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
+	asOfTypelessVersionV2AtACut + " " + asOfRemovedDocumentAtACut
+
+const AsOfDocumentListV2AtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
+	"and include=blocks gives each document the blocks of its newest version at the cut. " + asOfTypelessVersionV2AtACut + " " + AsOfRemovedDocumentNotListed +
+	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
+
 const AsOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut. " + AsOfTypelessVersionAtACut
 
 const AsOfCommentListAtACut = "At a cut the route lists the comments that existed then, each with its body, its edited_at and its resolution at the cut. " +
 	"The answer goes out under an ETag over the cut and its own bytes. " + AsOfDeletedCommentAtACut
 
-// present only, and refuseThreadPageAtCut refuses it at a cut before the list reads anything.
 const AsOfThreadPageAtACut = "At a cut, from as_of or from a token, order is 400 " + contracts.DispatchAsOfNotServed + " whatever its value, because a page of threads is answered at the present only."
 
-// Read, in its own row file: the one field the read-only gate and the as_of gate read (refuseLimitedToken,
-
 var ReadNoHistory = ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI}
+
+// AnswersAtACut is read for an /api/v2 row that answers a past time, and atACut is what the row
+// answers then.
+func AnswersAtACut(read ReadEntry, atACut string) ReadEntry {
+	read.AsOf, read.AtACut = AsOfAnswersForAPI, atACut
+	return read
+}
 
 func ReadNoHistoryNoted(note string) ReadEntry {
 	return ReadEntry{Writes: ReadWritesNothingForAPI, AsOf: AsOfNoHistoryForAPI, WriteNote: note}
@@ -147,7 +162,6 @@ func (s *Server) DeclaredRead(name string) ReadEntry {
 	return v2AsOf(entry)
 }
 
-// (refuseLimitedToken). The decoder still refuses as_of with 400 QUERY_KEY_UNKNOWN on a route
 func v2AsOf(entry ReadEntry) ReadEntry {
 	if entry.AsOf != AsOfCallerForAPI && entry.AsOf != AsOfMemberReadsForAPI {
 		entry.AsOf, entry.AtACut = AsOfNoHistoryForAPI, ""
