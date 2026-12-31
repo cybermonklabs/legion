@@ -502,6 +502,7 @@ func (k *keyProofHolds) InstalledOwners(ctx context.Context, role appauth.AppRol
 	if err := os.WriteFile(k.begun, nil, 0o644); err != nil {
 		return nil, err
 	}
+	k.Manager.Forget(role, "acme")
 	return k.Manager.InstalledOwners(ctx, role)
 }
 
@@ -577,8 +578,8 @@ func TestABootRunsEachAppsTokenCommandOnceForTheLoginsReadAcrossItsAttempts(t *t
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("read the %s App's runs: %v", role, err)
 		}
-		if n := strings.Count(string(ran), "run\n"); n != 2 {
-			t.Errorf("the %s App's token_command ran %d times for its release of every installation, want 2: one for the logins read across its attempts and one for the key proof", role, n)
+		if n := strings.Count(string(ran), "run\n"); n != 1 {
+			t.Errorf("the %s App's token_command ran %d times for its release of every installation, want once: the logins read's release serves its attempts and the key proof", role, n)
 		}
 	}
 }

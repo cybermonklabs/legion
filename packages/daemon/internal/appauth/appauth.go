@@ -144,6 +144,7 @@ type Manager struct {
 	joinedInstallations  func(AppRole)
 	commands             map[scope]*commandRun
 	loginReleases        map[AppRole]releasedInstallation
+	checkedApps          map[checkedApp]bool
 	keys                 map[string]*rsa.PrivateKey
 
 	refusals map[scope]refusedNarrowingAt
@@ -241,6 +242,7 @@ func New(apps config.GitHubApps, options Options) *Manager {
 		pendingInstallations: map[AppRole]*pendingInstallations{},
 		commands:             map[scope]*commandRun{},
 		loginReleases:        map[AppRole]releasedInstallation{},
+		checkedApps:          map[checkedApp]bool{},
 		keys:                 map[string]*rsa.PrivateKey{},
 		refusals:             map[scope]refusedNarrowingAt{},
 		saidShortfalls:       map[saidShortfall]bool{},
@@ -585,16 +587,17 @@ func (m *Manager) InstalledOwners(ctx context.Context, role AppRole) ([]string, 
 	if err != nil {
 		return nil, err
 	}
-	if app.TokenCommand != "" {
-		bounded, cancel := context.WithTimeout(ctx, installationReadLimit)
-		defer cancel()
-		return m.readInstalledOwners(bounded, role, app)
-	}
 	now := m.now()
 	m.mu.Lock()
 	if owners, kept := m.keptOwnersLocked(role, app, now); kept {
 		m.mu.Unlock()
 		return owners, nil
+	}
+	if app.TokenCommand != "" {
+		m.mu.Unlock()
+		bounded, cancel := context.WithTimeout(ctx, installationReadLimit)
+		defer cancel()
+		return m.readInstalledOwners(bounded, role, app)
 	}
 	read, joined := m.pendingInstallations[role]
 	if !joined {
@@ -653,11 +656,7 @@ func (m *Manager) readInstalledOwners(ctx context.Context, role AppRole, app con
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[string]string, len(released))
-	for owner, installation := range released {
-		found[owner] = installation.id
-	}
-	return m.holdInstallations(role, found), nil
+	return slices.Sorted(maps.Keys(released)), nil
 }
 
 func (m *Manager) holdInstallations(role AppRole, found map[string]string) []string {
