@@ -55,12 +55,10 @@
 - **Recovery push.** When you cannot safely save work you want to keep on the assigned branch and have permission to push a recovery branch, save it before your turn ends. Use a separate checkout from a commit already pushed to the task's repository. Apply only your own changes. Leave the assigned copy, inherited edits and existing refs alone. Keep the task's permissions and approvals. Use your own credentials and the normal push hooks.
   Confirm that `origin` has one push destination and that it is the task's repository. Choose a new branch outside `legion/`. Run `git push --porcelain --no-follow-tags --recurse-submodules=no --force-with-lease=refs/heads/<branch>: origin <commit>:refs/heads/<branch>`. Check that Git reports `*` for a new ref. If the ref already exists, including when Git reports it up to date, choose another name.
   Record the repository, full ref `refs/heads/<branch>` and exact commit on the Dispatch task. A delegated worker gives these details to its caller to record. Verify that the remote ref points to the recorded commit. If `$LEGION_WORKSPACE` has the same origin, fetch the exact ref there with `jj -R "$LEGION_WORKSPACE" git fetch --remote origin --branch 'exact:<branch>'`.
-  A later workspace read can clear the hold when that ref reaches the unchanged original commit and no other work remains.
   You may discard your own unpublished work that you choose to abandon.
   Before removing the original unpublished changes you want to keep, compare them with the verified, recorded recovery commit and confirm it fully preserves them.
   For a Jujutsu change with no bookmark or descendants, use `jj -R <original-workspace> abandon -r <original-commit>` after checking that exact commit.
   Leave mixed, inherited or uncertain work in place and report it to the architect, who decides.
-  The hold ends when a later read finds no unpushed work.
   After replacement, fetch that ref separately from the recorded repository and check the exact commit. Keep the recovery branch out of the pull request, review and handoff.
 
 - **Subagents and CI.** Tell each subagent to read the assigned head's checks once if its task needs CI status and report pending checks as pending. The subagent returns without watching or polling. It sleeps only in a rate-limit wait under **GitHub App budget** and in the shell wait for a claimed copy under **CI reads**. Its caller waits for CI on Envoy.

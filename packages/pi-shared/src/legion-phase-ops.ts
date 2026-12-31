@@ -530,9 +530,8 @@ export function legionToolDescription(host: {
     "3. Answer with `ready_for_update`, then end your turn.\n\n" +
     "If a subagent or a background job finishes after you answer, save its output as in steps 1 and 2. " +
     "Answer again with `ready_for_update` and the same `round` before ending that turn. " +
-    "The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox through the round, " +
-    "but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon finds work that origin does not hold, " +
-    "it keeps the pod and says so. Save your work as in step 1. A round over a drift that breaks the pod replaces the pod anyway. " +
+    "The daemon replaces the pod and its disk when the round ends. What is not on origin then is lost with the disk, and nobody looks for it first. " +
+    "A kept volume stays with its Sandbox through the round, but a reset or a change of its disk shape still deletes it, so push first there too. " +
     "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
     "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
