@@ -43,8 +43,8 @@ func TestTheLagSearchesTheStreamForNoSubject(t *testing.T) {
 	}
 	awaitWaiting(t, stream, dispatch, 1)
 	reads.taken(t)
-	if names := lagNames(consumers.Lag(ctx)); !slices.Equal(names, []string{dispatch, wakeConsumerName(spec.Project), keptConsumerName(spec.Project)}) {
-		t.Fatalf("Lag names %q, want the Dispatch, listener wake and stored notice consumers", names)
+	if names := lagNames(consumers.Lag(ctx)); !slices.Equal(names, fixedNames(spec.Project)) {
+		t.Fatalf("Lag names %q, want every consumer the daemon opens, %q", names, fixedNames(spec.Project))
 	}
 	undelivered := reads.taken(t)
 	if len(undelivered) != 1 || undelivered[0].NextFor != "" || undelivered[0].Seq != stored.Sequence {
