@@ -1264,8 +1264,8 @@ What each part is for:
   the daemon's account under a `daemon/-/*` entry of the broker's `BROKER_NATS_SERVICES`, or under
   `daemon/-/-` with `scoped_nats_intake: true`.
   The kubelet replaces a token when 80 percent of its life is over, so a token that lives
-  less than 50 minutes is replaced with less than 10 minutes left, and the daemon waits for the later one.
-  The shorter a token lives, the longer that wait, and a hub that draws the length of each login
+  less than 50 minutes is replaced with less than 10 minutes left, and the daemon may have to wait for the later one.
+  The shorter a token lives, the longer that wait can be, and a hub that draws the length of each login
   can then end one before the later token comes.
   A scoped daemon reads public Dispatch events, the shared wake, its project's own public wake and
   the notices Envoy stores for it.
