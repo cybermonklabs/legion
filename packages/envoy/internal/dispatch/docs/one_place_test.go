@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -638,4 +640,68 @@ func TestAnAcceptRemovesNothingThatStandsUnmarkedBetweenTheWords(t *testing.T) {
 			t.Errorf("the accept left\n\t%s\nwant %q in it", drawn, "A green.")
 		}
 	})
+}
+
+func TestACommentOnSeveralTableCellsStandsOnAllOfThem(t *testing.T) {
+	t.Parallel()
+	const text = "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | b1 |\n| a2 | b2 |\n\nTail.\n"
+	for _, test := range []struct {
+		name          string
+		cells         []int
+		holder        string
+		drawn, quote  string
+		edit          onePlaceEdit
+		edited, reads string
+	}{
+		{"a column", []int{4, 6}, "table", "Intro. | h1 | h2 | a1 | [b1] | a2 | [b2] | Tail.", "b1 b2",
+			changeWords(6, "b2", "new"), "Intro. | h1 | h2 | a1 | [b1] | a2 | [new] | Tail.", "b1 new"},
+		{"a table row", []int{3, 4}, "table_row", "Intro. | h1 | h2 | [a1] | [b1] | a2 | b2 | Tail.", "a1 b1",
+			changeWords(4, "b1", "new"), "Intro. | h1 | h2 | [a1] | [new] | a2 | b2 | Tail.", "a1 new"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service := newOnePlaceService(t)
+			d := newOnePlaceText(t, service, text)
+			for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
+				id := uuid.NewString()
+				d.peerEdits(t, func(_ *testing.T, tree *pmdoc.Node) {
+					for _, cell := range test.cells {
+						for _, run := range onePlaceTextblocks(tree)[cell].Children {
+							run.Marks = append(run.Marks, pmdoc.Mark{Type: string(kind.mark), Attrs: testRecordMarkAttrs(id, "user:alice")})
+						}
+					}
+				})
+				anchored, err := service.VerifyMark(context.Background(), d.artifactID, kind.mark, id)
+				if err != nil {
+					t.Fatalf("read the mark the browser made for %s: %v", kind.name, err)
+				}
+				holder := ""
+				pmdoc.Walk(liveTree(t, service, d.artifactID), func(node *pmdoc.Node) bool {
+					if node.ID() == anchored.BlockID && node.ID() != "" {
+						holder = node.Type
+					}
+					return true
+				})
+				if anchored.Quote != test.quote || holder != test.holder {
+					t.Fatalf("%s was created on %q in a %q, want %q in a %q", kind.name, anchored.Quote, holder, test.quote, test.holder)
+				}
+				d.record(t, kind, id, anchored)
+			}
+			requireCells := func(when, drawn, quote string) {
+				t.Helper()
+				d.settle(t)
+				d.requireStanding(t, when, drawn)
+				for _, anchor := range d.anchors {
+					if row := d.row(t, anchor); row.quote != quote || row.block != anchor.block {
+						t.Errorf("%s the row of %s reads %s, want the quote %q and the block %q", when, anchor.name, row.raw, quote, anchor.block)
+					}
+				}
+			}
+			requireCells("after the create", test.drawn, test.quote)
+			d.upload(t, "Tail.", "End.")
+			requireCells("after an upload", strings.Replace(test.drawn, "Tail.", "End.", 1), test.quote)
+			d.peerEdits(t, test.edit)
+			requireCells("after a cell is edited", strings.Replace(test.edited, "Tail.", "End.", 1), test.reads)
+		})
+	}
 }

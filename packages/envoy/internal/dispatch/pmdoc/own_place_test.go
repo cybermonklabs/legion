@@ -159,6 +159,8 @@ func TestAPlaceFinderNamesTheOnePlaceOrNone(t *testing.T) {
 		{name: "pieces of two stretches far apart", text: "own:[go] on, and then at last go [on]", quote: "go on", block: "own"},
 		{name: "the phrase, and a word of another stretch of it", text: "own:[go on], and then at last go [on]", quote: "go on", block: "own"},
 		{name: "a changed word between the marked ones", text: "own:the [b]LU[e]", quote: "blue", block: "own", want: "own:the [bLUe]", reads: "bLUe", torn: true},
+		{name: "a word typed between the words of the quote", text: "own:the [blue] red [sky]", quote: "blue sky", block: "own",
+			want: "own:the [blue red sky]", reads: "blue red sky", torn: true},
 		{name: "white space alone between the marked words", text: "own:the [b] [e]", quote: "blue", block: "own", want: "own:the [b e]", reads: "b e"},
 
 		{name: "the last of three words, two of them the quote", text: "own:ha ha [ha]", quote: "ha ha", block: "own", want: "own:ha [ha ha]", reads: "ha ha"},
@@ -306,6 +308,113 @@ func TestKeepMarksWithinTakesAMarkOffAllOtherText(t *testing.T) {
 			}
 			if got := layoutOf(kept, func(_ int, marked bool) bool { return marked }); got != row.want || taken != row.taken {
 				t.Errorf("the marks left are %q, taken %t; want %q, %t", got, taken, row.want, row.taken)
+			}
+		})
+	}
+}
+
+// placeTable reads each row as "cell|cell", with the mark on the text in brackets. The first row is the header.
+func placeTable(id string, rows ...string) *Node {
+	table := &Node{Type: "table"}
+	table.Attrs.BlockID = Some(id)
+	for r, cells := range rows {
+		kind, cell := "table_row", "table_cell"
+		if r == 0 {
+			kind, cell = "table_header_row", "table_header"
+		}
+		row := &Node{Type: kind}
+		row.Attrs.BlockID = Some(fmt.Sprintf("%s-r%d", id, r))
+		for c, text := range strings.Split(cells, "|") {
+			held := &Node{Type: cell, Children: placeLayout(fmt.Sprintf("%s-r%dc%dp:%s", id, r, c, text)).Children}
+			held.Attrs.BlockID = Some(fmt.Sprintf("%s-r%dc%d", id, r, c))
+			row.Children = append(row.Children, held)
+		}
+		table.Children = append(table.Children, row)
+	}
+	return table
+}
+
+func tableLayoutOf(doc *Node) string {
+	var lines []string
+	walk(doc, func(node *Node, _ []int, _, _ int) bool {
+		switch node.Type {
+		case "table_header_row", "table_row":
+			lines = append(lines, "/")
+		case "paragraph":
+			var line strings.Builder
+			for _, run := range node.Children {
+				if len(run.Marks) > 0 {
+					line.WriteString("[" + run.Text + "]")
+				} else {
+					line.WriteString(run.Text)
+				}
+			}
+			lines = append(lines, line.String())
+		}
+		return true
+	})
+	return strings.Join(lines, " ")
+}
+
+func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
+	t.Parallel()
+	column := func(id string) *Node { return placeTable(id, "h1|h2", "a1|[b1]", "a2|[b2]", "a3|[b3]") }
+	paragraph := func(text string) *Node { return placeLayout("P:" + text).Children[0] }
+	const marked, bare = "/ h1 h2 / a1 [b1] / a2 [b2] / a3 [b3]", "/ h1 h2 / a1 b1 / a2 b2 / a3 b3"
+	for _, row := range []struct {
+		name, quote, block string
+		nodes              []*Node
+		after, reads       string
+	}{
+		{"a column", "b1 b2 b3", "T", []*Node{column("T")}, marked, "b1 b2 b3"},
+		{"a column, the row names no block", "b1 b2 b3", "", []*Node{column("T")}, marked, "b1 b2 b3"},
+		{"a column, the row names its first cell alone", "b1", "T-r1c1p", []*Node{column("T")}, "/ h1 h2 / a1 [b1] / a2 b2 / a3 b3", "b1"},
+		{"one cell edited", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|[b1]", "a2|[changed]", "a3|[b3]")},
+			"/ h1 h2 / a1 [b1] / a2 [changed] / a3 [b3]", "b1 changed b3"},
+		{"one cell emptied", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|[b1]", "a2|", "a3|[b3]")}, "/ h1 h2 / a1 [b1] / a2  / a3 [b3]", "b1 b3"},
+		{"all cells but one emptied", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|", "a2|[b2]", "a3|")}, "/ h1 h2 / a1  / a2 [b2] / a3 ", "b2"},
+		{"a cell copied to a paragraph", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x [b2]")}, marked + " x b2", "b1 b2 b3"},
+		{"a cell copied to a paragraph, the row names no block", "b1 b2 b3", "", []*Node{column("T"), paragraph("x [b2]")}, marked + " x [b2]", "b1 b2 b3 b2"},
+		{"a cell copied inside the table", "b1 b2 b3", "T", []*Node{placeTable("T", "h1|h2", "a1|[b1]", "[b2]|[b2]", "a3|[b3]")},
+			"/ h1 h2 / a1 [b1] / [b2] [b2] / a3 [b3]", "b1 b2 b2 b3"},
+		{"the table copied", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x"), column("U")}, marked + " x " + bare, "b1 b2 b3"},
+		{"the table copied with its id", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x"), column("T")}, bare + " x " + bare, ""},
+		{"copied to one line that reads as the quote", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x [b1 b2 b3]")}, marked + " x b1 b2 b3", "b1 b2 b3"},
+		{"the quote stands unmarked elsewhere", "b1 b2 b3", "T", []*Node{paragraph("x b1 b2 b3"), column("T")}, "x b1 b2 b3 " + marked, "b1 b2 b3"},
+		{"the same word in both columns", "yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|[yes]", "yes|[yes]")}, "/ h1 h2 / yes [yes] / yes [yes]", "yes yes"},
+		{"the same word in three rows", "yes yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|[yes]", "yes|[yes]", "yes|[yes]")},
+			"/ h1 h2 / yes [yes] / yes [yes] / yes [yes]", "yes yes yes"},
+		{"the same word, one row mixed", "yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|[yes]", "no|[yes]")}, "/ h1 h2 / yes [yes] / no [yes]", "yes yes"},
+		{"the same word, two rows of three", "yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|yes", "yes|[yes]", "yes|[yes]")},
+			"/ h1 h2 / yes yes / yes [yes] / yes [yes]", "yes yes"},
+		{"two columns of three", "b1 c1 b2 c2", "T", []*Node{placeTable("T", "h1|h2|h3", "a1|[b1]|[c1]", "a2|[b2]|[c2]")},
+			"/ h1 h2 h3 / a1 [b1] [c1] / a2 [b2] [c2]", "b1 c1 b2 c2"},
+		{"a table row", "a1 b1", "T-r1", []*Node{placeTable("T", "h1|h2", "[a1]|[b1]", "a2|b2")}, "/ h1 h2 / [a1] [b1] / a2 b2", "a1 b1"},
+		{"a table row, one cell edited", "a1 b1", "T-r1", []*Node{placeTable("T", "h1|h2", "[a1]|[x]", "a2|b2")}, "/ h1 h2 / [a1] [x] / a2 b2", "a1 x"},
+		{"the table deleted and pasted again", "b1 b2", "T", []*Node{placeTable("U", "h1|h2", "a1|[b1]", "a2|[b2]")}, "/ h1 h2 / a1 [b1] / a2 [b2]", "b1 b2"},
+		{"the same word, one cell edited", "yes yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|[yes]", "yes|[no]", "yes|[yes]")},
+			"/ h1 h2 / yes [yes] / yes [no] / yes [yes]", "yes no yes"},
+		{"the same word, one cell lost its mark", "yes yes yes", "T", []*Node{placeTable("T", "h1|h2", "no|[yes]", "yes|yes", "no|[yes]")},
+			"/ h1 h2 / no [yes] / yes yes / no [yes]", "yes yes"},
+		{"the column pasted as a table of its own", "b1 b2 b3", "T", []*Node{column("T"), paragraph("x"), placeTable("U", "h2", "[b1]", "[b2]", "[b3]")},
+			marked + " x / h2 / b1 / b2 / b3", "b1 b2 b3"},
+		{"the column pasted as a table above", "b1 b2 b3", "T", []*Node{placeTable("U", "h2", "[b1]", "[b2]", "[b3]"), paragraph("x"), column("T")},
+			"/ h2 / b1 / b2 / b3 x " + marked, "b1 b2 b3"},
+		{"the column pasted, then a cell of its own edited", "b1 b2 b3", "T", []*Node{
+			placeTable("T", "h1|h2", "a1|[b1]", "a2|[b2x]", "a3|[b3]"), paragraph("x"), placeTable("U", "h2", "[b1]", "[b2]", "[b3]")},
+			"/ h1 h2 / a1 b1 / a2 b2x / a3 b3 x / h2 / b1 / b2 / b3", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc := &Node{Type: "doc", Children: row.nodes}
+			place, found := findPlace(t, doc, row.quote, row.block)
+			kept := map[MarkRef][]Range{{Type: "proofComment", ID: "c1"}: nil}
+			if found {
+				kept[MarkRef{Type: "proofComment", ID: "c1"}] = []Range{place.Range}
+			}
+			after, _ := KeepMarksWithin(doc, kept)
+			if drawn := tableLayoutOf(after); drawn != row.after || place.Quote != row.reads {
+				t.Errorf("the marks stay on\n\t%s\nand read %q, want\n\t%s\nand %q", drawn, place.Quote, row.after, row.reads)
 			}
 		})
 	}
