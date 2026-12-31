@@ -3069,6 +3069,8 @@ const OUTAGE_MS = 3_000;
 const REPLACED = "A message from Dispatch stood here";
 const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
 
+/** A card starts its turn with a prompt that quotes it, so a request with both holds the message once. */
+const QUOTES_A_CARD = /The claude-envoy plugin is quoting (?:it|them) here in full/;
 /** How a request holds a message: the message itself, the plugin's prompt that quotes its card, and the note that a person withdrew it. */
 function howItStandsIn(request: Json, words: string): { itself: number; quotes: number; withdrawals: number } {
   const seen = { itself: 0, quotes: 0, withdrawals: 0 };
@@ -3077,7 +3079,7 @@ function howItStandsIn(request: Json, words: string): { itself: number; quotes: 
   );
   for (const each of texts)
     for (const before of each.replaceAll(REMINDER, "").split(words).slice(0, -1))
-      if (/the person's own words:\s*$/.test(before)) seen.quotes += 1;
+      if (/the person's own words:\s*$/.test(before) || QUOTES_A_CARD.test(before)) seen.quotes += 1;
       else if (/The person withdrew \d+ messages? before you acted on it:[^"]*"$/.test(before)) seen.withdrawals += 1;
       else seen.itself += 1;
   return seen;
@@ -3473,6 +3475,7 @@ async function savedByNoServerWhenIdle(scenarios: Scenarios, dir: string): Promi
     assert(isReadByItself, `The agent does not get the person's message by itself: ${said}`);
     assert(isDoneByItself, `The agent read the message, and it does not count as done: ${said}`);
     assert(seen.doneAfterMs >= Math.min(...seen.requests) - SAME_MOMENT_MS, `The message counted as done before the agent read it: ${said}`);
+    assert.equal(whileItWaited.forms.at(-1), "a-turn", `The person's message comes again as a card, not as their own turn: ${said}`);
   } finally {
     letGo();
     model.release(words);
