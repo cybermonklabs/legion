@@ -1,6 +1,7 @@
+import { Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { CONVERSATION_VIEWS, type ConversationView } from "./issue-tab-list";
 
 export function ConversationViews({
@@ -20,16 +21,16 @@ export function ConversationViews({
       >
         {CONVERSATION_VIEWS.map(({ label, value }) => (
           <Chip
+            data-control={CONTROL.chip}
             key={value}
+            label={label}
             onClick={() => {
               if (value !== view) onChange(value);
               else if (value !== "conversation") onChange("conversation");
             }}
             selected={value === view}
             size="compact"
-          >
-            {label}
-          </Chip>
+          />
         ))}
       </fieldset>
       {children}
