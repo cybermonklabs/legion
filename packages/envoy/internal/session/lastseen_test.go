@@ -177,6 +177,14 @@ type failingPutJS struct {
 
 func (failingPutJS) Put(context.Context, string, []byte) (uint64, error) { return 0, errSeenPut }
 
+func (failingPutJS) Create(context.Context, string, []byte, ...jetstream.KVCreateOpt) (uint64, error) {
+	return 0, errSeenPut
+}
+
+func (failingPutJS) Update(context.Context, string, []byte, uint64) (uint64, error) {
+	return 0, errSeenPut
+}
+
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -330,6 +338,166 @@ func TestALastSeenReadBackThatFindsANewerWriteRecordsNothing(t *testing.T) {
 	}
 	if got := logs.String(); strings.Contains(got, "level=WARN") {
 		t.Fatalf("the registry warned:\n%s", got)
+	}
+}
+
+type heldSeenWrite struct {
+	jetstream.KeyValue
+	armed   atomic.Bool
+	reached chan []byte
+	release chan struct{}
+	resume  func()
+}
+
+func holdNextSeenWrite(t *testing.T, reg *SessionRegistry) *heldSeenWrite {
+	held := &heldSeenWrite{KeyValue: reg.seen.WatchHandle(), reached: make(chan []byte, 1), release: make(chan struct{})}
+	held.armed.Store(true)
+	held.resume = sync.OnceFunc(func() { close(held.release) })
+	t.Cleanup(held.resume)
+	reg.SetLastSeenBucket(bus.NewKeyValue(reg.seen.Legacy(), held, reg.seen.Streams()))
+	return held
+}
+
+func (w *heldSeenWrite) stalledAt(t *testing.T, pod string) int64 {
+	t.Helper()
+	var record seenRecord
+	if data := testwait.Receive(t, pod+"'s last-seen write to stall", w.reached); json.Unmarshal(data, &record) != nil || record.At <= 0 {
+		t.Fatalf("UNKNOWN: %s's stalled write carries %q, not a last-seen time", pod, data)
+	}
+	return record.At
+}
+
+func (w *heldSeenWrite) hold(ctx context.Context, value []byte) error {
+	if !w.armed.CompareAndSwap(true, false) {
+		return nil
+	}
+	w.reached <- value
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-w.release:
+		return nil
+	}
+}
+
+func (w *heldSeenWrite) Put(ctx context.Context, key string, value []byte) (uint64, error) {
+	if err := w.hold(ctx, value); err != nil {
+		return 0, err
+	}
+	return w.KeyValue.Put(ctx, key, value)
+}
+
+func (w *heldSeenWrite) Create(ctx context.Context, key string, value []byte, opts ...jetstream.KVCreateOpt) (uint64, error) {
+	if err := w.hold(ctx, value); err != nil {
+		return 0, err
+	}
+	return w.KeyValue.Create(ctx, key, value, opts...)
+}
+
+func (w *heldSeenWrite) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if err := w.hold(ctx, value); err != nil {
+		return 0, err
+	}
+	return w.KeyValue.Update(ctx, key, value, revision)
+}
+
+const seenOrderSession = "ses_seen_order"
+
+func registerSeenOrder(reg *SessionRegistry, port int) <-chan error {
+	done := make(chan error, 1)
+	go func() { done <- reg.Put(seenOrderSession, SessionEntry{Port: port, MachineID: "box-a"}) }()
+	return done
+}
+
+func registeredSeenOrder(t *testing.T, done <-chan error, pod string) {
+	t.Helper()
+	if err := testwait.Receive(t, pod+"'s registration to return", done); err != nil {
+		t.Fatalf("register %s through %s: %v", seenOrderSession, pod, err)
+	}
+}
+
+func seenOrderAt(t *testing.T, reg *SessionRegistry, after string) int64 {
+	t.Helper()
+	at, err := readSeen(t.Context(), reg.seen, seenOrderSession)
+	if err != nil {
+		t.Fatalf("read %s's last-seen record after %s: %v", seenOrderSession, after, err)
+	}
+	return at
+}
+
+func pastMilli(t *testing.T, at int64) {
+	t.Helper()
+	testwait.Until(t, "the clock to pass the last recorded millisecond", func() (int64, bool) {
+		now := time.Now().UnixMilli()
+		return now, now > at
+	})
+}
+
+func TestAStalledLastSeenWriteNeverMovesANewerTimeBack(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		earlier bool
+	}{
+		{"over no record", false},
+		{"over an earlier registration's record", true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			first, second := lastSeenPod(t, "first", time.Minute), lastSeenPod(t, "second", time.Minute)
+			if row.earlier {
+				registeredSeenOrder(t, registerSeenOrder(first, 4241), "the first pod")
+				earliest := seenOrderAt(t, second, "the earlier registration")
+				if earliest <= 0 {
+					t.Fatalf("UNKNOWN: the earlier registration recorded %d, so the stalled write would not go over a record", earliest)
+				}
+				pastMilli(t, earliest)
+			}
+			held := holdNextSeenWrite(t, first)
+			stalled := registerSeenOrder(first, 4242)
+			older := held.stalledAt(t, "the first pod")
+			pastMilli(t, older)
+			registeredSeenOrder(t, registerSeenOrder(second, 4243), "the second pod")
+			newer := seenOrderAt(t, second, "the second pod's registration")
+			if newer <= older {
+				t.Fatalf("UNKNOWN: the second pod's registration recorded %d, not a time after the stalled %d", newer, older)
+			}
+			held.resume()
+			registeredSeenOrder(t, stalled, "the first pod")
+			if got := seenOrderAt(t, second, "the stalled write went on"); got != newer {
+				t.Fatalf("last seen moved from %d to %d once the first pod's stalled write of %d went on, want %d kept", newer, got, older, newer)
+			}
+			pastMilli(t, newer)
+			registeredSeenOrder(t, registerSeenOrder(first, 4244), "the first pod")
+			if later := seenOrderAt(t, second, "a later registration through the first pod"); later <= newer {
+				t.Fatalf("a later registration through the first pod recorded %d, want a time after %d", later, newer)
+			}
+		})
+	}
+}
+
+func TestANewerLastSeenWriteThatLostItsRevisionToAnOlderOneReadsAgainAndLands(t *testing.T) {
+	t.Parallel()
+	first, second := lastSeenPod(t, "first", time.Minute), lastSeenPod(t, "second", time.Minute)
+	olderHeld := holdNextSeenWrite(t, second)
+	olderDone := registerSeenOrder(second, 4242)
+	older := olderHeld.stalledAt(t, "the second pod")
+	pastMilli(t, older)
+	newerHeld := holdNextSeenWrite(t, first)
+	newerDone := registerSeenOrder(first, 4243)
+	newer := newerHeld.stalledAt(t, "the first pod")
+	if newer <= older {
+		t.Fatalf("UNKNOWN: the first pod's stalled write carries %d, not a time after the second pod's %d", newer, older)
+	}
+	olderHeld.resume()
+	registeredSeenOrder(t, olderDone, "the second pod")
+	if got := seenOrderAt(t, second, "the second pod's write went on"); got != older {
+		t.Fatalf("UNKNOWN: the second pod's write recorded %d, want %d at the revision both pods read", got, older)
+	}
+	newerHeld.resume()
+	registeredSeenOrder(t, newerDone, "the first pod")
+	if got := seenOrderAt(t, second, "the first pod's write went on"); got != newer {
+		t.Fatalf("last seen %d once the first pod's write of %d lost its revision to the older %d, want %d", got, newer, older, newer)
 	}
 }
 
