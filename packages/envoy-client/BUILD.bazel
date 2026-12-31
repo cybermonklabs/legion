@@ -379,6 +379,17 @@ bun_test(
 )
 
 bun_script_test(
+    name = "lint",
+    size = "small",
+    data = glob([
+        "bin/**",
+        "src/**",
+        "test/**",
+    ]) + ["//:biome_config"],
+    tools = ["node"],
+)
+
+bun_script_test(
     name = "native_lint",
     size = "small",
     command = [
