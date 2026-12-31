@@ -516,6 +516,8 @@ stub_embed_place() {
     # shellcheck disable=SC2016
     said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase before\n' "$COPY_DSN_ENV_PREFIX" "$dir")" sh) ||
       die "$cmd: loadgen copy-vectors named no one embedder that made the copy's vectors (above), so no server was given an embedder and no load was sent"
+    [ -n "$said" ] || [ -z "$PREPARE_KEEPS_VECTORS" ] ||
+      die "$cmd: loadgen copy-vectors found no vector in the copy of the dump, so it names no embedder for the servers, and none was started"
     read -r host deployment <<<"${said:-stub-embed.$NS.svc $STUB_EMBED_DEPLOYMENT}"
     case $host in
     *:443 | *:"$STUB_EMBED_PORT") ;;
