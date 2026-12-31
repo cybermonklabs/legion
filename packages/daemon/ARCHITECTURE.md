@@ -47,9 +47,8 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A saved report goes to the daemon as its file has it, again and again until it has a final answer.
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
-  After ten minutes of waiting for Dispatch to confirm the pull request identity, the daemon queues one architect notice for the saved report.
-  Before queuing it, the daemon reads whether Dispatch has retired that launch or holds a standing receipt for it. The process can already have exited.
-  The wait notice uses `message-refused` so an older daemon can still read the queued row. [`record.DecodeOutboxPayload`](internal/record/outbox.go) validates a closed list of kinds.
+  After ten minutes without Dispatch's confirmation of the pull request identity, the daemon queues one architect notice for the saved report, unless Dispatch has retired that launch or holds a standing receipt for it.
+  The notice has the kind `message-refused`, because [`record.DecodeOutboxPayload`](internal/record/outbox.go) of an older daemon refuses a row of a kind that it does not know.
   The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.

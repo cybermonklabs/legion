@@ -16,10 +16,12 @@ This file owns the interface between those two plugins and the rules both follow
   The identity belongs to the task message, not to the claim or the session: a reused session can receive the next task before the previous turn ends.
   A bound merger can send the head and merge commit of its protected delivery in the same report, which Dispatch checks against the recorded merge.
   The task report sender saves the submission and its request key in the session's SQLite store so it can retry after a restart.
-  Changing the pull request repository or number replaces the pending report under a new key. An accepted response settles its own submission, and Dispatch decides which of two in-flight reports counts.
+  Changing the pull request repository or number replaces the pending report under a new key.
+  An accepted response settles its own submission, and Dispatch decides which of two in-flight reports counts.
   After ten minutes of waiting for Dispatch to confirm the pull request's identity, the sender uses the host's Envoy publisher to tell the architect and records the acknowledgment in SQLite.
   The sender asks the daemon for the current architect at publication time and uses the root architect when the answer names no owner.
-  Notice attempts run separately from report retries. The sender uses the saved request key to deduplicate a notice if the process stops after publishing it and before recording the acknowledgment.
+  Notice attempts run separately from report retries.
+  The sender uses the saved request key to deduplicate a notice if the process stops after publishing it and before recording the acknowledgment.
   A completion without a task report identity goes to the daemon, as do production checks.
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
