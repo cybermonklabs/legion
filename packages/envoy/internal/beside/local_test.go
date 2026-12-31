@@ -1075,9 +1075,11 @@ func TestAShortConversationLeavesNoMessageBehind(t *testing.T) {
 			// It begins no turn, so the program waits with the role.
 			p.startAs(second)
 			p.startProgram(t)
-			testwait.Eventually(t, "the second conversation to be registered", func() bool {
-				status, _ := p.call(t, http.MethodGet, "/v1/registry/"+second, nil)
-				return status == http.StatusOK
+			// The listener lists the session before it has written all of its registration, so only its answer counts.
+			testwait.Eventually(t, "the registration of the second conversation to be answered", func() bool {
+				var said map[string]any
+				require.Equal(t, http.StatusOK, p.ask(t, http.MethodPost, "/subscribe", map[string]any{"topics": []string{team}}, &said))
+				return said["registration_error"] == nil
 			})
 			p.killProgram(t)
 			p.tell(t, second, "for the second")
