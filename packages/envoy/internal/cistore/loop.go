@@ -165,7 +165,6 @@ const (
 	reasonHeld
 	reasonStuck
 	reasonClaim
-	reasonVerify
 	reasonAttempt
 )
 
@@ -173,7 +172,7 @@ func (r scheduleReason) verdict() verdict {
 	switch r {
 	case reasonIdle:
 		return verdictIdle
-	case reasonRetry, reasonNotReady, reasonDebounce, reasonClaim, reasonVerify:
+	case reasonRetry, reasonNotReady, reasonDebounce, reasonClaim:
 		return verdictWait
 	case reasonHeld:
 		return verdictHeld
@@ -202,8 +201,6 @@ func (r scheduleReason) String() string {
 		return "stuck"
 	case reasonClaim:
 		return "claim"
-	case reasonVerify:
-		return "verify"
 	case reasonAttempt:
 		return "attempt"
 	}
@@ -236,9 +233,6 @@ func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReaso
 		at := st.Claim.ClaimedAt + claimWindow(st.Claim, debounce).Milliseconds() + 1
 		if g := st.LastEventAt + (debounce + handoverGrace).Milliseconds(); st.Schema == 0 && g < at {
 			at = g
-		}
-		if st.Claim.Verify {
-			return reasonVerify, at
 		}
 		return reasonClaim, at
 	}
@@ -308,7 +302,6 @@ type summarizer struct {
 	held       map[string]struct{}
 	heldLogged map[string]heldMark
 	owed       []owedLine
-	verifying  map[string]verifyWait
 	reads      map[string]readAsk
 	owedReads  []owedRead
 }
@@ -331,7 +324,6 @@ func newSummarizer(store *Store, debounce time.Duration) *summarizer {
 		queue:      deadlineQueue{index: map[string]int{}},
 		held:       map[string]struct{}{},
 		heldLogged: map[string]heldMark{},
-		verifying:  map[string]verifyWait{},
 		reads:      map[string]readAsk{},
 	}
 }
@@ -343,14 +335,7 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		z.queue = deadlineQueue{index: map[string]int{}}
 		z.held = map[string]struct{}{}
 		z.heldLogged = map[string]heldMark{}
-		z.verifying = map[string]verifyWait{}
 		z.reads = map[string]readAsk{}
-	}
-	var waits []string
-	for key, wait := range z.verifying {
-		if _, changed := keys[key]; changed || wait.due(now) {
-			waits = append(waits, key)
-		}
 	}
 	var batch []string
 	for key := range keys {
@@ -363,13 +348,6 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	}
 	z.mu.Unlock()
 
-	sort.Strings(waits)
-	for _, key := range waits {
-		if wait, waiting := z.waitOf(key); waiting {
-			z.checkVerify(ctx, pub, logger, key, wait, now)
-		}
-	}
-
 	sort.Strings(batch)
 	for _, key := range batch {
 		z.mu.Lock()
@@ -378,7 +356,7 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 		if !attempt {
 			continue
 		}
-		z.settle(ctx, pub, logger, key, st, now)
+		z.settle(pub, logger, key, st, now)
 		z.mu.Lock()
 		delete(z.held, key)
 		z.queue.set(key, now)
@@ -391,11 +369,6 @@ func (z *summarizer) pass(ctx context.Context, pub Publisher, logger *logging.Lo
 	defer z.mu.Unlock()
 	if z.queue.Len() > 0 {
 		next, ok = z.queue.entries[0].at, true
-	}
-	for _, wait := range z.verifying {
-		if at := wait.dueAt(); !ok || at < next {
-			next, ok = at, true
-		}
 	}
 	return len(z.held), next, ok
 }
@@ -537,22 +510,11 @@ func logHeld(logger *logging.Logger, line owedLine, st State, verdictApp string)
 	)...)
 }
 
-func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
+func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, cached cachedRecord, now int64) {
 	store, debounce := z.store, z.debounce
 	hash := cached.Hash()
 	if cached.Claim != nil {
 		staleBefore := now - claimWindow(cached.Claim, debounce).Milliseconds()
-		if store.verify && cached.Claim.Verify && cached.Claim.ID != "" && cached.Claim.Generation == cached.Generation && cached.Claim.Hash == hash {
-			state, taken, err := store.TakeOverClaim(key, cached.Generation, hash, staleBefore, now, debounce)
-			if err != nil {
-				logger.Warn("checks claim takeover failed", slog.String("error", err.Error()), slog.String("sha", cached.SHA))
-				return
-			}
-			if taken {
-				z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
-			}
-			return
-		}
 		claimGeneration := cached.Claim.Generation
 		reclaimed, err := store.ReclaimSettlement(key, claimGeneration, staleBefore)
 		if err != nil {
@@ -572,50 +534,30 @@ func (z *summarizer) settle(ctx context.Context, pub Publisher, logger *logging.
 	if !claimed {
 		return
 	}
-	if state.Claim.Verify {
-		z.ask(ctx, logger, key, state.head(), now, waitFor(state, now))
-		return
-	}
-	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt, 0, now)
+	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ClaimedAt)
 }
 
-type publishOutcome int
-
-const (
-	publishEnded publishOutcome = iota
-	publishUnread
-	publishRefused
-)
-
-func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64, requested uint64, now int64) publishOutcome {
+func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha string, generation uint64, snapshot string, claimedAt int64) {
 	store := z.store
-	var claimID string
-	if requested != 0 {
-		wait, waiting := z.waitOf(key)
-		if !waiting || wait.requested != requested || wait.generation != generation || wait.hash != snapshot || wait.claimID == "" {
-			return publishRefused
-		}
-		claimID = wait.claimID
-	}
-	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimID, claimedAt, requested, now, z.debounce)
+	state, held, err := store.ClaimStillHeld(key, generation, snapshot, claimedAt)
 	if err != nil {
 		logger.Warn("checks claim verification failed", slog.String("error", err.Error()), slog.String("sha", sha))
-		return publishUnread
+		return
 	}
 	if !held {
-		return publishRefused
+		return
 	}
 	env, err := settlementEnvelope(state, contracts.NowMillis())
 	if err != nil {
 		logger.Error("checks payload failed", slog.String("error", err.Error()))
-		return publishEnded
+		return
 	}
 	if err := env.Validate(); err != nil {
 		logger.Error("checks invalid envelope", slog.String("error", err.Error()))
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
-		return publishEnded
+		return
 	}
 	if err := pub.Publish(env); err != nil {
 		if errors.Is(err, bus.ErrRefused) {
@@ -627,17 +569,17 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			if err := store.markOverflowed(key); err != nil {
 				logger.Warn("checks overflow not recorded", slog.String("error", err.Error()), slog.String("sha", state.SHA))
 			}
-			return publishEnded
+			return
 		}
 		logger.Warn("checks publish failed",
 			slog.String("error", err.Error()),
 			slog.String("topic", env.Topic),
 			slog.String("sha", state.SHA),
 		)
-		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimID, claimedAt); releaseErr != nil {
+		if _, releaseErr := store.ReleaseClaim(key, state.Generation, claimedAt); releaseErr != nil {
 			logger.Warn("checks release failed", slog.String("error", releaseErr.Error()), slog.String("sha", state.SHA))
 		}
-		return publishEnded
+		return
 	}
 	logger.Info("checks settlement published",
 		slog.String("owner", state.Owner),
@@ -647,12 +589,11 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 		slog.Uint64("generation", state.Generation),
 		slog.String("snapshot", snapshot),
 		slog.Bool("superseded", state.EmittedCount > 0),
-		slog.Uint64("verify_request", requested),
 	)
 	marked, err := store.MarkSettled(key, state)
 	if err != nil {
 		logger.Warn("checks mark-settled failed", slog.String("error", err.Error()), slog.String("sha", state.SHA))
-		return publishEnded
+		return
 	}
 	if !marked {
 		logger.Warn("checks settlement not marked",
@@ -663,7 +604,6 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 			slog.Uint64("generation", state.Generation),
 		)
 	}
-	return publishEnded
 }
 
 func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {

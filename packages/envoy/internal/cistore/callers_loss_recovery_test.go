@@ -3,15 +3,12 @@ package cistore
 import (
 	"context"
 	"errors"
-	"strings"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,20 +92,20 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		{"Store.casState's read and update", func(t *testing.T, r *ciLossRig) {
 			s := openStore(t, r.conn)
 			recorded(t, s)
-			stop := func() error {
+			count := func() error {
 				_, _, err := s.casState(h.key(), func(st *State) (bool, error) {
-					st.VerifyStops++
+					st.EmittedCount++
 					return true, nil
 				})
 				return err
 			}
-			requireLost(t, "a compare-and-swap whose read the drop lost", r.lose(t, ciGet(h.key()), stop))
-			requireLost(t, "a compare-and-swap whose update the drop lost", r.lose(t, ciWrites+h.key(), stop))
-			if err := stop(); err != nil {
+			requireLost(t, "a compare-and-swap whose read the drop lost", r.lose(t, ciGet(h.key()), count))
+			requireLost(t, "a compare-and-swap whose update the drop lost", r.lose(t, ciWrites+h.key(), count))
+			if err := count(); err != nil {
 				t.Fatalf("the compare-and-swap made again once the connection was back: %v", err)
 			}
-			if stops := getState(t, s, h.owner, h.repo, h.number, h.sha).VerifyStops; stops != 2 {
-				t.Fatalf("the record holds %d stops, want 2: the lost update's, which landed, and the one made again over it", stops)
+			if emitted := getState(t, s, h.owner, h.repo, h.number, h.sha).EmittedCount; emitted != 2 {
+				t.Fatalf("the record counts %d emissions, want 2: the lost update's, which landed, and the one made again over it", emitted)
 			}
 		}},
 		{"Store.learnMaxAge", func(t *testing.T, r *ciLossRig) {
@@ -132,42 +129,6 @@ func TestEveryCIBucketCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			}
 			if _, err := w.kv().Get(readKey(h.owner, h.repo, h.number, h.sha)); err != nil {
 				t.Fatalf("a read of the read request that landed answered %v, want it", err)
-			}
-		}},
-		{"Store.requestVerify", func(t *testing.T, r *ciLossRig) {
-			w := unwatchedStore(t, r.conn, nil)
-			ask := func() error {
-				_, err := w.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1, "")
-				return err
-			}
-			requireLost(t, "a verify request whose put the drop lost", r.lose(t, ciWrites+verifyKeyPrefix+".", ask))
-			if err := ask(); err != nil {
-				t.Fatalf("the verify request written again once the connection was back: %v", err)
-			}
-		}},
-		{"Store.dropRequest", func(t *testing.T, r *ciLossRig) {
-			w := unwatchedStore(t, r.conn, nil)
-			revision, err := w.requestVerify(r.ctx, State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}.head(), 1, "")
-			if err != nil {
-				t.Fatalf("write the verify request: %v", err)
-			}
-			logs := &logtest.Buffer{}
-			w.logger = logging.NewWithWriter("test", logs)
-			if err := r.lose(t, ciWrites+verifyKeyPrefix+".", func() error {
-				w.dropRequest(r.ctx, h.key(), revision)
-				return nil
-			}); err != nil {
-				t.Fatalf("dropRequest answered %v", err)
-			}
-			if lines := logs.Lines("checks verify request not deleted"); !strings.Contains(lines, `"level":"WARN"`) || !strings.Contains(lines, bus.ErrRequestLostWithConnection.Error()) {
-				t.Fatalf("a verify request delete the drop lost logged %q, want a WARN naming %q", logs.String(), bus.ErrRequestLostWithConnection)
-			}
-			w.dropRequest(r.ctx, h.key(), revision)
-			if n := strings.Count(logs.String(), "checks verify request not deleted"); n != 1 {
-				t.Fatalf("the delete made again once the connection was back logged %d WARNs in all, want only the lost one's:\n%s", n, logs)
-			}
-			if _, err := w.kv().Get(verifyKey(h.owner, h.repo, h.number, h.sha)); !errors.Is(err, natsgo.ErrKeyNotFound) {
-				t.Fatalf("a read of the verify request after its deletes answered %v, want nats.ErrKeyNotFound", err)
 			}
 		}},
 	} {

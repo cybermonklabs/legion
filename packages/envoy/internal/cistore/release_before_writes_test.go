@@ -1,12 +1,9 @@
 package cistore
 
 import (
-	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -19,16 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
-
-var errStreamChanged = errors.New("the CI bucket was created again since the verify request or stop was read")
-
-type listedVerifyRequest struct {
-	Head     contracts.CIHead
-	Revision uint64
-	Episode  uint64
-	ClaimID  string
-	Stream   int64
-}
 
 func unwatchedStore(t *testing.T, conn *natsgo.Conn, c clock.Clock) *Store {
 	t.Helper()
@@ -89,91 +76,6 @@ func writeStatusRead(ctx context.Context, s *Store, observation contracts.Status
 	}))
 }
 
-func onStream(ctx context.Context, s *Store, kv bus.KeyValue, stream int64) error {
-	read, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	state, err := kv.ReadStreamState(read)
-	if err != nil {
-		return err
-	}
-	if state.Created.UnixNano() != stream {
-		return errStreamChanged
-	}
-	return nil
-}
-
-func casHead(ctx context.Context, s *Store, kv bus.KeyValue, head contracts.CIHead, apply func(st *State) (bool, error)) (State, uint64, bool, error) {
-	update := func(key string, value []byte, last uint64) (uint64, error) {
-		write, cancel := s.clock.WithTimeout(ctx, RecordWait)
-		defer cancel()
-		return kv.UpdateWithin(write, key, value, last)
-	}
-	return s.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, apply)
-}
-
-func writeAnswer(ctx context.Context, s *Store, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	if err := onStream(ctx, s, s.kv(), stream); err != nil {
-		return false, err
-	}
-	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
-		if len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
-			return false
-		}
-		if st.VerifiedStream == stream && revision <= st.VerifiedRev {
-			return false
-		}
-		st.VerifiedRev, st.VerifiedStream = revision, stream
-		return true
-	})
-}
-
-func writeHold(ctx context.Context, s *Store, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	kv := s.kv()
-	if err := onStream(ctx, s, kv, stream); err != nil {
-		return false, err
-	}
-	at := s.clock.Now().UnixMilli()
-	_, _, marked, err := casHead(ctx, s, kv, head, func(st *State) (bool, error) {
-		if st.VerifyHeldStream == stream && (revision < st.VerifyHeldRev || (revision == st.VerifyHeldRev && at == st.VerifyHeldAt)) {
-			return false, nil
-		}
-		st.VerifyHeldRev, st.VerifyHeldStream, st.VerifyHeldAt = revision, stream, at
-		return true, nil
-	})
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return false, nil
-	}
-	return marked, err
-}
-
-func writeStop(ctx context.Context, s *Store, request listedVerifyRequest) (bool, uint64, error) {
-	kv := s.kv()
-	if err := onStream(ctx, s, kv, request.Stream); err != nil {
-		return false, 0, err
-	}
-	if request.ClaimID == "" {
-		return false, 0, nil
-	}
-	_, revision, stopped, err := casHead(ctx, s, kv, request.Head, func(state *State) (bool, error) {
-		claim := state.Claim
-		switch {
-		case state.SettledEmitted, state.VerifiedStream == request.Stream && state.VerifiedRev >= request.Revision,
-			state.Generation > request.Episode, claim == nil, !claim.Verify, claim.Generation != request.Episode,
-			state.Generation != request.Episode, claim.ID != request.ClaimID:
-			return false, nil
-		}
-		stopEpisode(state)
-		return true, nil
-	})
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
-		return false, 0, nil
-	}
-	if err != nil || !stopped {
-		return false, 0, err
-	}
-	return true, revision, nil
-}
-
 func deleteRequest(ctx context.Context, s *Store, key string, revision uint64) error {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
@@ -187,45 +89,6 @@ func deleteRequest(ctx context.Context, s *Store, key string, revision uint64) e
 	return nil
 }
 
-func deleteVerifyRequest(ctx context.Context, s *Store, head contracts.CIHead, revision uint64) error {
-	return deleteRequest(ctx, s, verifyKey(head.Owner, head.Repo, head.Number, head.SHA), revision)
-}
-
 func deleteReadRequest(ctx context.Context, s *Store, head contracts.CIHead, revision uint64) error {
 	return deleteRequest(ctx, s, readKey(head.Owner, head.Repo, head.Number, head.SHA), revision)
-}
-
-func listVerifyRequests(ctx context.Context, s *Store) ([]listedVerifyRequest, error) {
-	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
-	defer cancel()
-	kv := s.kv()
-	stream, err := streamIdentity(ctx, kv)
-	if err != nil {
-		return nil, err
-	}
-	watcher, err := kv.WatchKeys(ctx, verifyKeyPrefix+".*.*.*.*", jetstream.IgnoreDeletes())
-	if err != nil {
-		return nil, err
-	}
-	var requests []listedVerifyRequest
-	for entry := range watcher.Updates() {
-		if entry == nil {
-			_ = watcher.Stop()
-			go bus.DrainWatcher(watcher)
-			slices.SortFunc(requests, func(a, b listedVerifyRequest) int { return cmp.Compare(a.Revision, b.Revision) })
-			return requests, nil
-		}
-		var request verifyRequest
-		if json.Unmarshal(entry.Value(), &request) != nil || entry.Key() != verifyKey(request.Owner, request.Repo, request.Number, request.SHA) {
-			continue
-		}
-		requests = append(requests, listedVerifyRequest{
-			Head:     contracts.CIHead{Owner: request.Owner, Repo: request.Repo, Number: request.Number, SHA: request.SHA},
-			Revision: entry.Revision(),
-			Episode:  request.Generation,
-			ClaimID:  request.ClaimID,
-			Stream:   stream,
-		})
-	}
-	return nil, fmt.Errorf("the watch of the verify requests ended before it delivered them all: %w", ctx.Err())
 }

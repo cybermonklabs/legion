@@ -9,9 +9,12 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -36,9 +39,34 @@ func recordRunsCheck(name string, id uint64, status, conclusion, observedAt stri
 	}
 }
 
+var recordRunsKey = Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+
+func recordRunsFake() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, 11, 22, 1, 0, 0, 0, time.UTC))
+}
+
+func openRecordRunsStore(t *testing.T, conn *natsgo.Conn, fake *clocktest.Fake) *Store {
+	t.Helper()
+	return openStore(t, conn, WithClock(stampsOn(t, fake)))
+}
+
+func readyHead(t *testing.T, s *Store) {
+	t.Helper()
+	recordAll(t, s, recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z"))
+	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 1)
+}
+
+func waitHeadCached(t *testing.T, s *Store, done func(State) bool) {
+	t.Helper()
+	testwait.Until(t, "the store's cache to hold the record of the head wanted", func() (State, bool) {
+		st, ok := s.cachedState(recordRunsKey)
+		return st, ok && done(st)
+	})
+}
+
 func recordRunsStored(t *testing.T, s *Store) (State, uint64) {
 	t.Helper()
-	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), recordRunsKey)
 	if err != nil {
 		t.Fatalf("read the record: %v", err)
 	}
@@ -88,8 +116,8 @@ func TestASkippedRunKeepsTheOlderFailedRunOfItsName(t *testing.T) {
 		t.Run(order.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := recordRunsFake()
+			s := openRecordRunsStore(t, conn, fake)
 			recordAll(t, s, recordRunsCheck("build", 100, "completed", "success", "2026-11-22T00:03:00Z"), order.first)
 			settled, revision := settleRecordRunsHead(t, s, fake)
 			fake.Advance(time.Second)
@@ -172,7 +200,7 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 			if got := st.Checks["go-tests"]; got.CheckRunID != 400 || got.Conclusion != "success" || got.Concluded != (ConcludedRun{}) {
 				t.Fatalf("go-tests is %+v, want the passed re-run 400 keeping no concluded run", got)
 			}
-			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), Key(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA))
+			entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), recordRunsKey)
 			if err != nil {
 				t.Fatalf("read the record: %v", err)
 			}
@@ -376,8 +404,8 @@ func TestAnAppFillThatMovesARunByAppReArmsASettledHead(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			fake := verifyFake()
-			s := openVerifyingStore(t, conn, fake)
+			fake := recordRunsFake()
+			s := openRecordRunsStore(t, conn, fake)
 			recordAll(t, s, row.first, row.second)
 			stored, _ := recordRunsStored(t, s)
 			if _, filed := stored.ChecksByApp["lint"][row.byApp]; filed == row.wantByAppAfterFilled {

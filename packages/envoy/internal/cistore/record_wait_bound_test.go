@@ -39,29 +39,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		})
 	})
 
-	t.Run("ClaimStillHeld", func(t *testing.T) {
-		r := newBoundRig(t)
-		now := r.fake.Now().UnixMilli()
-		_, first := r.put(h, nil)
-		stream, err := streamIdentity(testnats.Context(t), r.listener.watcher.KV())
-		if err != nil {
-			t.Fatalf("read the bucket's stream: %v", err)
-		}
-		claimed := func(st *State) {
-			st.Claim = &SettlementClaim{Hash: st.Hash(), Generation: st.Generation, ClaimedAt: now, Verify: true}
-			st.VerifiedRev, st.VerifiedStream = first, stream
-		}
-		st, _ := r.put(h, claimed)
-		if _, authorized, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second); err != nil || !authorized {
-			t.Fatalf("the claimed record authorizes %t (%v) with nothing held, want its claim", authorized, err)
-		}
-		held := r.withhold(streamInfo, "")
-		r.bound("ClaimStillHeld", held, func() error {
-			_, _, err := r.store().ClaimStillHeld(h.key(), st.Claim.Generation, st.Claim.Hash, st.Claim.ID, st.Claim.ClaimedAt, first, now, time.Second)
-			return err
-		})
-	})
-
 	t.Run("headKeys", func(t *testing.T) {
 		r := newBoundRig(t)
 		held := r.withhold(streamInfo, `"subjects_filter":"$KV.`+bus.CIStateBucket+`.*.*.pr`)
@@ -86,76 +63,6 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		if ask := z.reads[h.key()]; ask.asks != 0 || ask.nextAt != now+readAskRetry.Milliseconds() {
 			t.Fatalf("the read request not written leaves the ask %+v, want it owed again %s on", ask, readAskRetry)
 		}
-	})
-
-	t.Run("dropRequest", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
-		r.bound("dropRequest", held, func() error {
-			r.store().dropRequest(t.Context(), h.key(), 1)
-			return loggedError(r.logs, "checks verify request not deleted")
-		})
-	})
-
-	t.Run("ask", func(t *testing.T) {
-		r := newBoundRig(t)
-		now := r.fake.Now().UnixMilli()
-		z := newSummarizer(r.store(), 0)
-		wait := verifyWait{generation: 1, hash: "claimed", since: now}
-		held := r.withhold(kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)), "")
-		logs := &logtest.Buffer{}
-		r.bound("ask", held, func() error {
-			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
-			return loggedError(logs, "checks verify request not written")
-		})
-		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
-			t.Fatalf("the verify request not written leaves the wait %+v, want it kept with no request written, asked at %d", kept, now)
-		}
-	})
-
-	t.Run("askEpisodeRequest", func(t *testing.T) {
-		r := newBoundRig(t)
-		now := r.fake.Now().UnixMilli()
-		z := newSummarizer(r.store(), 0)
-		wait := verifyWait{generation: 1, hash: "claimed", since: now}
-		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
-		logs := &logtest.Buffer{}
-		r.bound("askEpisodeRequest", held, func() error {
-			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
-			return loggedError(logs, "checks verify request not read")
-		})
-		if kept := z.verifying[h.key()]; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
-			t.Fatalf("the verify request not read leaves the wait %+v, want it kept with no request, asked at %d", kept, now)
-		}
-	})
-
-	t.Run("askStream", func(t *testing.T) {
-		r := newBoundRig(t)
-		now := r.fake.Now().UnixMilli()
-		z := newSummarizer(r.store(), 0)
-		wait := verifyWait{generation: 1, hash: "claimed", since: now}
-		held := r.withhold(streamInfo, "")
-		logs := &logtest.Buffer{}
-		r.bound("askStream", held, func() error {
-			z.ask(t.Context(), logging.NewWithWriter("test", logs), h.key(), ciHead, now, wait)
-			return loggedError(logs, "checks verify stream not read")
-		})
-		kept := z.verifying[h.key()]
-		if kept.requested == 0 || kept.stream != 0 {
-			t.Fatalf("the stream not read leaves the wait %+v, want it kept with its request and no stream", kept)
-		}
-		if kept.requested = 0; kept != (verifyWait{generation: 1, hash: "claimed", since: now, askedAt: now}) {
-			t.Fatalf("the stream not read leaves the wait %+v (its request aside), want it as asked at %d", kept, now)
-		}
-	})
-
-	t.Run("requestHeld", func(t *testing.T) {
-		r := newBoundRig(t)
-		held := r.withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket, kvSubject(verifyKey(h.owner, h.repo, h.number, h.sha)))
-		r.bound("requestHeld", held, func() error {
-			_, err := r.store().requestHeld(h.key())
-			return err
-		})
 	})
 }
 

@@ -10643,7 +10643,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestAwaitDurableBoundEndsAtTheGrantsRefusal"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_5","go",["TestAwaitDurableBoundEndsAtTheGrantsRefusal"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestBindListenerDurableGivesUpAtTheDeadline"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_6","go",["TestBindListenerDurableGivesUpAtTheDeadline"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestBrokerTokensRefuseABusWithNoJetStream"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_7","go",["TestBrokerTokensRefuseABusWithNoJetStream"]]
-//packages/envoy/cmd/listener:listener_group1_test	go	["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_8","go",["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestCheckSelfHealth_ClosedConnReturnsError"]	270	-
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestCheckSelfHealth_DurableProbeFailurePropagates"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_2","go",["TestCheckSelfHealth_DurableProbeFailurePropagates"]]
 //packages/envoy/cmd/listener:listener_group1_test	go	["TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay"]	270	["//packages/envoy/cmd/listener:listener_group1_test_shard_3","go",["TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay"]]

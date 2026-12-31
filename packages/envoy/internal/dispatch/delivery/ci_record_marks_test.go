@@ -337,7 +337,7 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 				t.Fatalf("the ready write before the give-up marked ACME-1 %d times, want none", attributed)
 			}
 			stopped := r.state(watchedPull, watchH3)
-			stopped.VerifyStopped, stopped.VerifyStops = stopped.Hash(), 1
+			stopped.VerifyStopped = stopped.Hash()
 			r.put(watchedPull, watchH3, stopped)
 		})
 		r.row("a write of a pull request no issue holds", false, func() {

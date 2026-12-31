@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 )
@@ -204,27 +203,29 @@ func (f SuiteFacts) Known() bool {
 
 // SettlementClaim is the durable right to publish one settlement snapshot.
 // Claims prevent replicas from publishing the same episode concurrently.
-// Verify says the claim waits for a verify answer (State.VerifiedRev) before it publishes (verify.go),
-// which gives it a longer life before another replica may reclaim it or take it
-// over (claimWindow). ID identifies that claim across refresh and takeover, even
-// if a deleted record is recreated with the same generation, snapshot and clock.
-// A verify request names that ID and generation; only their surviving claim may
-// adopt it. Claims with no request keep an empty ID. ClaimedAt is when the holder
-// last wrote the claim, at its claim, takeover (TakeOverClaim) or last refresh:
-// a takeover writes a later one to fence the earlier holder out.
-// An older writer drops fields it does not know. A missing ID proves no ownership.
-// ReclaimSettlement moves an unidentified claim's generation before a listener claims it again
-// with a fresh ID and request.
+// ClaimedAt is when the claim was written, which with Generation names its holder. Verify marks a
+// claim that a listener of an earlier release holds while it waits for an answer: it keeps the
+// longer life that release gives it (claimWindow), so a replica of this release does not take the
+// head from a replica of that one during a roll. No program of this release sets it.
 type SettlementClaim struct {
-	ID         string `json:"id,omitempty"`
 	Hash       string `json:"hash"`
 	Generation uint64 `json:"generation"`
 	ClaimedAt  int64  `json:"claimed_at"`
 	Verify     bool   `json:"verify,omitempty"`
 }
 
-func (c *SettlementClaim) sameHolder(claimID string, generation uint64, claimedAt int64) bool {
-	return c != nil && c.ID == claimID && c.Generation == generation && c.ClaimedAt == claimedAt
+func (c *SettlementClaim) sameHolder(generation uint64, claimedAt int64) bool {
+	return c != nil && c.Generation == generation && c.ClaimedAt == claimedAt
+}
+
+const verifyClaimWindow = 4 * time.Minute
+
+func claimWindow(claim *SettlementClaim, debounce time.Duration) time.Duration {
+	window := 2 * debounce
+	if claim.Verify {
+		window = max(window, verifyClaimWindow)
+	}
+	return window
 }
 
 // State is the aggregated set of checks, suites and commit statuses for one (owner, repo, PR
@@ -257,11 +258,7 @@ type State struct {
 	Schema           int                          `json:"schema,omitempty"`
 	VerifiedRev      uint64                       `json:"verified_rev,omitempty"`
 	VerifiedStream   int64                        `json:"verified_stream,omitempty"`
-	VerifyHeldRev    uint64                       `json:"verify_held_rev,omitempty"`
-	VerifyHeldStream int64                        `json:"verify_held_stream,omitempty"`
-	VerifyHeldAt     int64                        `json:"verify_held_at,omitempty"`
 	VerifyStopped    string                       `json:"verify_stopped,omitempty"`
-	VerifyStops      int                          `json:"verify_stops,omitempty"`
 	VerifyRetryAt    int64                        `json:"verify_retry_at,omitempty"`
 	SettledHash      string                       `json:"settled_hash,omitempty"`
 	ExpiresAt        time.Time                    `json:"-"`
@@ -281,6 +278,10 @@ const handoverGrace = 5 * time.Minute
 
 func legacyBacklog(r cachedRecord, now int64, debounce time.Duration) bool {
 	return r.Schema == 0 && now-r.LastEventAt >= (debounce+handoverGrace).Milliseconds()
+}
+
+func verifyStopped(r cachedRecord, now int64) bool {
+	return r.stopped && (r.VerifyRetryAt == 0 || now < r.VerifyRetryAt)
 }
 
 func due(r cachedRecord, now int64, debounce time.Duration) bool {
@@ -340,8 +341,8 @@ func Key(owner, repo, number, sha string) string {
 // did before checks kept one.
 //
 // It leaves out every run of the merge window's own (Check.MergeWindow) and of the
-// merge bot's (Check.MergeBot): the snapshot is the CI runs a verify answer verified,
-// apart from the runs the window and the bot post about them, so such a run moves
+// merge bot's (Check.MergeBot): the snapshot is the CI that the window and the bot judge,
+// apart from the runs they post about it, so such a run moves
 // neither the snapshot nor, through sealRecord, the Generation, and a record with no
 // such run hashes as it did before the record marked them.
 func (s State) Hash() string {
@@ -444,12 +445,10 @@ type Store struct {
 	logger *logging.Logger
 
 	clock           clock.Clock
-	verify          bool
 	mergeWindowApp  string
 	mergeBotApp     string
 	verdictApp      string
 	summaryObserver SummaryObserver
-	ttl             time.Duration
 	maxAge          atomic.Int64
 	casHook         func(key string)
 	queueHook       func(key string)
@@ -460,7 +459,6 @@ type openOpts struct {
 	replicas        int
 	ttl             time.Duration
 	clock           clock.Clock
-	verify          bool
 	summaryObserver SummaryObserver
 	mergeWindowApp  string
 	mergeBotApp     string
@@ -500,26 +498,16 @@ func WithClock(c clock.Clock) Option {
 	}
 }
 
-// WithVerify turns on the listener's verify-before-announce (ENVOY_CI_VERIFY=on): the summary
-// loop publishes a head's settlement that needs a verify request only once the head's record holds
-// an answer at or past the request the loop wrote (verify.go, ClaimStillHeld). No program of this
-// release writes an answer.
-func WithVerify(on bool) Option {
-	return func(o *openOpts) {
-		o.verify = on
-	}
-}
-
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
 // (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
-// same run as the name's own, which keeps the mark it holds, and while the head's settlement waits
-// on its verify answer it takes no claim away and starts no verify request (applyCheckRun). A run
-// the record keeps beside the name's own (State.Runs) takes the mark from any copy that carries
-// it. The store files neither this App's runs of the name nor a marked run among the other Apps'
-// runs (State.ChecksByApp), and takes this App's out where it finds them, such as one a Dispatch of
-// an earlier release filed there. Empty, the default, counts no run as the merge window's, so every
-// run re-arms as it always did, and keeps a run out of the other Apps' runs by its mark alone.
+// same run as the name's own, which keeps the mark it holds, and it takes no claim away
+// (applyCheckRun). A run the record keeps beside the name's own (State.Runs) takes the mark from
+// any copy that carries it. The store files neither this App's runs of the name nor a marked run
+// among the other Apps' runs (State.ChecksByApp), and takes this App's out where it finds them,
+// such as one a Dispatch of an earlier release filed there. Empty, the default, counts no run as
+// the merge window's, so every run re-arms as it always did, and keeps a run out of the other Apps'
+// runs by its mark alone.
 func WithMergeWindowApp(id string) Option {
 	return func(o *openOpts) { o.mergeWindowApp = id }
 }
@@ -529,9 +517,8 @@ func WithMergeWindowApp(id string) Option {
 // into the head's record marked (Check.MergeBot), unless the record already holds the same run as
 // the name's own, which keeps the mark it holds; a run the record keeps beside the name's own takes
 // the mark from any copy that carries it, as WithMergeWindowApp's does. Such a run re-arms
-// nothing: it takes no claim away, starts no verify request and settles no settled head again
-// (applyCheckRun). Empty, the default, counts no run as the merge bot's, so every run re-arms as it
-// always did.
+// nothing: it takes no claim away and settles no settled head again (applyCheckRun). Empty, the
+// default, counts no run as the merge bot's, so every run re-arms as it always did.
 func WithMergeBotApp(id string) Option {
 	return func(o *openOpts) { o.mergeBotApp = id }
 }
@@ -580,9 +567,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		changedWake:     make(chan struct{}, 1),
 		logger:          logger,
 		clock:           o.clock,
-		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
-		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
 		verdictApp:      o.verdictApp,
@@ -680,9 +665,9 @@ func (c ciCache) BeginRead(read kvwatch.Read) {
 
 // Apply takes one record the read delivered (kvwatch.Copy.Delivered), and logs a value it could not
 // decode, which evicted the record. A record that moves the copy on and that the copy keeps is a
-// change for the summary loop (markStoredLocked); a removal reports itself (removedLocked). A
-// verify request (verifyKey) or a read request (readKey) is a request the summary loop writes, and
-// the copy keeps no entry of it (isRequestKey).
+// change for the summary loop (markStoredLocked); a removal reports itself (removedLocked). The copy
+// keeps no entry of a request (isRequestKey): a read request (readKey), which the summary loop
+// writes, or a verify request, which only a listener of an earlier release writes.
 func (c ciCache) Apply(entry kvwatch.Entry, read kvwatch.Read) {
 	if isRequestKey(entry.Key) {
 		return
@@ -709,6 +694,17 @@ func (c ciCache) CompleteRead(kvwatch.Read) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.cache.CompleteRead()
+}
+
+const verifyKeyPrefix = "verify"
+
+func streamIdentity(ctx context.Context, kv bus.KeyValue) (int64, error) {
+	state, err := kv.ReadStreamState(ctx)
+	eventline.APIError("streamIdentity", "STREAM.INFO", err)
+	if err != nil {
+		return 0, err
+	}
+	return state.Created.UnixNano(), nil
 }
 
 func newCICopy(s *Store) kvwatch.Copy[cachedRecord] {
@@ -1684,7 +1680,7 @@ func checkRunIDIsOlder(incoming, stored uint64) bool {
 // the overflow are any record's, and the last event, the mark's time and the schema the greatest
 // any holds. The identity is that of the record whose key sorts first, and the repository's ids
 // that record's, else the first other record's that holds them. The rest of a record is
-// about settling that one record (its claim, generation, emitted settlements and verify answers)
+// about settling that one record (its claim, generation, emitted settlements and stored verifications)
 // and stays out, as do ExpiresAt, LastExpiresAt and MultiKey, which a read sets on what it
 // answers. The listener's own rule for a new observation of one record, which takes the later of
 // two copies of one run read in an order it knows (observationMayReplace), is apart from this one
@@ -2092,12 +2088,8 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, upda
 
 // ClaimSettlement atomically acquires the right to publish a ready state
 // generation without changing that generation, after re-reading the durable
-// state. It applies due to the durable record, not the cache snapshot. A store
-// with verify on marks the claim Verify, so every replica gives it the longer
-// life a claim waiting for a GitHub read needs (claimWindow), unless the claim
-// settles the head again with no read (resettles).
+// state. It applies due to the durable record, not the cache snapshot.
 func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uint64, now int64, debounce time.Duration) (State, bool, error) {
-	var claimID string
 	state, claimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim != nil || state.Generation != expectedGeneration {
 			return false, nil
@@ -2106,18 +2098,10 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 		if current.Hash() != expectedHash || !due(current, now, debounce) {
 			return false, nil
 		}
-		verify := s.verify && !resettles(state.SettledHash, expectedHash)
-		if verify && claimID == "" {
-			claimID = id.New()
-		}
 		state.Claim = &SettlementClaim{
 			Hash:       expectedHash,
 			Generation: expectedGeneration,
 			ClaimedAt:  s.clock.Now().UnixMilli(),
-			Verify:     verify,
-		}
-		if verify {
-			state.Claim.ID = claimID
 		}
 		return true, nil
 	})
@@ -2134,60 +2118,28 @@ func (s *Store) ClaimSettlement(key, expectedHash string, expectedGeneration uin
 // record still hashes to it, no settlement of it has been marked, and the record is still ready to
 // settle (SettlementReady); and it answers the record it read, which is the record the settlement
 // is built from, so what is published is what the check authorized. Every publication needs that
-// readiness, one with no verify request too: an overflow writes the record as it stood, marked
-// Overflowed (atBounds), and a run of the merge window's own is left out of the snapshot (Hash),
-// so neither moves the snapshot or the Generation (applyCheckRun), and the claim alone would
-// still authorize a record that overflowed after it was taken, or one holding a run that has not
-// concluded, the window's own among them.
+// readiness: an overflow writes the record as it stood, marked Overflowed (atBounds), and a run of
+// the merge window's own is left out of the snapshot (Hash), so neither moves the snapshot or the
+// Generation (applyCheckRun), and the claim alone would still authorize a record that overflowed
+// after it was taken, or one holding a run that has not concluded, the window's own among them.
+//
 // The read is the stream leader's (bus.KeyValue.GetFromLeader): a copy of a replicated
-// bucket that has not applied a reclaim, a takeover, or a re-arm that replaced the claimed
-// snapshot, would answer that the claim still holds, and the listener would publish a snapshot it
-// no longer has the right to. generation, hash and claimID are the claim's, as its holder knows
-// them, never the read record's own: even a claim with the same generation, snapshot and timestamp
-// belongs to another incarnation when its ID differs. A missing ID is not an ownership fallback.
+// bucket that has not applied a reclaim, or a re-arm that replaced the claimed snapshot, would
+// answer that the claim still holds, and the listener would publish a snapshot it no longer has the
+// right to. generation, hash and claimedAt are the claim's, as its holder wrote them
+// (ClaimSettlement), never the read record's own.
 //
-// claimedAt is the claim's ClaimedAt as the holder last wrote it, at its claim (ClaimSettlement),
-// its takeover or its last refresh (refreshClaim), and names the holder within the claim's
-// ID and generation. A takeover (TakeOverClaim, which holds the rule) writes a later one, so from then on
-// this read refuses the earlier holder, and only the listener that took the claim over publishes
-// the episode.
-//
-// requested is the revision of the one verify request of the claim's episode that the holder waits
-// on (verify.go, verifyWait.requested): the request it wrote under this claim, or the one of the
-// same ID and generation that it found in the bucket when it took the claim (ask). requested is zero where
-// the holder waits on no request: a listener with ENVOY_CI_VERIFY off, and a claim that settles a
-// head again whose only change since its last published settlement is a merge window run
-// (resettles). Such a publication needs the checks above, readiness among them, and no more, and
-// now and debounce are not read.
-// An answer at or past requested authorizes however long after the request it came: an answer
-// names the request revision it read GitHub after, so anything that read brought that changed the
-// record, but a run of the merge window's own (applyCheckRun), moved its Generation and took the
-// claim away. No program of this release writes an answer.
-// The episode has that one request: its holder writes it once and holds
-// the claim while it waits, and a claim taken over or taken again waits on it too, so a slow
-// answer is never left below a newer request of the same episode. Within a surviving claim ID,
 // Generation, not the snapshot, carries record changes: rearm moves it at the first record change
 // but a merge window run while a claim of that generation is held, not at later changes after that
 // claim was invalidated. A record whose statuses change and return to what they were is refused,
-// though it hashes as it did. A recreated record instead has a new claim ID, even if its generation
-// and hash equal the earlier record's.
-// A request also needs the claim live at now, with more than claimMargin of its life left
-// (claimLive), so an answer for a claim that has run out authorizes nothing whether or not a
-// replica has reclaimed it or taken it over yet; its holder takes it again before it publishes
-// (checkVerify).
-// It also needs the record's VerifiedRev at or past requested and its VerifiedStream the identity
-// of the stream the bucket is held in now (read fresh, streamIdentity), so the answer read the head
-// from GitHub after the claim's request, in the stream the request is of; VerifiedRev below
-// the record's own revision, which holds of every answer of the record's stream, since the
-// answer's write lands after the request it answers. So the readiness every publication needs is
-// read on what that read merged into the record. A webhook the listener fails to write after
-// this read, and a run GitHub creates after it, come after the settlement, as a run created after
-// a settlement always did: their observation re-arms the record when it lands, and the head
-// settles again, superseding this one. A merge window run that lands after this read and before
-// the settlement is marked re-arms the record at the mark (MarkSettled).
-func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID string, claimedAt int64, requested uint64, now int64, debounce time.Duration) (State, bool, error) {
-	kv := s.kv()
-	entry, err := kv.GetFromLeader(context.Background(), key)
+// though it hashes as it did.
+//
+// A webhook the listener fails to write after this read, and a run GitHub creates after it, come
+// after the settlement: their observation re-arms the record when it lands, and the head settles
+// again, superseding this one. A merge window run that lands after this read and before the
+// settlement is marked re-arms the record at the mark (MarkSettled).
+func (s *Store) ClaimStillHeld(key string, generation uint64, hash string, claimedAt int64) (State, bool, error) {
+	entry, err := s.kv().GetFromLeader(context.Background(), key)
 	if err != nil {
 		return State{}, false, err
 	}
@@ -2197,59 +2149,11 @@ func (s *Store) ClaimStillHeld(key string, generation uint64, hash, claimID stri
 	}
 	held := !state.SettledEmitted &&
 		state.Generation == generation &&
-		state.Claim.sameHolder(claimID, generation, claimedAt) &&
+		state.Claim.sameHolder(generation, claimedAt) &&
 		state.Claim.Hash == hash &&
 		settlementReady(state, s.verdictApp) &&
 		state.Hash() == hash
-	if requested == 0 || !held {
-		return state, held, nil
-	}
-	if !claimLive(state.Claim, now, debounce) || state.VerifiedRev < requested || state.VerifiedRev >= entry.Revision() {
-		return state, false, nil
-	}
-	read, cancel := s.clock.WithTimeout(context.Background(), RecordWait)
-	defer cancel()
-	stream, err := streamIdentity(read, kv)
-	if err != nil {
-		return State{}, false, err
-	}
-	return state, state.VerifiedStream == stream, nil
-}
-
-// TakeOverClaim takes over the claim the record under key carries for generation and the snapshot
-// hash: a claim waiting for a GitHub read (Verify) whose life has run out, its ClaimedAt before
-// staleBefore, which the caller reads from the claim's window (claimWindow). It is a
-// compare-and-swap on the durable record, not the cache snapshot, and takes the claim only where
-// the record is still at that generation and hashes to that snapshot, unsettled and due at now
-// (due). It preserves the claim's ID, generation, hash and Verify, so a request with that same
-// nonempty ID and generation still stands for it (ask). It rejects a legacy claim or one whose ID
-// an older writer dropped. ReclaimSettlement must first move that record's generation so an
-// earlier holder that checks only generation and hash can no longer publish or change its claim.
-// For an identified claim, takeover writes a ClaimedAt later than the one it replaces.
-// The earlier holder's later reads refuse it (ClaimStillHeld, refreshClaim, stopVerify).
-// A publication already authorized can still finish after the takeover; ReleaseClaim and
-// MarkSettled also compare ClaimedAt, so its delayed completion cannot change the successor's
-// claim. It answers the record as written, and false where the record no longer carries such a
-// claim: one its holder refreshed meanwhile, one another listener took over first, or one of a
-// record that has moved on.
-func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleBefore, now int64, debounce time.Duration) (State, bool, error) {
-	state, taken, err := s.casState(key, func(state *State) (bool, error) {
-		claim := state.Claim
-		if claim == nil || claim.ID == "" || !claim.Verify || claim.Generation != generation || claim.Hash != hash ||
-			state.Generation != generation || claim.ClaimedAt >= staleBefore {
-			return false, nil
-		}
-		current := cachedOf(*state, 0, s.verdictApp)
-		if current.Hash() != hash || !due(current, now, debounce) {
-			return false, nil
-		}
-		claim.ClaimedAt = max(s.clock.Now().UnixMilli(), claim.ClaimedAt+1)
-		return true, nil
-	})
-	if err != nil || !taken {
-		return State{}, false, err
-	}
-	return state, true, nil
+	return state, held, nil
 }
 
 // ReclaimSettlement releases a claim from a replica that died before publish:
@@ -2257,9 +2161,7 @@ func (s *Store) TakeOverClaim(key string, generation uint64, hash string, staleB
 // own generation whose life has run out, its ClaimedAt before staleBefore, which
 // the caller reads from its configured debounce and the claim's kind
 // (claimWindow). It moves the record's Generation, so the record's next claim is
-// a new episode. A listener with verify on takes an identified claim waiting for a GitHub read
-// over instead (TakeOverClaim), where the record is still at its generation and snapshot.
-// An unidentified claim must be reclaimed to fence an earlier generation-only holder.
+// a new episode and the earlier holder's own read refuses it (ClaimStillHeld).
 func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int64) (bool, error) {
 	_, reclaimed, err := s.casState(key, func(state *State) (bool, error) {
 		if state.Claim == nil ||
@@ -2274,12 +2176,12 @@ func (s *Store) ReclaimSettlement(key string, generation uint64, staleBefore int
 	return reclaimed, err
 }
 
-// ReleaseClaim clears the claim of generation and claimID as its caller last wrote it at claimedAt,
-// after a failed publication or a record overflow. A takeover or refresh changes ClaimedAt, and a
-// new incarnation changes ID, so a delayed release leaves that claim unchanged.
-func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, claimedAt int64) (bool, error) {
+// ReleaseClaim clears the claim of generation that its caller wrote at claimedAt, after a failed
+// publication. Another holder's claim has another generation or ClaimedAt, so a delayed release
+// leaves that claim unchanged.
+func (s *Store) ReleaseClaim(key string, generation uint64, claimedAt int64) (bool, error) {
 	_, released, err := s.casState(key, func(state *State) (bool, error) {
-		if !state.Claim.sameHolder(claimID, generation, claimedAt) {
+		if !state.Claim.sameHolder(generation, claimedAt) {
 			return false, nil
 		}
 		state.Claim = nil
@@ -2290,30 +2192,27 @@ func (s *Store) ReleaseClaim(key string, generation uint64, claimID string, clai
 }
 
 // MarkSettled records a successfully published claim only while the durable claim still matches
-// published's claim ID, generation and ClaimedAt. If published has no claim, or the durable claim
+// published's claim generation and ClaimedAt. If published has no claim, or the durable claim
 // belongs to another holder, it leaves the record unchanged. An observation that re-armed the
 // record without replacing its holder keeps its newer snapshot unsettled, but does not erase the
 // fact that the obsolete snapshot emitted. published is the record the settlement was built from
-// (ClaimStillHeld's read), whose Generation is the claim's. A verified claim establishes SettledHash.
-// A no-request publication preserves only an existing SettledHash equal to its claim's Hash.
-// Every other publication clears it. A merge-window run that arrived after the authorization
-// read moved no generation, so the mark re-arms the record to include that run in another
-// settlement. Only an already-verified snapshot can settle again without a verify request.
+// (ClaimStillHeld's read), whose Generation is the claim's. A SettledHash of another snapshot is
+// cleared: a Dispatch of an earlier release reads it as the snapshot that was verified. A
+// merge-window run that arrived after the authorization read moved no generation, so the mark
+// re-arms the record to include that run in another settlement.
 func (s *Store) MarkSettled(key string, published State) (bool, error) {
 	generation := published.Generation
 	if published.Claim == nil || published.Claim.Generation != generation {
 		return false, nil
 	}
 	_, marked, err := s.casState(key, func(state *State) (bool, error) {
-		if !state.Claim.sameHolder(published.Claim.ID, generation, published.Claim.ClaimedAt) {
+		if !state.Claim.sameHolder(generation, published.Claim.ClaimedAt) {
 			return false, nil
 		}
 		state.EmittedCount++
 		if state.Generation == generation && state.Claim.Hash == state.Hash() {
 			state.SettledEmitted = true
-			if state.Claim.Verify || resettles(state.SettledHash, state.Claim.Hash) {
-				state.SettledHash = state.Claim.Hash
-			} else {
+			if state.SettledHash != state.Claim.Hash {
 				state.SettledHash = ""
 			}
 			if !sameMergeWindowRuns(*state, published) {
@@ -2338,10 +2237,6 @@ func sameMergeWindowRuns(a, b State) bool {
 		}
 	}
 	return true
-}
-
-func resettles(settledHash, hash string) bool {
-	return settledHash != "" && settledHash == hash
 }
 
 func (s *Store) markOverflowed(key string) error {

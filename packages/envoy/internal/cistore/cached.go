@@ -10,24 +10,20 @@ import (
 
 type cachedRecord struct {
 	contracts.CIHead
-	Revision         uint64
-	stored           int64
-	Generation       uint64
-	LastEventAt      int64
-	SettledEmitted   bool
-	Overflowed       bool
-	Schema           int
-	Claim            *SettlementClaim
-	VerifiedRev      uint64
-	VerifyRetryAt    int64
-	VerifyHeldRev    uint64
-	VerifyHeldStream int64
-	VerifyHeldAt     int64
-	ready            bool
-	waiting          bool
-	rerun            bool
-	stopped          bool
-	snapshot         [sha256.Size]byte
+	Revision       uint64
+	stored         int64
+	Generation     uint64
+	LastEventAt    int64
+	SettledEmitted bool
+	Overflowed     bool
+	Schema         int
+	Claim          *SettlementClaim
+	VerifyRetryAt  int64
+	ready          bool
+	waiting        bool
+	rerun          bool
+	stopped        bool
+	snapshot       [sha256.Size]byte
 }
 
 func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
@@ -38,24 +34,20 @@ func cachedOf(st State, revision uint64, verdictApp string) cachedRecord {
 		gaps = suiteGaps(st, verdictApp)
 	}
 	return cachedRecord{
-		CIHead:           st.head(),
-		Revision:         revision,
-		Generation:       st.Generation,
-		LastEventAt:      st.LastEventAt,
-		SettledEmitted:   st.SettledEmitted,
-		Overflowed:       st.Overflowed,
-		Schema:           st.Schema,
-		Claim:            st.Claim,
-		VerifiedRev:      st.VerifiedRev,
-		VerifyRetryAt:    st.VerifyRetryAt,
-		VerifyHeldRev:    st.VerifyHeldRev,
-		VerifyHeldStream: st.VerifyHeldStream,
-		VerifyHeldAt:     st.VerifyHeldAt,
-		ready:            ready && len(gaps) == 0,
-		waiting:          waitsOnAnEnd(st) && st.Webhook,
-		rerun:            len(shortReruns(gaps)) > 0 && st.Webhook,
-		stopped:          st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
-		snapshot:         snapshot,
+		CIHead:         st.head(),
+		Revision:       revision,
+		Generation:     st.Generation,
+		LastEventAt:    st.LastEventAt,
+		SettledEmitted: st.SettledEmitted,
+		Overflowed:     st.Overflowed,
+		Schema:         st.Schema,
+		Claim:          st.Claim,
+		VerifyRetryAt:  st.VerifyRetryAt,
+		ready:          ready && len(gaps) == 0,
+		waiting:        waitsOnAnEnd(st) && st.Webhook,
+		rerun:          len(shortReruns(gaps)) > 0 && st.Webhook,
+		stopped:        st.VerifyStopped != "" && st.VerifyStopped == hex.EncodeToString(snapshot[:]),
+		snapshot:       snapshot,
 	}
 }
 

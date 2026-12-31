@@ -46,10 +46,6 @@ func WithClock(c clock.Clock) Option {
 	return cistore.WithClock(c)
 }
 
-func WithVerify(on bool) Option {
-	return cistore.WithVerify(on)
-}
-
 func WithMergeWindowApp(id string) Option {
 	return cistore.WithMergeWindowApp(id)
 }

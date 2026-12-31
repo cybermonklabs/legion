@@ -559,7 +559,7 @@ func TestAnOverflowMarkerFitsARecordAlreadyAtItsExactBound(t *testing.T) {
 			h := head{"example-org", "example-repo", strconv.Itoa(226 + i), heldCommit}
 			st := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, RunsWhole: row.whole,
 				Checks: map[string]Check{"test": {CheckRunID: 1, Status: "completed", Conclusion: "success"}},
-				Claim:  &SettlementClaim{ID: "claim", Generation: 1, Verify: true}, VerifiedRev: 2, SettledHash: "snapshot"}
+				Claim:  &SettlementClaim{Generation: 1, Verify: true}, VerifiedRev: 2, SettledHash: "snapshot"}
 			if row.history {
 				st.Runs = map[string][]Check{"test": {{CheckRunID: 3, Status: "completed", Conclusion: "success"}}}
 				st.JobAttempts = map[checkRunID]int{3: 2}

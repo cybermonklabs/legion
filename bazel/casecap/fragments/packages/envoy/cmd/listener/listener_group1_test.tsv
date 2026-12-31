@@ -304,7 +304,6 @@
 ["TestAwaitDurableBoundEndsAtTheGrantsRefusal"]	270
 ["TestBindListenerDurableGivesUpAtTheDeadline"]	270
 ["TestBrokerTokensRefuseABusWithNoJetStream"]	270
-["TestCIVerifySettingIsOnOrOffAndRefusesAnythingElse"]	270
 ["TestCheckSelfHealth_ClosedConnReturnsError"]	270
 ["TestCheckSelfHealth_DurableProbeFailurePropagates"]	270
 ["TestClosingALegionAgentRegistryDoesNotWaitForAnOpenUnderWay"]	270
