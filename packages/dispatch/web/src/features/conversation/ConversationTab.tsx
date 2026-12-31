@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   type MutationKey,
   useInfiniteQuery,
@@ -28,11 +29,7 @@ import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInse
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
+import { textMutedOnCanvas, textPrimaryOnSurfaceMuted } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -290,7 +287,7 @@ export const ConversationTab = memo(function ConversationTab({
     );
     if (reply !== undefined) return reply;
     const back = phoneThreadBack.current;
-    if (back !== null && !back.disabled) return back;
+    if (back !== null && back.getAttribute("aria-disabled") !== "true") return back;
     return phoneThreadList.current;
   }, threadComposerClosed);
   const [ownSendCount, setOwnSendCount] = useState(0);
@@ -630,16 +627,17 @@ export const ConversationTab = memo(function ConversationTab({
               placement="full"
               popupRef={setThreadSheet}
             >
-              <header className={`flex items-center border-b px-4 py-3 ${borderDefault}`}>
-                <button
-                  className={`min-h-11 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50 ${textPrimaryOnSurface}`}
-                  disabled={phone.cardReplySending}
-                  onClick={phone.leave}
-                  ref={phoneThreadBack}
-                  type="button"
-                >
-                  Back
-                </button>
+              <header className={`flex items-center border-b px-1 py-3 ${borderDefault}`}>
+                <div className="flex min-h-11 items-center">
+                  <Button
+                    onClick={phone.leave}
+                    pending={phone.cardReplySending}
+                    ref={phoneThreadBack}
+                    variant="ghost"
+                  >
+                    Back
+                  </Button>
+                </div>
               </header>
               {phoneThread === undefined || commentsFailure === null ? null : (
                 <div className="px-4 pt-4">{commentsFailure}</div>
