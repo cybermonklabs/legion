@@ -122,9 +122,12 @@ export function answerFacts(
       const answeredCalls = new Map(next.answeredCalls).set(key, Math.max(lastAnswered, call));
       return { ...next, answeredCalls, ...namedBy(next, call, list) };
     }
-    return request.verb === "mail" && "result" in answer && "copies" in answer.result
-      ? lateFacts(next, call, answer.result, request.request, seen)
-      : next;
+    if (request.verb !== "mail" || !("result" in answer) || !("copies" in answer.result))
+      return next;
+    const isOver = ([id, one]: readonly [number, Asked]) =>
+      one.id === UNREAD && id <= next.pagedAt && callKey(one.request) === key;
+    const open = new Map([...next.open].filter((one) => !isOver(one)));
+    return lateFacts({ ...next, open }, call, answer.result, request.request, seen);
   }
   if (isDefinite) next = { ...next, listAnswers: next.listAnswers + 1, trying: new Set() };
   const answeredCalls = new Map(next.answeredCalls).set(key, Math.max(lastAnswered, ...endedCalls));
@@ -141,7 +144,7 @@ export function answerFacts(
     const isOver = ([id, one]: readonly [number, Asked]) =>
       one.id === UNREAD && !isObsolete && !isNewer(id) && callKey(one.request) === key;
     next = { ...next, open: new Map([...next.open].filter((one) => !isOver(one))) };
-    if (isSettled && request.verb !== "mail") next = { ...next, answeredCalls };
+    if (request.verb !== "mail") next = { ...next, answeredCalls };
     if (request.verb === "mail" && "result" in answer && !isPage && call >= next.newestRead)
       next = { ...next, refusedReads: NO_REFUSED_READS };
     if (request.verb === "mail" && isPage && call <= next.movedAt)

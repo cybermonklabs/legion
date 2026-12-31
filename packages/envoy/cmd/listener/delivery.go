@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const roleForwardDedupePrefix = contracts.RoleForwardDedupePrefix
@@ -1101,7 +1102,7 @@ func judgeFollowedTopic(sessions *session.SessionRegistry, sessionID string, ite
 	if target == nil {
 		return takeFollowedTopic, nil, nil
 	}
-	if mode != "" && !hasCapability(target.Capabilities, mode) {
+	if mode != "" && !slices.Contains(target.Capabilities, mode) {
 		return followedTopicModeNotAdvertised, target, errors.New("the session does not advertise delivery mode " + mode)
 	}
 	return takeFollowedTopic, target, nil
@@ -1167,7 +1168,7 @@ func fanoutDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessage, 
 		message.answer(end, 0)
 		return
 	}
-	mode, modeErr := payloadDeliveryMode(item.Payload)
+	mode, modeErr := native.DeliveryMode(item.Payload)
 
 	var failed bool
 	var retryIn time.Duration
