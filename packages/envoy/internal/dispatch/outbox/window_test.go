@@ -15,8 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,7 +47,7 @@ type heldAnswer struct {
 type heldBatch struct {
 	topics  []string
 	answers []chan error
-	outcome chan bus.BatchOutcome
+	outcome chan envoybustest.BatchOutcome
 	covered int
 }
 
@@ -114,7 +112,7 @@ func (p *heldPublisher) sentAfterBatchAnswers() []int {
 	return slices.Clone(p.afterBatch)
 }
 
-func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contracts.Envelope) bus.BatchSends {
+func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contracts.Envelope) envoybustest.BatchSends {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	topics := make([]string, len(items))
@@ -126,12 +124,12 @@ func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contr
 	}
 	if window != p.batch {
 		p.again = append(p.again, topics...)
-		covered := make(chan bus.BatchOutcome, 1)
-		covered <- bus.BatchOutcome{Sent: len(items), Stored: len(items)}
-		return bustest.FanOutBatch(len(items), covered)
+		covered := make(chan envoybustest.BatchOutcome, 1)
+		covered <- envoybustest.BatchOutcome{Sent: len(items), Stored: len(items)}
+		return envoybustest.FanOutBatch(len(items), covered)
 	}
-	batch := &heldBatch{topics: topics, outcome: make(chan bus.BatchOutcome, 1)}
-	sends := bus.BatchSends{Outcome: batch.outcome}
+	batch := &heldBatch{topics: topics, outcome: make(chan envoybustest.BatchOutcome, 1)}
+	sends := envoybustest.BatchSends{Outcome: batch.outcome}
 	for range items {
 		answer := make(chan error, 1)
 		batch.answers = append(batch.answers, answer)
@@ -141,9 +139,9 @@ func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contr
 	context.AfterFunc(ctx, func() {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		ended := bus.BatchOutcome{Sent: len(items), Stored: batch.covered, Err: ctx.Err()}
+		ended := envoybustest.BatchOutcome{Sent: len(items), Stored: batch.covered, Err: ctx.Err()}
 		for i := batch.covered; i < len(items); i++ {
-			batch.answers[i] <- bus.BatchItemAnswer(i, ended)
+			batch.answers[i] <- envoybustest.BatchItemAnswer(i, ended)
 		}
 		if batch.covered < len(items) {
 			batch.outcome <- ended
@@ -175,7 +173,7 @@ func (p *heldPublisher) coverThrough(index, n int) {
 		p.answered++
 	}
 	if n == len(batch.topics) {
-		batch.outcome <- bus.BatchOutcome{Sent: n, Stored: n}
+		batch.outcome <- envoybustest.BatchOutcome{Sent: n, Stored: n}
 	}
 }
 
@@ -193,7 +191,7 @@ func (w heldWindow) Request(_ string, item contracts.Envelope, _ envoybustest.Re
 	return w.publisher.send(w.window, item)
 }
 
-func (w heldWindow) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (w heldWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	return w.publisher.sendBatch(ctx, w.window, storedEnvelopes(items))
 }
 
@@ -202,7 +200,7 @@ func (w heldWindow) Stop() {
 	defer w.publisher.mu.Unlock()
 	for index := range w.publisher.answers {
 		if w.publisher.answers[index].window == w.window {
-			w.publisher.give(index, bus.ErrWindowStopped)
+			w.publisher.give(index, envoybustest.ErrWindowStopped)
 		}
 	}
 }
@@ -639,7 +637,7 @@ func (s freezeFirstSender) PublishStoredAsync(subject string, item contracts.Env
 	return s.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
-func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []bus.BatchItem) bus.BatchSends {
+func (s freezeFirstSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	s.publisher.once.Do(s.publisher.freeze)
 	return s.Sender.PublishBatchAsync(ctx, items)
 }
@@ -666,7 +664,7 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 			t.Cleanup(func() { envoybustest.Close(t, client) })
 			reader := testnats.Connect(t, url)
 			defer reader.Close()
-			bustest.SetStreamAllowsBatches(t, reader, row.batches)
+			envoybustest.SetStreamAllowsBatches(t, reader, row.batches)
 			js, err := reader.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("open JetStream: %v", err)

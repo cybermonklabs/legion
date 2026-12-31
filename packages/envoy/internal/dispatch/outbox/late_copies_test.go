@@ -10,7 +10,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type endingHold struct {
@@ -43,7 +43,7 @@ func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int
 	s.routeToReader(t)
 	first := s.proxy.Withhold(laneReaderSubject(), "")
 	t.Cleanup(first.Drop)
-	covering := s.proxy.WithholdPublishAck(bus.Stream, uint64(2*count+copies))
+	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(2*count+copies))
 	t.Cleanup(covering.Drop)
 	written = s.appendEach(t, count, copiedComment)
 	start()

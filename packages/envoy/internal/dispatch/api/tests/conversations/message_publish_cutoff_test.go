@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -233,10 +233,10 @@ func TestAQueuedPublishWithNoAnswerIsTriedAgainUntilItsLimit(t *testing.T) {
 		unanswered      []error
 		stored, expires bool
 	}{
-		{name: "the stream takes the next try", unanswered: []error{bus.ErrUnacknowledged}},
+		{name: "the stream takes the next try", unanswered: []error{envoybustest.ErrUnacknowledged}},
 		{name: "the stream has it in process, then holds it",
-			unanswered: []error{bus.ErrUnacknowledged, bus.ErrDuplicateInProcess}, stored: true},
-		{name: "the limit passes before the next try", unanswered: []error{bus.ErrUnacknowledged}, expires: true},
+			unanswered: []error{envoybustest.ErrUnacknowledged, envoybustest.ErrDuplicateInProcess}, stored: true},
+		{name: "the limit passes before the next try", unanswered: []error{envoybustest.ErrUnacknowledged}, expires: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -318,7 +318,7 @@ func TestAReplyBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 	for _, row := range answeredPosts {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newQueuedPublishRig(t, row.takeover(), false, bus.ErrUnacknowledged)
+			rig := newQueuedPublishRig(t, row.takeover(), false, envoybustest.ErrUnacknowledged)
 			if _, err := rig.database.Pool.Exec(t.Context(),
 				`insert into session_titles (session_id, title, titled_at) values ('ghost', $1, now())`, title,
 			); err != nil {
@@ -360,7 +360,7 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newQueuedPublishRig(t, shortTakeoverWindow, false, bus.ErrUnacknowledged)
+			rig := newQueuedPublishRig(t, shortTakeoverWindow, false, envoybustest.ErrUnacknowledged)
 			if err := testserver.RelayOnce(t, rig.served, rig.database, rig.message.ID); err != nil {
 				t.Fatalf("the relay's first try: %v", err)
 			}
@@ -434,10 +434,10 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 		sends, publishes int
 		failure          string
 	}{
-		{name: "the stream refuses the publish", target: "ghost", left: time.Minute, answer: bus.ErrStreamFull, publishes: 1,
+		{name: "the stream refuses the publish", target: "ghost", left: time.Minute, answer: envoybustest.ErrStreamFull, publishes: 1,
 			failure: notQueuedForGhost + "stream ENVOY_NOTIFICATIONS is full"},
 		{name: "the stream does not confirm the publish, and the next try would come past the limit", target: "ghost",
-			left: time.Second / 2, answer: bus.ErrUnacknowledged, publishes: 1,
+			left: time.Second / 2, answer: envoybustest.ErrUnacknowledged, publishes: 1,
 			failure: notQueuedForGhost + "the stream did not acknowledge the publish, so it may hold the message"},
 		{name: "the envelope cannot be built", target: "ghost", left: time.Minute, blank: true,
 			failure: notQueuedForGhost + "payload_summary is required"},
@@ -496,8 +496,8 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 		renewed    bool
 	}{
 		{name: "the exit ends its wait", unanswered: conversations.ErrQueuedPublishWaitAtExitForTest},
-		{name: "the stream does not acknowledge it", unanswered: bus.ErrUnacknowledged},
-		{name: "the outbox renews the claim before the reply", unanswered: bus.ErrUnacknowledged, renewed: true},
+		{name: "the stream does not acknowledge it", unanswered: envoybustest.ErrUnacknowledged},
+		{name: "the outbox renews the claim before the reply", unanswered: envoybustest.ErrUnacknowledged, renewed: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

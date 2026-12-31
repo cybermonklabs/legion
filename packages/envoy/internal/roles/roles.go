@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -84,13 +83,9 @@ func (e *ReadError) Error() string {
 
 func (e *ReadError) Unwrap() error { return e.Err }
 
-const PatternString = `^[a-z0-9][a-z0-9_-]*$`
+const PatternString = contracts.RoleNamePattern
 
-var pattern = regexp.MustCompile(PatternString)
-
-func Valid(role string) bool {
-	return pattern.MatchString(role)
-}
+func Valid(role string) bool { return contracts.ValidRoleName(role) }
 
 // NameMaxBytes is the most bytes that the name of a new claim's role holds, its project not counted.
 // A role's mailbox subject can hold a longer name (native.RoleMaxBytes), but a claim's key past 3,736
@@ -130,10 +125,7 @@ func ForwardStoredTooLate(resolvedAt, storedAt time.Time, ackWindow time.Duratio
 	return !resolvedAt.IsZero() && storedAt.Sub(resolvedAt) >= ForwardFenceAge+ackWindow
 }
 
-func ValidClaimKey(key string) bool {
-	project, role := contracts.ParseRoleClaimKey(key)
-	return Valid(role) && contracts.RoleClaimKey(project, role) == key
-}
+func ValidClaimKey(key string) bool { return contracts.ValidRoleClaimKey(key) }
 
 func ResolveHolder(ctx context.Context, claims ClaimStore, sessions SessionLookup, role string) (Resolution, error) {
 	if err := ctx.Err(); err != nil {
