@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When Dispatch's merge-state write watch stops and the server refuses the delete of its consumer,
+  Dispatch writes a JetStream API error line with caller `watchWrites` and family
+  `CONSUMER.DELETE`; before, it dropped that answer.
+time: 2026-12-31T09:13:33Z
+custom:
+  Issue: INFRA-3663

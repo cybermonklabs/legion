@@ -147,26 +147,6 @@ func liveSocketAnswer(token testserver.ReadOnlyWalkToken) string {
 	return contracts.DispatchReadOnlyToken
 }
 
-type readOnlyTally struct {
-	walked, readOnly, cut, scopes, rule, served int
-}
-
-func (tally *readOnlyTally) Count(want string) {
-	tally.walked++
-	switch want {
-	case contracts.DispatchReadOnlyToken:
-		tally.readOnly++
-	case contracts.DispatchAsOfTokenNotServed:
-		tally.cut++
-	case apitest.ReadWalkScopeCode:
-		tally.scopes++
-	case readWalkRuleRefusal, readWalkNoSession:
-		tally.rule++
-	case "":
-		tally.served++
-	}
-}
-
 func TestTheLiveSocketRefusesAReadOnlyPersonalToken(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
