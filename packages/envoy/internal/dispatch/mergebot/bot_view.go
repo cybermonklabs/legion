@@ -158,8 +158,8 @@ type ViewStore interface {
 	// IssueRevisions is, by issue key, the revision of what an issue's results, acceptance and
 	// design gate are computed from: its newest event, its newest design-gate change, the newest
 	// write of its plan, of a run of one of its acceptance steps or of a step that names a pull
-	// request, and the open heads of repo the gate places for it by explicit claims. An issue
-	// Dispatch holds no row of is left out.
+	// request, the open heads of repo the gate places for it by explicit claims, and the steps its
+	// project gates for it. An issue Dispatch holds no row of is left out.
 	IssueRevisions(ctx context.Context, repo string, issues []string) (map[string]string, error)
 }
 
@@ -256,7 +256,9 @@ func (c *TakeCache) forgetClosed(s mergewindow.Snapshot) {
 // WouldTake is whether the bot would take pr at its head (mergewindow.BotView): Ready holds there,
 // with the window's own verdict of pr taken as free, and the bot did not exclude that head
 // (BotFacts.Excluded). A fact Ready could not read answers unread, naming it, and so does a head
-// GitHub has not answered mergeable or conflicting: it may be ready a moment later. An answer that
+// GitHub has not answered mergeable or conflicting, unless the bot would leave it out also where
+// GitHub answers MERGEABLE: GitHub drops that answer at each push to the base, and a head that its
+// checks or its issue keep out holds nothing whatever GitHub answers next. An answer that
 // read every fact is kept in Takes, and given again while its digest stands (takeDigest) and the CI
 // records its read folded keep their version (Records), unless a check the listener's CI record
 // could not decide decided it (IssueResults.RecordUndecided). A read in the event serving mode
@@ -279,6 +281,14 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 		return mergewindow.BotTake{}
 	}
 	r := readyAtSnapshot(pr, nil, IssueResults{Read: true}, s)
+	if r.Reason == LeftOutNotMergeable && pr.Mergeable == mergewindow.MergeableUnknown {
+		mergeable := pr
+		mergeable.Mergeable = mergewindow.MergeableYes
+		if take := v.WouldTake(ctx, s, mergeable); !take.Take && !take.Running && take.Unread == "" {
+			return take
+		}
+		return takeOf(r, pr)
+	}
 	waitingChecks, canHold := requiredChecksWhileRunning(pr, s)
 	if !r.Ready && !canHold {
 		return takeOf(r, pr)

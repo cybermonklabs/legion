@@ -72,7 +72,7 @@ func htmlCommentEnd(value string, at int) int {
 
 func indexHTMLComment(value, needle string) int {
 	found := strings.Index(value, needle)
-	scanWork.Add(indexWork(len(value), found, len(needle)))
+	countScanSearch(len(value), found, len(needle))
 	return found
 }
 

@@ -1,8 +1,9 @@
 package daemon
 
 import (
-	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -100,17 +101,16 @@ func awaitingPodClaims(rt runtime.Runtime, issue, pod string, group []supervise.
 	return claims
 }
 
-func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holder podWaitHeld, waiting []podWaiter, words func([]podWaiter) string, line string) {
-	if s.plan.enqueue == nil {
-		return
-	}
+func (s *supervision) logLimitHeldWait(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, limit podUpdateLimit, number int, now time.Time) {
+	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
+		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, holds)}
 	told := s.podWaitHeldTold[issue]
 	if !told.marks(holder) {
 		told = holder
 	}
 	var pending []podWaiter
 	var keys []podWaitKey
-	for _, w := range waiting {
+	for _, w := range s.waitingRoles(issue, pod, group, waiting, plans, holds) {
 		if key := w.key(); !slices.Contains(told.waits, key) {
 			pending = append(pending, w)
 			keys = append(keys, key)
@@ -119,20 +119,8 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 	if len(pending) == 0 {
 		return
 	}
-	roles := waiterRoles(pending)
-	notice := record.ControllerNotice{Kind: record.PodWaitHeldNotice, Role: roles[0], Reason: words(pending)}
-	wrote, err := s.plan.enqueue(ctx, issue, notice)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("supervise: tell the controller of a role whose pod's round is held back; telling again at the next sweep",
-				"issue", issue, "pod", pod, "roles", roles, "holder", holder.holder, "error", err)
-		}
-		return
-	}
-	if !wrote {
-		return
-	}
-	s.log.Info(line, "issue", issue, "pod", pod, "roles", roles, "holder", holder.holder)
+	s.log.Info(limitHeldWaitLine, "issue", issue, "round", supervise.PodRound(pod), "pod", pod, "roles", waiterRoles(pending),
+		"limit", string(limit), "limitValue", number, "waits", podWaitLead(issue, pod, pending))
 	told.waits = append(slices.Clone(told.waits), keys...)
 	if !holder.since.IsZero() {
 		told.at = holder.at
@@ -142,6 +130,8 @@ func (s *supervision) tellWaitOnce(ctx context.Context, issue, pod string, holde
 	}
 	s.podWaitHeldTold[issue] = told
 }
+
+const limitHeldWaitLine = "supervise: a limit of the project holds back the update round that a start or a claim waits on for this issue's pod; the daemon opens it at a later sweep, when the limit lets it"
 
 func roundPodWaiters(group []supervise.Claim, round string) []supervise.Claim {
 	var waiting []supervise.Claim
@@ -163,14 +153,78 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 	return roles
 }
 
-func (s *supervision) tellLimitHeldWait(ctx context.Context, issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles, holds reviewHolds, limit podUpdateLimit, number int, now time.Time) {
-	holder := podWaitHeld{pod: pod, holder: "the project's update round limits", at: now,
-		since: waitBegan(s.runtime, issue, pod, group, waiting, plans, holds)}
-	s.tellWaitOnce(ctx, issue, pod, holder, s.waitingRoles(issue, pod, group, waiting, plans, holds),
-		func(waiters []podWaiter) string {
-			return podWaitLimitHeldWords(issue, pod, waiters, limit, number)
-		},
-		"supervise: a limit of the project holds back the round that a start or a claim that waits on this issue's pod would open; the controller is told")
+func podWaitLead(issue, pod string, waiters []podWaiter) string {
+	both := func(w podWaiter) bool {
+		return slices.ContainsFunc(waiters, func(other podWaiter) bool { return other.role == w.role && other.held != w.held })
+	}
+	var starting, held []string
+	for _, w := range waiters {
+		name := string(w.role)
+		if both(w) {
+			name = fmt.Sprintf("%s of the agent %s", w.role, w.slot)
+		}
+		into := &starting
+		if w.held {
+			into = &held
+		}
+		if !slices.Contains(*into, name) {
+			*into = append(*into, name)
+		}
+	}
+	var lead []string
+	if len(starting) > 0 {
+		lead = append(lead, fmt.Sprintf("%s of %s cannot start.", strings.Join(starting, ", "), issue))
+	}
+	switch len(held) {
+	case 0:
+	case 1:
+		lead = append(lead, fmt.Sprintf("%s of %s runs in the pod %s, but the daemon holds each new task and message for it there.", held[0], issue, pod))
+	default:
+		lead = append(lead, fmt.Sprintf("%s of %s run in the pod %s, but the daemon holds each new task and message for them there.", strings.Join(held, ", "), issue, pod))
+	}
+	lead = append(lead, fmt.Sprintf("The pod %s of %s was made %s.", pod, issue, podMadeList(waiters)))
+	return strings.Join(lead, " ")
+}
+
+func podMadeList(waiters []podWaiter) string {
+	var slotMissing []string
+	var roleOnly, reviews []claim.Role
+	unnamed := false
+	for _, w := range waiters {
+		if w.reviewCommits {
+			if !slices.Contains(reviews, w.role) {
+				reviews = append(reviews, w.role)
+			}
+			continue
+		}
+		switch {
+		case w.lack.Slot:
+			if names := w.lack.Names(w.slot, w.role); !slices.Contains(slotMissing, names) {
+				slotMissing = append(slotMissing, names)
+			}
+		case w.lack.Role && w.unasked:
+			unnamed = true
+		case w.lack.Role:
+			if !slices.Contains(roleOnly, w.role) {
+				roleOnly = append(roleOnly, w.role)
+			}
+		}
+		unnamed = unnamed || !w.lack.Any()
+	}
+	var made []string
+	if len(slotMissing) > 0 {
+		made = append(made, "without "+strings.Join(slotMissing, "; "))
+	}
+	if len(roleOnly) > 0 {
+		made = append(made, "before the issue's plan named "+runtime.JoinRoles(roleOnly))
+	}
+	if len(reviews) > 0 {
+		made = append(made, "before it could prepare the recorded review commits of "+runtime.JoinRoles(reviews))
+	}
+	if unnamed {
+		made = append(made, "without a slot or a role this start needs")
+	}
+	return strings.Join(made, ", and ")
 }
 
 func turnsSince(group []supervise.Claim, at time.Time) []string {
