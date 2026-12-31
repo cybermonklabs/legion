@@ -2153,3 +2153,62 @@ exports_files(
     ["notice_delivery_replay_test.go"],
     visibility = ["//tests/models:__pkg__"],
 )
+
+go_test_part(
+    name = "next_start_a",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestASessionWhoseConsumerIsGoneIsSentWhatItIsOwed",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "next_start_b",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestADamagedRecordKeepsNoSessionFromItsConsumer",
+            "TestASessionWhoseConsumerIsGoneIsSentWhatTheBucketsLeaderSaysItIsOwed",
+            "TestMailOwedOfAnotherStreamMovesNoStart",
+            "TestNoConsumerIsMadeWhileItIsUnknownWhatItsSessionIsOwed",
+            "TestOneNoticeEndsWhatARecordOwesOfMailBeforeItsConsumer",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
+
+go_test_part(
+    name = "next_line",
+    size = "small",
+    timeout = "short",
+    of = "listener_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestTheListenerSaysHowItKnowsOfALossThatItTells",
+            "TestTheWriteOfARecordWaitsOneSecondForTheTimeOfTheNextMessage",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)

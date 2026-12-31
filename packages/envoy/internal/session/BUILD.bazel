@@ -202,3 +202,22 @@ go_test(
     tags = ["cpu:2"],
     deps = ["//packages/envoy/internal/bus"],
 )
+
+go_test_part(
+    name = "next_owed",
+    size = "small",
+    timeout = "short",
+    of = "session_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestTheExpiryPartOfARecordInChunksIsRead",
+            "TestTheOldestOwedMessageIsTheFirstOneOfTheStreamThatIsStillStored",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)

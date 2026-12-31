@@ -565,3 +565,21 @@ exports_files(
     ["nats.go"],
     visibility = ["//tools/models/internal/runner:__pkg__"],
 )
+
+go_test_part(
+    name = "next_owed",
+    size = "small",
+    timeout = "short",
+    of = "bus_test",
+    args = [
+        "-test.v=test2json",
+        "-test.count=1",
+        "-test.run",
+        anchored([
+            "TestANewConsumerStartsNoLaterThanTheOldestMessageItsSessionIsOwed",
+        ]),
+    ],
+    deadline = 120,
+    services = [],
+    shared = True,
+)
