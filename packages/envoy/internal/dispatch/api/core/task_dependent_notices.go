@@ -21,6 +21,11 @@ import (
 
 const TaskFixFindingIntentPrefix = "task-ci-finding:"
 
+// taskTesterUntracedPrefix begins the dedupe id of the one message that tells the architect a
+// tester report's failure returns no task. The delivery intent under that id is also the record
+// that the message was sent.
+const taskTesterUntracedPrefix = "task-tester-untraced:"
+
 type TaskNoticeMessage struct {
 	Session   string `json:"-" dispatch:"private"`
 	Body      string `json:"-" dispatch:"private"`
@@ -53,6 +58,11 @@ func AppendTaskDependentNotices(ctx context.Context, tx pgx.Tx, broker *events.B
 		return nil, err
 	}
 	messages = append(messages, defects...)
+	untraced, err := TaskUntracedTestNotices(ctx, tx, issue, workflow)
+	if err != nil {
+		return nil, err
+	}
+	messages = append(messages, untraced...)
 	for _, finding := range findings {
 		receipt := finding.Receipt
 		for _, fix := range workflow.ActiveCIFixTargets(receipt.Run, receipt.ID) {
@@ -136,6 +146,46 @@ func AppendCheckDefectNotice(ctx context.Context, tx pgx.Tx, broker *events.Brok
 		"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
 		check, result, commit, result)
 	return AppendTaskNotices(ctx, tx, broker, issue, []TaskNoticeMessage{{Session: architect, Body: body}})
+}
+
+// TaskUntracedTestNotices tells the issue's architect once per report about each current tester
+// report whose failure returns no task (workflowstore.UntracedTestFailures): its checks failed
+// where no attested input owns the failure, and it names no failed task.
+func TaskUntracedTestNotices(ctx context.Context, tx pgx.Tx, issue string, workflow *workflowstore.TaskWorkflow) ([]TaskNoticeMessage, error) {
+	failures := workflow.UntracedTestFailures()
+	if len(failures) == 0 {
+		return nil, nil
+	}
+	keys := make([]string, len(failures))
+	for i, failure := range failures {
+		keys[i] = taskTesterUntracedPrefix + failure.Attempt.Report.ID
+	}
+	var sent []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct dedupe_id), '{}') from delivery_intents where dedupe_id = any($1)`, keys).Scan(&sent); err != nil {
+		return nil, err
+	}
+	if len(sent) == len(keys) {
+		return nil, nil
+	}
+	architect, err := CurrentTaskArchitect(ctx, tx, issue)
+	if err != nil || architect == "" {
+		return nil, err
+	}
+	messages := make([]TaskNoticeMessage, 0, len(failures))
+	for i, failure := range failures {
+		if slices.Contains(sent, keys[i]) {
+			continue
+		}
+		a := failure.Attempt
+		body := fmt.Sprintf("Tester report `%s` for task `%s` (attempt `%s`) failed at revision `%s`, and no attested task's pull request holds the failure.",
+			a.Report.ID, a.Task, a.ID, failure.Head)
+		if len(failure.Checks) > 0 {
+			body += fmt.Sprintf(" Checks that did not pass: `%s`.", strings.Join(failure.Checks, "`, `"))
+		}
+		body += " The report names no failed task, so no task returns. The task stays in testing until its checks change or a new report names the tasks it failed."
+		messages = append(messages, TaskNoticeMessage{Session: architect, Body: body, DedupeID: keys[i]})
+	}
+	return messages, nil
 }
 
 func AppendTaskNotices(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, notices []TaskNoticeMessage) ([]model.Event, error) {
