@@ -4110,8 +4110,8 @@ func knownRecordUnsettled(err error) bool {
 // (session.ErrKnownSessionsUnavailable), and is answered 200 with knownBucketNotOpenWarning,
 // logged at most once a minute (warnKnownBucketNotOpen); no store at all writes nothing and
 // answers nil, so it is answered 200 as well. A registration that replaces another one
-// (session.Admission.Moving) is answered 503 while the bucket is not open, since only the record
-// moves the session to its key. Such a listener is the listener the known-session
+// is answered 503 while the bucket is not open, since only the record moves the session to its key,
+// until the session's stored entry names this caller and key (entryOwnedBy). Such a listener is the listener the known-session
 // store's comment describes, which knows no session past its entry. A 503 there would refuse every
 // registration for as long as the bucket stays shut, live sessions' heartbeats among them, which
 // costs more than the 404 a send meets for a session whose process is already gone.
