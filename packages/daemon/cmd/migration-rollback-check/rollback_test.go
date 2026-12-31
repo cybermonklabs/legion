@@ -278,6 +278,62 @@ func TestAStaticCheckRefusesWhatTheReleaseRefuses(t *testing.T) {
 	}
 }
 
+// runAsChecker makes this test binary run the checker's main() instead of its tests, so a test can
+// run the checker as the wrapper does and read its exit status.
+const runAsChecker = "LEGION_ROLLBACK_CHECK_RUN_MAIN"
+
+func TestMain(m *testing.M) {
+	if os.Getenv(runAsChecker) == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// TestTheCheckerExitsAsTheWrapperReadsIt runs main() as a process on commits. The wrapper reads only
+// its exit status and output: a static refusal must exit 1, a static run that leaves an index to the
+// replay must exit 0, --replay with --static is a usage error, and a run with neither mode refuses
+// the index that a static run leaves to the replay.
+func TestTheCheckerExitsAsTheWrapperReadsIt(t *testing.T) {
+	const migration = daemon + "/internal/store/migrations/20990101000001_probe.up.sql"
+	const index = "create index claims_probe on claims (token);\n"
+	checker, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, sql string
+		args      []string
+		status    int
+		want      string
+	}{
+		{"a static run refuses a CHECK its default fails", "alter table claims add column links_seq bigint not null default 0 check (links_seq > 0);\n",
+			[]string{"--static"}, 1, migration + ": adds a CHECK constraint to public.claims"},
+		{"a static run leaves an index to the replay", index, []string{"--static"}, 0, "Left to the replay, which must pass: 1 index checks"},
+		{"--replay with --static is a usage error", index, []string{"--replay", "--static"}, 2, "usage: migration-rollback-check"},
+		{"a run with neither mode refuses the index", index, nil, 1,
+			"B-tree index claims_probe on public.claims requires PostgreSQL replay to prove column bounds in the previous release"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{migration: tc.sql})
+			cmd := exec.Command(checker, append(slices.Clone(tc.args), "HEAD~1", "HEAD")...)
+			cmd.Env = append(os.Environ(), runAsChecker+"=1")
+			output, err := cmd.CombinedOutput()
+			status := 0
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				status = exit.ExitCode()
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.status || !strings.Contains(string(output), tc.want) {
+				t.Errorf("migration-rollback-check %s HEAD~1 HEAD = exit %d, %q; want exit %d with %q",
+					strings.Join(tc.args, " "), status, output, tc.status, tc.want)
+			}
+		})
+	}
+}
+
 func TestAStaticRunLeavesIndexChecksToTheReplay(t *testing.T) {
 	t.Parallel()
 	const btreeSQL = "create index rollback_probe on project_pauses (reason);"
