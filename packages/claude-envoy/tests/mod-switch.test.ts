@@ -1561,3 +1561,23 @@ test("a mod whose session changes twice before it could read the first new id en
   await comesWithinAMinute(passes, () => server.sessionId() === last)
   expect(server.sessionId()).toBe(last)
 })
+
+test("zz a message shows where a /resume opens the same session again before the mod could read that session's id", async () => {
+  useRowGuard(30_000)
+  const { engine, handoffFile, passes, run, server, starts, submits } = await startWatched()
+  await starts()
+  await until("the start of the session", () => server.sessionId() === STARTED_SESSION)
+  let open = STARTED_SESSION
+  engine.session.id = async () => open
+  await writeSessionHandoff(handoffFile, NEXT_SESSION)
+  await run("session.end", { reason: "clear", sessionId: STARTED_SESSION })
+  await loopTurns()
+  open = NEXT_SESSION
+  await run("session.end", { reason: "resume", sessionId: NEXT_SESSION })
+  sends(server, WORDS, NEXT_SESSION)
+  await comesWithinAMinute(passes, () => submits.length > 0)
+  expect({ session: server.sessionId(), shown: textsOf(submits) }).toEqual({
+    session: NEXT_SESSION,
+    shown: [WORDS],
+  })
+})
