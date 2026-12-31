@@ -45,8 +45,11 @@ const nearCopySmallPlanProject = "OTH1"
 func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	lap := apitest.TempTimingLap(t)
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	lap("opening the server")
 	apitest.SeedNearCopyPlanCorpus(t, database, 16)
+	lap("the whole seed")
 	title := apitest.NearCopyPlanWord(0) + " " + apitest.NearCopyPlanWord(1)
 	spec := apitest.NearCopyPlanWord(2) + " " + apitest.NearCopyPlanWord(3) + "."
 
@@ -98,6 +101,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 		"a run that probes the word index from one that reads search_items another way", control, func(tb testing.TB) {
 			apitest.RequireSearchItemsReadByWordProbes(tb, "the plan with bitmap scans off", control)
 		})
+	lap("the terms, the plan for the values and the control")
 
 	manyWords := make([]string, 0, 28)
 	for k := range cap(manyWords) {
@@ -116,6 +120,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 			heldDeps := deps
 			heldDeps.Store = apitest.ExplainedStore(t, ctx, database, plans.Notice, held.settings...)
 			gate := testserver.DirectServer(heldDeps)
+			lap("opening " + held.name)
 			for _, create := range []struct{ project, spec string }{
 				{apitest.NearCopyPlanProject, spec}, {nearCopySmallPlanProject, strings.Join(manyWords, " ") + "."},
 			} {
@@ -129,6 +134,7 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 						t.Fatalf("run %d in %s reported %d plans of the scoring statement, want the one it ran", run, create.project, len(reported))
 					}
 					apitest.RequireSearchItemsReadByWordProbes(t, fmt.Sprintf("%s, run %d of the scoring statement in %s", held.name, run, create.project), reported[0])
+					lap(fmt.Sprintf("%s: run %d in %s", held.name, run, create.project))
 				}
 			}
 		})
@@ -168,8 +174,11 @@ func requireLexemeCutsReadTheirValues(t testing.TB, what string, plan json.RawMe
 func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
+	lap := apitest.TempTimingLap(t)
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	lap("opening the server")
 	apitest.SeedNearCopyPlanCorpus(t, database, 40)
+	lap("the whole seed")
 	words := make([]string, 0, 12)
 	for k := range 12 {
 		words = append(words, apitest.NearCopyPlanWord(k))
@@ -182,6 +191,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		heldDeps := deps
 		heldDeps.Store = apitest.ExplainedStore(t, ctx, database, plans.Notice, append([]string{"set auto_explain.log_verbose = on"}, settings...)...)
 		served := testserver.DirectServer(heldDeps)
+		lap(fmt.Sprintf("opening the connection of %d runs", runs))
 		ran := make([]json.RawMessage, 0, runs)
 		for run := 1; run <= runs; run++ {
 			if _, err := api.ServerPickRelatedTermsForTest(served, ctx, heldDeps.Store.Pool, apitest.NearCopyPlanProject, text, title, *core.NewRelatedExclusionForTest(core.RelatedExclusionFieldsForTest{}),
@@ -193,6 +203,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 				t.Fatalf("run %d reported %d plans of the set statement, want the one it ran", run, len(reported))
 			}
 			ran = append(ran, reported[0])
+			lap(fmt.Sprintf("run %d of %d", run, runs))
 		}
 		return ran
 	}
@@ -201,6 +212,7 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		"a run planned for its values from one under the generic plan", generic, func(tb testing.TB) {
 			requireLexemeCutsReadTheirValues(tb, "the generic plan", generic)
 		})
+	lap("checking the control")
 	for run, plan := range picks(t, 7) {
 		requireLexemeCutsReadTheirValues(t, fmt.Sprintf("run %d of the set statement on a connection as the server's pool keeps it", run+1), plan)
 	}

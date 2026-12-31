@@ -12,7 +12,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -241,10 +243,13 @@ func nearCopyPlanWordSQL(k string) string {
 
 func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	t.Helper()
+	lap := TempTimingLap(t)
+	measured := tempTimingStore(t, database)
 	for _, table := range []string{"projects", "issues", "artifacts", "artifact_versions", "search_items"} {
 		SeedExec(t, database, "hold "+table+"'s statistics still",
 			"alter table "+table+" set (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 	}
+	lap("holding the statistics still")
 	word := nearCopyPlanWordSQL
 	for _, step := range []struct{ what, statement string }{
 		{"the projects", `insert into projects (key, name, default_assignee)
@@ -263,9 +268,60 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 			       (select string_agg('h' || substr(md5(i.key || ':' || f), 1, 10), ' ') from generate_series(1, ` + strconv.Itoa(filler) + `) f) || chr(10), '[]'
 			  from artifacts a join issues i on i.key = a.issue_key where a.slug like 'spec-%'`},
 	} {
-		SeedExec(t, database, step.what, step.statement)
+		tempTimingSeedExec(t, measured, step.what, step.statement)
+		lap("writing " + step.what + ", its commit included,")
 	}
+	tempTimingFunctions(t, measured, "the four inserts")
+	DrainSearchItems(t, context.Background(), measured)
+	lap("draining the search items queue")
+	tempTimingFunctions(t, measured, "the four inserts and the drain")
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
+	lap("analyzing")
+}
+
+func TempTimingLap(t testing.TB) func(what string) {
+	last := time.Now()
+	return func(what string) {
+		t.Logf("temp-timing: %s took %s", what, time.Since(last).Round(time.Millisecond))
+		last = time.Now()
+	}
+}
+
+func tempTimingStore(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["track_functions"] = "all"
+	})
+}
+
+func tempTimingSeedExec(t *testing.T, measured *store.Store, what, statement string) {
+	t.Helper()
+	var plan []string
+	if err := storetest.WithoutStatementTimeout(context.Background(), measured.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(context.Background(), "explain (analyze, costs off) "+statement)
+		if err != nil {
+			return err
+		}
+		plan, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s: %v", what, err)
+	}
+	t.Logf("temp-timing: the plan and triggers of %s:\n%s", what, strings.Join(plan, "\n"))
+}
+
+func tempTimingFunctions(t *testing.T, measured *store.Store, what string) {
+	t.Helper()
+	if _, err := measured.Pool.Exec(context.Background(), `select pg_stat_force_next_flush()`); err != nil {
+		t.Fatalf("flush the function times: %v", err)
+	}
+	var functions string
+	if err := measured.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(format('%s calls=%s total_ms=%s self_ms=%s', funcname, calls, round(total_time), round(self_time)), chr(10) order by self_time desc), 'none')
+		  from (select * from pg_stat_user_functions order by self_time desc limit 25) f`).Scan(&functions); err != nil {
+		t.Fatalf("read the function times: %v", err)
+	}
+	t.Logf("temp-timing: the functions of %s, by their own time:\n%s", what, functions)
 }
 
 type ReportedPlans struct {
