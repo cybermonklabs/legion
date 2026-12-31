@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -147,7 +148,7 @@ var transcriptRouteSizes = []transcriptSize{
 	{"the max plus 1", false, 1},
 }
 
-func transcriptModel(fields map[string]any, topic string) (contracts.Envelope, string) {
+func transcriptModel(fields map[string]any) (contracts.Envelope, string) {
 	body := listenerwire.MessageBody{Message: strings.Repeat("x", transcriptCalibration)}
 	if source, ok := fields["source"].(string); ok {
 		body.Source = source
@@ -162,33 +163,33 @@ func transcriptModel(fields map[string]any, topic string) (contracts.Envelope, s
 		item.Role, _ = fields["role"].(string)
 		return item, bus.KeyedMsgID(item, contracts.LegacyAgentSubject(target))
 	}
-	item := contracts.MessageEnvelope(message, topic, bus.PublishDedupePrefix+key)
+	item := contracts.MessageEnvelope(message, fields["topic"].(string), bus.PublishDedupePrefix+key)
 	if post, ok := fields["dispatch_post"].(listenerwire.DispatchPost); ok {
 		item.SourceEventID = bus.DispatchPostEventID(post)
 	}
 	return item, bus.KeyedMsgID(item, item.Topic)
 }
 
-func transcriptAdmissionOverhead(t *testing.T, fields map[string]any, topic string) int {
+func transcriptAdmissionOverhead(t *testing.T, fields map[string]any) int {
 	t.Helper()
-	item, msgID := transcriptModel(fields, topic)
+	item, msgID := transcriptModel(fields)
 	data := transcriptMarshal(t, item)
 	return storedBytes(natsgo.Header{natsgo.MsgIdHdr: {msgID}}, data) - transcriptCalibration
 }
 
-func transcriptEnvelopeOverhead(t *testing.T, fields map[string]any, topic string) int {
+func transcriptEnvelopeOverhead(t *testing.T, fields map[string]any) int {
 	t.Helper()
-	item, _ := transcriptModel(fields, topic)
+	item, _ := transcriptModel(fields)
 	return len(transcriptMarshal(t, item)) - transcriptCalibration
 }
 
-func transcriptStampedOverhead(t *testing.T, route transcriptRoute, calibration map[string]any, topic, lane string) int {
+func transcriptStampedOverhead(t *testing.T, route transcriptRoute, calibration map[string]any, lane string) int {
 	t.Helper()
 	var copied contracts.Envelope
 	if err := json.Unmarshal(route.last(t, lane).Data, &copied); err != nil {
 		t.Fatalf("decode the calibration's copy on %s: %v", lane, err)
 	}
-	item, _ := transcriptModel(calibration, topic)
+	item, _ := transcriptModel(calibration)
 	item.Sender = copied.Sender
 	return len(transcriptMarshal(t, item)) - transcriptCalibration
 }
@@ -218,6 +219,29 @@ func (route transcriptRoute) calibrate(t *testing.T, fields map[string]any, disp
 	answer := route.send(t, fields, dispatch)
 	route.answer("the calibration", answer)
 	return answer.status < 300
+}
+
+type transcriptRouteCase struct {
+	route    transcriptRoute
+	dispatch bool
+	lane     string
+	holder   string
+	bounds   []transcriptRouteBound
+	fields   func(label string) map[string]any
+}
+
+func (c transcriptRouteCase) post(t *testing.T, label, message string) limitedAnswer {
+	t.Helper()
+	fields := c.fields(label)
+	fields["message"] = message
+	return c.route.send(t, fields, c.dispatch)
+}
+
+func (c transcriptRouteCase) transcribe(t *testing.T, size transcriptSize) {
+	t.Helper()
+	c.route.answer("the input", c.post(t, "the input", c.route.text(size, c.bounds...)))
+	c.route.answer("the next message", c.post(t, "the next message", "the next message"))
+	c.route.record(t)
 }
 
 func transcriptPublishFields(in *transcriptInput, kind, topic, label string) (map[string]any, bool) {
@@ -250,18 +274,18 @@ func transcriptKeptLane(role string, kept bool) string {
 	return bus.KeptRoleSubject(role)
 }
 
-func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration map[string]any, kind, topic, lane string, live, stored bool) []transcriptRouteBound {
+func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration map[string]any, kind, lane string, live, stored bool) []transcriptRouteBound {
 	t.Helper()
 	bounds := []transcriptRouteBound{transcriptBodyBound(t, calibration)}
 	switch {
 	case kind == "unanswered":
 		return bounds
 	case calibration["source"] == "dispatch":
-		bounds = append(bounds, transcriptRouteBound{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration, topic)})
+		bounds = append(bounds, transcriptRouteBound{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration)})
 	default:
-		bounds = append(bounds, transcriptRouteBound{"admission's measure of the envelope", transcriptCap, transcriptEnvelopeOverhead(t, calibration, topic)})
+		bounds = append(bounds, transcriptRouteBound{"admission's measure of the envelope", transcriptCap, transcriptEnvelopeOverhead(t, calibration)})
 		if stored {
-			bounds = append(bounds, transcriptRouteBound{"the role send's measure of the stamped envelope", transcriptCap, transcriptStampedOverhead(t, route, calibration, topic, lane)})
+			bounds = append(bounds, transcriptRouteBound{"the role send's measure of the stamped envelope", transcriptCap, transcriptStampedOverhead(t, route, calibration, lane)})
 		}
 	}
 	if !stored {
@@ -280,6 +304,29 @@ func transcriptPublishLane(role, kind string, live bool) string {
 	return transcriptKeptLane(role, kind == "dispatch kept for a time")
 }
 
+func transcriptPublishCase(t *testing.T, in *transcriptInput, kind string) transcriptRouteCase {
+	t.Helper()
+	const role = "corpus-route"
+	topic := contracts.RoleTopicPrefix + role
+	kind, arm, _ := strings.Cut(kind, " with ")
+	calibration, dispatch := transcriptPublishFields(in, kind, topic, "the calibration")
+	c := transcriptRouteCase{route: newTranscriptRoute(t, in, "/v1/messages/publish", dispatch), dispatch: dispatch}
+	c.fields = func(label string) map[string]any {
+		fields, _ := transcriptPublishFields(in, kind, topic, label)
+		return fields
+	}
+	c.route.holdDrain(t, role)
+	live := arm == "a live holder"
+	if live {
+		claimRole(t, c.route.rig.deps, transcriptHolder, role)
+		c.holder = transcriptHolder
+	}
+	stored := c.route.calibrate(t, calibration, dispatch)
+	c.lane = transcriptPublishLane(role, kind, live)
+	c.bounds = transcriptPublishBounds(t, c.route, calibration, kind, c.lane, live, stored)
+	return c
+}
+
 //nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 	var kinds []string
@@ -289,25 +336,7 @@ func TestDeliveryTranscriptPublishRoute(t *testing.T) {
 		}
 	}
 	runTranscriptCopyRow(t, "11", kinds, transcriptRouteSizes, nil, func(t *testing.T, in *transcriptInput, kind string, size transcriptSize) {
-		const role = "corpus-route"
-		topic := contracts.RoleTopicPrefix + role
-		kind, arm, _ := strings.Cut(kind, " with ")
-		calibration, dispatch := transcriptPublishFields(in, kind, topic, "the calibration")
-		route := newTranscriptRoute(t, in, "/v1/messages/publish", dispatch)
-		route.holdDrain(t, role)
-		live := arm == "a live holder"
-		if live {
-			claimRole(t, route.rig.deps, transcriptHolder, role)
-		}
-		stored := route.calibrate(t, calibration, dispatch)
-		bounds := transcriptPublishBounds(t, route, calibration, kind, topic, transcriptPublishLane(role, kind, live), live, stored)
-		fields, _ := transcriptPublishFields(in, kind, topic, "the input")
-		fields["message"] = route.text(size, bounds...)
-		route.answer("the input", route.send(t, fields, dispatch))
-		next, _ := transcriptPublishFields(in, kind, topic, "the next message")
-		next["message"] = "the next message"
-		route.answer("the next message", route.send(t, next, dispatch))
-		route.record(t)
+		transcriptPublishCase(t, in, kind).transcribe(t, size)
 	})
 }
 
@@ -331,108 +360,95 @@ func requireTranscriptRoleNotKept(t *testing.T, what string, answer limitedAnswe
 	}
 }
 
-func transcriptRoleSendBounds(t *testing.T, route transcriptRoute, calibration map[string]any, role, target string, kept, stored bool) []transcriptRouteBound {
+func transcriptRoleSendBounds(t *testing.T, route transcriptRoute, calibration map[string]any, lane string, stored bool) []transcriptRouteBound {
 	t.Helper()
 	bounds := []transcriptRouteBound{
 		transcriptBodyBound(t, calibration),
-		{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration, contracts.LegacyAgentSubject(target))},
+		{"admission of a copy for a session", transcriptCap, transcriptAdmissionOverhead(t, calibration)},
 	}
 	if !stored {
 		return bounds
 	}
-	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, transcriptKeptLane(role, kept))) - transcriptCalibration})
+	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(route.last(t, lane)) - transcriptCalibration})
+}
+
+func transcriptRoleSendCase(t *testing.T, in *transcriptInput, kind string) transcriptRouteCase {
+	t.Helper()
+	const role, target = "corpus-send-role", "ses_corpus_target"
+	kind, arm, _ := strings.Cut(kind, " with ")
+	kept := kind == "dispatch kept for a time"
+	c := transcriptRouteCase{route: newTranscriptRoute(t, in, "/v1/messages/send", true), dispatch: true, lane: transcriptKeptLane(role, kept)}
+	c.fields = func(label string) map[string]any { return transcriptSendFields(in, role, target, label, kept) }
+	c.route.holdDrain(t, role)
+	c.route.rig.live(t, target, nil)
+	if arm == "a live holder" {
+		claimRole(t, c.route.rig.deps, transcriptHolder, role)
+		c.holder = transcriptHolder
+	}
+	calibration := c.fields("the calibration")
+	stored := c.route.calibrate(t, calibration, true)
+	c.bounds = transcriptRoleSendBounds(t, c.route, calibration, c.lane, stored)
+	return c
 }
 
 // TestTranscriptRouteBoundSizesAnInputToTheByte holds rows 11, 12 and 12b's sizing to the bytes each
 // route measures. Each input is sized to the first bound its request meets: the request body limit,
-// admission, the role send's measure of the stamped envelope, the relay frame a holder or a session
-// reads, or the kept lane. At that bound's max the route gives its own answer, and one byte past it
-// that bound refuses the input with its exact text.
+// admission, the publish's measure of the stored message, the role send's measure of the stamped
+// envelope, the relay frame a holder or a session reads, or the kept lane. At that bound's max the
+// route gives its own answer, and one byte past it that bound refuses the input with its exact text.
 func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 	t.Parallel()
 	tr := newDeliveryTranscript("route edges")
 	const publish, roleSend, directSend = "publish", "role send", "direct send"
-	const accepted, kept, notKept, refusedFirst = "accepted", "kept", "not kept", "refused before any size check"
+	const accepted, kept, notKept, refusedBySource = "accepted", "kept", "not kept", "refused by its source"
 	const admission, frame, keptLane, body = "admission refusal", "frame refusal", "kept lane refusal", "body refusal"
+	routeCases := map[string]func(*testing.T, *transcriptInput, string) transcriptRouteCase{
+		publish:    transcriptPublishCase,
+		roleSend:   transcriptRoleSendCase,
+		directSend: transcriptDirectCase,
+	}
 	type routeEdge struct {
-		route, kind string
-		live        bool
-		want        string
-		off         int
+		route, kind, want string
+		off               int
 	}
 	edges := []routeEdge{
-		{publish, "dispatch", true, accepted, 0},
-		{publish, "dispatch", true, admission, 1},
-		{publish, "dispatch", false, kept, 0},
-		{publish, "dispatch", false, admission, 1},
-		{publish, "session", true, accepted, 0},
-		{publish, "session", true, frame, 1},
-		{publish, "session", false, kept, 0},
-		{publish, "session", false, keptLane, 1},
-		{publish, "daemon", true, accepted, 0},
-		{publish, "daemon", true, frame, 1},
-		{publish, "unanswered", true, refusedFirst, 0},
-		{publish, "unanswered", true, body, 1},
-		{roleSend, "dispatch", false, notKept, 0},
-		{roleSend, "dispatch", false, admission, 1},
-		{directSend, "session", true, accepted, 0},
-		{directSend, "session", true, frame, 1},
-		{directSend, "dispatch", true, accepted, 0},
-		{directSend, "dispatch", true, admission, 1},
+		{publish, "dispatch with a live holder", accepted, 0},
+		{publish, "dispatch with a live holder", admission, 1},
+		{publish, "dispatch with no holder", kept, 0},
+		{publish, "dispatch with no holder", admission, 1},
+		{publish, "dispatch kept for a time with a live holder", accepted, 0},
+		{publish, "dispatch kept for a time with a live holder", admission, 1},
+		{publish, "session with a live holder", accepted, 0},
+		{publish, "session with a live holder", frame, 1},
+		{publish, "session with no holder", kept, 0},
+		{publish, "session with no holder", keptLane, 1},
+		{publish, "daemon with a live holder", accepted, 0},
+		{publish, "daemon with a live holder", frame, 1},
+		{publish, "daemon with no holder", kept, 0},
+		{publish, "daemon with no holder", keptLane, 1},
+		{publish, "unanswered with a live holder", refusedBySource, 0},
+		{publish, "unanswered with a live holder", body, 1},
+		{roleSend, "dispatch with no holder", notKept, 0},
+		{roleSend, "dispatch with no holder", admission, 1},
+		{roleSend, "dispatch kept for a time with a live holder", kept, 0},
+		{roleSend, "dispatch kept for a time with a live holder", admission, 1},
+		{directSend, "session", accepted, 0},
+		{directSend, "session", frame, 1},
+		{directSend, "dispatch", accepted, 0},
+		{directSend, "dispatch", admission, 1},
 	}
 	for index, edge := range edges {
-		size := transcriptRouteSizes[edge.off+1]
-		name := edge.kind + " " + edge.route
-		if edge.route == publish && edge.live {
-			name += " to a live holder"
-		} else if edge.route == publish {
-			name += " with no holder"
+		at := slices.IndexFunc(transcriptRouteSizes, func(size transcriptSize) bool { return size.off == edge.off })
+		if at < 0 {
+			t.Fatalf("no route size lies %d bytes past a bound's max", edge.off)
 		}
+		size := transcriptRouteSizes[at]
+		name := edge.route + " of a " + edge.kind
 		t.Run(name+" at "+size.name, func(t *testing.T) {
 			in := tr.input(index+1, "a "+name+" at "+size.name)
-			var route transcriptRoute
-			var fields map[string]any
-			var bounds []transcriptRouteBound
-			var subject string
-			dispatch := edge.kind == "dispatch" || edge.kind == "unanswered"
-			switch edge.route {
-			case roleSend:
-				const role, target = "corpus-send-role", "ses_corpus_target"
-				route = newTranscriptRoute(t, in, "/v1/messages/send", true)
-				route.holdDrain(t, role)
-				route.rig.live(t, target, nil)
-				calibration := transcriptSendFields(in, role, target, "the calibration", false)
-				stored := route.calibrate(t, calibration, true)
-				fields = transcriptSendFields(in, role, target, "the input", false)
-				bounds = transcriptRoleSendBounds(t, route, calibration, role, target, false, stored)
-			case directSend:
-				const target = "ses_corpus_target"
-				subject = contracts.LegacyAgentSubject(target)
-				route = newTranscriptRoute(t, in, "/v1/messages/send", dispatch)
-				route.rig.live(t, target, nil)
-				calibration := transcriptDirectFields(in, target, "the calibration", dispatch)
-				if !route.calibrate(t, calibration, dispatch) {
-					t.Fatal("the calibration was refused")
-				}
-				fields = transcriptDirectFields(in, target, "the input", dispatch)
-				bounds = transcriptDirectBounds(t, route, calibration, subject, dispatch)
-			default:
-				const role = "corpus-route"
-				topic := contracts.RoleTopicPrefix + role
-				calibration, _ := transcriptPublishFields(in, edge.kind, topic, "the calibration")
-				route = newTranscriptRoute(t, in, "/v1/messages/publish", dispatch)
-				route.holdDrain(t, role)
-				if edge.live {
-					claimRole(t, route.rig.deps, transcriptHolder, role)
-				}
-				stored := route.calibrate(t, calibration, dispatch)
-				subject = transcriptPublishLane(role, edge.kind, edge.live)
-				fields, _ = transcriptPublishFields(in, edge.kind, topic, "the input")
-				bounds = transcriptPublishBounds(t, route, calibration, edge.kind, topic, subject, edge.live, stored)
-			}
-			text := route.text(size, bounds...)
-			fields["message"] = text
-			answer := route.send(t, fields, dispatch)
+			c := routeCases[edge.route](t, in, edge.kind)
+			text := c.route.text(size, c.bounds...)
+			answer := c.post(t, "the input", text)
 			past := &bus.MessageTooLargeError{Size: transcriptCap + 1, MaxPayload: transcriptCap}
 			switch edge.want {
 			case accepted, kept:
@@ -441,22 +457,25 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 					status = http.StatusAccepted
 				}
 				answer.requireStatus(t, "an input at the max", status)
+				if answer.Kept != (edge.want == kept) || answer.Holder != c.holder || answer.Duplicate {
+					t.Fatalf("an input at the max: want a new event %s with holder %q, got %s", edge.want, c.holder, answer.raw)
+				}
 				var stored contracts.Envelope
-				if err := json.Unmarshal(route.last(t, subject).Data, &stored); err != nil {
+				if err := json.Unmarshal(c.route.last(t, c.lane).Data, &stored); err != nil {
 					t.Fatalf("decode the stored input: %v", err)
 				}
-				if stored.Payload != text {
-					t.Fatalf("an input at the max: stored %d payload bytes on %s, want %d", len(stored.Payload), subject, len(text))
-				}
-				if edge.want == accepted && edge.route == publish && (answer.Holder != transcriptHolder || stored.EventID != answer.EventID || answer.Duplicate) {
-					t.Fatalf("an input at the max: want a new delivery to %s stored as its event, got %s and stored event %s", transcriptHolder, answer.raw, stored.EventID)
+				if stored.Payload != text || stored.EventID != answer.EventID {
+					t.Fatalf("an input at the max: stored event %s with %d payload bytes on %s, want event %s with %d", stored.EventID, len(stored.Payload), c.lane, answer.EventID, len(text))
 				}
 				return
 			case notKept:
 				requireTranscriptRoleNotKept(t, "an input at the max", answer)
 				return
-			case refusedFirst:
+			case refusedBySource:
 				answer.requireStatus(t, "an input at the max", http.StatusBadRequest)
+				if want := publisherSourceRefusal("dispatch"); answer.Error != want {
+					t.Fatalf("an input at the max: error %q, want %q", answer.Error, want)
+				}
 				return
 			case body:
 				answer.requireStatus(t, "an input past the body limit", http.StatusRequestEntityTooLarge)
@@ -468,16 +487,16 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 				past.Room = native.OriginHeaderRoomBytes
 				past.MaxPayload += past.Room
 			case frame:
-				past.MaxPayload = int64(route.maxPayload)
+				past.MaxPayload = int64(c.route.maxPayload)
 				past.Size = past.MaxPayload + 1
-				past.Data = past.Size - int64(bus.RelayFrameHeaderBytes(subject))
+				past.Data = past.Size - int64(bus.RelayFrameHeaderBytes(c.lane))
 			case keptLane:
-				past.MaxPayload = int64(route.maxPayload)
+				past.MaxPayload = int64(c.route.maxPayload)
 				past.Size = past.MaxPayload + 1
 			}
 			answer.requireStatus(t, "an input past the "+edge.want, http.StatusRequestEntityTooLarge)
 			if edge.want == keptLane {
-				prefix, suffix := "keep the role corpus-route message on its kept lane under ", ":"+subject+": "+past.Error()
+				prefix, suffix := "keep the role corpus-route message on its kept lane under ", ":"+c.lane+": "+past.Error()
 				if !strings.HasPrefix(answer.Error, prefix) || !strings.HasSuffix(answer.Error, suffix) {
 					t.Fatalf("an input past the kept lane's limit: error %q, want %q<id>%q", answer.Error, prefix, suffix)
 				}
@@ -499,49 +518,14 @@ func TestDeliveryTranscriptSendRouteRoleKeep(t *testing.T) {
 		}
 	}
 	runTranscriptCopyRow(t, "12", kinds, transcriptRouteSizes, nil, func(t *testing.T, in *transcriptInput, kind string, size transcriptSize) {
-		const role, target = "corpus-send-role", "ses_corpus_target"
-		route := newTranscriptRoute(t, in, "/v1/messages/send", true)
-		route.holdDrain(t, role)
-		route.rig.live(t, target, nil)
-		kind, arm, _ := strings.Cut(kind, " with ")
-		if arm == "a live holder" {
-			claimRole(t, route.rig.deps, transcriptHolder, role)
-		}
-		kept := kind == "dispatch kept for a time"
-		fieldsOf := func(label string) map[string]any { return transcriptSendFields(in, role, target, label, kept) }
-		calibration := fieldsOf("the calibration")
-		stored := route.calibrate(t, calibration, true)
-		bounds := transcriptRoleSendBounds(t, route, calibration, role, target, kept, stored)
-		input := fieldsOf("the input")
-		input["message"] = route.text(size, bounds...)
-		route.answer("the input", route.send(t, input, true))
-		next := fieldsOf("the next message")
-		next["message"] = "the next message"
-		route.answer("the next message", route.send(t, next, true))
-		route.record(t)
+		transcriptRoleSendCase(t, in, kind).transcribe(t, size)
 	})
 }
 
 //nolint:paralleltest // the case cap counts its subtests' waits for parallel slots, so its inputs run beside no other test's
 func TestDeliveryTranscriptSendRouteDirect(t *testing.T) {
 	runTranscriptCopyRow(t, "12b", []string{"session", "dispatch"}, transcriptRouteSizes, nil, func(t *testing.T, in *transcriptInput, kind string, size transcriptSize) {
-		const target = "ses_corpus_target"
-		subject := contracts.LegacyAgentSubject(target)
-		dispatch := kind == "dispatch"
-		route := newTranscriptRoute(t, in, "/v1/messages/send", dispatch)
-		route.rig.live(t, target, nil)
-		fieldsOf := func(label string) map[string]any { return transcriptDirectFields(in, target, label, dispatch) }
-		calibration := fieldsOf("the calibration")
-		if !route.calibrate(t, calibration, dispatch) {
-			t.Fatalf("the calibration of a direct send was refused")
-		}
-		input := fieldsOf("the input")
-		input["message"] = route.text(size, transcriptDirectBounds(t, route, calibration, subject, dispatch)...)
-		route.answer("the input", route.send(t, input, dispatch))
-		next := fieldsOf("the next message")
-		next["message"] = "the next message"
-		route.answer("the next message", route.send(t, next, dispatch))
-		route.record(t)
+		transcriptDirectCase(t, in, kind).transcribe(t, size)
 	})
 }
 
@@ -557,13 +541,28 @@ func transcriptDirectFields(in *transcriptInput, target, label string, dispatch 
 func transcriptDirectBounds(t *testing.T, route transcriptRoute, calibration map[string]any, subject string, dispatch bool) []transcriptRouteBound {
 	t.Helper()
 	calibrated := route.last(t, subject)
-	admission := "admission's measure of the stored message"
+	measure := "the publish's measure of the stored message"
 	if dispatch {
-		admission = "admission of a copy for a session"
+		measure = "admission of a copy for a session"
 	}
 	return []transcriptRouteBound{
 		transcriptBodyBound(t, calibration),
-		{admission, transcriptCap, transcriptStoredBytes(calibrated) - transcriptCalibration},
+		{measure, transcriptCap, transcriptStoredBytes(calibrated) - transcriptCalibration},
 		{"the relay frame the session reads", route.maxPayload, transcriptFrameOverhead(route.in, calibrated.Data, subject)},
 	}
+}
+
+func transcriptDirectCase(t *testing.T, in *transcriptInput, kind string) transcriptRouteCase {
+	t.Helper()
+	const target = "ses_corpus_target"
+	dispatch := kind == "dispatch"
+	c := transcriptRouteCase{route: newTranscriptRoute(t, in, "/v1/messages/send", dispatch), dispatch: dispatch, lane: contracts.LegacyAgentSubject(target)}
+	c.fields = func(label string) map[string]any { return transcriptDirectFields(in, target, label, dispatch) }
+	c.route.rig.live(t, target, nil)
+	calibration := c.fields("the calibration")
+	if !c.route.calibrate(t, calibration, dispatch) {
+		t.Fatal("the calibration of a direct send was refused")
+	}
+	c.bounds = transcriptDirectBounds(t, c.route, calibration, c.lane, dispatch)
+	return c
 }
