@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -42,7 +40,7 @@ type leftIssue struct {
 	task              string
 	steps             []string
 	place             int
-	held              bool
+	failed            bool
 	finishedUncounted bool
 }
 
@@ -171,7 +169,7 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 	left, key := r.left, r.key
 	at, issuePhase := left.stands(), left.stands()
 	var heldFrom any
-	if left.held {
+	if left.failed {
 		issuePhase, heldFrom = phase.Held, string(at)
 	}
 	status := workflow.PhaseStatus(at)
@@ -237,9 +235,9 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 		exec(fmt.Sprintf("the %s's run of %s", role, key), `insert into step_starts (issue, task, kind, place, starts, agent, started_at, run, record)
 			values ($1, $2, 'step', $3, 1, $4, now() - interval '3 hours', 'ended', jsonb_build_object('id', $5::text, 'task', $2::text,
 				'step', $3::integer, 'kind', 'step', 'role', $6::text, 'type', $7::text, 'agent', $4::text, 'generation', 1,
-				'started_at', now() - interval '3 hours', 'session', $8::text, 'ended_at', now() - interval '2 hours', 'result', 'passed'))`,
-			key, left.task, i+1, string(r.token(claim.Role(role))), uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"/"+role+" before the release")).String(),
-			role, string(stepTypes[role]), "ses_"+role+"_"+strings.ToLower(key))
+				'started_at', now() - interval '3 hours'))`,
+			key, left.task, i+1, string(r.token(claim.Role(role))),
+			workflow.StepID(key, 1, record.StepPlace{Task: left.task, Kind: record.PlaceStep, Place: i + 1}, 1), role, string(stepTypes[role]))
 	}
 	working := left.role()
 	exec("the "+string(working)+"'s row of "+key, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary,
@@ -249,21 +247,31 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
-		state, failures, failure := supervise.StateLaunching, 0, ""
-		if role == working && left.held {
-			state, failures, failure = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try"
+		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", "", any(nil)
+		if role == working && left.failed {
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "launch failures ran out", "never_registered", time.Now().Add(-30*time.Minute)
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure) values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11)`,
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at)
+			values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11, $12, $13)`,
 			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure)
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, cause, failedAt)
 		writePrompt(t, r.cfg, token)
 		r.keepSessionFile(key, session)
 	}
+}
+
+func (r *leftIssueRig) token(role claim.Role) claim.Token {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, r.key, role)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return token
 }
 
 func (r *leftIssueRig) releaseBeforeTask() string {

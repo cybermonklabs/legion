@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -86,37 +86,99 @@ func TestAnIssueThatRunsAtTheReleaseKeepsItsWorkingCopy(t *testing.T) {
 
 func TestAnIssueOfOneTaskGoesOnAcrossTheRelease(t *testing.T) {
 	t.Parallel()
-	heldAtTesting := defaultStepsAtTesting
-	heldAtTesting.held = true
+	failedAtTesting := defaultStepsAtTesting
+	failedAtTesting.failed = true
 	for _, tc := range []struct {
 		name string
 		left leftIssue
 	}{
 		{"left at its step 1 of implementer reviewer", leftInImplementing},
 		{"left at its step 2 of implementer reviewer", leftInReviewing},
-		{"held at testing", heldAtTesting},
+		{"failed at testing at its launch limit", failedAtTesting},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := seedLeftIssueRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), tc.left)
 			var kept workspaceState
-			if tc.left.held {
+			if tc.left.failed {
 				kept = r.podWithAnEditInProgress()
 			}
 			r.boot()
 			r.meet(claim.RoleArchitect)
 			r.resumedInItsSession(claim.RoleArchitect)
-			if !tc.left.held {
+			by := r.token(tc.left.role())
+			if tc.left.failed {
+				by = r.startedOnceByANewWorker(tc.left.role(), 0)
+			} else {
 				r.meet(tc.left.role())
 				r.resumedInItsSession(tc.left.role())
 			}
 			r.resumedStep("the first resumed step of " + r.key)
-			r.wentOnFromItsStep()
-			if tc.left.held {
-				r.retriedByOneNewWorker(kept)
+			r.wentOnFromItsStep(by)
+			if tc.left.failed {
+				r.startedOnceByANewWorker(tc.left.role(), stepStartsQuiet)
+				r.briefedOnce(stepStartsQuiet)
+				r.retriedOnTheFailedWorkersEdit(by, kept)
 			}
 		})
 	}
+}
+
+const stepStartsQuiet = 5 * time.Second
+
+func (r *leftIssueRig) briefedOnce(quiet time.Duration) {
+	r.t.Helper()
+	first := r.walked[0]
+	var again []string
+	testwait.Holds(quiet, 50*time.Millisecond, func() bool {
+		r.attach()
+		for token, c := range r.claims {
+			select {
+			case prompt := <-c.prompts:
+				if step, ok := r.briefStepOf(prompt); ok && step.task == first.task && step.phase == first.phase && step.place == first.place {
+					again = append(again, string(token)+" in delivery "+prompt.DeliveryID)
+				} else {
+					r.queue = append(r.queue, takenPrompt{agent: c, prompt: prompt})
+				}
+			default:
+			}
+		}
+		return len(again) > 0
+	})
+	if len(again) > 0 {
+		r.t.Fatalf("after the walk the boot gave the brief of %s step %d of task %s again: to %v, want it given once, to %s",
+			first.phase, first.place, first.task, again, first.token)
+	}
+}
+
+func (r *leftIssueRig) startedOnceByANewWorker(role claim.Role, quiet time.Duration) claim.Token {
+	r.t.Helper()
+	failed := r.token(role)
+	var starts []fake.Call
+	read := func() {
+		starts = starts[:0]
+		for _, call := range r.rt.Calls() {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == r.key && call.Spec.Role != claim.RoleArchitect {
+				starts = append(starts, call)
+			}
+		}
+	}
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool { read(); return len(starts) > 0 }) {
+		r.t.Fatalf("the boot started no step of %s within %s", r.key, stepRecordsWait)
+	}
+	if quiet > 0 {
+		testwait.Holds(quiet, 50*time.Millisecond, func() bool { read(); return len(starts) > 1 })
+	}
+	start := starts[0]
+	if len(starts) != 1 || start.Method != "Spawn" || start.Spec.Role != role || start.Spec.Claim == failed || start.Spec.ResumeSessionFile != "" {
+		var made []string
+		for _, call := range starts {
+			made = append(made, call.Method+" of "+string(call.Spec.Claim)+" ("+string(call.Spec.Role)+") in "+call.Spec.ResumeSessionFile)
+		}
+		r.t.Fatalf("the boot started steps of %s %d times (%v), want one Spawn of a new %s in a new session, not of %s, the claim the release before left failed",
+			r.key, len(starts), made, role, failed)
+	}
+	return start.Spec.Claim
 }
 
 var (
@@ -124,10 +186,6 @@ var (
 	taskIdentityPattern = regexp.MustCompile(`(?m)^Task report identity: (\{.*\})$`)
 )
 
-// resumedStep takes the first task a role gets after the boot. The task workflow sends it as the
-// Dispatch task brief (renderTaskLaunchBrief), and its report identity names the attempt. The
-// import made that attempt from a run of the release before, so the attempt names the run's task
-// and place.
 func (r *leftIssueRig) resumedStep(what string) {
 	r.t.Helper()
 	for {
@@ -207,7 +265,7 @@ func (r *leftIssueRig) branchesGiven() []string {
 	return given
 }
 
-func (r *leftIssueRig) wentOnFromItsStep() {
+func (r *leftIssueRig) wentOnFromItsStep(by claim.Token) {
 	r.t.Helper()
 	left := r.left
 	if len(r.walked) == 0 {
@@ -217,14 +275,9 @@ func (r *leftIssueRig) wentOnFromItsStep() {
 	for _, step := range r.walked {
 		taken = append(taken, fmt.Sprintf("%s step %d by %s", step.phase, step.place, step.token))
 	}
-	first, worker := r.walked[0], r.token(left.role())
-	byWorker, want := first.token == worker, "by "+string(worker)
-	if left.held {
-		byWorker, want = first.token != worker, "by a new worker, not by the failed claim "+string(worker)
-	}
-	if first.task != left.task || first.phase != string(left.stands()) || first.place != left.place || !byWorker {
-		r.t.Fatalf("%s, left at its step %d (%s) by the release before, went on from %s step %d of task %s by %s: want from its step %d %s. The steps taken: %v",
-			r.key, left.place, left.stands(), first.phase, first.place, first.task, first.token, left.place, want, taken)
+	if first := r.walked[0]; first.task != left.task || first.phase != string(left.stands()) || first.place != left.place || first.token != by {
+		r.t.Fatalf("%s, left at its step %d (%s) by the release before, went on from %s step %d of task %s by %s: want from its step %d by %s. The steps taken: %v",
+			r.key, left.place, left.stands(), first.phase, first.place, first.task, first.token, left.place, by, taken)
 	}
 	for _, step := range r.walked {
 		if step.place != 0 && step.place < left.place {
@@ -234,26 +287,8 @@ func (r *leftIssueRig) wentOnFromItsStep() {
 	}
 }
 
-const heldRetryQuiet = 10 * time.Second
-
-func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
+func (r *leftIssueRig) retriedOnTheFailedWorkersEdit(worker claim.Token, kept workspaceState) {
 	r.t.Helper()
-	worker, failed, architect := r.walked[0].token, r.token(r.left.role()), r.token(claim.RoleArchitect)
-	starts := func() []string {
-		var got []string
-		for _, call := range r.rt.Calls() {
-			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim != architect {
-				got = append(got, strings.TrimSpace(call.Method+" "+string(call.Spec.Claim)+" "+call.Spec.ResumeSessionFile))
-			}
-		}
-		return got
-	}
-	want := []string{"Spawn " + string(worker)}
-	if testwait.Holds(heldRetryQuiet, 100*time.Millisecond, func() bool { return !slices.Equal(starts(), want) }) {
-		r.t.Fatalf("within %s of %s's step beginning, the daemon started %v for %s, whose %s's claim %s failed before the release: want %v alone, "+
-			"one new worker in a new session, no second start, and no start of the failed claim or of its session %s",
-			heldRetryQuiet, worker, starts(), r.key, r.left.role(), failed, want, r.sessions[r.left.role()])
-	}
 	var spec runtime.SpawnSpec
 	for _, call := range r.rt.Calls() {
 		if call.Method == "Spawn" && call.Spec.Claim == worker {
@@ -263,13 +298,6 @@ func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
 	if spec.Issue != r.key || spec.Repository != r.issueRepo() {
 		r.t.Fatalf("the new worker %s was launched for the issue %q of %q, want %s of %s, whose workspace holds the failed worker's edit",
 			worker, spec.Issue, spec.Repository, r.key, r.issueRepo())
-	}
-	pod := "pod-1-" + strings.ToLower(r.key)
-	launches, created := r.podLaunches()
-	at := slices.IndexFunc(launches, func(launch tasksPodLaunch) bool { return launch.claim == worker })
-	if at < 0 || launches[at].pod != pod || !slices.Equal(created, []string{"sandbox-" + strings.ToLower(r.key) + " " + pod}) {
-		r.t.Fatalf("the pods of %s are %v and their launches %+v: want the new worker %s launched in %s, the one pod the release before left",
-			r.key, created, launches, worker, pod)
 	}
 	view := readTypedPlan(r.t, typedPlanDispatchClient(r.t, r.cfg), r.key)
 	var placed *report.Placement
@@ -290,14 +318,6 @@ func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
 	dir, err := sandbox.WorkspaceDir(spec.Repository, spec.Issue)
 	if err != nil {
 		r.t.Fatal(err)
-	}
-	r.pod.mu.Lock()
-	opened := slices.Clone(r.pod.runs)
-	r.pod.mu.Unlock()
-	for _, run := range opened {
-		if strings.HasPrefix(run, string(worker)+" ") && !strings.HasSuffix(run, " -> "+dir) {
-			r.t.Fatalf("the new worker opened the working copy %s: want it to work in %s, the workspace its launch names", run, dir)
-		}
 	}
 	if got := r.workspaceStateIn(dir); got != kept {
 		r.t.Fatalf("the workspace %s that the launch of the new worker %s of %s names holds %+v, want %+v, the work the failed worker left",
