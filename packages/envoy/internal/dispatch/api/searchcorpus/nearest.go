@@ -22,6 +22,13 @@ func NearestFilled(clock Clock) storetest.Filled {
 			if err := clock.Tick(ctx, database); err != nil {
 				return err
 			}
+			// Start at the first event, as the normal fill does. Its cursor token must agree
+			// between independently filled snapshots so the dump can include every mark.
+			if _, err := database.Pool.Exec(ctx, `insert into public.search_text_versions_fill (id, event_id, rules, token)
+				values (1, 0, $1, '93470000-0000-4000-8000-000000000001')
+				on conflict (id) do nothing`, store.TextVersionsRules); err != nil {
+				return fmt.Errorf("seed the nearest corpus's empty text history cursor: %w", err)
+			}
 			if err := BuildCutReadsCorpus(ctx, database, CutReadsCounts(), CutReadsOptions{}, clock); err != nil {
 				return err
 			}
