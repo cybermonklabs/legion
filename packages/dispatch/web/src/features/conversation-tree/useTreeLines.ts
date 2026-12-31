@@ -61,7 +61,10 @@ export function useTreeLines({
           line.stored === undefined ||
           (line.edit === undefined && line.failed === undefined && unsaved(line))
       );
-    return waiting.at(-1)?.key ?? null;
+    const neverSent = waiting.filter(
+      (line) => line.stored === undefined && line.create === undefined
+    );
+    return (neverSent.at(-1) ?? waiting.at(-1))?.key ?? null;
   });
   const now: LinesPage = { client, live, onCreated, readAgain, readAt, treeNow };
   const page = useRef(now);
