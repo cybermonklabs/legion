@@ -19,7 +19,9 @@ The comparison is off until you set its model group.
    It looks in the question's project and on the parent of its issue, and only at what the agent may read.
 
 3. A model reads the new question and those 20 with their answers, and names each one whose answer settles the new question.
-   Text with the form of a credential or of a login code is replaced before it is sent.
+   Text with the form of a credential is replaced before it is sent.
+   A short code, which is six to eight digits or two groups of four such as `AB12-CD34`, is replaced only in the answer to a question whose own words name a login code, such as "login code" or "verification code".
+   Any other short code is sent as it stands, the answer to "What is the MFA code?" included.
 
 4. The command reads the result every half second.
    It prints the refusal, or it creates the question.
