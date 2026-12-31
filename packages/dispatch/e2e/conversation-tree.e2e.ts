@@ -492,7 +492,7 @@ async function withBearerPage(
   scopes: readonly string[],
   use: (page: Page, bearer: string) => Promise<void>
 ): Promise<void> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+  const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify({ name: "A reader that may not settle", scopes }),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",

@@ -191,7 +191,7 @@ test("Edit token Save returns focus to its Edit opener once saving lands", async
   await pressAndRelease(
     edit.getByRole("button", { exact: true, name: "Save" }),
     "PATCH",
-    /\/api\/v1\/me\/agent-tokens\/[^/]+$/
+    /\/api\/v2\/me\/agent-tokens\/[^/]+$/
   );
 
   await expect(edit).toHaveCount(0);
