@@ -396,7 +396,7 @@ var (
 
 func asOfWriteMatches(statement string) [][]string {
 	// Leave the case-insensitive regex in charge of non-ASCII case folding.
-	if strings.ContainsFunc(statement, func(r rune) bool { return r > 0x7f }) {
+	if strings.ContainsFunc(statement, func(r rune) bool { return r > 0x7f && r != 'ſ' }) {
 		return asOfWriteTable.FindAllStringSubmatch(statement, -1)
 	}
 	lower := strings.ToLower(statement)
