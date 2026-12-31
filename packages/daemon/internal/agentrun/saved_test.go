@@ -138,6 +138,57 @@ func TestStartTaskDoesNotAskTheDaemonAfterAReportThatTakesTooLong(t *testing.T) 
 	})
 }
 
+func TestWaitsReachTheDaemonInTheOrderInWhichTheAgentDeclaredThem(t *testing.T) {
+	t.Parallel()
+	for name, asks := range map[string]bool{"when the launcher sends them itself": false, "when the agent asks for the newest": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				r.daemon.set(func(d *daemon) { d.noWaits = true })
+				var want []string
+				for range 5 {
+					want = append(want, r.save(wait()))
+					pass(time.Second)
+				}
+				r.daemon.set(func(d *daemon) { d.noWaits, d.waits = false, nil })
+				if asks {
+					if answer, answered := r.declareWait(want[4]).(launcherwire.WaitAnswered); !answered || answer.Status != 201 {
+						t.Fatalf("got the answer %+v, want the daemon's", answer)
+					}
+				}
+				pass(time.Hour)
+				var got []string
+				for _, wait := range r.daemon.waits {
+					got = append(got, wait.Key)
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("the daemon got the waits %q, want %q: each new wait replaces the one before it", got, want)
+				}
+			})
+		})
+	}
+}
+
+func TestTheEndOfATurnWithTwoWaitsGoesToADaemonThatTakesNone(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := start(t)
+		r.daemon.set(func(d *daemon) { d.untaken = true })
+		r.agent.Work(func(turn *agentruntest.Turn) agentruntest.Outcome {
+			for range 2 {
+				r.save(wait())
+				time.Sleep(time.Second)
+			}
+			return turn.Reply("I wait.")
+		})
+		pass(time.Minute)
+		if ends := r.daemon.ends(); len(ends) != 1 || len(ends[0].Saved) != 2 {
+			t.Fatalf("the daemon got the ends %+v, want the one of the turn with its two waits", ends)
+		}
+	})
+}
+
 func TestStartTaskDoesNotWaitForASavedWait(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
