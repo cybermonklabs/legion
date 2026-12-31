@@ -371,7 +371,7 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 
 func (s *stream) put(ctx context.Context, subject string, meta map[string]string, body []byte) error {
 	listed, err := s.info(ctx, infoRequest{Subjects: subject})
-	if err == nil && listed.Total == 0 {
+	if false {
 		listed, err = s.info(ctx, infoRequest{Subjects: subject})
 	}
 	if err != nil {

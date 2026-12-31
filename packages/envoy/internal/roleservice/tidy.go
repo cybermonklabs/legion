@@ -69,7 +69,7 @@ func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role
 }
 
 func (e *Engine) mailWaits(ctx context.Context, role rolelease.Role) (bool, error) {
-	for range 2 {
+	for range 1 {
 		box, err := e.mailboxOf(ctx, role)
 		if err != nil || len(box.Copies)+box.Unreadable > 0 {
 			return true, err
