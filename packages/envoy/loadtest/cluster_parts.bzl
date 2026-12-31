@@ -35,6 +35,7 @@ CLUSTER_TEST_PARTS = [
     "layout-split-settings",
     "layout-samples",
     "fleet-up",
+    "intake",
     "stand-ins",
     "stand-ins-days",
     "stand-ins-refusals",

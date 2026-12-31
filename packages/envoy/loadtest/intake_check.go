@@ -18,6 +18,7 @@ type intakeCheckRecord struct {
 	Listed       int           `json:"listed"`
 	Missing      int           `json:"missing"`
 	MissingFirst []string      `json:"missing_first"`
+	NotProvable  int           `json:"not_provable,omitempty"`
 	Repeated     intakeRepeats `json:"repeated"`
 }
 
@@ -46,9 +47,13 @@ func eachLine(r io.Reader, what string, take func(string) error) error {
 }
 
 func checkIntake(accepted, ids io.Reader) (intakeCheckRecord, error) {
+	return compareIntake(accepted, ids, func(acceptedDelivery) bool { return true })
+}
+
+func compareIntake(accepted, ids io.Reader, provable func(acceptedDelivery) bool) (intakeCheckRecord, error) {
 	record := intakeCheckRecord{MissingFirst: []string{}, Repeated: intakeRepeats{OthersFirst: []string{}}}
 	var owed []string
-	twice := map[string]bool{}
+	twice, unprovable := map[string]bool{}, map[string]bool{}
 	if err := eachLine(accepted, "-accepted", func(line string) error {
 		var d acceptedDelivery
 		if err := json.Unmarshal([]byte(line), &d); err != nil {
@@ -61,6 +66,9 @@ func checkIntake(accepted, ids io.Reader) (intakeCheckRecord, error) {
 			owed = append(owed, d.ID)
 		}
 		twice[d.ID] = d.Twice
+		if !provable(d) {
+			unprovable[d.ID] = true
+		}
 		return nil
 	}); err != nil {
 		return record, err
@@ -82,6 +90,10 @@ func checkIntake(accepted, ids io.Reader) (intakeCheckRecord, error) {
 	record.Accepted, record.Listed = len(owed), len(listed)
 	for _, id := range owed {
 		if listed[id] > 0 {
+			continue
+		}
+		if unprovable[id] {
+			record.NotProvable++
 			continue
 		}
 		record.Missing++

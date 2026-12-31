@@ -44,6 +44,11 @@ func (c *Client) Publish(ctx context.Context, message listenerwire.PublishReques
 	return err
 }
 
+func (c *Client) Send(ctx context.Context, message listenerwire.SendRequest) error {
+	_, err := c.post(ctx, "/v1/messages/send", message)
+	return err
+}
+
 func (c *Client) Unsubscribe(ctx context.Context, release listenerwire.UnsubscribeRequest) ([]string, error) {
 	body, err := c.post(ctx, "/v1/interests/unsubscribe", release)
 	if err != nil {

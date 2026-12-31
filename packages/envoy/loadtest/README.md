@@ -479,6 +479,9 @@ In *merges.json*, `attempts` include failed fake notifications; `merges` count s
 Webhook `attempts` include failed dials; `deliveries`/event `sent` count complete writes, `acked` 2xx. Older records lacking `attempts` do not prove writes. `minutes` counts each delivery in the minute it was planned for, dropped ones among the planned (`loadgen webhooks -h`).
 With `-accepted FILE` the sender lists each 2xx answer, and `loadgen intake-check` fails if an id there is absent from a list of the handled ids. A delivery posted twice (`-twice-share`) is owed once either post got a 2xx.
 
+`cluster/intake.sh` runs the webhook intake alone (receiver, Pub/Sub, listener) beside other runs in a namespace, with restarts, stops and events that fail, and judges it with `loadgen intake-judge`.
+`cluster/intake.sh --help` gives each command, each input and what a pass means.
+
 ## The limits the judge holds
 
 `loadgen judge` writes one line a measure in *REPORT.md* and *report.json*: its state (pass, fail or unmeasured; *REPORT.md* adds `(reported)` for a measure not deciding the verdict, *report.json*'s `gated` false), value, limit, reason and, for a percentile or share, the counts behind it.

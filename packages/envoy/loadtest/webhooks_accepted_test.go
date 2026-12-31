@@ -202,6 +202,9 @@ func TestTheRecordGivesTheAnswerTimesAndEachSecondWithoutA2xx(t *testing.T) {
 		if run.accepted, err = createAcceptedLog(path, func() {}); err != nil {
 			t.Fatal(err)
 		}
+		if err := run.accepted.nameUnaccepted(path + ".not"); err != nil {
+			t.Fatal(err)
+		}
 		rec := &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}}
 		run.send(t.Context(), from, from.Add(3*time.Minute), rec)
 		answers, err := run.accepted.close()
@@ -227,10 +230,89 @@ func TestTheRecordGivesTheAnswerTimesAndEachSecondWithoutA2xx(t *testing.T) {
 		if got := answers.Ms; got.N != rec.Answered["200"]+rec.Answered["503"] || got.P99 != wait || got.Max != wait {
 			t.Errorf("the answer times are %+v, want %d of %g ms", got, rec.Answered["200"]+rec.Answered["503"], wait)
 		}
-		if lines := readAccepted(t, path); len(lines) != rec.Acked {
+		lines := readAccepted(t, path)
+		if len(lines) != rec.Acked {
 			t.Errorf("-accepted holds %d lines for %d deliveries with a 2xx", len(lines), rec.Acked)
 		}
+		seen, named := map[string]bool{}, map[string]int{}
+		for _, line := range lines {
+			seen[line.ID] = true
+		}
+		f, err := os.Open(path + ".not")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		for unaccepted := json.NewDecoder(f); unaccepted.More(); {
+			var line unacceptedDelivery
+			if err := unaccepted.Decode(&line); err != nil {
+				t.Fatal(err)
+			}
+			if seen[line.ID] || line.Route != "github" || line.Planned.IsZero() {
+				t.Errorf("-unaccepted names %+v, which has a 2xx, a second line, or no route or instant", line)
+			}
+			seen[line.ID] = true
+			named[line.Answer]++
+		}
+		if !reflect.DeepEqual(named, want) {
+			t.Errorf("-unaccepted names %v, want each delivery of %v once", named, want)
+		}
+		if got := answers.Routes["github"]; got.Ms.N != answers.Ms.N || got.LongestWaitMs < wait {
+			t.Errorf("GitHub's route has %+v, want its %d answers", got, answers.Ms.N)
+		}
 	})
+}
+
+func TestASlackEventGoesToItsOwnRouteSignedAndIsAccepted(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "accepted.jsonl")
+	posted := map[string]string{}
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		run := windowSender(1, webhookMaxInFlight, func(r *http.Request) (*http.Response, error) {
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				return nil, err
+			}
+			id, status := r.Header.Get("X-GitHub-Delivery"), http.StatusOK
+			if r.URL.Path == "/webhook/slack" {
+				var event struct {
+					ID string `json:"event_id"`
+				}
+				if json.Unmarshal(body, &event) != nil || !verify.Slack("slack-s", body, r.Header.Get("X-Slack-Request-Timestamp"), r.Header.Get("X-Slack-Signature"), time.Now()) {
+					status = http.StatusUnauthorized
+				}
+				id = event.ID
+			}
+			mu.Lock()
+			posted[id] = r.URL.Path
+			mu.Unlock()
+			return answerLate(r, status)
+		})
+		run.plan.sent = append(run.plan.sent, webhookPlanned{webhookSlackEvent, "message", 1})
+		run.plan.total++
+		run.poster.slack, run.poster.slackSecret = "http://listener.example/webhook/slack", "slack-s"
+		run.largeShare, run.largeBytes = 0.5, 10_000
+		var err error
+		if run.accepted, err = createAcceptedLog(path, func() {}); err != nil {
+			t.Fatal(err)
+		}
+		run.send(t.Context(), time.Now(), time.Now().Add(time.Minute), &webhooksRecord{Answered: map[string]int{}, statuses: map[string]*webhooksSent{}})
+		if _, err := run.accepted.close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	routes := map[string]int{}
+	for _, line := range readAccepted(t, path) {
+		routes[line.Route]++
+		if want := map[string]string{"": "/webhook/github", "slack": "/webhook/slack"}[line.Route]; posted[line.ID] != want {
+			t.Errorf("-accepted names %s of route %q, which was posted to %q", line.ID, line.Route, posted[line.ID])
+		}
+		delete(posted, line.ID)
+	}
+	if len(posted) != 0 || routes["slack"] == 0 || routes[""] == 0 {
+		t.Errorf("-accepted holds %v deliveries by route and lacks %v", routes, posted)
+	}
 }
 
 func TestAnAcceptedFileThatCannotBeWrittenEndsTheSender(t *testing.T) {
