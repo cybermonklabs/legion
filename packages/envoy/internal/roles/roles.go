@@ -92,6 +92,13 @@ func Valid(role string) bool {
 	return pattern.MatchString(role)
 }
 
+// NameMaxBytes is the most bytes that the name of a new claim's role holds, its project not counted.
+// A role's mailbox subject can hold a longer name (native.RoleMaxBytes), but a claim's key past 3,736
+// bytes cannot be read under every reply prefix: that is the longest key whose direct get fits the
+// server's control line under the inbox of a Dispatch with the longest machine id. This bound is far
+// below that. Valid does not hold a name to it, since Valid also reads names that are already stored.
+const NameMaxBytes = 255
+
 const ForwardFenceAge = 55 * time.Minute
 
 func ResolutionTooOld(resolvedAt, now time.Time) bool {

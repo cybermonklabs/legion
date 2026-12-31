@@ -615,8 +615,12 @@ subscription, the server stays ready for the life of its process, whatever the s
 later. Until then, a refusal makes the server not ready, also after its connection ends, and
 `missing` names `outbox_inbox`. With no refusal, a subscription sent and not yet confirmed is not
 ready, and one not yet sent, as while NATS is down, is ready. While the inbox is refused, the outbox sends nothing. After a refusal, the outbox's
-connection reconnects by itself once the grant admits the inbox, and the outbox sends again once
-the subscription is confirmed after that reconnect.
+connection asks for the inbox again every 2 seconds, and reconnects by itself once the grant admits
+it. It also reconnects about every 30 seconds while the refusal lasts, because a connection that
+signed in through the secrets broker keeps the rights of that sign-in: an inbox that the broker
+grants later is admitted at the next reconnect, so after up to about 30 seconds. The outbox sends
+again once the subscription is confirmed after a reconnect. Each reconnect that is refused again
+writes the `ERROR` line below again.
 
 So a release whose grant lacks the inbox never becomes ready, while a grant withdrawn from running
 servers stops their outboxes and leaves them serving: their events wait in Postgres.

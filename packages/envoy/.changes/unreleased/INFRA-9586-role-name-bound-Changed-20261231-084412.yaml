@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The listener refuses a claim of a role whose name is longer than 255 bytes, its project not
+  counted, with `400` on `POST /v1/roles/set` and `/v1/roles/set-if-holder`. A claim of a much longer
+  name could be stored and then not be read by a Dispatch with a long machine id. A claim that is
+  already stored under a longer name is still renewed by its session's registrations, and its session
+  can release it, but no session can claim that name again.
+time: 2026-12-31T08:44:12Z
+custom:
+    Issue: INFRA-9586

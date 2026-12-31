@@ -102,7 +102,10 @@ func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
 // after its send. A life whose probe settled nothing is probed again every
 // outboxInboxCheckEvery. A refusal ends only with a new life: in a refused life the probe runs
 // again every outboxInboxCheckEvery, and once the grant admits it the reply path reconnects, since
-// the server also dropped nats.go's own reply subscriptions, which only a new life sends again.
+// the server also dropped nats.go's own reply subscriptions, which only a new life sends again. It
+// also reconnects each time a life has been refused for about refusedRepliesReopenEvery, since a
+// server that signs clients in through a callout fixes their rights at the sign-in: no probe of that
+// life shows a grant that came after it.
 //
 // The lives come from the client's own record of its installed connection and of that
 // connection's callbacks, in nats.go's queue order: a refusal counts in the life whose callbacks
@@ -516,6 +519,7 @@ type replyRecord struct {
 	pinDue       bool
 	probeDue     bool
 	reconnectDue bool
+	refusedTicks int
 }
 
 func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
@@ -543,6 +547,12 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
 		}
 	case checkTicked:
 		if r.up {
+			if r.state == ReplyRefused {
+				r.refusedTicks++
+			}
+			if time.Duration(r.refusedTicks)*outboxInboxCheckEvery >= refusedRepliesReopenEvery {
+				r.refusedTicks, r.reconnectDue = 0, true
+			}
 			r.pinDue = r.pinDue || r.pin == nil
 			r.probeDue = r.probeDue || (r.pin != nil && r.state != ReplyConfirmed)
 		}
@@ -577,14 +587,14 @@ func (r replyRecord) apply(ev replyEvent) (replyRecord, replyWork) {
 func (r replyRecord) began() replyRecord {
 	r.life++
 	r.up, r.state, r.pin = true, ReplyNotSubscribed, nil
-	r.pinDue, r.probeDue, r.reconnectDue = true, false, false
+	r.pinDue, r.probeDue, r.reconnectDue, r.refusedTicks = true, false, false, 0
 	r.barrier = r.seq
 	return r
 }
 
 func (r replyRecord) ended() replyRecord {
 	r.up, r.state, r.pin = false, ReplyNotSubscribed, nil
-	r.pinDue, r.probeDue, r.reconnectDue = false, false, false
+	r.pinDue, r.probeDue, r.reconnectDue, r.refusedTicks = false, false, false, 0
 	return r
 }
 
@@ -627,7 +637,7 @@ func (r replyRecord) take() (replyRecord, replyJob) {
 	case replyPin:
 		r.pinDue = false
 	case replyReconnect:
-		r.reconnectDue = false
+		r.probeDue, r.reconnectDue = false, false
 	case replyConfirm, replyResend:
 		r.probeDue = false
 	}
