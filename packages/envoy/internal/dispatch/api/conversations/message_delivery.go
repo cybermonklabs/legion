@@ -723,14 +723,19 @@ func (s *Server) replyMessage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	asked, err := s.DefinitionQuestionOf(r.Context(), s.Database(), r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	followUp, followUpErr := followUpRequested(r)
-	s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+	s.answerMessageDelivery(w, r, input, followUp, followUpErr, asked)
 }
 
-func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input MessageReplyInput, followUp bool, followUpErr error) {
+func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, input MessageReplyInput, followUp bool, followUpErr error, asked *DefinitionQuestion) {
 	if !core.DecodedWriteSchema(r) {
 		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-			s.answerMessageDelivery(w, r, input, followUp, followUpErr)
+			s.answerMessageDelivery(w, r, input, followUp, followUpErr, asked)
 		})
 		return
 	}
@@ -760,7 +765,8 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, followUpErr)
 		return
 	}
-	if s.answerDefinitionFrame(w, r, actor, input) {
+	if asked != nil {
+		s.answerDefinitionFrame(w, r, actor, input, asked)
 		return
 	}
 	var roleReply RoleHolderReply

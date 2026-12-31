@@ -730,15 +730,15 @@ func (s *Server) deliveryAttemptV2(w http.ResponseWriter, r *http.Request, messa
 
 func (s *Server) replyMessageV2(w http.ResponseWriter, r *http.Request) {
 	id, body := r.PathValue("id"), core.V2Body[MessageReplyInput](r)
-	asked, err := s.definitionAsksCaller(r, id, body.Actor)
+	asked, err := s.questionToCaller(r, id, body.Actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !asked && !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
+	if asked == nil && !s.requireAnsweredMessageV2(w, r, id, body.Actor) {
 		return
 	}
-	s.answerMessageDelivery(w, r, body, core.V2Query[MessageRepliesV2Query](r).FollowUp, nil)
+	s.answerMessageDelivery(w, r, body, core.V2Query[MessageRepliesV2Query](r).FollowUp, nil, asked)
 }
 
 func (s *Server) listIssueMessagesV2(w http.ResponseWriter, r *http.Request) {

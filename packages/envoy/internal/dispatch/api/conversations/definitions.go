@@ -26,24 +26,32 @@ type definitionAnswerRead struct {
 	Body  string `json:"body"`
 }
 
-type definitionQuestion struct {
+type DefinitionQuestion struct {
 	writer, question, answer string
 	open                     bool
 }
 
-func (asked *definitionQuestion) asks(session string) bool {
+func (asked *DefinitionQuestion) Asks(session string) bool {
 	return asked.question != "" && asked.writer == session
 }
 
-func (s *Server) definitionQuestionOf(ctx context.Context, id string) (*definitionQuestion, error) {
+func (asked *DefinitionQuestion) LateRefusal() error {
+	if asked.answer != "" || asked.open {
+		return nil
+	}
+	return core.Errorf(apicode.DefinitionAnswerLate,
+		"the side question's wait has ended: a definition takes the agent's answer for %s", core.SideQuestionWait)
+}
+
+func (s *Server) DefinitionQuestionOf(ctx context.Context, q core.Queryer, id string) (*DefinitionQuestion, error) {
 	if s.Deps.Store == nil {
 		return nil, nil
 	}
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, nil
 	}
-	var asked definitionQuestion
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	var asked DefinitionQuestion
+	err := q.QueryRow(ctx, `
 		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
 			created_at + $2::interval > now()
 		from definitions where id = $1::uuid`, id, core.IntervalOf(core.SideQuestionWait)).Scan(&asked.writer, &asked.question, &asked.answer, &asked.open)
@@ -56,57 +64,50 @@ func (s *Server) definitionQuestionOf(ctx context.Context, id string) (*definiti
 	return &asked, nil
 }
 
-func (s *Server) definitionAsksCaller(r *http.Request, id string, supplied *model.Actor) (bool, error) {
-	asked, err := s.definitionQuestionOf(r.Context(), id)
+func (s *Server) questionToCaller(r *http.Request, id string, supplied *model.Actor) (*DefinitionQuestion, error) {
+	asked, err := s.DefinitionQuestionOf(r.Context(), s.Database(), id)
 	if err != nil || asked == nil {
-		return false, err
+		return nil, err
 	}
 	caller, human, ok := core.AdmittedCallerOf(r)
 	if !ok || human {
-		return false, nil
+		return nil, nil
 	}
-	actor, err := core.SessionActorOf(r.Context(), s.Database(), caller, supplied)
+	actor, _, err := s.ResolveBearerSession(r, caller, supplied)
 	var refused *apicode.Refused
 	if errors.As(err, &refused) {
-		return false, nil
+		return nil, nil
 	}
-	if err != nil {
-		return false, err
+	if err != nil || !asked.Asks(actor.ID) {
+		return nil, err
 	}
-	return asked.asks(actor.ID), nil
+	return asked, nil
 }
 
 const notTheDefinitionsWriter = "only the session a definition's side question went to answers it"
 
-func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input MessageReplyInput) bool {
+func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input MessageReplyInput, asked *DefinitionQuestion) {
 	id, ctx := r.PathValue("id"), r.Context()
-	asked, err := s.definitionQuestionOf(ctx, id)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return true
-	}
-	if asked == nil {
-		return false
-	}
-	switch {
-	case !asked.asks(actor.ID):
+	if !asked.Asks(actor.ID) {
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
-		return true
-	case asked.answer != "":
+		return
+	}
+	if err := asked.LateRefusal(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if asked.answer != "" {
 		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: asked.answer})
-		return true
-	case !asked.open:
-		core.WriteError(w, r, apicode.DefinitionAnswerLate,
-			"the side question's wait has ended: a definition takes the agent's answer for "+core.SideQuestionWait.String())
-		return true
-	case input.Body == nil:
+		return
+	}
+	if input.Body == nil {
 		core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentWaiting})
-		return true
+		return
 	}
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return true
+		return
 	}
 	defer tx.Rollback(ctx)
 	var kept string
@@ -119,18 +120,17 @@ func (s *Server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return true
+		return
 	}
 	if kept == "" {
 		core.WriteError(w, r, apicode.ReplyForbidden, notTheDefinitionsWriter)
-		return true
+		return
 	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return true
+		return
 	}
 	core.WriteJSON(w, http.StatusAccepted, definitionAnswerRead{ID: id, State: core.DefinitionAgentAnswered, Body: kept})
-	return true
 }
 
 func (s *Server) repeatsAsTheDefinitionsWriter(w http.ResponseWriter, r *http.Request, id string) bool {
@@ -144,11 +144,11 @@ func (s *Server) repeatsAsTheDefinitionsWriter(w http.ResponseWriter, r *http.Re
 		unread.RetryAfter = 1
 		err = unread
 	}
-	asks := false
+	var asked *DefinitionQuestion
 	if err == nil {
-		asks, err = s.definitionAsksCaller(r, id, input.Actor)
+		asked, err = s.questionToCaller(r, id, input.Actor)
 	}
-	if asks {
+	if asked != nil {
 		return true
 	}
 	w.Header().Del(contracts.IdempotencyReplayedHeader)
