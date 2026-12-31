@@ -683,8 +683,12 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			left := seedTell(t, tellReadRepo, 41)
 			path := "/repos/" + tellReadRepo + "/issues/41/comments"
 			read := sentTo(path)
-			if told, err := bot.Teller.Tell(t.Context(), left); told || err == nil {
-				t.Fatalf("the tell over a list of comments GitHub answered 404 = %t, %v; want that answer's error", told, err)
+			if told, err := bot.Teller.Tell(t.Context(), left); told || err != nil {
+				t.Fatalf("the tell over a list of comments GitHub answered 404 = %t, %v; want that refusal recorded, with no comment and no error", told, err)
+			}
+			var refused int
+			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_tells where repo=$1 and number=41 and comment_id is null`, tellReadRepo).Scan(&refused); err != nil || refused != 1 {
+				t.Fatalf("merge_bot_tells holds %d rows of %s#41 with no comment (%v); want the refused departure recorded as told", refused, tellReadRepo, err)
 			}
 			if sentTo(path) == read {
 				t.Fatalf("the tell sent GitHub no read of %s#41's comments", tellReadRepo)
