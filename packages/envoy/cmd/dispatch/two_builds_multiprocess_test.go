@@ -355,66 +355,87 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 		newer.contains(t, marker)
 		browserMarkers = append(browserMarkers, marker)
 	}
+	type lostSignal struct {
+		writer, receiver *dispatchProcess
+		id, marker       string
+		source, idle     *roomProofBrowser
+		before           docs.RoomCounters
+		committed        time.Time
+	}
+	faults := processRoomFaults{DropReceived: []string{"relay", "signal"}, RereadOff: true}
+	for _, process := range []*dispatchProcess{previous, current} {
+		setProcessRoomFaults(t, process, faults)
+	}
+	var lost [2]lostSignal
 	for side, writer := range []*dispatchProcess{previous, current} {
 		receiver := []*dispatchProcess{current, previous}[side]
-		faults := processRoomFaults{DropReceived: []string{"relay", "signal"}, RereadOff: true}
-		setProcessRoomFaults(t, receiver, faults)
 		_, id := createDocument(t, writer, project, "An idle room recovers a lost HTTP signal", "Before the lost signal.\n")
 		waitForSettled(t, builds, id)
 		source, idle := open(side, id, "read-write"), open(1-side, id, "read-write")
-		before := processRoomCounters(t, receiver, id)
-		marker := fmt.Sprintf("bridge-lost-http-%d", side)
-		roomProofHTTPAppend(t, writer, id, marker)
-		committed := time.Now()
-		barrier := map[string]any{"after": marker}
-		source.setAwareness(t, uint64(8400+side), 1, barrier)
-		idle.awaitAwareness(t, uint64(8400+side), barrier)
-		state := processRoomState(t, receiver, id)
-		if !strings.Contains(renderDocument(decodedRoomState(t, state.Stored)), marker) {
-			t.Fatalf("the HTTP write through %s did not store %s", builds.buildName(writer), marker)
+		lost[side] = lostSignal{
+			writer: writer, receiver: receiver, id: id, marker: fmt.Sprintf("bridge-lost-http-%d", side),
+			source: source, idle: idle, before: processRoomCounters(t, receiver, id),
 		}
-		if strings.Contains(renderDocument(decodedRoomState(t, state.Live)), marker) ||
-			strings.Contains(renderDocument(idle.doc), marker) {
+	}
+	for side := range lost {
+		signal := &lost[side]
+		roomProofHTTPAppend(t, signal.writer, signal.id, signal.marker)
+		signal.committed = time.Now()
+		barrier := map[string]any{"after": signal.marker}
+		signal.source.setAwareness(t, uint64(8400+side), 1, barrier)
+		signal.idle.awaitAwareness(t, uint64(8400+side), barrier)
+		state := processRoomState(t, signal.receiver, signal.id)
+		if !strings.Contains(renderDocument(decodedRoomState(t, state.Stored)), signal.marker) {
+			t.Fatalf("the HTTP write through %s did not store %s", builds.buildName(signal.writer), signal.marker)
+		}
+		if strings.Contains(renderDocument(decodedRoomState(t, state.Live)), signal.marker) ||
+			strings.Contains(renderDocument(signal.idle.doc), signal.marker) {
 			t.Fatalf("%s received %s while every relay and signal was dropped and reread was off",
-				builds.buildName(receiver), marker)
+				builds.buildName(signal.receiver), signal.marker)
 		}
-		roomProofRequireOpen(t, idle)
-		faults.RereadOff = false
-		setProcessRoomFaults(t, receiver, faults)
-		idle.contains(t, marker)
-		after := testwait.Until(t, builds.buildName(receiver)+" to record its reread of the lost HTTP write", func() (docs.RoomCounters, bool) {
-			now := processRoomCounters(t, receiver, id)
-			return now, now.SweptHead > before.SweptHead || time.Since(committed) > 15*time.Second
-		})
-		if took := time.Since(committed); took > 15*time.Second {
-			t.Fatalf("%s recovered %s %s after the HTTP commit returned, want within 15s",
-				builds.buildName(receiver), marker, took)
-		} else {
-			t.Logf("%s recovered %s %s after the HTTP commit returned", builds.buildName(receiver), marker, took)
-		}
-		if after.SweptHead <= before.SweptHead || after.NotifiedHead != before.NotifiedHead ||
-			len(after.SettlementResumptions) != len(before.SettlementResumptions) {
-			t.Fatalf("%s recovered the lost HTTP write outside its own reread: before=%+v after=%+v",
-				builds.buildName(receiver), before, after)
-		}
-		setProcessRoomFaults(t, receiver, processRoomFaults{RereadOff: true})
+		roomProofRequireOpen(t, signal.idle)
 	}
-	for _, process := range []*dispatchProcess{previous, current} {
-		setProcessRoomFaults(t, process, processRoomFaults{})
-	}
-	for _, closed := range []bool{true, false} {
-		status, scope := "todo", "read-write"
-		if closed {
-			status, scope = "done", "readonly"
-		}
+	changeIssueBySQL := func(status string, closed bool) time.Time {
+		t.Helper()
 		if _, err := builds.database.Pool.Exec(testwait.Context(t), `update issues set status = $2, closed_at = case when $3 then now() else null end where key = $1`, issue, status, closed); err != nil {
 			t.Fatalf("change issue state by SQL alone: %v", err)
 		}
-		committed := time.Now()
+		return time.Now()
+	}
+	requireBothEnd := func(committed time.Time, scope string) {
+		t.Helper()
 		requireRoomEndedBy(t, older.ended, committed, 15*time.Second, "SQL-only issue state at the previous build")
 		requireRoomEndedBy(t, newer.ended, committed, 15*time.Second, "SQL-only issue state at the current build")
 		older, newer = open(0, artifactID, scope), open(1, artifactID, scope)
 	}
+	faults.RereadOff = false
+	for _, process := range []*dispatchProcess{previous, current} {
+		setProcessRoomFaults(t, process, faults)
+	}
+	closed := changeIssueBySQL("done", true)
+	for _, signal := range lost {
+		signal.idle.contains(t, signal.marker)
+		after := testwait.Until(t, builds.buildName(signal.receiver)+" to record its reread of the lost HTTP write", func() (docs.RoomCounters, bool) {
+			now := processRoomCounters(t, signal.receiver, signal.id)
+			return now, now.SweptHead > signal.before.SweptHead || time.Since(signal.committed) > 15*time.Second
+		})
+		if took := time.Since(signal.committed); took > 15*time.Second {
+			t.Fatalf("%s recovered %s %s after the HTTP commit returned, want within 15s",
+				builds.buildName(signal.receiver), signal.marker, took)
+		} else {
+			t.Logf("%s recovered %s %s after the HTTP commit returned", builds.buildName(signal.receiver), signal.marker, took)
+		}
+		if after.SweptHead <= signal.before.SweptHead || after.NotifiedHead != signal.before.NotifiedHead ||
+			len(after.SettlementResumptions) != len(signal.before.SettlementResumptions) {
+			t.Fatalf("%s recovered the lost HTTP write outside its own reread: before=%+v after=%+v",
+				builds.buildName(signal.receiver), signal.before, after)
+		}
+	}
+	requireBothEnd(closed, "readonly")
+	for _, process := range []*dispatchProcess{previous, current} {
+		setProcessRoomFaults(t, process, processRoomFaults{})
+	}
+	requireBothEnd(changeIssueBySQL("todo", false), "read-write")
 	for _, process := range []*dispatchProcess{previous, current} {
 		setProcessRoomFaults(t, process, processRoomFaults{RereadOff: true})
 	}
