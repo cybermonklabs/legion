@@ -384,8 +384,8 @@ func TestMuteAnswersAHiddenThreadAsAMissingOneBesideAStaleOne(t *testing.T) {
 
 // TestMarksAnswerADocumentOrIssueTheCallerCannotReadAsAMissingOneAndWriteNothing holds the marks routes
 // to one answer for a document or issue the caller can no longer read and for one nothing holds: the
-// single GET and PATCH, and the bulk PATCH alone and after a readable mark. The marks the caller wrote
-// while they could read both stay as they were.
+// single GET and PATCH, the bulk PATCH alone and after a readable mark, and v1's write of an issue's
+// state. The marks the caller wrote while they could read both stay as they were.
 func TestMarksAnswerADocumentOrIssueTheCallerCannotReadAsAMissingOneAndWriteNothing(t *testing.T) {
 	t.Parallel()
 	rig := newMarkRig(t, testserver.TestServerOptions{})
@@ -420,8 +420,13 @@ func TestMarksAnswerADocumentOrIssueTheCallerCannotReadAsAMissingOneAndWriteNoth
 				return send(http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": []map[string]any{readable, item(of.id)}})
 			},
 		}
+		if target.hidden.kind == "issue" {
+			requests["PUT /api/v1/me/issues/{key}/state"] = func(of markTarget) *httptest.ResponseRecorder {
+				return send(http.MethodPut, "/api/v1/me/issues/"+of.id+"/state", map[string]any{"pinned": true})
+			}
+		}
 		for name, request := range requests {
-			t.Run(target.hidden.name+"/"+name, func(t *testing.T) {
+			t.Run(target.hidden.name+"/"+strings.ReplaceAll(name, "/", " "), func(t *testing.T) {
 				before := callerMarkRows(t, rig.database, markRigReader)
 				refused, absent := request(target.hidden), request(target.missing)
 				if absent.Code != http.StatusNotFound {
