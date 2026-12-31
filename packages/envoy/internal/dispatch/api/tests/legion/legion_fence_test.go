@@ -2759,8 +2759,8 @@ func TestARefusedCloseSettlementThatReconciledAnAskBlockFailsItsRoom(t *testing.
 	rig.requireRoomReloaded(t, spec, text)
 
 	apitest.WantStatus(t, "the close at FENCEA/3", rig.Serve(rig.closeAt(t, issue.Key, 3)), http.StatusOK)
-	if got := rig.history(t, spec, issue.Key); got.asks != before.asks+1 || got.versions != before.versions+1 {
-		t.Errorf("the close at FENCEA/3 left the stored history %+v, want close-decision's ask opened and one more version than %+v", got, before)
+	if got := rig.history(t, spec, issue.Key); got.asks != before.asks+1 || got.versions+got.owed != before.versions+2 {
+		t.Errorf("the close at FENCEA/3 left the stored history %+v, want close-decision's ask opened, one more version than %+v, and one settlement owed or stored as a version too", got, before)
 	}
 	if markdown := apitest.NewestVersionMarkdown(t, rig.Database, spec); !strings.Contains(markdown, "Typed before the close.") {
 		t.Errorf("the close at FENCEA/3 left the newest version of the spec %q, want the typed paragraph in it", markdown)
