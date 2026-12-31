@@ -135,7 +135,10 @@ func (e mayBeOwnUnread) Unwrap() []error { return []error{e.error, bus.ErrUnackn
 func storedCopy(ctx context.Context, reader copyReader, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	stored, err := readCopyAt(ctx, reader, subject, seq)
 	if err != nil {
-		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		if !errors.Is(err, errStoredCopyRefused) {
+			err = fmt.Errorf("%w: %w", errStoredCopyUnread, err)
+		}
+		return contracts.Envelope{}, bus.StoredMessage{}, err
 	}
 	frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
 	if refusal != "" {
@@ -170,7 +173,7 @@ func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint
 		return bus.StoredMessage{}, fmt.Errorf("read sequence %d of %s: %w", seq, subject, err)
 	}
 	if stored.Subject != agent && !contracts.DispatchFormFor(stored.Subject, session) {
-		return bus.StoredMessage{}, fmt.Errorf("%w: the stream holds sequence %d on %s, not on %s", errStoredCopyRefused, seq, stored.Subject, subject)
+		return bus.StoredMessage{}, fmt.Errorf("%w: the stream holds no copy for %s at sequence %d", errStoredCopyRefused, subject, seq)
 	}
 	return stored, nil
 }
