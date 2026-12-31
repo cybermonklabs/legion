@@ -1332,6 +1332,7 @@ test("a waiting message that an Escape drops becomes one row that names the user
   await until("the message to wait for the turn", () => running.prompts.length === 1)
   running.prompts[0]?.drop()
   expect(await running.writer.turnEnded(TURN, "aborted")).toBeUndefined()
+  running.writer.pointAtTurnEnd(TURN)
   await sent.settled
   expect(sent.state.done).toBe(true)
   const rows = await at.showing(WORDS)
