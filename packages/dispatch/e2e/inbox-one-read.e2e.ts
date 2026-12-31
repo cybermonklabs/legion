@@ -550,6 +550,11 @@ async function askWithReplies(
     { options: [{ label: "Ship" }, { label: "Hold" }], question },
     asSession()
   );
+  await createComment(
+    issue.key,
+    { ask_id: ask.id, body: "Which comes first?" },
+    { login: "alice" }
+  );
   const written: { created_at: string }[] = [];
   for (const body of replies) {
     written.push(await createComment(issue.key, { ask_id: ask.id, body }, asSession()));
