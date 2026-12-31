@@ -746,9 +746,9 @@ describe("the end of the program", () => {
   }
 
   test("E1: a claim that is about to go when the host ends the program inside a call goes no more", async () => {
-    const rig = new Rig();
+    const rig = new Rig().holds();
     rig.mail.want(REVIEWER);
-    rig.mail.up();
+    expect(rig.since()).toEqual(["claim reviewer"]);
     rig.mail.take(REVIEWER, 8n);
     rig.onTell = () => void rig.mail.close();
     rig.since();
