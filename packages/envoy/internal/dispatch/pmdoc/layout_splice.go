@@ -24,18 +24,26 @@ const (
 
 // Splice renders changed blocks and returns the whole render's markdown, offsets and layout.
 // A false answer requires the caller to render the document whole.
-func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
-	result, positions, next, ok, _, _ := l.spliceRendering(markdown, offsets, runs, read, false)
+//
+// read answers a block of the document after the edit, and was one of the rendered document, each
+// by its index there. Splice asks was for each changed table, and copies the lines of the rows that
+// the edit left alone. A caller that has no tree of the rendered document gives nil, and each
+// changed table is then rendered whole, as is one for which was answers nil.
+//
+// A kept block stays as the block schema of the rendering wrote it, so a caller that wants the
+// served one's text compares the two.
+func (l *Layout) Splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool) {
+	result, positions, next, ok, _, _ := l.spliceRendering(markdown, offsets, runs, read, was, false)
 	return result, positions, next, ok
 }
 
 // AgentSplice declines documents whose contextual verbatim reading is not block-local.
 // It also returns the decline cause and kept blocks rendered again.
-func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
-	return l.spliceRendering(markdown, offsets, runs, read, true)
+func (l *Layout) AgentSplice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
+	return l.spliceRendering(markdown, offsets, runs, read, was, true)
 }
 
-func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
+func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error), agent bool) (string, []BlockOffset, *Layout, bool, string, []int) {
 	if agent && l != nil {
 		if cause := l.flaggedCause(); cause != "" {
 			return "", nil, nil, false, cause, nil
@@ -47,7 +55,7 @@ func (l *Layout) spliceRendering(markdown string, offsets []BlockOffset, runs []
 	if l != nil && keepsEvery(runs, len(l.ends)) {
 		return markdown, offsets, l, true, "", nil
 	}
-	spliced, err := l.splice(markdown, offsets, runs, read, agent)
+	spliced, err := l.splice(markdown, offsets, runs, read, was, agent)
 	if err != nil || spliced == nil {
 		return "", nil, nil, false, causeBlockRefused, nil
 	}
@@ -121,7 +129,7 @@ type spliceChange struct {
 	moved          []movedFirstBlock
 }
 
-func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read func(int) (*Node, error), agent bool) (spliced *splicedRendering, err error) {
+func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun, read, was func(int) (*Node, error), agent bool) (spliced *splicedRendering, err error) {
 	defer recoverPanic(&spliced, &err, "splicing a document's blocks")
 	decline := func(cause string) (*splicedRendering, error) {
 		return &splicedRendering{cause: cause}, nil
@@ -172,7 +180,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		next.sources = l.sources
 	}
 	s := &splicer{
-		l: l, markdown: markdown, offsets: offsets, read: read, next: next,
+		l: l, markdown: markdown, offsets: offsets, read: read, was: was, next: next,
 		r:       &renderer{footnoteLabels: footnotes.set, spanBudget: maxSpanCells - keptCells},
 		touched: change.touched, moved: change.moved, agent: agent,
 		keptLabels: keptLabels, keptSources: keepIndexes, pending: -1, census: l.spliceCensus(runs),

@@ -242,7 +242,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 		{
 			name: "a top-level block moved to the front",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
-				return valid.MoveBlock(doc.Children[6].ID(), idRange(t, doc, doc.Children[0].ID()), false)
+				return valid.MoveBlock(doc.Children[6].ID(), idRange(t, doc, doc.Children[0].ID()), false, nil)
 			},
 			kept: all, blocks: 7,
 			check: func(t *testing.T, doc, out *Node) {
@@ -255,7 +255,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			name: "a move onto the block's own place",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				inside := quoteRange(t, doc, "Intro").From + 1
-				return valid.MoveBlock(doc.Children[1].ID(), Range{From: inside, To: inside}, false)
+				return valid.MoveBlock(doc.Children[1].ID(), Range{From: inside, To: inside}, false, nil)
 			},
 			kept: all, blocks: 7,
 			check: func(t *testing.T, doc, out *Node) {
@@ -268,7 +268,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 			name: "a list item moved inside its list",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
 				one := listItemOfText(t, doc, "one")
-				return valid.MoveBlock(listItemOfText(t, doc, "two").ID(), idRange(t, doc, one.ID()), false)
+				return valid.MoveBlock(listItemOfText(t, doc, "two").ID(), idRange(t, doc, one.ID()), false, nil)
 			},
 			kept: without(2), blocks: 7,
 			check: func(t *testing.T, doc, out *Node) {
@@ -280,7 +280,7 @@ func TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput(t *
 		{
 			name: "a paragraph moved into a list item",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) (*Node, error) {
-				return valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "two"), true)
+				return valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "two"), true, nil)
 			},
 			kept: without(1, 2), blocks: 6,
 		},
@@ -392,7 +392,7 @@ func TestARefusedOperationChangesNoneOfItsInput(t *testing.T) {
 			name:    "a move whose block its new parent cannot hold",
 			fixture: ":::requirement{#r1}\nThe read succeeds.\n:::\n\n## Latency\n",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				_, err := valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "The read succeeds."), true)
+				_, err := valid.MoveBlock(doc.Children[1].ID(), quoteRange(t, doc, "The read succeeds."), true, nil)
 				return err
 			},
 			refusal: ErrSchema,
@@ -401,7 +401,7 @@ func TestARefusedOperationChangesNoneOfItsInput(t *testing.T) {
 			name:    "a move that empties its anchor list",
 			fixture: "- only\n\nAfter.\n",
 			run: func(t *testing.T, doc *Node, valid ValidDocument) error {
-				_, err := valid.MoveBlock(doc.Children[0].Children[0].ID(), idRange(t, doc, doc.Children[0].ID()), true)
+				_, err := valid.MoveBlock(doc.Children[0].Children[0].ID(), idRange(t, doc, doc.Children[0].ID()), true, nil)
 				return err
 			},
 			refusal: ErrSchema,
@@ -573,7 +573,7 @@ func TestASparseDocumentAnswersEachOperationAsItsWholeDocumentDoes(t *testing.T)
 			name: "a read block moved in front of another read block",
 			read: []int{0, 4},
 			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
-				return valid.MoveBlock(id(whole, 4), idRange(t, whole, id(whole, 0)), false)
+				return valid.MoveBlock(id(whole, 4), idRange(t, whole, id(whole, 0)), false, nil)
 			},
 			runs:   []BlockRun{{BlockInserted, 1}, {BlockKept, 4}, {BlockDeleted, 1}, {BlockKept, 1}},
 			blocks: []int{0},
@@ -583,7 +583,7 @@ func TestASparseDocumentAnswersEachOperationAsItsWholeDocumentDoes(t *testing.T)
 			read: []int{0, 1, 2, 3, 4, 5},
 			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
 				list := whole.Children[5]
-				return valid.MoveBlock(list.Children[1].ID(), idRange(t, whole, list.Children[0].ID()), false)
+				return valid.MoveBlock(list.Children[1].ID(), idRange(t, whole, list.Children[0].ID()), false, nil)
 			},
 			runs:   []BlockRun{{BlockKept, 5}, {BlockChanged, 1}},
 			blocks: []int{5},
@@ -599,7 +599,7 @@ func TestASparseDocumentAnswersEachOperationAsItsWholeDocumentDoes(t *testing.T)
 			name: "a move onto a place inside the moved block",
 			read: []int{1},
 			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
-				return valid.MoveBlock(id(whole, 1), quoteRange(t, whole, "One"), true)
+				return valid.MoveBlock(id(whole, 1), quoteRange(t, whole, "One"), true, nil)
 			},
 		},
 	} {
@@ -701,7 +701,7 @@ func TestASparseOperationRefusesWhatOnlyAnUnreadBlockAnswers(t *testing.T) {
 			read: []int{5},
 			run: func(t *testing.T, whole *Node, valid ValidSparseDocument) (*SparseDocument, error) {
 				list := whole.Children[5]
-				return valid.MoveBlock(list.Children[1].ID(), idRange(t, whole, list.Children[0].ID()), false)
+				return valid.MoveBlock(list.Children[1].ID(), idRange(t, whole, list.Children[0].ID()), false, nil)
 			},
 		},
 	} {

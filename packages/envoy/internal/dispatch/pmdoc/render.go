@@ -47,6 +47,8 @@ type renderer struct {
 	carryRecording, carryOpaque        bool
 	carryEscapes                       *[]carryEscape
 	carryBlockEscapes                  []carryEscape
+	rowLines                           map[*Node]string
+	copied                             int
 }
 
 type BlockOffset struct {

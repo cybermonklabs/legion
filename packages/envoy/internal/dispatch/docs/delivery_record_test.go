@@ -67,7 +67,9 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 		delivery := deliveredClass{instance: cursor, seq: seq, logged: cloneLoggedUpdate(logged), asks: []string{}}
 		if note != nil {
 			delivery.contentChanged = note.contentChanged
-			delivery.asks = sortedIDs(note.asks)
+			if note.verdict == verdictInsideSchema {
+				delivery.asks = sortedIDs(note.asks.ids)
+			}
 			delivery.verdict = note.verdict.String()
 			raw, err := json.Marshal(note)
 			if err != nil {

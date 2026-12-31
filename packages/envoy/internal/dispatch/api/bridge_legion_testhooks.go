@@ -64,6 +64,8 @@ var IsReportRefusalKeyForTest = isReportRefusalKey
 
 type IssueDesignGateInputForTest = issueDesignGateInput
 
+type IssueWorkflowReadForTest = issueWorkflowRead
+
 type LegionAdmissionBlocksResponseForTest = legionAdmissionBlocksResponse
 
 type LegionObservationItemForTest = legionObservationItem

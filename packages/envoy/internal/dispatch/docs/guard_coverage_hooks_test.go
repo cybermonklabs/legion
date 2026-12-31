@@ -115,15 +115,6 @@ func (e guardedEdit) start(t *testing.T) *batchTree {
 	return newBatchTree(tree)
 }
 
-func (e guardedEdit) tree(t *testing.T) *pmdoc.Node {
-	t.Helper()
-	tree, err := e.start(t).doc.Whole()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tree
-}
-
 func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 	t.Helper()
 	if seed == 0 {
@@ -135,7 +126,7 @@ func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 				{Op: "replace", Find: "Alpha.", With: ":::callout{#c1 kind=\"warning\" title=\"T\"}\nRewritten.\n:::"},
 			},
 		}
-		tree := edit.tree(t)
+		tree := edit.start(t).node
 		for _, text := range []string{"Intro.", "Alpha."} {
 			edit.guard.Blocks = append(edit.guard.Blocks, model.EditBlockPrecondition{ID: blockIDOfText(t, tree, text), Token: "token"})
 		}
@@ -147,7 +138,7 @@ func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 		edit.bare = random.IntN(12)
 	}
 	var ids, tables, texts []string
-	pmdoc.Walk(edit.tree(t), func(node *pmdoc.Node) bool {
+	pmdoc.Walk(edit.start(t).node, func(node *pmdoc.Node) bool {
 		if id := node.ID(); id != "" {
 			ids = append(ids, id)
 			if node.Type == "table" {
@@ -175,12 +166,6 @@ func generateGuardedEdit(t *testing.T, seed uint64) guardedEdit {
 	return edit
 }
 
-func coverByASecondRun(start *batchTree, ops []model.EditOp, guard model.EditPrecondition, before string) (batch editBatch, unguarded []model.EditBlockPrecondition, ran, covered error) {
-	batch, ran = applyBatch(start, ops, nil, before, notInTransaction)
-	unguarded, covered = requirePreconditionCoverage(start.restart(), ops, guard, before, notInTransaction)
-	return batch, unguarded, ran, covered
-}
-
 type guardedAnswer struct {
 	refusal            string
 	removed, unguarded []model.EditBlockPrecondition
@@ -189,7 +174,7 @@ type guardedAnswer struct {
 
 func (a guardedAnswer) equal(b guardedAnswer) bool {
 	return a.refusal == b.refusal && slices.Equal(a.removed, b.removed) && slices.Equal(a.unguarded, b.unguarded) &&
-		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.Equal(b.tree))
+		(a.tree == nil) == (b.tree == nil) && (a.tree == nil || a.tree.EqualWithBlockIDs(b.tree))
 }
 
 func (a guardedAnswer) String() string {
@@ -218,17 +203,13 @@ func answerWithNumberedBlocks(batch editBatch, unguarded []model.EditBlockPrecon
 		}
 		return answer
 	}
-	tree, err := batch.tree.Whole()
-	if err != nil {
-		return guardedAnswer{refusal: fmt.Sprintf("the stored tree: %v", err)}
-	}
-	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+	pmdoc.Walk(batch.tree, func(node *pmdoc.Node) bool {
 		if id := node.ID(); mintedByTheRun.MatchString(id) {
 			node.Attrs.BlockID = pmdoc.Some(number(id))
 		}
 		return true
 	})
-	return guardedAnswer{unguarded: unguarded, tree: tree}
+	return guardedAnswer{unguarded: unguarded, tree: batch.tree}
 }
 
 //nolint:paralleltest // it sets the block ids that the whole process mints (pmdoc.SetBlockIDGenerator).
@@ -239,9 +220,11 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	stored, unguarded, refusedByTheGuard, refusedByBoth := 0, 0, 0, 0
 	for seed := range uint64(edits) {
 		edit := generateGuardedEdit(t, seed)
-		batch, left, ran, covered := coverByASecondRun(edit.start(t), edit.ops, edit.guard, before)
+		start := edit.start(t)
+		batch, ran := applyBatch(start, edit.ops, nil, before, notInTransaction)
+		left, covered := requirePreconditionCoverage(start, edit.ops, edit.guard, before, notInTransaction)
 		want := answerWithNumberedBlocks(batch, left, cmp.Or(ran, covered))
-		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, nil, before, notInTransaction))
+		got := answerWithNumberedBlocks(applyGuardedBatch(edit.start(t), edit.ops, edit.guard, before, notInTransaction))
 		if !got.equal(want) {
 			t.Fatalf("seed %d: %+v under the guard %+v on %q without the id of block %d answers\n%v\nwant, as two runs answer,\n%v",
 				seed, edit.ops, edit.guard.Blocks, edit.document, edit.bare, got, want)

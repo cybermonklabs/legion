@@ -65,7 +65,7 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					return fmt.Errorf("MarkQuote: %w", err)
 				}
 				write := mode.requireForkedAs(t, ctx, artifactID)
-				if write.tree == nil {
+				if write.rendered == nil {
 					t.Fatal("the suggestion left the write no rendering")
 				}
 
@@ -83,8 +83,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 				if panicErr == nil || !strings.Contains(panicErr.Error(), "document mutation panicked") {
 					t.Fatalf("the panicking write answered %v, want the panic", panicErr)
 				}
-				if write.tree != nil || len(write.updates) == 0 || write.replayed != len(write.updates) {
-					t.Errorf("after the panic the write replays %d of its %d updates and holds a rendering = %t, want every recorded update replayed and no rendering", write.replayed, len(write.updates), write.tree != nil)
+				if write.rendered != nil || len(write.updates) == 0 || write.replayed != len(write.updates) {
+					t.Errorf("after the panic the write replays %d of its %d updates and holds a rendering = %t, want every recorded update replayed and no rendering", write.replayed, len(write.updates), write.rendered != nil)
 				}
 
 				base := readForkReads(service)
@@ -105,8 +105,8 @@ func TestAPanickedWriteLeavesNoForkForTheTransactionsLaterWrites(t *testing.T) {
 					t.Errorf("SuggestionKind after the panic = %q, %v; want replace", kind, err)
 				}
 				requireForkReads(t, "SuggestionKind after the panic", readForkReads(service).minus(base), forkReads{read: 1})
-				if block, err := service.BlockForQuote(ctx, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {
-					t.Errorf("BlockForQuote(%q) after the panic = %q, %v; want pmdoc.ErrTargetNotFound", marker, block, err)
+				if block, err := quoteBlock(ctx, service, artifactID, marker); !errors.Is(err, pmdoc.ErrTargetNotFound) {
+					t.Errorf("the block of %q after the panic = %q, %v; want pmdoc.ErrTargetNotFound", marker, block, err)
 				}
 				base = readForkReads(service)
 				if err := snapshot(ctx); err != nil {

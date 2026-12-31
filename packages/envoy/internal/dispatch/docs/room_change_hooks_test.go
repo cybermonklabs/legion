@@ -84,7 +84,7 @@ func TestACaptureNeverReusesARenderingTheForkHasMovedPast(t *testing.T) {
 		t.Fatalf("the joined edit: %v", err)
 	}
 	write := ledger.liveWriteFor(artifactID)
-	if write == nil || write.tree == nil {
+	if write == nil || write.rendered == nil {
 		t.Fatal("the edit recorded no rendering, so the capture below would render afresh and nothing here is tested")
 	}
 

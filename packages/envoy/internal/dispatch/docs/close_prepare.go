@@ -45,7 +45,8 @@ func (s CloseSnapshot) blockIDs() func() string {
 	return repeatableBlockIDs(closeBlockIDNamespace, sha256.Sum256(append([]byte(s.document), s.content[:]...)))
 }
 
-// ClosePreparationError leaves this exact unreadable snapshot to a bounded retry or sweep.
+// ClosePreparationError leaves this exact snapshot, which the close cannot read or has no room to
+// write into, to a bounded retry or sweep.
 // The caller must discard its entire transaction and ledger before trying again.
 type ClosePreparationError struct {
 	Snapshot CloseSnapshot
@@ -92,7 +93,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 	if err := ledger.writes.Refusal(); err != nil {
 		return err
 	}
-	ctx = store.WithRun(withOwnerVerified(ctx), "")
+	ctx = withOwnerVerified(ctx)
 	mark := ledger.writes.Mark()
 	tx := ledger.tx
 	rows, err := tx.Query(ctx, issueDocumentIDs, issueKey)
@@ -150,6 +151,7 @@ func (s *Service) PrepareIssueClose(ctx context.Context, issueKey string, deferr
 		if err != nil {
 			return closePreparationFailure(snapshot, err)
 		}
+		op.settles = true
 		if err := write.state.failure(); err != nil {
 			return err
 		}
@@ -179,7 +181,7 @@ func closePreparationFailure(snapshot CloseSnapshot, err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || store.ReadSQLState(err).PgError() != nil {
 		return err
 	}
-	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocNewerContent) {
+	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocSchema) || errors.Is(err, ErrDocNewerContent) || errors.Is(err, ErrDocumentTooLarge) {
 		return &ClosePreparationError{Snapshot: snapshot, Err: err}
 	}
 	return err
@@ -259,9 +261,7 @@ func (s *Service) stageCloseVersion(ctx context.Context, op *liveOperation, stam
 	if err != nil {
 		return closeVersion{}, err
 	}
-	if made.staged, err = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, layout: layout, schema: schema}); err != nil {
-		return closeVersion{}, err
-	}
+	made.staged = s.stampedVersion(op.write.artifactID, renderedTree{tree: tree, markdown: markdown, offsets: offsets, schema: schema})
 	made.rendering = layoutRenderingWith(schema, markdown, offsets, layout)
 	return made, nil
 }
@@ -327,10 +327,7 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, op *
 	if err != nil {
 		return err
 	}
-	if err := st.reconciliation.reconcileCICheckBlocks(ctx, tx, s.log(), room, owner, st.reconciled, st.credit.actor); err != nil {
-		return err
-	}
-	if err := st.reconciliation.reconcileDecisionBlocks(ctx, tx, room, st.reconciled); err != nil {
+	if err := st.reconcileOtherBlocks(ctx, &st.reconciliation); err != nil {
 		return err
 	}
 	if len(st.reconciliation.repairs) > 0 {
@@ -344,18 +341,18 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, op *
 	if err != nil {
 		return err
 	}
-	rendered := made.staged.rendered
-	st.versioned, st.staged = rendered.tree, made.staged
+	rendered := made.rendering.of(made.staged.rendered.tree)
+	st.versioned, st.staged = rendered.Tree, made.staged
 	if len(op.updates) > 0 {
 		var rendering publishedRendering
 		if op.read.warm() {
 			rendering = publishedRendering{forkReadMark: op.read, rendered: made.rendering, forkVector: op.spec.forkVector}
 		}
-		if err := s.recordLiveOperation(ctx, op, st.credit.versionActor(), rendered, made.before != rendered.markdown, rendering); err != nil {
+		if err := s.recordLiveOperation(ctx, op, st.credit.versionActor(), rendered, made.before != rendered.Markdown, rendering); err != nil {
 			return err
 		}
 	} else {
-		write.tree, write.markdown, write.offsets = rendered.tree, rendered.markdown, rendered.offsets
+		write.rendered = rendered
 	}
 	stored, err := transactionHistoryHead(ctx, tx, room)
 	if err != nil {

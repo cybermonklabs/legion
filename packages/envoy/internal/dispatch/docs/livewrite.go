@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
@@ -40,17 +41,12 @@ type liveWrite struct {
 	versions           []persistence.Version
 	flushed            *RoomFlush
 	shadow             *roomShadow
-	tree               *pmdoc.Node
-	document           *pmdoc.SparseDocument
-	readAskBlocks      map[string]struct{}
-	token              string
-	markdown           string
-	offsets            []pmdoc.BlockOffset
-	layout             *pmdoc.Layout
+	rendered           *pmdoc.RenderedDocument
 	pointRendering     *layoutRendering
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
-	anchorsDocument    *pmdoc.SparseDocument
+	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
+	uploadVerdicts     map[anchorRowKey]markRecord
 	readTree           *pmdoc.Node
 	credits            map[string]model.Actor
 	creditedBy         map[string]persistence.Version
@@ -64,13 +60,6 @@ type liveWrite struct {
 	lostVerdict        bool
 	done               chan struct{}
 	finished           bool
-	owedIndex          bool
-	totalsMeasured     bool
-	totalsCause        string
-	indexHeld          bool
-	totals             *heldTotals
-	batchLayout        *pmdoc.Layout
-	versionState       *versionState
 	registration       *liveWriteRegistration
 	roomNames          map[string]roomName
 	parked             []byte
@@ -110,6 +99,88 @@ type publishedRendering struct {
 	forkReadMark
 	rendered   *layoutRendering
 	forkVector crdt.StateVector
+}
+
+type stagedMarks struct {
+	uploaded []anchoredMark
+	decided  map[anchorRowKey]markRecord
+	removed  []map[pmdoc.MarkRef]markRecord
+}
+
+func (m *stagedMarks) record(write *liveWrite) {
+	write.recordUploadVerdicts(m.uploaded, m.decided)
+	for _, removed := range m.removed {
+		write.recordRemovedMarks(removed)
+	}
+}
+
+func (l *Ledger) stagedMarksOf(write *liveWrite) *stagedMarks {
+	marks := l.staged.marks[write.artifactID]
+	if marks == nil {
+		marks = &stagedMarks{}
+		if l.staged.marks == nil {
+			l.staged.marks = map[string]*stagedMarks{}
+		}
+		l.staged.marks[write.artifactID] = marks
+	}
+	return marks
+}
+
+func (l *Ledger) stageUploadVerdicts(write *liveWrite, rows []anchoredMark, decided map[anchorRowKey]markRecord) {
+	if !l.stepping {
+		write.recordUploadVerdicts(rows, decided)
+		return
+	}
+	marks := l.stagedMarksOf(write)
+	marks.uploaded, marks.decided = rows, decided
+}
+
+func (l *Ledger) stageRemovedMarks(write *liveWrite, removed map[pmdoc.MarkRef]markRecord) {
+	if !l.stepping {
+		write.recordRemovedMarks(removed)
+		return
+	}
+	marks := l.stagedMarksOf(write)
+	marks.removed = append(marks.removed, removed)
+}
+
+func (w *liveWrite) recordRemovedMarks(removed map[pmdoc.MarkRef]markRecord) {
+	if len(removed) == 0 {
+		return
+	}
+	if w.removedMarkBlocks == nil {
+		w.removedMarkBlocks = make(map[pmdoc.MarkRef]markRecord, len(removed))
+	}
+	for ref, record := range removed {
+		if _, recorded := w.removedMarkBlocks[ref]; !recorded {
+			w.removedMarkBlocks[ref] = record
+		}
+	}
+}
+
+func (w *liveWrite) recordUploadVerdicts(rows []anchoredMark, decided map[anchorRowKey]markRecord) {
+	for _, row := range rows {
+		key := row.rowKey()
+		verdict, judged := decided[key]
+		if !judged {
+			continue
+		}
+		if record, recorded := w.markRecordOf(row); recorded && record.kind != markUnknown {
+			continue
+		}
+		if w.uploadVerdicts == nil {
+			w.uploadVerdicts = make(map[anchorRowKey]markRecord, len(decided))
+		}
+		w.uploadVerdicts[key] = verdict
+	}
+}
+
+func (w *liveWrite) markRecordOf(row anchoredMark) (markRecord, bool) {
+	if verdict, judged := w.uploadVerdicts[row.rowKey()]; judged {
+		return verdict, true
+	}
+	record, removed := w.removedMarkBlocks[row.markRef()]
+	return record, removed
 }
 
 func joinedLiveWrite(ctx context.Context, artifactID string) *liveWrite {
@@ -533,17 +604,43 @@ func (w *liveWrite) withOwnAppends(base int64) int64 {
 }
 
 func (w *liveWrite) rendering() (renderedTree, bool) {
-	if w.tree == nil && w.document == nil {
+	if w.rendered == nil || w.rendered.Schema != pmdoc.ServedSchema() {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, document: w.document, markdown: w.markdown, offsets: w.offsets, layout: w.layout, schema: w.layout.Schema(), state: w.versionState, token: w.token}, true
+	return w.storedRendering(), true
+}
+
+func (w *liveWrite) storedRendering() renderedTree {
+	return renderedTree{tree: w.rendered.Tree, markdown: w.rendered.Markdown, offsets: w.rendered.Offsets, layout: w.rendered.Layout, schema: w.rendered.Schema}
+}
+
+func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, schema pmdoc.Schema, startErr error) func() (*pmdoc.RenderedDocument, error) {
+	var known *pmdoc.RenderedDocument
+	path := &s.renderPaths.beforeFromWrite
+	switch {
+	case startErr != nil:
+	case write.rendered != nil:
+		if write.rendered.Schema == schema {
+			known = write.rendered
+		}
+	case write.pointRendering.madeUnder(schema):
+		known, path = write.pointRendering.of(before.Node()), &s.renderPaths.beforeFromRoom
+	}
+	return sync.OnceValues(func() (*pmdoc.RenderedDocument, error) {
+		if startErr != nil {
+			return nil, startErr
+		}
+		if known != nil {
+			path.Add(1)
+			return known, nil
+		}
+		s.renderPaths.beforeRendered.Add(1)
+		return renderedDocumentOf(schema, before)
+	})
 }
 
 func (w *liveWrite) releaseFork() {
-	w.tree, w.markdown, w.offsets, w.layout, w.anchorsTree = nil, "", nil, nil, nil
-	w.versionState, w.batchLayout, w.totals = nil, nil, nil
-	w.document, w.token = nil, ""
-	w.anchorsDocument = nil
+	w.rendered, w.anchorsTree = nil, nil
 }
 
 func (w *liveWrite) abandoned(panicked bool) {
@@ -582,15 +679,10 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	}
 	if fork != nil {
 		write := joinedLiveWrite(ctx, artifactID)
-		rendering, reused := s.reuseRendering(write, "docTree")
-		if !reused {
-			valid, err := s.readForkTree(ctx, write)
-			return valid.Node(), err
-		}
-		if rendering.tree != nil {
+		if rendering, reused := s.reuseRendering(write, "docTree"); reused {
 			return rendering.tree, nil
 		}
-		valid, err := s.readRenderedTree(ctx, write)
+		valid, err := s.readForkTree(ctx, write)
 		return valid.Node(), err
 	}
 	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
@@ -765,7 +857,6 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
 	write.readTree = nil
-	write.readAskBlocks = nil
 	state := write.state
 	state.mu.Lock()
 	state.liveWriter = nil

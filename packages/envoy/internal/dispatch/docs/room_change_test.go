@@ -154,7 +154,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 		t.Fatalf("second joined edit: %v", err)
 	}
 	write := ledger.liveWriteFor(artifactID)
-	if write == nil || write.tree == nil {
+	if write == nil || write.rendered == nil {
 		t.Fatal("the second edit recorded no rendering")
 	}
 
@@ -163,7 +163,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
 	}
-	if tree != write.tree {
+	if tree != write.rendered.Tree {
 		t.Fatal("the snapshot rendered the document again though the write's own state had not moved")
 	}
 	if strings.Contains(markdown, "gained in the room") || !strings.Contains(markdown, "AFTER") {

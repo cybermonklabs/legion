@@ -205,7 +205,7 @@ func (f *LiveFinder) BlockIDCensus() (BlockIDCensus, error) {
 // EnsureBlockIDsSparse path-copies ID repairs because an edit's before tree can
 // share every untouched node. Unread blocks must not need repairs.
 func EnsureBlockIDsSparse(doc *SparseDocument, census BlockIDCensus) (*SparseDocument, int, error) {
-	return ensureBlockIDsSparse(doc, census, mintBlockID)
+	return ensureBlockIDsSparse(doc, census, MintBlockID)
 }
 
 func ensureBlockIDsSparse(sparse *SparseDocument, census BlockIDCensus, mint func() string) (*SparseDocument, int, error) {

@@ -59,7 +59,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			if err != nil {
 				t.Fatalf("apply the edit: %v", err)
 			}
-			if write.private != nil || write.storedState != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+			if write.private != nil || write.storedState != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
 				t.Error("the committed write kept its document, its rendering, its updates or the renderings beside them")
 			}
 			if service.roomHeld(artifactID) {

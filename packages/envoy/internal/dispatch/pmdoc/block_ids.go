@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"cmp"
 	"crypto/rand"
 	"fmt"
 	"strings"
@@ -28,7 +29,7 @@ func SetBlockIDGenerator(mint func() string) {
 	blockIDGenerator.mint = mint
 }
 
-func mintBlockID() string {
+func MintBlockID() string {
 	blockIDGenerator.RLock()
 	mint := blockIDGenerator.mint
 	blockIDGenerator.RUnlock()
@@ -63,8 +64,14 @@ func newBlockID() string {
 	return uuid.Must(uuid.NewRandomFromReader(&blockIDEntropy)).String()
 }
 
+// EnsureBlockIDs gives every block in tree a unique storable blockId and reports whether any block
+// was stamped.
+//
+// Duplicated-id rule: the block that held an id before an edit keeps it and each block the edit
+// made gets a new id. Where no edit decides a repeat, EnsureBlockIDs walks in document order so the
+// first holder keeps the id and each later holder receives a fresh id.
 func EnsureBlockIDs(tree *Node) bool {
-	return ensureBlockIDs(tree, mintBlockID) > 0
+	return ensureBlockIDs(tree, MintBlockID) > 0
 }
 
 // WithBlockIDs answers tree with each missing or repeated block id minted on a copy of its node,
@@ -73,7 +80,7 @@ func WithBlockIDs(tree *Node) *Node {
 	if tree == nil {
 		return nil
 	}
-	repaired, _ := stampBlockIDsCopy(tree, blockIDSet{}, mintBlockID)
+	repaired, _ := stampBlockIDsCopy(tree, claimedBlockIDs{}, MintBlockID)
 	return repaired
 }
 
@@ -116,6 +123,22 @@ func walkBlockIDs(tree *Node, visit func(id string) bool) {
 	})
 }
 
+func holdsBlockID(fragment, block *Node) bool {
+	if fragment == nil || block == nil {
+		return false
+	}
+	id, ok := storedBlockID(block)
+	if !ok {
+		return false
+	}
+	held := false
+	walkBlockIDs(fragment, func(other string) bool {
+		held = other == id
+		return !held
+	})
+	return held
+}
+
 func BlockIDRepairCount(tree *Node) (repairs int) {
 	seen := make(map[string]struct{})
 	Walk(tree, func(node *Node) bool {
@@ -138,18 +161,73 @@ func BlockIDRepairCount(tree *Node) (repairs int) {
 // or a random one where mint is nil, and counts them.
 func EnsureBlockIDsWith(tree *Node, mint func() string) (stamped int) {
 	if mint == nil {
-		mint = mintBlockID
+		mint = MintBlockID
 	}
 	return ensureBlockIDs(tree, mint)
+}
+
+// StampMissingBlockIDs stamps missing or unstorable ids in nodes and their descendants without
+// repeating any storable blockId in tree. Existing repeats that an edit did not decide belong to
+// settlement and are left unchanged.
+func StampMissingBlockIDs(tree *Node, nodes ...*Node) {
+	WholeDocument(tree).StampMissingBlockIDs(BlockIDCensus{}, nodes...)
+}
+
+// StampMissingBlockIDs is StampMissingBlockIDs over d, whose unread blocks hold the ids census counts.
+func (d *SparseDocument) StampMissingBlockIDs(census BlockIDCensus, nodes ...*Node) {
+	if len(nodes) == 0 {
+		return
+	}
+	seen := d.takenBlockIDs(census)
+	for _, root := range nodes {
+		Walk(root, func(node *Node) bool {
+			if node.Type == "doc" || isInlineNodeType(node.Type) {
+				return true
+			}
+			if _, ok := storedBlockID(node); !ok {
+				node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
+			}
+			return true
+		})
+	}
+}
+
+// StampFreshBlockIDs assigns each non-nil node in nodes a freshly minted storable blockId that does
+// not repeat any storable blockId in tree or any id minted earlier in the call.
+func StampFreshBlockIDs(tree *Node, nodes ...*Node) {
+	WholeDocument(tree).StampFreshBlockIDs(BlockIDCensus{}, nodes...)
+}
+
+// StampFreshBlockIDs is StampFreshBlockIDs over d, whose unread blocks hold the ids census counts.
+func (d *SparseDocument) StampFreshBlockIDs(census BlockIDCensus, nodes ...*Node) {
+	if len(nodes) == 0 {
+		return
+	}
+	seen := d.takenBlockIDs(census)
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		node.Attrs = node.Attrs.withID(mintUniqueBlockID(seen, MintBlockID))
+	}
+}
+
+func (d *SparseDocument) takenBlockIDs(census BlockIDCensus) blockIDClaims {
+	seen := make(claimedBlockIDs)
+	walkBlockIDs(d.node(), func(id string) bool {
+		seen[id] = struct{}{}
+		return true
+	})
+	return censusBlockIDs{claimedBlockIDs: seen, census: census}
 }
 
 type blockIDClaims interface {
 	claim(string) bool
 }
 
-type blockIDSet map[string]struct{}
+type claimedBlockIDs map[string]struct{}
 
-func (s blockIDSet) claim(id string) bool {
+func (s claimedBlockIDs) claim(id string) bool {
 	if _, duplicate := s[id]; duplicate {
 		return false
 	}
@@ -157,8 +235,17 @@ func (s blockIDSet) claim(id string) bool {
 	return true
 }
 
+type censusBlockIDs struct {
+	claimedBlockIDs
+	census BlockIDCensus
+}
+
+func (s censusBlockIDs) claim(id string) bool {
+	return s.census.Count(id) == 0 && s.claimedBlockIDs.claim(id)
+}
+
 func ensureBlockIDs(tree *Node, mint func() string) int {
-	return ensureBlockIDsSeen(tree, blockIDSet{}, mint)
+	return ensureBlockIDsSeen(tree, claimedBlockIDs{}, mint)
 }
 
 func ensureBlockIDsSeen(tree *Node, seen blockIDClaims, mint func() string) (stamped int) {
@@ -179,9 +266,13 @@ func claimBlockID(node *Node, seen blockIDClaims, mint func() string) (string, b
 	if id, ok := storedBlockID(node); ok && seen.claim(id) {
 		return id, false
 	}
+	return mintUniqueBlockID(seen, mint), true
+}
+
+func mintUniqueBlockID(seen blockIDClaims, mint func() string) string {
 	for {
-		if id := mint(); id != "" && seen.claim(id) {
-			return id, true
+		if id := mint(); id != "" && strings.IndexByte(id, 0) < 0 && seen.claim(id) {
+			return id
 		}
 	}
 }
@@ -206,4 +297,59 @@ func BlockIDForRange(tree *Node, r Range) (string, error) {
 		return true
 	})
 	return blockID, nil
+}
+
+type RangeBlock struct {
+	ID          string
+	FirstHolder bool
+	InsideBlock bool
+}
+
+func BlockIDsForRanges(tree *Node, ranges []Range) ([]RangeBlock, map[string]struct{}, error) {
+	if tree == nil || tree.Type != "doc" {
+		return nil, nil, ErrTargetNotFound
+	}
+	blocks := make([]RangeBlock, len(ranges))
+	ids := make(map[string]struct{})
+	order := rangesByStart(ranges)
+	started := 0
+	walk(tree, func(node *Node, _ []int, pos, end int) bool {
+		if node.Type == "doc" || isInlineNodeType(node.Type) {
+			return true
+		}
+		id, carried := storedBlockID(node)
+		first := false
+		if carried {
+			if _, held := ids[id]; !held {
+				first = true
+				ids[id] = struct{}{}
+			}
+		}
+		for started < len(order) && ranges[order[started]].From < pos {
+			started++
+		}
+		for _, index := range order[started:] {
+			if ranges[index].From > end {
+				break
+			}
+			if ranges[index].To > end {
+				continue
+			}
+			blocks[index].InsideBlock = true
+			if carried {
+				blocks[index].ID, blocks[index].FirstHolder = id, first
+			}
+		}
+		return true
+	})
+	return blocks, ids, nil
+}
+
+func rangesByStart(ranges []Range) []int {
+	order := make([]int, len(ranges))
+	for index := range order {
+		order[index] = index
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(ranges[a].From, ranges[b].From) })
+	return order
 }

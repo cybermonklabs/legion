@@ -862,12 +862,9 @@ func (s *Server) RelatedSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	parameters := SearchParameters{
+	response, err := scanSearchRows(ctx, rows, SearchParameters{
 		Text: relatedSearchQuery(picked.Terms), Limit: suggestionSearchDepth, Trees: trees,
-		Clock: s.Clock(), Deadline: s.Clock().Now().Add(s.relatedAllowance()),
-	}
-	response, err := s.scanVisibleSearchRows(ctx, tx, rows, parameters,
-		searchSnippetQuery{term: snippetTerm, tsquery: &picked.TSQuery})
+	})
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}

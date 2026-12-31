@@ -4,6 +4,9 @@ load("//bazel/go:coverage_binary.bzl", "go_coverage_test_binary")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 
+# gazelle:build_tags capped20000
+# gazelle:build_tags corpus
+# gazelle:build_tags drawn40
 # gazelle:build_tags testhooks
 
 # keep
@@ -23,6 +26,9 @@ COMMENT_TRIALS = ["TestCommentTrialWrites"]
 
 # keep
 MANY_MARKS = ["TestRenderWritesATextUnderManyMarksInNLogNWork"]
+
+# keep
+DRAWN_UPLOADS = ["TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheDrawnDocuments"]
 
 # keep
 COUNTED = [
@@ -48,6 +54,7 @@ COUNTED = [
 go_library(
     name = "pmdoc",
     srcs = [
+        "alignment.go",
         "attribute_json.go",
         "attrs.go",
         "authored.go",
@@ -63,12 +70,14 @@ go_library(
         "block_readback_agree.go",
         "block_readback_stored.go",
         "block_record.go",
+        "block_runs.go",
         "block_totals.go",
         "block_views_generated.go",
         "block_work_testhooks.go",
         "blocks.go",
         "carry_block_ids.go",
         "carry_census.go",
+        "carry_fallback.go",
         "carry_stream.go",
         "code_text.go",
         "compact_carry.go",
@@ -83,6 +92,7 @@ go_library(
         "display_json.go",
         "display_links.go",
         "display_places.go",
+        "display_tree_decode.go",
         "display_tree_version.go",
         "display_tree_version_testhooks.go",
         "doc.go",
@@ -95,6 +105,7 @@ go_library(
         "footnotes.go",
         "fragment.go",
         "headline_tags.go",
+        "held_plan_fields.go",
         "html_flow.go",
         "image_links.go",
         "layout.go",
@@ -133,6 +144,21 @@ go_library(
         "read.go",
         "readback.go",
         "readback_stored.go",
+        "reading_caps.go",
+        "reading_chain.go",
+        "reading_classes.go",
+        "reading_cross.go",
+        "reading_cut.go",
+        "reading_lcs.go",
+        "reading_links.go",
+        "reading_meter.go",
+        "reading_moves.go",
+        "reading_parts.go",
+        "reading_pool.go",
+        "reading_runs.go",
+        "reading_search.go",
+        "reading_sorted.go",
+        "readings.go",
         "references.go",
         "refusals.go",
         "removal.go",
@@ -167,6 +193,7 @@ go_library(
         "stream_token.go",
         "stream_walk.go",
         "table.go",
+        "table_rows.go",
         "task_form_comments.go",
         "tasks.go",
         "testhooks.go",
@@ -177,6 +204,7 @@ go_library(
         "valid_document.go",
         "verbatim_contained.go",
         "verbatim_text.go",
+        "version_block_ids.go",
         "version_blocks.go",
         "version_source.go",
         "walk.go",
@@ -199,6 +227,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "@com_github_google_uuid//:uuid",
         "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
         "@com_github_yuin_goldmark//:goldmark",
         "@com_github_yuin_goldmark//ast",
         "@com_github_yuin_goldmark//extension",
@@ -216,6 +245,18 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "agree_with_readback_test.go",
+        "alignment_capped20000_test.go",
+        "alignment_corpus_test.go",
+        "alignment_cost_test.go",
+        "alignment_drawn40_test.go",
+        "alignment_fallback_oracle_test.go",
+        "alignment_generated_test.go",
+        "alignment_id_contract_test.go",
+        "alignment_oracle_bounds_test.go",
+        "alignment_oracle_test.go",
+        "alignment_reference_test.go",
+        "alignment_rows_test.go",
+        "alignment_sources_test.go",
         "attribute_encodings_test.go",
         "attrs_heap_test.go",
         "authored_holder_test.go",
@@ -235,12 +276,14 @@ go_test(
         "block_readback_root_test.go",
         "block_readback_test.go",
         "block_record_splice_test.go",
+        "block_runs_test.go",
         "block_totals_test.go",
         "block_work_hooks_test.go",
         "blocks_test.go",
         "carried_attributes_test.go",
         "carried_shadow_test.go",
         "carry_block_ids_test.go",
+        "carry_fallback_test.go",
         "carry_stream_test.go",
         "change_request_release_test.go",
         "code_block_lines_agreement_test.go",
@@ -270,6 +313,7 @@ go_test(
         "display_places_test.go",
         "display_schema_install_test.go",
         "display_test.go",
+        "display_tree_decode_test.go",
         "display_tree_version_test.go",
         "earlier_manifests_hooks_test.go",
         "edit_quote_finder_test.go",
@@ -297,6 +341,7 @@ go_test(
         "heavy_bodies_test.go",
         "helper_contracts_test.go",
         "html_flow_test.go",
+        "image_links_hooks_test.go",
         "image_links_test.go",
         "indented_code_test.go",
         "insert_test.go",
@@ -350,6 +395,14 @@ go_test(
         "read_unshared_test.go",
         "readback_hooks_test.go",
         "readback_test.go",
+        "reading_chain_test.go",
+        "reading_id_choice_test.go",
+        "reading_lcs_test.go",
+        "reading_meter_test.go",
+        "reading_moves_order_test.go",
+        "reading_preset_test.go",
+        "readings_harness_test.go",
+        "readings_shortcut_test.go",
         "reanchor_test.go",
         "refusals_test.go",
         "render_blocks_test.go",
@@ -373,6 +426,7 @@ go_test(
         "sparse_validation_test.go",
         "staged_manifest_bytes_hooks_test.go",
         "staged_test.go",
+        "stream_anchors_test.go",
         "stream_find_token_test.go",
         "stream_frozen_test.go",
         "stream_read_test.go",
@@ -380,6 +434,8 @@ go_test(
         "strikethrough_test.go",
         "strip_anchor_marks_test.go",
         "sublist_opening_with_a_block_test.go",
+        "table_rows_hooks_test.go",
+        "table_rows_test.go",
         "table_test.go",
         "task_form_comments_test.go",
         "task_form_test.go",
@@ -391,6 +447,8 @@ go_test(
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
+        "unchanged_elements_test.go",
+        "unchanged_rows_test.go",
         "uncovered_blocks_test.go",
         "units16_cases_test.go",
         "update_runs_test.go",
@@ -404,6 +462,7 @@ go_test(
         "verbatim_contained_test.go",
         "verbatim_soundness_test.go",
         "verbatim_writers_test.go",
+        "version_block_ids_test.go",
         "version_blocks_test.go",
         "version_source_test.go",
         "version_totals_stored_test.go",
@@ -428,7 +487,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + COMMENT_TRIALS),
+        anchored(WEB_FIXTURE + COUNTED + MANY_MARKS + CACHE_HEAP + DRAWN_UPLOADS + COMMENT_TRIALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/pmdoc/pmdoc_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -451,6 +510,7 @@ go_test(
         "//packages/envoy/internal/dispatch/bytelru",
         "//packages/envoy/internal/dispatch/pmdoc/genbytealg",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest/crafted",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/fencecases",
@@ -651,6 +711,23 @@ go_test_part(
     deadline = 60,
     gotags = select({"//conditions:default": []}),  # a list would get testhooks added (_module_gotags)
     tags = [],
+)
+
+# keep
+go_test_part(
+    name = "pmdoc_drawn_uploads_test",
+    size = "small",
+    timeout = "short",
+    of = "pmdoc_test",
+    args = [
+        "-test.run",
+        anchored(DRAWN_UPLOADS),
+        "-test.parallel",
+        "4",
+    ],
+    deadline = 60,
+    shared = True,
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -899,6 +976,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "testdata/block-id-corpus.json",
         "testdata/fixtures.json",
     ],
     visibility = [
@@ -937,6 +1015,7 @@ filegroup(
 filegroup(
     name = "reads_proof_editor",
     srcs = glob(["schema/**"]) + [
+        "testdata/block-id-corpus.json",
         "testdata/directive-like-text.json",
         "testdata/engine-answers.json",
         "testdata/fixtures.json",

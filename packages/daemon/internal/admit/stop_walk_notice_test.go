@@ -1,7 +1,6 @@
 package admit
 
 import (
-	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -19,7 +18,6 @@ import (
 // ownerChild, with its own slot and claims.
 type stopWalkRig struct {
 	*ownerRig
-	notices int
 }
 
 func newStopWalkRig(t *testing.T) *stopWalkRig {
@@ -40,13 +38,11 @@ func (r *stopWalkRig) backlog(key string) int64 {
 	return moved.LastDispatchSeq
 }
 
+// notice is Dispatch's notice of by's stop in key's own log, applied as the issue worker applies it
+// (ownerRig.deliverNotice).
 func (r *stopWalkRig) notice(key, by string, bySeq int64) {
 	r.t.Helper()
-	r.notices++
-	if result, err := applyRankedFact(r.t, r.t.Context(), r.pool, "dispatch", fmt.Sprintf("notice-%d", r.notices),
-		intake.StopReached{Issue: key, By: by, Cause: record.StopBacklog, BySeq: bySeq}, r.engine, r.admission); err != nil || result.Refusal != nil {
-		r.t.Fatalf("deliver Dispatch's notice of the stop of %s by %s at %d: refusal %+v, error %v", key, by, bySeq, result.Refusal, err)
-	}
+	r.deliverNotice(key, by, bySeq)
 }
 
 func (r *stopWalkRig) seen(key string) map[string]int64 {

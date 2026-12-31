@@ -93,7 +93,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 		return displaymodel.SearchResponse{}, false, err
 	}
 	defer rows.Close()
-	response, err = s.scanVisibleSearchRows(ctx, tx, rows, parameters, searchSnippetQuery{term: parameters.queryReading().FirstTerm()})
+	response, err = scanSearchRows(ctx, rows, parameters)
 	if err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}

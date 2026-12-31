@@ -39,7 +39,7 @@ func TestMeasuredReadbackFollowsStructuralSplices(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			markdown, offsets, layout := measuredReadbackLayout(t, row.doc)
 			change := row.change(row.doc)
-			got, positions, next, ok, cause, _ := layout.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil })
+			got, positions, next, ok, cause, _ := layout.AgentSplice(markdown, offsets, change.runs, func(index int) (*Node, error) { return change.next.Children[index], nil }, nil)
 			if !ok {
 				t.Fatalf("allowed structural change declined: %s", cause)
 			}
@@ -72,7 +72,7 @@ func TestAgentSpliceTakesOnlyContainedVerbatimText(t *testing.T) {
 			markdown, offsets, layout := measuredReadbackLayout(t, before)
 			after := replaceBlocks(before, map[int]*Node{2: paragraph("last edited")})
 			runs := changedRuns(3, []int{2})
-			_, _, _, ok, _, _ := layout.AgentSplice(markdown, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil })
+			_, _, _, ok, _, _ := layout.AgentSplice(markdown, offsets, runs, func(index int) (*Node, error) { return after.Children[index], nil }, nil)
 			if ok == row.marks {
 				t.Fatalf("spliced=%t, uncontained=%t", ok, row.marks)
 			}

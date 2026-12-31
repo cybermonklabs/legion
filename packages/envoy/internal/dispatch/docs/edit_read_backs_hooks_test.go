@@ -5,6 +5,7 @@ package docs
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ const editedOnce = "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- ke
 var editsParsedOnce = []struct {
 	name   string
 	ops    []model.EditOp
+	moved  string
 	blocks []string
 	stored string
 }{
@@ -59,6 +61,14 @@ var editsParsedOnce = []struct {
 		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- One.\n\n  Two.\n\n  - three\n- too\n\nBeside.\n",
 	},
 	{
+		name:   "an item moved before the one above it",
+		ops:    []model.EditOp{{Op: "move", Before: "kept"}},
+		moved:  "too",
+		blocks: []string{"kept", "too"},
+		parses: 1,
+		stored: "Intro.\n\nBody text.\n\n| h |\n| --- |\n| row-cell |\n\n- too\n- kept\n\nBeside.\n",
+	},
+	{
 		name:   "an added paragraph, then a changed word",
 		ops:    []model.EditOp{{Op: "insert", After: "Intro.", Markdown: "Added."}, {Op: "replace", Find: "Body", With: "Changed"}},
 		blocks: []string{"Intro.", "Body text."},
@@ -75,6 +85,10 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 				service.settle = time.Hour
 				seedServiceText(t, service, artifactID, editedOnce)
 				settleCurrentGeneration(t, service, artifactID)
+				ops := slices.Clone(test.ops)
+				if test.moved != "" {
+					ops[0].Block = blockIDOfText(t, liveTree(t, service, artifactID), test.moved)
+				}
 				var guard *model.EditPrecondition
 				if guarded {
 					guard = &model.EditPrecondition{}
@@ -100,7 +114,7 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 				var parses atomic.Int64
 				testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(int) { parses.Add(1) }))
 
-				outcome, err := joinedApplyOps(service, artifactID, test.ops, editingSession, guard)
+				outcome, err := joinedApplyOps(service, artifactID, ops, editingSession, guard)
 
 				if err != nil || !outcome.Changed {
 					t.Fatalf("the edit answered %+v, %v", outcome, err)
@@ -113,5 +127,42 @@ func TestAnEditParsesTheSameMarkdownOnce(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+//nolint:paralleltest // it counts the block work of the whole process (pmdoc.CountBlockWorkForTest).
+func TestABatchOfHeaderEditsReadsEachTableBackOnce(t *testing.T) {
+	const lead = "Before.\n\n"
+	edited := "| One | Two | Three | Four |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |\n"
+	tree, err := parseInput(edited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	var ops []model.EditOp
+	want := []int{len(lead + edited), len(lead + edited)}
+	for _, heading := range []string{"One", "Two", "Three", "Four"} {
+		ops = append(ops, model.EditOp{Op: "replace", Find: heading, With: heading + " changed"})
+		edited = strings.Replace(edited, heading, heading+" changed", 1)
+		want = append(want, len(lead+edited), len(lead+edited))
+	}
+	var counted []int
+	testcleanup.Add(t, pmdoc.CountBlockWorkForTest(func(bytes int) { counted = append(counted, bytes) }))
+
+	batch, err := applyOperations(tree, ops)
+	if err == nil {
+		batch, err = settleBatchTree(batch)
+	}
+
+	if err != nil {
+		t.Fatalf("edit the header: %v", err)
+	}
+	slices.Sort(counted)
+	if !slices.Equal(counted, want) {
+		t.Errorf("%d edits of a table's header did %v bytes of block work, want the render and the parse of each of its %d states once, %v",
+			len(ops), counted, len(ops)+1, want)
+	}
+	if stored, err := renderTree(batch.tree); err != nil || stored != edited {
+		t.Errorf("the batch leaves %q (%v), want %q", stored, err, edited)
 	}
 }

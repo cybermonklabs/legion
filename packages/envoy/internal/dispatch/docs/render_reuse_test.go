@@ -95,10 +95,10 @@ type renderShadow struct {
 	aligned  int
 	closed   bool
 
-	opCtx              context.Context
-	reads              []shadowRead
-	forkMarkdownChecks int
-	onForkRead         func()
+	opCtx               context.Context
+	reads               []shadowRead
+	forkRenderingChecks int
+	onForkRead          func()
 
 	ops       []shadowOp
 	lastAfter *string
@@ -355,13 +355,13 @@ func (sh *renderShadow) forkRead() {
 		read.markdown = *markdown
 	}
 	if write.pointRendering != nil && len(write.updates) == 0 {
-		sh.forkMarkdownChecks++
+		sh.forkRenderingChecks++
 		if markdown == nil || write.pointRendering.markdown != *markdown {
 			sh.failf("the read point's rendering (%d bytes) is not the state's rendering (%s)", len(write.pointRendering.markdown), describeRendering(markdown))
 		}
 	}
-	if write.tree != nil && (markdown == nil || write.markdown != *markdown) {
-		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.markdown), describeRendering(markdown))
+	if write.rendered != nil && (markdown == nil || write.rendered.Markdown != *markdown) {
+		sh.failf("the write kept a rendering (%d bytes) that is not its fork's (%s)", len(write.rendered.Markdown), describeRendering(markdown))
 	}
 	sh.reads = append(sh.reads, read)
 	action := sh.onForkRead
@@ -405,8 +405,10 @@ func (sh *renderShadow) op(t *testing.T, ctx context.Context, run func(ctx conte
 	if err != nil {
 		t.Fatalf("render the fork the operation left: %v", err)
 	}
-	if write.tree == nil && write.document == nil || write.markdown != *after {
-		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.markdown), len(*after))
+	if write.rendered == nil {
+		t.Error("the operation left the write no rendering")
+	} else if write.rendered.Markdown != *after {
+		t.Errorf("the write's rendering (%d bytes) is not the fork's (%d bytes)", len(write.rendered.Markdown), len(*after))
 	}
 	sh.ops = append(sh.ops, shadowOp{changed: before.err != nil || before.markdown != *after})
 	sh.lastAfter = after
@@ -670,8 +672,8 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
-	if sh.forkMarkdownChecks != 1 {
-		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkMarkdownChecks)
+	if sh.forkRenderingChecks != 1 {
+		t.Errorf("%d fork reads took the room's rendering, want 1", sh.forkRenderingChecks)
 	}
 }
 
@@ -1073,9 +1075,9 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 24 opens", With: "Paragraph 24 now opens"}),
 		applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 25 opens", With: "Paragraph 25 now opens"}),
 	)
-	if write.private != nil || write.storedState != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
-		t.Errorf("the committed write kept private=%t storedState=%t tree=%t updates=%d renderings=%d pointRendering=%t",
-			write.private != nil, write.storedState != nil, write.tree != nil, len(write.updates), len(write.renderings), write.pointRendering != nil)
+	if write.private != nil || write.storedState != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.pointRendering != nil {
+		t.Errorf("the committed write kept private=%t storedState=%t rendered=%t updates=%d renderings=%d pointRendering=%t",
+			write.private != nil, write.storedState != nil, write.rendered != nil, len(write.updates), len(write.renderings), write.pointRendering != nil)
 	}
 	sh.check(t)
 	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})

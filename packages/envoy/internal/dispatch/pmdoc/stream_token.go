@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"hash"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/reearth/ygo/crdt"
@@ -17,7 +16,7 @@ import (
 // ascending touched indexes, with one block per index.
 func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
 	stream := newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil, nil); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, nil); err != nil {
 		return "", err
 	}
 	return stream.token(), nil
@@ -34,19 +33,10 @@ func AnchorMark(markType string) bool { return anchorMarkTypes[markType] }
 // read order during the same pass. Nil wants accepts every mark.
 func StreamDocumentTokenAndMarks(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, wants func(string) bool, visit MarkVisitor) (string, error) {
 	stream := newTokenStream()
-	if err := streamDocument(txn, fragment, touched, blocks, stream, nil, wants, visit); err != nil {
+	if err := streamDocument(txn, fragment, touched, blocks, stream, wants, visit); err != nil {
 		return "", err
 	}
 	return stream.token(), nil
-}
-
-// StreamAnchorQuotes reads only the text carrying a requested mark identity.
-func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys []MarkRef) (map[MarkRef]MarkFound, error) {
-	anchors := newAnchorQuotes(keys)
-	if err := streamDocument(txn, fragment, nil, nil, nil, anchors, nil, nil); err != nil {
-		return nil, err
-	}
-	return anchors.found(), nil
 }
 
 // StreamBlockToken hashes the TokenJSON span of the last pre-order holder of id.
@@ -88,7 +78,7 @@ func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id str
 	return stream.token(), true, nil
 }
 
-func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, anchors *anchorQuotes, wants func(string) bool, visit MarkVisitor) error {
+func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, wants func(string) bool, visit MarkVisitor) error {
 	if txn == nil || fragment == nil {
 		return fmt.Errorf("%w: a streamed token requires a transaction and fragment", ErrSchema)
 	}
@@ -108,86 +98,37 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	}
 	walk := &liveWalk{intoLeaves: true}
 	inText := false
-	var runText strings.Builder
 	var marks []Mark
-	buffering := false
 	top, next := 0, 0
-	if stream != nil {
-		walk.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
-		walk.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
-	}
+	walk.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
+	walk.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
 	walk.openTextNode = func(_ int, attrs crdt.Attributes) error {
 		if inText && next < len(touched) && touched[next] == top {
 			return fmt.Errorf("%w: touched block %d is not a top-level element", ErrSchema, top)
 		}
-		if stream != nil {
-			stream.openText(attrs)
-		}
-		buffering = false
-		if visit == nil && (anchors == nil || walk.inLeaf > 0) {
+		stream.openText(attrs)
+		if visit == nil {
 			return nil
 		}
 		var err error
-		if visit != nil {
-			marks, err = marksOfYAttributes(marks[:0], attrs, wants)
-			if err != nil {
-				return err
-			}
-			for _, mark := range marks {
-				visit(mark.Type, mark.Attrs)
-			}
-		}
-		if anchors == nil || walk.inLeaf > 0 {
-			return nil
-		}
-		carries, err := anchors.carriesWantedType(attrs)
-		if err != nil {
+		if marks, err = marksOfYAttributes(marks[:0], attrs, wants); err != nil {
 			return err
 		}
-		runText.Reset()
-		if !carries {
-			marks = marks[:0]
-			return nil
-		}
-		marks, err = marksOfYAttributes(marks[:0], attrs, nil)
-		if err != nil {
-			return err
-		}
-		buffering = anchors.wants(marks)
-		return nil
-	}
-	walk.textChunk = func(chunk string) error {
-		if stream != nil {
-			stream.textChunk(chunk)
-		}
-		if buffering {
-			runText.WriteString(chunk)
+		for _, mark := range marks {
+			visit(mark.Type, mark.Attrs)
 		}
 		return nil
 	}
-	walk.closeTextNode = func(pos, end int) error {
-		if stream != nil {
-			if err := stream.closeText(); err != nil {
-				return err
-			}
-		}
+	walk.textChunk = func(chunk string) error { stream.textChunk(chunk); return nil }
+	walk.closeTextNode = func(int, int) error {
 		if inText {
 			top++
 		}
-		if anchors == nil || walk.inLeaf > 0 {
-			return nil
-		}
-		anchors.node(runText.String(), pos, end, marks)
-		if stream == nil && anchors.finished() {
-			walk.stop = true
-		}
-		return nil
+		return stream.closeText()
 	}
 	walk.prepare()
-	if stream != nil {
-		stream.writeString(`{"type":"doc"`)
-		stream.content = append(stream.content, false)
-	}
+	stream.writeString(`{"type":"doc"`)
+	stream.content = append(stream.content, false)
 	var err error
 	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
 		switch child := child.(type) {
@@ -195,13 +136,8 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 			if next < len(touched) && touched[next] == top {
 				block := blocks[next]
 				next, top = next+1, top+1
-				if stream != nil {
-					if err = stream.node(block); err != nil {
-						return false
-					}
-				}
-				if anchors != nil {
-					anchors.fromNode(block, walk.pos)
+				if err = stream.node(block); err != nil {
+					return false
 				}
 				if visit != nil {
 					visitBlockMarks(block, wants, visit)
@@ -218,7 +154,7 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 		default:
 			err = fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
 		}
-		return err == nil && !walk.stop
+		return err == nil
 	})
 	if err != nil {
 		return err
@@ -226,9 +162,7 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	if next < len(touched) {
 		return fmt.Errorf("%w: touched index %d of %d blocks", ErrSchema, touched[next], top)
 	}
-	if stream != nil {
-		stream.closeElement()
-	}
+	stream.closeElement()
 	return nil
 }
 
@@ -400,14 +334,10 @@ func (s *tokenStream) openChild() {
 func (s *tokenStream) attributes(txn *crdt.Transaction, element *crdt.YXmlElement) error {
 	s.entries = s.entries[:0]
 	txn.EachXMLAttribute(element, s.collect)
-	for _, declaration := range nodeAttrCodecs[element.NodeName].decls {
-		if declaration.liveNone == nil {
-			continue
-		}
-		for index := range s.entries {
-			if s.entries[index].name == declaration.name && s.entries[index].value == declaration.liveNone {
-				s.entries[index].value = nil
-			}
+	liveNone := nodeAttrCodecs[element.NodeName].liveNone
+	for index := range s.entries {
+		if none, declared := liveNone[s.entries[index].name]; declared && s.entries[index].value == none {
+			s.entries[index].value = nil
 		}
 	}
 	typ, typed := typedBlock(element.NodeName)

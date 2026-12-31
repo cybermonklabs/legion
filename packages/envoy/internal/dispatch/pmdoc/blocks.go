@@ -196,7 +196,7 @@ func keptBlocks(node *Node, held map[string]struct{}) (kept []*Node, standsInsid
 		return nil, standsInside
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
-		shell.SetID(mintBlockID())
+		shell.SetID(MintBlockID())
 		return []*Node{shell}, standsInside
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
@@ -637,10 +637,10 @@ func MoveBlock(doc *Node, blockID string, target Range, after bool) (*Node, erro
 	if err != nil {
 		return nil, err
 	}
-	return valid.MoveBlock(blockID, target, after)
+	return valid.MoveBlock(blockID, target, after, nil)
 }
 
-func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Node, error) {
+func (d ValidDocument) MoveBlock(blockID string, target Range, after bool, kept *WrittenReadBack) (*Node, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("MoveBlock")
 	}
@@ -655,7 +655,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if target.From < target.To && target.From >= moved.From && target.To <= moved.To {
 		return nil, fmt.Errorf("%w: block %q", ErrMoveInsideItself, blockID)
 	}
-	if out, relocated, err := d.moveListItem(path, blockID, target, after); err != nil || relocated {
+	if out, relocated, err := d.moveListItem(path, blockID, target, after, kept); err != nil || relocated {
 		return out, err
 	}
 	if node := nodeAtPath(doc, path); !isBlockNodeType(node.Type) {
@@ -716,10 +716,10 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if holder.Type == "list_item" {
 		landed = top
 	}
-	return agreeAtTops(doc, out, landed, left)
+	return agreeAtTops(doc, out, kept, landed, left)
 }
 
-func agreeAtTops(doc, out *Node, tops ...*Node) (*Node, error) {
+func agreeAtTops(doc, out *Node, kept *WrittenReadBack, tops ...*Node) (*Node, error) {
 	first, last := len(out.Children), -1
 	for _, top := range tops {
 		if top == nil {
@@ -735,7 +735,7 @@ func agreeAtTops(doc, out *Node, tops ...*Node) (*Node, error) {
 	if err := wholeDocumentStandIn(doc, "MoveBlock's list read-back"); err != nil {
 		return nil, err
 	}
-	return AgreeWithReadBack(doc, out, first, last, false, nil), nil
+	return AgreeWithReadBack(doc, out, first, last, false, kept), nil
 }
 
 type MoveDoesNotFitError struct {
@@ -797,7 +797,7 @@ func (d ValidDocument) InsertInto(blockID string, parse func(parent string) (*No
 	return out, fragment, nil
 }
 
-func (d ValidDocument) moveListItem(path []int, blockID string, target Range, after bool) (*Node, bool, error) {
+func (d ValidDocument) moveListItem(path []int, blockID string, target Range, after bool, kept *WrittenReadBack) (*Node, bool, error) {
 	doc := d.doc
 	if target.From == target.To {
 		return nil, false, nil
@@ -848,7 +848,7 @@ func (d ValidDocument) moveListItem(path []int, blockID string, target Range, af
 	if err := d.validateChanged(out); err != nil {
 		return nil, true, err
 	}
-	agreed, err := agreeAtTops(doc, out, landed, left)
+	agreed, err := agreeAtTops(doc, out, kept, landed, left)
 	return agreed, true, err
 }
 

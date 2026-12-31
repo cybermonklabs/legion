@@ -489,6 +489,7 @@ type attrVisit struct {
 	entries      []attrEntry
 	object       map[string]any
 	byName       map[string]struct{}
+	liveNone     map[string]any
 	change       func(string) string
 	display      *displayJSONAttrs
 	block        BlockValues
@@ -498,6 +499,9 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 	switch v.action {
 	case registerAttrs:
 		v.byName[decl.name] = struct{}{}
+		if decl.liveNone != nil {
+			v.liveNone[decl.name] = decl.liveNone
+		}
 	case decodeAttrs:
 		raw, ok := v.raw[decl.name]
 		if !ok {
@@ -755,17 +759,18 @@ func recordMarkFields(a RecordMarkAttrs, v attrVisit) (RecordMarkAttrs, attrVisi
 }
 
 type attrCodec[I any] struct {
-	byName  map[string]struct{}
-	visit   func(I, attrVisit) (I, attrVisit)
-	accepts func(I) bool
+	byName   map[string]struct{}
+	liveNone map[string]any
+	visit    func(I, attrVisit) (I, attrVisit)
+	accepts  func(I) bool
 }
 
 func codec[I, C any](fields func(C, attrVisit) (C, attrVisit), wrap func(C) I) attrCodec[I] {
 	var zero C
-	byName := make(map[string]struct{})
-	fields(zero, attrVisit{action: registerAttrs, byName: byName})
+	byName, liveNone := make(map[string]struct{}), make(map[string]any)
+	fields(zero, attrVisit{action: registerAttrs, byName: byName, liveNone: liveNone})
 	return attrCodec[I]{
-		byName: byName,
+		byName: byName, liveNone: liveNone,
 		visit: func(value I, v attrVisit) (I, attrVisit) {
 			out, v := fields(attrsOf[C](value), v)
 			if v.action == decodeAttrs || v.action == fillAttrs || v.action == rewriteAttrs && v.found {

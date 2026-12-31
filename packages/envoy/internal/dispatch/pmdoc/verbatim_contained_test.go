@@ -63,7 +63,7 @@ func TestNarrowedVerbatimBlocksMarksWhatDoesNotReadBack(t *testing.T) {
 				t.Fatal(err)
 			}
 			next := replaceBlocks(doc, map[int]*Node{2: paragraph("last edited")})
-			got, positions, held, ok, cause, _ := layout.AgentSplice(markdown, offsets, changedRuns(3, []int{2}), func(index int) (*Node, error) { return next.Children[index], nil })
+			got, positions, held, ok, cause, _ := layout.AgentSplice(markdown, offsets, changedRuns(3, []int{2}), func(index int) (*Node, error) { return next.Children[index], nil }, nil)
 			if ok == row.marks || row.marks && cause != verbatimTextCause {
 				t.Fatalf("spliced %t (%s), marked %t", ok, cause, row.marks)
 			}
@@ -114,7 +114,7 @@ func TestSpliceDeclinesUnclosedFirstFrontMatterAndFoldedSourceLabels(t *testing.
 		if layout.incremental {
 			t.Errorf("unclosed first front matter %q is incremental", value)
 		}
-		if _, _, _, ok := layout.Splice(markdown, offsets, changedRuns(2, []int{1}), func(index int) (*Node, error) { return doc.Children[index], nil }); ok {
+		if _, _, _, ok := layout.Splice(markdown, offsets, changedRuns(2, []int{1}), func(index int) (*Node, error) { return doc.Children[index], nil }, nil); ok {
 			t.Errorf("unclosed first front matter %q spliced", value)
 		}
 	}
@@ -128,7 +128,7 @@ func TestSpliceDeclinesUnclosedFirstFrontMatterAndFoldedSourceLabels(t *testing.
 		if !layout.folded || layout.incremental {
 			t.Fatalf("folded source labels recorded folded %t, incremental %t: %v", layout.folded, layout.incremental, layout.SourceLabels())
 		}
-		if _, _, _, ok, cause, _ := layout.AgentSplice(markdown, offsets, changedRuns(2, []int{1}), func(index int) (*Node, error) { return doc.Children[index], nil }); ok || cause != causeLabelChanged {
+		if _, _, _, ok, cause, _ := layout.AgentSplice(markdown, offsets, changedRuns(2, []int{1}), func(index int) (*Node, error) { return doc.Children[index], nil }, nil); ok || cause != causeLabelChanged {
 			t.Errorf("folded source labels spliced %t (%q)", ok, cause)
 		}
 	}

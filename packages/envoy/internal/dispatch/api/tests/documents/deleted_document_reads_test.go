@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -739,6 +740,36 @@ func TestADeletedDocumentAnswersEachRouteOfTheTable(t *testing.T) {
 	}
 }
 
+func TestEach410OfADeletedDocumentHoldsToItsRoutesSchema(t *testing.T) {
+	t.Parallel()
+	f := newDeletedFixture(t, "DELH")
+	f.deleteSubjects(t)
+	contracts := map[core.ApiVersionForTest]*testserver.TourContract{}
+	for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
+		contracts[version] = testserver.NewTourContractOf(t, version)
+	}
+	held := map[core.ApiVersionForTest]int{}
+	for _, route := range slices.Sorted(maps.Keys(deletedRoutes)) {
+		if deletedDocumentAnswers[route] != answer410 {
+			continue
+		}
+		row, walk := testserver.TableRoute(t, route), deletedRoutes[route]
+		for _, subject := range f.subjects(walk.kinds) {
+			response := walk.Send(t, route, f, subject)
+			apitest.RequireDeletedAnswer(t, route+" for the deleted "+subject.name, response)
+			if row.Version == core.ApiV2ForTest {
+				contracts[row.Version].Hold(t, row, response)
+			} else {
+				contracts[row.Version].HoldStatusOrDefault(t, row, response)
+			}
+			held[row.Version]++
+		}
+	}
+	if held[core.ApiV1ForTest] == 0 || held[core.ApiV2ForTest] == 0 {
+		t.Fatalf("the walk held %v 410 answers by API version, want some of each", held)
+	}
+}
+
 func listedIDs(t *testing.T, handler http.Handler, target, member string) map[string]map[string]any {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -979,6 +1010,11 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 		return at
 	}
+	var written time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select created_at from artifact_versions where artifact_id = $1 and number = 1`, design.ID).Scan(&written); err != nil {
+		t.Fatal(err)
+	}
+	first := asof.CutAt(written)
 	live := cut()
 	apitest.MarkDeleted(t, database, design.ID, 1)
 	deleted := cut()
@@ -987,7 +1023,7 @@ func TestAReadAtACutGivesTheDocumentAsItStood(t *testing.T) {
 		name    string
 		at      asof.Cut
 		deleted bool
-	}{{"before the mark", live, false}, {"after the mark", deleted, true}} {
+	}{{"at its first version", first, false}, {"before the mark", live, false}, {"after the mark", deleted, true}} {
 		for _, target := range []string{"/api/v1/artifacts/" + design.ID, "/api/v1/artifacts/" + design.ID + "/text", owner + "/artifacts/" + design.Slug} {
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, target, step.at), nil, "alice")
 			if step.deleted {
