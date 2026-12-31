@@ -143,7 +143,11 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
 }
 
 function routeOf(sent: ApiRequest): string {
-  return `${sent.method} ${sent.route}`;
+  const at = sent.path.indexOf("?");
+  const names = [...new URLSearchParams(at === -1 ? "" : sent.path.slice(at + 1)).keys()]
+    .sort()
+    .join(",");
+  return `${sent.method} ${sent.route}${names === "" ? "" : `?${names}`}`;
 }
 
 export function shellRoutesOf(shell: ApiRequests): ReadonlySet<string> {

@@ -30,6 +30,7 @@ import {
   retractCheckResult,
 } from "./api";
 import { recordClipboard } from "./clipboard";
+import { setDefaultFont } from "./default-font";
 import { readsBlocks } from "./document-reads";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
@@ -199,8 +200,8 @@ test("the Verification filter is readable @phone", async ({ browser }) => {
       if (width > 760) {
         expect(
           [frame.body.top, frame.body.bottom],
-          `the body's top and bottom margins are not 22 and 120 px at ${width} px`
-        ).toEqual([22, 120]);
+          `the body's top and bottom margins are not 22 and 32 px at ${width} px`
+        ).toEqual([22, 32]);
       } else {
         expect(frame.body.top, `the body's top margin is not 10 px at ${width} px`).toBe(10);
         expect(
@@ -514,6 +515,33 @@ test("the Verification filter says an issue holds no checks, in its own column",
       0
     );
     expect(await nodeRows(page).count(), "an issue with no check draws a row").toBe(0);
+  });
+});
+
+// SLOW(>=2s): the whole issue seeded, a second result recorded, and one load of the view.
+test("with the browser's font at 32 px the line that opens a check's earlier results wraps inside its column", async ({
+  browser,
+}) => {
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    await recordPass(seeded, "1 passed, a second time");
+    const { slug } = await getArtifact(seeded.verificationArtifactId);
+    await page.setViewportSize({ height: DESKTOP.height, width: 800 });
+    await openPreset(page, seeded.key, "verification");
+    const earlier = verificationCheck(page, blockNodeId(slug, seeded.checks.passed)).locator(
+      "[data-verification-earlier]"
+    );
+    await expect(earlier).toHaveText(`1 ${VERIFICATION_WORDS.earlier_one}`);
+    await setDefaultFont(page, 32);
+    expect(await boxesPastTheirCard(page), "an element reaches past its card").toEqual([]);
+    expect(
+      await verificationBody(page).evaluate((body) => {
+        const column = body.parentElement ?? body;
+        return column.scrollWidth - column.clientWidth;
+      }),
+      "the view scrolls sideways"
+    ).toBe(0);
+    await earlier.click();
+    await expect(earlier).toHaveAttribute("aria-expanded", "true");
   });
 });
 

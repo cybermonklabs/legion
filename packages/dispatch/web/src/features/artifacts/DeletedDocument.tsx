@@ -80,7 +80,7 @@ export function DeletedDocumentRoute({
       <QueryError
         error={documents.error}
         message="Could not load this document."
-        onRetry={() => void documents.refetch()}
+        onRetry={() => documents.refetch()}
         retrying={documents.isFetching}
       />
     );

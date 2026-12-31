@@ -16,7 +16,6 @@ import {
   resolveAsk,
   reviewArtifact,
   snoozeAsk,
-  unsnoozeAsk,
   withOpenedAsk,
 } from "./api";
 import { documentEditor, holdFirstRequest } from "./editor";
@@ -1155,7 +1154,7 @@ test("an option key's pick whose decision block draws after a live update took a
     const unsnooze = (await headControls(page)).getByRole("button", { name: /^Un-snooze / });
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
-    await unsnoozeAsk(seed.decisionAskId);
+    await snoozeAsk(seed.decisionAskId, null);
     await expect(unsnooze).toHaveCount(0);
     await expect
       .poll(() => onBody(page), "Un-snooze went and the focus did not fall to the page's body")

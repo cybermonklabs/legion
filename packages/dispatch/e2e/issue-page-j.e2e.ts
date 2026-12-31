@@ -41,6 +41,8 @@ import {
   requestApproval,
   withOpenedAsk,
 } from "./api";
+import { setDefaultFont } from "./default-font";
+import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
@@ -74,6 +76,7 @@ import {
   presetMenuItem,
   presetRow,
   presetToggle,
+  viewportAt,
 } from "./issue-page";
 import {
   DESKTOP,
@@ -136,6 +139,7 @@ import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { settledValue } from "./settled";
+import { holdReads } from "./single-reads";
 import { expect, test } from "./test";
 import {
   type ApiRequests,
@@ -1173,6 +1177,81 @@ test("a spec node shows the decisions that shaped it at every version", async ({
   });
 });
 
+// SLOW(>=2s): a seeded issue and three loads of the Spec view, one at each width.
+// If this test fails because it is brittle, delete it.
+test("a group of statements stands under its heading, at the same left edge, beside the cells and under them", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page, seeded) => {
+    const question = `:::ask{#${OPEN_QUESTION_BLOCK_ID} urgency="med"}\nWhere do two of the statements come from?\n:::`;
+    await editArtifact(
+      seeded.specArtifactId,
+      { ops: [{ after: "end", markdown: question, op: "insert" }] },
+      asPlanner
+    );
+    const { slug } = await getArtifact(seeded.specArtifactId);
+    const from = blockNodeId(slug, OPEN_QUESTION_BLOCK_ID);
+    const grouped = seeded.requirements.slice(0, 2);
+    const blocksRead = (url: URL) => readsBlocks(url, seeded.specArtifactId);
+    await page.route(blocksRead, async (route) => {
+      const answer = await route.fetch();
+      const document: { blocks: { attributes?: object[]; id: string }[] } = await answer.json();
+      for (const block of document.blocks) {
+        if (!grouped.includes(block.id)) continue;
+        const value = specBlockRef(seeded.key, OPEN_QUESTION_BLOCK_ID);
+        block.attributes = [{ kind: "block[]", name: "from", value }];
+      }
+      await route.fulfill({ json: document, response: answer });
+    });
+    for (const width of [1280, 901, 900]) {
+      await page.setViewportSize(viewportAt(width));
+      await openPreset(page, seeded.key, "spec");
+      const group = issuePage(page).locator(`[data-spec-group][data-parent-id="${from}"]`);
+      await expect(
+        group.locator("[data-spec-statement]"),
+        `the question's two statements do not stand in a group of their own at ${width} px`
+      ).toHaveCount(grouped.length);
+      const edges = await group.evaluate((section) => {
+        const left = (part: Element | null | undefined) =>
+          Math.round(part?.getBoundingClientRect().left ?? Number.NaN);
+        const words = (part: Element | null | undefined) => {
+          if (part === null || part === undefined) return Number.NaN;
+          const range = document.createRange();
+          range.selectNodeContents(part);
+          return Math.round(range.getClientRects()[0]?.left ?? Number.NaN);
+        };
+        const heading = section.querySelector("[data-spec-group-heading]");
+        const statements = [...section.querySelectorAll("[data-spec-statement]")];
+        return {
+          boxes: {
+            heading: left(heading),
+            legend: left(document.querySelector("[data-spec-legend]")),
+            statements: statements.map(left),
+          },
+          words: {
+            heading: words(heading?.lastElementChild),
+            statements: statements.map((one) => words(one.querySelector("[data-node-words]"))),
+          },
+        };
+      });
+      expect
+        .soft(edges.boxes, `the heading, the statements and the legend stand apart at ${width} px`)
+        .toEqual({
+          heading: edges.boxes.heading,
+          legend: edges.boxes.heading,
+          statements: grouped.map(() => edges.boxes.heading),
+        });
+      if (width === 900) continue;
+      expect
+        .soft(
+          edges.words.statements,
+          `the words of the statements stand off the heading's at ${width} px`
+        )
+        .toEqual(grouped.map(() => edges.words.heading));
+    }
+  });
+});
+
 const PRESSED_WORD = "Pressword";
 const LOOSE_CHECK_ID = "c-serves-nothing";
 
@@ -1724,6 +1803,19 @@ test("a statement that cites a gone post keeps the page inside its viewport at 3
       await expectIssuePageDrawn(page);
       await assertPageFits(page);
     }
+    await setDefaultFont(page, 32);
+    const leading = await issuePage(page)
+      .locator(
+        `[data-spec-statement][data-node-id="${blockNodeId(seeded.specSlug, LONG_BLOCK_ID)}"] [data-node-words]`
+      )
+      .evaluate((words) => {
+        const { fontSize, lineHeight } = getComputedStyle(words);
+        return Number.parseFloat(lineHeight) / Number.parseFloat(fontSize);
+      });
+    expect(
+      leading,
+      "with a default font of 32 px the lines of the statement stand on each other"
+    ).toBeGreaterThan(1.5);
   });
 });
 
@@ -2166,7 +2258,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
       (preset) => preset !== "conversation" && preset !== "dashboard" && preset !== "threads"
     );
     const counts = presetRow(page).locator(
-      filters.map((preset) => `[data-preset-count="${preset}"]`).join(", ")
+      filters.map((preset) => `[data-signal-count="${preset}"]`).join(", ")
     );
     type ControlBox = { readonly width: number; readonly x: number };
     const boxesOf = async (
@@ -2270,7 +2362,7 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     letGoPhone();
     for (const preset of filters) {
       await expect(
-        openMenu(page).locator(`[data-preset-count="${preset}"]`),
+        openMenu(page).locator(`[data-signal-count="${preset}"]`),
         `the menu's ${PRESET_NAMES[preset]} draws no count once the reads answer at 390 px`
       ).toHaveText(/^\d+$/);
     }
@@ -2278,6 +2370,58 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     await expectUnmoved(phone, phoneBefore, PHONE.width);
     await page.unroute(countRead);
   });
+});
+
+// SLOW(>=2s): the whole issue and four loads of the page, two of them with three reads held.
+// If this test fails because it is brittle, delete it.
+test("by touch at 1280 px a tap under the words of How it gets done opens Plan, before the counts arrive and after", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seeded = await seedWholeIssue();
+  const context = await asUser(browser, "alice", { hasTouch: true, viewport: viewportAt(1280) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    const countPaths = new Set(
+      ["coverage", "decisions", "results"].map((read) => `/api/v1/issues/${seeded.key}/${read}`)
+    );
+    for (const preset of ["spec", "conversation"] as const) {
+      for (const arrived of [false, true]) {
+        const where = `on ${PRESET_NAMES[preset]} ${arrived ? "after the counts arrive" : "before the counts arrive"}`;
+        const held = arrived
+          ? undefined
+          : await holdReads(page, (read) => countPaths.has(read.pathname));
+        await gotoIssue(page, presetPath(seeded.key, preset));
+        const rows = threeThings(page).locator("[data-brief-row]");
+        await expect(rows, `the two rows are not drawn ${where}`).toHaveCount(2);
+        await expect(
+          threeThings(page).locator("[data-brief-counts]"),
+          `the rows' counts are not as the case needs them ${where}`
+        ).toHaveCount(arrived ? 2 : 0);
+        const faults: string[] = [];
+        for (const filter of ["plan", "verification"] as const) {
+          faults.push(
+            ...(await pressFaults(briefRow(threeThings(page), filter), "[data-brief-row]"))
+          );
+        }
+        const words = await briefRow(threeThings(page), "plan")
+          .getByText(CONTROL_LABELS.in_short_how)
+          .boundingBox();
+        if (words === null) throw new Error(`the first row's words draw no box ${where}`);
+        await page.touchscreen.tap(words.x + words.width / 2, words.y + words.height / 2 + 20);
+        await expect(
+          page,
+          `a tap 20 px under the middle of "${CONTROL_LABELS.in_short_how}" did not open Plan ${where}`
+        ).toHaveURL(presetPath(seeded.key, "plan"));
+        expect(faults, `the two rows' press areas ${where}`).toEqual([]);
+        held?.release();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+    }
+  } finally {
+    await context.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue with an approval request, a load of Settings and one of the link.
