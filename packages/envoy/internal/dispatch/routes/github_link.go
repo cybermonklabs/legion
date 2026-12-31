@@ -118,7 +118,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	session, ok := auth.SessionFromRequest(req, r.ctx.SigningKey)
 	if !ok {
-		writeAPIRefusal(w, req, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in")
+		apirefusal.Write(w, req, apirefusal.V1, apicode.BrowserSignInRequired, "linking a GitHub account needs a verified browser sign-in")
 		return
 	}
 	nonce := auth.RandomToken("", 24)
