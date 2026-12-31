@@ -259,10 +259,10 @@ impl Seen {
     }
 }
 
-/// Whether this kernel lets a recorder hold a call until it has read it. Where it does not, as under gVisor, the recorder
+/// Whether this machine lets a recorder hold a call until it has read it. Where it does not, as under gVisor, the recorder
 /// watches through `ptrace`.
 pub fn can_notify() -> bool {
-    notify::works()
+    notify::works() && !mem::must_peek()
 }
 
 /// A process that is watched.
@@ -287,7 +287,13 @@ pub fn start(
     piped: bool,
 ) -> Result<Watched> {
     let way = match settings.way {
-        Way::Either if notify::works() => Way::Notify,
+        // A thread that waits for an answer to its call is not stopped, so nobody can peek at it.
+        Way::Either if can_notify() => Way::Notify,
+        Way::Notify if mem::must_peek() => {
+            return Err(std::io::Error::other(
+                "process_vm_readv is refused here, so a call that waits for the recorder can not be read",
+            ));
+        }
         Way::Either => Way::Trace,
         way => way,
     };
