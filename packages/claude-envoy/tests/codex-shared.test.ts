@@ -13,7 +13,13 @@ import { groupLeader, killGroupOf } from "@legion/test-fixtures/process-end"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { SHARED_RECORD_TIMEOUT_MS } from "../hooks/codex-hook-bounds"
-import { codexInboxDirectory, inboxContext, takeInbox, takenBy } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  inboxContext,
+  putInbox,
+  takeInbox,
+  takenBy,
+} from "../src/codex/codex-inbox"
 import { codexServersDirectory, registerServer, unregisterServer } from "../src/codex/codex-owner"
 import { processStarted } from "../src/codex/codex-process-reads"
 import {
@@ -418,6 +424,72 @@ describe("the SessionStart and SessionEnd hooks under Codex's shared app server"
       transcript_path: transcript,
     })
     expect(readdirSync(join(state, "codex-sessions"))).toEqual([pid])
+  })
+
+  test("a compaction goes on with the load of its thread, and one after an unload is a load of its own", async () => {
+    const root = makeDirectory()
+    const state = join(root, "state")
+    const transcript = join(root, `rollout-${A}.jsonl`)
+    const input = { cwd: root, session_id: A, transcript_path: transcript }
+    writeFileSync(join(root, "start.json"), JSON.stringify({ ...input, source: "startup" }))
+    writeFileSync(join(root, "compact.json"), JSON.stringify({ ...input, source: "compact" }))
+    writeFileSync(join(root, "end.json"), JSON.stringify({ session_id: A }))
+    const liveOwner = JSON.stringify({
+      pid: process.pid,
+      started: processStarted(process.pid) ?? null,
+    })
+    const threads = join(state, "codex-sessions")
+    const inbox = codexInboxDirectory(state, A)
+    const notice = { content: "notice: the file is damaged", status: true } as const
+    await putInbox(inbox, notice, "1-before-the-load.json")
+    writeFileSync(join(root, "notice.json"), JSON.stringify(notice))
+    const script = [
+      'cd "$1"',
+      `mkdir -p "$4/$$"; printf '%s' '${liveOwner}' > "$4/$$/1.json"`,
+      '"$2" "$3" session-start < start.json',
+      `cp "$5/$$/${A}.json" loaded.json`,
+      'cp notice.json "$6/waiting/2-of-the-load.json"',
+      '"$2" "$3" session-start < compact.json',
+      `cp "$5/$$/${A}.json" compacted.json`,
+      'ls "$6/waiting" > notices-of-the-load',
+      '"$2" "$3" session-end < end.json',
+      '"$2" "$3" session-start < compact.json',
+      `cp "$5/$$/${A}.json" loaded-again.json`,
+      'ls "$6/waiting" > notices-of-the-next',
+    ].join("; ")
+    const hooks = Bun.spawn(
+      [
+        "sh",
+        "-c",
+        script,
+        "app-server",
+        root,
+        process.execPath,
+        hookEntry,
+        join(state, "codex-servers"),
+        threads,
+        inbox,
+      ],
+      {
+        env: {
+          HOME: root,
+          PATH: process.env["PATH"] ?? "",
+          PLUGIN_DATA: state,
+          ...NO_TRANSPILER_CACHE,
+        },
+        stdout: "ignore",
+        stderr: "pipe",
+        detached: true,
+      },
+    )
+    expect((await hookExit(hooks, "the hooks around a compaction")).code).toBe(0)
+    const read = (name: string): string => readFileSync(join(root, name), "utf8")
+    const generationIn = (name: string): unknown => JSON.parse(read(name)).generation
+    expect(JSON.parse(read("compacted.json"))).toMatchObject({ source: "compact" })
+    expect(generationIn("compacted.json")).toBe(generationIn("loaded.json"))
+    expect(generationIn("loaded-again.json")).not.toBe(generationIn("loaded.json"))
+    expect(read("notices-of-the-load")).toBe("2-of-the-load.json\n")
+    expect(read("notices-of-the-next")).toBe("")
   })
 
   test("a fork, which keeps no transcript, is not recorded and leaves its parent thread's record as it was", async () => {
