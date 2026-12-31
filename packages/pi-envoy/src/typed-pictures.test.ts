@@ -123,6 +123,40 @@ describe("a typed turn's pictures", () => {
     expect(pictures.started(tagged("m-waiting"))).toBeUndefined();
   });
 
+  test("count shown when their handed turn's message starts after its relay or input closed in the same session", () => {
+    const pictures = new TypedPictures();
+    const closed = new AbortController();
+    pictures.admit("m-1", {
+      addresses: ["a1"],
+      body: "Look",
+      closed: closed.signal,
+      images: [png("one")],
+      sessionID: "s1",
+    });
+    pictures.handOver("Look");
+    closed.abort();
+    pictures.dropOtherSessions("s1");
+
+    expect(pictures.started(tagged("m-1"))).toEqual(["a1"]);
+  });
+
+  test("keep the addresses of at most 256 handed turns whose messages have not started, dropping the oldest", () => {
+    const pictures = new TypedPictures();
+    for (let index = 0; index <= 256; index++) {
+      pictures.admit(`m-${index}`, {
+        addresses: [`a${index}`],
+        body: `Look ${index}`,
+        images: [png("one")],
+        sessionID: "s1",
+      });
+      expect(pictures.handOver(`Look ${index}`)).toEqual([png("one")]);
+    }
+
+    expect(pictures.started(tagged("m-0"))).toBeUndefined();
+    expect(pictures.started(tagged("m-1"))).toEqual(["a1"]);
+    expect(pictures.started(tagged("m-256"))).toEqual(["a256"]);
+  });
+
   test("release the picture budget as soon as the owning relay or input closes", () => {
     const pictures = new TypedPictures();
     const closed = new AbortController();

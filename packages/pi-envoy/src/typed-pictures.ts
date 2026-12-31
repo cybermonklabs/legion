@@ -2,6 +2,7 @@ import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import type { ImageContent } from "@legion/pi-shared/pi-types";
 
 const PENDING_PICTURE_BYTES = 16 * 1024 * 1024;
+const HANDED_PICTURE_TURNS = 256;
 
 export interface TypedPictureTurn {
   readonly body: string;
@@ -12,12 +13,15 @@ export interface TypedPictureTurn {
 }
 
 interface Admission {
-  pending?: {
-    readonly body: string;
-    readonly images: readonly ImageContent[];
-    readonly bytes: number;
-    readonly untrack: () => void;
-  };
+  readonly body: string;
+  readonly images: readonly ImageContent[];
+  readonly bytes: number;
+  readonly untrack: () => void;
+  readonly sessionID: string;
+  readonly addresses: readonly string[];
+}
+
+interface HandedTurn {
   readonly sessionID: string;
   readonly addresses: readonly string[];
 }
@@ -26,6 +30,7 @@ export type PictureAdmission = "admitted" | "closed" | "full";
 
 export class TypedPictures {
   readonly #admissions = new Map<string, Admission>();
+  readonly #handed = new Map<string, HandedTurn>();
   #pendingBytes = 0;
 
   admit(messageId: string, turn: TypedPictureTurn): PictureAdmission {
@@ -39,55 +44,55 @@ export class TypedPictures {
     const untrack = () => closed?.removeEventListener("abort", withdraw);
     closed?.addEventListener("abort", withdraw, { once: true });
     this.#pendingBytes += bytes;
-    this.#admissions.set(messageId, {
-      addresses,
-      sessionID,
-      pending: { body, images, bytes, untrack },
-    });
+    this.#admissions.set(messageId, { addresses, body, bytes, images, sessionID, untrack });
     return "admitted";
   }
 
   handOver(text: string): readonly ImageContent[] | undefined {
-    for (const admission of this.#admissions.values()) {
-      const { pending } = admission;
-      if (pending === undefined || pending.body !== text) continue;
-      this.#release(admission);
-      return pending.images;
+    for (const [messageId, admission] of this.#admissions) {
+      if (admission.body !== text) continue;
+      this.#release(messageId, admission);
+      const { addresses, sessionID } = admission;
+      this.#handed.set(messageId, { addresses, sessionID });
+      const oldest = this.#handed.keys().next();
+      if (this.#handed.size > HANDED_PICTURE_TURNS && oldest.done !== true) {
+        this.#handed.delete(oldest.value);
+      }
+      return admission.images;
     }
     return undefined;
   }
 
   withdraw(messageId: string): void {
-    const admission = this.#admissions.get(messageId);
-    if (admission !== undefined) this.#release(admission);
-    this.#admissions.delete(messageId);
+    this.inputPassed(messageId);
+    this.#handed.delete(messageId);
   }
 
   inputPassed(messageId: string): void {
-    if (this.#admissions.get(messageId)?.pending !== undefined) this.withdraw(messageId);
+    const admission = this.#admissions.get(messageId);
+    if (admission !== undefined) this.#release(messageId, admission);
   }
 
   started(message: unknown): readonly string[] | undefined {
     const tag = messageTag(message);
     if (tag === undefined) return undefined;
-    const admission = this.#admissions.get(tag);
-    if (admission === undefined) return undefined;
-    const handed = admission.pending === undefined;
+    const handed = this.#handed.get(tag);
     this.withdraw(tag);
-    return handed ? admission.addresses : undefined;
+    return handed?.addresses;
   }
 
   dropOtherSessions(sessionID: string): void {
     for (const [messageId, admission] of this.#admissions) {
-      if (admission.sessionID !== sessionID) this.withdraw(messageId);
+      if (admission.sessionID !== sessionID) this.#release(messageId, admission);
+    }
+    for (const [messageId, handed] of this.#handed) {
+      if (handed.sessionID !== sessionID) this.#handed.delete(messageId);
     }
   }
 
-  #release(admission: Admission): void {
-    const { pending } = admission;
-    if (pending === undefined) return;
-    pending.untrack();
-    this.#pendingBytes -= pending.bytes;
-    delete admission.pending;
+  #release(messageId: string, admission: Admission): void {
+    admission.untrack();
+    this.#pendingBytes -= admission.bytes;
+    this.#admissions.delete(messageId);
   }
 }

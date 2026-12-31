@@ -158,8 +158,11 @@ claude-envoy is the same design for Claude Code.
   The journal's records do not expire, so they still find a repeat after a restart.
   If the stream keeps messages longer, or Dispatch sends an attempt later, this window must grow with them.
 
-- A typed message's pictures stay in memory only until Oh My Pi takes the input, the input is withdrawn or refused, its relay closes or the session changes, and all the pictures that wait share 16 MiB, counted as their base64 text with the words (`PENDING_PICTURE_BYTES`, `src/typed-pictures.ts`).
+- A typed message's pictures stay in memory only until Oh My Pi takes the input, the input is withdrawn or refused, its relay closes or the session changes, and all the pictures that wait for Oh My Pi to take their input share 16 MiB, counted as their base64 text with the words (`PENDING_PICTURE_BYTES`, `src/typed-pictures.ts`).
   A message that would pass that bound does not run: its person is told that Oh My Pi's picture queue was full, and the agent gets a notice that the message was refused.
+  The bound counts a message's pictures from their admission: from the read of Dispatch until then, while the message waits for the records or for its slash command to start, a message holds beside it up to the 10 MiB of picture data one read returns (`PICTURES_SHOWN_MAX_BYTES`), about 13.3 MiB as base64 text.
+  A relay reads the pictures of its next message only after the message before it is handed on, refused or withdrawn, and a read that a Stop overtook lets its pictures go when it ends.
+  Once Oh My Pi takes the input, the plugin keeps only the pictures' addresses, to count them shown when the message starts, also after its relay or input closed, since Oh My Pi still holds the input; it keeps them for at most 256 inputs whose messages have not started (`HANDED_PICTURE_TURNS`), drops the oldest first, and drops them when the input is withdrawn or the session changes.
 
 - Where Oh My Pi writes a resume record at each compaction, it copies into the record every entry before the cut of a `custom` or `custom_message` type no carry rule names.
   The plugin registers no session reducer, so Oh My Pi reads the whole session before the plugin's hooks run, and the plugin's readers never take the record's copies.
