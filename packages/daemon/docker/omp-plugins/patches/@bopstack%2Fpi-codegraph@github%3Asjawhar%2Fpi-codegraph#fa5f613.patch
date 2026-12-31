@@ -1,16 +1,16 @@
 diff --git a/src/build_gate.ts b/src/build_gate.ts
-index e0c8dfeb7ce6ff4fa7a4e09b91a03c04e8ccf9e0..9dc83064f3a141d10974d79c096b3a018fdd98d3 100644
+index 3e186ca5ad9dac9e7ee5bec2f2d2b93a0e099f5d..ed4dcb6e42827e7159121314c9893062246490bb 100644
 --- a/src/build_gate.ts
 +++ b/src/build_gate.ts
-@@ -32,6 +32,7 @@ import {
- 	write_record,
- } from "./build_lock";
- import { memory_headroom, own_use, type Unmeasured } from "./memory_headroom";
+@@ -36,6 +36,7 @@ import {
+ 	own_use,
+ 	type Unmeasured,
+ } from "./memory_headroom";
 +import { MAINTENANCE_ONLY } from "./legion";
  
  const GIB = 1024 ** 3;
  
-@@ -172,8 +173,9 @@ export async function enter_build_gate(
+@@ -179,8 +180,9 @@ export async function enter_build_gate(
  	const started = performance.now();
  	const deadline = started + BUILD_GATE.wait_ms;
  	const by = deadline + BUILD_GATE.flock_grace_ms;
@@ -22,7 +22,7 @@ index e0c8dfeb7ce6ff4fa7a4e09b91a03c04e8ccf9e0..9dc83064f3a141d10974d79c096b3a01
  	});
  	const unmeasured = (room: Unmeasured) =>
  		refuse(
-@@ -360,7 +362,7 @@ export async function enter_build_gate(
+@@ -383,7 +385,7 @@ export async function enter_build_gate(
  			replaced: () =>
  				still_at(path, held)
  					? undefined
@@ -924,7 +924,7 @@ index 05b249f53fc2af97f392740635e0d6dd9f85d734..47fa3b4a4609b30b3f24d84f4b72b6d8
  			};
  		}
 diff --git a/src/run.ts b/src/run.ts
-index 89701c709eb6b013332b9dd97a41ee1e3519f925..f7cf03cde77cadcf8f200b9bb364a9fa746e384f 100644
+index e764ae26f9ba171db86e411cd9b4c9a011747b77..47961b33951686a913afac9c761591e73e4a727e 100644
 --- a/src/run.ts
 +++ b/src/run.ts
 @@ -1,16 +1,16 @@
@@ -1049,14 +1049,18 @@ index 89701c709eb6b013332b9dd97a41ee1e3519f925..f7cf03cde77cadcf8f200b9bb364a9fa
 @@ -231,7 +255,7 @@ export const run_codegraph = (
  		const run = async () => {
  			const project = project_dir(args, working_dir);
- 			if (project && "refused" in project) {
--				finish(failed(project.refused));
-+				finish(failed(`${project.refused} ${MAINTENANCE_ONLY}`));
- 				return;
- 			}
+ 			if (project && "refused" in project)
+-				return finish(failed(project.refused));
++				return finish(failed(`${project.refused} ${MAINTENANCE_ONLY}`));
  			const target = await prepare_index_target(
-@@ -246,7 +270,7 @@ export const run_codegraph = (
- 			}
+ 				args,
+ 				working_dir,
+@@ -245,10 +269,10 @@ export const run_codegraph = (
+ 			// A linked worktree's CLI path: its physical root or an alias of it.
+ 			const cli_dir = project_dir(target.args, working_dir);
+ 			if (cli_dir && "refused" in cli_dir)
+-				return finish(failed(cli_dir.refused));
++				return finish(failed(`${cli_dir.refused} ${MAINTENANCE_ONLY}`));
  			const directory = target.directory;
  			if (action === "unlock" && !directory) {
 -				finish(failed("CodeGraph index is not initialized in this project."));
@@ -1064,15 +1068,13 @@ index 89701c709eb6b013332b9dd97a41ee1e3519f925..f7cf03cde77cadcf8f200b9bb364a9fa
  				return;
  			}
  			if (directory && (write_action || action === "unlock")) {
-@@ -329,18 +353,19 @@ export const run_codegraph = (
+@@ -330,16 +354,17 @@ export const run_codegraph = (
+ 				);
  			if (background.signal.aborted) return;
- 			const changed = project_dir_changed(action, project);
- 			if (changed) {
--				finish(failed(changed));
-+				finish(failed(`${changed} ${MAINTENANCE_ONLY}`));
- 				return;
- 			}
+ 			const changed = project_dir_changed(action, project, cli_dir);
+-			if (changed) return finish(failed(changed));
 -			const temp_file_path = join(
++			if (changed) return finish(failed(`${changed} ${MAINTENANCE_ONLY}`));
 +			const temp_base = join(
  				tmpdir(),
 -				`codegraph-${action}-${Date.now()}-${randomBytes(RANDOM_BYTES_LENGTH).toString("hex")}.txt`,
@@ -1092,7 +1094,7 @@ index 89701c709eb6b013332b9dd97a41ee1e3519f925..f7cf03cde77cadcf8f200b9bb364a9fa
  			const running = spawn(cli.executable, cli.args, {
  				cwd: working_dir,
  				env: cli.env,
-@@ -362,8 +387,9 @@ export const run_codegraph = (
+@@ -361,8 +386,9 @@ export const run_codegraph = (
  				if (!text && !chunk) return;
  				if (stream === "stdout")
  					stdout_head = append_bounded(stdout_head, text, MAX_HEAD_BYTES);
@@ -1104,7 +1106,7 @@ index 89701c709eb6b013332b9dd97a41ee1e3519f925..f7cf03cde77cadcf8f200b9bb364a9fa
  			};
  			running.stdout?.on("data", (chunk: Buffer) => capture("stdout", chunk));
  			running.stderr?.on("data", (chunk: Buffer) => capture("stderr", chunk));
-@@ -383,7 +409,7 @@ export const run_codegraph = (
+@@ -382,7 +408,7 @@ export const run_codegraph = (
  					void descendants_exited(known_children).then((exited) => {
  						// A silent worker can outlive the launcher and its pipes.
  						// Keep hard escalation armed until that worker has gone.
@@ -1113,7 +1115,7 @@ index 89701c709eb6b013332b9dd97a41ee1e3519f925..f7cf03cde77cadcf8f200b9bb364a9fa
  					});
  				} else if (launch_error) {
  					void close(failed(launch_error));
-@@ -398,7 +424,7 @@ export const run_codegraph = (
+@@ -397,7 +423,7 @@ export const run_codegraph = (
  							: undefined;
  						if (holder) return describe_holder(holder);
  						if (directory && (await reused_lock_pid(directory)) !== undefined)
