@@ -127,7 +127,13 @@ func readWindowPage(ctx context.Context, pool *store.Pool, reader cievents.Heads
 		refs[i] = cievents.HeadRef{Repo: repo, SHA: sha}
 	}
 	records, err := snapshot.ReadHeads(ctx, refs)
-	if err != nil || len(records) != len(shas) {
+	if err != nil {
+		records = make([]cievents.Head, len(shas))
+		for i := range records {
+			records[i].Known = true
+		}
+	}
+	if len(records) != len(shas) {
 		return nil
 	}
 	if err := tx.Commit(ctx); err != nil {
