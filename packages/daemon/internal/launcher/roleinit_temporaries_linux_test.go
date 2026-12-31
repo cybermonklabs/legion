@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -79,6 +80,8 @@ const (
 	launcherSegmentSeen = "visible"
 )
 
+var launcherIPCLink = regexp.MustCompile(`^ipc:\[[0-9]+\]$`)
+
 func reportLauncherIPC() {
 	own, err := os.Readlink("/proc/self/ns/ipc")
 	if err != nil {
@@ -128,28 +131,31 @@ func TestATestDatabaseRunsInAnIPCNamespaceThatNoOtherTestProcessShares(t *testin
 	if err != nil {
 		t.Fatalf("the child that reports its IPC namespace ended so: %v\n%s", err, out)
 	}
-	said := map[string]string{}
+	var namespaces, segments []string
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		for _, key := range []string{launcherIPCLine, launcherSegmentLine} {
-			if rest, found := strings.CutPrefix(line, key); found {
-				said[key] = rest
-			}
+		if rest, found := strings.CutPrefix(line, launcherIPCLine); found {
+			namespaces = append(namespaces, rest)
+		}
+		if rest, found := strings.CutPrefix(line, launcherSegmentLine); found {
+			segments = append(segments, rest)
 		}
 	}
-	if strings.HasPrefix(said[launcherSegmentLine], launcherSegmentSeen) {
-		t.Errorf("a child of the test process read the segment %d this process made (%s); want a child that cannot, since a test database's server stops on another process's leftover segment\n%s",
-			id, said[launcherSegmentLine], out)
+	if len(namespaces) != 1 || !launcherIPCLink.MatchString(namespaces[0]) {
+		t.Fatalf("the child reported its IPC namespace as %q, want one line %q with a link ipc:[<number>]\n%s", namespaces, launcherIPCLine, out)
 	}
 	own, err := os.Readlink("/proc/self/ns/ipc")
-	switch {
-	case err != nil:
-		t.Logf("this process cannot read its own IPC namespace (%v), so the segment alone says what the child shares", err)
-	case said[launcherIPCLine] == own:
-		t.Errorf("the child is in the test process's own IPC namespace %s, want one of its own", own)
-	default:
-		t.Logf("the test process is in the IPC namespace %s and its child in %s, which cannot read the segment %d (%s)",
-			own, said[launcherIPCLine], id, said[launcherSegmentLine])
+	if err != nil {
+		t.Fatalf("this process cannot read its own IPC namespace (%v), so the case cannot tell the child's from it", err)
 	}
+	if namespaces[0] == own {
+		t.Errorf("the child is in the test process's own IPC namespace %s, want one of its own", own)
+	}
+	gone := "gone: " + unix.EINVAL.Error()
+	if len(segments) != 1 || segments[0] != gone {
+		t.Errorf("the child reported the segment %d this process made as %q, want one line %q%s; a test database's server stops on another process's leftover segment\n%s",
+			id, segments, launcherSegmentLine, gone, out)
+	}
+	t.Logf("the test process is in the IPC namespace %s and its child in %s, which reported the segment %d as %q", own, namespaces[0], id, segments)
 }
 
 func mountLauncherScratch() {

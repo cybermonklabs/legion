@@ -196,7 +196,7 @@ probe() {
 		[ "$((after - before))" -le 65536 ] || before=$((after - 65536))
 		complete=$(log_window "$before" "$after" | wc -l)
 		log_window "$before" "$after" | head -n "$complete" |
-			grep -Eq '^.* \[[0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
+			grep -Eq '^.* \[[0-9][0-9]*\] FATAL:  setsid\(\) failed: Operation not permitted$' ||
 			return "$probe_status"
 		probe_attempt=$((probe_attempt + 1))
 		say "$probe_retry_format" "$name" "$log" "$probe_attempt" "$probe_tries" >&2

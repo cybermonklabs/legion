@@ -358,9 +358,7 @@
 ["TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures"]	300
 ["TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster"]	300
 ["TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne"]	300
-["TestPGDiskAResetGoesOnBesideAProcessWhoseDirectoryNamesTheDataDirectoryOnALineOfItsOwn"]	300
 ["TestPGDiskAResetMovesNothingAProcessStillHolds"]	300
-["TestPGDiskAResetMovesNothingAProcessStillHoldsWhenFindDiesHalfWay"]	300
 ["TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace"]	300
 ["TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace"]	300
 ["TestPGDiskAResetWaitsForTheStartLock"]	300
@@ -536,7 +534,6 @@
 ["TestTheSweepsBudgetRunsFromItsStartWithTheListingIncluded"]	300
 ["TestTheSwitchedOffReportIsHeldUntilTheConnectionIsUp"]	300
 ["TestTheSwitchedOffReportTriggersNoSizeWalk"]	300
-["TestTheTestDatabaseScriptAsksAServerThatLeftItsPIDFileAgainAfterANewRefusal"]	300
 ["TestTheThreeEndingsTakeEffectAtTheNextEntryBoundary"]	300
 ["TestTheTrimmerCarriesTwentyFiveRefusedReadsAndCountsTheTwentySixth"]	300
 ["TestTheTrimmerHoldsAReportItsSendRefused"]	300

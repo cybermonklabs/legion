@@ -11,6 +11,8 @@ import (
 	"testing"
 )
 
+const freshContractTries = 3
+
 func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testing.T) {
 	t.Parallel()
 	refused := &os.PathError{Op: "fork/exec", Path: "/bin/true", Err: syscall.EPERM}
@@ -34,7 +36,7 @@ func TestStartFreshStartsAFreshChildOnlyAfterAGroupStartFailsWithEPERM(t *testin
 	}{
 		{"a group start refused once", group, refused, 1, 2, 1, false, false},
 		{"a group start that succeeds on the last attempt", group, refused, freshTries - 1, freshTries, freshTries - 1, false, false},
-		{"a group start refused every time", group, refused, freshTries, freshTries, freshTries - 1, true, true},
+		{"a group start refused every time", group, refused, freshContractTries + 2, freshContractTries, freshContractTries - 1, true, true},
 		{"a session start, which asks for more than a group", func() *syscall.SysProcAttr { return &syscall.SysProcAttr{Setsid: true} }, refused, 1, 1, 0, true, false},
 		{"a group start into new namespaces, whose clone may be what refused", func() *syscall.SysProcAttr {
 			return &syscall.SysProcAttr{Setpgid: true, Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWPID}

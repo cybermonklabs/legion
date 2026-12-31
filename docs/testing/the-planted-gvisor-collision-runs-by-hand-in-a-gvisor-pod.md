@@ -17,5 +17,7 @@ GITHUB_ACTIONS=true /tmp/launcher.test -test.v -test.count=1 \
 ```
 
 - Run the binary from the package's directory: the case finds the script at `../../docker/legion-testpg`.
+
 - `GITHUB_ACTIONS=true` makes a missing server or a refused namespace fail the case instead of skipping it, so a run that lacked one cannot pass.
+
 - The case ends within its own bound of 50 s; a passing run took about 25 s.

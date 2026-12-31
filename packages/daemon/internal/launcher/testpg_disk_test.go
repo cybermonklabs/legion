@@ -321,18 +321,17 @@ func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
 
 var pgDiskClosedConnection = regexp.MustCompile(`^psql: error: connection to server .* failed: server closed the connection unexpectedly$`)
 
-var pgDiskPSQLAttempts = sync.OnceValue(func() int {
-	limit, err := scriptPGDeclaredLimit(pgDiskScriptPath(), "psql_tries")
-	if err != nil {
-		panic(err.Error())
-	}
-	return limit
+var pgDiskPSQLAttempts = sync.OnceValues(func() (int, error) {
+	return scriptPGDeclaredLimit(pgDiskScriptPath(), "psql_tries")
 })
 
 const pgDiskPSQLRetryFormat = "test database rig: %s, trying a fresh connection, %d of %d\n"
 
 func runPGDiskPSQL(ctx context.Context, program string, stdout, stderr io.Writer, args ...string) error {
-	attempts := pgDiskPSQLAttempts()
+	attempts, err := pgDiskPSQLAttempts()
+	if err != nil {
+		return err
+	}
 	for attempt := 1; ; attempt++ {
 		var said strings.Builder
 		cmd := exec.CommandContext(ctx, program, args...)
@@ -362,9 +361,13 @@ func TestPGDiskPSQLRetriesOnlyAClosedInitialConnection(t *testing.T) {
 		{"exit_one", scriptPGClosed, 1, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			attempts, err := pgDiskPSQLAttempts()
+			if err != nil {
+				t.Fatal(err)
+			}
 			failures, tries := tc.failures, tc.tries
 			if tc.failures == scriptPGEveryOne {
-				failures, tries = pgDiskPSQLAttempts()+1, pgDiskPSQLAttempts()
+				failures, tries = scriptPGContractTries+2, scriptPGContractTries
 			}
 			dir := t.TempDir()
 			calls := filepath.Join(dir, "calls")
@@ -383,7 +386,7 @@ printf 'notice\n' >&2
 				t.Fatal(err)
 			}
 			var stdout, stderr strings.Builder
-			err := runPGDiskPSQL(t.Context(), program, &stdout, &stderr,
+			err = runPGDiskPSQL(t.Context(), program, &stdout, &stderr,
 				calls, strconv.Itoa(failures), tc.stderr, strconv.Itoa(tc.exit))
 			written, readErr := os.ReadFile(calls)
 			if count := strings.Count(string(written), "\n"); readErr != nil || count != tries {
@@ -394,7 +397,7 @@ printf 'notice\n' >&2
 			for attempt := 1; attempt <= min(failures, tries); attempt++ {
 				want.WriteString(tc.stderr + "\n")
 				if attempt < tries {
-					_, _ = fmt.Fprintf(&want, pgDiskPSQLRetryFormat, first, attempt+1, pgDiskPSQLAttempts())
+					_, _ = fmt.Fprintf(&want, pgDiskPSQLRetryFormat, first, attempt+1, attempts)
 				}
 			}
 			if tries > failures {

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/exec"
@@ -329,6 +331,9 @@ func scriptPGDeclaredLimit(path, name string) (int, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%s declares %s as %q, want a count: %w", path, name, declared, err)
 	}
+	if limit < 1 {
+		return 0, fmt.Errorf("%s declares %s as %d, want a positive count", path, name, limit)
+	}
 	return limit, nil
 }
 
@@ -510,8 +515,9 @@ func (r scriptPGFixture) serverLog(t *testing.T) string {
 }
 
 const (
-	scriptPGLastAllowed = -1
-	scriptPGEveryOne    = -2
+	scriptPGLastAllowed   = -1
+	scriptPGEveryOne      = -2
+	scriptPGContractTries = 3
 )
 
 var formatVerb = regexp.MustCompile(`%[-+ #0-9.*]*[a-zA-Z]`)
@@ -566,7 +572,7 @@ func TestTheTestDatabaseScriptRetriesOnlyAConnectionClosedBeforeItsStatement(t *
 			case scriptPGLastAllowed:
 				failures, tries = limit-1, limit
 			case scriptPGEveryOne:
-				failures, tries = limit+1, limit
+				failures, tries = scriptPGContractTries+2, scriptPGContractTries
 			}
 			out, code := r.run(t, true, "", "TARGET=grant", "DIAGNOSTIC="+tc.diagnostic,
 				fmt.Sprintf("STATUS=%d", tc.code), fmt.Sprintf("FAILURES=%d", failures))
@@ -669,6 +675,7 @@ func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 		{"new_refusal", scriptPGFATAL, "", 2, 0, 1, nil},
 		{"new_refusal_after_earlier_lines", scriptPGFATAL, "an earlier line\n", 2, 0, 1, nil},
 		{"refusal_on_every_attempt", scriptPGFATAL, "", scriptPGEveryOne, 1, 0, []string{"PROBE_FAILURES=10"}},
+		{"refusal_with_an_empty_pid", strings.Replace(scriptPGFATAL, "[42]", "[]", 1), "", 1, 1, 0, nil},
 		{"another_new_line", "2026-01-01 00:00:00 [77] LOG:  connection received: host=[local]", "", 1, 1, 0, nil},
 		{"another_new_fatal", "2026-01-01 00:00:00 [77] FATAL:  the database system is starting up", "", 1, 1, 0, nil},
 		{"refusal_without_its_newline", scriptPGFATAL, "", 1, 1, 0, []string{"PROBE_END="}},
@@ -692,7 +699,7 @@ func TestTheTestDatabaseScriptRetriesAProbeOnlyForANewRefusal(t *testing.T) {
 			limit := scriptPGLimit(t, "probe_tries")
 			tries, retries := tc.tries, tc.retries
 			if tc.tries == scriptPGEveryOne {
-				tries, retries = limit, limit-1
+				tries, retries = scriptPGContractTries, scriptPGContractTries-1
 			}
 			r.attempts(t, "ready", tries)
 			r.attempts(t, "start", tc.starts)
@@ -731,7 +738,7 @@ func TestTheTestDatabaseScriptAsksAServerThatLeftItsPIDFileAgainAfterANewRefusal
 			limit := scriptPGLimit(t, "probe_tries")
 			ready, retries, lastRetries := tc.ready, tc.retries, tc.lastRetries
 			if tc.ready == scriptPGEveryOne {
-				ready, retries, lastRetries = 2*limit, 2*(limit-1), 2
+				ready, retries, lastRetries = 2*scriptPGContractTries, 2*(scriptPGContractTries-1), 2
 			}
 			r.attempts(t, "ready", ready)
 			r.attempts(t, "start", 1)
@@ -768,7 +775,7 @@ func TestTheTestDatabaseScriptStartsTheServerAgainOnlyWhenPgCtlSaysSetsidRefused
 			limit := scriptPGLimit(t, "start_tries")
 			failures, tries, retries := tc.failures, tc.tries, tc.retries
 			if tc.failures == scriptPGEveryOne {
-				failures, tries, retries = limit+1, limit, limit-1
+				failures, tries, retries = scriptPGContractTries+2, scriptPGContractTries, scriptPGContractTries-1
 			}
 			out, code := r.run(t, false, "start-locked", append([]string{"PROBE_FAILURES=1",
 				fmt.Sprintf("START_FAILURES=%d", failures), "START_DIAGNOSTIC=" + tc.diagnostic}, tc.env...)...)
@@ -834,21 +841,80 @@ func TestTheTestDatabaseScriptKeepsPgCtlTimingAndItsWriteFailure(t *testing.T) {
 			}
 			seen := map[string]int{}
 			for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-				var record map[string]any
-				if err := json.Unmarshal([]byte(line), &record); err != nil {
+				part, named, err := scriptPGTimingRecord(line)
+				if err != nil {
 					t.Fatalf("a timing record of %s: %v: %s", timing, err, line)
 				}
-				part, _ := record["part"].(string)
 				seen[part]++
-				if named, _ := record["pid"].(float64); int(named) != pid {
-					t.Errorf("the %s record names PID %v, want %d, the pg_ctl that started the server:\n%s", part, record["pid"], pid, b)
+				if named != strconv.Itoa(pid) {
+					t.Errorf("the %s record names PID %s, want %d, the pg_ctl that started the server:\n%s", part, named, pid, b)
 				}
 			}
-			for _, part := range []string{"process-start", "process-ready"} {
-				if seen[part] != 1 {
-					t.Errorf("%d records name the phase %s, want one:\n%s", seen[part], part, b)
-				}
+			if len(seen) != 2 || seen["process-start"] != 1 || seen["process-ready"] != 1 {
+				t.Errorf("the timing records name the phases %v, want process-start and process-ready once each:\n%s", seen, b)
 			}
 		})
 	}
+}
+
+var scriptPGTimingPID = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+func scriptPGTimingRecord(line string) (part, pid string, err error) {
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.UseNumber()
+	if open, err := dec.Token(); err != nil || open != json.Delim('{') {
+		return "", "", fmt.Errorf("want one JSON object, read %v (%v)", open, err)
+	}
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		if err != nil {
+			return "", "", err
+		}
+		key, _ := token.(string)
+		if seen[key] {
+			return "", "", fmt.Errorf("the key %q appears twice", key)
+		}
+		seen[key] = true
+		value, err := dec.Token()
+		if err != nil {
+			return "", "", err
+		}
+		switch key {
+		case "service":
+			if value != "postgres" {
+				return "", "", fmt.Errorf("service is %v, want the string postgres", value)
+			}
+		case "part":
+			if part, _ = value.(string); part == "" {
+				return "", "", fmt.Errorf("part is %v, want a phase's name", value)
+			}
+		case "seconds":
+			number, _ := value.(json.Number)
+			seconds, err := number.Float64()
+			if err != nil || seconds < 0 || math.IsInf(seconds, 0) || math.IsNaN(seconds) {
+				return "", "", fmt.Errorf("seconds is %v, want a number of 0 or more", value)
+			}
+		case "pid":
+			number, isNumber := value.(json.Number)
+			if !isNumber || !scriptPGTimingPID.MatchString(number.String()) {
+				return "", "", fmt.Errorf("pid is %#v, want a bare positive integer", value)
+			}
+			pid = number.String()
+		default:
+			return "", "", fmt.Errorf("the key %q is none of service, part, seconds and pid", key)
+		}
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') {
+		return "", "", fmt.Errorf("the object does not end: %v (%v)", end, err)
+	}
+	if extra, err := dec.Token(); err != io.EOF {
+		return "", "", fmt.Errorf("more follows the object: %v (%v)", extra, err)
+	}
+	for _, key := range []string{"service", "part", "seconds", "pid"} {
+		if !seen[key] {
+			return "", "", fmt.Errorf("the key %q is missing", key)
+		}
+	}
+	return part, pid, nil
 }
