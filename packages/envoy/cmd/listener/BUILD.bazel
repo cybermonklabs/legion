@@ -1528,6 +1528,7 @@ go_test(
         "task_subagent_send_test.go",
         "term_counter_test.go",
         "test_build_test.go",
+        "tester_front_gap_twice_test.go",
         "testmain_test.go",
         "thermo_ops_test.go",
         "too_large_route_test.go",
