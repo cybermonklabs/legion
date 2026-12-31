@@ -128,6 +128,22 @@ func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	})
 }
 
+// takeMergeAsTheDaemon takes the merge of key's pull request as the daemon's workflow core does: the
+// core's take_merge effect runs workflow Engine.TakeMerge (workflowcore Core.takeMerge), and the same
+// apply then settles the fact in that transaction (corerun Runner.apply calls Core.SettleFact, which
+// calls Engine.SettleFact). The settle ends the open run of the merge step and writes its record;
+// takeMergeOf alone stops before it.
+func takeMergeAsTheDaemon(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, key string, number int, mergeSHA string) {
+	t.Helper()
+	recordMerged(t, pool, number, mergeSHA)
+	inEngineFact(t, pool, engine, fmt.Sprintf("take the merge of #%d for %s", number, key), key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+		if err := engine.TakeMerge(ctx, tx, issue, "default", "acme/widgets", number, true); err != nil {
+			return err
+		}
+		return engine.SettleFact(ctx, tx)
+	})
+}
+
 func TestAHandedOverMemberWhoseLingerEndedItsStepGetsNoSecondEnd(t *testing.T) {
 	t.Parallel()
 	pool, admission, engine := seedFinishingTree(t)
@@ -164,7 +180,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 		if architectStarts(t, pool, finishedRoot) != 0 {
 			t.Fatalf("the reopened root was promoted with every slot taken")
 		}
-		takeMergeOf(t, pool, engine.(*workflow.Engine), awaiting, 5, "merge-5")
+		takeMergeAsTheDaemon(t, pool, engine.(*workflow.Engine), awaiting, 5, "merge-5")
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
 		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
