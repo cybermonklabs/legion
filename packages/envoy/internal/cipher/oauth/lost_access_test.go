@@ -267,6 +267,27 @@ func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
 			form.Set(oauthwire.FormMember, "true")
 			return memberWordTrade{b.fixture, b.dispatch, func() (int, map[string]any) { return b.exchange(t, form, b.key) }}
 		},
+		"a machine under an old pane name of the pilot": func(t *testing.T) memberWordTrade {
+			b := newBoxUnder(t, adasMachine)
+			for _, old := range []string{
+				`insert into pane_session_registrars (session_name, machine) select session, principal from oauth_session_bindings where session = $1`,
+				`update oauth_session_bindings set pane = true where session = $1`,
+			} {
+				if _, err := b.pool.Exec(t.Context(), old, b.session); err != nil {
+					t.Fatal(err)
+				}
+			}
+			pilot := pilotSettings()
+			pilot.Account, pilot.Subject = adasMachine.Account, "110"+adasMachine.Account
+			broker := b.replicaWith(t, func(c *oauth.Config) {
+				c.Exchange.MachineCredentials, c.Exchange.PersonSignIns = recordCredential, b.record
+				b.configure(c)
+				c.Exchange.ActorPilot = &pilot
+			}, b.listed(adasMachine))
+			form := b.boxTrade(t, signInMachine, b.session)
+			form.Set(oauthwire.FormMember, "true")
+			return memberWordTrade{broker.fixture, b.dispatch, func() (int, map[string]any) { return broker.exchange(t, form, b.key) }}
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
@@ -158,6 +159,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},
 	"PUT /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
+		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
+	},
+	"DELETE /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
+		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
+	},
+	"PUT /api/v2/projects/{key}/spec-sources/{owner}/{repo}": {
 		{Name: "a blank branch", Change: refusalBody("branch", "  "), Code: apicode.SourceInput},
 	},
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {
@@ -320,6 +327,8 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "the broker's refusal of the states", Change: brokerRefuses(http.MethodGet, "/v1/pending", "STATE_INPUT", http.StatusBadRequest), Code: apicode.StateInput},
 	},
 	"PUT /api/v2/credential-requests/{id}/state": {
+		{Name: "a denial that names scopes", Change: credentialStateWithScopes("denied"), Code: apicode.InvalidBody},
+		{Name: "a dismissal that names scopes", Change: credentialStateWithScopes("dismissed"), Code: apicode.InvalidBody},
 		{Name: "a code that is not the login's", Change: brokerRefuses(http.MethodPost, "/v1/credential-requests/{id}/approve", "CODE_MISMATCH", http.StatusForbidden), Code: apicode.CodeMismatch},
 		{Name: "a secret request, decided on the broker's page", Change: brokerAnswers(http.MethodPost, "/v1/credential-requests/{id}/approve", http.StatusForbidden, map[string]string{
 			"code": "DECIDE_ON_BROKER_PAGE", "error": "decide it on the broker's page", "approve_url": "https://secrets.example.com/approve/tour", "answer_id": "tour-broker-answer",
@@ -503,6 +512,14 @@ func refusalReversalWithBody(_ *testing.T, _ *testserver.RouteTour, request test
 	request.Key = "tour-reversal-with-body"
 	return request
 }
+
+func credentialStateWithScopes(state string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
+	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
+		request.Body = map[string]any{"state": state, "scopes": []string{model.ScopePerson}}
+		return request
+	}
+}
+
 func refusalPath(name, value string) func(*testing.T, *testserver.RouteTour, testserver.TourRequest) testserver.TourRequest {
 	return func(_ *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 		request.Path = maps.Clone(request.Path)
@@ -778,9 +795,13 @@ func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue ap
 func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
 	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
 	}, inserted)
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	storeInOneUpdate(t, tour.Database, plan.ID)
+	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	suggestion := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{
 		"body": "Add this step.", "anchor": map[string]string{"artifact": plan.Slug, "mark_id": mark},
 		"suggestion": map[string]string{"replace_with": inserted},

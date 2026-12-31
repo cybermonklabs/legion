@@ -145,8 +145,15 @@ func catchupSessionPublishes(grant natsgrant.Permissions) []string {
 // its own context, and no other.
 func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	t.Parallel()
+	contextID := roleContextID(t, newSession(t, "ses_a", time.Hour))
 	allowed := map[string][]string{
-		admittedOnNative: {"envoy.catchup.v1.heartbeat.session.ses_a." + roleContextID(t, newSession(t, "ses_a", time.Hour))},
+		admittedOnNative: {
+			"envoy.catchup.v1.heartbeat.session.ses_a." + contextID,
+			"envoy.catchup.v1.list.session.ses_a." + contextID,
+			"envoy.catchup.v1.mail.session.ses_a." + contextID,
+			"envoy.catchup.v1.receipt.session.ses_a." + contextID,
+			"envoy.catchup.v1.refuse.session.ses_a." + contextID,
+		},
 	}
 	for _, admitted := range everyAdmittedGrant(t) {
 		require.Equal(t, allowed[admitted.name], catchupSessionPublishes(admitted.grant), "the catch-up session subjects that %s publishes", admitted.name)

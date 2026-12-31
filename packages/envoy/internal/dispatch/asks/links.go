@@ -7,12 +7,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (u *Unsent) queueText(ctx context.Context, ask Ask, previous *string, inBlock bool, at time.Time) (model.ReferenceChanges, error) {
+	changes, index, err := u.planText(ctx, ask, previous, inBlock, at)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	return changes, u.queue(ctx, index)
+}
+
+func (u *Unsent) planText(ctx context.Context, ask Ask, previous *string, inBlock bool, at time.Time) (model.ReferenceChanges, writequeue.Step, error) {
 	ctx = u.writes.ReadContext(ctx)
 	tx := u.writes.Tx()
 	var pending *refs.PendingDocument
@@ -28,57 +37,57 @@ func (u *Unsent) queueText(ctx context.Context, ask Ask, previous *string, inBlo
 	}
 	question, _, err := u.planReferences(ctx, ask.ID, found, nil, nil, false)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	named, err := refs.CountedChanges(ctx, tx, slices.Concat(question.Changed(), edited))
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	parts, _, err := u.planParts(ctx, reader, ask, indexed, at)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	parts = parts.SettlingForms()
 	moved, err := refs.CountedChanges(ctx, tx, parts.Moved())
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
-	return refs.MergeChanges(named, moved), u.queue(ctx, func(b *store.WriteBatch) error {
+	return refs.MergeChanges(named, moved), func(b *store.WriteBatch) error {
 		question.Queue(b)
 		parts.Queue(b)
 		return nil
-	})
+	}, nil
 }
 
-func (u *Unsent) queueAnswer(ctx context.Context, ask Ask, inBlock bool, at time.Time) (model.ReferenceChanges, error) {
+func (u *Unsent) planAnswer(ctx context.Context, ask Ask, inBlock bool, at time.Time) (model.ReferenceChanges, writequeue.Step, error) {
 	ctx = u.writes.ReadContext(ctx)
 	reader := refs.NewReader(ctx, u.writes.Tx(), ask.Author, "ask", ask.ID, u.origins)
 	indexed := refs.AskIndexedText(ask.Wire(), inBlock)
 	parts, index, err := u.planParts(ctx, reader, ask, indexed, at)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	stored, read := index.HeldRefs()
 	question, fromIndex, err := u.planReferences(ctx, ask.ID, text.Refs(reader.Mentions(indexed.Question)), &at, stored, read)
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	question = question.SettlingForms()
 	moved, err := refs.CountedChanges(ctx, u.writes.Tx(), slices.Concat(parts.Moved(), question.Changed()))
 	if err != nil {
-		return model.ReferenceChanges{}, err
+		return model.ReferenceChanges{}, nil, err
 	}
 	unchanged := fromIndex && len(question.Changed()) == 0
 	if unchanged {
 		parts = parts.SettlingForms().SettlingGrammar()
 	}
-	return refs.MergeChanges(model.ReferenceChanges{}, moved), u.queue(ctx, func(b *store.WriteBatch) error {
+	return refs.MergeChanges(model.ReferenceChanges{}, moved), func(b *store.WriteBatch) error {
 		parts.Queue(b)
 		if !unchanged {
 			question.Queue(b)
 		}
 		return nil
-	})
+	}, nil
 }
 
 func (u *Unsent) planReferences(

@@ -169,6 +169,7 @@ func TestAReleaseBuildGivesANamedSessionOnNativeItsRights(t *testing.T) {
 
 	own, otherContext := ".session."+name+"."+contextID, ".session."+name+"."+strings.Repeat("0", 64)
 	otherSession := ".session.ses_other." + contextID
+	catchupVerbs := []string{"heartbeat", "list", "mail", "receipt", "refuse"}
 
 	t.Run("its own calls are answered", func(t *testing.T) {
 		answering, err := service.Subscribe("envoy.*.v1.>", func(msg *nats.Msg) { _ = msg.Respond([]byte("answer to " + string(msg.Data))) })
@@ -176,7 +177,9 @@ func TestAReleaseBuildGivesANamedSessionOnNativeItsRights(t *testing.T) {
 			t.Fatal(err)
 		}
 		flushAll(t, service)
-		hub.requireAnswered(t, "envoy.catchup.v1.heartbeat"+own, "_INBOX_envoy"+own+".catchup")
+		for _, verb := range catchupVerbs {
+			hub.requireAnswered(t, "envoy.catchup.v1."+verb+own, "_INBOX_envoy"+own+".catchup")
+		}
 		for _, verb := range []string{"send", "claim", "read", "catchup", "receipt", "refuse", "release"} {
 			hub.requireAnswered(t, "envoy.roles.v1."+verb+own, "_INBOX_envoy"+own+".roles")
 		}
@@ -186,16 +189,20 @@ func TestAReleaseBuildGivesANamedSessionOnNativeItsRights(t *testing.T) {
 	})
 
 	t.Run("nothing else goes out", func(t *testing.T) {
-		for _, refused := range []string{
-			"envoy.catchup.v1.heartbeat" + otherSession, "envoy.catchup.v1.heartbeat" + otherContext, "envoy.catchup.v1.mail" + own,
+		refused := []string{
+			"envoy.catchup.v1.read" + own,
 			"envoy.roles.v1.send" + otherSession, "envoy.roles.v1.send" + otherContext,
 			"envoy.roles.v1.claim" + otherSession, "envoy.roles.v1.claim" + otherContext,
 			"notifications.envoy.deliver." + name,
 			"notifications.agent." + name, "notifications.envoy.mailbox" + own, "$KV.envoy_presence." + name + ".a1",
 			"$JS.API.INFO", "$JS.API.STREAM.NAMES", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
-		} {
-			if hub.publishes(t, refused) {
-				t.Errorf("the hub took a publish of the session on %s", refused)
+		}
+		for _, verb := range catchupVerbs {
+			refused = append(refused, "envoy.catchup.v1."+verb+otherSession, "envoy.catchup.v1."+verb+otherContext)
+		}
+		for _, subject := range refused {
+			if hub.publishes(t, subject) {
+				t.Errorf("the hub took a publish of the session on %s", subject)
 			}
 		}
 	})
