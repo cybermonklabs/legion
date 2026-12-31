@@ -90,3 +90,4 @@ fi
 for index in "${!keys[@]}"; do
   printf '%s=%s\n' "${keys[index]}" "${values[index]}"
 done
+# probe: a change that only release_smoke_test reads
