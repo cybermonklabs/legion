@@ -5169,6 +5169,8 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const switches = (): Json[] => jsonl(readFileSync(join(own, SWITCHES), "utf8"));
   const known = new Set([host.id]);
+  const hasBeside = process.env.HOST_RECORDS_HOOK_BESIDE === "1";
+  let beside: Host | null = null;
   const hookEnds = (): number[] => (existsSync(join(own, SLOW_HOOK_ENDS)) ? readFileSync(join(own, SLOW_HOOK_ENDS), "utf8").split("\n").filter(Boolean).map(Number) : []);
   for (const [name, command] of [
     ["a-clear", "/clear"],
@@ -5240,6 +5242,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
         .slice(endsBefore)
         .map((at) => at - namedAt),
       sockets,
+      beside: beside === null ? null : serverStandings(beside),
       refusals: [...new Set(refusals)],
       messages: sent.map(({ name: which, words, at }) => ({
         which,
@@ -5256,12 +5259,25 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     const isRight = named.size === 1 && (name === "a-resume" ? session === host.id : !known.has(session));
     if (!isRight) throw new Refusal(`Claude Code names another session than the row expects: ${said}`);
     known.add(session);
+    const wasClear = name === "a-clear";
     for (const { which, readAfterMs, rows, most, isDone } of change.messages) {
       assert(readAfterMs !== null && rows > 0, `${which} never shows after ${name}: ${said}`);
       assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
     if (SLOW_SECONDS > 0 && !change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
+    if (name === "a-resume" && beside !== null && !sockets.some(({ listens }, index) => index > 0 && listens.length > 0 && JSON.stringify(listens) !== JSON.stringify(sockets[0]!.listens)))
+      throw new Refusal(`The first terminal's server did not move for the second one: ${said}`);
+    if (wasClear && hasBeside) {
+      // A second terminal opens the session that the first one leaves next, so its server asks for that session's socket.
+      beside = scenarios.host(join(own, "beside"), true, session, undefined, host.root);
+      beside.isBeside = true;
+      beside.pluginData = host.pluginData;
+      await beside.start(true, scenarios.rig.plugin, false);
+      const second = beside;
+      await orRefuse("The second terminal starts no server", () => serversOf(second).length > 0);
+      await Bun.sleep(SLOW_SECONDS * 1_000 + QUIET_MS);
+    }
   }
 }
 
