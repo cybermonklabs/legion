@@ -4,6 +4,7 @@ import {
   mkdirSync,
   openSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -139,7 +140,7 @@ const argv = [
   "--permission-mode",
   "bypassPermissions",
   ...(launch.startsOwnServer === true ? ["--debug-file", `${root}/claude-debug.log`] : ["--strict-mcp-config", "--mcp-config", `${config}/mcp.json`]),
-  ...pluginFolders.flatMap((folder) => ["--plugin-dir", folder]),
+  ...(launch.marketplace === undefined ? pluginFolders.flatMap((folder) => ["--plugin-dir", folder]) : []),
   ...(launch.forkFrom
     ? ["--resume", launch.forkFrom, "--fork-session", "--session-id", session]
     : [resume ? "--resume" : "--session-id", session]),
@@ -171,6 +172,18 @@ const env: NodeJS.ProcessEnv = {
 delete env.HOST_RECORDS_LAUNCH_JSON;
 delete env.ENVOY_SESSION_ID;
 delete env.CLAUDE_CODE_SESSION_ID;
+if (launch.marketplace !== undefined && !resume) {
+  for (const words of [["marketplace", "add", launch.marketplace.folder], ["install", launch.marketplace.plugin]]) {
+    const ran = Bun.spawnSync([claude, "plugin", ...words], { cwd: `${root}/cwd`, env });
+    if (ran.exitCode !== 0) throw new Error(`claude plugin ${words.join(" ")} failed: ${ran.stdout.toString()}${ran.stderr.toString()}`);
+  }
+  if (launch.marketplace.updatesItself === true) {
+    const file = `${config}/plugins/known_marketplaces.json`;
+    const known = JSON.parse(readFileSync(file, "utf8"));
+    known[launch.marketplace.name].autoUpdate = true;
+    writeFileSync(file, JSON.stringify(known), { mode: 0o600 });
+  }
+}
 const raw = `${root}/${launch.isBeside ? "host-output-beside.log" : "host-output.log"}`;
 const stderr = openSync(`${root}/host-stderr.log`, "a", 0o600);
 let output = "";

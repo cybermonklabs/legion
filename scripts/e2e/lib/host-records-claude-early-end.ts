@@ -12,6 +12,7 @@ import { openDispatchGate } from "./host-records-dispatch-gate";
 import type { Host } from "./host-records-host";
 import { COMPACTING } from "./host-records-model";
 import {
+  cleanEnvironment,
   eligible,
   heldNotes,
   hostRecords,
@@ -5714,6 +5715,18 @@ export async function claudeTerminalsThatExchangeSessions(scenarios: Scenarios, 
   await terminalsThatExchangeSessions(scenarios, dir);
 }
 
+/** The person types `/clear`, and a message shows in the session that follows. */
+async function nextSessionThatHears({ model, relay }: Scenarios, host: Host, own: string): Promise<string> {
+  await host.prompt("/clear");
+  const session = await sessionNamedAtTheClear(own);
+  const words = tag("after-the-clear");
+  const from = model.requests.length;
+  await relay.publish(session, words);
+  if (!(await soon(() => model.requests.slice(from).some((request) => reads(request, words)), SHOWS_WITHIN_MS))) throw new Refusal("A message does not show after the /clear");
+  await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
+  return session;
+}
+
 /**
  * The person types `/reload-plugins`, once in the first session and once after a `/clear`. The plugin's own configuration starts the server here, as it
  * does for a person. The row tells whether the plugin and its server are new afterwards, and whether messages show. In the third case the plugin's file
@@ -5740,16 +5753,7 @@ async function pluginsReloaded(scenarios: Scenarios, dir: string, which: Reload)
   await host.start(false, plugin);
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serversNow();
-  let session = host.id;
-  if (isAfterAClear) {
-    await host.prompt("/clear");
-    session = await sessionNamedAtTheClear(own);
-    const words = tag("after-the-clear");
-    const from = model.requests.length;
-    await relay.publish(session, words);
-    if (!(await soon(() => model.requests.slice(from).some((request) => reads(request, words)), SHOWS_WITHIN_MS))) throw new Refusal("A message does not show after the /clear");
-    await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
-  }
+  const session = isAfterAClear ? await nextSessionThatHears(scenarios, host, own) : host.id;
   const pluginNow = async (): Promise<string | null> => {
     const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
     return socket === undefined ? null : pluginAt(socket);
@@ -5838,6 +5842,265 @@ export async function claudePluginsReloaded(scenarios: Scenarios, dir: string, i
   if (!["all", "changed"].includes(RELOADS)) throw new Refusal(`HOST_RECORDS_RELOADS names no cases of this row: ${RELOADS}`);
   const cases: readonly Reload[] = [...(RELOADS === "all" ? (["in-the-first-session", "after-a-clear"] as const) : []), "with-a-changed-plugin", "with-a-changed-plugin-after-a-clear"];
   await sideBySide(cases.map((which) => () => pluginsReloaded(scenarios, dir, which)), 1);
+}
+
+const MARKET = "legion-plugins";
+const INSTALLED = `claude-envoy@${MARKET}`;
+const PACKAGE = "@sjawhar/claude-envoy";
+const OLDER = "90.0.1";
+const NEWER = "90.0.2";
+/** Claude Code waits up to ten minutes after the first message before it updates plugins by itself. */
+const UPDATES_ITSELF_WITHIN_MS = 13 * 60_000;
+const UPDATED_BY = process.env.HOST_RECORDS_UPDATED_BY ?? "both";
+
+type Update = { readonly by: "the-person" | "itself"; readonly isAfterAClear: boolean; readonly hasTheSameMod: boolean };
+
+/** An npm registry of the row's own. The session's user has it as the default one, so the product's own marketplace entry leads to it. */
+function ownRegistry(folder: string): { url: string; asked: string[]; release: (version: string, plugin: string, changesTheMod: boolean) => void; stop: () => void } {
+  const tarballs = new Map<string, Uint8Array<ArrayBuffer>>();
+  const asked: string[] = [];
+  let latest = "";
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      asked.push(`${request.method} ${path}`);
+      const tarball = tarballs.get(/\/claude-envoy-([\d.]+)\.tgz$/.exec(path)?.[1] ?? "");
+      if (tarball !== undefined) return new Response(tarball);
+      if (path !== `/${PACKAGE}` || latest === "") return new Response("{}", { status: 404 });
+      const versions = [...tarballs].map(([version, bytes]) => [
+        version,
+        {
+          name: PACKAGE,
+          version,
+          dist: {
+            tarball: `${url}/${PACKAGE}/-/claude-envoy-${version}.tgz`,
+            integrity: `sha512-${new Bun.CryptoHasher("sha512").update(bytes).digest("base64")}`,
+            shasum: new Bun.CryptoHasher("sha1").update(bytes).digest("hex"),
+          },
+        },
+      ]);
+      return Response.json({ name: PACKAGE, "dist-tags": { latest }, versions: Object.fromEntries(versions) });
+    },
+  });
+  const url = `http://127.0.0.1:${server.port}`;
+  const release = (version: string, plugin: string, changesTheMod: boolean): void => {
+    const unpacked = join(folder, version, "package");
+    cpSync(plugin, unpacked, { recursive: true });
+    for (const name of ["package.json", ".claude-plugin/plugin.json"]) {
+      const file = join(unpacked, name);
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), version }));
+    }
+    if (changesTheMod) appendFileSync(join(unpacked, "hooks/mod.ts"), "\nexport const changed = 1\n");
+    const file = join(folder, `${version}.tgz`);
+    const packed = Bun.spawnSync(["tar", "-czf", file, "-C", join(folder, version), "package"]);
+    if (packed.exitCode !== 0) throw new Refusal(`The release ${version} is not packed: ${packed.stderr.toString()}`);
+    tarballs.set(version, new Uint8Array(readFileSync(file)));
+    latest = version;
+  };
+  return { url, asked, release, stop: () => void server.stop(true) };
+}
+
+/** The versions of the plugin that Claude Code has as installed for this configuration. */
+function installedVersions(host: Host): string[] {
+  const file = join(host.root, "config/plugins/installed_plugins.json");
+  if (!existsSync(file)) return [];
+  const { plugins } = JSON.parse(readFileSync(file, "utf8")) as { plugins?: Record<string, { version?: string }[]> };
+  return (plugins?.[INSTALLED] ?? []).map(({ version }) => version ?? "");
+}
+
+async function inAnotherTerminal(scenarios: Scenarios, host: Host, words: readonly string[]): Promise<Json> {
+  const ran = Bun.spawn([scenarios.rig.claude, "plugin", ...words], {
+    cwd: join(host.root, "cwd"),
+    env: cleanEnvironment({ HOME: join(host.root, "home"), CLAUDE_CONFIG_DIR: join(host.root, "config"), DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1" }),
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [out, err, exitCode] = await Promise.all([new Response(ran.stdout).text(), new Response(ran.stderr).text(), ran.exited]);
+  return { words, exitCode, said: `${out}${err}`.slice(0, 500) };
+}
+
+/**
+ * A release reaches a person whose session runs: the marketplace names a newer version, the person updates the plugin in another terminal or
+ * Claude Code does it by itself, and the person types `/reload-plugins`. Messages come after the update, at the reload and after it.
+ */
+async function pluginUpdated(scenarios: Scenarios, dir: string, update: Update, own: string, registry: ReturnType<typeof ownRegistry>): Promise<void> {
+  const { model, relay, rig } = scenarios;
+  const older = update.hasTheSameMod ? rig.plugin : (rig.basePlugin ?? rig.plugin);
+  const modOf = (plugin: string): string => readFileSync(join(plugin, "hooks/mod.ts"), "utf8");
+  const host = scenarios.host(own, true);
+  host.pluginData = `plugins/data/claude-envoy-${MARKET}`;
+  host.startsOwnServer = true;
+  host.files["home/.npmrc"] = `registry=${registry.url}/\nallow-remote=all\nupdate-notifier=false\n`;
+  host.files["market/.claude-plugin/marketplace.json"] = readFileSync(join(rig.root, ".claude-plugin/marketplace.json"), "utf8");
+  host.marketplace = { folder: join(host.root, "market"), name: MARKET, plugin: INSTALLED, updatesItself: update.by === "itself" };
+  if (update.by === "itself") host.environment = { ...host.environment, FORCE_AUTOUPDATE_PLUGINS: "1" };
+  reportsItsSessions(host, own);
+  const serversNow = (): Json[] =>
+    serversOf(host).map(({ pid, started, argv }) => ({ pid, started, script: argv.find((each) => each.endsWith("/envoy-channel.js")) ?? null, listens: serverStanding(pid)?.listens ?? [] }));
+  const log = join(host.root, "claude-debug.log");
+  const logLines = (): string[] => (existsSync(log) ? readFileSync(log, "utf8").split("\n") : []);
+  const about = (lines: readonly string[]): string[] =>
+    lines.filter((line) => /hooks modules? [^:]*(claude-envoy|kept|unchanged)|claude-envoy.*(start|load|updat|version)|auto-?update|reload|session\.start/i.test(line)).map((line) => line.slice(0, 260));
+  registry.release(OLDER, older, false);
+  await host.start();
+  if (!installedVersions(host).includes(OLDER)) throw new Refusal(`The older version is not installed: ${JSON.stringify(installedVersions(host))}`);
+  registry.release(NEWER, rig.plugin, !update.hasTheSameMod && modOf(older) === modOf(rig.plugin));
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const session = update.isAfterAClear ? await nextSessionThatHears(scenarios, host, own) : host.id;
+  const pluginNow = async (): Promise<string | null> => {
+    const [socket] = serverStandings(host).flatMap(({ listens }) => listens);
+    return socket === undefined ? null : pluginAt(socket);
+  };
+  const before = { servers: serversNow(), plugin: await pluginNow() };
+  if (before.servers.length !== 1 || before.plugin === null)
+    throw new Refusal(`The session has no server with a plugin before the update: ${JSON.stringify({ before, log: about(logLines()).slice(-12) })}`);
+  const asked = model.requests.length;
+  const switchesBefore = jsonl(readFileSync(join(own, SWITCHES), "utf8")).length;
+  const beganAt = Date.now();
+  const servers: Json[] = [];
+  let isOver = false;
+  const watching = (async (): Promise<void> => {
+    for (; !isOver; await Bun.sleep(500)) {
+      const now = serversNow();
+      if (JSON.stringify(now) !== JSON.stringify(servers.at(-1)?.now)) servers.push({ afterMs: Date.now() - beganAt, now });
+    }
+  })();
+  void watching.catch(() => undefined);
+  const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
+  const refusals: string[] = [];
+  const sent: Record<string, { words: string; at: number }> = {};
+  const ofAnAgent = async (name: string): Promise<string> => {
+    const words = tag(`${name}-of-an-agent`);
+    sent[`${name}, of an agent`] = { words, at: Date.now() };
+    await relay.publish(session, words);
+    return words;
+  };
+  const ofBoth = async (name: string): Promise<void> => {
+    const end = Date.now() + SHOWS_WITHIN_MS;
+    const agents = await ofAnAgent(name);
+    const persons = tag(`${name}-of-a-person`);
+    sent[`${name}, of a person`] = { words: persons, at: Date.now() };
+    await sentByAPerson(relay, { to: session, body: persons, end }, () => readBy(persons).length > 0, {
+      refused: (reason) => refusals.push(`${name}: ${reason}`),
+      taken: () => undefined,
+    });
+    await soon(() => readBy(agents).length > 0, Math.max(0, end - Date.now()));
+  };
+  const commands: Json[] = [];
+  const reloads: Json[] = [];
+  let updatedAt = 0;
+  let notice = "";
+  let linesAtTheReload = 0;
+  try {
+    if (update.by === "the-person")
+      for (const words of [
+        ["marketplace", "update", MARKET],
+        ["update", INSTALLED],
+      ])
+        commands.push(await inAnotherTerminal(scenarios, host, words));
+    if (!(await soon(() => installedVersions(host).includes(NEWER), update.by === "itself" ? UPDATES_ITSELF_WITHIN_MS : 5_000)))
+      throw new Refusal(`The newer version is not installed: ${JSON.stringify({ commands, installed: installedVersions(host), asked: registry.asked.slice(-12), log: about(logLines()).slice(-12) })}`);
+    updatedAt = Date.now();
+    await Bun.sleep(5_000);
+    notice = await host.file("output");
+    await host.capture("after-the-update");
+    await ofBoth("after-the-update");
+    await orRefuse("The terminal stays busy", async () => !(await isBusy(host)));
+    linesAtTheReload = logLines().length;
+    for (const command of ["/reload-plugins", "/reload-plugins --force"]) {
+      const typedAt = Date.now();
+      await host.prompt(command);
+      if (reloads.length === 0) {
+        await Bun.sleep(300);
+        await ofAnAgent("at-the-reload");
+      }
+      await Bun.sleep(20_000);
+      const screen = await host.file("output");
+      reloads.push({ command, afterMs: typedAt - beganAt, isRefused: /This reload changes MCP tools/.test(screen), isDone: /Reloaded: \d+ plugins?\b/.test(screen), hasErrors: /errors? during load|reload failed|did not load/i.test(screen) });
+      if (reloads.at(-1)!.isDone === true) break;
+    }
+    await host.capture("after-the-reload");
+    await ofBoth("after-the-reload");
+    await Bun.sleep(QUIET_MS);
+  } finally {
+    isOver = true;
+  }
+  await watching;
+  await host.capture("at-the-end");
+  // The question makes the asker the plugin of a server that has none, so it comes last.
+  const after = { servers: serversNow(), plugin: await pluginNow() };
+  const of = update.isAfterAClear ? scenarios.host(join(own, "the-next-session"), true, session, undefined, host.root) : host;
+  of.pluginData = host.pluginData;
+  const transcript = await of.stored("transcript");
+  const seen = {
+    which: updateName(update),
+    hasAnOlderBuild: older !== rig.plugin,
+    session,
+    commands,
+    updatedAfterMs: updatedAt - beganAt,
+    notice: notice.split("\n").filter((line) => /reload|plugin|update/i.test(line)).map((line) => line.trim().slice(0, 200)).slice(-6),
+    reloads,
+    events: jsonl(readFileSync(join(own, SWITCHES), "utf8")).slice(switchesBefore).map(({ hook_event_name, source, session_id }) => ({ hook_event_name, source, session_id })),
+    before,
+    after,
+    isServerTheSame: after.servers.length === 1 && before.servers[0]!.pid === after.servers[0]?.pid && before.servers[0]!.started === after.servers[0]?.started,
+    holder: after.plugin === null ? "none" : after.plugin === before.plugin ? "same" : "new",
+    servers,
+    asked: registry.asked,
+    logBefore: about(logLines().slice(0, linesAtTheReload)).slice(-15),
+    log: about(logLines().slice(linesAtTheReload)).slice(0, 40),
+    refusals: [...new Set(refusals)],
+    messages: Object.fromEntries(
+      Object.entries(sent).map(([name, { words, at }]) => [
+        name,
+        {
+          readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
+          rows: matching(transcript, session, words).length,
+          most: whatTheAgentHad(scenarios, words, asked),
+          isDone: relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
+        },
+      ])
+    ),
+  };
+  record(join(dir, "plugin-updated.jsonl"), { at: Date.now(), ...seen });
+  const said = JSON.stringify(seen);
+  for (const [name, { readAfterMs, rows, most, isDone }] of Object.entries(seen.messages)) {
+    assert(readAfterMs !== null && rows > 0, `A message never shows (${name}): ${said}`);
+    assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has a message twice (${name}): ${said}`);
+    assert(isDone, `A message shows and is never settled (${name}): ${said}`);
+  }
+  if (reloads.at(-1)?.isDone !== true || reloads.at(-1)?.hasErrors === true) throw new Refusal(`The terminal does not say that it reloaded its plugins: ${said}`);
+  if (!seen.log.some((line) => line.includes("claude-envoy")) || (!JSON.stringify(after.servers).includes(NEWER) && !seen.log.some((line) => line.includes("loaded")))) throw new Refusal(`Nothing of the newer version runs after the reload: ${said}`);
+}
+
+const updateName = ({ by, isAfterAClear, hasTheSameMod }: Update): string => `updated-by-${by}${hasTheSameMod ? "-with-the-same-mod" : ""}${isAfterAClear ? "-after-a-clear" : ""}`;
+
+export async function claudePluginUpdated(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
+  onlyInATerminal(isTerminal);
+  if (!["both", "the-person", "itself"].includes(UPDATED_BY)) throw new Refusal(`HOST_RECORDS_UPDATED_BY names no cases of this row: ${UPDATED_BY}`);
+  const updates: readonly Update[] = [false, true].flatMap((isAfterAClear) => [
+    { by: "the-person" as const, isAfterAClear, hasTheSameMod: false },
+    { by: "the-person" as const, isAfterAClear, hasTheSameMod: true },
+    { by: "itself" as const, isAfterAClear, hasTheSameMod: false },
+  ]);
+  await sideBySide(
+    updates
+      .filter(({ by }) => UPDATED_BY === "both" || by === UPDATED_BY)
+      .map((update) => async () => {
+        const releases = mkdtempSync(join(tmpdir(), "hr-releases-"));
+        const registry = ownRegistry(releases);
+        try {
+          await pluginUpdated(scenarios, dir, update, join(dir, updateName(update)), registry);
+        } finally {
+          registry.stop();
+          rmSync(releases, { recursive: true, force: true });
+        }
+      }),
+    2
+  );
 }
 
 const SLEEPS_MS = 12_000;
