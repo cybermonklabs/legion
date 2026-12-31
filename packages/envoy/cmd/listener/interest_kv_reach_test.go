@@ -72,26 +72,26 @@ type afterLeaderReadKV struct {
 	natsgo.KeyValue
 	leader bus.KeyValue
 	key    string
-	armed  *atomic.Bool
+	left   *atomic.Int32
 	after  func()
 }
 
 func (kv afterLeaderReadKV) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
 	entry, err := kv.leader.NewestFromLeader(ctx, key)
-	if key == kv.key && kv.armed.CompareAndSwap(true, false) {
+	if key == kv.key && kv.left.Add(-1) == 0 {
 		kv.after()
 	}
 	return entry, err
 }
 
-func runAfterLeaderRead(t *testing.T, registry *store.Registry, sessionID string, after func()) {
+func runAfterLeaderRead(t *testing.T, registry *store.Registry, sessionID string, nth int32, after func()) {
 	t.Helper()
-	armed := &atomic.Bool{}
-	armed.Store(true)
+	left := &atomic.Int32{}
+	left.Store(nth)
 	var base bus.KeyValue
 	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
 		base = current
-		return bus.NewKeyValue(afterLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: sessionID, armed: armed, after: after}, current.WatchHandle(), current.Streams())
+		return bus.NewKeyValue(afterLeaderReadKV{KeyValue: current.Legacy(), leader: current, key: sessionID, left: left, after: after}, current.WatchHandle(), current.Streams())
 	})
 	t.Cleanup(func() {
 		swapRegistryInterestHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })

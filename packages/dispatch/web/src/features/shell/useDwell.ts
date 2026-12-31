@@ -128,13 +128,7 @@ export function useDwell({ enabled, resetKey, shouldDwell, onDwell }: DwellOptio
       cancel(element);
     };
     attach.current = { start, stop };
-    for (const element of elements.current) {
-      if (!element.isConnected) {
-        elements.current.delete(element);
-        continue;
-      }
-      start(element);
-    }
+    for (const element of elements.current) start(element);
     return () => {
       active = false;
       attach.current = undefined;

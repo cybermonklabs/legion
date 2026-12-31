@@ -196,3 +196,39 @@ func requireAskAttributesInStep(t *testing.T, markdown, blockID string, ask mode
 		}
 	}
 }
+
+func TestARebuildBesideAnotherBuildAnswersDocumentLiveAndKeepsTheStoredUpdates(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	document := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Rebuilding during a deploy", "Context\n").PrimaryArtifactID
+	testserver.AwaitSettled(t, f.Database, document)
+	testserver.MakeDocumentUnloadable(t, f, document)
+	if _, err := f.Database.Pool.Exec(context.Background(), `
+		insert into server_processes (instance, commit, schema_version, schema_creatable, heartbeat_at, owner_lock_protocol)
+		values (gen_random_uuid(), 'another-build', $1, $2, now() + interval '1 hour', $3)
+	`, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol); err != nil {
+		t.Fatalf("register a process of another build: %v", err)
+	}
+	stored := storedUpdatesOf(t, f, document)
+
+	refused := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/artifacts/"+document+"/rebuild", map[string]any{}, "alice")
+	if refused.Code != http.StatusConflict {
+		t.Fatalf("rebuild beside another build: status=%d body=%s", refused.Code, refused.Body.String())
+	}
+	apitest.WantCode(t, refused, "DOCUMENT_LIVE")
+	if after := storedUpdatesOf(t, f, document); after != stored {
+		t.Fatalf("the refused rebuild left the stored updates %s, want %s", after, stored)
+	}
+}
+
+func storedUpdatesOf(t *testing.T, f testserver.RepairFixture, document string) string {
+	t.Helper()
+	var stored string
+	if err := f.Database.Pool.QueryRow(context.Background(), `
+		select coalesce(string_agg(version::text || ':' || encode(update, 'hex'), ',' order by version), '')
+		from doc_updates where artifact_id = $1
+	`, document).Scan(&stored); err != nil {
+		t.Fatalf("read the notes' stored updates: %v", err)
+	}
+	return stored
+}

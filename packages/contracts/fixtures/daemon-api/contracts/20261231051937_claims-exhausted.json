@@ -1,0 +1,83 @@
+{
+  "answers": [
+    {
+      "answer": "agent-action",
+      "addValues": {
+        "state": [
+          "exhausted"
+        ]
+      }
+    },
+    {
+      "answer": "issue-record",
+      "addValues": {
+        "claims.*.claim.state": [
+          "exhausted"
+        ],
+        "workers.*.claim.state": [
+          "exhausted"
+        ]
+      }
+    },
+    {
+      "answer": "state",
+      "addValues": {
+        "issues.*.claims.*.claim.state": [
+          "exhausted"
+        ],
+        "issues.*.workers.*.claim.state": [
+          "exhausted"
+        ],
+        "projectRelease.result.claims.*.ended": [
+          "exhausted"
+        ]
+      }
+    }
+  ],
+  "routes": [],
+  "answerRows": [],
+  "enumeratedRows": [
+    {
+      "answer": "state",
+      "keyPath": "issues.*.workers.*.claim.state",
+      "values": [
+        "exhausted"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "workers.*.claim.state",
+      "values": [
+        "exhausted"
+      ]
+    },
+    {
+      "answer": "agent-action",
+      "keyPath": "state",
+      "values": [
+        "exhausted"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "issues.*.claims.*.claim.state",
+      "values": [
+        "exhausted"
+      ]
+    },
+    {
+      "answer": "issue-record",
+      "keyPath": "claims.*.claim.state",
+      "values": [
+        "exhausted"
+      ]
+    },
+    {
+      "answer": "state",
+      "keyPath": "projectRelease.result.claims.*.ended",
+      "values": [
+        "exhausted"
+      ]
+    }
+  ]
+}

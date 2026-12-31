@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `merge-window` conflict worker no longer waits for minutes on a connection that GitHub leaves without an answer: it opens a new one after 5 seconds, three at most. Before, one such connection could hold every comparison of a pass until its deadline, and the checks then said "Not judged".
+time: 2026-12-31T13:33:27Z
+custom:
+  Issue: INFRA-10216

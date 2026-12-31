@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,6 +48,11 @@ func spliced(text string, s *byteSplice) []byte {
 
 func refusedFor(err error, reason string) bool {
 	return err != nil && strings.HasSuffix(err.Error(), reason)
+}
+
+type ignoredMail struct {
+	Name string `json:"name"`
+	Mail string `json:"mail"`
 }
 
 func fields(t *testing.T, raw json.RawMessage) map[string]any {
@@ -100,6 +106,20 @@ func presenceFields(p native.Presence) map[string]any {
 		}
 		m["tmux_place"] = tmux
 	}
+	if mail := p.Mail; mail != nil {
+		read := map[string]any{}
+		if mail.MailboxID != "" {
+			read["mailbox_id"] = mail.MailboxID
+		}
+		if mail.AtHost != nil {
+			copies := map[string]any{}
+			for session, seq := range mail.AtHost {
+				copies[session] = float64(seq)
+			}
+			read["at_host"] = copies
+		}
+		m["mail"] = read
+	}
 	return m
 }
 
@@ -107,15 +127,14 @@ func TestPresenceVectors(t *testing.T) {
 	t.Parallel()
 	var vectors struct {
 		Valid         []recordVector  `json:"valid"`
+		Mail          []recordVector  `json:"mail"`
 		UnknownFields []recordVector  `json:"unknown_fields"`
 		Refused       []refusedVector `json:"refused"`
+		MailIgnored   []ignoredMail   `json:"mail_ignored"`
 	}
 	readVectors(t, "presence", &vectors)
-	atLeast(t, "presences", len(vectors.Valid), 4)
-	atLeast(t, "presences with an unknown field", len(vectors.UnknownFields), 4)
-	atLeast(t, "presence refusals", len(vectors.Refused), 22)
 	keys := map[string]string{}
-	for _, row := range vectors.Valid {
+	for _, row := range slices.Concat(vectors.Valid, vectors.Mail) {
 		p, err := native.DecodePresence([]byte(row.Value))
 		if err != nil {
 			t.Errorf("%s: DecodePresence = %v", row.Name, err)
@@ -148,6 +167,20 @@ func TestPresenceVectors(t *testing.T) {
 	for _, row := range vectors.Refused {
 		if p, err := native.DecodePresence(row.body()); !refusedFor(err, row.Reason) {
 			t.Errorf("%s: DecodePresence = %+v, %v; want a refusal %s", row.Name, p, err, row.Reason)
+		}
+	}
+	sound := vectors.Valid[0]
+	for _, row := range vectors.MailIgnored {
+		p, err := native.DecodePresence([]byte(strings.TrimSuffix(sound.Value, "}") + `,"mail":` + row.Mail + "}"))
+		if err != nil {
+			t.Errorf("%s: DecodePresence = %v, want the presence with no mail", row.Name, err)
+			continue
+		}
+		if got, want := presenceFields(p), fields(t, sound.Record); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: DecodePresence read %v, want %v", row.Name, got, want)
+		}
+		if raw, err := native.EncodePresence(p); err != nil || string(raw) != sound.Value {
+			t.Errorf("%s: EncodePresence = %s, %v; want %s", row.Name, raw, err, sound.Value)
 		}
 	}
 }

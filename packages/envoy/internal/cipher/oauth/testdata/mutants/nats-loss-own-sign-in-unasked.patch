@@ -3,9 +3,9 @@
 # must fail: TestALimitedMembersOwnSignInGivesNoToken
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -384,7 +384,7 @@
- 		p.writeError(ctx, w, request, err)
- 		return
+@@ -405,7 +405,7 @@
+ 			return
+ 		}
  	}
 -	limited := p.limitedSignIn(ctx, subjectTokenType, decided)
 +	limited := false

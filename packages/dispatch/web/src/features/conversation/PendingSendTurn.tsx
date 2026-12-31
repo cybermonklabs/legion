@@ -6,6 +6,7 @@ import { ROW_MARKER } from "../../components/row-marker";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   dangerText,
+  pressClearance,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
@@ -60,7 +61,9 @@ export function PendingSendStatus({
   sends: Pick<SessionSends, "discard" | "retry" | "stop">;
 }): ReactNode {
   return (
-    <div className="flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1">
+    <div
+      className={`flex max-w-[80%] flex-wrap items-center justify-end gap-x-3 gap-y-1 ${pressClearance}`}
+    >
       {held.status === "refused" ? (
         <>
           <p className={`text-sm ${dangerText}`} data-testid="agent-send-error">

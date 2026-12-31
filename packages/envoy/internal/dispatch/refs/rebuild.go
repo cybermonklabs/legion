@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
@@ -495,17 +494,16 @@ func QueueSettleOwed(b *store.WriteBatch, source Owed) {
 		source.Queue.settleOwedStatement(), source.Kind, source.ID, source.EnqueuedAt)
 }
 
-func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origins) (bool, error) {
+func ReindexOwed(ctx context.Context, begin func(context.Context) (pgx.Tx, error), source Owed, origins text.Origins) (bool, error) {
 	if !source.reindexable() {
 		return false, fmt.Errorf("re-index %s %s: a %s row of %s names no text of its own",
 			source.Kind, source.ID, source.Kind, source.Queue.table)
 	}
-	schema := pmdoc.ServedSchema()
 	read, err := sourceRead(source.Kind, source.ID)
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -524,10 +522,6 @@ func ReindexOwed(ctx context.Context, pool Pool, source Owed, origins text.Origi
 	plan, err := planReindex(ctx, tx, source.Kind, source.ID, body, origins, author, writtenAt, found)
 	if err != nil {
 		return false, err
-	}
-	reindexPlanned()
-	if pmdoc.ServedSchema() != schema {
-		return false, nil
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		QueueSettleOwed(b, source)
@@ -607,12 +601,7 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 	p.replacement.Queue(b)
 }
 
-// ErrSchemaOvertaken answers a re-index that a block schema install overtook after it planned: it
-// wrote nothing, and its source is left for the next pass to re-index under the installed schema.
-var ErrSchemaOvertaken = errors.New("refs: a block schema install overtook the re-index, which wrote nothing")
-
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
-	schema := pmdoc.ServedSchema()
+func ReindexScopeSource(ctx context.Context, pool store.Queryer, begin func(context.Context) (pgx.Tx, error), kind, id string, origins text.Origins) (bool, error) {
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
 	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
 		return false, err
@@ -621,7 +610,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil {
 		return false, err
 	}
-	tx, err := pool.Begin(ctx)
+	tx, err := begin(ctx)
 	if err != nil {
 		return false, err
 	}
@@ -639,10 +628,6 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {
 		return false, err
-	}
-	reindexPlanned()
-	if pmdoc.ServedSchema() != schema {
-		return false, ErrSchemaOvertaken
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		plan.queue(b)

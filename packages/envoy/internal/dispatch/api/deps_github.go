@@ -44,7 +44,7 @@ func newGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDep
 	var client, resultsGitHub *githubapp.Client
 	var err error
 	if input.ResultsGitHubTokenSource != nil {
-		if err := RefuseMixedGitHubCredentials(input.App, input.ResultsGitHubTokenSource); err != nil {
+		if err := RefuseMixedGitHubCredentials(input.App, true); err != nil {
 			return core.GithubDeps{}, err
 		}
 		resultsGitHub, err = githubapp.NewRepositoryReader(input.GitHubAPIBase, input.ResultsGitHubTokenSource, options...)
@@ -61,13 +61,11 @@ func newGitHubDeps(input GitHubDepsInput, database *store.Store) (core.GithubDep
 	return core.GithubDeps{GitHub: client, ResultsGitHub: resultsGitHub, GitHubConnections: connections, GitHubOAuth: input.GitHubOAuth}, nil
 }
 
-// ErrMixedGitHubCredentials refuses the results-only reader beside a GitHub App private key.
-var ErrMixedGitHubCredentials = errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
-
-// RefuseMixedGitHubCredentials keeps the results-only token out of the App client's jobs.
-func RefuseMixedGitHubCredentials(app *auth.AppConfig, source githubapp.RepositoryTokenSource) error {
-	if source != nil && app != nil && app.PEM != "" {
-		return ErrMixedGitHubCredentials
+// RefuseMixedGitHubCredentials refuses the results-only reader beside a GitHub App private key,
+// which keeps the reader's token out of the App client's jobs.
+func RefuseMixedGitHubCredentials(app *auth.AppConfig, reader bool) error {
+	if reader && app != nil && app.PEM != "" {
+		return errors.New("DISPATCH_GITHUB_READ_BROKER_PROFILE cannot be used with a GitHub App private key")
 	}
 	return nil
 }
