@@ -65,6 +65,7 @@ import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
   type AnswerPick,
   type AnswerWords,
+  answerDraft,
   clearAnswerDraft,
   clearAnswerQuestionBack,
   dropAnswerDraft,
@@ -552,11 +553,14 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press, focus) => {
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (drawnFor(press)) {
-        setQuestionChoice(false);
-        setBackLanded(true);
+      const held = drawnFor(press) ? words.read() : answerDraft(press.ask.id);
+      if (held.trim() === press.text.trim()) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (drawnFor(press)) {
+          setQuestionChoice(false);
+          setBackLanded(true);
+        }
       }
       const drawn = pressWriteOut(focus);
       void readWithinBound(
