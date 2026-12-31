@@ -2351,15 +2351,17 @@ A server that still runs that file does not restart.
 To go back to a file without a step, unset `accountLayout` and `dropSharedAuthConf` in one deploy.
 `<name>-config` gets the file before the first server restarts.
 
-**After a deploy whose process was killed,** Pulumi's record may not hold what that deploy wrote.
-A deploy of the earlier file then changes nothing and still passes.
+**After a deploy that was cancelled or killed** while the servers restarted, Pulumi's record still holds the earlier file.
+A deploy of the earlier file then passes and leaves the servers on the later one.
 So go back in three steps:
 
 1. Run `pulumi cancel` if the stack is still locked.
-   A state in a bucket stays locked.
-2. Run `pulumi refresh --target <URN of the StatefulSet>`.
+   A killed process leaves a state in a bucket locked.
+2. Run `pulumi refresh --target <URN of the StatefulSet>`; `pulumi stack --show-urns` lists it.
    A refresh of the whole stack also takes in every other difference, in the middle of a repair.
 3. Deploy the earlier file.
+
+A deploy that timed out needs neither: Pulumi has recorded what it wrote.
 
 **Old ConfigMaps stay.** Nothing deletes a `<name>-config-<hash>`, because a server that needs it could not start.
 Delete one by hand when no pod and no ControllerRevision of the StatefulSet names it.
