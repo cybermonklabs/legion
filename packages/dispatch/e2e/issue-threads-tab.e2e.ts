@@ -620,7 +620,7 @@ test("the Threads tab draws 20 threads at a time with a control that names no co
     await expect(row(page, nth(newest, 20))).toBeAttached();
     await list(page).getByRole("button", { exact: true, name: "Show more" }).click();
     await expect(rows).toHaveCount(45);
-    await expect(list(page).getByRole("button", { name: /^Show more/u })).toHaveCount(0);
+    await expect(list(page).locator("[data-issue-threads-more]")).toHaveCount(0);
   } finally {
     await alice.close();
   }
