@@ -51,7 +51,7 @@ import { withoutEllipsis } from "../../components/tooltips";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { liveTextQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -2628,6 +2628,7 @@ const rebuiltReport: ArtifactRebuildReport = {
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -2661,7 +2662,7 @@ test("Rebuild keeps its focus until the rebuilt document is read and hands it on
         try {
           const scope = within(view.container);
           const rebuild = await scope.findByRole("button", {
-            name: "Rebuild from the latest version",
+            name: "Rebuild this document",
           });
           rebuild.focus();
           await user.keyboard("{Enter}");

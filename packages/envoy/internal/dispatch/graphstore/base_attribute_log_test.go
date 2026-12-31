@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -50,7 +51,7 @@ func TestABaseAttributeThatMovesIsStatedInTheLog(t *testing.T) {
 	if row != VisibilityAuthor {
 		t.Fatalf("the row's visibility reads %q after the second write, want %q", row, VisibilityAuthor)
 	}
-	value, held, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeVisibility)
+	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeVisibility)
 	if err != nil {
 		t.Fatalf("read the node's visibility out of the log: %v", err)
 	}
@@ -105,7 +106,7 @@ func TestAWriteThatWaitedOnANodeStatesTheStateItMoved(t *testing.T) {
 	if row != StateLive {
 		t.Fatalf("the row's state reads %q after the second write committed, want %q", row, StateLive)
 	}
-	value, held, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+	value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
 	if err != nil {
 		t.Fatalf("read the node's state out of the log: %v", err)
 	}
