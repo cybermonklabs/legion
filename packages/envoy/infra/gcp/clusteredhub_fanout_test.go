@@ -25,8 +25,10 @@ func fanoutDenies() []string {
 	return denies
 }
 
-// usersOfEachInput are a hub's users by the input that chooses their kind. The user of permissions
-// publishes every subject but those that each step refuses to it for another reason than fan-out.
+// usersOfEachInput are a hub's users by the input that chooses their kind. The first user of permissions
+// publishes every subject but those that each step refuses to it for another reason than fan-out. The
+// second one has the rules of the login that moves a leader, which repairs a hub, and no deny: a step that
+// refused it would take that login from the hub.
 func usersOfEachInput(t *testing.T) map[string][]gcp.NATSUserArgs {
 	t.Helper()
 	user := func(name string, choose func(u *gcp.NATSUserArgs)) gcp.NATSUserArgs {
@@ -44,13 +46,19 @@ func usersOfEachInput(t *testing.T) map[string][]gcp.NATSUserArgs {
 		"dispatchMachineId": {user("static-dispatch", func(u *gcp.NATSUserArgs) { u.DispatchMachineID = pulumi.StringRef(u.Name) })},
 		"daemon":            {user("static-daemon", func(u *gcp.NATSUserArgs) { u.Daemon = true })},
 		"clickHouse":        {user("static-clickhouse", func(u *gcp.NATSUserArgs) { u.ClickHouse = true })},
-		"permissions": {user("static-everything", func(u *gcp.NATSUserArgs) {
-			u.Permissions = &gcp.PermissionsArgs{
-				Publish: nats.RulesArgs{Allow: []string{">"}, Deny: append(core.RequiredDenySubjects(),
-					bus.CatchupSessionSubjects, "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")},
-				Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
-			}
-		})},
+		"permissions": {
+			user("static-everything", func(u *gcp.NATSUserArgs) {
+				u.Permissions = &gcp.PermissionsArgs{
+					Publish: nats.RulesArgs{Allow: []string{">"}, Deny: append(core.RequiredDenySubjects(),
+						bus.CatchupSessionSubjects, "$JS.API.CONSUMER.CREATE.*", "$JS.API.CONSUMER.DURABLE.CREATE.>")},
+					Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
+				}
+			}),
+			user("static-step-down", func(u *gcp.NATSUserArgs) {
+				rules := natsgrant.StepDown()
+				u.Permissions = &gcp.PermissionsArgs{Publish: nats.RulesArgs{Allow: rules.Publish}, Subscribe: nats.RulesArgs{Allow: rules.Subscribe}}
+			}),
+		},
 	}
 }
 
@@ -115,6 +123,7 @@ func TestNoStaticUserReachesFanout(t *testing.T) {
 			requireInputError(t, err, "accountLayout")
 			require.ErrorContains(t, err, "fanout-static-user: CLIENTS: static/static-everything: ")
 			require.ErrorContains(t, err, "staticPublishDeny")
+			require.NotContains(t, err.Error(), "static-step-down")
 		})
 		t.Run(string(step)+"/clickHouse", func(t *testing.T) {
 			t.Parallel()

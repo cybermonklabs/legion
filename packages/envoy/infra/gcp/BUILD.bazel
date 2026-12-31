@@ -478,11 +478,28 @@ go_control_run_test(
 )
 
 # keep
+go_control_run_test(
+    name = "control_step_down_refused",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoStaticUserReachesFanout",
+    library = "//packages/envoy/natsgrant",
+    message = "fanout-static-user: CLIENTS: static/static-step-down: a static user may change what fan-out keeps",
+    patch = "faults/step-down-refused.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":gcp_control_test",
+)
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
     timeout = "short",
     patches = glob(["faults/*.patch"]),
     roots = ["packages/envoy/infra/gcp/faults/"],
-    runs = [":control_static_user_without_denies"],
+    runs = [
+        ":control_static_user_without_denies",
+        ":control_step_down_refused",
+    ],
 )
