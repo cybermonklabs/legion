@@ -332,6 +332,49 @@ func TestAReversalWhoseCallerLeftStopsAtItsConflict(t *testing.T) {
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Published chart")
 }
 
+func TestAWriteWhoseSignInEndsBetweenItsAttemptsStoresNothing(t *testing.T) {
+	t.Parallel()
+	for _, signsOut := range []bool{true, false} {
+		t.Run(fmt.Sprintf("signs out: %t", signsOut), func(t *testing.T) {
+			t.Parallel()
+			pair := testserver.NewCheckPair(t, 0)
+			pair.CreateSpec(t)
+			(*api.ServerConflictHookForTest(pair.B.Served)) = &core.WriteConflictHookForTest{}
+			claimed := apitest.CountRows(t, pair.Database, keysClaimed)
+			attempts := refuseOneCommit(t, pair.B.Served, lockedTitle.method+" "+lockedTitle.path, func() {
+				if signsOut {
+					pair.A.SignOut(t)
+				}
+				pair.B.Clock.Advance(apitest.RevokedWithin)
+			})
+
+			answered := apitest.ServedBy(pair.B.Handler, lockedTitle.request(pair.Cookie))
+
+			ran := attempts()
+			if len(ran) != 2 {
+				t.Fatalf("the write ran %d times, want 2: %+v", len(ran), ran)
+			}
+			stored := apitest.CountRows(t, pair.Database, lockedTitle.stored)
+			if !signsOut {
+				if answered.Code != lockedTitle.status || stored != 1 {
+					t.Errorf("the live sign-in's write was answered %d %s with %d stored, want %d and one", answered.Code, answered.Body, stored, lockedTitle.status)
+				}
+				return
+			}
+			if ran[1].WritingTransactions != 0 {
+				t.Errorf("the second attempt opened %d writing transactions, want none after the sign-in ended", ran[1].WritingTransactions)
+			}
+			if stored != 0 {
+				t.Errorf("the ended sign-in's write is stored %d times, want none", stored)
+			}
+			if after := apitest.CountRows(t, pair.Database, keysClaimed); after != claimed {
+				t.Errorf("the refused write left %d keys claimed, want none", after-claimed)
+			}
+			requireAnsweredAsANewRequest(t, answered, apitest.ServedBy(pair.B.Handler, lockedTitle.request(pair.Cookie)), http.StatusUnauthorized, "NO_IDENTITY")
+		})
+	}
+}
+
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAnAnswerThatWasRolledBackCountsNoDismissal(t *testing.T) {
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
