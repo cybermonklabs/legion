@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -35,7 +35,7 @@ func requireReferenceRowsHold(t *testing.T, route string, status int, body []byt
 		t.Fatalf("GET %s: %d %s, want 200", route, status, body)
 	}
 	if !strings.HasSuffix(route, "/reference-rows") {
-		if count := apitest.DecodeAnswer[api.ReferencedByCountV2ForTest](t, body).Count; count != len(want) {
+		if count := apitest.DecodeAnswer[graph.ReferencedByCountV2ForTest](t, body).Count; count != len(want) {
 			t.Fatalf("GET %s answers %s, want a count of %d", route, body, len(want))
 		}
 		return

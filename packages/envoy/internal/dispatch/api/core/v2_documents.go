@@ -373,3 +373,7 @@ func formUploadInput(body JsonArtifactUpload, file *UploadFile) (artifactUploadI
 		file:         true,
 	}, nil
 }
+
+func V2DocumentIDs() *IdRoute {
+	return &IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound}
+}
