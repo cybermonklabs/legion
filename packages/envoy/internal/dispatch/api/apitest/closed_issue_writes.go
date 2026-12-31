@@ -42,7 +42,7 @@ func ClosedIssueListenerOn(t *testing.T, now func() time.Time) (*httptest.Server
 
 func CloseIssue(t *testing.T, handler http.Handler, key string) {
 	t.Helper()
-	closed := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]string{"status": "done"}, "alice")
+	closed := DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]string{"status": "done"}, "alice")
 	if closed.Code != http.StatusOK || !strings.Contains(closed.Body.String(), `"status":"done"`) {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
