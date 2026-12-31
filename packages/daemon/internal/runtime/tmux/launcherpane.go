@@ -43,10 +43,14 @@ func launcherShellCommand(c shimCommand, loc runtime.Locator, role claim.Role, s
 
 // agentRun is the order that starts the agent program in the launcher of a pane.
 func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, workDir, providerEnvDir string) (shimwire.LauncherStart, error) {
-	// The launcher makes the agent's files through no symlink, and state_dir may lie behind one.
+	// The launcher reads and makes the agent's files through no symlink, and state_dir may lie behind one.
 	root, err := filepath.EvalSymlinks(host.StateDir)
 	if err != nil {
 		return shimwire.LauncherStart{}, fmt.Errorf("locate the state of the agent: %w", err)
+	}
+	prompt, err := filepath.Rel(host.StateDir, promptFile)
+	if err != nil {
+		return shimwire.LauncherStart{}, fmt.Errorf("locate the text of the role: %w", err)
 	}
 	state, err := makeClaudeConfigDir(root, spec.Claim, host.Modes)
 	if err != nil {
@@ -56,7 +60,7 @@ func (l claudeLauncher) agentRun(spec runtime.SpawnSpec, host Host, promptFile, 
 	order := &shimwire.LauncherAgentOrder{
 		Program: spec.AgentProgram, Issue: spec.Issue, Role: string(spec.Role), RoleType: cmp.Or(spec.RoleType, string(spec.Role)),
 		Directory: workDir, Conversation: spec.ResumeSession, Executable: l.launch.Binary, Model: spec.Model,
-		RoleTextFile: promptFile, PluginDirs: []string{l.launch.PluginDir}, SkillInstaller: l.launch.SkillInstaller,
+		RoleTextFile: filepath.Join(root, prompt), PluginDirs: []string{l.launch.PluginDir}, SkillInstaller: l.launch.SkillInstaller,
 		ProviderEnvDir: providerEnvDir, NewTries: launcherconn.AgentNewTries,
 	}
 	servers := claudelaunch.MCPServers(l.launch.Bun, l.launch.PluginDir, configDir)
