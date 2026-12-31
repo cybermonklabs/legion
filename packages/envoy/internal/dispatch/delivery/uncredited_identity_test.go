@@ -391,7 +391,11 @@ func TestAnAnswerThatARowRefusesIsNotReadInEveryPass(t *testing.T) {
 				issue := seedHeadIssue(t, ctx, pool, 3)
 				now := time.Now()
 				storeParentRow(t, ctx, pool, 74, stored, issue, now.Add(-2*time.Hour))
+				// A repository's own row holds its own url, as GitHub's answer below names it. A row whose
+				// url names another repository's pull request is a legacy row, which the head pass reads
+				// through that url (readPullRequestHead's foreignURL), not as this repository's own.
 				if _, err := pool.Exec(ctx, `update pull_request_heads set state = $1, attribution_rule = 18, repo = $3, read_via = nullif($4, ''),
+					url = case when $4 = '' then 'https://github.com/' || $3 || '/pull/74' else url end,
 					checked_at = case when not $2 then checked_at end where number = 74`, tc.state, tc.unread, kind.repo, kind.readVia); err != nil {
 					t.Fatal(err)
 				}
