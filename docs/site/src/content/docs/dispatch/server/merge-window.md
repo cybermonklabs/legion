@@ -27,6 +27,11 @@ The end of a limit changes the window's input (`RunningHolderLimits.Apply`), so 
 Passes are scheduled by the evaluator's interval (`PassInterval`), not at the end of a limit: a pass that waits for the evaluator's lease, or for a GitHub token after a backoff, judges later, and the hold lasts until that pass.
 The value is read at boot, so a new value takes effect at the evaluator's first pass after the restart that reads it.
 
+Outside the merge queue, a pull request is not ready where a required check that counts for readiness was read at its head and has not passed.
+Unless it is a running holder, it then holds nothing by its rank, also while GitHub's conflict result, its state or its reviews are unread.
+This is on purpose: none of those three unread facts makes another pull request wait for it.
+The approval check is no such check: where it alone has not passed, an unread state still makes others wait.
+
 `DISPATCH_MERGE_WINDOW_APPROVAL_CHECK` and `DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID` name the deployment's approval check: the name of a check run, and the GitHub App, by its id, whose run of it counts.
 
 Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:

@@ -21,10 +21,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -1878,7 +1878,7 @@ var ErrIssueClosed error = Errorf(apicode.IssueClosed, "issue is closed")
 // refuseClosed is the one place the writes that take the owner's lock through ownerStatus refuse
 // a closed owner: the locked checks (requireOpenOwnerStatus, lockCommentOwner, lockedComment) and
 // the pooled pre-check a comment with mentions and an upload make before their transaction opens
-// (refuseOwnerBeforeResolving) all decide here. It is not every closed-issue refusal the API
+// (refuseOwnerBeforeLocking) all decide here. It is not every closed-issue refusal the API
 // makes: closedWrite names the writes that decide for themselves. open is what the owner's row
 // read (ownerStatus, issueStatus): an issue is open until it closed, and a project document
 // always is.
