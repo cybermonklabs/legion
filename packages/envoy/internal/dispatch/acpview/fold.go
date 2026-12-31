@@ -548,9 +548,7 @@ func (f *fold) endTurn(l line, stopped bool) {
 			continue
 		}
 		delete(f.calls, id)
-		if c.shown != 0 {
-			f.done = append(f.done, c)
-		}
+		f.done = append(f.done, c)
 	}
 }
 

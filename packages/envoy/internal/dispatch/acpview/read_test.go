@@ -38,16 +38,14 @@ func (l *launcher) counted() (reads, dials int) {
 	return l.reads, l.dials
 }
 
-func longTurn(t *testing.T) *launcher {
+func longTurn(t *testing.T, held ...string) *launcher {
 	t.Helper()
 	l := startLauncher(t)
 	l.partBytes = 1000
 	l.say(programSession, turnStarted("t1"), person("d1", "Before."), turnEnded("t1", "end_turn"),
-		turnStarted("t2"), said("m1", "I run it."), asked("make"),
-		`{"sessionUpdate":"plan","entries":[{"content":"Make it","priority":"high","status":"in_progress"}]}`,
-		`{"sessionUpdate":"subagent_update","sessionId":"counter","title":"Counter","state":{"state":"running"}}`,
-		`{"sessionUpdate":"usage_update","used":50000,"size":200000}`)
-	l.state = slices.Clone(l.lines[6:])
+		turnStarted("t2"), said("m1", "I run it."), asked("make"))
+	l.say(programSession, held...)
+	l.state = slices.Clone(l.lines[len(l.lines)-len(held):])
 	for i := range 30 {
 		l.say(programSession, printed("make", fmt.Sprintf("%d %s\n", i, strings.Repeat("x", 300))))
 	}
@@ -178,12 +176,17 @@ func TestLinesThatComeWhileALongTurnIsRead(t *testing.T) {
 
 func TestTheLauncherDropsLinesWhileALongTurnIsRead(t *testing.T) {
 	t.Parallel()
-	control := longTurn(t)
+	held := []string{
+		`{"sessionUpdate":"plan","entries":[{"content":"Make it","priority":"high","status":"in_progress"}]}`,
+		`{"sessionUpdate":"subagent_update","sessionId":"counter","title":"Counter","state":{"state":"running"}}`,
+		`{"sessionUpdate":"usage_update","used":50000,"size":200000}`,
+	}
+	control := longTurn(t, held...)
 	watch(t, shortSource(t, control)).replay()
 	reads, _ := control.counted()
 	ended := 0
 	for at := 1; at <= reads; at++ {
-		l := longTurn(t)
+		l := longTurn(t, held...)
 		l.onRead(func(read int) {
 			if read == at {
 				l.drop(9)
@@ -429,9 +432,6 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call))
 				count()
 			}
-			for i := range row.calls {
-				add(printed(fmt.Sprint("c", i), strings.Repeat(row.letter, row.letters)))
-			}
 			withRow, text, forgotten := 0, 0, 0
 			for _, c := range f.calls {
 				said := len(c.output) + len(c.args) + c.streamed.text.Len()
@@ -538,6 +538,39 @@ func TestAnOpenViewForgetsOldRows(t *testing.T) {
 	viewer.waitFor("the last message", shown, func() bool { return strings.Contains(shown.text(), "Message 199.") })
 	if rows := kept(); rows > 2 {
 		t.Errorf("after the new messages the view keeps %d rows for pages of one", rows)
+	}
+}
+
+func TestCallsThatPrintAgainAfterTheViewForgotThemStayWithinTheirLimit(t *testing.T) {
+	t.Parallel()
+	f := newFold(logID{name: "log-1", root: programSession, start: logStart}, programSession, 1, true)
+	number := 0
+	add := func(update string) {
+		number++
+		l, ok := readLine(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":%s,"_meta":{"dev.theorem.legion/line":%d,"dev.theorem.legion/at":1}}`, programSession, update, number)))
+		if !ok {
+			t.Fatalf("a line that does not read: %s", update)
+		}
+		f.add(l)
+		f.forget(5)
+	}
+	add(turnStarted("t1"))
+	for i := range 200 {
+		add(asked(fmt.Sprint("c", i)))
+		add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":"c%d","status":"completed"}`, i))
+	}
+	for i := range 60 {
+		add(person(fmt.Sprint("d", i), "And this."))
+	}
+	for i := range 200 {
+		add(printed(fmt.Sprint("c", i), strings.Repeat("x", 7000)))
+	}
+	kept := 0
+	for _, c := range f.calls {
+		kept += len(c.output) + c.streamed.text.Len()
+	}
+	if len(f.calls) != 200 || kept == 0 || kept > 512<<10 {
+		t.Errorf("the view keeps %d bytes of %d calls that no page shows", kept, len(f.calls))
 	}
 }
 
