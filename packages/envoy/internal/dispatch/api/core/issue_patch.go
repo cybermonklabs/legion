@@ -455,7 +455,9 @@ func (s *Server) writeIssueAttempt(ctx context.Context, call IssueWriteCall) (_ 
 			if call.closeRetry.ctx != nil {
 				settleCtx = ctx
 			}
-			s.SettleIssueBeforeClose(settleCtx, key)
+			if err := s.SettleIssueBeforeClose(settleCtx, key); err != nil {
+				return IssueWriteResult{}, err
+			}
 		}
 	}
 	facts := newGitHubFacts()
@@ -507,7 +509,9 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	}
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
-		s.SettleIssueBeforeClose(call.Outliving, call.Key)
+		if err := s.SettleIssueBeforeClose(call.Outliving, call.Key); err != nil {
+			return nil, err
+		}
 		if s.AfterCloseSettlement != nil {
 			s.AfterCloseSettlement(ctx, call.Key)
 		}

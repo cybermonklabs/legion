@@ -362,6 +362,10 @@ func (s *Service) BeforeFailedEvictionForTest(hook func(room string)) {
 	s.beforeFailedEviction = hook
 }
 
+// LimitRoomItemsForTest makes limit the items a document may hold, so that a settlement that has
+// something to write into a room finds the document full. Set it while no settlement runs.
+func (s *Service) LimitRoomItemsForTest(limit int) { s.roomItemLimit = limit }
+
 // BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
 // the room's generation and before it takes any lock (beforeSettleStart). A test holds a
 // settlement there until the room's own append has landed, which that settlement's lock would
