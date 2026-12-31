@@ -106,8 +106,20 @@ func (c Clients) Dump(t testing.TB, database *store.Store) string {
 // Restore restores dump into a new database of t's (Empty) and returns its connection string.
 func (c Clients) Restore(t testing.TB, dump string) string {
 	t.Helper()
+	return c.restoreDump(t, dump)
+}
+
+// RestoreInSingleTransaction restores the full dump into a new database in one transaction.
+func (c Clients) RestoreInSingleTransaction(t testing.TB, dump string) string {
+	t.Helper()
+	return c.restoreDump(t, dump, "--single-transaction")
+}
+
+func (c Clients) restoreDump(t testing.TB, dump string, options ...string) string {
+	t.Helper()
 	target := Empty(t)
-	runClient(t, c.restore, target, "--exit-on-error", "--no-owner", "--no-comments", dump)
+	args := append([]string{"--exit-on-error", "--no-owner", "--no-comments"}, options...)
+	runClient(t, c.restore, target, append(args, dump)...)
 	return target
 }
 

@@ -481,7 +481,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 	dump := clients.Dump(t, b)
 	mark("dump-B")
-	dURL := clients.Restore(t, dump)
+	dURL := clients.RestoreInSingleTransaction(t, dump)
 	mark("restore-D")
 	d := r3Open(t, dURL, "D", store.WithPoolConfigForTest(wireD.Observe))
 	mark("open-D")
