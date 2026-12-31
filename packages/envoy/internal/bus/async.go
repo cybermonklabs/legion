@@ -93,16 +93,6 @@ type Sender interface {
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
 	Probe(timeout time.Duration) error
-	// Stop ends the window: every later publish, request and batch is refused with ErrUnsent
-	// wrapping ErrWindowStopped. Each fast batch the window started hands off nothing more and
-	// ends, with no wait for an answer; once it has ended, each of its items without an answer before the call answers
-	// ErrWindowStopped where the batch handed it off, and ErrUnsent wrapping ErrWindowStopped where
-	// it never did, whatever the batch read after the call: its outcome keeps that, for counting.
-	// Then every other answer not given before the call is ErrWindowStopped, wrapped in ErrUnsent
-	// for a send refused before its write. Stop returns once each batch has given its answers and
-	// each send already past its stop check has made its write, however long those take. Probe still
-	// answers as the connection does. Stop may be called more than once: a call after the first has
-	// returned returns at once.
 	Stop()
 }
 
@@ -200,12 +190,6 @@ func (c *Client) WindowUntil(deadline func() time.Time) Sender {
 	return c.fencedWindowUntil(deadline, nil)
 }
 
-// fencedWindowUntil is WindowUntil with a fence (window.fence): window.send and window.request ask
-// it after the pin and the window's own checks, then check the deadline once more immediately
-// before the write, and publishBatch asks it once before its first message; a fence that answers
-// false refuses the send with ErrUnsent wrapping ErrReplyPathShut and nothing sent, and
-// BatchRefusals answers it so as the window's refusal. Probe asks nothing. WindowUntil leaves the
-// fence nil, and a nil fence asks nothing.
 func (c *Client) fencedWindowUntil(deadline func() time.Time, fence func() bool) *window {
 	return &window{client: c, deadline: deadline, fence: fence, newFastPublisher: newOrbitFastPublisher}
 }
@@ -413,7 +397,6 @@ func (w *window) pinFirst(wait time.Duration) error {
 	return nil
 }
 
-// pinnedLife is the client's connection pinned to one of its lives, as a window pins it.
 type pinnedLife struct {
 	conn  *nats.Conn
 	js    nats.JetStreamContext
@@ -421,10 +404,6 @@ type pinnedLife struct {
 	lives *connLife
 }
 
-// pinLife waits within ctx for the client's connection (ensureConnWithContext, redialing a closed
-// one), reads the current life of it (lifeOf), skips a connection not yet connected, settles the
-// life and pins it with pinIf, looping until a pin holds. afterConnected runs once the connection
-// reads connected and countRead once its reconnect count is read, each when non-nil.
 func (c *Client) pinLife(ctx context.Context, afterConnected, countRead func()) (pinnedLife, error) {
 	for {
 		if err := c.ensureConnWithContext(ctx); err != nil {

@@ -18,22 +18,30 @@ import (
 // answered with a *BatchStopError before anything is sent.
 const MaxBatchMessages = 1000
 
-// BatchOutcome is what one fast batch came to.
+// BatchOutcome is what one fast batch came to. Sent is how many messages the bus handed to NATS, and
+// Stored the prefix that the stream's answers cover: the highest flow-control place, or a commit's
+// count. Err is nil exactly when the commit's count covers every item. Gate orders what decided
+// whether the batch could go, higher for a later one on its client: the gate's read, whose number its
+// cached answers keep, or the server's own answer to the batch, a commit covering every item or a
+// refusal of fast batches (10205), which takes the next number as the bus reads it, before any answer,
+// log or observer of it. It is 0 where nothing decided.
 type BatchOutcome struct {
-	Sent   int    // messages handed to NATS; 0 where the bus sent none of the batch
-	Stored int    // the prefix the stream's answers cover: the highest flow-control place, or a commit's count
-	Err    error  // nil exactly when the commit's count covers every item
-	Gate   uint64 // the order of what decided whether the batch could go, higher for a later one on its client: the gate's read, whose number its cached answers keep, or the server's own answer to the batch, a commit covering every item or a refusal of fast batches (10205), which takes the next as the bus reads it, before any answer, log or observer of it; 0 where nothing decided
+	Sent   int
+	Stored int
+	Err    error
+	Gate   uint64
 }
 
 // BatchSends is one fast batch's answers, as PublishBatchAsync gives them. An item's answer is nil
 // once the bus read the stream's acknowledgement covering it before the window stopped
 // (Sender.Stop). Past what was covered, it is given once the batch has ended, which can be before
-// the answer to its first message: as BatchItemAnswer reads the batch's outcome, or, where the window stopped before the batch's end, ErrWindowStopped
-// for an item the batch handed off and ErrUnsent wrapping ErrWindowStopped for one it never did.
+// the answer to its first message: as BatchItemAnswer reads the batch's outcome, or, where the
+// window stopped before the batch's end, ErrWindowStopped for an item the batch handed off and
+// ErrUnsent wrapping ErrWindowStopped for one it never did. Answers holds one channel for each item,
+// given once, and Outcome gives the whole batch's outcome once, for counting.
 type BatchSends struct {
-	Answers []<-chan error      // one per item, given once
-	Outcome <-chan BatchOutcome // the whole batch, once, for counting
+	Answers []<-chan error
+	Outcome <-chan BatchOutcome
 }
 
 // BatchItem is one message of a fast batch: the stream stores Item on Subject under MsgID, as

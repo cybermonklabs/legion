@@ -20,14 +20,16 @@ const outboxInboxCheckEvery = 2 * time.Second
 const firstProbeWait = connectTimeout + coreSendAnswerWait
 
 // ReplyPathState is the state of the reply path's subscription in the current life of its
-// connection.
+// connection: ReplyNotSubscribed with no life, or with a subscription not yet sent; ReplyPending once
+// it is sent; ReplyConfirmed once the server's grant admitted the whole inbox; ReplyRefused, which
+// only a new life ends.
 type ReplyPathState uint8
 
 const (
-	ReplyNotSubscribed ReplyPathState = iota // no connection life, or one whose subscription is not yet sent
-	ReplyPending                             // sent, not yet confirmed by the server
-	ReplyConfirmed                           // confirmed by the server: its grant admits the whole inbox
-	ReplyRefused                             // refused by the server; only a new life ends it
+	ReplyNotSubscribed ReplyPathState = iota
+	ReplyPending
+	ReplyConfirmed
+	ReplyRefused
 )
 
 // ReplyOutcome is a settled outcome of the subscription: nil while none has settled,
@@ -38,18 +40,21 @@ type ReplyOutcome interface{ replyOutcome() }
 type ConfirmedOutcome struct{}
 
 // RefusedOutcome is the server's refusal of a subscription under the inbox.
-type RefusedOutcome struct{ Reason string } // the server's refusal
+type RefusedOutcome struct{ Reason string }
 
 func (ConfirmedOutcome) replyOutcome() {}
 
 func (RefusedOutcome) replyOutcome() {}
 
-// ReplyPathStatus is the reply path's state as the probes read it.
+// ReplyPathStatus is the reply path's state as the probes read it. Up says that a life of the current
+// connection has begun and not ended, and State is that life's. Settled is the last settled outcome
+// across lives and connections. EverConfirmed stays true for the process's life once any life was
+// confirmed.
 type ReplyPathStatus struct {
-	Up            bool           // a life of the current connection has begun and not ended (health's outbox_nats)
-	State         ReplyPathState // the current life's
-	Settled       ReplyOutcome   // the last settled outcome across lives and connections
-	EverConfirmed bool           // some life was confirmed; it stays true for the process's life
+	Up            bool
+	State         ReplyPathState
+	Settled       ReplyOutcome
+	EverConfirmed bool
 }
 
 // Ready is the gating probes' answer. Once a life was confirmed it is ready for good: a grant
@@ -65,14 +70,12 @@ func (s ReplyPathStatus) Ready() bool {
 }
 
 // ReplyPathHooks are test hooks, given to DialReplyPath through WithReplyPathHooks. Production
-// passes none.
+// passes none. ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the
+// dial's first and each retry and resend included. RefusalsHeld, while open, keeps each refusal
+// callback in a buffer, applied in order once it closes; the goroutine keeps running meanwhile.
 type ReplyPathHooks struct {
-	// ConfirmationStarts runs on the reply path's goroutine before every probe's SUB, the dial's
-	// first and each retry and resend included; a test arms its own use.
 	ConfirmationStarts func()
-	// RefusalsHeld, while open, keeps each refusal callback in a buffer of the reply path's own,
-	// applied in order once it closes; the reply path's goroutine keeps running meanwhile.
-	RefusalsHeld <-chan struct{}
+	RefusalsHeld       <-chan struct{}
 }
 
 // WithReplyPathHooks gives DialReplyPath its test hooks. Every other dial ignores them.

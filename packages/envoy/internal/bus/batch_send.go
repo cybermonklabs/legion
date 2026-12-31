@@ -355,9 +355,6 @@ func (w *window) keepOldServersOut() (release func()) {
 	return dialer.holdForBatch()
 }
 
-// closeBatch closes the batch only within life, its wait for the answer included: orbit.go v0.4.0
-// pings as it waits, and the close and each ping are empty messages on the batch's first subject,
-// which a server before 2.14, reached by a reconnect, would store as messages of their own.
 func (w *window) closeBatch(parent context.Context, publisher fastPublisher, life <-chan struct{}, wait time.Duration) *jetstreamext.BatchAck {
 	defer w.keepOldServersOut()()
 	if followedLife(w.conn) != life {
@@ -376,10 +373,6 @@ func (w *window) closeBatch(parent context.Context, publisher fastPublisher, lif
 	return ack
 }
 
-// finishClose ends an open batch, trying again every reconnectRecheck and at each
-// change of the connection's life, so its acknowledgement subscription never outlasts it: with
-// closeBatch while original, the batch's own life, goes on, since nats.go can refuse one write on a
-// connection that lives, and with endBatchLocally on any later one.
 func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, wait time.Duration) {
 	for !publisher.IsClosed() {
 		_ = waitWhileConnecting(context.Background(), w.conn)
@@ -404,9 +397,6 @@ func (w *window) finishClose(publisher fastPublisher, original <-chan struct{}, 
 	}
 }
 
-// batchAckContext bounds a commit's wait on the client's acknowledgement clock where a test set one,
-// and on the wall clock otherwise. publishBatch sets the publisher's AckTimeout past it, so a lost
-// commit answer ends on this deadline rather than on orbit.go's unexported timeout.
 func (w *window) batchAckContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	if w.client.customAcknowledgementClock() {
 		return w.client.publishAcknowledgementClock.WithTimeout(ctx, publishAcknowledgementTimeout)
