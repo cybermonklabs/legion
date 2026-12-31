@@ -170,7 +170,7 @@ func judgeLegionEpoch(project string, epoch int64, named bool, fence int64) (str
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	case epoch > fence:
 		return checkOutcomeEpochNotRaised, core.Errorf(apicode.EpochNotRaised,
-			"this write's %s %s/%d is above the project's fence, epoch %d: raise the fence to it (PUT /api/v1/projects/%s/legion/fence) and send the write again; it changed nothing",
+			"this write's %s %s/%d is above the project's fence, epoch %d: raise the fence to it (PUT /api/v2/projects/%s/legion/fence) and send the write again; it changed nothing",
 			contracts.LegionEpochHeader, project, epoch, fence, project)
 	}
 	return legion.OutcomePassed, nil

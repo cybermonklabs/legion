@@ -108,6 +108,9 @@ type messageAttempt struct {
 	// refusal is the database's refusal for good of the message's batch, once there is one: the
 	// message is not tried again, and one whole read is made of its project (readRefused).
 	refusal *pgconn.PgError
+	// lost is whether the database refused for good the read of that message too, so that nothing of
+	// the message is taken and no read is owed for it (readRefused).
+	lost bool
 }
 
 // answered sets the message's back, released and holds from answer, the read rule's answer for it
@@ -188,14 +191,14 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // finishes the message unapplied (cursor.finishesUnapplied); a holder of a store the cursor drops
 // calls for no reason (cursor.drops). Nothing is read either where the database refuses for good
 // the read's record as well, the record of the owed read, or the project's position itself (a key
-// it does not take): the message is acknowledged all the same. A fence refusal ends the handling
+// it does not take): the message is given up (messageAttempt.lost). A fence refusal ends the handling
 // and returns the message to the stream. Any other database failure is retried in place.
 func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (outcome, error) {
 	setting, current, found, err := in.position(ctx, attempt.message.Project)
 	finishes, dropped := current.finishesUnapplied(attempt.message, setting.StateURL, attempt.seq)
 	if err != nil || !found || !current.follows(setting.StateURL) || finishes {
 		if refusedForGood(err) != nil {
-			err = nil
+			attempt.lost, err = true, nil
 		}
 		return outcomeDone, err
 	}
@@ -211,7 +214,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 	answer, err := in.answerRead(ctx, tx, attempt, current, attempt.reason)
 	if err != nil {
 		if refusedForGood(err) != nil {
-			err = nil
+			attempt.lost, err = true, nil
 		}
 		return outcomeDone, err
 	}
@@ -227,6 +230,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 	}
 	result, err := in.makeRead(ctx, attempt, answer.of(setting))
 	if refusedForGood(err) != nil {
+		attempt.lost = true
 		return outcomeDone, nil
 	}
 	return result, err

@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -154,7 +155,7 @@ func TestInvocationStepsKeepEveryKeyOutcome(t *testing.T) {
 			<-release
 		}
 		if r.PathValue("thing") == "refused" {
-			core.WriteErrorForTest(w, r, api.RequestKeyMalformedRefusalForTest.Code, "a stored refusal")
+			core.WriteErrorForTest(w, r, platform.RequestKeyMalformedRefusalForTest.Code, "a stored refusal")
 			return
 		}
 		if r.PathValue("thing") == "committed" {
@@ -375,7 +376,7 @@ func TestInvocationReadIsOwnerPrivateAndHasNoBodies(t *testing.T) {
 					method, path string
 					body         any
 				}{
-					{http.MethodGet, "/api/v2/issues/" + issue.Key, nil},
+					{http.MethodGet, "/api/v2/issues/" + issue.Key + "/comments", nil},
 					{http.MethodPost, "/api/v2/issues/" + issue.Key + "/comments", map[string]any{"body": "an invocation read grants no comment write"}},
 				} {
 					refused := rig.Serve(caller.Presenting(t, target.method, target.path, limit.token, target.body))
