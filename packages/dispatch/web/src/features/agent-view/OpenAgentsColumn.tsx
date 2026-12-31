@@ -1,5 +1,6 @@
 import { DragOverlay, useDndContext, useDndMonitor } from "@dnd-kit/core";
 import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   type MouseEvent,
@@ -195,7 +196,7 @@ function OpenAgentRow({
             type="button"
             {...listeners}
           >
-            <span aria-hidden="true">⠿</span>
+            <Icon name="grip" />
           </button>
           {compact ? null : (
             <button
@@ -207,7 +208,7 @@ function OpenAgentRow({
               title={unavailable}
               type="button"
             >
-              <span aria-hidden="true">⊞</span>
+              <Icon name="square-plus" />
             </button>
           )}
           <button

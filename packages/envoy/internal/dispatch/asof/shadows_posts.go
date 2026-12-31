@@ -198,8 +198,9 @@ func MessageHistoryRowsAtCut(cut string) string {
 // created_at is not that clock: the insert takes clock_timestamp(), later than its transaction's
 // start. Columns no write changes after the insert are the row's (id, issue_key, author,
 // reply_to, created_at, ask_id, artifact_id, turn, written_version, replies_to_block, answers,
-// and replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
-// replies_to_block and no edit changes, 20261125133328).
+// replies_to_quote and replies_to_occurrence, which the reply's insert writes beside
+// replies_to_block and no edit changes, 20261125133328, and direct_session_id, broadcast_id and
+// broadcast_position, which no code writes yet, 20261230170000).
 //   - node_kind and node_address: the row's, the address of the comment's node in graph_nodes
 //     (20261109022248). It names the comment, not anything it holds, so it is the same at every
 //     time; a writer of an older build left it null, and a later pass fills it.
@@ -243,7 +244,10 @@ func commentsShadow(cut string) string {
 		c.deleted_by as deleted_by,
 		c.replies_to_quote as replies_to_quote,
 		c.replies_to_occurrence as replies_to_occurrence,
-		c.project_key
+		c.project_key,
+		c.direct_session_id as direct_session_id,
+		c.broadcast_id as broadcast_id,
+		c.broadcast_position as broadcast_position
 	from public.comments c
 	cross join lateral (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -368,13 +372,14 @@ func commentDeliveriesShadow(cut string) string {
 
 // PostsAttemptedTo selects from the attempts of the table deliveries (comment_deliveries or
 // message_deliveries), the rows as they are now, the id under post (comment_id or message_id) of
-// each post with an attempt to session created at or after since, once each. A read at a cut of one
-// session's posts looks up the attempts on each of them, and tests the session of what it built. It
-// misses none: an attempt whose receipt or reply names a session has that session on its
-// row ever after.
-func PostsAttemptedTo(deliveries, post, session, since string) string {
+// each post with an attempt to session created from since to an hour after the cut (rowClockMargin),
+// once each. A read at a cut of one session's posts looks up the attempts on each of them, and tests
+// the session of what it built. It misses none: an attempt whose receipt or reply names a session
+// has that session on its row ever after.
+func PostsAttemptedTo(deliveries, post, session, since, cut string) string {
 	return `select distinct sent.` + post + ` from public.` + deliveries + ` sent
-		where sent.session_id = ` + session + ` and sent.created_at >= ` + since
+		where sent.session_id = ` + session + ` and sent.created_at >= ` + since + `
+			and sent.created_at <= ` + cut + ` + ` + rowClockMargin
 }
 
 // messageDeliveriesShadow is decision 2's message_deliveries, by the rule of

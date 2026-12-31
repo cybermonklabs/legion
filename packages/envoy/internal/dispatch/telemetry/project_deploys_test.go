@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -17,7 +16,7 @@ const projectDeploysMigration = "20261222073103_project_deploys.up.sql"
 func projectDeploysFixture(t *testing.T) *timelineFixture {
 	f := newTimelineFixture(t)
 	d := func(hm string) time.Time { return f.at("2026-12-15T" + hm + ":00Z") }
-	written := func(at time.Time, deploy displaymodel.Deploy, projects ...string) {
+	written := func(at time.Time, deploy model.Deploy, projects ...string) {
 		t.Helper()
 		for _, project := range projects {
 			f.event++
@@ -34,21 +33,21 @@ func projectDeploysFixture(t *testing.T) *timelineFixture {
 	run, two, generation := int64(555), 2, int64(4)
 	digest, fingerprint := "sha256:"+strings.Repeat("d", 64), "cfg-4"
 
-	written(d("12:00"), displaymodel.Deploy{ID: 1, Repo: "acme/widgets", Program: "worker", Commit: commit("1"), DeployedAt: d("12:00"),
+	written(d("12:00"), model.Deploy{ID: 1, Repo: "acme/widgets", Program: "worker", Commit: commit("1"), DeployedAt: d("12:00"),
 		Source: "route", URL: "https://example.com/worker/1", RecordedAt: d("12:00"), RecordedBy: person}, "TL", "PV")
-	production := displaymodel.Deploy{ID: 2, Repo: "acme/widgets", Program: "delivery", Commit: commit("2"), DeployedAt: d("13:00"),
+	production := model.Deploy{ID: 2, Repo: "acme/widgets", Program: "delivery", Commit: commit("2"), DeployedAt: d("13:00"),
 		Source: "delivery_run", RunID: &run, URL: "https://github.com/acme/widgets/actions/runs/555", RecordedAt: d("13:02"), RecordedBy: timeline}
 	written(d("13:02"), production, "TL", "PV")
 	production.DeployedAt, production.RunAttempt = d("13:30"), &two
 	written(d("13:32"), production, "TL", "PV")
-	written(d("14:00"), displaymodel.Deploy{ID: 3, Repo: "acme/widgets", Program: "worker", Commit: commit("3"), DeployedAt: d("14:00"),
+	written(d("14:00"), model.Deploy{ID: 3, Repo: "acme/widgets", Program: "worker", Commit: commit("3"), DeployedAt: d("14:00"),
 		Source: "route", RecordedAt: d("14:00"), RecordedBy: deployer, Generation: &generation, ImageDigest: &digest,
 		ConfigFingerprint: &fingerprint}, "TL", "PV")
-	written(d("15:00"), displaymodel.Deploy{ID: 4, Repo: "acme/widgets", Program: "api", Commit: commit("4"), DeployedAt: d("15:00"),
+	written(d("15:00"), model.Deploy{ID: 4, Repo: "acme/widgets", Program: "api", Commit: commit("4"), DeployedAt: d("15:00"),
 		Source: "route", RecordedAt: d("15:00"), RecordedBy: deployer}, "TL", "PV")
-	written(d("15:01"), displaymodel.Deploy{ID: 5, Repo: "acme/widgets", Program: "api", Commit: commit("5"), DeployedAt: d("15:00"),
+	written(d("15:01"), model.Deploy{ID: 5, Repo: "acme/widgets", Program: "api", Commit: commit("5"), DeployedAt: d("15:00"),
 		Source: "route", RecordedAt: d("15:01"), RecordedBy: deployer}, "TL", "PV")
-	written(d("16:00"), displaymodel.Deploy{ID: 6, Repo: "acme/gadgets", Program: "gizmo", Commit: commit("6"), DeployedAt: d("16:00"),
+	written(d("16:00"), model.Deploy{ID: 6, Repo: "acme/gadgets", Program: "gizmo", Commit: commit("6"), DeployedAt: d("16:00"),
 		Source: "route", RecordedAt: d("16:00"), RecordedBy: deployer}, "TL")
 	return f
 }
