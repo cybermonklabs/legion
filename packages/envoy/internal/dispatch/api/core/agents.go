@@ -66,7 +66,7 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 		return rosterVisibility{}, err
 	}
 	result := rosterVisibility{Seen: seen}
-	canOwn := viewer.Person != "" && viewer.Session == "" && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
+	canOwn := viewer.Person != "" && CallerAtOwnSignIn(ctx) && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
 	answersWithPods := withPods && len(seen) > 0
 	if s.Deps.PodView == nil || !canOwn && !answersWithPods {
 		return result, nil

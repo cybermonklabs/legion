@@ -307,6 +307,10 @@ func replaceMember(object []byte, name string, rewrite func(member []byte) ([]by
 
 func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
 	var refusal struct {
+		Type            json.RawMessage `json:"type,omitempty"`
+		Title           json.RawMessage `json:"title,omitempty"`
+		Status          json.RawMessage `json:"status,omitempty"`
+		Detail          json.RawMessage `json:"detail,omitempty"`
 		Code            string          `json:"code"`
 		Error           string          `json:"error"`
 		Changed         json.RawMessage `json:"changed,omitempty"`
@@ -321,8 +325,13 @@ func withoutReason(body []byte, kept apirefusal.Form) ([]byte, error) {
 		refusal.Steps = nil
 	} else {
 		refusal.InvocationSteps = nil
+		refusal.Type, refusal.Title, refusal.Status, refusal.Detail = nil, nil, nil, nil
 	}
-	return json.Marshal(refusal)
+	reasonless, err := json.Marshal(refusal)
+	if err != nil {
+		return nil, fmt.Errorf("encode a kept issue refusal: %w", err)
+	}
+	return apirefusal.RestatedProblem(reasonless)
 }
 
 type keptRefusalIssue struct {
