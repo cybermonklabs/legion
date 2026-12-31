@@ -117,6 +117,25 @@ func (r *outbox) queueNewsLook(ctx context.Context, tx pgx.Tx, tree string) erro
 	return r.records.Enqueue(ctx, tx, look)
 }
 
+func (r *outbox) lookAfterNews(ctx context.Context, tx pgx.Tx, row record.OutboxRow, alsoOfNewsAlone bool) error {
+	if row.Kind != record.OutboxKindAgentMessage {
+		return nil
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	}
+	message, ok := payload.(record.AgentMessage)
+	if !ok || message.Holds == nil || len(message.Holds.News) == 0 || message.Holds.NewsOnly && !alsoOfNewsAlone {
+		return nil
+	}
+	issue, err := r.records.Issue(ctx, tx, row.Issue)
+	if err != nil || issue == nil {
+		return err
+	}
+	return r.queueNewsLook(ctx, tx, issue.Tree)
+}
+
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) (record.OutboxRow, error) {
 	return record.NewOutboxRow(issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task,
 		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
@@ -176,10 +195,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return err
 	case why != "":
 		r.log.Info("the words of a start end unsent, because they no longer hold", "row", row.ID, "claim", token, "why", why)
-		if len(stored.News) == 0 {
-			return nil
-		}
-		return r.newsLooksAgain(held.Tree)
+		return nil
 	}
 	if supervise.SaidReady(held.State) {
 		text := d.Task
@@ -196,14 +212,9 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
 		case err != nil:
 			return err
-		case sent && len(stored.News) > 0:
+		case sent && len(d.News) > 0:
 			return &finishedWith{news: func(ctx context.Context, tx pgx.Tx) error {
-				if len(d.News) > 0 {
-					if err := store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC()); err != nil {
-						return err
-					}
-				}
-				return r.queueNewsLook(ctx, tx, held.Tree)
+				return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), d.News, r.now().UTC())
 			}}
 		case sent:
 			return nil
@@ -277,11 +288,14 @@ func (r *outbox) newsWaits(ctx context.Context, tx pgx.Tx, issue string, role cl
 }
 
 func wordsKey(row record.OutboxRow, stored, now supervise.Delivery) string {
-	key := record.OutboxPublishKey(row.ID, row.CreatedAt)
-	if now.Task == stored.Task && bytes.Equal(now.News, stored.News) {
+	key, says, said := record.OutboxPublishKey(row.ID, row.CreatedAt), now.News, stored.News
+	if len(now.News) == 0 {
+		says, said = []byte(now.Task), []byte(stored.Task)
+	}
+	if bytes.Equal(says, said) {
 		return key
 	}
-	sum := sha256.Sum256(slices.Concat([]byte(now.Task), []byte{0}, now.News))
+	sum := sha256.Sum256(says)
 	return key + ":" + hex.EncodeToString(sum[:8])
 }
 
