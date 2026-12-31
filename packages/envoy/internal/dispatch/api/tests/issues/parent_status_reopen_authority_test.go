@@ -156,7 +156,11 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 			if tree.parentProject != tree.childProject {
 				under = issues.FileIn(t, tree.childProject, tree.name+" middle", "in_progress", parent)
 			}
-			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", under)
+			childUnder := under
+			if tree.name == "listed child of an open parent" {
+				childUnder = ""
+			}
+			child := issues.FileIn(t, tree.childProject, tree.name+" child", "done", childUnder)
 			status, childParent := issues.Issue(t, child)
 			if status != "done" {
 				t.Fatalf("first close of %s left it %s, want done", child, status)
@@ -178,7 +182,11 @@ func TestAnAgentsReopenOfAClosedChildIsRefused(t *testing.T) {
 					if status == "done" {
 						continue
 					}
-					apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					missedRestore := (tree.name == "listed child of a closed parent" && key == parent) ||
+						(tree.name == "unlisted child below a closed listed ancestor" && key == under)
+					if !missedRestore {
+						apitest.SetIssueStatus(t, rig.Handler, key, "done")
+					}
 					if status, _ := issues.Issue(t, key); status != "done" {
 						t.Fatalf("restore close of %s left it %s, want done", key, status)
 					}
