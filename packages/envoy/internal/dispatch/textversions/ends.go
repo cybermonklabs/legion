@@ -15,8 +15,8 @@ import (
 )
 
 const (
-	endsVersions       = 1000
-	endsBytes    int64 = 2 << 20
+	endsVersions       = 500
+	endsBytes    int64 = 512 << 10
 )
 
 const (
@@ -79,6 +79,7 @@ type endsPass struct {
 	batches         int
 	versions        int
 	rows            int64
+	longest         time.Duration
 	began, loggedAt time.Time
 }
 
@@ -106,9 +107,11 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		}
 		result, err := f.endsBatch(held, pass.before, pass.share)
 		if store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) && held.Err() == nil && f.endsVersionsOf(pass.share) > 1 {
+			took := f.clock.Now().Sub(started)
 			pass.share *= 2
+			pass.longest = max(pass.longest, took)
 			f.logger.Warn(halvedEndsMessage, "versions", f.endsVersionsOf(pass.share), "bytes", f.endsBytesOf(pass.share), "error", err)
-			if fillFirst, err := r.restThenFill(held, f.clock.Now().Sub(started), until); fillFirst || err != nil {
+			if fillFirst, err := r.restThenFill(held, took, until); fillFirst || err != nil {
 				return fillFirst, err
 			}
 			continue
@@ -128,6 +131,7 @@ func (r *runner) ends(held context.Context, pass *endsPass, until time.Time) (fi
 		pass.batches++
 		pass.versions += result.versions
 		pass.rows += result.rows
+		pass.longest = max(pass.longest, result.took)
 		r.logEnds(pass)
 		if fillFirst, err := r.restThenFill(held, result.took, until); fillFirst || err != nil {
 			return fillFirst, err
@@ -146,7 +150,7 @@ func (r *runner) logEnds(pass *endsPass) {
 	}
 	pass.loggedAt = now
 	r.fill.logger.Info(message, "batches", pass.batches, "versions", pass.versions, "rows", pass.rows,
-		"ends_ms", now.Sub(pass.began).Milliseconds())
+		"ends_ms", now.Sub(pass.began).Milliseconds(), "longest_batch_ms", pass.longest.Milliseconds())
 }
 
 func (f *filler) endsVersionsOf(share int) int { return max(1, f.maxEndsVersions/share) }
