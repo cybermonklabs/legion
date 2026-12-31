@@ -75,13 +75,24 @@ mkdir -p "$tree/packages/envoy/loadtest/cievents" "$tree/packages/envoy/scripts/
 cp "$here/load.sh" "$here/live.sh" "$tree/packages/envoy/loadtest/cievents/"
 cp "$here/../../scripts/lib/pg-url.sh" "$tree/packages/envoy/scripts/lib/"
 : >"$tree/scripts/e2e/lib/nats-server.sh"
-live_from_load=$(
-  trap 'declare -f live_snapshot' EXIT
+cat >"$tmp/source-load.sh" <<'SH'
+trap 'declare -f live_snapshot >"$LIVE_SNAPSHOT_FILE" || true' EXIT
+source "$@"
+SH
+mkdir "$tmp/run"
+load_rc=0
+(cd "$tmp/run" && OUT=$tmp/run/out DATA=$tmp/run/data LIVE_SNAPSHOT_FILE=$tmp/live_snapshot.sh \
+  bash "$tmp/source-load.sh" "$tree/packages/envoy/loadtest/cievents/load.sh" --not-an-option) \
+  >"$tmp/load-out" 2>"$tmp/load-said" || load_rc=$?
+usage="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
+[[ $load_rc == 2 && ! -s $tmp/load-out && $(<"$tmp/load-said") == "$usage" && -z $(find "$tmp/run" -mindepth 1 -print -quit) ]] ||
+  fail "load.sh did more than read its arguments: it exited $load_rc, printed [$(tr '\n' ' ' <"$tmp/load-out")], said [$(tr '\n' ' ' <"$tmp/load-said")] and left [$(find "$tmp/run" -mindepth 1 -printf '%P ')], want exit 2, its usage line and nothing else"
+if [ -s "$tmp/live_snapshot.sh" ]; then
   # shellcheck source=/dev/null
-  source "$tree/packages/envoy/loadtest/cievents/load.sh" --not-an-option
-) 2>/dev/null || true
-eval "$live_from_load"
-declare -F live_snapshot >/dev/null || fail "load.sh defines no live_snapshot before it reads its arguments, so its sample has none"
+  source "$tmp/live_snapshot.sh"
+fi
+declare -F live_snapshot >/dev/null ||
+  fail "load.sh defines no live_snapshot before it reads its arguments, or load.sh replaced the test's EXIT trap, so its sample has none"
 # shellcheck disable=SC2034 # read by load.sh's sample
 DISPATCH_URL=http://dispatch.invalid DATABASE=$url
 curl() { printf 'dispatch_metric 1\n'; }
