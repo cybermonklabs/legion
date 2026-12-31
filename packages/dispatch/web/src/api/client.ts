@@ -59,7 +59,6 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
 import { noteDispatchTime } from "./dispatch-clock";
-import { everyRow } from "./every-row";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -101,6 +100,7 @@ import type {
   NewIssueSettings,
   ParentStatusConflictIssue,
   ProjectDefaultAssignee,
+  RecordResponse,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -693,9 +693,33 @@ export function revokeSignInRequest(signInId: string): WriteRequest<void> {
 
 export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
   return {
-    method: "POST",
-    path: routeUrl("/api/v1/credential-grants/{id}/revoke", { id: grantId }),
+    method: "DELETE",
+    path: routeUrl("/api/v2/credential-grants/{id}", { id: grantId }),
+    underKey: true,
   };
+}
+
+function credentialRequestStateRequest<T>(
+  recordId: string,
+  body: Body<"/api/v2/credential-requests/{id}/state", "put">
+): WriteRequest<T> {
+  return {
+    body,
+    method: "PUT",
+    path: routeUrl("/api/v2/credential-requests/{id}/state", { id: recordId }),
+    underKey: true,
+  };
+}
+
+export function credentialDenialRequest(
+  recordId: string,
+  { code }: { readonly code: string }
+): WriteRequest<RecordResponse> {
+  return credentialRequestStateRequest(recordId, { code, state: "denied" });
+}
+
+export function credentialDismissalRequest(recordId: string): WriteRequest<void> {
+  return credentialRequestStateRequest(recordId, { state: "dismissed" });
 }
 
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
@@ -857,8 +881,6 @@ async function errorFrom(response: Response): Promise<ApiError> {
 }
 
 const REFERENCE_READS_IN_FLIGHT = 6;
-const PROJECTS_PAGE = 200;
-const AGENT_TOKENS_PAGE = 200;
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -1458,12 +1480,9 @@ export class DispatchApiClient {
   }
 
   async listProjectDefaultAssignees(): Promise<ProjectDefaultAssignee[]> {
-    const projects = await everyRow((offset) =>
-      this.read(
-        "/api/v2/projects",
-        {},
-        { include: ["default_assignee"], limit: PROJECTS_PAGE, offset }
-      )
+    const projects = await everyRow(
+      (page) => this.read("/api/v2/projects", {}, { include: ["default_assignee"], ...page }),
+      (project) => project.key
     );
     return projects.flatMap(({ default_assignee: assignee, key }) =>
       assignee === undefined ? [] : [{ assignee, project: key }]
@@ -1523,8 +1542,9 @@ export class DispatchApiClient {
   }
 
   listAgentTokens() {
-    return everyRow((offset) =>
-      this.read("/api/v2/me/agent-tokens", {}, { limit: AGENT_TOKENS_PAGE, offset })
+    return everyRow(
+      (page) => this.read("/api/v2/me/agent-tokens", {}, page),
+      (token) => token.id
     );
   }
 
@@ -2515,18 +2535,21 @@ export class DispatchApiClient {
 
   denyCredentialRecord(
     recordId: string,
-    body: Body<"/api/v1/credential-requests/{id}/deny", "post">,
+    typed: { readonly code: string },
     bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/credential-requests/{id}/deny", { id: recordId }, body, bounds);
+  ): Promise<RecordResponse> {
+    return this.send(credentialDenialRequest(recordId, typed), bounds);
   }
 
   lookupMachineCredential(code: string, bounds: WriteBounds) {
-    return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
+    return this.post("/api/v2/machine-login-lookups", {}, { code }, bounds);
   }
 
   getCredentialGrants() {
-    return this.read("/api/v1/credential-grants", {}, { approver: "me" });
+    return everyRow(
+      (page) => this.read("/api/v2/credential-grants", {}, page),
+      (grant) => grant.grant_id
+    );
   }
 
   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
@@ -2534,12 +2557,7 @@ export class DispatchApiClient {
   }
 
   async dismissCredentialRequest(recordId: string, bounds: WriteBounds): Promise<void> {
-    await this.post(
-      "/api/v1/credential-requests/{id}/dismiss",
-      { id: recordId },
-      undefined,
-      bounds
-    );
+    await this.send(credentialDismissalRequest(recordId), bounds);
   }
 
   getMachineLogins() {
@@ -2565,7 +2583,7 @@ export class DispatchApiClient {
   }
 
   getCredentialCapabilities() {
-    return this.read("/api/v1/credentials/capabilities", {});
+    return this.read("/api/v2/settings/credential-broker", {});
   }
 
   getNewIssueSettings(): Promise<NewIssueSettings> {

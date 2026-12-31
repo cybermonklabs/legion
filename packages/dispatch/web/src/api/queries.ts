@@ -32,7 +32,6 @@ import {
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
-import { everyRow } from "./every-row";
 import { everyIssue, ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
@@ -50,6 +49,7 @@ import type {
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
+import { everyRow } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
 export type SignedInUser = Omit<AuthenticatedUser, "event_head">;
@@ -762,13 +762,14 @@ export function listAllProjectDocuments(
   project: string,
   includeDeleted = false
 ): Promise<ArtifactV2[]> {
-  return everyRow((offset) =>
-    api.listProjectArtifacts(project, {
-      issue: "none",
-      ...(includeDeleted ? { include_deleted: true } : {}),
-      limit: 200,
-      offset,
-    })
+  return everyRow(
+    (page) =>
+      api.listProjectArtifacts(project, {
+        issue: "none",
+        ...(includeDeleted ? { include_deleted: true } : {}),
+        ...page,
+      }),
+    (document) => document.id
   );
 }
 

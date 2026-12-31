@@ -9,7 +9,6 @@ import {
 import type { paths as HookPaths } from "@legion/contracts/dispatch-api-test-hooks";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Cookie } from "@playwright/test";
-import { everyRow } from "../web/src/api/every-row";
 import {
   type Answer,
   type Body,
@@ -25,6 +24,7 @@ import {
   routeUrl,
 } from "../web/src/api/paths";
 import type { Actor, AskRewriteAnswer, GatedStep } from "../web/src/api/types";
+import { everyRow } from "../web/src/api/whole-list";
 import { recordRepositoryIds } from "./fake-github-helpers";
 import { baseUrlOf } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
@@ -1393,12 +1393,10 @@ export function putProjectDefaultAssignee(
 }
 
 export async function listProjectDefaultAssignees(options: ApiOptions = {}) {
-  const rows = await everyRow((offset) =>
-    get(
-      "/api/v2/projects",
-      { query: { include: ["default_assignee"], limit: 200, offset } },
-      options
-    )
+  const rows = await everyRow(
+    (page) =>
+      get("/api/v2/projects", { query: { include: ["default_assignee"], ...page } }, options),
+    (row) => row.key
   );
   return rows.map((row) => ({ assignee: row.default_assignee, project: row.key }));
 }

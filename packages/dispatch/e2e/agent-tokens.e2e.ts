@@ -13,7 +13,7 @@ import type {
   CreatedAgentToken,
 } from "@legion/contracts/dispatch-api-v2";
 
-import { everyRow } from "../web/src/api/every-row";
+import { everyRow } from "../web/src/api/whole-list";
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
@@ -470,12 +470,15 @@ async function revokeAsAlice(id: string): Promise<void> {
 
 async function aliceTokens(): Promise<AgentToken[]> {
   const headers = await userHeaders("alice");
-  return everyRow(async (offset) => {
-    const page = new URL(`/api/v2/me/agent-tokens?limit=200&offset=${offset}`, baseUrl);
-    const response = await fetch(page, { headers });
-    expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
-    return (await response.json()) as { items: AgentToken[]; total: number };
-  });
+  return everyRow(
+    async ({ limit, offset }) => {
+      const page = new URL(`/api/v2/me/agent-tokens?limit=${limit}&offset=${offset}`, baseUrl);
+      const response = await fetch(page, { headers });
+      expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
+      return (await response.json()) as { items: AgentToken[]; total: number };
+    },
+    (token) => token.id
+  );
 }
 
 function drawnLinesOf(element: Locator): Promise<number> {
