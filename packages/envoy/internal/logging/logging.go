@@ -38,21 +38,17 @@ func NewWithWriter(machineID string, w io.Writer, opts ...Option) *Logger {
 	for _, opt := range opts {
 		opt(&o)
 	}
-	return NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level}), opts...)
+	logger := NewWithHandler(machineID, slog.NewJSONHandler(w, &slog.HandlerOptions{Level: o.level}))
+	if o.instance != "" {
+		logger.ids = append(logger.ids, slog.String("instance", o.instance))
+	}
+	return logger
 }
 
-// NewWithHandler is New for a process that writes every line through one handler. The handler
-// decides the level, so WithLevel has no effect here.
-func NewWithHandler(machineID string, handler slog.Handler, opts ...Option) *Logger {
-	var o options
-	for _, opt := range opts {
-		opt(&o)
-	}
-	ids := []slog.Attr{slog.String("machine_id", machineID)}
-	if o.instance != "" {
-		ids = append(ids, slog.String("instance", o.instance))
-	}
-	return &Logger{ids: ids, logger: slog.New(handler)}
+// NewWithHandler is New for a process that writes every line through one handler, which decides
+// the level.
+func NewWithHandler(machineID string, handler slog.Handler) *Logger {
+	return &Logger{ids: []slog.Attr{slog.String("machine_id", machineID)}, logger: slog.New(handler)}
 }
 
 // NewCloudHandler writes each record from INFO up as one JSON object in the form Cloud Logging
