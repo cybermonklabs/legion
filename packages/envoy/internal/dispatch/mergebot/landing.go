@@ -641,7 +641,8 @@ func landTrailers(run string, members []Member) string {
 		return ""
 	}
 	var message strings.Builder
-	message.WriteString("Train-Run: " + run)
+	message.WriteString("Train-Run: ")
+	message.WriteString(run)
 	for _, m := range members {
 		fmt.Fprintf(&message, "\nTrain-Member: #%d %s", m.Number, m.Head)
 	}
