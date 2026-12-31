@@ -101,7 +101,6 @@ func (s *Service) writeStateAt(ctx context.Context, write *liveWrite) (*crdt.Doc
 	if counts.unknown {
 		return nil, s.releaseLiveOperation(write, releaseUnknownCommit)
 	}
-	s.liveWrites.countStoredStatePath(counts)
 	var causes []string
 	if counts.parked > 0 {
 		causes = append(causes, "parked work")
@@ -265,71 +264,11 @@ const (
 	releaseUnknownCommit  = "a commit the room could not read"
 )
 
-var liveWriteReleaseCauses = [...]string{
-	releaseTargetBlock, releaseStructural, releaseCountedCatchUp, releaseAfterAbandon,
-	releaseClientCollided, releaseNoRegistration, releaseUnknownCommit,
-}
-
 type liveWriteCounts struct {
-	storedStateParked          atomic.Uint64
-	storedStateChangedFragment atomic.Uint64
-	storedStateMarginOnly      atomic.Uint64
-	readPointsRetaken          atomic.Uint64
-	releasedTouchedBlock       atomic.Uint64
-	releasedFragmentChildren   atomic.Uint64
-	releasedCountedCatchUp     atomic.Uint64
-	releasedAfterAbandon       atomic.Uint64
-	releasedClientCollided     atomic.Uint64
-	releasedNoRegistration     atomic.Uint64
-	releasedUnknownCommit      atomic.Uint64
-}
-
-func (c *liveWriteCounts) counter(cause string) *atomic.Uint64 {
-	switch cause {
-	case releaseTargetBlock:
-		return &c.releasedTouchedBlock
-	case releaseStructural:
-		return &c.releasedFragmentChildren
-	case releaseCountedCatchUp:
-		return &c.releasedCountedCatchUp
-	case releaseAfterAbandon:
-		return &c.releasedAfterAbandon
-	case releaseClientCollided:
-		return &c.releasedClientCollided
-	case releaseNoRegistration:
-		return &c.releasedNoRegistration
-	case releaseUnknownCommit:
-		return &c.releasedUnknownCommit
-	}
-	return nil
-}
-
-func (c *liveWriteCounts) releasesByCause() map[string]uint64 {
-	counts := make(map[string]uint64, len(liveWriteReleaseCauses))
-	for _, cause := range liveWriteReleaseCauses {
-		if counter := c.counter(cause); counter != nil {
-			counts[cause] = counter.Load()
-		}
-	}
-	return counts
-}
-
-func (c *liveWriteCounts) countStoredStatePath(counts liveWriteCommitCounts) {
-	if counts.parked > 0 {
-		c.storedStateParked.Add(1)
-	}
-	if counts.fragment > 0 {
-		c.storedStateChangedFragment.Add(1)
-	}
-	if counts.margin > 0 {
-		c.storedStateMarginOnly.Add(1)
-	}
+	readPointsRetaken atomic.Uint64
 }
 
 func (s *Service) releaseLiveOperation(write *liveWrite, cause string, about ...any) error {
-	if counter := s.liveWrites.counter(cause); counter != nil {
-		counter.Add(1)
-	}
 	s.log().Info("dispatch: release a live write's operation", append([]any{"room", write.artifactID, "cause", cause}, about...)...)
 	write.released = true
 	return errForkReleased
