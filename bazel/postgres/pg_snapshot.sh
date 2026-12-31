@@ -72,6 +72,17 @@ if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
       [[ ! -e $dump ]] || fail "duplicate filled template $template in the $side copy"
       "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
         -c "alter database \"$template\" with allow_connections true" || fail "open the $side template to dump it"
+      if [[ $side == fresh && $template == "${templates[0]}" ]]; then
+        changed=$("$bin/psql" -XAtq -h "$work" -U postgres -d "$template" -v ON_ERROR_STOP=1 -c '
+          with removed as (
+            delete from public.meaning_vectors
+              where (tableoid, ctid) in (
+                select tableoid, ctid from public.meaning_vectors order by kind, id limit 1
+              ) returning id
+          ) select count(*) from removed') || fail "plant the pristine mirror fault"
+        [[ $changed == 1 ]] || fail "pristine mirror fault removed $changed rows"
+        echo "snapshot dump control: removed one row from the fresh pristine meaning_vectors"
+      fi
       "$bin/pg_dump" --no-password --restrict-key="$key" -h "$work" -U postgres -d "$template" \
         >"$dump" || fail "dump the $side template"
       [[ -s $dump ]] || fail "empty dump of $template in the $side copy"
