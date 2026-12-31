@@ -35,6 +35,8 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/journal":                            "the merge bot's journal of the units it landed, no project's row",
 	"GET /api/v2/merge-bot/tree-checks":                        "the merge bot's tested-tree checks of pull requests, no project's row",
 	"GET /api/v2/merge-window/labels":                          "the merge window's writes of its held label on pull requests, no project's row",
+	"GET /api/v1/issues/resolve": "it answers the key of the issue its reference names, which is the key the walk sends; " +
+		"TestResolveFindsAHiddenIssueOnlyForItsReaders reads it by a pull request",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
 	"GET /api/v1/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +

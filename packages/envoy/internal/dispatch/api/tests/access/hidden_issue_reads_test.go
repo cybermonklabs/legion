@@ -3,6 +3,7 @@
 package access_test
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -63,6 +65,112 @@ func (reads *hiddenIssueReads) requireNothingHidden(t *testing.T, target, body s
 	t.Helper()
 	if fields := apitest.LeakedFields(body, reads.HiddenMarkers(), apitest.SightCall{Target: target}); len(fields) != 0 {
 		t.Errorf("GET %s names HIDDEN to somebody who does not see it, in %v: %.900s", target, fields, body)
+	}
+}
+
+func listedIssueKeys(issues []displaymodel.IssueSummary) []string {
+	keys := make([]string, len(issues))
+	for index, issue := range issues {
+		keys[index] = issue.Key
+	}
+	return keys
+}
+
+func TestTheV1IssueListLeavesOutTheIssuesOfAHiddenProject(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	past := "as_of=" + url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	ofHidden := func(key string) bool { return strings.HasPrefix(key, apitest.SightHidden+"-") }
+	for _, query := range []string{
+		"",
+		"order=rank",
+		"project=" + apitest.SightHidden,
+		"order=rank&project=" + apitest.SightHidden,
+		"pinned=true",
+		"advances=" + hiddenReadsPriority,
+		"advances=" + hiddenReadsPriority + "&own=true",
+		"priority=1",
+		"parent=" + reads.Seen.Issue,
+		past,
+		past + "&order=rank",
+		past + "&project=" + apitest.SightHidden,
+		past + "&parent=" + reads.Seen.Issue,
+	} {
+		target := "/api/v1/issues?" + query
+		every := listedIssueKeys(apitest.DecodeAnswer[[]displaymodel.IssueSummary](t, []byte(reads.read(t, target, apitest.SightControl))))
+		if !slices.ContainsFunc(every, ofHidden) {
+			t.Fatalf("GET %s answers %v to a member of HIDDEN, want an issue of HIDDEN among them", target, every)
+		}
+		want := slices.DeleteFunc(slices.Clone(every), ofHidden)
+		body := reads.read(t, target, apitest.SightOutsider)
+		reads.requireNothingHidden(t, target, body)
+		if got := listedIssueKeys(apitest.DecodeAnswer[[]displaymodel.IssueSummary](t, []byte(body))); !slices.Equal(got, want) {
+			t.Errorf("GET %s answers %v to an outsider, want %v", target, got, want)
+		}
+		if strings.Contains(query, "pinned") {
+			continue
+		}
+		var paged []string
+		for offset := 0; offset <= len(want); offset += 2 {
+			page := fmt.Sprintf("%s&limit=2&offset=%d", target, offset)
+			body := reads.read(t, page, apitest.SightOutsider)
+			reads.requireNothingHidden(t, page, body)
+			answer := apitest.DecodeAnswer[displaymodel.IssueSummaryPage](t, []byte(body))
+			if answer.Total != len(want) {
+				t.Errorf("GET %s counts %d issues to an outsider, want %d", page, answer.Total, len(want))
+			}
+			paged = append(paged, listedIssueKeys(answer.Issues)...)
+		}
+		if !slices.Equal(paged, want) {
+			t.Errorf("the pages of GET %s hold %v for an outsider, want %v", target, paged, want)
+		}
+	}
+
+	var followed []string
+	after := "/api/v1/issues?advances=" + hiddenReadsPriority + "&limit=1"
+	for target := after; target != ""; {
+		body := reads.read(t, target, apitest.SightOutsider)
+		reads.requireNothingHidden(t, target, body)
+		answer := apitest.DecodeAnswer[displaymodel.IssueSummaryPage](t, []byte(body))
+		followed = append(followed, listedIssueKeys(answer.Issues)...)
+		target = ""
+		if answer.NextAfter != "" {
+			target = after + "&after=" + url.QueryEscape(answer.NextAfter)
+		}
+	}
+	slices.Sort(followed)
+	if want := []string{reads.belowHidden, reads.belowHiddenLeaf}; !slices.Equal(followed, want) {
+		t.Errorf("the pages that follow next_after hold %v for an outsider, want %v", followed, want)
+	}
+
+	for _, below := range []string{reads.Hidden.Issue, reads.HiddenChild} {
+		for _, query := range []string{"parent=" + below, past + "&parent=" + below} {
+			if body := reads.read(t, "/api/v1/issues?"+query, apitest.SightOutsider); strings.TrimSpace(body) != "[]" {
+				t.Errorf("GET /api/v1/issues?%s answers an outsider %.300s, want what an issue nobody holds gives: []", query, body)
+			}
+		}
+	}
+}
+
+func TestResolveFindsAHiddenIssueOnlyForItsReaders(t *testing.T) {
+	t.Parallel()
+	reads := newHiddenIssueReads(t)
+	apitest.RequireTaken(t, "link HIDDEN's issue to a pull request", apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+reads.Hidden.Issue,
+		map[string]any{"external_links": []map[string]string{{"url": "https://github.com/acme/widgets/pull/7"}}}, apitest.SightControl), http.StatusOK)
+	resolve := func(ref, login string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodGet, "/api/v1/issues/resolve?ref="+url.QueryEscape(ref), nil, login)
+	}
+	for _, ref := range []struct{ held, free string }{
+		{"acme/widgets#7", "acme/widgets#8"}, {reads.Hidden.Issue, apitest.SightHidden + "-1999999999"},
+	} {
+		if found := resolve(ref.held, apitest.SightControl); found.Code != http.StatusOK || !strings.Contains(found.Body.String(), `"`+reads.Hidden.Issue+`"`) {
+			t.Fatalf("resolve %s answers a member of HIDDEN %d %s, want %s", ref.held, found.Code, found.Body, reads.Hidden.Issue)
+		}
+		hidden, free := resolve(ref.held, apitest.SightOutsider), resolve(ref.free, apitest.SightOutsider)
+		if hidden.Code != free.Code || hidden.Code == http.StatusOK || strings.ReplaceAll(hidden.Body.String(), ref.held, ref.free) != free.Body.String() {
+			t.Errorf("resolve %s answers an outsider %d %s, want what %s gets, which names no issue: %d %s", ref.held, hidden.Code, hidden.Body,
+				ref.free, free.Code, free.Body)
+		}
 	}
 }
 

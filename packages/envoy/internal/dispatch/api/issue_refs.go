@@ -11,7 +11,7 @@ type issueRefResolved struct {
 }
 
 func (s *server) resolveIssue(w http.ResponseWriter, r *http.Request) {
-	key, err := s.ResolveIssueRef(r.Context(), r.URL.Query().Get("ref"))
+	key, err := s.ResolveSeenIssueRef(r.Context(), r.URL.Query().Get("ref"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

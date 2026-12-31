@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  While a project is private, `GET /api/v1/issues` lists, counts and pages the issues that its reader may see, in every form: whole, paged, ranked, by priority and at a past time.
+  `GET /api/v1/issues/resolve` resolves a reference among the issues that its reader may see.
+time: 2026-12-31T02:16:00Z
+custom:
+    Issue: private-project-issue-list
