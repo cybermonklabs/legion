@@ -67,10 +67,12 @@ type MailConfig struct {
 // only when the conversation has it. It keeps nothing on disk: the session's consumer in Envoy holds
 // every message that is not confirmed.
 type Mail struct {
-	cfg  MailConfig
-	wake chan struct{}
+	cfg     MailConfig
+	wake    chan struct{}
+	telling sync.WaitGroup
 
 	mu        sync.Mutex
+	finished  bool
 	epoch     string
 	stream    string
 	written   *uint64
@@ -270,39 +272,45 @@ func (m *Mail) put(d *delivery, message Message) {
 	m.received(d, message)
 	m.cfg.Put(message, func(refused string) {
 		m.settled(message.ID, refused)
-		done := func() {
-			m.mu.Lock()
-			defer m.mu.Unlock()
-			m.close(d)
-		}
-		var told func() bool
+		m.mu.Lock()
+		defer m.mu.Unlock()
 		// A message that a person took back was in the conversation.
 		switch e := d.envelope; {
 		case d.attempt > 0:
-			told = func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) }
+			m.tell(d, func() bool { return m.cfg.Reported(d.event.Payload.ID, d.attempt, refused) })
 		case refused != "" && refused != "taken_back" && fromAgent(e):
-			told = func() bool { return m.cfg.Refused(e, refused) }
+			m.tell(d, func() bool { return m.cfg.Refused(e, refused) })
 		default:
-			done()
-			return
+			m.close(d)
 		}
-		go func() {
-			if told() {
-				done()
-			}
-		}()
 	})
 }
 
 // run hands over what does not go into the conversation. The caller holds m.mu.
 func (m *Mail) run(d *delivery, errand Errand) {
-	go func() {
-		if m.cfg.Run(errand) {
+	m.tell(d, func() bool { return m.cfg.Run(errand) })
+}
+
+// tell confirms a message once somebody has heard of it. The caller holds m.mu.
+func (m *Mail) tell(d *delivery, told func() bool) {
+	if m.finished {
+		return
+	}
+	m.telling.Go(func() {
+		if told() {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			m.close(d)
 		}
-	}()
+	})
+}
+
+// Finish waits for all that is being told, and begins nothing more.
+func (m *Mail) Finish() {
+	m.mu.Lock()
+	m.finished = true
+	m.mu.Unlock()
+	m.telling.Wait()
 }
 
 // close confirms a message to the listener. The caller holds m.mu.

@@ -24,6 +24,10 @@ import (
 
 // dispatched is a Dispatch that knows some messages and keeps what the program writes.
 type dispatched struct {
+	// refuses is a part of the writes that it never takes, and slow is how long it needs for a write.
+	refuses string
+	slow    time.Duration
+
 	mu     sync.Mutex
 	known  []*StoredMessage
 	writes []string
@@ -32,9 +36,20 @@ type dispatched struct {
 func (d *dispatched) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		body, _ := io.ReadAll(r.Body)
+		select {
+		case <-time.After(d.slow):
+		case <-r.Context().Done():
+			return
+		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
 		write := r.Method + " " + r.URL.Path + " " + string(body)
+		if d.refuses != "" && strings.Contains(write, d.refuses) {
+			d.writes = append(d.writes, write)
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"code":"CAP_EXCEEDED"}`)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/replies") && !slices.Contains(d.writes, write) {
 			w.WriteHeader(http.StatusCreated)
 		}
@@ -142,8 +157,8 @@ func TestTheTimeOfASideQuestionHoldsForAllItsTries(t *testing.T) {
 		dispatch := &dispatched{}
 		l := &link{
 			Settings: Settings{Log: slog.New(slog.DiscardHandler), DispatchURL: "http://dispatch"},
-			session:  hubSession,
-			http:     &http.Client{Transport: served{dispatch}},
+			session:  hubSession, last: t.Context(),
+			http: &http.Client{Transport: served{dispatch}},
 			dial: func(context.Context) (io.ReadWriteCloser, error) {
 				return nil, errors.New("the launcher is away")
 			},
@@ -154,6 +169,16 @@ func TestTheTimeOfASideQuestionHoldsForAllItsTries(t *testing.T) {
 		require.Len(t, dispatch.wrote(), 1)
 		wantWrite(t, "POST /api/v2/messages/d1/replies {"+self+`,"attempt":1,"error":"the side question had no answer after 5m0s"}`, dispatch.wrote()[0])
 	})
+}
+
+func TestTheAskerHearsWhyDispatchDoesNotTakeAnAnswer(t *testing.T) {
+	t.Parallel()
+	dispatch := &dispatched{known: []*StoredMessage{forHub("d1", "Which branch is this?")}, refuses: `"body"`}
+	p := startPod(t, dispatch)
+	p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Which branch is this?"), asDelivery("btw", nil))
+	p.awaitConfirmed(t)
+	require.Len(t, dispatch.wrote(), 2)
+	wantWrite(t, "POST /api/v2/messages/d1/replies {"+self+`,"attempt":2,"error":"Dispatch does not take the answer: status 400: {\"code\":\"CAP_EXCEEDED\"}"}`, dispatch.wrote()[1])
 }
 
 // served answers each request in place, without a connection.

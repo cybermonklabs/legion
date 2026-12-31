@@ -26,8 +26,10 @@ import (
 )
 
 const (
-	programName  = "envoy-agent"
-	callTimeout  = 30 * time.Second
+	programName = "envoy-agent"
+	callTimeout = 30 * time.Second
+	// lastWords is how long the program goes on after the agent, whose launcher ends it after five seconds.
+	lastWords    = 2 * time.Second
 	longestReply = 16 << 20
 )
 
@@ -82,8 +84,10 @@ func Run(ctx context.Context, s Settings) error {
 	if err != nil {
 		return err
 	}
+	last, silence := context.WithCancel(context.WithoutCancel(ctx))
+	defer silence()
 	l := &link{
-		Settings: s, session: session, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, changed: make(chan struct{}, 1),
+		Settings: s, session: session, last: last, dial: dial, sources: conversation.Sources, forks: conversation.Forks, put: conversation.Put, changed: make(chan struct{}, 1),
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	if l.asked, err = readAsked(s.askedFile()); err != nil {
@@ -97,11 +101,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Stored: l.stored, Unfollowed: l.unfollowed, Log: s.Log,
-		Reported: func(message string, attempt int, refused string) bool {
-			return l.reported(ctx, message, attempt, refused)
-		},
-		Refused: func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
-		Run:     func(errand Errand) bool { return l.run(ctx, errand) },
+		Reported: l.reported, Refused: l.refused, Run: func(errand Errand) bool { return l.run(ctx, errand) },
 		Reply: func(subject, word string) {
 			if err := l.hub.Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
@@ -132,8 +132,10 @@ func Run(ctx context.Context, s Settings) error {
 	agent.link = l
 	close(agent.joined)
 	err = <-ended
-	// Dispatch still gets the agent's last words.
+	// Dispatch still gets the agent's last words, and hears what became of the last messages.
+	defer time.AfterFunc(lastWords, silence).Stop()
 	<-viewed
+	l.mail.Finish()
 	return err
 }
 
@@ -148,6 +150,8 @@ func (s Settings) namesFile(session string) string {
 type link struct {
 	Settings
 	session string
+	// last ends a little after the agent. What the agent leaves is told until then.
+	last    context.Context
 	hub     *nats.Conn
 	http    *http.Client
 	mail    *Mail
@@ -313,45 +317,49 @@ func refusedText(reason string) string {
 
 // refused tells the agent that sent a message why it never goes in. It answers false when the program
 // ends before the listener took that; the next one tells it again, with the same key.
-func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
+func (l *link) refused(e listenerwire.Envelope, reason string) bool {
 	reason = refusedText(reason)
 	text := "Your message " + e.EventID + " did not go into this session's conversation, and it does not when you send it again: " + reason + "."
-	return l.sent(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
+	told, _ := l.sent(http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
 		TargetSession: e.SourceSession,
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + e.EventID,
 		},
 	})
+	return told
 }
 
 // reported tells Dispatch what became of an attempt to send a person's message to the agent.
-func (l *link) reported(ctx context.Context, message string, attempt int, refused string) bool {
+func (l *link) reported(message string, attempt int, refused string) bool {
 	if l.DispatchURL == "" {
 		return true
 	}
 	at := l.DispatchURL + "/api/v2/messages/" + url.PathEscape(message)
 	self := map[string]string{"kind": "session", "id": l.session}
+	var told bool
 	if refused != "" && refused != "taken_back" {
-		return l.sent(ctx, http.MethodPost, at+"/replies", map[string]any{"actor": self, "attempt": attempt, "error": refusedText(refused)})
+		told, _ = l.sent(http.MethodPost, at+"/replies", map[string]any{"actor": self, "attempt": attempt, "error": refusedText(refused)})
+	} else {
+		told, _ = l.sent(http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": self, "state": "saved"})
 	}
-	return l.sent(ctx, http.MethodPut, fmt.Sprintf("%s/deliveries/%d/state", at, attempt), map[string]any{"actor": self, "state": "saved"})
+	return told
 }
 
-// sent sends until the server took or refused it. It answers false when the program ends before that.
-func (l *link) sent(ctx context.Context, method, address string, body any) bool {
+// sent sends until the server took it, or refused it for good. told is false when the program ends before
+// that.
+func (l *link) sent(method, address string, body any) (told bool, refused *refusal) {
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		_, err := l.fetch(ctx, method, address, body)
-		var refused *refusal
+		_, err := l.fetch(l.last, method, address, body)
 		switch {
 		case err == nil:
-			return true
+			return true, nil
 		case errors.As(err, &refused) && refused.final():
 			l.Log.Warn("what became of a message was not told", "address", address, "error", err)
-			return true
+			return true, refused
 		}
 		select {
-		case <-ctx.Done():
-			return false
+		case <-l.last.Done():
+			return false, nil
 		case <-time.After(wait):
 		}
 	}

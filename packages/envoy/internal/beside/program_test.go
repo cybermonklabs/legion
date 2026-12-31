@@ -438,3 +438,34 @@ func TestAnAgentCannotSpeakAsAPerson(t *testing.T) {
 	require.Contains(t, p.hub.texts["d2"], notConfirmed)
 	require.NotContains(t, p.hub.texts["d2"], "ana@example.com")
 }
+
+func TestDispatchHearsWhatTheAgentLeftAtItsEnd(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		slow  time.Duration
+		heard bool
+	}{{"a slow Dispatch", 500 * time.Millisecond, true}, {"a Dispatch that hangs", time.Hour, false}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			dispatch := &dispatched{known: []*StoredMessage{forHub("d1", "Please start.")}, slow: row.slow}
+			p := startPod(t, dispatch)
+			p.begin()
+			p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer", nil))
+			p.awaitWaiting(t, 1)
+			p.save()
+			p.sayEnded()
+			p.stop()
+			ended := time.Now()
+			p.program.WaitExit(t, "the end of the agent")
+			require.Less(t, time.Since(ended), 4*time.Second, "the launcher gives the program five seconds")
+			if !row.heard {
+				require.Empty(t, dispatch.wrote())
+				return
+			}
+			require.Len(t, dispatch.wrote(), 1)
+			wantWrite(t, "PUT /api/v2/messages/d1/deliveries/2/state {"+self+`,"state":"saved"}`, dispatch.wrote()[0])
+			p.awaitConfirmed(t)
+		})
+	}
+}

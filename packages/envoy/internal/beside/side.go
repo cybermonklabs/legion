@@ -96,7 +96,7 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 	var answer string
 	var err error
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		if answer, err = do(most, errand); ctx.Err() != nil {
+		if answer, err = do(most, errand); err != nil && ctx.Err() != nil {
 			return false
 		}
 		if !errors.Is(err, errAgain) {
@@ -112,13 +112,19 @@ func (l *link) run(ctx context.Context, errand Errand) bool {
 	if errand.Target != "" {
 		reply["target"] = errand.Target
 	}
-	if err != nil {
-		reason := []rune(err.Error())
-		reply["error"] = string(reason[:min(len(reason), faultMost)])
-	} else {
+	if err == nil {
 		reply["body"] = answer
+		told, refused := l.sent(http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+		if refused == nil {
+			return told
+		}
+		delete(reply, "body")
+		err = fmt.Errorf("Dispatch does not take the answer: %w", refused)
 	}
-	return l.sent(ctx, http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+	reason := []rune(err.Error())
+	reply["error"] = string(reason[:min(len(reason), faultMost)])
+	told, _ := l.sent(http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+	return told
 }
 
 // lines takes the lines of one connection.
@@ -222,8 +228,9 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	var saved sync.Once
 	report := func() {
 		message, _, _ := strings.Cut(errand.ID, "@")
-		l.reported(ctx, message, errand.Attempt, "")
+		l.reported(message, errand.Attempt, "")
 	}
+	defer saved.Do(func() {}) // waits for a report that is on its way
 	conn, _, err := l.join(ctx, func(u acpclient.Update) {
 		var line struct {
 			Update struct {
@@ -239,7 +246,7 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 	}
 	// The end of the program closes the connection and cancels nothing: the command goes on, and the
 	// next program gets its answer.
-	defer context.AfterFunc(ctx, func() { _ = conn.Close() })()
+	defer context.AfterFunc(l.last, func() { _ = conn.Close() })()
 	defer func() { _ = conn.Close() }()
 	raw, err := conn.Call(context.WithoutCancel(ctx), methodShell, map[string]any{
 		"sessionId": l.session, "command": errand.Command,
