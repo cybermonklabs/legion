@@ -2347,6 +2347,11 @@ The launcher starts the box before it enrols the session's key, and marks that w
 While that marker is fresh and either file is missing, the box's client waits, for
 `AGENT_SECRETS_ENROLL_WAIT` at most (20 s by default), as the Go `agent-secrets` does, and fails the
 call rather than trade too early, so its next call asks again.
+A client that already holds a fresh token for the same principal sends with it and does not wait:
+the TypeScript client keeps its client for the process, and the Go session credential, which reads
+the identity again on each request, keeps its held token while the key it last read and the
+metadata account still give the same principal; once that token is no longer fresh, it waits and
+fails as above.
 A trade made before the enrollment, by a client of an older release or one that started before the
 launcher wrote the marker, claims the unheld name for the machine's fleet, as any first claim of a
 name does, and the launcher, refused that name, enrols the box under its own name and no session
