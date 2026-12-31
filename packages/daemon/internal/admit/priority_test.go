@@ -61,6 +61,11 @@ func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
 	}
 }
 
+// TestAReadmittedRootTakesThePriorityItsTodoShows: a root re-admitted on a move to todo takes the priority that the
+// todo shows, not the one its record holds. Dispatch refuses a priority change on a closed issue and in the write that
+// reopens it, so the record holds another priority only where it missed events. Here the record last read sequence 1,
+// when Dispatch showed the root in_progress at P2, and the tree then ended on the daemon's side. A person's change to
+// P0 at sequence 2 and the root's close at sequence 3 never reached the record, and the reopen at sequence 4 shows P0.
 func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -69,13 +74,11 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	const key = "LEGION-LINGER"
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
-		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", Priority: record.P2, HandedOver: handed,
+		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "in_progress", Rank: "A", Priority: record.P2, HandedOver: handed,
 		LingerUntil: &until, LastDispatchSeq: 1})
 	confirmNeverMerged(t, pool, key)
 
-	apply(t, pool, admission, "priority", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "done",
-		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed}, engine)
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo",
+	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",
 		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed, StatusChanged: true}, engine)
 	readmitted := issue(t, pool, key)
 	if readmitted.Generation != 2 || readmitted.Priority != record.P0 {
