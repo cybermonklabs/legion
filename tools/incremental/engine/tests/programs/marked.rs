@@ -29,6 +29,10 @@
 //!
 //! A unit `claims:<file>:<line>` gives the line to a shell, and the plug-in says that the unit changed that file, whatever it did.
 //!
+//! A unit `helped:<file>:<line>` reads the file, marks its end, and only then gives the line to a shell: a process outside the units
+//! that the unit started. The plug-in says before it runs that it needs that file, and says that it ended only once `memory/wrote`
+//! and `memory/back` are there.
+//!
 //! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
 //! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
 //!
@@ -102,6 +106,7 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
+        "helped" => text(std::fs::read_to_string(what.split_once(':').expect("a file and a line").0)),
         "shell" | "by" | "unless" | "needs" | "claims" | "cut" | "limited" => {
             let is_whole = ["shell", "cut", "limited"].contains(&how);
             let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
@@ -272,6 +277,11 @@ fn main() {
         }
         let outputs = work(name, how, what);
         mark("end", name);
+        if how == "helped" {
+            let line = what.split_once(':').expect("a file and a line").1;
+            let done = std::process::Command::new("/bin/sh").args(["-c", line]).status().expect("a shell");
+            assert!(done.success(), "{line} failed");
+        }
         return say(&outputs);
     }
     if hands_out {
@@ -327,9 +337,9 @@ fn main() {
             let answer = |question: &Value| match question {
                 _ if question.get("units").is_some() => json!({"value": all}),
                 _ if question.get("asks").is_some() => {
-                    let needs = question["asks"]
-                        .as_str()
-                        .and_then(|unit| how_of(unit).strip_prefix("needs:")?.split(':').next());
+                    let needs = question["asks"].as_str().map(how_of).and_then(|how| {
+                        how.strip_prefix("needs:").or_else(|| how.strip_prefix("helped:"))?.split(':').next()
+                    });
                     json!({"value": needs.map_or(json!({}), |path| json!({"asks": [{"file": path}]}))})
                 }
                 _ if question.get("own") == Some(&json!(["line", "plan.txt"])) => {
@@ -382,6 +392,10 @@ fn main() {
                     continue;
                 }
                 let done = worker.output();
+                let is_there = |file: &str| std::path::Path::new(file).exists();
+                while how == "helped" && !(is_there("memory/wrote") && is_there("memory/back")) {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
                 let claimed = (how == "claims").then(|| what.split(':').next().unwrap_or_default().to_owned());
                 let files = match how {

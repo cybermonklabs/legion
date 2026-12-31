@@ -165,6 +165,51 @@ fn a_unit_that_its_plug_in_says_changed_its_input_runs_again_where_nobody_says_w
     assert!(second.starts_with("ran"), "WRONG KEEP: the unit was kept on the text that somebody put back: {second}");
 }
 
+/// A unit that reads `in`, marks its end, and then starts a shell that writes `text` into `in`. That shell is outside the units,
+/// and the unit started it, so what it changes counts as the unit's: the unit changed `in`, and the recorder says when. A process
+/// that the unit leaves running at its end is no such helper: its record is not used.
+fn helped(text: &str) -> String {
+    format!("own=helped:in:echo {text} > in; : > memory/wrote")
+}
+
+/// The helper writes the text that the unit read. The unit comes to rest: the runs after the first keep it.
+#[test]
+fn a_unit_whose_helper_writes_what_it_read_after_its_end_is_kept_on_the_run_after() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = with_one();
+    let unit = &helped("1");
+    let ends: Vec<String> = (0..4).map(|_| once(&scratch, unit, None)).collect();
+    println!("test note: a helper writes the same text after the end of the unit: {ends:?}");
+    assert!(ends[0].starts_with("ran"), "UNKNOWN: the first run did not run it: {ends:?}");
+    assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: the helper did not write");
+    assert!(
+        ends[1..].iter().all(|end| end.starts_with("kept")),
+        "NEEDLESS START: a unit whose helper writes the text that it read did not come to rest: {ends:?}"
+    );
+}
+
+/// The helper writes the unit's text, 2, and 100 ms after that somebody puts back the 1 that the unit read. A build from nothing
+/// leaves 2 in `in`, so the next run must start the unit.
+#[test]
+fn a_unit_whose_helper_wrote_after_its_end_runs_again_where_somebody_put_back_what_it_read() {
+    let _turn = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let scratch = with_one();
+    let unit = &helped("2");
+    let first = once(&scratch, unit, Some("echo 1 > in"));
+    assert!(first.starts_with("ran"), "UNKNOWN: it did not run: {first}");
+    assert_eq!(scratch.read("in"), "1\n", "UNKNOWN: the stranger did not write last");
+    std::thread::sleep(Duration::from_millis(60));
+    let second = once(&scratch, unit, None);
+    let now = scratch.read("in");
+    println!(
+        "test note: a helper writes 2 after the end of the unit, somebody puts back 1: first {first}; second {second}; in {now:?}"
+    );
+    assert!(
+        second.starts_with("ran") && now == "2\n",
+        "WRONG KEEP: `own` was kept with `in` at 1, though a build from nothing leaves 2 in it: {second}; in {now:?}"
+    );
+}
+
 /// A scratch with `in` holding 1, and `other` a second name of the same file.
 fn with_two_names() -> Scratch {
     let scratch = with_one();
