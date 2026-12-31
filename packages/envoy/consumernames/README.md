@@ -12,6 +12,9 @@ The listener's own durable, Dispatch's durables and a daemon's durables each kee
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | the logical name, unchanged |
 | A daemon's durables | `legion-go-<project>-<kind>`, `legion-go-<token>-answers` | the logical name | the logical name, unchanged |
 
+Only an older Dispatch build creates `delivery-jobs`.
+The name stays, because that build needs it during a roll and after a rollback, and Dispatch's delivery reconcile deletes the consumer by it.
+
 ## The record
 
 Each logical name has one selection record (`Record`), kept with conditional writes on its

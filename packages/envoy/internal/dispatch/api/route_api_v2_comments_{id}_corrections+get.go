@@ -20,10 +20,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			postCorrectionsText + " 404 COMMENT_NOT_FOUND for an id no comment has.",
 		Handler:  (&server{Server: s}).listCommentCorrectionsV2,
 		Resource: "corrections", Kind: core.KindLogForAPI, Position: correctionPosition,
-		Query:    postCorrectionsV2Query{},
-		List:     core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
-		IDs:      v2CommentIDs(),
-		Refusals: core.ListRefusals(core.PositionRefusal, commentMissingRefusal),
+		Query:       postCorrectionsV2Query{},
+		List:        core.ListBoundsForAPI{Default: contracts.PostHistoryPageLimit, Max: contracts.PostHistoryPageLimit},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: postCorrectionsV2{}},
+		IDs:         v2CommentIDs(),
+		Refusals:    core.ListRefusals(core.PositionRefusal, commentMissingRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
