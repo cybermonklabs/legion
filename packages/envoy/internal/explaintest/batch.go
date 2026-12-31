@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -96,12 +97,22 @@ func (r *RecordedTx) Holding(t testing.TB, marker string) Statement {
 
 var preparedPlans atomic.Int64
 
-func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string) ([]byte, error) {
+type BufferedReplayProbe func(string, time.Duration)
+
+func (probe BufferedReplayProbe) spent(stage string, start time.Time) {
+	if probe != nil {
+		probe(stage, time.Since(start))
+	}
+}
+
+func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement string, args []any, mode, options, format string, probe BufferedReplayProbe) ([]byte, error) {
 	t.Helper()
 	for _, setting := range []string{"set local statement_timeout = 0", "set local plan_cache_mode = " + mode} {
+		started := time.Now()
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
+		probe.spent("settings", started)
 	}
 	if len(args) > 0 {
 		if _, isMode := args[0].(pgx.QueryExecMode); isMode {
@@ -110,11 +121,18 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	}
 	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
+	started := time.Now()
 	description, err := conn.Prepare(ctx, name, statement)
+	probe.spent("prepare", started)
 	if err != nil {
 		return nil, fmt.Errorf("prepare the statement explained: %w", err)
 	}
-	defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), name) }()
+	defer func() {
+		started := time.Now()
+		_ = conn.Deallocate(context.WithoutCancel(ctx), name)
+		probe.spent("deallocate", started)
+	}()
+	started = time.Now()
 	if len(description.ParamOIDs) != len(args) {
 		return nil, fmt.Errorf("the statement takes %d parameters and was given %d arguments", len(description.ParamOIDs), len(args))
 	}
@@ -134,6 +152,8 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if len(literals) > 0 {
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
+	probe.spent("encode", started)
+	started = time.Now()
 	rows, err := tx.Query(ctx, "explain ("+options+", format "+format+") "+execute)
 	if err != nil {
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
@@ -142,10 +162,13 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if err != nil {
 		return nil, fmt.Errorf("explain the statement under %s: %w", mode, err)
 	}
+	probe.spent("execute", started)
+	started = time.Now()
 	answer := []byte(strings.Join(lines, "\n"))
 	if format == "json" {
-		return OnePlan(t, answer), nil
+		answer = OnePlan(t, answer)
 	}
+	probe.spent("envelope", started)
 	return answer, nil
 }
 
@@ -175,17 +198,28 @@ func explainAfter(t testing.TB, ctx context.Context, db Beginner, before []State
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format)
+	return explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze", format, nil)
 }
 
 func ExplainBuffered(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string) []byte {
 	t.Helper()
+	return ExplainBufferedWithProbe(t, ctx, db, statement, mode, format, nil)
+}
+
+func ExplainBufferedWithProbe(t testing.TB, ctx context.Context, db Beginner, statement Statement, mode, format string, probe BufferedReplayProbe) []byte {
+	t.Helper()
+	started := time.Now()
 	tx, err := db.Begin(ctx)
+	probe.spent("begin", started)
 	if err != nil {
 		t.Fatalf("begin the transaction a plan is read in: %v", err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
-	answer, err := explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze, buffers", format)
+	defer func() {
+		started := time.Now()
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		probe.spent("rollback", started)
+	}()
+	answer, err := explainExecuted(t, ctx, tx, statement.SQL, statement.Args, mode, "analyze, buffers", format, probe)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, statement.SQL)
 	}
