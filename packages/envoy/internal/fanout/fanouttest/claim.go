@@ -6,6 +6,10 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 )
@@ -32,18 +36,46 @@ func (s *sliceRun) waiting(what, session string) *unanswered.Wait {
 }
 
 func answered[T any](ctx context.Context, s *sliceRun, what, session string, read func() (T, error)) (T, error) {
-	wait := s.waiting(what, session)
+	return outlast(ctx, s.waiting(what, session), read)
+}
+
+func outlast[T any](ctx context.Context, wait *unanswered.Wait, ask func() (T, error)) (T, error) {
 	defer wait.End()
 	for {
 		sent := time.Now()
-		got, err := read()
+		got, err := ask()
 		if !unanswered.Is(err) {
 			return got, err
 		}
 		if wait.Again(ctx, sent, err) != nil {
-			return got, context.Cause(ctx)
+			return got, fmt.Errorf("%w: %w", context.Cause(ctx), err)
 		}
 	}
+}
+
+func beginSlice(ctx context.Context, states *state.State, js jetstream.JetStream, cfg ReplicaConfig, n int, opts ...logread.Option) (state.Owner, *logread.Reader, logread.Info, error) {
+	owner, err := outlast(ctx, &unanswered.Wait{}, func() (state.Owner, error) {
+		owner, answer, err := states.TakeOwner(ctx, n, cfg.Process, 0)
+		if err == nil && answer.Outcome != state.Stored {
+			err = fmt.Errorf("%w at %d", errRefused, answer.Seq)
+		}
+		return owner, err
+	})
+	if err != nil {
+		return owner, nil, logread.Info{}, fmt.Errorf("take slice %d: %w", n, err)
+	}
+	reader, err := outlast(ctx, &unanswered.Wait{}, func() (*logread.Reader, error) {
+		return logread.Open(ctx, js, bus.Stream, cfg.LogFirst, opts...)
+	})
+	if err != nil {
+		return owner, nil, logread.Info{}, fmt.Errorf("open slice %d's log: %w", n, err)
+	}
+	info, err := outlast(ctx, &unanswered.Wait{}, func() (logread.Info, error) { return reader.Info(ctx) })
+	if err != nil {
+		_ = reader.Close()
+		return owner, nil, info, fmt.Errorf("read slice %d's log: %w", n, err)
+	}
+	return owner, reader, info, nil
 }
 
 func (s *sliceRun) standing(ctx context.Context) (state.Owner, error) {
