@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/issues/{key}/coverage", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/coverage"),
 		Description: "What each requirement of the issue's spec lacks. " +
 			"A requirement is a `requirement` block of the spec; requirements lists them in document " +
@@ -21,9 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the issue has a plan document - or the single line `the spec marks no requirements` for an issue with no " +
 			"spec (spec_artifact_id \"\") or a spec that marks none. Nothing is ever refused for a gap. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).getIssueCoverageV2,
-		Resource: "coverage", Kind: core.KindReportForAPI,
+		Resource: "coverage", Kind: routing.KindReport,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: displaymodel.IssueCoverage{}},
 		Refusals:    core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

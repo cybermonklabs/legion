@@ -51,8 +51,6 @@ type AskRewriteRunForTest = askRewriteRun
 
 const AuthSecondsMetricForTest = authSecondsMetric
 
-const BodyNoneForTest = bodyNone
-
 var BuildGoingCatalogueForTest = buildGoingCatalogue
 
 var CallerHeaderValueForTest = callerHeaderValue

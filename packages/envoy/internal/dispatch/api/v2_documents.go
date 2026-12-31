@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
@@ -30,5 +31,5 @@ func (s *server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Reques
 		}
 		reply.Ask = &ask
 	}
-	core.WriteJSON(w, status, reply)
+	routing.WriteJSON(w, status, reply)
 }
