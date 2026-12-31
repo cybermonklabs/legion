@@ -947,6 +947,7 @@ go_test(
         "waits_on_person_test.go",
         "websocket_hooks_test.go",
         "websocket_test.go",
+        "window_block_ids_test.go",
         "window_membership_repair_test.go",
         "window_source_test.go",
         "workspace_room_test.go",
