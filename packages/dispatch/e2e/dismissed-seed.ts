@@ -11,18 +11,25 @@ export async function seedDismissedThreads({
   login = "alice",
   olderThan = 0,
   prefix,
+  observe,
 }: {
   count: number;
   issueKey: string;
   login?: string;
   olderThan?: number;
   prefix: string;
+  observe?:
+    | ((phase: "before seed" | "before dismiss" | "after dismiss") => Promise<void>)
+    | undefined;
 }): Promise<void> {
+  if (observe) await observe("before seed");
   await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
+  if (observe) await observe("before dismiss");
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }
   );
+  if (observe) await observe("after dismiss");
   if (dismissed !== count) {
     throw new Error(`the dismissal of ${issueKey}'s ${count} threads changed ${dismissed}`);
   }
