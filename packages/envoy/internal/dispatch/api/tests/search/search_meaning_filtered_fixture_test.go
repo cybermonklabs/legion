@@ -466,13 +466,14 @@ var filteredUnfiltered = filteredFilter{
 }
 
 type filteredWorld struct {
-	database *store.Store
-	handler  http.Handler
-	deps     core.Deps
-	served   *api.ServerForTest
-	registry *metrics.Registry
-	clock    *clocktest.Fake
-	rows     []filteredRow
+	database    *store.Store
+	handler     http.Handler
+	deps        core.Deps
+	served      *api.ServerForTest
+	registry    *metrics.Registry
+	clock       *clocktest.Fake
+	rows        []filteredRow
+	markProfile *filteredMarkProfile
 
 	mu       sync.Mutex
 	depth    int
@@ -710,7 +711,9 @@ func (w *filteredWorld) searchHeld(t *testing.T, of filteredSearchOf, hold func(
 
 func (w *filteredWorld) runSearch(t *testing.T, of filteredSearchOf, hold func(answered <-chan filteredRan) (drive, finish func())) (*filteredRunning, filteredRan) {
 	t.Helper()
+	started := time.Now()
 	running := w.prepare(t, of)
+	prepared := time.Now()
 	var drive, finish func()
 	if hold != nil {
 		drive, finish = hold(running.answered)
@@ -722,6 +725,11 @@ func (w *filteredWorld) runSearch(t *testing.T, of filteredSearchOf, hold func(a
 	ran := testwait.Receive(t, "the filtered search's answer", running.answered)
 	if finish != nil {
 		finish()
+	}
+	if p := w.markProfile; p != nil {
+		p.calls++
+		p.prepare += prepared.Sub(started)
+		p.search += time.Since(prepared)
 	}
 	return running, ran
 }
@@ -770,7 +778,9 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 func (w *filteredWorld) resultAndRecordID(t *testing.T, running *filteredRunning, ran filteredRan) (filteredResult, string) {
 	t.Helper()
 	got := filteredResult{filteredRan: ran, what: running.what, before: running.before}
+	started := time.Now()
 	api.ServerDetachedForTest(w.served).Wait()
+	settled := time.Now()
 	w.mu.Lock()
 	for _, event := range w.events {
 		if core.MeaningFilteredEventPathForTest(&event) == core.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
@@ -784,7 +794,13 @@ func (w *filteredWorld) resultAndRecordID(t *testing.T, running *filteredRunning
 	if got.err != nil {
 		return got, ""
 	}
+	lookup := time.Now()
 	stored := oneSearchRecord(t, w.database, "words = $1", (*core.SearchParametersTextForTest(&running.parameters)))
+	if p := w.markProfile; p != nil {
+		p.settle += settled.Sub(started)
+		p.capture += lookup.Sub(settled)
+		p.lookup += time.Since(lookup)
+	}
 	return got, stored.ID
 }
 

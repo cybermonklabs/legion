@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -85,6 +86,16 @@ func (w *filteredWorld) takeAdded(t *testing.T) {
 	w.readRows(t)
 }
 
+type filteredMarkProfile struct {
+	calls, pages, marks                                                 int
+	prepare, search, settle, capture, lookup, reader, counters, records time.Duration
+}
+
+func (p *filteredMarkProfile) log(t *testing.T, world string) {
+	t.Helper()
+	t.Logf("FILTERED PROFILE world=%q calls=%d pages=%d marks=%d prepare=%s search=%s settle=%s capture=%s lookup=%s reader=%s counters=%s records=%s", world, p.calls, p.pages, p.marks, p.prepare, p.search, p.settle, p.capture, p.lookup, p.reader, p.counters, p.records)
+}
+
 type filteredMark struct {
 	id       string
 	degraded string
@@ -93,7 +104,9 @@ type filteredMark struct {
 
 func (w *filteredWorld) searchMark(t *testing.T, of filteredSearchOf, login string) filteredMark {
 	t.Helper()
+	started := time.Now()
 	reader, err := access.Resolve(t.Context(), w.database.Pool, model.BrowserActor(login))
+	w.markProfile.reader += time.Since(started)
 	if err != nil {
 		t.Fatalf("resolve what %s may read: %v", login, err)
 	}
@@ -103,6 +116,7 @@ func (w *filteredWorld) searchMark(t *testing.T, of filteredSearchOf, login stri
 	if got.err != nil {
 		t.Fatalf("%s failed: %v", got.what, got.err)
 	}
+	started = time.Now()
 	var counted []string
 	for series, count := range searchDegradedCounts(t, w.registry) {
 		if rise := count - got.before[series]; rise != 0 {
@@ -110,6 +124,8 @@ func (w *filteredWorld) searchMark(t *testing.T, of filteredSearchOf, login stri
 		}
 	}
 	slices.Sort(counted)
+	w.markProfile.marks++
+	w.markProfile.counters += time.Since(started)
 	return filteredMark{id: id, degraded: got.answer.Degraded, counted: counted}
 }
 
@@ -126,7 +142,10 @@ func (mark filteredMark) withRecord(record search.SearchRecordReadForTest) strin
 
 func (w *filteredWorld) markRecords(t *testing.T, ids []string) map[string]search.SearchRecordReadForTest {
 	t.Helper()
+	started := time.Now()
 	records, body := searchRecordPage(t, w.handler)
+	w.markProfile.pages++
+	w.markProfile.records += time.Since(started)
 	byID := make(map[string]search.SearchRecordReadForTest, len(records))
 	for _, record := range records {
 		byID[record.ID] = record
@@ -156,6 +175,8 @@ func (w *filteredWorld) forgetSearches(t *testing.T) {
 
 func (w *filteredWorld) marksOfEach(t *testing.T, login string) []filteredMarkForm {
 	t.Helper()
+	w.markProfile = &filteredMarkProfile{}
+	defer w.markProfile.log(t, "reference")
 	var each []filteredMarkForm
 	for _, kind := range filteredKinds {
 		for _, filter := range filteredFilters {
@@ -259,6 +280,8 @@ func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T)
 				twin.takeAdded(t)
 				without = twin.marksOfEach(t, row.login)
 			}
+			subject.markProfile = &filteredMarkProfile{}
+			defer subject.markProfile.log(t, "subject")
 			compared, marked, differed := 0, 0, 0
 			for _, form := range without {
 				subject.forgetSearches(t)
