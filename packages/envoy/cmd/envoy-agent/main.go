@@ -24,10 +24,14 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	err := run(log)
-	if err != nil && !errors.Is(err, beside.ErrSessionEnded) {
-		log.Error("envoy-agent ends", "error", err)
-		os.Exit(1)
+	if err == nil {
+		return
 	}
+	if !errors.Is(err, beside.ErrSessionEnded) {
+		log.Error("envoy-agent ends", "error", err)
+	}
+	// Status 0 tells the launcher that everything is given back (legionacp.ResumedVariable).
+	os.Exit(1)
 }
 
 func run(log *slog.Logger) error {
