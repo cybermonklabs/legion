@@ -18,6 +18,7 @@ const CLAIM_STATE_WORDS: Readonly<Record<LegionClaimState, keyof typeof ROLE_STA
     idle: "idle",
     suspended: "paused",
     failed: "failed",
+    exhausted: "failed",
     retired: null,
   };
 
