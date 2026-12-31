@@ -132,8 +132,6 @@ def selector_module(commit):
 
 def quarantined(base, head):
     """KNOWN_FAILURES of the tested merge when the change edits that list alone, else nothing."""
-    if git('diff', '--name-only', '--no-renames', '-z', base, head, '--') != SELECTOR + '\0':
-        return set()
     old, new = selector_module(base), selector_module(head)
     if old is None or new is None:
         return set()
