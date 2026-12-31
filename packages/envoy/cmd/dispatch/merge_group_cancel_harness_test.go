@@ -569,8 +569,6 @@ func groupCancelLines(output, msg string) []map[string]string {
 					items[i], _ = dispatchlog.Line{Attrs: map[string]any{"item": item}}.Field("item")
 				}
 				fields[name] = "[" + strings.Join(items, " ") + "]"
-			case nil:
-				fields[name] = "[]"
 			default:
 				fields[name], _ = line.Field(name)
 			}

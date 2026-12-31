@@ -16,6 +16,7 @@ export function inboundOffChannelSession(options: {
   return {
     delivery: { enqueue: async () => false, inbox: () => [] },
     topics: () => [],
+    role: () => "not known",
     async follow() {
       throw new Error(`inbound messages are off for this session: ${why}`)
     },

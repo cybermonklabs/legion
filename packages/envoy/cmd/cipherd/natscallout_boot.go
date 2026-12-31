@@ -77,8 +77,9 @@ func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (na
 	}
 }
 
-// joinHub starts the auth service at the hub once it is the turn of this copy, and keeps it in callout.
-func joinHub(ctx context.Context, cfg config.NATSCallout, deps natscallout.Deps, login *loginDatabase, callout *atomic.Pointer[natscallout.Service]) {
+// joinHub starts the auth service at the hub once it is the turn of this copy, and keeps it in callout. cut, where there
+// is one, begins once the service answers.
+func joinHub(ctx context.Context, cfg config.NATSCallout, deps natscallout.Deps, login *loginDatabase, cut *connectionCut, callout *atomic.Pointer[natscallout.Service]) {
 	join := func() {
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.URLs, SeedFile: cfg.SeedFile, IssuerSeedFile: cfg.IssuerSeedFile,
@@ -97,6 +98,9 @@ func joinHub(ctx context.Context, cfg config.NATSCallout, deps natscallout.Deps,
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.URLs, ","), "services", len(cfg.Services),
 				"login_level", level)
+			if cut != nil {
+				cut.run(ctx)
+			}
 		}()
 	}
 	if login.turn() == nil {

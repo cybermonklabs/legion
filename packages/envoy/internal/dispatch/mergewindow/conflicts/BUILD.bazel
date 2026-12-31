@@ -4,6 +4,7 @@ go_library(
     name = "conflicts",
     srcs = [
         "client.go",
+        "file_list_bases.go",
         "gitcommand.go",
         "gitrepo.go",
         "method.go",
@@ -44,7 +45,6 @@ go_test(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
-        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testport",

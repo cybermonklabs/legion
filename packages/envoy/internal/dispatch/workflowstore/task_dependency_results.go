@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -83,6 +84,7 @@ func (r *dependencyResultsReader) visible(ctx context.Context, issue string) (bo
 	if !ok {
 		return true, nil
 	}
+	defer access.Span(ctx)()
 	var project string
 	var private bool
 	err := r.q.QueryRow(ctx, `

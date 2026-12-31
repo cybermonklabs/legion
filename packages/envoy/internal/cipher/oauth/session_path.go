@@ -3,6 +3,7 @@ package oauth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -11,6 +12,8 @@ import (
 
 	"authelia.com/provider/oauth2"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -74,7 +77,7 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
-			slog.Error("broker: a token request could not be told its session's mail path", "session", claims.Session, "error", err)
+			slog.Error("broker: a token request could not be told its session's mail path", append([]any{"session", claims.Session, "error", err}, unreadFields(ctx, err)...)...)
 		}
 		told = sessionpath.Told{Problem: sessionpath.TryAgain}
 	}
@@ -102,6 +105,15 @@ func (p *Provider) tellPath(ctx context.Context, request oauth2.AccessRequester,
 		response.SetExtra(oauthwire.ExtraListDiffers, strings.Join(differs, " "))
 	}
 	return nil
+}
+
+func unreadFields(ctx context.Context, err error) []any {
+	var unread *sessionpath.Unread
+	if !errors.As(err, &unread) {
+		return nil
+	}
+	request := answer.FromContext(ctx)
+	return append(unread.Fields(request.Arrived(clock.Real())), "pod_cluster_ms", request.PodClusterTime().Milliseconds())
 }
 
 func programPaths(form url.Values) []sessionpath.Path {

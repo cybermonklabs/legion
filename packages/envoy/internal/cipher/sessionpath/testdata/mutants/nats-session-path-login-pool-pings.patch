@@ -3,9 +3,9 @@
 # must fail: TestASignInTakesOneTripForEachStatement
 --- a/packages/envoy/internal/cipher/logindb/logindb.go
 +++ b/packages/envoy/internal/cipher/logindb/logindb.go
-@@ -123,7 +123,7 @@
- 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
+@@ -130,7 +130,7 @@
  	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+ 	pgdsn.SetRuntimeParam(config.ConnConfig.RuntimeParams, "enable_seqscan", "off")
  	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 -		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 +		return params.IdleDuration > time.Second

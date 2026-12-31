@@ -724,6 +724,7 @@ func TestEveryAskEventNamesItsQuestionMapDocument(t *testing.T) {
 		}{
 			{"GET /api/v2/asks?source=", "/api/v2/asks?limit=200&source=" + url.QueryEscape("artifact:"+f.blocks), "items", []byte{scopeShapeBlock, scopeShapeBoth}},
 			{"GET /api/v2/issues/{key}/asks", "/api/v2/issues/" + f.issue + "/asks?state=all&limit=200", "items", []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly}},
+			{"GET /api/v2/issues/{key}/ask-threads", "/api/v2/issues/" + f.issue + "/ask-threads?limit=100", "items", []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly}},
 			{"GET /api/v2/artifacts/{id}/asks", "/api/v2/artifacts/" + f.projectDoc + "/asks?state=all&limit=200", "items", []byte{scopeShapeProjectDoc}},
 			{"GET /api/v2/issues/{key}?include=open_asks", "/api/v2/issues/" + f.issue + "?include=open_asks", "open_asks", []byte{scopeShapeBlock, scopeShapeAnchored, scopeShapeBoth, scopeShapeIssueOnly}},
 		}

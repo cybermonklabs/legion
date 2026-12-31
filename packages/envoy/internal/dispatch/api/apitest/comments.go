@@ -56,3 +56,14 @@ func CountCommentRows(t *testing.T, handler http.Handler, issueKey string) int {
 	}
 	return len(comments)
 }
+
+func ResolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
+	return func(t *testing.T, handler http.Handler, _, askID string) {
+		t.Helper()
+		if response := SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
+			"kind": kind, "reason": "Settled elsewhere.", "actor": SessionActor(),
+		}); response.Code != http.StatusOK {
+			t.Fatalf("resolve the ask as %s: status=%d body=%s", kind, response.Code, response.Body.String())
+		}
+	}
+}

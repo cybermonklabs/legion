@@ -136,6 +136,10 @@ func (handoverReads) NextStoredMessage(context.Context, string, uint64) (bus.Sto
 	return bus.StoredMessage{}, nats.ErrMsgNotFound
 }
 
+func (handoverReads) StoredMessageAt(context.Context, string, uint64) (bus.StoredMessage, error) {
+	return bus.StoredMessage{}, nats.ErrMsgNotFound
+}
+
 func (r handoverReads) NextKeptMessage(_ context.Context, _ string, after uint64, searched bus.KeptSearch) (bus.StoredMessage, bus.KeptSearch, error) {
 	data, err := json.Marshal(r.kept)
 	return bus.StoredMessage{Sequence: after + 1, Data: data}, searched, err

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On Kubernetes, an issue whose first agent had ended no longer stops at its next new agent. The ended
+  agent's claim kept naming the pod that an update round had replaced, so the daemon read the issue as
+  running in two pods, opened no further round, and never built the slot that the next agent's launch
+  waited for. An agent that runs nothing in a pod no other agent of the issue uses now counts as an
+  agent with no pod.
+time: 2026-12-31T07:00:04Z

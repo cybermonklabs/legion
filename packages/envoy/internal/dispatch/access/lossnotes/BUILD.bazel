@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "lossnotes",
+    srcs = ["lossnotes.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/access/lossnotes",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipherwire",
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/metrics",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "lossnotes_test",
+    size = "small",
+    srcs = ["lossnotes_test.go"],
+    embed = [":lossnotes"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/cipherwire",
+        "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/dispatch/cipher",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/testwait",
+    ],
+)

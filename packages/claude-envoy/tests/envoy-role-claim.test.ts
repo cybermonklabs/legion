@@ -1,7 +1,7 @@
 import { expect, jest, test } from "bun:test"
 import { mkdir, readdir, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
-import { LISTENER_CALL_TIMEOUT_MS, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
+import { LISTENER_CALL_TIMEOUT_MS } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { Interest, SubscribeResult } from "@legion/envoy-client/transport"
 import type {
@@ -10,12 +10,7 @@ import type {
   ChannelConnectionStatus,
   ChannelTopicSubscription,
 } from "../src/channel-topics"
-import {
-  type ChannelNotification,
-  type ChannelNotifier,
-  type ChannelSession,
-  startChannelSession,
-} from "../src/envoy-channel-server"
+import { type ChannelSession, startChannelSession } from "../src/envoy-channel-server"
 import {
   readPersistedRole,
   roleStateFile,
@@ -29,7 +24,6 @@ import {
   noInterest,
   recordingClient,
   sessionOptions,
-  testCapabilities,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
@@ -72,12 +66,6 @@ class IdleNats implements ChannelConnection {
   }
 }
 
-const notifier: ChannelNotifier = {
-  notification(_notification: ChannelNotification): Promise<void> {
-    return Promise.resolve()
-  },
-}
-
 function interest(): Interest {
   return {
     session_id: "ses_current",
@@ -116,20 +104,15 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
   let session: ChannelSession | undefined
 
   try {
-    session = await startChannelSession({
-      identity: new SessionIdentity("ses_current", "/tmp"),
-      connection: new IdleNats(),
-      notifier,
-      capabilities: testCapabilities,
-      client,
-      heartbeatMs: 25,
-      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-      stateDirectory,
-      clientInstanceID: INSTANCE,
-      pluginName: "@sjawhar/claude-envoy",
-      pluginVersion: "source",
-      transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-    })
+    session = await startChannelSession(
+      sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+        connection: new IdleNats(),
+        client,
+        heartbeatMs: 25,
+        configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+        clientInstanceID: INSTANCE,
+      }),
+    )
 
     await session.rememberRole("reviewer")
     jest.advanceTimersByTime(25)
@@ -160,20 +143,15 @@ test("the record a remembered role writes names this process, so another one tel
       client_instance_id: INSTANCE,
     }),
   }
-  const session = await startChannelSession({
-    identity: new SessionIdentity("ses_current", "/tmp"),
-    connection: new IdleNats(),
-    notifier,
-    capabilities: testCapabilities,
-    client,
-    heartbeatMs: 60_000,
-    configFile: { path: join(stateDirectory, "envoy.json"), error: null },
-    stateDirectory,
-    clientInstanceID: INSTANCE,
-    pluginName: "@sjawhar/claude-envoy",
-    pluginVersion: "source",
-    transcriptSources: () => UNKNOWN_TRANSCRIPT_SOURCES,
-  })
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity("ses_current", "/tmp"), stateDirectory, {
+      connection: new IdleNats(),
+      client,
+      heartbeatMs: 60_000,
+      configFile: { path: join(stateDirectory, "envoy.json"), error: null },
+      clientInstanceID: INSTANCE,
+    }),
+  )
 
   try {
     await session.rememberRole("reviewer")
@@ -233,6 +211,40 @@ test("a record another process wrote is left where it is while this process hold
     expect(claimedRoles).not.toContain("architect")
     expect(await readPersistedRole(roleStateFile(stateDirectory, "ses_old"))).toEqual(otherRecord)
   } finally {
+    await session.shutdown()
+  }
+})
+
+test("a session says that it holds a role, that it holds none, or that a move of the role is not settled", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 788)
+  await writeSessionHandoff(handoff, "ses_old")
+  const asked = Promise.withResolvers<void>()
+  const answered = Promise.withResolvers<void>()
+  const client = recordingClient([], {
+    setRole: async () => {
+      asked.resolve()
+      await answered.promise
+      return { claimed: true, interest: noInterest(), warnings: [] }
+    },
+    getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
+  })
+  const session = await startChannelSession(
+    sessionOptions(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: 788 }),
+  )
+
+  try {
+    expect(session.role()).toBe("none")
+    await session.rememberRole("reviewer")
+    expect(session.role()).toBe("held")
+    await writeSessionHandoff(handoff, "ses_new")
+    await asked.promise
+    expect(session.role()).toBe("not known")
+    answered.resolve()
+    await waitFor(async () => session.role() === "held", "the role to move to the next session")
+  } finally {
+    answered.resolve()
     await session.shutdown()
   }
 })

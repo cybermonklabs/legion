@@ -1,0 +1,14 @@
+# nats-hub-file-needs-each-pod: a declared server without a pod is an error, so nobody can read the files in the middle of a roll.
+# package: ./infra/hubfile/
+# must fail: TestTheHubsFileFollowsTheRoll
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -104,7 +104,7 @@
+ 		outside := ordinal < first || ordinal >= first+count
+ 		pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+ 		switch {
+-		case apierrors.IsNotFound(err):
++		case apierrors.IsNotFound(err) && outside:
+ 			continue
+ 		case err != nil:
+ 			return nil, fmt.Errorf("the pod %s/%s: %w", namespace, name, kubeclient.WithoutAddress(err))

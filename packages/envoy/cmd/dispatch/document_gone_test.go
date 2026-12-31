@@ -296,7 +296,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	t.Cleanup(migrated.Pool.Close)
 	migrateToBaseline(t, ctx, migrated, baseReleaseSchema)
 
-	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
+	previous := startDispatchProcessWith(t, databaseURL, dispatchOptions{Binary: base, EarlierBuild: true, SigningKey: previousBuildSigningKey, SettleDelay: oneAnswerSettleDelay})
 	previous.waitHealthy(t)
 	baseCommit := announcedBaseCommit(t, ctx, database)
 	for _, project := range []string{"GONE", "GSA", "GSB"} {

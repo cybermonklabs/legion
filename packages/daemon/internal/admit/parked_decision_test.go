@@ -611,7 +611,7 @@ func TestAPassThatStartsTwoRootsAndTheConfirmationOfAStartBothEnd(t *testing.T) 
 		go func() { ended <- run() }()
 		testwait.Eventually(t, []string{"the confirmation to wait", "the pass to wait"}[i], func() bool {
 			var blocked int
-			err := claims.Pool().QueryRow(ctx, "select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&blocked)
+			err := claims.Pool().QueryRow(ctx, lockwaittest.CountWaiting).Scan(&blocked)
 			return err == nil && blocked == i+1
 		})
 	}

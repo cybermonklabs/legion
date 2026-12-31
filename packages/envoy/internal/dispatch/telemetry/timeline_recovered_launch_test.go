@@ -105,7 +105,7 @@ func TestARecoveredLaunchStartsAtItsLaunch(t *testing.T) {
 		{"keeps every Stage started comment of a launch", []string{"TL-46"},
 			[]string{"c.kind = 'start' AND (c.session = '' OR k = 1)", "c.kind = 'start'"}},
 	} {
-		restore := changedView(t, store, "stage_visits", control.replacements...)
+		restore := changedView(t, store, "stage_visit_lists", control.replacements...)
 		for _, key := range control.issues {
 			if got := timelineRows(t, store, on(query, key)); got == want[key] {
 				t.Errorf("control: events.stage_visits that %s still gives %s %q", control.what, key, got)

@@ -20,6 +20,7 @@ var (
 )
 
 func ReadAskSeen(ctx context.Context, q Queryer, id string, viewer model.Viewer) (bool, bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	return ScanSeen(q.QueryRow(ctx, seenAskStatement, id, access.VisibilityArgument(viewer)), "the ask "+id)
 }
 

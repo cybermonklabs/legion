@@ -895,3 +895,326 @@ test("a local command such as /context or /model runs no turn, so an ended subag
   expect(older.last().plan).toEqual([])
   expect(older.last().subagents).toEqual([])
 })
+
+const CHILD = "a4f1b70b257f4214a"
+const childTasks = rows("work-2.1.311-child-tasks.jsonl")
+const childOwn = rows(`work-2.1.311-child-tasks/subagents/agent-${CHILD}.jsonl`)
+const COUNT_LINES = "Count the lines"
+const LISTED = "toolu_msg_010_0"
+
+type Fed = readonly ["main" | "own", Row]
+
+function inTimeOrder(main: readonly Row[], own: readonly Row[]): Fed[] {
+  const fed: Fed[] = [
+    ...main.map((row): Fed => ["main", row]),
+    ...own.map((row): Fed => ["own", row]),
+  ]
+  const time = ([, row]: Fed): number => Date.parse(String(row["timestamp"]))
+  return fed.sort((a, b) => time(a) - time(b))
+}
+
+function feedRows(work: ClaudeWork, fed: readonly Fed[]): void {
+  for (const [source, row] of fed) {
+    if (source === "main") work.row(row)
+    else work.child(CHILD, row)
+  }
+}
+
+const withoutList = childTasks.filter((row) => !says(row, LISTED))
+
+function reopened(time: string): Row[] {
+  const call = childTasks.find((row) => says(row, '"toolu_msg_004_0","name"'))
+  const result = childTasks.find((row) => says(row, '"tool_use_id":"toolu_msg_004_0"'))
+  return [
+    {
+      ...call,
+      message: {
+        content: [
+          {
+            id: "toolu_reopen",
+            input: { status: "in_progress", taskId: "1" },
+            name: "TaskUpdate",
+            type: "tool_use",
+          },
+        ],
+        id: "msg_reopen",
+        role: "assistant",
+      },
+      timestamp: `2026-12-28T${time}Z`,
+    },
+    {
+      ...result,
+      message: {
+        content: [
+          { content: "Updated task #1 status", tool_use_id: "toolu_reopen", type: "tool_result" },
+        ],
+        role: "user",
+      },
+      timestamp: `2026-12-28T${time}Z`,
+      toolUseResult: {
+        statusChange: { from: "completed", to: "in_progress" },
+        success: true,
+        taskId: "1",
+        updatedFields: ["status"],
+      },
+    },
+  ]
+}
+
+const AFTER_CHILD: AgentStreamPlanEntry[] = [
+  { content: READ, status: "completed" },
+  { content: COUNT_LINES, status: "pending" },
+  { content: WRITE, status: "pending" },
+]
+
+test("a subagent's TaskUpdate and TaskCreate change the session's one to-do list when the runtime applied them", () => {
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder(childTasks, childOwn))
+  expect(plans(view.shown)).toEqual([
+    [{ content: READ, status: "pending" }],
+    [
+      { content: READ, status: "pending" },
+      { content: COUNT_LINES, status: "pending" },
+    ],
+    [
+      { content: READ, status: "in_progress" },
+      { content: COUNT_LINES, status: "pending" },
+    ],
+    [
+      { content: READ, status: "completed" },
+      { content: COUNT_LINES, status: "pending" },
+    ],
+    AFTER_CHILD,
+  ])
+})
+
+test("a subagent's task calls read after the session's own rows, as after a restart, and read again, leave the list as it stood live", () => {
+  const later = [...withoutList, ...reopened("23:36:00.000")]
+  const live = watching(BEFORE_ROWS)
+  feedRows(live.work, inTimeOrder(later, childOwn))
+  const restarted = watching(BEFORE_ROWS)
+  feedRows(restarted.work, [
+    ...later.map((row): Fed => ["main", row]),
+    ...childOwn.map((row): Fed => ["own", row]),
+    ...childOwn.map((row): Fed => ["own", row]),
+  ])
+  const reopenedList: AgentStreamPlanEntry[] = [
+    { content: READ, status: "in_progress" },
+    ...AFTER_CHILD.slice(1),
+  ]
+  expect(live.last().plan).toEqual(reopenedList)
+  expect(restarted.last().plan).toEqual(reopenedList)
+})
+
+test("a subagent's task call that failed changes nothing", () => {
+  const failed = childOwn.map((row) =>
+    says(row, '"tool_use_id":"toolu_msg_007_0"')
+      ? {
+          ...row,
+          message: {
+            content: [
+              {
+                content: "<tool_use_error>Task not found</tool_use_error>",
+                is_error: true,
+                tool_use_id: "toolu_msg_007_0",
+                type: "tool_result",
+              },
+            ],
+            role: "user",
+          },
+        }
+      : row,
+  )
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder(withoutList, failed))
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    { content: COUNT_LINES, status: "pending" },
+    { content: WRITE, status: "pending" },
+  ])
+})
+
+test("a subagent's task call read again after many later changes does not apply twice", () => {
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder([...withoutList, ...reopened("23:36:00.000")], childOwn))
+  for (let index = 0; index < 300; index += 1) {
+    view.work.row(prompt(`next ${index}`, `23:37:00.${String(index).padStart(3, "0")}`))
+  }
+  feedRows(
+    view.work,
+    childOwn.map((row): Fed => ["own", row]),
+  )
+  expect(view.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    ...AFTER_CHILD.slice(1),
+  ])
+})
+
+function taskCall(
+  id: string,
+  name: "TaskCreate" | "TaskUpdate",
+  input: Row,
+  content: string,
+  time: string,
+): Row[] {
+  const at = `2026-12-28T${time}Z`
+  const own = { agentId: CHILD, isSidechain: true, timestamp: at }
+  return [
+    {
+      ...own,
+      message: {
+        content: [{ id, input, name, type: "tool_use" }],
+        id: `m-${id}`,
+        role: "assistant",
+      },
+      type: "assistant",
+      uuid: `${id}-call`,
+    },
+    {
+      ...own,
+      message: { content: [{ content, tool_use_id: id, type: "tool_result" }], role: "user" },
+      type: "user",
+      uuid: `${id}-result`,
+    },
+  ]
+}
+
+const childUpdate = (id: string, taskId: string, status: string, time: string): Row[] =>
+  taskCall(id, "TaskUpdate", { status, taskId }, `Updated task #${taskId} status`, time)
+
+test("a task that a subagent created takes the updates that name its number, from the subagent and from the session, before any TaskList", () => {
+  const own = [...childOwn, ...childUpdate("own-3", "3", "in_progress", "23:35:51.300")]
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder(withoutList, own))
+  expect(view.last().plan).toEqual([
+    ...AFTER_CHILD.slice(0, 2),
+    { content: WRITE, status: "in_progress" },
+  ])
+  const done = reopened("23:36:00.000").map((row) =>
+    JSON.parse(
+      JSON.stringify(row)
+        .replaceAll('"taskId":"1"', '"taskId":"3"')
+        .replaceAll('"status":"in_progress"', '"status":"completed"'),
+    ),
+  )
+  view.feed(done)
+  expect(view.last().plan).toEqual([
+    ...AFTER_CHILD.slice(0, 2),
+    { content: WRITE, status: "completed" },
+  ])
+})
+
+test("a long session read before its subagents' rows, as after a restart, keeps the session's later change", () => {
+  const later = [...withoutList, ...reopened("23:36:00.000")]
+  const turns = Array.from({ length: 300 }, (_, index) =>
+    prompt(`next ${index}`, `23:37:00.${String(index).padStart(3, "0")}`),
+  )
+  const live = watching(BEFORE_ROWS)
+  feedRows(live.work, inTimeOrder([...later, ...turns], childOwn))
+  const restarted = watching(BEFORE_ROWS)
+  restarted.feed([...later, ...turns])
+  for (const row of childOwn) restarted.work.childTasks(row)
+  restarted.feed([prompt("one more", "23:38:00.000")])
+  for (const row of childOwn) restarted.work.childTasks(row)
+  expect(live.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    ...AFTER_CHILD.slice(1),
+  ])
+  expect(restarted.last().plan).toEqual(live.last().plan)
+})
+
+test("a session's change in the same millisecond as its subagent's comes after it, in whichever order the two are read", () => {
+  const ended = childOwn.find((row) => says(row, '"tool_use_id":"toolu_msg_007_0"'))
+  const later = reopened(String(ended?.["timestamp"]).slice("2026-12-28T".length, -1))
+  const childFirst = watching(BEFORE_ROWS)
+  childFirst.feed(withoutList)
+  for (const row of childOwn) childFirst.work.childTasks(row)
+  childFirst.feed(later)
+  const sessionFirst = watching(BEFORE_ROWS)
+  sessionFirst.feed([...withoutList, ...later])
+  for (const row of childOwn) sessionFirst.work.childTasks(row)
+  expect(childFirst.last().plan).toEqual([
+    { content: READ, status: "in_progress" },
+    ...AFTER_CHILD.slice(1),
+  ])
+  expect(sessionFirst.last().plan).toEqual(childFirst.last().plan)
+})
+
+test("two subagents' changes in the same millisecond give one list, in whichever order their records are read", () => {
+  const time = "23:36:00.000"
+  const one = [
+    ...childUpdate("one-1", "1", "completed", time),
+    ...childUpdate("one-2", "2", "completed", time),
+    ...childUpdate("one-3", "2", "in_progress", time),
+  ]
+  const other = childUpdate("other-1", "1", "in_progress", time).map((row) => ({
+    ...row,
+    agentId: `${CHILD}-other`,
+  }))
+  const statuses = [
+    [...one, ...other],
+    [...other, ...one],
+  ].map((records) => {
+    const view = watching(BEFORE_ROWS)
+    view.feed(withoutList)
+    for (const row of [...childOwn, ...records]) view.work.childTasks(row)
+    return view.last().plan.map(({ status }) => status)
+  })
+  expect(statuses[0]?.slice(0, 2)).toEqual(["in_progress", "in_progress"])
+  expect(statuses[1]).toEqual(statuses[0])
+})
+
+test("a subagent's older task calls, first read after a TaskList answer, leave the list as the answer gave it", () => {
+  const view = watching(BEFORE_ROWS)
+  view.feed([...childTasks, ...reopened("23:40:00.000")])
+  const before = view.last().plan
+  expect(before).toEqual([{ content: READ, status: "in_progress" }, ...AFTER_CHILD.slice(1)])
+  for (const row of childOwn) view.work.childTasks(row)
+  expect(view.last().plan).toEqual(before)
+})
+
+test("a subagent's task call read again after many later changes of subagents does not apply twice", () => {
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder([...withoutList, ...reopened("23:36:00.000")], childOwn))
+  for (let index = 0; index < 300; index += 1) {
+    const time = `23:37:00.${String(index).padStart(3, "0")}`
+    for (const row of childUpdate(`own-${index}`, "2", "pending", time)) view.work.childTasks(row)
+  }
+  const before = view.last().plan
+  expect(before[0]).toEqual({ content: READ, status: "in_progress" })
+  for (const row of childOwn) view.work.childTasks(row)
+  expect(view.last().plan).toEqual(before)
+})
+
+test.each(["Task not found", "Task #2 not found", "A blocked task cannot start"])(
+  "a subagent's TaskUpdate whose result says %p, with no error mark, changes nothing",
+  (content) => {
+    const view = watching(BEFORE_ROWS)
+    feedRows(view.work, inTimeOrder(withoutList, childOwn))
+    const before = view.last().plan
+    const input = { status: "completed", taskId: "2" }
+    for (const row of taskCall("own-failed", "TaskUpdate", input, content, "23:36:00.000")) {
+      view.work.childTasks(row)
+    }
+    expect(view.last().plan).toEqual(before)
+  },
+)
+
+test("a subagent's TodoWrite leaves the session's list as it was", () => {
+  const write = todos.find((row) => says(row, '"TodoWrite"'))
+  const written = todos.find((row) => fields(row["toolUseResult"])?.["newTodos"] !== undefined)
+  if (write === undefined || written === undefined)
+    throw new Error("the fixture holds no TodoWrite")
+  const view = watching(BEFORE_ROWS)
+  feedRows(view.work, inTimeOrder(withoutList.slice(0, -1), []))
+  const before = view.last().plan
+  for (const row of [write, written]) {
+    view.work.child(CHILD, {
+      ...row,
+      agentId: CHILD,
+      isSidechain: true,
+      timestamp: "2026-12-28T23:36:00.000Z",
+    })
+  }
+  expect(view.last().plan).toEqual(before)
+})

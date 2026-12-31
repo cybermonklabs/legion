@@ -526,9 +526,8 @@ For a phase-based review held by GitHub, a CI settlement of the head supplies th
 If no settlement reached the daemon, the read that supplies the merge state can also supply it.
 That read must find no check run or commit status still running on the same head.
 An applicable CI failure reaches the producer immediately, and an already-running check continues and sends its findings to the active fix.
-An ordinary new commit needs new test and review evidence. A forward merge of `main` keeps the task passes, including when that merge required conflict resolution.
-It keeps no pass of a Verification check that CI does not run: at the merge commit, that check needs a new result or a [recorded carry](/legion/dispatch/server/results-carry/).
-The merger records that decision when it made the merge, else the tester, else the reviewer. The merger gets its task for it, and the merge waits until the check passes.
+An ordinary new commit needs new test and review evidence. A head that only adds merges of the pull request's base keeps the test and review attestations, including when a merge required conflict resolution.
+At any pull request head that is a merge of its base, each applicable `before_merge` check that an agent runs by hand still needs its own result. The merger decides each such check after a merge that it made. Otherwise the tester decides, the reviewer when the issue has no tester, or the architect when the plan names neither. That role reads what the merge changed and, to carry a pass, what changed since that pass, then runs the check again, or records why that pass still holds with `dispatch result --carried-from`. A carry copies the newest pass that still stands at that commit, so when that pass is the implementer's, or Dispatch refuses the carry, that role runs the check. No other role records a result for the check there. Since a base merge restarts no task, the role that sees the new head tells the deciding role, or the architect when no one holds that role.
 The repository still decides whether it requires a new GitHub approval after a push.
 
 In a retained phase run, the task's own pull request takes a review after it has merged too, posted at the merged head; one closed without merging takes none.
@@ -594,17 +593,16 @@ of any pull request. The repository's own required reviews and checks decide whe
 bypasses none of them and waits for a review only a person can give. Where the base requires
 Dispatch's merge window, `merge-window`, the merger reads it before it merges or enqueues: the
 newest run of the App the base's rules require for it, or of any App while the rules name no App for
-it. Only a success lets the merge go on there. Where the base does not require it, the check is
-advice and the merger does not wait for it. A success whose title starts
-`Could not judge, holds nothing:` is the window giving way: it has had no complete read of the
-repository for 15 minutes, holds no head meanwhile, and the merger merges on it. While that run
-holds the head, its title starting `Held by`, `Not judged:`, `Waiting for the queue cap:` or
-`Waiting for #` (a layer below it in its stack must enter the merge queue first), while it is any
-other run, or while the merger cannot read it, the merger merges nothing, sends nothing back and
-waits; the window's success reaches it as a CI settlement. A pull request already in the merge
-queue stays there. On
-an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review, the merger
-also tells the architect which review is missing. Nothing holds the head that merges to the head a
+it. A successful verdict lets the merge proceed.
+Where the base leaves the check advisory, the merger does not wait for it.
+`action_required` means Dispatch could not judge the pull request with the facts it could read.
+When the check is required, the merger waits for it to pass or for the next read if GitHub did not answer.
+`Held by`, `Waiting for the queue cap:` and `Waiting for #` name a holder, a full queue and a lower stack layer respectively.
+A pull request already in the merge queue stays there.
+To see every settlement at the head commit through GitHub's REST API, use `check_name=merge-window&filter=all`.
+With `check_name=merge-window` alone, GitHub returns the latest result.
+On an issue whose plan assigns no reviewer to the delivery and a base that requires an approving review,
+the merger also tells the architect which review is missing. Nothing holds the head that merges to the head a
 reviewer approved: a repository that wants its newest push reviewed says so in its own rulesets.
 The merger's own merge of the base, below, is no exception: its new head needs no new review, and
 the merger merges it once the checks the repository requires pass. Where the base's own rules
@@ -623,9 +621,12 @@ A conflict with the base, and a check the base's newer code breaks, are the merg
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
-uses, posts the merge's comment and pushes. It records each `before_merge` result at the new head
-itself: it runs again what the merge can reach, carries each other pass with its reason, and asks
-no other role for a result. The daemon asks it when two reads find the head conflicting, and asks
+uses, posts the merge's comment and pushes. It decides each `before_merge` check that an agent runs
+by hand at the new head itself: it reads what the merge changed and what changed since each check's
+last pass, runs each check that has no pass it may carry or that those changes can reach, records
+why each other pass still holds with `dispatch result --carried-from`, and asks
+no other role for a result. CI supplies the other checks' results. The daemon asks it when two
+reads find the head conflicting, and asks
 no new review of the head the merge leaves: the merger merges that head
 once the checks the repository requires pass. For a pull request in the merge queue, neither that
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
@@ -887,7 +888,7 @@ of the change, never from the implementer: the tester qualifies.
 **A check that reads production.**
 A check whose `subject` is `production` or `graph` is decided by the current deploy of the program it reads, which Dispatch holds only where the deployment records that program's deploys there (`deploy.recorded`).
 So mark a check `production` or `graph` only for a program whose deploys the deployment records in Dispatch.
-A deployment whose delivery settings read `null` (`GET /api/v1/settings/delivery`) has set no deploy repository in Dispatch.
+A deployment whose delivery settings read `null` (`GET /api/v2/settings/delivery`) has set no deploy repository in Dispatch.
 A check marked for a program whose deploys nobody records reads `unknown` with the reason `no_deploy`.
 The close still waits.
 The project controller reads that reason in Dispatch and asks a person if the wait passes its time limit.
