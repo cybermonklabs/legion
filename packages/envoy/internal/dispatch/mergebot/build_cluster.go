@@ -40,7 +40,9 @@ type BuildContainerEnd struct {
 	Message  string `json:"message"`
 }
 
-// BuildPod is a worker Job's pod as Dispatch observed it.
+// BuildPod is a worker Job's pod as Dispatch observed it. The journal keeps each NUL of a
+// termination message as U+FFFD, and the watch holds the pod's message as written, so the tester
+// compares a pod's end with its journaled copy after the same replacement.
 type BuildPod struct {
 	Name     string              `json:"name"`
 	UID      string              `json:"uid"`

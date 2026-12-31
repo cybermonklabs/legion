@@ -223,7 +223,7 @@ func TestBuildFailedPartUsesPinnedWriter(t *testing.T) {
 					cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+tmp,
 						"FAKE_UPLOADS="+uploads, "SPECIMEN_LOGS="+logs, "SPECIMEN_ARCHIVE="+archive,
 						"SPECIMEN_EMPTY_INPUTS=false", "SPECIMEN_ATTEMPTS=[]", "SPECIMEN_FAILURE="+tc.detail,
-						"MB_OOM_ROOT="+partcommandtest.OOMRoot(t), fmt.Sprintf("SPECIMEN_OOM_KILL=%t", tc.oomKill))
+						"MB_TEST_OOM_ROOT="+partcommandtest.OOMRoot(t), fmt.Sprintf("SPECIMEN_OOM_KILL=%t", tc.oomKill))
 					cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 					if out, err := cmd.CombinedOutput(); err != nil {
 						t.Fatalf("the part command: %v\n%s", err, out)

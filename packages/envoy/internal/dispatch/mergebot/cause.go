@@ -6,6 +6,8 @@ import (
 	"path"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 const (
@@ -49,7 +51,7 @@ func DecodeFailedTargets(data []byte) FailedTargetEvidence {
 		return FailedTargetEvidence{}
 	}
 	file := new(FailedTargetsFile)
-	if err := json.Unmarshal(data, file); err != nil {
+	if err := json.Unmarshal(nuljson.WithoutNul(slices.Clone(data)), file); err != nil {
 		return FailedTargetEvidence{DecodeError: err}
 	}
 	return FailedTargetEvidence{File: file}

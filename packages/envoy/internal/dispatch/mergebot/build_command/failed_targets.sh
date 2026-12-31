@@ -1,5 +1,5 @@
 mb_oom_counts() {
-	local root=${MB_OOM_ROOT:-} cgroup file n
+	local root=${MB_TEST_OOM_ROOT:-} cgroup file n
 	cgroup=$(awk -F: '$1 == "0" && $2 == "" { print $3; exit }' "$root/proc/self/cgroup") || cgroup=
 	for file in "$root/proc/vmstat" "$root/sys/fs/cgroup$cgroup/memory.events"; do
 		n=$(awk '$1 == "oom_kill" { print $2; exit }' "$file" 2>/dev/null) || n=
