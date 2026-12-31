@@ -21,6 +21,15 @@ import {
   writeStillRunning,
 } from "../dispatch-http";
 import { objectChainPastTheEncoder } from "./deep-json";
+import {
+  DOCUMENT_EVENT,
+  dispatchFrame,
+  ISSUE_EVENT,
+  PRIVATE_EVENTS,
+  PROJECT_EVENT,
+  privately,
+  RECORD_EVENT,
+} from "./private-events";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
 const actor = { kind: "session", id: "session-1" };
@@ -2441,6 +2450,84 @@ describe("renderInbound with skipNothing", () => {
       },
     });
     expect(renderInbound(raw, reader, issueTopic).content).not.toContain("MALFORMED-EVENT");
+  });
+});
+
+describe("renderInbound on a private subject", () => {
+  const told = (raw: string, subject: string) =>
+    renderInbound(raw, reader, subject, undefined, { skipNothing: true });
+
+  test("a document event names its document and the command that answers it by their public names", () => {
+    const subject = privately(DOCUMENT_EVENT.topic);
+    const rendered = renderInbound(dispatchFrame(subject, DOCUMENT_EVENT.event), reader, subject);
+
+    expect(rendered.skip).toBe(false);
+    expect(decode(rendered.content)).toMatchObject({
+      envoy: {
+        reply_with: {
+          command:
+            "dispatch comment --project BB --artifact design --body ... --reply-to comment-1",
+        },
+        dispatch: { owner: "BB / design" },
+      },
+    });
+  });
+
+  test.each(PRIVATE_EVENTS)(
+    "a quiet $family event is dropped, and a controller reads it as the public one",
+    ({ topic, event }) => {
+      const subject = privately(topic);
+      const quiet = { ...event, notify: false, quiet: true };
+      const raw = dispatchFrame(subject, quiet);
+
+      expect(renderInbound(raw, reader, subject)).toMatchObject({ skip: true, content: "" });
+      const controller = told(raw, subject);
+      expect(controller.skip).toBe(false);
+      expect(controller.content).toBe(told(dispatchFrame(topic, quiet), topic).content);
+    }
+  );
+
+  test.each([
+    ["another project's wrapper", `private.AA.${ISSUE_EVENT.topic}`, ISSUE_EVENT.event],
+    [
+      "another project's event",
+      privately(DOCUMENT_EVENT.topic),
+      { ...DOCUMENT_EVENT.event, project: "AA" },
+    ],
+    [
+      "another issue's record",
+      privately(RECORD_EVENT.topic),
+      { ...RECORD_EVENT.event, issue_key: "BB-2" },
+    ],
+    [
+      "an issue's event on the project",
+      privately(PROJECT_EVENT.topic),
+      { ...PROJECT_EVENT.event, issue_key: "BB-1" },
+    ],
+  ])("a frame of %s renders nothing, even for a controller", (_what, subject, event) => {
+    expect(told(dispatchFrame(subject, event), subject)).toMatchObject({ skip: true, content: "" });
+  });
+
+  test("a dependency wake is read only in the form Dispatch stores, which names no other issue", () => {
+    const type = "workflow.task.dependency_changed";
+    const subject = privately(`notifications.dispatch.issue.BB.BB-1.${type}`);
+    const wake = {
+      id: 71,
+      issue_key: "BB-1",
+      project: "BB",
+      seq: 1,
+      type,
+      actor: { kind: "system", id: "dispatch-task-dependency" },
+      notify: false,
+      quiet: true,
+      payload: {},
+    };
+    const key = { dedupe_key: "dispatch-71:dependency:BB-1" };
+
+    expect(told(dispatchFrame(subject, wake, key), subject).skip).toBe(false);
+    const naming = { ...wake, payload: { source: "AA-1" } };
+    expect(told(dispatchFrame(subject, naming, key), subject).skip).toBe(true);
+    expect(told(dispatchFrame(subject, wake), subject).skip).toBe(true);
   });
 });
 

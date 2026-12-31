@@ -5,10 +5,12 @@ import {
   canonicalRole,
   canonicalTopic,
   claimProject,
+  dispatchRecordSubjectParts,
   issueEventKey,
   issueProject,
   legacyTwin,
   parseRoleClaimKey,
+  publicForm,
   roleClaimKey,
   roleProject,
   subjectProject,
@@ -112,5 +114,38 @@ test("a claim's project is its role's, or the one it asks for when the name has 
       continue;
     }
     expect(answer, `${row.role} asking for ${row.requested}`).toBe(row.project as string);
+  }
+});
+
+test("a private name's public form is the name its wrapper holds, and every other name is its own", () => {
+  const issue = "notifications.dispatch.issue.PRIV.PRIV-7.comment.created";
+  expect(publicForm(`private.PRIV.${issue}`)).toBe(issue);
+  for (const name of [
+    issue,
+    "envoy.private.direct_send.ses_a",
+    `private.*.${issue}`,
+    `private.priv.${issue}`,
+    "private.PRIV.notifications.",
+    "private.PRIV.other.PRIV",
+    "private.PRIV",
+  ]) {
+    expect(publicForm(name)).toBe(name);
+  }
+});
+
+test("a record's subject names its project, issue and type, privately only under that project", () => {
+  const record = "notifications.dispatch.record.PRIV.OTHER-7.step.recorded";
+  const parts = { project: "PRIV", issueKey: "OTHER-7", eventType: "step.recorded" };
+  expect(dispatchRecordSubjectParts(record)).toEqual(parts);
+  expect(dispatchRecordSubjectParts(`private.PRIV.${record}`)).toEqual(parts);
+  for (const subject of [
+    `private.OTHER.${record}`,
+    `private.*.${record}`,
+    `private.PRIV.${record}.extra`,
+    "private.PRIV.notifications.dispatch.record.PRIV.*.step.recorded",
+    "private.PRIV.notifications.dispatch.record.PRIV.PRIV-7.issue.updated",
+    "private.PRIV.notifications.dispatch.issue.PRIV.PRIV-7.step.recorded",
+  ]) {
+    expect(dispatchRecordSubjectParts(subject), subject).toBeUndefined();
   }
 });

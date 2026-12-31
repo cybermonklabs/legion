@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `publicForm` reads the public subject out of a `private.<PROJECT>.` name, and `dispatchRecordSubjectParts` the project, issue and type of a Legion record's subject in either form.
+time: 2026-12-30T12:00:00Z
+custom:
+  Issue: private-subjects
