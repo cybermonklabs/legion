@@ -55,6 +55,7 @@ After a confirmed stop, cleanup may retry the ref operations while the issue rem
 If the issue reopens, the command reports that state and refuses another stop.
 The driver retains each native workflow status and revision a controller reports, even when another read in the same capture fails.
 An issue read and a workflow read at the same revision must agree before cleanup can proceed.
+When the controller sees a newer revision than the capture's event page, cleanup must confirm that revision against the native event feed before it can stop the issue.
 The final workflow census checks the dense event history against the cleanup receipt and the events and revisions already observed during cleanup.
 Each stopped workflow observation must agree with the completion already verified from the event history at that revision.
 The workflow must reach the newest observed revision before the driver writes a passing result.

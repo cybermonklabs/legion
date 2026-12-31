@@ -403,7 +403,8 @@ def capture_snapshot(work, snapshot, issue, title, project, repo, release, case,
     events = read_json(snapshot / "events.json")
     verify_event_page(events, issue, phase, 0)
     history = remember_cleanup_history(work, page=events, phase=phase)
-    require(len(events) >= newest_cleanup_revision(history), f"incomplete or wrong-issue {phase} event history")
+    require(len(events) >= max(len(history["events"]), history["issue_read_revision"]),
+            f"incomplete or wrong-issue {phase} event history")
     for path in ("steps.json", "controller-receipts.json"):
         require(path in index["files"] and path not in index["errors"], f"missing {phase} capture of {path}")
     receipt = read_json(snapshot / "controller-receipts.json")
@@ -1131,10 +1132,14 @@ def read_cleanup_observation(read, work, path, unconfirmed, deadline, retain):
 
 def cleanup_history(work):
     path = work / "cleanup-history.json"
-    return read_json(path) if path.is_file() else {"events": [], "statuses": {}, "runner_reads": 0}
+    history = read_json(path) if path.is_file() else {"events": [], "statuses": {}, "runner_reads": 0}
+    if "issue_read_revision" not in history:
+        history["issue_read_revision"] = max(map(int, history["statuses"]), default=0)
+    return history
 
 
-def remember_cleanup_history(work, *, issue=None, page=None, after=0, allow_stale=False, runner_reads=None, phase="cleanup"):
+def remember_cleanup_history(work, *, issue=None, page=None, after=0, allow_stale=False, runner_reads=None,
+                             phase="cleanup", from_workflow=False):
     history = cleanup_history(work)
     if refusal := history.get("refusal"):
         error = CleanupReopened if refusal["reopened"] else CleanupContradiction
@@ -1159,6 +1164,9 @@ def remember_cleanup_history(work, *, issue=None, page=None, after=0, allow_stal
                                            for revision, value in history["statuses"].items()):
                 refusal = dict(message=f"owned issue {issue['key']} reopened after its confirmed stop",
                                reopened=True, issue=issue)
+        if not from_workflow and sequence > history["issue_read_revision"]:
+            history["issue_read_revision"] = sequence
+            changed = True
     if page is not None:
         try:
             events = extend_event_history(history["events"], page, after, phase)
@@ -1194,7 +1202,7 @@ def remember_workflow_status(work, workflow, scope, phase, *, runner_reads=None)
     require(status in STOPPED + PENDING_STOP and positive(revision),
             f"missing {phase} native workflow status or revision")
     return remember_cleanup_history(work, issue={"key": issue, "last_seq": revision, "status": status},
-                                    allow_stale=True, runner_reads=runner_reads, phase=phase)
+                                    allow_stale=True, runner_reads=runner_reads, phase=phase, from_workflow=True)
 
 
 def import_runner_observations(work, run_dir, identity):
@@ -1948,7 +1956,7 @@ elif command == "cleanup":
     clean = state["state"] == "later" and (lost_reply or fault in (
         "none", "", "deferred-task-read", "default-elan", "stop-during-cleanup", "stop-append", "stop-duplicate",
         "native-slot-key", "stop-open-slot",
-        "first-stopped-receipt",
+        "first-stopped-receipt", "capture-workflow-advance",
         "newer-stopped-history", "earlier-reopen", "receipt-without-authorization",
         "late-reopen", "late-close", "stale-stopped-workflow", "conflicting-stop-authorization",
         "conflicting-stopped-workflow",
@@ -1956,7 +1964,10 @@ elif command == "cleanup":
     ))
     assert ("--abort" in args) != clean
     if clean:
-        assert state["native_events"] == json.loads((run_dir / "snapshots" / "later" / "events.json").read_text())
+        captured = json.loads((run_dir / "snapshots" / "later" / "events.json").read_text())
+        if fault == "capture-workflow-advance":
+            captured.append(dict(seq=4, issue_key=state["issue"], type="comment.created", payload={}))
+        assert state["native_events"] == captured
     if fault == "earlier-reopen":
         for status in ("backlog", "in_progress"):
             state["native_events"].append(dict(seq=len(state["native_events"]) + 1, issue_key=state["issue"],
@@ -2187,6 +2198,13 @@ else:
     files = {"issue.json": issue_read(),
              "events.json": events, "steps.json": {"tasks": []}, "controller-receipts.json": receipt,
              "sessions/worker-session.json": {"entries": entries}}
+    if stage == "later" and fault == "capture-workflow-advance":
+        revision = events[-1]["seq"] + 1
+        state["native_events"].append(dict(seq=revision, issue_key=issue, type="comment.created", payload={}))
+        workflow = dict(issue=issue, project=project, repository=repo, status=state["native_status"], revision=revision)
+        receipt["workflow"].update(workflow)
+        note = {"workflow": dict(workflow, phase=stage)}
+        (run_dir / "recovery-observations.jsonl").write_text(json.dumps(note) + "\n")
     for path, data in files.items():
         save(snapshot / path, data)
     index = dict(issue=issue, files=list(files), errors={})
@@ -2309,14 +2327,17 @@ def self_test(part=None):
             if lost_reply or fault in ("late-reopen", "late-close", "stale-stopped-workflow",
                                        "conflicting-stop-authorization", "conflicting-stopped-workflow",
                                        "reopen-during-census", "stopped-history-regressed", "cleanup-history-prefix",
-                                       "first-stopped-receipt"):
+                                       "first-stopped-receipt", "capture-workflow-advance"):
                 receipt = read_json(work / "staging" / "cleanup.json")
-                revision = 5 if fault == "stale-stopped-workflow" else 4
+                revision = 5 if fault in ("stale-stopped-workflow", "capture-workflow-advance") else 4
                 expected_receipt = ("EXAMPLE-1", "backlog", revision, [], [])
                 check(tuple(receipt[field] for field in ("issue", "status", "last_seq", "pulls", "branches"))
                       == expected_receipt and (work / "stop-request.json").is_file()
                       and not list(work.glob("cleanup-retry-*.log")),
                       f"self-test {fault}: final census changed the cleanup operation")
+                if fault == "capture-workflow-advance":
+                    check(read_json(work / "stop-request.json")["sequence"] == 4,
+                          "self-test cleanup did not honor the advanced native revision")
                 if lost_reply:
                     check(read_json(work / "cleanup-retry-issue-1.json")["last_seq"] == 5,
                           f"self-test {fault}: did not read revision 5 while reconciling cleanup")
@@ -2460,6 +2481,7 @@ def self_test(part=None):
         probe("agent", "lost-cleanup-reply-close", 0, "ok agent EXAMPLE-1")
         probe(None, "none", 0, "ok replacement EXAMPLE-4")
         probe("agent", "first-stopped-receipt", 2, "stopped workflow contradicts the verified completion")
+        probe("agent", "capture-workflow-advance", 0, "ok agent EXAMPLE-1")
         report_probes()
 
 
