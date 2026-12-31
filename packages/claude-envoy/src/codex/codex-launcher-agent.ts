@@ -116,6 +116,13 @@ export function startCodexLauncherAgent(options: {
     if (state.turn !== undefined || state.ended !== undefined) firstTurn.resolve()
   })
 
+  let said = ""
+  const log = (line: string): void => {
+    said = line
+    logLegion(line)
+  }
+  const end = (): void => void launcher.ending(said).finally(endAgent)
+
   const start = async ({ conversation, cwd }: OpenConversation): Promise<void> => {
     notReady = "the agent's session is starting"
     const agent = await legionAgent(env)
@@ -156,8 +163,8 @@ export function startCodexLauncherAgent(options: {
       clientInstanceID,
       session,
       signal,
-      log: logLegion,
-      stop: endAgent,
+      log,
+      stop: end,
       programRegisters: true,
       onFirstTurn: (claim) => void firstTurn.promise.then(claim),
     })
@@ -169,8 +176,8 @@ export function startCodexLauncherAgent(options: {
   void opened.promise.then(start).catch((error: unknown) => {
     if (signal.aborted) return
     notReady = messageFor(error)
-    logLegion(`${notReady}; stopping the agent so the daemon launches it again`)
-    endAgent()
+    log(`${notReady}; stopping the agent so the daemon launches it again`)
+    end()
   })
   return {
     done: aborted.promise,

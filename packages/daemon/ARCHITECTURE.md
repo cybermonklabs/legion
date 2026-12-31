@@ -127,6 +127,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The keeper knows for each program where in the home the conversation's file is (`keptPrograms` in `internal/launcher/claude.go`): Claude Code's name follows from the conversation, Codex names its own at the first turn, and Oh My Pi writes to the session database itself, so for it the keeper holds only the claim.
   For `model_key_command`, the order names the private file of the start that holds the command, never its text, and Codex runs that file with a shell.
   The launcher checks the command first as it does for Claude Code, and gives Codex the same 30 seconds for it: after its own five, Codex calls the model without a credential.
+  The text of the role is one of the settings that Codex reads at each start (`model_instructions_file`), in place of its own instructions: a text added to those counts only for a conversation that begins with it, so a changed one would not reach a conversation that goes on.
   Codex takes its provider and settings from `CODEX_CONFIG`, so its home holds no settings file, and it gives a tool server only the variables that the request names, so the runner names each variable of the role there.
   The Envoy tool server of Codex sees the launcher's socket and registers the conversation for the claim, as Claude Code's plugin does, and it ends the adapter when it cannot, because Codex goes on without a tool server that failed.
   It reads the two processes once, when it starts, and signals only that adapter, or that Codex when the adapter is gone, because the process that adopts an orphan can be the launcher's own.
@@ -139,8 +140,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
+  A role that runs Codex switches without that: its first process that takes tasks by command gets the words of the held message over Envoy once it is ready, as one stored message in the daemon's outbox (`tellHeld`, `internal/daemon/held_words.go`), and only then the hold ends.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
-  Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.
+  What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 

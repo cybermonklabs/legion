@@ -446,6 +446,11 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if taskPod {
 			return fail("keep the selected team pod", runtime.ErrTaskPodHeld)
 		}
+		if replacement != "" {
+			if err := r.guardCodexConversation(bounded, s, spec.Issue, spec.Claim); err != nil {
+				return fail("replace the issue's volume ("+string(replacement)+")", err)
+			}
+		}
 		if spec.WaitForPodRound && covered {
 			currentSandbox, err := r.pinnedIssueSandbox(bounded, s)
 			if err != nil {

@@ -49,8 +49,8 @@ const DaemonTimeout = 30000 * time.Millisecond
 
 // One request on the connection.
 //
-// Each Request is a TurnRequest, ConversationRequest, StopRequest, AgentRequest, StartTaskRequest
-// or DeclareWaitRequest.
+// Each Request is a TurnRequest, ConversationRequest, StopRequest, AgentRequest, StartTaskRequest,
+// DeclareWaitRequest or EndingRequest.
 type Request interface{ isRequest() }
 
 func (TurnRequest) isRequest()         {}
@@ -59,6 +59,7 @@ func (StopRequest) isRequest()         {}
 func (AgentRequest) isRequest()        {}
 func (StartTaskRequest) isRequest()    {}
 func (DeclareWaitRequest) isRequest()  {}
+func (EndingRequest) isRequest()       {}
 
 // DecodeRequest reads a Request. Its error is an *UnsupportedVersionError where the version is
 // one that this build does not know.
@@ -70,6 +71,7 @@ func DecodeRequest(data []byte) (Request, error) {
 		choice[Request]{agentRequestMembers, readAs[Request, AgentRequest]},
 		choice[Request]{startTaskRequestMembers, readAs[Request, StartTaskRequest]},
 		choice[Request]{declareWaitRequestMembers, readAs[Request, DeclareWaitRequest]},
+		choice[Request]{endingRequestMembers, readAs[Request, EndingRequest]},
 	)
 }
 
@@ -318,6 +320,40 @@ func (v DeclareWaitRequest) MarshalJSON() ([]byte, error) {
 		Kind string `json:"kind"`
 		fields
 	}{1, "declare-wait", fields(v)})
+}
+
+// Says that a tool server of the agent now ends the agent, and why. The launcher writes the reason
+// into its log, where nothing else of a tool server arrives. The tool server ends the agent itself,
+// also when it gets no answer.
+type EndingRequest struct {
+	// New for each request.
+	ID string `json:"id"`
+	// Why the agent ends, in words for a person.
+	Reason string `json:"reason"`
+}
+
+var endingRequestMembers = []member{
+	{key: "v", required: true, values: []any{float64(1)}},
+	{key: "id", required: true},
+	{key: "kind", required: true, values: []any{"ending"}},
+	{key: "reason", required: true},
+}
+
+// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
+// does not have. It ignores a field that it does not know.
+func (v *EndingRequest) UnmarshalJSON(data []byte) error {
+	type fields EndingRequest
+	return readObject("EndingRequest", data, endingRequestMembers, (*fields)(v))
+}
+
+// MarshalJSON adds the fields that every EndingRequest has with the same value.
+func (v EndingRequest) MarshalJSON() ([]byte, error) {
+	type fields EndingRequest
+	return json.Marshal(struct {
+		V    int    `json:"v"`
+		Kind string `json:"kind"`
+		fields
+	}{1, "ending", fields(v)})
 }
 
 // The answer to a request in a version that the launcher does not know.
@@ -887,6 +923,49 @@ func DecodeDeclareWaitAnswer(data []byte) (DeclareWaitAnswer, error) {
 		choice[DeclareWaitAnswer]{waitSavedMembers, readAs[DeclareWaitAnswer, WaitSaved]},
 		choice[DeclareWaitAnswer]{versionRefusedMembers, readAs[DeclareWaitAnswer, VersionRefused]},
 	)
+}
+
+// An answer to ending.
+//
+// Each EndingAnswer is an EndingNoted or VersionRefused.
+type EndingAnswer interface{ isEndingAnswer() }
+
+func (EndingNoted) isEndingAnswer()    {}
+func (VersionRefused) isEndingAnswer() {}
+
+// DecodeEndingAnswer reads an EndingAnswer.
+func DecodeEndingAnswer(data []byte) (EndingAnswer, error) {
+	return readOneOf("EndingAnswer", data, 0, []string{"state", "code"},
+		choice[EndingAnswer]{endingNotedMembers, readAs[EndingAnswer, EndingNoted]},
+		choice[EndingAnswer]{versionRefusedMembers, readAs[EndingAnswer, VersionRefused]},
+	)
+}
+
+// The reason is in the launcher's log.
+type EndingNoted struct {
+	// The request that this answers.
+	ID string `json:"id"`
+}
+
+var endingNotedMembers = []member{
+	{key: "id", required: true},
+	{key: "state", required: true, values: []any{"noted"}},
+}
+
+// UnmarshalJSON refuses an object that lacks a required field, or has a value that the contract
+// does not have. It ignores a field that it does not know.
+func (v *EndingNoted) UnmarshalJSON(data []byte) error {
+	type fields EndingNoted
+	return readObject("EndingNoted", data, endingNotedMembers, (*fields)(v))
+}
+
+// MarshalJSON adds the fields that every EndingNoted has with the same value.
+func (v EndingNoted) MarshalJSON() ([]byte, error) {
+	type fields EndingNoted
+	return json.Marshal(struct {
+		State string `json:"state"`
+		fields
+	}{"noted", fields(v)})
 }
 
 // Dispatch's final answer to the wait.

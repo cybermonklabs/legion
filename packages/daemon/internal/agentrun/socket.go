@@ -117,6 +117,9 @@ func (r *runner) serveRequest(ctx context.Context, request launcherwire.Request,
 		}
 	case launcherwire.DeclareWaitRequest:
 		r.send(conn, r.declareWait(ctx, request))
+	case launcherwire.EndingRequest:
+		r.log.Warn("a tool server of the agent ends the agent", "reason", request.Reason)
+		r.send(conn, launcherwire.EndingNoted{ID: request.ID})
 	}
 }
 

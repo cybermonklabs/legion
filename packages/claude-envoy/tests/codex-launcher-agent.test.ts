@@ -40,8 +40,9 @@ afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
 }, 20_000)
 
-async function launcherOf(root: string) {
+async function launcherOf(root: string, notesAnEnd: boolean) {
   const path = join(root, "launcher.sock")
+  const endings: string[] = []
   const watchers: { socket: Socket; id: string }[] = []
   let state: Record<string, unknown> = { state: "not-open" }
   const server = createServer((socket) => {
@@ -51,8 +52,16 @@ async function launcherOf(root: string) {
     socket.on("data", (chunk: string) => {
       buffered += chunk
       for (let end = buffered.indexOf("\n"); end >= 0; end = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, end)) as { id: string; kind?: string }
+        const line = JSON.parse(buffered.slice(0, end)) as {
+          id: string
+          kind?: string
+          reason?: string
+        }
         buffered = buffered.slice(end + 1)
+        if (line.kind === "ending") {
+          endings.push(line.reason ?? "")
+          if (notesAnEnd) socket.write(`${JSON.stringify({ id: line.id, state: "noted" })}\n`)
+        }
         if (line.kind !== "conversation") continue
         watchers.push({ socket, id: line.id })
         socket.write(`${JSON.stringify({ id: line.id, ...state })}\n`)
@@ -68,6 +77,7 @@ async function launcherOf(root: string) {
   })
   return {
     path,
+    endings,
     watchers,
     tell(next: Record<string, unknown>) {
       state = next
@@ -76,8 +86,19 @@ async function launcherOf(root: string) {
   }
 }
 
-/** An agent whose daemon refuses each request at a path that ends with `refused`. */
-async function codexUnderALauncher({ refused }: { refused?: string } = {}) {
+/**
+ * An agent whose daemon refuses each request at a path that ends with `refused`, and whose role the
+ * live session `heldBy` holds.
+ */
+async function codexUnderALauncher({
+  refused,
+  heldBy,
+  notesAnEnd = true,
+}: {
+  refused?: string
+  heldBy?: string
+  notesAnEnd?: boolean
+} = {}) {
   const root = makeDirectory()
   const registered = JSON.parse(
     await readFile(
@@ -115,6 +136,11 @@ async function codexUnderALauncher({ refused }: { refused?: string } = {}) {
       const { body, refusal } = await readStandinBody(request)
       if (refusal !== undefined) return refusal
       roles.push(body as Record<string, unknown>)
+      if (heldBy !== undefined)
+        return Response.json(
+          { error: `role is held by ${heldBy}`, role: registered["claimToken"], holder: heldBy },
+          { status: 409 },
+        )
       if (roles.length === 1)
         return Response.json({ error: "session is not registered" }, { status: 404 })
       return Response.json({ session_id: THREAD, machine_id: "test", dir: root, topics: [] })
@@ -124,7 +150,7 @@ async function codexUnderALauncher({ refused }: { refused?: string } = {}) {
     () => daemon.stop(true),
     () => listener.stop(true),
   )
-  const launcher = await launcherOf(root)
+  const launcher = await launcherOf(root, notesAnEnd)
   const codexHome = join(root, "codex")
   const work = join(root, "work")
   mkdirSync(codexHome, { recursive: true })
@@ -303,9 +329,32 @@ test("an agent that cannot take its claim ends its adapter, which would start an
   await processEnded((await agent.processOf("server")).pid)
   expect(agent.output()).toContain("LEGION_DAEMON_URL is required for Legion")
   expect(agent.output()).toContain("stopping the agent so the daemon launches it again")
+  expect(launcher.endings).toEqual([
+    expect.stringContaining("LEGION_DAEMON_URL is required for Legion"),
+  ])
   expect(agent.signalled()).toBe(false)
   expect(calls).toEqual([])
 })
+
+test.each([
+  { launcherIs: "of this release", notesAnEnd: true },
+  { launcherIs: "older and gives no answer", notesAnEnd: false },
+])(
+  "an agent whose role another live session holds ends at its first turn: its launcher is $launcherIs",
+  async ({ notesAnEnd }) => {
+    const { launcher, start, work } = await codexUnderALauncher({ heldBy: SUBAGENT, notesAnEnd })
+    launcher.tell({ state: "open", conversation: THREAD, cwd: work, turn: "turn-1" })
+    const agent = start()
+    const connected = agent.ask(0)
+    const ended = await agent.find("the end of the adapter", (event) => "adapterEnded" in event)
+    expect(ended.adapterEnded).toBe("SIGTERM")
+    await connected
+    await processEnded((await agent.processOf("server")).pid)
+    expect(launcher.endings).toEqual([
+      expect.stringContaining(`is held by live session ${SUBAGENT}`),
+    ])
+  },
+)
 
 // If this regresses, Codex goes on with a task that the daemon has given to another agent.
 test.each(["/claims/register", "/claims/ready"])(

@@ -1441,7 +1441,7 @@ The loader refuses a role on a harness that cannot run it and names both.
 
 For a Claude Code role the pane's shim runs `legion claude-bridge -- claude -p --input-format stream-json
 --output-format stream-json --verbose --replay-user-messages --thinking-display summarized
---permission-mode bypassPermissions --strict-mcp-config …`.
+--permission-mode bypassPermissions --system-prompt-snapshot off --strict-mcp-config …`.
 With `--replay-user-messages` Claude Code re-emits each user message it takes,
 and the bridge acknowledges an Envoy delivery only after that echo.
 The bridge's `LEGION_CLAUDE_INBOX` socket also exposes a watch of the running turn and a stop for the turn that watch named.
@@ -1458,13 +1458,15 @@ and it outlives every launch of the claim. A fresh launch passes `--session-id <
 A relaunch passes `--resume <id>`, read from the transcript the claim registered, so a killed pane comes back as the same Claude Code session.
 The bridge holds prompts and deliveries on resume until Claude Code answers `initialize` or the 30-second wait expires.
 If a role switches between Oh My Pi and Claude Code, the next launch starts a fresh session.
-The same applies when Claude Code would resume a session from another role, because it would keep that role's instructions.
+The same applies when Claude Code would resume a session from another role, because its conversation is the other role's work.
 Legion leaves the old transcript in place and sends one `session-forgotten` notice to the issue's architect.
 
 tmux's boot resolves three things from the daemon's environment, and `legion config check`
 makes the same refusals:
 
-- `LEGION_CLAUDE_PATH`, the `claude` executable, else the first `claude` on `PATH`;
+- `LEGION_CLAUDE_PATH`, the `claude` executable, else the first `claude` on `PATH`.
+  Legion does not check its version: it must be 2.1.257 or later, because an earlier one refuses
+  `--system-prompt-snapshot` and exits with `error: unknown option`;
 - `LEGION_BUN_PATH`, the `bun` the MCP server runs on, else the first `bun` on `PATH`;
 - `LEGION_CLAUDE_PLUGIN_DIR`, the absolute path of a built `packages/claude-envoy`: it must hold
   `dist/envoy-channel.js` and each role's generated plugins, Legion's and one for each pinned
@@ -1591,12 +1593,18 @@ The launcher saves the conversation in the session database (`session_dsn_secret
 A conversation that an implementer had before `acp_roles` named it goes on in the new way where its file is still on the issue's disk.
 Until the implementer has started once in the new way, that file is its only copy.
 Change `keep_volume`, the microVM or the volume's class and size only after that start.
-When you change one of them before it, the implementer's own start is refused, but the start of another role of the issue replaces the volume, and the conversation is gone with it.
-Where that file is gone, or Legion holds no record of where the conversation is saved, the implementer does not start, and Legion never replaces the conversation on its own.
+When you change one of them before it, each start in that issue that would replace the volume is refused, the implementer's and every other role's.
+The refusal names the claim: put the setting back and start the implementer once, or give the conversation up with a fresh session.
+A message that Legion held for the implementer when `acp_roles` named it reaches the new process over Envoy, not at a terminal.
+Where that file is gone, the implementer does not start, and Legion does not replace the conversation on its own.
 The claim then fails, and `legion claims retry --claim <claim> --fresh-session` starts the implementer in a new conversation.
-When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start until you give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
+From the first start in the new way on, the conversation is in the session database.
+Where it is gone from there, the implementer starts in a new conversation, and the issue gets a message that says so.
+When you take the implementer out of `acp_roles` again, an implementer whose conversation is only in the session database does not start: put it back to go on with the conversation, or give it [a fresh session](kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md).
 The launcher installs the skills of the role into Codex's home before each start.
 Codex runs with full access inside the role's own namespaces, asks for no approval, and has the Envoy tool server and no `legion` tool.
+Codex goes on when a tool server fails, so the Envoy tool server ends the agent when it cannot register the role, and the daemon starts it again.
+The launcher's log then has the reason in the line `a tool server of the agent ends the agent`: for example, that another live session holds the role at Envoy.
 
 ## Implementer on Oh My Pi, run by the pod's launcher
 
@@ -1651,7 +1659,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_ISSUE` | sets | The issue the pane serves. |
 | `LEGION_ISSUE_TRAILER` | sets | The issue key the pane's jj stamps into its commits, where `projects.<KEY>.commit_issue_trailer_repos` names the repository it works. |
 | `LEGION_ROLE` | sets | The role the pane runs. |
-| `LEGION_ROLE_PROFILE` | sets | `rebuilt` on every launch: the role catalog the daemon records for that launch, so a Claude Code claim whose recorded transcript ran another catalog starts a fresh session rather than keep its earlier system prompt. |
+| `LEGION_ROLE_PROFILE` | sets | `rebuilt` on every launch: the role catalog the daemon records for that launch, so a Claude Code claim whose recorded transcript ran another catalog starts a fresh session. |
 | `LEGION_GENERATION` | sets | Which launch of the claim this pane is, so a process of an earlier one is told apart from this one. |
 | `LEGION_PROJECT` | sets | The project whose claim the pane holds. |
 | `LEGION_ROLE_TYPE` | sets | The type of a custom role in the issue's plan, including one defined by a repository role file, set only where a role of the plan has a type. The agent loads the built-in skill list for that type (`planning` the planner's, `implementation` the implementer's, `testing` the tester's, `review` the reviewer's); another type loads the implementer's Legion skills alone. |
@@ -1875,6 +1883,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   claim's other secret files and pruned with them, and Oh My Pi is passed that file's path as
   `--append-system-prompt <path>`, Claude Code as `--append-system-prompt-file <path>`, so no
   prompt travels as one argument and none is bounded by the 131,072 bytes Linux allows one.
+  A Claude Code role reads the text of each launch, also in a conversation that goes on, because
+  Legion starts it with `--system-prompt-snapshot off` (the pod's launcher: `snapshot: false`).
+  Without that, newer versions of Claude Code keep the system prompt of the conversation's first
+  request and send it until a compaction, whatever text a later launch gives them.
 - **An edited instructions file needs no restart.** The daemon reads the deployment's
   `instructions` and each declared arm's `instructions` at boot, and again before every launch,
   into its own copy under the state directory, so the next launch carries the edit. A role already

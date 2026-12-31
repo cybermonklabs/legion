@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -23,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
-	"golang.org/x/sys/unix"
 )
 
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
@@ -65,28 +63,18 @@ type Gateway struct{ URL, TokenFile, CommandFile string }
 // one at a time.
 type Codex struct {
 	settings Settings
-	roleText string
 	jobs     jobs
 }
 
-// Prepare reads the role's text, makes the home and gives the program for one run.
+// Prepare makes the home and gives the program for one run.
 func Prepare(settings Settings) (*Codex, error) {
-	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
-	if err != nil {
-		return nil, fmt.Errorf("open the text of the role: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	text, err := io.ReadAll(file)
-	if err != nil {
-		return nil, fmt.Errorf("read the text of the role: %w", err)
-	}
 	if err := rolefile.MakeDirectories(settings.Home, 0o700); err != nil {
 		return nil, fmt.Errorf("make the home of Codex: %w", err)
 	}
 	if err := bringConversation(settings); err != nil {
 		return nil, fmt.Errorf("bring the conversation %s from %s: %w", settings.Conversation, settings.ConversationFile, err)
 	}
-	c := &Codex{settings: settings, roleText: string(text)}
+	c := &Codex{settings: settings}
 	c.jobs.knows, c.jobs.heard = c.knows, c.heard
 	return c, nil
 }
@@ -103,6 +91,7 @@ func (c *Codex) Capabilities() acp.ClientCapabilities {
 }
 
 type config struct {
+	RoleText  string              `json:"model_instructions_file"`
 	Model     string              `json:"model,omitempty"`
 	Effort    string              `json:"model_reasoning_effort,omitempty"`
 	Provider  string              `json:"model_provider,omitempty"`
@@ -157,12 +146,15 @@ type enabled struct {
 	Enabled bool `json:"enabled"`
 }
 
-// Command starts the adapter, which starts Codex. Codex uses each tool without a question, and the model
+// Command starts the adapter, which starts Codex. Codex takes the role's text in place of its own instructions,
+// because it reads that setting at each start. A text that is added to its instructions counts only for a
+// conversation that begins with it: one of an earlier release, or of `legion codex-bridge`, would keep the
+// earlier text. Codex uses each tool without a question, and the model
 // has no tool that asks a person. Codex runs the second version of its subagents with each model: with the
 // first one, it gives the model only the first result of a subagent (jobs). The adapter keeps no log of its
 // own, which would hold the environment of each tool server.
 func (c *Codex) Command() agentrun.Command {
-	chosen := config{Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
+	chosen := config{RoleText: c.settings.RoleText, Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
 		Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}
 	if gateway := c.settings.Gateway; gateway != (Gateway{}) {
 		chosen.Provider = "legion"
@@ -215,14 +207,13 @@ func (c *Codex) toolServers() []acp.McpServer {
 	return servers
 }
 
-// Open opens the conversation, with the role's text after Codex's own instructions.
+// Open opens the conversation.
 func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
 	servers := c.toolServers()
-	role := &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock(c.roleText)}}
 	if id == "" {
-		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})
+		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers})
 	}
-	session, err := conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers, SystemPrompt: role})
+	session, err := conn.Load(ctx, acp.SessionId(id), acpclient.ReopenRequest{Cwd: c.settings.Directory, McpServers: servers})
 	if errors.Is(err, acpclient.ErrNoSession) {
 		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
 	}

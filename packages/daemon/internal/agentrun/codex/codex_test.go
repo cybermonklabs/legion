@@ -72,7 +72,7 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	if len(logs) == 0 || logs[len(logs)-1] != "APP_SERVER_LOGS=" {
 		t.Errorf("the adapter gets %q, want no log: it writes the environment of each tool server into it", logs)
 	}
-	const kept = `"approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
+	kept := `"model_instructions_file":"` + settings.RoleText + `","approval_policy":"never","sandbox_mode":"danger-full-access","check_for_update_on_startup":false,` +
 		`"features":{"code_mode":true,"multi_agent_v2":{"enabled":true,"non_code_mode_only":false,"wait_agent_enabled":true}},` +
 		`"tools":{"experimental_request_user_input":{"enabled":false}}`
 	wantConfig(t, command.Environment, `{"model":"openai/gpt-5.4-nano",`+kept+`}`)
@@ -197,8 +197,7 @@ func TestTheFilesOfCodexAreReachedThroughNoSymlink(t *testing.T) {
 		link func(settings codex.Settings) string
 		ends func(settings codex.Settings) error
 	}{
-		"the text of the role": {func(s codex.Settings) string { return s.RoleText }, prepared},
-		"the home":             {func(s codex.Settings) string { return s.Home }, prepared},
+		"the home": {func(s codex.Settings) string { return s.Home }, prepared},
 		"a directory of the earlier conversation": {
 			func(s codex.Settings) string { return filepath.Dir(s.ConversationFile) }, prepared},
 		"the earlier conversation": {func(s codex.Settings) string { return s.ConversationFile }, prepared},
@@ -272,7 +271,9 @@ func TestAConversationOfCodexIsNamedByItsID(t *testing.T) {
 	}
 }
 
-func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
+// Codex takes a text that a request adds only for a conversation that begins with it, so the role's text comes with
+// the settings of each start (TestCommandHoldsTheRolesSettings).
+func TestOpenAddsNothingToCodexsInstructions(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		id     string
@@ -295,16 +296,12 @@ func TestOpenGivesTheRolesTextEachTime(t *testing.T) {
 			if len(requests) != 2 || requests[1].Method != tc.method {
 				t.Fatalf("the program got %+v", requests)
 			}
-			var opened struct {
-				Cwd    string           `json:"cwd"`
-				Prompt acp.SystemPrompt `json:"systemPrompt"`
-			}
+			var opened map[string]any
 			if err := json.Unmarshal(requests[1].Params, &opened); err != nil {
 				t.Fatal(err)
 			}
-			if opened.Cwd != settings.Directory || opened.Prompt.Mode != "append" || len(opened.Prompt.Content) != 1 ||
-				opened.Prompt.Content[0].Text == nil || opened.Prompt.Content[0].Text.Text != "You are the implementer." {
-				t.Errorf("the program got %s", requests[1].Params)
+			if _, added := opened["systemPrompt"]; added || opened["cwd"] != settings.Directory {
+				t.Errorf("the program got %s, want the directory and no text", requests[1].Params)
 			}
 		})
 	}

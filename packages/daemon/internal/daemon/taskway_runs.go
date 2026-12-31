@@ -577,7 +577,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
-	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
+	w.agentRuns, w.agentProgramRole, w.heldGoesByEnvoy = p.agentRuns, p.agentProgramRole, p.heldGoesByEnvoy
 	w.custodyRefusals.mu.Lock()
 	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()

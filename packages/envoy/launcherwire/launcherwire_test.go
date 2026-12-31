@@ -68,6 +68,7 @@ var readers = map[string]func([]byte) (any, error){
 	"AgentAnswer":        reader(launcherwire.DecodeAgentAnswer),
 	"StartTaskAnswer":    reader(launcherwire.DecodeStartTaskAnswer),
 	"DeclareWaitAnswer":  reader(launcherwire.DecodeDeclareWaitAnswer),
+	"EndingAnswer":       reader(launcherwire.DecodeEndingAnswer),
 	"SavedRequest":       reader(launcherwire.DecodeSavedRequest),
 	"SavedAnswer":        reader(unmarshal[launcherwire.SavedAnswer]),
 	"WaitBody":           reader(unmarshal[launcherwire.WaitBody]),

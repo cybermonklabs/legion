@@ -49,7 +49,7 @@ export const LAUNCHER_DAEMON_TIMEOUT_MS = 30000;
 
 /** One request on the connection. */
 export const LauncherRequestSchema = /* @__PURE__ */ lazySchema("LauncherRequestSchema", () =>
-  z.union([LauncherTurnRequestSchema, LauncherConversationRequestSchema, LauncherStopRequestSchema, LauncherAgentRequestSchema, LauncherStartTaskRequestSchema, LauncherDeclareWaitRequestSchema])
+  z.union([LauncherTurnRequestSchema, LauncherConversationRequestSchema, LauncherStopRequestSchema, LauncherAgentRequestSchema, LauncherStartTaskRequestSchema, LauncherDeclareWaitRequestSchema, LauncherEndingRequestSchema])
 );
 export type LauncherRequest = z.infer<typeof LauncherRequestSchema>;
 
@@ -190,6 +190,23 @@ export const LauncherDeclareWaitRequestSchema = /* @__PURE__ */ lazySchema("Laun
   })
 );
 export type LauncherDeclareWaitRequest = z.infer<typeof LauncherDeclareWaitRequestSchema>;
+
+/**
+ * Says that a tool server of the agent now ends the agent, and why. The launcher writes the reason
+ * into its log, where nothing else of a tool server arrives. The tool server ends the agent itself,
+ * also when it gets no answer.
+ */
+export const LauncherEndingRequestSchema = /* @__PURE__ */ lazySchema("LauncherEndingRequestSchema", () =>
+  z.object({
+    v: z.literal(LAUNCHER_VERSION),
+    /** New for each request. */
+    id: z.string(),
+    kind: z.literal("ending"),
+    /** Why the agent ends, in words for a person. */
+    reason: z.string(),
+  })
+);
+export type LauncherEndingRequest = z.infer<typeof LauncherEndingRequestSchema>;
 
 /** The answer to a request in a version that the launcher does not know. */
 export const LauncherVersionRefusedSchema = /* @__PURE__ */ lazySchema("LauncherVersionRefusedSchema", () =>
@@ -488,6 +505,22 @@ export const LauncherDeclareWaitAnswerSchema = /* @__PURE__ */ lazySchema("Launc
   z.union([LauncherWaitAnsweredSchema, LauncherWaitSavedSchema, LauncherVersionRefusedSchema])
 );
 export type LauncherDeclareWaitAnswer = z.infer<typeof LauncherDeclareWaitAnswerSchema>;
+
+/** An answer to ending. */
+export const LauncherEndingAnswerSchema = /* @__PURE__ */ lazySchema("LauncherEndingAnswerSchema", () =>
+  z.union([LauncherEndingNotedSchema, LauncherVersionRefusedSchema])
+);
+export type LauncherEndingAnswer = z.infer<typeof LauncherEndingAnswerSchema>;
+
+/** The reason is in the launcher's log. */
+export const LauncherEndingNotedSchema = /* @__PURE__ */ lazySchema("LauncherEndingNotedSchema", () =>
+  z.object({
+    /** The request that this answers. */
+    id: z.string(),
+    state: z.literal("noted"),
+  })
+);
+export type LauncherEndingNoted = z.infer<typeof LauncherEndingNotedSchema>;
 
 /** Dispatch's final answer to the wait. */
 export const LauncherWaitAnsweredSchema = /* @__PURE__ */ lazySchema("LauncherWaitAnsweredSchema", () =>

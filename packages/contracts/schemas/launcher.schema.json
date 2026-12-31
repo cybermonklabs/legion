@@ -31,7 +31,8 @@
         { "$ref": "#/$defs/StopRequest" },
         { "$ref": "#/$defs/AgentRequest" },
         { "$ref": "#/$defs/StartTaskRequest" },
-        { "$ref": "#/$defs/DeclareWaitRequest" }
+        { "$ref": "#/$defs/DeclareWaitRequest" },
+        { "$ref": "#/$defs/EndingRequest" }
       ]
     },
     "TurnRequest": {
@@ -124,6 +125,17 @@
         "id": { "description": "New for each request.", "type": "string" },
         "kind": { "const": "declare-wait" },
         "key": { "description": "The key of the saved wait.", "type": "string" }
+      }
+    },
+    "EndingRequest": {
+      "description": "Says that a tool server of the agent now ends the agent, and why. The launcher writes the reason into its log, where nothing else of a tool server arrives. The tool server ends the agent itself, also when it gets no answer.",
+      "type": "object",
+      "required": ["v", "id", "kind", "reason"],
+      "properties": {
+        "v": { "$ref": "#/$defs/Version" },
+        "id": { "description": "New for each request.", "type": "string" },
+        "kind": { "const": "ending" },
+        "reason": { "description": "Why the agent ends, in words for a person.", "type": "string" }
       }
     },
     "VersionRefused": {
@@ -356,6 +368,19 @@
         { "$ref": "#/$defs/WaitSaved" },
         { "$ref": "#/$defs/VersionRefused" }
       ]
+    },
+    "EndingAnswer": {
+      "description": "An answer to ending.",
+      "oneOf": [{ "$ref": "#/$defs/EndingNoted" }, { "$ref": "#/$defs/VersionRefused" }]
+    },
+    "EndingNoted": {
+      "description": "The reason is in the launcher's log.",
+      "type": "object",
+      "required": ["id", "state"],
+      "properties": {
+        "id": { "description": "The request that this answers.", "type": "string" },
+        "state": { "const": "noted" }
+      }
     },
     "WaitAnswered": {
       "description": "Dispatch's final answer to the wait.",

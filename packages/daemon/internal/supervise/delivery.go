@@ -579,6 +579,25 @@ func (m *Machine) supersedes(p Delivery, request RequestDeliver) bool {
 	return p.SupersededBy(request.Generation, request.Entry)
 }
 
+func (m *Machine) tellPending(ctx context.Context) error {
+	if m.deps.TellHeld == nil {
+		m.taskMessageBlocked("this daemon has no way to send it over Envoy")
+		return nil
+	}
+	held := *m.claim.Pending
+	said := held
+	said.PhaseAssignment, said.RetroRun = false, 0
+	words, _ := said.message(m.claim, m.deps.CommentReviews)
+	if err := m.deps.TellHeld(ctx, m.claim, held, words); err != nil {
+		m.log.Warn("supervise: the words of the held message are not stored for Envoy; it stays held", "delivery", held.ID, "error", err)
+		return nil
+	}
+	m.log.Info("supervise: the held message goes over Envoy, because this process gets its tasks by command", "delivery", held.ID)
+	held.Entry = 0
+	m.claim.Pending = &held
+	return m.retirePending(ctx)
+}
+
 func (c Claim) answeredOpenRound() bool {
 	return c.UpdateRound != "" && c.UpdateSignalledAt != nil
 }
@@ -611,10 +630,11 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if !asking && m.asked.delivery == p.ID {
 		return nil
 	}
-	if m.gatePluginTask(*p) {
+	byCommand := p.TaskLaunch == nil && m.deps.TaskByCommand != nil && m.deps.TaskByCommand(m.claim)
+	if !byCommand && m.gatePluginTask(*p) {
 		return nil
 	}
-	if m.staleRefusesClaim() {
+	if !byCommand && m.staleRefusesClaim() {
 		if m.staleHeldDelivery != p.ID {
 			m.staleHeldDelivery = p.ID
 			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
@@ -657,7 +677,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	conn, ok := m.deps.Conns.Conn(m.claim.Token)
-	if !ok {
+	if !ok && !byCommand {
 		m.log.Info("supervise: no connection; the delivery waits for the shim's hello", "delivery", p.ID)
 		return nil
 	}
@@ -721,6 +741,9 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 				"delivery", p.ID, "session", m.claim.Session, "error", err)
 		}
 		return nil
+	}
+	if byCommand {
+		return m.tellPending(ctx)
 	}
 	if m.asksRoot(*p) {
 		m.askFirst = false

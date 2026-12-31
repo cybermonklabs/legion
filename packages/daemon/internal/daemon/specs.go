@@ -149,7 +149,7 @@ func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrep
 func (s specs) runsAgentProgram(c supervise.Claim, backend runtime.Backend) bool {
 	configured := c.Role != claim.RoleController && s.agentRole != nil && s.agentRole(c.Role) && runtime.Backends[runtime.Of(backend)].AgentProgram != ""
 	ordered := s.agentRun != nil && s.agentRun(c.Token, c.Generation)
-	return supervise.TaskByCommand(c, configured, ordered)
+	return taskByCommand(c, heldGoesByEnvoy(backend), configured, ordered)
 }
 
 func (s specs) roleComposer(c supervise.Claim, backend runtime.Backend) (*prompts.Composer, error) {
