@@ -56,8 +56,10 @@ git -C "$checkout" remote add origin "$origin"
 cat > "$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
+call="gh $*"
 origin() { git -C "$ORIGIN" "$@"; }
 refuse() { printf 'gh: %s\n' "$1" >&2; exit 1; }
+unmodeled() { printf '%s\n' "$call" | tee -a "$UNMODELED" | sed 's/^/the gh fake does not model: /' >&2; exit 2; }
 drifts() {
   [ "$(origin rev-parse "$1:.github/workflows")" != "$(origin rev-parse refs/heads/main:.github/workflows)" ]
 }
@@ -68,16 +70,21 @@ if [ -n "${FAULT:-}" ] && [[ "$*" == $FAULT ]]; then
   exit
 fi
 method=GET requested='' jq_expr=''
-declare -A field=()
+declare -A field=() seen=()
 if [ "$1" = api ]; then
+  (( $# % 2 == 0 )) || unmodeled
   for ((i = 3; i < $#; i += 2)); do
     value=$((i + 1))
     value=${!value}
+    option=${!i}
+    [ "$option" != -f ] || option="-f ${value%%=*}"
+    [ -z "${seen[$option]:-}" ] || unmodeled
+    seen[$option]=1
     case ${!i} in
       --method) requested=$value ;;
       -f) field[${value%%=*}]=${value#*=}; method=POST ;;
       --jq) jq_expr=$value ;;
-      *) exit 2 ;;
+      *) unmodeled ;;
     esac
   done
 fi
@@ -85,7 +92,7 @@ method=${requested:-$method}
 case "$1 $2" in
   'api repos/example/project/git/refs')
     ref=${field[ref]} source=${field[sha]}
-    [[ $method == POST && $ref == refs/tags/* ]] || exit 2
+    [[ $method == POST && $ref == refs/tags/* ]] || unmodeled
     origin cat-file -e "$source^{commit}" 2>/dev/null || refuse 'Object does not exist (HTTP 422)'
     [ -z "${RACE:-}" ] || origin update-ref "$ref" "$RACE"
     if origin show-ref --verify --quiet "$ref"; then refuse 'Reference already exists (HTTP 422)'; fi
@@ -105,10 +112,10 @@ case "$1 $2" in
     esac
     printf '{"ref":"%s","object":{"type":"commit","sha":"%s"}}\n' "$ref" "$source" ;;
   'api repos/example/project/git/ref/heads/main')
-    [ "$method" = GET ] || exit 2
+    [ "$method" = GET ] || unmodeled
     printf '{"ref":"refs/heads/main","object":{"type":"commit","sha":"%s"}}\n' "$(origin rev-parse refs/heads/main)" ;;
   'api repos/example/project/contents/.github')
-    [ "$method" = GET ] || exit 2
+    [ "$method" = GET ] || unmodeled
     origin cat-file -e "${field[ref]}:.github" 2>/dev/null || refuse 'No commit found for the ref (HTTP 404)'
     origin ls-tree "${field[ref]}:.github" | jq -Rn '[inputs
       | capture("^[0-9]+ (?<type>[a-z]+) (?<sha>[0-9a-f]+)\\t(?<name>.+)$")
@@ -125,9 +132,12 @@ case "$1 $2" in
         '{draft: $draft, prerelease: $prerelease, assets: [inputs | {name: .}]}')
     if [ -n "$jq_expr" ]; then jq -r "$jq_expr" <<< "$body"; else printf '%s\n' "$body"; fi ;;
   'release download')
+    [[ $3 == --repo && $6 == --dir && $# -ge 9 && $(($# % 2)) == 1 ]] || unmodeled
+    for ((i = 8; i < $#; i += 2)); do [ "${!i}" = --pattern ] || unmodeled; done
     mkdir -p "$7"
     for ((i = 9; i <= $#; i += 2)); do cp "$RELEASES/$5/${!i}" "$7/" || exit 2; done ;;
   'release upload')
+    [[ $3 == --repo && $# -ge 6 ]] || unmodeled
     for asset in "${@:6}"; do
       [ ! -e "$RELEASES/$5/${asset##*/}" ] || refuse 'asset under the same name already exists'
     done
@@ -140,11 +150,16 @@ case "$1 $2" in
     shift 3
     while [ "$#" -gt 0 ]; do
       case $1 in
+        --verify-tag | --target | --notes-file | --repo | --title)
+          [ -z "${seen[$1]:-}" ] || unmodeled
+          seen[$1]=1 ;;
+      esac
+      case $1 in
         --verify-tag) verify=true; shift ;;
         --target) target=$2; shift 2 ;;
         --notes-file) notes=$2; shift 2 ;;
         --repo | --title) shift 2 ;;
-        -*) exit 2 ;;
+        -*) unmodeled ;;
         *) assets+=("$1"); shift ;;
       esac
     done
@@ -156,27 +171,50 @@ case "$1 $2" in
     mkdir "$RELEASES/$tag" || refuse 'Release.tag_name already exists (HTTP 422)'
     cp "${assets[@]}" "$RELEASES/$tag/" && cp "$notes" "$RELEASES/$tag.notes" || exit 2
     printf 'release %s %s\n' "$tag" "$(origin rev-parse "refs/tags/$tag^{commit}")" >> "$EFFECTS" ;;
-  *) exit 2 ;;
+  *) unmodeled ;;
 esac
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
-case "$1 $2" in
-  'view --json')
-    if [ "$5" = dist-tags ]; then printf '%s\n' "$TAGS"; exit 0; fi
-    case "$STATE" in
-      published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
-      different) echo '"sha512-different"' ;;
-      missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
-      offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
-      crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
-    esac ;;
-  'publish --ignore-scripts')
-    [[ " $* " == *' --access public '* && " $* " == *' --provenance '* && " $* " == *" --tag $WANT_TAG "* ]] || exit 2
-    printf 'npm %s\n' "${!#}" >> "$EFFECTS" ;;
-  *) exit 2 ;;
-esac
+unmodeled() { printf '%s\n' "npm $*" | tee -a "$UNMODELED" | sed 's/^/the npm fake does not model: /' >&2; exit 2; }
+for setting in "${npm_config_offline:-}" "${NPM_CONFIG_OFFLINE:-}" "${npm_config_prefer_offline:-}" "${NPM_CONFIG_PREFER_OFFLINE:-}"; do
+  [ -z "$setting" ] || unmodeled "$@" '(npm told to answer from its cache)'
+done
+name='(@[a-z0-9._-]+/)?[a-z0-9._-]+'
+if [[ $# == 5 && $1 == view && $2 == --json && $3 == --prefer-online ]]; then
+  case $5 in
+    dist.integrity) [[ $4 =~ ^$name@[0-9][^@]*$ ]] || unmodeled "$@" ;;
+    name | dist-tags) [[ $4 =~ ^$name$ ]] || unmodeled "$@" ;;
+    *) unmodeled "$@" ;;
+  esac
+  if [ "$5" = dist-tags ]; then
+    reads=$(($(<"$NPM_READS") + 1))
+    printf '%s\n' "$reads" > "$NPM_READS"
+    if [ -s "$NPM_PUBLISHED" ] && [ "$reads" -gt "$STALE_READS" ]; then
+      read -r tag version < "$NPM_PUBLISHED"
+      printf '%s\n' "${TAGS:-null}" | jq -c --arg tag "$tag" --arg version "$version" '(. // {}) + {($tag): $version}'
+    else
+      printf '%s\n' "$TAGS"
+    fi
+    exit 0
+  fi
+  case "$STATE" in
+    published) if [ "$5" = name ]; then printf '"%s"\n' "$4"; else printf '"%s"\n' "$INTEGRITY"; fi ;;
+    different) echo '"sha512-different"' ;;
+    missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
+    offline) echo '{"error":{"code":"E503"}}'; exit 1 ;;
+    crashed) echo 'npm error a failure with no JSON answer' >&2; exit 1 ;;
+    *) unmodeled "$@" "(STATE=$STATE)" ;;
+  esac
+  exit 0
+fi
+if [[ $# == 8 && "$1 $2 $3 $4 $5 $6" == 'publish --ignore-scripts --access public --provenance --tag' && $7 =~ ^[a-z][a-z0-9-]*$ && -f $8 ]]; then
+  printf '%s %s\n' "$7" "$(tar -xOf "$8" package/package.json | jq -r .version)" > "$NPM_PUBLISHED"
+  printf 'npm %s\n' "$8" >> "$EFFECTS"
+  exit 0
+fi
+unmodeled "$@"
 SH
 cat > "$work/bin/git" <<'SH'
 #!/usr/bin/env bash
@@ -197,13 +235,22 @@ attempt() {
   : > "$work/calls"
   : > "$work/effects"
   : > "$work/summary"
+  : > "$work/unmodeled"
+  : > "$work/npm-published"
+  echo 0 > "$work/npm-reads"
   rc=0
   out=$(trap - ERR; cd "$checkout" && env PATH="$work/bin:$PATH" GH_TOKEN="${token-fixture}" GITHUB_REPOSITORY=example/project \
     GITHUB_EVENT_NAME="${event_name-push}" GITHUB_REF="${ref_name-refs/heads/main}" \
     GITHUB_SHA="$sha" INTEGRITY="$integrity" OTHER="$other" \
-    TAGS="${TAGS-}" WANT_TAG="${WANT_TAG-latest}" RELEASE_NPM_TAG_WAIT=0 \
+    TAGS="${TAGS-}" STALE_READS="${STALE_READS-0}" RELEASE_NPM_TAG_WAIT=0 \
+    NPM_PUBLISHED="$work/npm-published" NPM_READS="$work/npm-reads" UNMODELED="$work/unmodeled" \
     ORIGIN="$origin" RELEASES="$work/releases" CALLS="$work/calls" EFFECTS="$work/effects" \
     GITHUB_STEP_SUMMARY="$work/summary" bash "$script_dir/$script" "$@" 2> "$work/err") || rc=$?
+  if [ -s "$work/unmodeled" ]; then
+    printf 'FAIL: %s called a fake in a form the fake does not model:\n' "$script" >&2
+    cat "$work/unmodeled" >&2
+    return 1
+  fi
 }
 reserve() { attempt release-create.sh --reserve "$1"; }
 publish() { attempt release-create.sh "$@"; }
@@ -407,6 +454,7 @@ SH
   succeeded
   effects "npm $work/example.tgz"
   calls 2
+  [ "$(<"$work/npm-published")" = 'latest 1.2.3' ]
   STATE=published publish_npm
   succeeded
   effects ''
@@ -417,14 +465,19 @@ SH
   done
   echo 'PASS: a package of floating commands publishes under latest'
 
-  STATE=missing WANT_TAG=held TAGS='{"latest":"1.2.2","held":"1.2.3"}' publish_npm example-held
+  STATE=missing TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
   succeeded
   effects "npm $work/example-held.tgz"
+  [ "$(<"$work/npm-published")" = 'held 1.2.3' ]
+  [ "$(grep -c dist-tags "$work/calls")" = 1 ]
   [ "$out" = 'example@1.2.3 is under the npm dist-tag held; latest is 1.2.2.' ]
-  STATE=missing WANT_TAG=held TAGS='{"latest":"1.2.3","held":"1.2.3"}' publish_npm example-held
+  STATE=missing STALE_READS=3 TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
+  succeeded
+  [ "$(grep -c dist-tags "$work/calls")" = 4 ]
+  STATE=missing TAGS='{"latest":"1.2.3","held":"1.2.1"}' publish_npm example-held
   refused
   said 'example@1.2.3 is held from floating updates, but the npm dist-tag latest names it.'
-  STATE=missing WANT_TAG=held TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
+  STATE=missing STALE_READS=12 TAGS='{"latest":"1.2.2","held":"1.2.1"}' publish_npm example-held
   refused
   said 'so whether latest names it is unknown'
   [ "$(grep -c dist-tags "$work/calls")" = 12 ]
