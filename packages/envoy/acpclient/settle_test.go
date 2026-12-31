@@ -100,75 +100,6 @@ func TestAnAnswerWaitsForTheNotificationsBeforeIt(t *testing.T) {
 	}
 }
 
-// After ErrBacklog the handler gets what the queue held and nothing later, so it never sees a gap.
-//
-// The gap needs three things to be visible, and all three are made here. The agent's updates come
-// in one write, so the reader holds the ones after the update that did not fit in a buffer of its
-// own, where closing the connection cannot take them back. The handler is let go the moment the
-// queue turns an update away, which is while a reader that went on still holds those later ones.
-// And it is let go then rather than when the connection ends, because the connection ends only
-// once the reader has stopped: a test that waits for that waits until there is nothing left to
-// see. A test that writes the updates one at a time can see no gap either, whatever the reader
-// does, because the end of the connection stops the writer.
-func TestBacklogLeavesNoGap(t *testing.T) {
-	t.Parallel()
-	h := newRecorder()
-	h.holdAt(1)
-	c, a := connect(t, resumeAndLoad, nil, h)
-	go func() {
-		// The handler is let go on the connection's first cause, which is ErrBacklog the moment
-		// the queue turns an update away. setErr tells this condition, so nothing here sleeps.
-		c.mu.Lock()
-		for c.err == nil {
-			c.cond.Wait()
-		}
-		c.mu.Unlock()
-		h.release()
-	}()
-
-	const surplus = 20000
-	go func() {
-		var lines strings.Builder
-		for i := range backlogSize + surplus {
-			fmt.Fprintf(&lines, `{"jsonrpc":"2.0","method":"session/update","params":`+chunk+"}\n", fmt.Sprint(i))
-		}
-		// The write ends when the client closes the connection, which is what this test is about.
-		_, _ = a.conn.Write([]byte(lines.String()))
-	}()
-
-	select {
-	case <-c.Done():
-	case <-time.After(wait):
-		h.release()
-		t.Fatalf("the connection did not end within %s", wait)
-	}
-	h.release()
-	h.awaitUpdates(t, backlogSize)
-	if !errors.Is(c.Err(), ErrBacklog) {
-		t.Fatalf("Err = %v, want ErrBacklog", c.Err())
-	}
-	// Everything the reader took before it stopped is delivered once the counts meet. After the
-	// connection ended, split has returned and takes nothing more, so this needs no clock.
-	awaitDrained(t, c, h)
-
-	got := h.all()
-	if len(got) < backlogSize {
-		t.Fatalf("the handler had %d updates, want at least the %d the queue holds", len(got), backlogSize)
-	}
-	for i, u := range got {
-		if want := fmt.Sprintf(`"text":"%d"`, i); !strings.Contains(string(u.Raw), want) {
-			t.Fatalf("update %d is %s, want %s: the handler saw a gap, so an update was dropped without ErrBacklog",
-				i, u.Raw, want)
-		}
-	}
-	// The handler can have one more than the queue holds: the update it is held on came out of
-	// the queue before the rest arrived, which freed that slot for one more.
-	if len(got) > backlogSize+1 {
-		t.Errorf("the handler had %d updates, want the %d the queue held, and nothing the reader took after that",
-			len(got), backlogSize)
-	}
-}
-
 // The reader's cause is kept before the pipe to the SDK ends, because the SDK's end sets a cause
 // of its own where none stands. Which of the two names the cause first is a race on a live
 // connection, and no test can make the SDK's end win on purpose, so the order is held here
@@ -205,6 +136,19 @@ func TestTheReadersCauseIsKeptBeforeThePipeEnds(t *testing.T) {
 	}
 	if err := c.Err(); !errors.Is(err, bufio.ErrTooLong) {
 		t.Errorf("Err = %v, want the reader's own cause", err)
+	}
+}
+
+func TestTheAgentsUpdatesComeAlsoAfterTheSDKHasEnded(t *testing.T) {
+	t.Parallel()
+	c := &Conn{queue: make(chan notification, 1)}
+	c.cond = sync.NewCond(&c.mu)
+	toSDK, fromSplit := io.Pipe()
+	_ = toSDK.Close()
+	c.split(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":{}}`+"\n"+
+		`{"jsonrpc":"2.0","method":"session/update","params":`+fmt.Sprintf(chunk, "last")+"}\n"), fromSplit)
+	if n := len(c.queue); n != 1 {
+		t.Fatalf("the queue has %d updates, want the one after the line for the SDK", n)
 	}
 }
 

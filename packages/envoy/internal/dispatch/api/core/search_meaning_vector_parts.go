@@ -191,9 +191,10 @@ const (
 	meaningCandidatesItem
 	meaningPassItem
 	meaningCodeItem
+	meaningKeptItem
 )
 
-var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code"}
+var meaningItemMarker = [...]string{"walk", "exact", "short", "candidates", "pass", "code", "kept"}
 
 type meaningItemStatement struct {
 	sql    string
