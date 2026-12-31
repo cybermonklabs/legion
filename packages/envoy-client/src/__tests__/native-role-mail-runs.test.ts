@@ -12,6 +12,8 @@ import {
   stuckRuns,
   wordsRuns,
 } from "../../test/native/role-mail-runs/data";
+import { JUDGED_PLAYS } from "../../test/native/role-mail-runs/judged-plays";
+import { startScripted, stepsOf } from "../../test/native/role-mail-runs/scripted-client";
 import { type Outcome, play } from "../../test/native/role-mail-runs/world";
 import { END_MS } from "../native/role";
 
@@ -233,6 +235,46 @@ const FOUND: readonly (readonly [string, string, string])[] = [
     "the host still takes role b for held",
   ],
   [
+    "says nothing of a loss",
+    "a claim waits, and another session has the role/as it stands",
+    "only what it has to hear: an answer about role b calls for the word lost",
+  ],
+  [
+    "says nothing of a loss",
+    "the host claims beside a hold that is over, and its holder has handed the role back/as it stands",
+    "epoch: the host is told that role b is pending, and not first that its hold is over",
+  ],
+  [
+    "says nothing of a role that stands still",
+    "the service refuses each claim in the session's own name/as it stands",
+    "only what it has to hear: each claim of role b was refused in the session's own name",
+  ],
+  [
+    "says nothing of a pending role",
+    "a session has handed the role back a minute before the host claims it/as it stands",
+    "only what it has to hear: an answer about role b calls for the word pending",
+  ],
+  [
+    "takes each other holder for one that keeps the role",
+    "a claim waits, and its holder has gone/as it stands",
+    "epoch: the host is told that role b is lost, and its claim still wins against that holder",
+  ],
+  [
+    "takes each other holder for one that keeps the role",
+    "a claim by force names an epoch that is over, and the holder has gone/as it stands",
+    "epoch: the host is told that role b is lost, and its claim still wins against that holder",
+  ],
+  [
+    "claims a role that it has called lost",
+    "a claim waits, and another session has the role/as it stands",
+    "epoch: a claim of b goes out, the host was told that the role is lost",
+  ],
+  [
+    "claims again at each refusal in its own name",
+    "the service refuses each claim in the session's own name/as it stands",
+    "no spin: the same claim of b went again",
+  ],
+  [
     "says nothing of a refusal",
     "the rights shrink/as it stands",
     "at the end: the host still takes role b for held",
@@ -255,7 +297,9 @@ const FOUND: readonly (readonly [string, string, string])[] = [
 ];
 
 test("the judge finds each broken client", async () => {
-  expect(FOUND.map(([name]) => name).sort()).toEqual(Object.keys(BROKEN_CLIENTS).sort());
+  expect([...new Set(FOUND.map(([name]) => name))].sort()).toEqual(
+    Object.keys(BROKEN_CLIENTS).sort()
+  );
   const plain = new Map([...runs.scripts].map(({ name }) => [name, [] as Outcome["calls"]]));
   for (const { name } of runs.scripts) plain.set(name, (await plainOf(name)).calls);
   const list = [...asTheyStand(runs), ...singleRuns(runs, plain)];
@@ -270,3 +314,23 @@ test("the judge finds each broken client", async () => {
     ]);
   }
 });
+
+for (const { name, steps, slow, faults = [], acts, shows, says, isFound } of JUDGED_PLAYS) {
+  test(`the judge on what a client does: ${name}`, async () => {
+    const at = faults.map(([call, kind]) => {
+      const fault = runs.faults.find((one) => one.name === kind);
+      if (fault === undefined) throw new Error(`no fault is ${kind}`);
+      return { call, fault };
+    });
+    const run = { script: { name, steps: stepsOf(steps), slow, hit: [] }, faults: at };
+    const { broken, log } = await play(runs, run, END_MS, startScripted(acts));
+    let from = 0;
+    for (const shown of shows) {
+      const next = log.findIndex((line, i) => i >= from && line.includes(shown));
+      expect({ shown, isIn: next >= 0, log }).toEqual({ shown, isIn: true, log });
+      from = next + 1;
+    }
+    const found = broken.some((fault) => fault.includes(says));
+    expect({ found, broken }).toEqual({ found: isFound, broken });
+  });
+}
