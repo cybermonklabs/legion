@@ -53,10 +53,12 @@ func requireSessionTupleProject(t *testing.T, database *Store, session, project 
 	}
 }
 
+//nolint:paralleltest // each use of its session must commit within 1 s of real time, a wall-clock bound the load of parallel tests could push past.
 func TestSessionTuplesProof01LargeSessionCommitsBeforeFill(t *testing.T) {
 	requireLargeSessionCommits(t, false)
 }
 
+//nolint:paralleltest // each use of its session must commit within 1 s of real time, a wall-clock bound the load of parallel tests could push past.
 func TestSessionTuplesProof01LargeSessionCommitsAfterFill(t *testing.T) {
 	requireLargeSessionCommits(t, true)
 }
