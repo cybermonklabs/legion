@@ -1268,8 +1268,8 @@ var copyRules = map[string]copyTableRule{
 	},
 	"search_upkeep_window_slots": {
 		Table: copyRuleGlobal,
-		Why: "the 65,536 rows that writers of one issue or window owner lock to wait for each other, which only a migration inserts; where one is missing its writers do not wait, " +
-			"and nothing says so",
+		Why: "the rows that writers of one issue or window owner lock to wait for each other; a writer makes the row that it lacks (migration 20261230073259), but the writers " +
+			"of an older server do not wait where one is missing, and nothing says so, so the copy keeps each row that the clone holds",
 	},
 	"search_coverage_deltas": {
 		Table:        copyRuleGlobal,

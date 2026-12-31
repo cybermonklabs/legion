@@ -916,6 +916,9 @@ The copy refuses a build that starts more than 24 hours after its source's snaps
 rule or a column its rule does not classify; and a copy whose chosen multiple leaves a kind below
 its floor. The live catalog is checked after migrations and before the census on every run.
 
+No message quotes a row: sha256: and 8 digits stand for a text, the start of its SHA-256. The database
+finds it with left(encode(sha256(convert_to(<column>, 'UTF8')), 'hex'), 8) = '<the 8 digits>'.
+
 Use -dsn-file for the database credential. The in-cluster guard reads the Postgres Service's run
 label and the lock's run id through the pod's ServiceAccount (KUBERNETES_SERVICE_HOST and
 KUBERNETES_SERVICE_PORT), or takes them from -service-run and -lock-run in a pod that mounts no

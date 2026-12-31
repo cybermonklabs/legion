@@ -341,14 +341,19 @@ values ('QUOKKA-1', '70000000-0000-4000-8000-000000000020', 1, 'Report', '', '',
 }
 
 // TestADocumentOfAnUnknownFormStopsTheCopyBeforeItsFirstWrite holds a public document with a field
-// that no shape names. The copy names the field's place, and none of its text.
+// that no shape names. The field's name can be a person's text as its value can, so the copy names the
+// column, the row, the object that holds the field and the hash of the name.
 func TestADocumentOfAnUnknownFormStopsTheCopyBeforeItsFirstWrite(t *testing.T) {
 	t.Parallel()
 	target := openCopyDocuments(t, `
 insert into issue_close_requests (issue_key, request_id, expected_revision, actor, outcome, reason, revision, children)
 values ('WORK-1', gen_random_uuid(), 1, '{"kind":"user","id":"fixture@example.invalid"}', 'refused', 'Open', 1, '[{"key":"WORK-9","note":"Walrus"}]');`)
 	err := checkCopyJSON(t.Context(), target.Pool)
-	if err == nil || !strings.Contains(err.Error(), "issue_close_requests.children") || !strings.Contains(err.Error(), "$[0].note") || strings.Contains(err.Error(), "Walrus") {
-		t.Errorf("the copy read an unknown form with %v, want the place of its field and no text", err)
+	if err == nil {
+		t.Fatal("the copy took an unknown form")
+	}
+	want := "issue_close_requests.children: the row at (0,1): its shape names no string at $[0].(a key of " + rowTextHash("note") + ")"
+	if !strings.HasSuffix(err.Error(), want) || strings.Contains(err.Error(), "Walrus") || strings.Contains(err.Error(), "note") {
+		t.Errorf("the copy read an unknown form with %v, want %q at its end and no text of the document", err, want)
 	}
 }

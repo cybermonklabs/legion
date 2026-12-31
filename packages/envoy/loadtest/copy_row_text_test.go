@@ -54,8 +54,8 @@ func TestTheCopyRefusesARowWithoutItsText(t *testing.T) {
 			_, err := nameCopyRepositories(1, nil, drawn, map[string]bool{repo: true})
 			return err
 		}, "every made-up repository for " + rowTextHash(repo)},
-		{"a path with no name in the copy", func() error { return copyPathRefusal("merge_window_code_owners", repo) },
-			"merge_window_code_owners: a file path of " + rowTextHash(repo)},
+		{"a path with no name in the copy", func() error { return copyPathRefusal("merge_window_code_owners", repo, "a-planted-title.md") },
+			"merge_window_code_owners: the file path " + rowTextHash("a-planted-title.md") + " of " + rowTextHash(repo)},
 		{"a key that a stored document's shape lacks", func() error {
 			_, err := copyJSONFields(map[string]string{copyJSONNumber: "sequence"}, nil).rewrite([]byte(`{"sequence": 1, "a-planted-title": {}}`), keepJSONValue)
 			return err
