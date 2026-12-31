@@ -1,0 +1,2 @@
+two-terminals|claude||2.1.355||handled/two-terminals-one-command|
+two-terminals-open|claude||2.1.355||handled/two-terminals-open|
