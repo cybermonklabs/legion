@@ -83,11 +83,22 @@ func parseAborted(value string) (bool, error) { return strconv.ParseBool(value) 
 
 func isJSONLine(line string) bool { return strings.HasPrefix(strings.TrimSpace(line), "{") }
 
-func cloudFields(line string) (map[string]string, error) {
-	read, err := dispatchlog.CloudLineOrPayload(strings.TrimSpace(line))
-	if whole := read.Raw != ""; !whole {
-		return nil, err
+func jsonFields(line string) (map[string]string, error) {
+	line = strings.TrimSpace(line)
+	read, err := dispatchlog.CloudLineOrPayload(line)
+	if err != nil {
+		if older, olderErr := dispatchlog.SlogJSONLine(line); olderErr == nil {
+			return fieldsOf(older), nil
+		}
+		// A whole object with no message of its own is no request, so it is no damaged one either.
+		if whole := read.Raw != ""; !whole || read.Message != "" {
+			return nil, err
+		}
 	}
+	return fieldsOf(read), nil
+}
+
+func fieldsOf(read dispatchlog.Line) map[string]string {
 	fields := make(map[string]string, len(read.Attrs)+1)
 	for name := range read.Attrs {
 		fields[name], _ = read.Field(name)
@@ -95,12 +106,12 @@ func cloudFields(line string) (map[string]string, error) {
 	if read.Message != "" {
 		fields["msg"] = read.Message
 	}
-	return fields, nil
+	return fields
 }
 
 func looseLineFields(line string) (map[string]string, error) {
 	if isJSONLine(line) {
-		return cloudFields(line)
+		return jsonFields(line)
 	}
 	fields := openDocsParseLogfmt(line)
 	if fields["msg"] != accesslog.Message && dispatchlog.HasRawMessage(line, accesslog.Message) {
@@ -111,7 +122,7 @@ func looseLineFields(line string) (map[string]string, error) {
 
 func lineFields(line string) (map[string]string, error) {
 	if isJSONLine(line) {
-		return cloudFields(line)
+		return jsonFields(line)
 	}
 	fields := map[string]string{}
 	rest := strings.TrimSpace(line)

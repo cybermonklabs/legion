@@ -89,7 +89,7 @@ func TestCapabilityChecksLive(t *testing.T) {
 	settings := rig.settings(rig.atCanonical)
 	settings["DISPATCH_OIDC_ISSUER"] = rig.issuer
 	settings["DISPATCH_OIDC_AUDIENCE"] = liveOpenAPIAudience
-	server := unreadableStart(t, rig, head, storetest.Open(t).Pool.Config().ConnString(), settings, true)
+	server := unreadableStart(t, rig, dispatchOptions{Binary: head}, storetest.Open(t).Pool.Config().ConnString(), settings, true)
 	client := openAPILiveClient(t, "127.0.0.1")
 	signIn := server.signIn(t, e2eCanonicalHost)
 	if signIn.cookie == nil {
@@ -146,7 +146,7 @@ func TestCapabilityChecksLive(t *testing.T) {
 		}
 	})
 	t.Run("base", func(t *testing.T) {
-		old := unreadableStart(t, rig, base, storetest.Open(t).Pool.Config().ConnString(), settings, true).process
+		old := unreadableStart(t, rig, dispatchOptions{Binary: base, EarlierBuild: true}, storetest.Open(t).Pool.Config().ConnString(), settings, true).process
 		requireLiveBuildsDiffer(t, server.process, old)
 		for _, name := range []string{"shared-agent", "person-broker"} {
 			credential := capabilityLiveCredential(t, credentials, name)

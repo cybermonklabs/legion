@@ -84,8 +84,8 @@ Neither the drain nor the possible metrics response waits for those pipe writes.
 
 Each whole-document Markdown upload that replaces a document's text writes an INFO line once its transaction commits:
 
-```text
-msg="dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided" artifact=<artifact-id> orphans=<count>
+```json
+{"time":"2026-12-31T05:55:15.446Z","severity":"INFO","message":"dispatch: an upload orphaned the open anchors of blocks its comparisons' bounds left undecided","artifact":"<artifact-id>","orphans":0}
 ```
 
 `orphans` counts open anchors left orphaned on blocks whose alignment did not finish within its share of the upload's work budget, or that the comparison by words reached after its own budget had ended.

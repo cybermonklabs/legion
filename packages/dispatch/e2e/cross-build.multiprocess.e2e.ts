@@ -15,6 +15,7 @@ import {
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import { writeVarUint, writeVarUint8Array } from "lib0/encoding";
 
+import { logFields } from "../scripts/dispatch-log-line";
 import type { BlockSchema, LiveClientFrame, LiveServerFrame } from "../web/src/api/types";
 import { schemaCreatable } from "../web/src/features/doc/schema-creatable";
 import { plannerMention, plannerSession, reviewerSession, setLiveSessions } from "./agents";
@@ -68,13 +69,7 @@ import {
   watchWrites,
 } from "./keyed-writes";
 import { connect, isLiveSocketUrl, watchLiveSockets } from "./live-socket-watch";
-import {
-  processLogFields,
-  processLogLines,
-  restoreProcesses,
-  startProcess,
-  stopProcess,
-} from "./process-control";
+import { processLogLines, restoreProcesses, startProcess, stopProcess } from "./process-control";
 import { sql } from "./psql";
 import { refuseLabelSave } from "./refused-label-write";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -195,7 +190,7 @@ const testWithAAlone = test.extend<{ browserWithAAlone: { browser: Browser; admi
       .poll(entries, { ...registry, message: "Dispatch A and B are live before the stop" })
       .toEqual([a, b].sort());
     const instance = processLogLines("a")
-      .map(processLogFields)
+      .map(logFields)
       .filter((fields) => fields?.message === "dispatch: registered this server process")
       .at(-1)?.instance;
     if (typeof instance !== "string" || instance === "") {

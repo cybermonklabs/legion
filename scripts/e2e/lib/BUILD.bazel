@@ -142,7 +142,10 @@ bun_test(
     size = "small",
     srcs = ["dispatch-request-line.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-request-line.test.ts"],
-    data = ["dispatch-request-line.ts"],
+    data = [
+        "dispatch-log-line.ts",
+        "dispatch-request-line.ts",
+    ],
     directory = "",
     install = False,
     script = None,
@@ -154,6 +157,7 @@ bun_test(
     srcs = ["dispatch-access-consumers.test.ts"],
     bun_args = ["scripts/e2e/lib/dispatch-access-consumers.test.ts"],
     data = glob(["live-conversation*.ts"]) + [
+        "delivery-mode.ts",
         "dispatch-log-line.ts",
         "dispatch-request-line.ts",
         "live-socket.ts",
@@ -751,7 +755,10 @@ exports_files(
 # keep
 exports_files(
     ["dispatch-log-line.ts"],
-    visibility = ["//packages/envoy-client:__pkg__"],
+    visibility = [
+        "//packages/envoy-client:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 # keep

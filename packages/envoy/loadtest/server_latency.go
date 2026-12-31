@@ -43,37 +43,12 @@ type requestLine struct {
 	agent     string
 }
 
-func isRequestLine(line string) bool { return dispatchlog.HasRawMessage(line, accesslog.Message) }
-
-func eachField(line string, fn func(key, value string, quoted bool) error) error {
-	rest := strings.TrimSpace(line)
-	for rest != "" {
-		eq := strings.IndexByte(rest, '=')
-		if sp := strings.IndexByte(rest, ' '); eq <= 0 || (sp >= 0 && sp < eq) {
-			return fmt.Errorf("%q is no key=value field", clipField(rest))
-		}
-		key, value := rest[:eq], rest[eq+1:]
-		var raw string
-		quoted := strings.HasPrefix(value, `"`)
-		if quoted {
-			q, err := strconv.QuotedPrefix(value)
-			if err != nil {
-				return fmt.Errorf("field %s has an unterminated quoted value", key)
-			}
-			raw = q
-		} else {
-			raw, _, _ = strings.Cut(value, " ")
-		}
-		rest = value[len(raw):]
-		if rest != "" && rest[0] != ' ' {
-			return fmt.Errorf("field %s runs into the next one", key)
-		}
-		if err := fn(key, raw, quoted); err != nil {
-			return err
-		}
-		rest = strings.TrimLeft(rest, " ")
+func isRequestLine(line string) bool {
+	if !dispatchlog.HasRawMessage(line, accesslog.Message) {
+		return false
 	}
-	return nil
+	fields, err := lineFields(line)
+	return err != nil || fields["msg"] == accesslog.Message
 }
 
 func clipField(s string) string {
@@ -92,22 +67,17 @@ var requestLineFields = [...]requestLineField{{key: "time"}, {key: "method"}, {k
 	{key: "elapsed_ms"}, {key: "db_ms"}, {key: "aborted", optional: true},
 	{key: "db_wait_ms", optional: true}, {key: "user_agent", optional: true}}
 
-func eachRequestLineField(line string, fn func(key, value string, quoted bool) error) error {
-	if !isJSONLine(line) {
-		return eachField(line, fn)
-	}
-	fields, err := cloudFields(line)
-	if errors.Is(err, io.ErrUnexpectedEOF) {
-		if at, ok := dispatchlog.RawField(line, "time"); ok {
-			return cmp.Or(fn("time", at, false), err)
-		}
-	}
+func eachRequestLineField(line string, fn func(key, value string) error) error {
+	fields, err := wholeLineFields(line)
 	if err != nil {
+		if at, ok := damagedLineTime(line); ok {
+			return cmp.Or(fn("time", at), err)
+		}
 		return err
 	}
 	for _, field := range requestLineFields {
 		if value, ok := fields[field.key]; ok {
-			if err := fn(field.key, value, false); err != nil {
+			if err := fn(field.key, value); err != nil {
 				return err
 			}
 		}
@@ -115,20 +85,32 @@ func eachRequestLineField(line string, fn func(key, value string, quoted bool) e
 	return nil
 }
 
+func wholeLineFields(line string) (map[string]string, error) {
+	if isJSONLine(line) {
+		return jsonFields(line)
+	}
+	read, err := dispatchlog.TextLine(strings.TrimSpace(line))
+	return fieldsOf(read), err
+}
+
+// damagedLineTime is the time of a damaged line that names one. A request behind another writer's
+// partial line stands beside that writer's time, and nothing says which is its own. A request that
+// lost its own time there takes the writer's, and may so count as outside the window: the server
+// writes no such line.
+func damagedLineTime(line string) (string, bool) {
+	if strings.Count(line, "time=")+strings.Count(line, `"time"`) > 1 {
+		return "", false
+	}
+	return dispatchlog.RawField(line, "time")
+}
+
 func parseRequestLine(line string) (requestLine, error) {
 	var r requestLine
 	var have uint16
-	err := eachRequestLineField(line, func(key, value string, quoted bool) error {
+	err := eachRequestLineField(line, func(key, value string) error {
 		field := slices.IndexFunc(requestLineFields[:], func(f requestLineField) bool { return f.key == key })
 		if field < 0 {
 			return nil
-		}
-		if quoted {
-			unquoted, err := strconv.Unquote(value)
-			if err != nil {
-				return fmt.Errorf("field %s: %w", key, err)
-			}
-			value = unquoted
 		}
 		var err error
 		switch key {

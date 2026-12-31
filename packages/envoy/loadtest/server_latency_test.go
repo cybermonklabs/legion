@@ -519,6 +519,7 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 		t.Errorf("a cut JSON line was not refused and named: %v\n%s", err, out)
 	}
 	at := time.Date(2026, 12, 18, 17, 42, 14, 0, time.UTC)
+	textLine := strings.TrimSpace(text.String())
 	cut, longer := jsonLine[:len(jsonLine)/2], strings.Replace(jsonLine, `dispatch: request"`, `dispatch: request authenticated with a previous shared agent token"`, 1)
 	frontLost := func(line string) string { return line[strings.Index(line, "INFO")+2:] }
 	for _, tc := range []struct {
@@ -533,7 +534,13 @@ func TestServerLatencyReadsBothFormsOfTheRequestLine(t *testing.T) {
 		{"a Cloud line behind another writer's partial line", "gc 52 @0.554s 28%: 0.18" + jsonLine, at, 1, 0, 0},
 		{"a Cloud line behind a partial Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"IN` + jsonLine, at, 1, 0, 0},
 		{"a Cloud line inside the last member of a Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"INFO","message":"dispatch: roles","roles":` + jsonLine, at, 1, 0, 0},
+		{"a Cloud line behind a partial text line from before the window", `time=2026-12-18T17:42:13Z level=INFO msg="dispatch: li` + jsonLine, at, 1, 0, 0},
+		{"a text line behind a partial Cloud line from before the window", `{"time":"2026-12-18T17:42:13Z","severity":"IN` + textLine, at, 1, 0, 0},
+		{"a text line behind a partial text line from before the window", `time=2026-12-18T17:42:13Z level=IN` + textLine, at, 1, 0, 0},
+		{"a cut text line outside the window", textLine[:len(textLine)-len(" db_ms=4")+3], at.Add(time.Hour), 0, 1, 0},
 		{"a Cloud line that mentions the message inside another value", strings.Replace(jsonLine, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":"\"message\":\"dispatch: request\""`, 1), at, 0, 0, 1},
+		{"a whole line of another message that holds the message in a member of its own", strings.Replace(jsonLine, `"message":"dispatch: request"`, `"message":"dispatch: note","detail":{"message":"dispatch: request"}`, 1), at, 0, 0, 1},
+		{"a whole request line with a severity the server never writes", strings.Replace(jsonLine, `"severity":"INFO"`, `"severity":"NOTICE"`, 1), at, 1, 0, 0},
 		{"a Cloud line with a longer message", longer, at, 0, 0, 1},
 		{"a Cloud line with a longer message that lost its front", frontLost(longer), at, 0, 0, 1},
 	} {
