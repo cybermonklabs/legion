@@ -16,6 +16,10 @@ import (
 )
 
 func main() {
+	const uuidSeed = 9347
+	var seed [32]byte
+	seed[0], seed[1] = uuidSeed>>8, uuidSeed&0xff
+	uuid.SetRand(&seededReader{random: rand.NewChaCha8(seed)})
 	var err error
 	switch {
 	case len(os.Args) == 4 && os.Args[1] == "compare":
@@ -48,21 +52,13 @@ func (r *seededReader) Read(bytes []byte) (int, error) {
 }
 
 func run(argument string) error {
-	at, err := storetest.BazelTemplateTime()
-	if err != nil {
-		return err
-	}
 	if argument == "clock" {
+		at, err := storetest.BazelTemplateTime()
+		if err != nil {
+			return err
+		}
 		fmt.Println(at.Unix())
 		return nil
-	}
-	const uuidSeed = 9347
-	var seed [32]byte
-	seed[0], seed[1] = uuidSeed>>8, uuidSeed&0xff
-	uuid.SetRand(&seededReader{random: rand.NewChaCha8(seed)})
-	clock, err := searchcorpus.OpenSteppedClock(time.Unix(at.Unix(), 0))
-	if err != nil {
-		return err
 	}
 	began := time.Now()
 	open, err := storetest.BuildBazelTemplate(argument)
@@ -70,26 +66,34 @@ func run(argument string) error {
 		return err
 	}
 	fmt.Printf("buildnearestcorpus: built %s in %s\n", open, time.Since(began).Round(time.Millisecond))
-	began = time.Now()
-	name, err := storetest.BuildSnapshotFilled(argument, open, searchcorpus.NearestFilled(clock))
-	if err != nil {
-		return err
-	}
-	fmt.Printf("buildnearestcorpus: built %s in %s\n", name, time.Since(began).Round(time.Millisecond))
-	return os.WriteFile(filepath.Join(argument, "nearest-base-template"), []byte(name), 0o600)
+	return os.WriteFile(filepath.Join(argument, "nearest-migrated-template"), []byte(open), 0o600)
 }
 
 func fillCopy(socket string) error {
-	base, err := os.ReadFile(filepath.Join(socket, "nearest-base-template"))
+	source, err := os.ReadFile(filepath.Join(socket, "nearest-migrated-template"))
+	if err != nil {
+		return err
+	}
+	at, err := storetest.BazelTemplateTime()
+	if err != nil {
+		return err
+	}
+	clock, err := searchcorpus.OpenSteppedClock(time.Unix(at.Unix(), 0))
 	if err != nil {
 		return err
 	}
 	began := time.Now()
-	reader, err := storetest.BuildSnapshotFilled(socket, string(base), searchcorpus.NearestFewFilled())
+	base, err := storetest.BuildSnapshotFilled(socket, string(source), searchcorpus.NearestFilled(clock))
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "buildnearestcorpus: built %s in %s\n", base, time.Since(began).Round(time.Millisecond))
+	began = time.Now()
+	reader, err := storetest.BuildSnapshotFilled(socket, base, searchcorpus.NearestFewFilled())
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "buildnearestcorpus: built %s in %s\n", reader, time.Since(began).Round(time.Millisecond))
-	fmt.Println(reader)
+	fmt.Println(base, reader)
 	return nil
 }

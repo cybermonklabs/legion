@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -71,7 +72,7 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 // comparison, but the comparison would read every project's vectors for a search of one.
 func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := openComparedCutReadsCorpus(t)
 	for _, project := range []*string{nil, &built.project} {
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
@@ -189,7 +190,7 @@ func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := openComparedCutReadsCorpus(t)
 	for _, c := range []struct {
 		name, page string
 		failure    error
@@ -539,6 +540,25 @@ type cutReadsCorpus struct {
 	cut      asof.Cut
 	project  string
 	issues   int
+}
+
+func openComparedCutReadsCorpus(t *testing.T) cutReadsCorpus {
+	t.Helper()
+	if os.Getenv("DISPATCH_TEST_BAZEL_FILLED") != "1" {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("the historical comparison corpus requires a restored template (DISPATCH_TEST_BAZEL_FILLED=1)")
+		}
+		return newCutReadsCorpus(t, cutReadsCounts, false)
+	}
+	database := storetest.OpenFilled(t, searchcorpus.NearestFilled(searchcorpus.WaitClock{}))
+	if err := searchcorpus.FromArchive(t.Context(), database); err != nil {
+		t.Fatal(err)
+	}
+	project, issues, cut, err := searchcorpus.CheckNearestRestored(t.Context(), database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cutReadsCorpus{database: database, cut: cut, project: project, issues: issues}
 }
 
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {

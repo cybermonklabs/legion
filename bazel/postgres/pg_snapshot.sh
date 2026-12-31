@@ -56,26 +56,41 @@ if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
   cp -a --reflink=auto -- "$data" "$work/fresh"
   key=$("$builder" dump-key)
   for side in checked fresh; do
+    if [[ ${PG_SNAPSHOT_STEPPED_CLOCK:-} == 1 ]]; then
+      printf '\0\0\0\0\0\0\0\0' >"$FIXED_CLOCK_STEP"
+    fi
     # At this path pg_ctl can reuse the initial server's command line from postmaster.opts.
     LD_PRELOAD=$clock LOCPATH="$PWD/${locale%/C.utf8/LC_CTYPE}" TZ=UTC \
       "$bin/pg_ctl" -D "$data" -l "$log" -w restart || fail "start the $side copy"
-    reader=$("$builder" fill-copy "$work") || fail "fill the $side copy"
-    [[ $reader =~ ^dispatch_snapshot_[0-9a-f]{16}$ ]] || fail "invalid filled template name"
-    "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
-      -c "alter database \"$reader\" with allow_connections true" || fail "open the $side template to dump it"
-    "$bin/pg_dump" --no-password --restrict-key="$key" -h "$work" -U postgres -d "$reader" \
-      >"$work/$side.dump" || fail "dump the $side template"
-    "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
-      -c "alter database \"$reader\" with allow_connections false" || fail "close the $side template"
+    filled=$("$builder" fill-copy "$work") || fail "fill the $side copy"
+    [[ $filled != *$'\n'* ]] || fail "the $side copy must report its filled templates on one line"
+    read -r -a templates <<<"$filled"
+    ((${#templates[@]} > 0)) || fail "the $side copy returned no filled templates"
+    for template in "${templates[@]}"; do
+      [[ $template =~ ^dispatch_snapshot_[0-9a-f]{16}$ ]] || fail "invalid filled template name"
+      dump=$work/$side-$template.dump
+      [[ ! -e $dump ]] || fail "duplicate filled template $template in the $side copy"
+      "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+        -c "alter database \"$template\" with allow_connections true" || fail "open the $side template to dump it"
+      "$bin/pg_dump" --no-password --restrict-key="$key" -h "$work" -U postgres -d "$template" \
+        >"$dump" || fail "dump the $side template"
+      [[ -s $dump ]] || fail "empty dump of $template in the $side copy"
+      "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+        -c "alter database \"$template\" with allow_connections false" || fail "close the $side template"
+    done
     "$bin/pg_ctl" -D "$data" -w -m fast stop
     if [[ $side == checked ]]; then
+      checked_templates=$filled
       mv -- "$data" "$work/checked"
       mv -- "$work/fresh" "$data"
     fi
   done
-  [[ -s $work/checked.dump && -s $work/fresh.dump ]] || fail "empty reader dump"
-  cmp -- "$work/checked.dump" "$work/fresh.dump" || fail "the reader dumps differ"
-  printf 'snapshot dump check: independently filled copies agree on all %s bytes\n' "$(wc -c <"$work/checked.dump")"
+  [[ $checked_templates == "$filled" ]] || fail "the checked and fresh copies hold different templates"
+  for template in "${templates[@]}"; do
+    cmp -- "$work/checked-$template.dump" "$work/fresh-$template.dump" || fail "the $template dumps differ"
+    printf 'snapshot dump check: %s independently filled copies agree on all %s bytes\n' \
+      "$template" "$(wc -c <"$work/checked-$template.dump")"
+  done
   mv -- "$data" "$work/fresh"
   mv -- "$work/checked" "$data"
 fi

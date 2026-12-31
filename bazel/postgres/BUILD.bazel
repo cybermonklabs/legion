@@ -291,14 +291,14 @@ postgres_snapshot(
     name = "search_nearest_corpus_snapshot",
     testonly = True,
     builder = "//packages/envoy/internal/dispatch/api/searchcorpus/cmd/buildnearestcorpus",
-    # Both fills start from one base, including its already assigned artifact-version IDs.
+    # Fill both reader templates twice from copies of the same migrated cluster and compare their dumps.
     check_fill = True,
     stepped_clock = True,
 )
 
 postgres_server(
     name = "server_search_nearest_corpus",
-    # Each serial subtest clones a checked reader template.
+    # The historical search tests each clone a checked template.
     shm_mib = 1536,
     snapshot = ":search_nearest_corpus_snapshot",
     visibility = ["//visibility:public"],

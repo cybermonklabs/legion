@@ -140,6 +140,7 @@ var nearestReadHeaps = []string{
 
 var nearestDigestTables = slices.Concat(nearestReadHeaps, []string{
 	"artifact_deletions", "comments", "document_blocks", "document_search", "graph_tuples",
+	"meaning_vectors", "meaning_vectors_fill",
 	"search_coverage_issues", "search_text_versions_fill", "search_text_versions_spec",
 })
 
