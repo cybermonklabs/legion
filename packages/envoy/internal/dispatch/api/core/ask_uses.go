@@ -46,10 +46,10 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 	if !facts.Opened {
 		return store.OwnerLock{}, fmt.Errorf("ask %q has no event", facts.ID)
 	}
-	if write == asking.ToRewordInRun {
+	if write == asking.ToStartRun || write == asking.ToRewordInRun {
 		lock, _, _, err := HoldOwner(ctx, tx, owner, RefusesDeleted)
-		if err != nil {
-			return store.OwnerLock{}, err
+		if err != nil || write == asking.ToStartRun {
+			return lock, err
 		}
 		return lock, claimAskBlock(tx, facts)
 	}
@@ -57,8 +57,8 @@ func (s askServer) HoldAsk(ctx context.Context, tx pgx.Tx, askID string, write a
 		s.PauseContentWrite(ctx, *facts.BlockArtifactID)
 	}
 	lock, _, err := HoldOwnerForWrite(ctx, tx, owner, RefusedWhenClosed)
-	if err != nil {
-		return store.OwnerLock{}, err
+	if err != nil || write == asking.ToHandOn {
+		return lock, err
 	}
 	return lock, claimAskBlock(tx, facts)
 }

@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Dispatch answers a comment, a message or any other write of an issue while it still checks that the text of an earlier edit, upload or accepted suggestion is in its document. That check comes after the text is stored and shown, and it can take 10 s when another read of the document hangs. Only the next writes of the same document wait for it, without a database connection.
+  Dispatch answers a comment, a message or any other write of an issue while it still checks that the text of an earlier edit or accepted suggestion is in its document. That check comes after the text is stored and shown, and it can take 10 s when another read of the document hangs. Only the next writes of the same document wait for it, without a database connection.
 time: 2026-12-31T02:45:00Z
 custom:
   Issue: INFRA-7423
