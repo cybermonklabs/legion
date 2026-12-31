@@ -2,6 +2,7 @@
 {"ms":0.0,"launcher":"prompt","id":"p1"}
 {"ms":0.2,"launcher":"cancel"}
 {"ms":41.1,"row":{"at":16.0,"type":"session_meta","payload":{}}}
+{"ms":41.5,"row":{"at":16.0,"type":"event_msg","payload":{"type":"task_started"}}}
 {"ms":78.2,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
 {"ms":93.5,"row":{"at":87.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
 {"ms":101.9,"row":{"at":101.0,"type":"event_msg","payload":{"type":"turn_aborted"}}}

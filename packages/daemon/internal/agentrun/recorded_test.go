@@ -2,6 +2,7 @@ package agentrun_test
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -16,10 +17,10 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// A recorded line is one that passed between a launcher, the adapter and the program around a person's stop, or a row that
-// Codex wrote into its own files. From is the thread of the subagent that such a line belongs to. The files are in
-// testdata/claude-code-stops and testdata/codex-stops. The first line of each names the programs and the day. Files in
-// the directory not-seen are written by hand, in the same form: no run has shown these orders.
+// A recorded line is one that passed between a launcher, the adapter and the program around a person's stop, or around a
+// compaction in which a job ended, or a row that Codex wrote into its own files. From is the thread of the subagent that such
+// a line belongs to. The files are in testdata/claude-code-stops and testdata/codex-stops. The first line of each names the
+// programs and the day. Files in the directory not-seen are written by hand, in the same form: no run has shown these orders.
 type recorded struct {
 	At       float64        `json:"ms"`
 	Launcher string         `json:"launcher"` // prompt, steer or cancel
@@ -28,6 +29,7 @@ type recorded struct {
 	Update   map[string]any `json:"update"`
 	Row      map[string]any `json:"row"`
 	From     string         `json:"from"`
+	Text     string         `json:"text"` // of a prompt that is a command
 	ID       string         `json:"id"`
 	Result   string         `json:"result"`
 }
@@ -58,7 +60,7 @@ func readRecorded(t *testing.T, name string) (lines []recorded) {
 func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
 	t := r.t
 	t.Helper()
-	r.agent.Steering = true
+	r.agent.Steering, r.agent.Commands = true, []string{"compact"}
 	r.launch()
 	r.turn("m-0", "Hello.").next() // A restart opens only a conversation that has something in it.
 	pass(time.Second)
@@ -81,7 +83,7 @@ func (r *rig) play(lines []recorded, cancel func(r *rig, turn string)) *viewer {
 		case line.Launcher != "":
 			asked = line.ID
 			if line.Launcher == "prompt" {
-				v.prompt(line.ID, line.ID)
+				v.prompt(line.ID, cmp.Or(line.Text, line.ID))
 			} else {
 				v.asks(line.ID, line.ID)
 			}
@@ -179,6 +181,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 		"a-job-ended-and-its-turn-begins-with-the-stop":              {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-subagent-ended-and-its-turn-begins-after-the-stop":        {[]launcherwire.EndReason{completed, stopped, stopped}, after{"p1": read, "p2": held}},
 		"a-command-and-a-subagent-that-ends-after-the-stop":          {[]launcherwire.EndReason{completed, stopped, completed}, after{"p1": read}},
+		"a-command-ends-in-a-compaction":                             {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read}},
+		"a-subagent-ends-in-a-compaction":                            {[]launcherwire.EndReason{completed, completed, completed}, after{"p1": read}},
 
 		"not-seen/the-stopped-message-fails":                   {[]launcherwire.EndReason{stopped, stopped}, after{"p1": read}},
 		"not-seen/begun-after-the-whole-turn-of-a-new-message": {[]launcherwire.EndReason{stopped, completed, stopped}, after{"p1": read, "p2": read}},
@@ -224,7 +228,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 		lines := readRecorded(t, filepath.Join("claude-code-stops", name))
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
 		goesOn := false
-		for at := stop; at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
+		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
 			switch line := lines[at]; {
 			case line.says("running"), line.says("status") && line.Claude["user_message_uuids"] == nil:
 				goesOn = true

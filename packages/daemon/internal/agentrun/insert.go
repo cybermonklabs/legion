@@ -123,7 +123,7 @@ func lostItem(jobs []journal.Held, taskAgain, stopped bool) []*item {
 		text += anew
 	}
 	if stopped {
-		text += "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs, and wait for the next message."
+		text += "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs. After that, do only what a message that came after the stop asks for."
 	}
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
@@ -252,9 +252,12 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	return note
 }
 
+// lost says whether the item names the jobs that a death took (lostItem).
+func (it *item) lost() bool { return it.id != it.jobs[0].ID }
+
 // result gives the text of a result that the launcher holds, and nothing for each other item.
 func (it *item) result() string {
-	if job := it.jobs[0]; it.untold != nil || it.id != job.ID || job.State != journal.HeldEnded || len(it.blocks) != 1 || it.blocks[0].Text == nil {
+	if job := it.jobs[0]; it.untold != nil || it.lost() || job.State != journal.HeldEnded || len(it.blocks) != 1 || it.blocks[0].Text == nil {
 		return ""
 	}
 	return it.blocks[0].Text.Text
@@ -307,7 +310,7 @@ func (r *runner) nextItem() func() {
 		case len(message.Sent) > 0 && it.absent != r.steps:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
-		case r.starts():
+		case r.starts(it):
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
 			session := r.session
@@ -317,10 +320,11 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-// starts says whether the runner may start a turn for an item now.
-func (r *runner) starts() bool {
+// starts says whether the runner may start a turn for an item now. After a person's stop the agent hears at once only of
+// the jobs that a death took.
+func (r *runner) starts(it *item) bool {
 	retry, _ := r.journal.Retry()
-	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && !r.rests()
+	return r.session != nil && !r.closing && r.free() && !r.owes() && retry.Failures == 0 && (it.lost() || !r.rests())
 }
 
 // rests says whether a person stopped the last turn that ended. The agent then waits for a turn that begins for
@@ -354,7 +358,7 @@ func (r *runner) startFor(it *item) {
 	case len(blocks) == 0:
 		r.went(it)
 	case it.told:
-	case r.starts():
+	case r.starts(it):
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)
 	}
@@ -431,7 +435,7 @@ func (r *runner) given(it *item, t *turn, sent string, inside bool) {
 func (r *runner) pointTo(it *item, steps int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.starts() || r.steps != steps {
+	if !r.starts(it) || r.steps != steps {
 		return false
 	}
 	blocks := unreadPrompt()

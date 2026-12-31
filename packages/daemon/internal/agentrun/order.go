@@ -129,7 +129,7 @@ func (r *runner) took(id string) {
 	switch {
 	case r.work == nil || slices.Contains(r.work.took, id):
 		return
-	case in != nil && in.stopped && (in != t || r.work != t && len(t.took) > 0):
+	case in != nil && in.stopped && in != t:
 		// The program can also work for this message and a later one at once. Then that work is not stopped.
 		if r.work != t {
 			r.settleTurn(r.work)

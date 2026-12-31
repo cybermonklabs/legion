@@ -22,7 +22,7 @@ const (
 	advice  = "\n\nLook at what each job did before you start it again."
 	anew    = "\n\nYou were started anew. So first run `dispatch start-task` again, also when the text of your task is already in this conversation: without that, a report of yours is refused."
 	goOn    = " Then go on with your work where it stopped."
-	rest    = "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs, and wait for the next message."
+	rest    = "\n\nYour work had been stopped on purpose. Do not go on with it. Say what you know of these jobs. After that, do only what a message that came after the stop asks for."
 	livesOn = "while the launcher and its adapter live on"
 	promise = "Your background job One ended. Its result is still to come."
 )

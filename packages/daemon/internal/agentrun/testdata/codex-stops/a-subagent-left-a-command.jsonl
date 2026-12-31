@@ -1,15 +1,18 @@
 {"program":"Codex 0.180.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
 {"ms":0.0,"launcher":"prompt","id":"p1"}
 {"ms":43.0,"row":{"at":22.0,"type":"session_meta","payload":{}}}
+{"ms":43.4,"row":{"at":23.0,"type":"event_msg","payload":{"type":"task_started"}}}
 {"ms":118.9,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
 {"ms":139.9,"row":{"at":139.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
 {"ms":1822.2,"row":{"at":1787.0,"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent","arguments":"{\"task_name\":\"requested_subagent\",\"fork_turns\":\"all\",\"message\":\"(encrypted)\"}"}}}
 {"ms":1824.0,"row":{"at":1800.0,"type":"session_meta","payload":{"agent_path":"/root/requested_subagent"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1829.7,"row":{"at":1800.0,"type":"session_meta","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1829.9,"row":{"at":1800.0,"type":"event_msg","payload":{"type":"task_started"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1834.0,"row":{"at":1802.0,"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent","arguments":"{\"task_name\":\"requested_subagent\",\"fork_turns\":\"all\",\"message\":\"(encrypted)\"}"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1834.0,"row":{"at":1802.0,"type":"event_msg","payload":{"type":"turn_aborted"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1849.9,"row":{"at":1850.0,"type":"token_usage_record","payload":{}}}
 {"ms":1854.0,"row":{"at":1853.0,"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"{\"task_name\":\"/root/requested_subagent\"}"}}}
+{"ms":1858.3,"row":{"at":1857.0,"type":"event_msg","payload":{"type":"task_started"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1876.5,"row":{"at":1876.0,"type":"response_item","payload":{"type":"agent_message","id":"call-2","author":"/root","content":[{"type":"input_text","text":"Message Type: NEW_TASK\nTask name: /root/requested_subagent\nSender: /root\nPayload:\n"},{"type":"encrypted_content","encrypted_content":"(encrypted)"}]}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1892.7,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","title":"Requested subagent"}}
 {"ms":1907.8,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}

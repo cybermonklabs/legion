@@ -1,6 +1,7 @@
 package agentrun_test
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -128,6 +129,7 @@ func (r *rig) codexWrites(line recorded, start time.Time, ids map[string]string)
 
 // What a stop ends stays ended on Codex too, which starts no turn by itself. In prompts stands each prompt after the
 // first one of the test: a message by its name, "result" for a turn that the launcher starts with the result of a command,
+// "subagent" for one with the word that a subagent ended,
 // and "note" before a message that takes such a result, or the word that the stop ended a subagent, with it.
 func TestWhatAStopEndsStaysEndedOnCodex(t *testing.T) {
 	t.Parallel()
@@ -153,8 +155,9 @@ func TestWhatAStopEndsStaysEndedOnCodex(t *testing.T) {
 		"a-steered-message-that-comes-in-with-the-stop":    {ends{stopped, completed}, []string{"p1", "p3", "Go on."}, after{"p1": read, "p2": read, "p3": read}, ""},
 		"a-steered-message-while-a-command-holds-the-turn": {ends{stopped, completed}, []string{"p1", "p3", "Go on."}, after{"p1": read, "p2": free, "p3": read}, ""},
 		"a-steered-message-that-the-model-got":             {ends{stopped, completed}, []string{"p1", "p3", "Go on."}, after{"p1": read, "p2": read, "p3": read}, ""},
-		"a-steered-message-that-the-model-answers":         {ends{stopped, completed}, []string{"p1", "p3", "Go on."}, after{"p1": read, "p2": read, "p3": read}, ""},
-		"a-subagent-left-a-command":                        {ends{stopped}, []string{"p1", "note Go on."}, after{"p1": read}, "W02AED0"},
+		"a-steered-message-that-the-model-answers":         {ends{stopped, completed}, []string{"p1", "note p3", "Go on."}, after{"p1": read, "p2": read, "p3": read}, ""},
+		"a-subagent-left-a-command":                        {ends{stopped}, []string{"p1", "note Go on.", "subagent"}, after{"p1": read}, "W02AED0"},
+		"a-command-ends-in-a-compaction":                   {ends{completed, completed, completed, completed}, []string{"p1", "p2", "/compact", "result", "Go on."}, after{"p1": read, "p2": read}, "WF3D194"},
 		"a-subagent-waits-for-its-command":                 {ends{stopped}, []string{"p1", "note Go on."}, after{"p1": read}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -167,7 +170,8 @@ func TestWhatAStopEndsStaysEndedOnCodex(t *testing.T) {
 				for message, state := range want.after {
 					v.steer(message, message, state)
 				}
-				r.worksOn()
+				r.turn("m-9", "Go on.").next()
+				pass(time.Minute)
 				var got []string
 				all := r.prompts()[1:]
 				for _, prompt := range all {
@@ -175,6 +179,8 @@ func TestWhatAStopEndsStaysEndedOnCodex(t *testing.T) {
 					switch last := lines[len(lines)-1]; {
 					case strings.HasPrefix(prompt, agentrun.UnreadNote), strings.HasPrefix(prompt, agentrun.StoppedNote):
 						got = append(got, "note "+last)
+					case strings.HasPrefix(prompt, "Your background subagent "):
+						got = append(got, "subagent")
 					case strings.HasPrefix(prompt, "Your background "):
 						got = append(got, "result")
 					default:
@@ -205,12 +211,12 @@ func TestWhatTheControllerEndsStaysEndedOnCodex(t *testing.T) {
 					row, _ := json.Marshal(l.Row)
 					return strings.Contains(string(row), `"exit_code":0`)
 				})
-				if got := strings.Count(all, "Its output:"); got > 1 || (got == 1) != ended {
+				if got := strings.Count(all, "ended with exit code 0"); got > 1 || (got == 1) != ended {
 					t.Errorf("the command ended: %t, and its result came %d times: %q", ended, got, r.prompts())
 				}
 				for _, line := range lines {
-					if line.Launcher == "prompt" && strings.Count(all, line.ID+"\n") != 1 {
-						t.Errorf("the message %s went out %d times: %q", line.ID, strings.Count(all, line.ID+"\n"), r.prompts())
+					if text := cmp.Or(line.Text, line.ID) + "\n"; line.Launcher == "prompt" && strings.Count(all, text) != 1 {
+						t.Errorf("the message %q went out %d times: %q", text, strings.Count(all, text), r.prompts())
 					}
 				}
 			})
@@ -238,7 +244,7 @@ func TestWhatAStopEndsStaysEndedAfterADeathOnCodex(t *testing.T) {
 	t.Parallel()
 	for name, lines := range codexStops(t) {
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
-		for at := stop; at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
+		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
 			t.Run(fmt.Sprintf("%s after %d", name, at+1), func(t *testing.T) {
 				t.Parallel()
 				synctest.Test(t, func(t *testing.T) {

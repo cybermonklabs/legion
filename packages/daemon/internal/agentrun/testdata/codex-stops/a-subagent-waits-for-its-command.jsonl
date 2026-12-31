@@ -1,15 +1,18 @@
 {"program":"Codex 0.180.0","adapter":"codex-acp 2.18.0 with Legion's message IDs","model":"gpt-6-luna","recorded":"2026-12-31"}
 {"ms":0.0,"launcher":"prompt","id":"p1"}
 {"ms":69.8,"row":{"at":31.0,"type":"session_meta","payload":{}}}
+{"ms":70.3,"row":{"at":31.0,"type":"event_msg","payload":{"type":"task_started"}}}
 {"ms":154.6,"update":{"sessionUpdate":"session_info_update","_meta":{"codex":{"threadStatus":{"type":"active"}}}}}
 {"ms":164.5,"row":{"at":164.0,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"row-p1","client_id":"p1","content":[{"type":"text","text":"p1"}]}}}}
 {"ms":1491.5,"row":{"at":1488.0,"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent","arguments":"{\"task_name\":\"requested\",\"message\":\"(encrypted)\"}"}}}
 {"ms":1529.8,"row":{"at":1508.0,"type":"session_meta","payload":{"agent_path":"/root/requested"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1530.1,"row":{"at":1508.0,"type":"session_meta","payload":{}},"from":"00000000-0000-7000-8000-000000000001"}
+{"ms":1530.3,"row":{"at":1508.0,"type":"event_msg","payload":{"type":"task_started"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1531.7,"row":{"at":1509.0,"type":"response_item","payload":{"type":"function_call","call_id":"call-1","name":"spawn_agent","arguments":"{\"task_name\":\"requested\",\"message\":\"(encrypted)\"}"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1531.8,"row":{"at":1510.0,"type":"event_msg","payload":{"type":"turn_aborted"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1548.2,"row":{"at":1546.0,"type":"token_usage_record","payload":{}}}
 {"ms":1577.0,"row":{"at":1576.0,"type":"response_item","payload":{"type":"function_call_output","call_id":"call-1","output":"{\"task_name\":\"/root/requested\"}"}}}
+{"ms":1577.2,"row":{"at":1576.0,"type":"event_msg","payload":{"type":"task_started"}},"from":"00000000-0000-7000-8000-000000000001"}
 {"ms":1608.2,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","title":"Requested"}}
 {"ms":1612.8,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001","state":{"state":"running"}}}
 {"ms":1612.9,"update":{"sessionUpdate":"subagent_update","sessionId":"ROOT:subagent:00000000-0000-7000-8000-000000000001"}}
