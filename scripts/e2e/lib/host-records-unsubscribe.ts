@@ -440,7 +440,7 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
     )
   );
   const isNamed = (at: number, topics: readonly string[]): boolean =>
-    topics.some((topic) => requested[at]?.data.includes(topic) === true);
+    requestedTopics(requested[at]?.data).some((topic) => topics.includes(topic));
   const inTheRequests = pairs.map(({ issue, followed, named: other }, at) => ({
     followed: isNamed(at, withBare(followed(issue))),
     other: isNamed(at, withBare(other(issue))),
@@ -478,6 +478,20 @@ export async function unsubscribedInTheOtherSpelling(host: FollowingSession): Pr
   for (const { issue } of pairs) await comes(issue, "after-the-last-restart");
   if (inTheRequests.some(({ followed, other }) => followed || !other))
     throw new Refusal(`A request did not name the other spelling alone: ${JSON.stringify(seen)}`);
+}
+
+/** The topics that a request to end a follow names. The notice of it also goes out on subjects in both spellings. */
+function requestedTopics(value: unknown): string[] {
+  if (typeof value === "string")
+    try {
+      return requestedTopics(JSON.parse(value));
+    } catch {
+      return [];
+    }
+  if (value === null || typeof value !== "object") return [];
+  return Object.entries(value).flatMap(([key, each]) =>
+    key === "topics" && Array.isArray(each) ? each.map(String) : requestedTopics(each)
+  );
 }
 
 /** The page shows an issue's topic without the part that every topic shares. */
