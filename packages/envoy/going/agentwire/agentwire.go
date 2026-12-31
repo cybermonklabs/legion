@@ -363,7 +363,12 @@ type Health struct {
 type RenewRequest struct {
 	Instance string  `json:"instance"`
 	Leases   []Lease `json:"leases"`
-	Health   Health  `json:"health"`
+	// GivenUp names the leases that the agent gave up because the work of their run went past
+	// its time and did not stop. The server takes each such run from the agent's instance and
+	// leaves its lease to end at its term, so that the claim after it counts a stop of the run's
+	// work. The agent sends them before it exits for its stuck goroutines.
+	GivenUp []Lease `json:"given_up,omitempty"`
+	Health  Health  `json:"health"`
 }
 
 type RenewAnswer struct {

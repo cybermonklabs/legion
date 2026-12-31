@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -128,9 +129,22 @@ func readArguments(path string) (json.RawMessage, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
+		shown := w.shown(onText)
+		return w.checked(ctx, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, shown) })
 	}
 	return w.Work.Write(ctx, system, input)
+}
+
+func (w questionWork) shown(onText func(string) error) func(string) error {
+	return func(piece string) (err error) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				w.a.log().Error("dispatch: showing the words of an answer panicked", "run", w.run.ID, "stack", string(debug.Stack()))
+				err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
+			}
+		}()
+		return onText(piece)
+	}
 }
 
 func (w questionWork) Draw(ctx context.Context, block going.RunBlock) (going.BlockData, error) {

@@ -207,19 +207,23 @@ func (a *Agent) survive(doing, run string, then func()) {
 
 func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 	defer a.survive("renew the command-bar leases", "", stop)
+	var givenUp []agentwire.Lease
 	for ctx.Err() == nil {
-		leases := a.renewable()
+		leases, dropped := a.renewable()
+		givenUp = append(givenUp, dropped...)
 		if a.Stuck() {
+			a.giveUp(ctx, givenUp)
 			stop()
 			return
 		}
-		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Health: a.health()})
+		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, GivenUp: givenUp, Health: a.health()})
 		if err != nil {
 			if ctx.Err() != nil || pauseFor(ctx, claimPause) != nil {
 				return
 			}
 			continue
 		}
+		givenUp = nil
 		for _, run := range answer.Stopped {
 			a.give(run, nil)
 		}
@@ -244,16 +248,28 @@ func refusedError(refused agentwire.RefusedRun) *agentwire.Error {
 	return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: "the server no longer serves this run"}
 }
 
-func (a *Agent) renewable() []agentwire.Lease {
+func (a *Agent) giveUp(ctx context.Context, leases []agentwire.Lease) {
+	if len(leases) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endTime)
+	defer cancel()
+	if _, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, GivenUp: leases, Health: a.health()}); err != nil {
+		a.log().Warn("dispatch: name the given-up command-bar leases", "error", err)
+	}
+}
+
+func (a *Agent) renewable() (leases, givenUp []agentwire.Lease) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
-	leases := make([]agentwire.Lease, 0, len(a.held))
+	leases = make([]agentwire.Lease, 0, len(a.held))
 	for run, lease := range a.held {
 		if now.After(lease.by) {
 			a.stuck++
 			delete(a.held, run)
 			lease.cancel(nil)
+			givenUp = append(givenUp, agentwire.Lease{Run: run, LeaseToken: lease.token})
 			a.log().Error("dispatch: a command-bar run ignored its context", "run", run, "stuck", a.stuck)
 			continue
 		}
@@ -263,7 +279,7 @@ func (a *Agent) renewable() []agentwire.Lease {
 		a.stopped = true
 		a.log().Error("dispatch: the agent gives up its goroutines and exits", "stuck", a.stuck)
 	}
-	return leases
+	return leases, givenUp
 }
 
 func (a *Agent) hold(run, token string, cancel context.CancelCauseFunc, by time.Time) {

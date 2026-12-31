@@ -1057,3 +1057,31 @@ func TestAgentSocketDistinguishesEmptyAndPrivateCutRosterHistory(t *testing.T) {
 		})
 	}
 }
+
+func TestAnEndForAPanicSaysThatPlanningTheChangePanicked(t *testing.T) {
+	t.Parallel()
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	listener, err := served.listenAgentAtItsDirectory("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { listener.Close(clock.Real(), time.Now().Add(time.Second)) })
+	client := agentwire.Client{Path: listener.Path(), Secret: listener.Secret()}
+	ctx := t.Context()
+	id := startCommandBarRun(t, mux, "alice")
+	claim, err := client.Claim(ctx, agentwire.ClaimRequest{Instance: "panicked-planning"})
+	if err != nil || claim.Run == nil || claim.Run.ID != id {
+		t.Fatalf("claim = %+v, %v", claim.Run, err)
+	}
+	if err := client.End(ctx, agentwire.EndRequest{Run: id, LeaseToken: claim.Run.LeaseToken, State: agentwire.StateFailed,
+		Reason: "AGENT_KILLED"}); err != nil {
+		t.Fatal(err)
+	}
+	var state, reason string
+	if err := db.Pool.QueryRow(ctx, `select state, stop_reason from going_runs where id = $1`, id).Scan(&state, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if state != "failed" || reason != "AGENT_KILLED: planning the change panicked" {
+		t.Fatalf("the run is %s %q, want failed %q", state, reason, "AGENT_KILLED: planning the change panicked")
+	}
+}
