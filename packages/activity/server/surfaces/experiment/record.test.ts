@@ -447,6 +447,33 @@ test("readings after the refresh's own time do not count toward a full write", a
   ).toBe(0);
 });
 
+// Fails if the count that stops the reads leaves out a reading at exactly the refresh's own time,
+// which the write keeps: a refresh would then start reads past a full write.
+test("a reading at exactly the refresh's own time counts toward a full write", async () => {
+  using opened = model(["ab-one", "cd-two", "ef-three", "gh-four", "ij-five", "kl-six"]);
+  const asked: string[] = [];
+  const atStamp = { at: firstRead, step: 99, values: { "checked.points": 9 } };
+  const reader: MlflowReader = {
+    async readRecord(experiment) {
+      asked.push(experiment);
+      // Four reading rows the write keeps, the last at the refresh's own time.
+      return { ...wrenRecord, experiment, readings: [...wrenRecord.readings, atStamp] };
+    },
+  };
+
+  await refresh(opened, reader, { rowsPerWrite: 4 });
+
+  // The first read to finish fills the write, so no read starts after the four that start together.
+  expect(asked).toEqual(["ab-one", "cd-two", "ef-three", "gh-four"]);
+  expect(
+    opened.db
+      .query<{ n: number }, [number]>(
+        "SELECT count(*) AS n FROM experiment_record_readings WHERE at = ?"
+      )
+      .get(firstRead)?.n
+  ).toBe(4);
+});
+
 test("each refresh reads with a reader of its own, so it gets the MLflow credential once", async () => {
   const experiments = ["ab-one", "cd-two", "ef-three", "gh-four", "ij-five", "kl-six"];
   using opened = model(experiments);
