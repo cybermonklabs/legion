@@ -2047,6 +2047,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		s.SearchScanned(response)
 	}
 	if meaning && queue != nil {
+		queue.markMoved(ctx, tx)
 		for _, cause := range queue.degraded() {
 			degraded = contracts.SearchDegradedMeaningPartial
 			SearchTraceOf(ctx).noteDegraded(contracts.SearchDegradedMeaningPartial, cause)
