@@ -82,13 +82,22 @@ function revisionKey(entry: ProxyEntry): string {
 export function itemPhases(records: readonly ProxyEntry[]) {
   const revisions = new Map<string, { entry: ProxyEntry; judge?: string }>();
   const sending = new Map<string, { entry: ProxyEntry; judge?: string }>();
+  const sendingIdsByKey = new Map<string, string>();
   for (const entry of records) {
     if (!entry.item || !ITEM_PHASES.includes(entry.type)) continue;
     if (entry.type === "handled" && entry.state !== "closed") continue;
     const key = revisionKey(entry);
     const prior = revisions.get(key);
     const judge = typeof entry.judge_session === "string" ? entry.judge_session : prior?.judge;
-    if (isSendingFollowClaim(entry)) sending.set(entry.id, { entry, judge });
+    if (isSendingFollowClaim(entry)) {
+      if (typeof entry.action_key === "string" && entry.action_key) {
+        const operation = JSON.stringify([key, entry.action_key]);
+        const superseded = sendingIdsByKey.get(operation);
+        if (superseded) sending.delete(superseded);
+        sendingIdsByKey.set(operation, entry.id);
+      }
+      sending.set(entry.id, { entry, judge });
+    }
     if (entry.type === "followed" && typeof entry.claim_id === "string") {
       const claim = sending.get(entry.claim_id);
       if (claim && revisionKey(claim.entry) === key) sending.delete(entry.claim_id);

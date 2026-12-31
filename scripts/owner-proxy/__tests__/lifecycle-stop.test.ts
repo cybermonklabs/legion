@@ -128,3 +128,33 @@ test("keeps a follow-through send pending until its result is recorded", async (
   });
   expect(await stopLifecycle(store, "Owner requested stop")).toEqual([]);
 });
+
+test("stop lists the current checkpoint when a worker takes over the same write", async () => {
+  const { records, store } = scenario("confirmed");
+  const sending = {
+    ...identity,
+    ...scope,
+    type: "follow_claim",
+    state: "sending",
+    action_key: `owner-proxy:${"a".repeat(64)}`,
+  };
+  records.push(
+    { ...sending, id: "first-write" },
+    { ...sending, id: "replayed-write", session: "replacement-worker" },
+    { ...sending, id: "other-write", action_key: `owner-proxy:${"b".repeat(64)}` }
+  );
+  const pending = await stopLifecycle(store, "Owner requested stop");
+  expect(pending.map(({ entry_id }) => entry_id).sort()).toEqual(["other-write", "replayed-write"]);
+
+  records.push({
+    ...identity,
+    ...scope,
+    type: "followed",
+    state: "final",
+    id: "replayed-receipt",
+    claim_id: "replayed-write",
+  });
+  expect(await stopLifecycle(store, "Owner requested stop")).toMatchObject([
+    { entry_id: "other-write", action: "read_back" },
+  ]);
+});
