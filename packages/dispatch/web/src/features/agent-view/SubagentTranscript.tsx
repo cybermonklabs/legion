@@ -22,6 +22,7 @@ import { ranWords } from "./activity";
 import { AgentImagesSession, type PictureSession } from "./agent-images-part";
 import { toThreadMessages } from "./conversation";
 import { dispatchMetadata, messageKey } from "./dispatch-marks";
+import { RememberedSubagents } from "./subagent-memory";
 import { ThreadTakesReplies } from "./tool-parts";
 import type { LineHold } from "./use-live-follow";
 import { type SubagentRead, useSubagentTranscript } from "./useSubagentTranscript";
@@ -159,22 +160,24 @@ export function SubagentTranscript({
         <AssistantRuntimeProvider runtime={runtime}>
           <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
             <AgentImagesSession.Provider value={pictureSession}>
-              <AgentTranscript
-                contentIds={contentIds}
-                earlierIds={historyMessages}
-                earlierTurns={transcript.earlierTurns}
-                empty={emptyWords(transcript.read, ended || !listed)}
-                front={front}
-                historyPages={transcript.pages}
-                lineHold={lineHold}
-                initialPlace={null}
-                notice={undefined}
-                onPlace={noPlace}
-                ownSendCount={0}
-                replayCount={transcript.replaced}
-                resetKey={transcriptCursor}
-                testId="agent-subagent-thread"
-              />
+              <RememberedSubagents.Provider value={transcript.conversation.rememberedSubagents}>
+                <AgentTranscript
+                  contentIds={contentIds}
+                  earlierIds={historyMessages}
+                  earlierTurns={transcript.earlierTurns}
+                  empty={emptyWords(transcript.read, ended || !listed)}
+                  front={front}
+                  historyPages={transcript.pages}
+                  lineHold={lineHold}
+                  initialPlace={null}
+                  notice={undefined}
+                  onPlace={noPlace}
+                  ownSendCount={0}
+                  replayCount={transcript.replaced}
+                  resetKey={transcriptCursor}
+                  testId="agent-subagent-thread"
+                />
+              </RememberedSubagents.Provider>
             </AgentImagesSession.Provider>
           </ThreadPrimitive.Root>
         </AssistantRuntimeProvider>

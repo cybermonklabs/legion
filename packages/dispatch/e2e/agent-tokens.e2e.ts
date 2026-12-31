@@ -2,15 +2,18 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 
 import {
-  type AgentToken,
-  type CreateAgentTokenInput,
-  type CreatedAgentToken,
   DISPATCH_READ_ONLY_TOKEN,
   DISPATCH_TOKEN_SCOPES,
   type DispatchTokenScope,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts";
+import type {
+  AgentToken,
+  CreateAgentTokenInput,
+  CreatedAgentToken,
+} from "@legion/contracts/dispatch-api-v2";
 
+import { everyRow } from "../web/src/api/every-row";
 import * as scopeChoices from "../web/src/features/settings/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
 import {
@@ -69,7 +72,7 @@ async function makeToken(page: Page, label: string): Promise<CreatedAgentToken> 
   const minted = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === "/api/v1/me/agent-tokens"
+      new URL(response.url()).pathname === "/api/v2/me/agent-tokens"
   );
   await dialog.getByRole("button", { name: "Create token" }).click();
   const answer = await minted;
@@ -238,7 +241,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
   page,
 }) => {
   const label = "Issue filer";
-  const path = "/api/v1/me/agent-tokens";
+  const path = "/api/v2/me/agent-tokens";
   const withCreation = ["person", "approve", "issue-create"];
   const withoutCreation = ["person", "approve"];
   const savedScopes = async (scopes: readonly string[], expiresAt: string): Promise<string> => {
@@ -270,7 +273,7 @@ test("Settings mints Create issues and saves its removal and addition on a token
   const minting = answerTo(page, "POST", path);
   const made = await makeToken(page, label);
   const minted = await minting;
-  expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
+  expect(minted.status(), "POST /api/v2/me/agent-tokens").toBe(201);
   expect(keyedWrite(minted.request()).input).toEqual({
     expires_at: new Date(made.expires_at).toISOString(),
     name: label,
@@ -432,7 +435,7 @@ test("Settings gives p0 only where its box is ticked, and the command sets P0 on
   const patched = page.waitForResponse(
     (response) =>
       response.request().method() === "PATCH" &&
-      /^\/api\/v1\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
+      /^\/api\/v2\/me\/agent-tokens\/[^/]+$/.test(new URL(response.url()).pathname)
   );
   await edit.getByRole("button", { name: "Save" }).click();
   expect((await patched).status(), "PATCH scopes of Without P0").toBe(200);
@@ -477,7 +480,7 @@ const SCOPE_CHOICES = Object.values(scopeChoices).flatMap((each) =>
 );
 
 async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentToken> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
+  const response = await fetch(new URL("/api/v2/me/agent-tokens", baseUrl), {
     body: JSON.stringify(fields),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
@@ -488,7 +491,7 @@ async function mintAsAlice(fields: CreateAgentTokenInput): Promise<CreatedAgentT
 }
 
 async function revokeAsAlice(id: string): Promise<void> {
-  const response = await fetch(new URL(`/api/v1/me/agent-tokens/${id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/me/agent-tokens/${id}`, baseUrl), {
     headers: await userHeaders("alice"),
     method: "DELETE",
   });
@@ -496,11 +499,13 @@ async function revokeAsAlice(id: string): Promise<void> {
 }
 
 async function aliceTokens(): Promise<AgentToken[]> {
-  const response = await fetch(new URL("/api/v1/me/agent-tokens", baseUrl), {
-    headers: await userHeaders("alice"),
+  const headers = await userHeaders("alice");
+  return everyRow(async (offset) => {
+    const page = new URL(`/api/v2/me/agent-tokens?limit=200&offset=${offset}`, baseUrl);
+    const response = await fetch(page, { headers });
+    expect(response.status, "GET /api/v2/me/agent-tokens").toBe(200);
+    return (await response.json()) as { items: AgentToken[]; total: number };
   });
-  expect(response.status, "GET /api/v1/me/agent-tokens").toBe(200);
-  return (await response.json()) as AgentToken[];
 }
 
 function drawnLinesOf(element: Locator): Promise<number> {
@@ -1738,7 +1743,7 @@ test("a form changed after its creation was refused offers no Retry and is sent 
   await page.setViewportSize({ height: 900, width: 1440 });
   const answer = Promise.withResolvers<void>();
   const sent: { expires_at: string; name: string }[] = [];
-  await page.route("**/api/v1/me/agent-tokens", async (route) => {
+  await page.route("**/api/v2/me/agent-tokens", async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     sent.push(route.request().postDataJSON());
     if (sent.length > 1) await answer.promise;
@@ -1806,7 +1811,7 @@ for (const [now, last, drawn] of [
       const page = await alice.newPage();
       await page.clock.setFixedTime(new Date(now));
       const sent: string[] = [];
-      await page.route("**/api/v1/me/agent-tokens", async (route) => {
+      await page.route("**/api/v2/me/agent-tokens", async (route) => {
         if (route.request().method() !== "POST") return route.continue();
         sent.push(route.request().postDataJSON().expires_at);
         return route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 });
@@ -1864,7 +1869,7 @@ test("on a touch screen 1366 px wide, a touch near one button of the tokens a lo
   });
   try {
     const page = await context.newPage();
-    await page.route("**/api/v1/me/agent-tokens", async (route) => {
+    await page.route("**/api/v2/me/agent-tokens", async (route) => {
       if (route.request().method() !== "POST") return route.fallback();
       for (let made = 0; made < 3; made += 1) await mintAsAlice({ name: label });
       return route.fulfill({
