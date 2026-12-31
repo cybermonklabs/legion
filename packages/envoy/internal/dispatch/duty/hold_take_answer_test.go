@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -132,6 +133,35 @@ func TestATakeThatNeverLandsLeavesItsHoldersLiveHoldAlone(t *testing.T) {
 		t.Fatal("control: the take that never landed answered no error")
 	}
 	requireLiveHold(t, database.Pool, holder, "live")
+}
+
+type countedLapses struct {
+	duty.Holds
+	lapses int
+}
+
+func (c *countedLapses) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sql == duty.LapseTake {
+		c.lapses++
+	}
+	return c.Holds.Exec(ctx, sql, args...)
+}
+
+func TestATakeWithoutAConnectionSendsNoLapse(t *testing.T) {
+	t.Parallel()
+	pool, err := pgxpool.New(context.Background(), "postgres://nobody@127.0.0.1:1/none?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	db := &countedLapses{Holds: pool}
+
+	if hold, err := duty.TryHold(context.Background(), db, holdName, uuid.New(), tokenHoldOptions("never sent")); err == nil {
+		t.Fatalf("control: a take without a database answered %v and no error", hold)
+	}
+	if db.lapses != 0 {
+		t.Fatalf("a take that no connection carried sent %d lapses; want none", db.lapses)
+	}
 }
 
 func requireLiveHold(t *testing.T, db duty.Holds, holder uuid.UUID, token string) {
