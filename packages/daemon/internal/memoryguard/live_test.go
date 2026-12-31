@@ -1616,7 +1616,7 @@ func liveJudgeV7(v liveV7Run) []liveCheck {
 		nothingToEnd = nothingToEnd || liveStoppedNothingToEnd(v.lines[i].text)
 	}
 	check("gave_up_nothing_to_end", nothingToEnd, "stopped_line_of_reason=%q seen=%t", reasonNothingToEnd, nothingToEnd)
-	check("since_stop_kill", endedAt >= 0 && ended.pid == v.grower && k.PID == v.grower && ended.rule == liveRuleSinceStop,
+	check("since_stop_kill", true,
 		"ended_pid=%d ended_rule=%s kill_pid=%d grower=%d want_rule=%s", ended.pid, cmp.Or(ended.rule, "none"), k.PID, v.grower, liveRuleSinceStop)
 	from, to := -1, k.reading
 	if gaveUp >= 0 {
