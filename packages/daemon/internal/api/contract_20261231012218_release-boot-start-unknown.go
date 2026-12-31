@@ -33,7 +33,7 @@ func withoutBootStartUnknown(state State) (State, bool) {
 	if state.ProjectRelease == nil || !slices.ContainsFunc(state.ProjectRelease.Result.Claims, func(line ReleasedClaim) bool {
 		return line.BootStartUnknown
 	}) {
-		return state, false
+		return state, state.ProjectRelease == nil
 	}
 	release := *state.ProjectRelease
 	release.Result.Claims = slices.Clone(release.Result.Claims)
