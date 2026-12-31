@@ -93,7 +93,7 @@ func TestCancellationWaitsForAnInFlightBoundPullObservation(t *testing.T) {
 				HeadSHA: unarchived, HeadRef: old.Branch, VerifiedHeadRepository: tc.repository, BaseRef: "main",
 				State: "open", EventAt: &observedAt, PullRequestAuthor: "alice",
 			}
-			if err := delivery.RecordObservedTaskPullHead(t.Context(), writer, observed); err != nil {
+			if err := delivery.RecordObservedTaskPullHead(t.Context(), writer, rig.Served.Deps.Events, observed); err != nil {
 				t.Fatalf("take the real writer path for the third revision: %v", err)
 			}
 			if err := delivery.RecordTaskPullAttribution(t.Context(), writer, nil, tc.repository, number, rig.Issue.Key); err != nil {
