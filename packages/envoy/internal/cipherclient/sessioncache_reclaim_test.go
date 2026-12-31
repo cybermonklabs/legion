@@ -141,6 +141,36 @@ func TestSessionCacheReclaimsCurrentKeyFiles(t *testing.T) {
 	}
 }
 
+func TestSessionCacheThrottlesReclamation(t *testing.T) {
+	dir := privateRuntimeFixture(t)
+	first := lockedCacheFixture(t, sessionReclaimLookup(dir, "first"))
+	first.reclaim(time.Now())
+	first.close()
+	cacheDir := filepath.Join(dir, "legion", "tokens")
+	interrupted := sessionReclaimLookup(dir, "interrupted").key.name()
+	temp := filepath.Join(cacheDir, interrupted+".tmp")
+	writeTradeFixture(t, filepath.Join(cacheDir, interrupted+".lock"), nil)
+	writeTradeFixture(t, temp, []byte("partial write"))
+
+	second := lockedCacheFixture(t, sessionReclaimLookup(dir, "second"))
+	second.reclaim(time.Now())
+	second.close()
+	if _, err := os.Stat(temp); err != nil {
+		t.Fatal("a second cache access immediately swept a different key")
+	}
+
+	stale := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(filepath.Join(cacheDir, ".sweep.lock"), stale, stale); err != nil {
+		t.Fatal("age the cache directory's sweep marker")
+	}
+	third := lockedCacheFixture(t, sessionReclaimLookup(dir, "third"))
+	defer third.close()
+	third.reclaim(time.Now())
+	if _, err := os.Stat(temp); !errors.Is(err, os.ErrNotExist) {
+		t.Error("reclamation did not resume after the sweep marker aged")
+	}
+}
+
 func TestSessionCacheReclaimsAcrossProcesses(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("synchronizing with the child uses /proc")
@@ -177,9 +207,14 @@ func TestSessionCacheReclaimsAcrossProcesses(t *testing.T) {
 	})
 	proc := fmt.Sprintf("/proc/%d", cmd.Process.Pid)
 	opened := func() bool {
+		named, err := os.Stat(lock)
+		if err != nil {
+			return false
+		}
 		fds, _ := os.ReadDir(filepath.Join(proc, "fd"))
 		for _, fd := range fds {
-			if path, err := os.Readlink(filepath.Join(proc, "fd", fd.Name())); err == nil && path == lock {
+			path := filepath.Join(proc, "fd", fd.Name())
+			if held, err := os.Stat(path); err == nil && os.SameFile(held, named) {
 				return true
 			}
 		}
