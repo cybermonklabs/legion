@@ -1520,6 +1520,23 @@ test("API client reaches an agent conversation's artifacts under the agent's ses
   ]);
 });
 
+test("API client reads the broadcasts' page as its rows, and one broadcast by its id", async () => {
+  const sent = { id: "broadcast-1", recipients: 2, replies: 1 };
+  const stub = stubFetch(({ path }) =>
+    Response.json(
+      path === "/api/v2/broadcasts" ? { items: [sent], total: 1, limit: 50, offset: 0 } : sent
+    )
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect<unknown>(await api.listBroadcasts()).toEqual([sent]);
+  expect<unknown>(await api.getBroadcast("broadcast-1")).toEqual(sent);
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/broadcasts",
+    "/api/v2/broadcasts/broadcast-1",
+  ]);
+});
+
 test("API client exposes response status and server error code on failure", async () => {
   const stub = stubFetch(() =>
     Response.json({ error: "Issue is closed", code: "ISSUE_CLOSED" }, { status: 409 })
