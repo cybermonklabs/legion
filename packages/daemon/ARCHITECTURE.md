@@ -656,7 +656,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A round its `replace_pod` opens replaces a pod only when a read of the pod finds no unpushed work, or when no path could read the pod's disk and a confirmation on record lets its workspace go.
   A replacement check that finds the project paused holds the round.
   The sweep checks the pause again after the workspace read; a launch checks it before that read but does not repeat the check afterward.
-  An architect's operations name a task or an issue, and some reach its agents that way: `stop_task` stops the worker of the task's running step, and an operation that ends an issue's work, such as `close_root`, stops the issue's agents, except those that a retro or a production check keeps.
+  Moving an issue to Backlog in Dispatch stops its local team.
+  An operation that ends an issue's work, such as `close_root`, stops its agents except those that a retro or a production check keeps.
 
 - A failed role-lane delivery starts no worker recovery task.
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
