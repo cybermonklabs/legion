@@ -2548,7 +2548,7 @@ export class AgentStreamPublisher {
     raw: M,
     positionOf: ((message: M) => { readonly at: number } | undefined) | undefined,
     indexed?: TranscriptRows,
-    heldAt: (key: string) => number | undefined = (key) => this.#history.get(key)?.at,
+    heldAt?: (key: string) => number | undefined,
     borrowed?: (key: string) => void
   ): TranscriptEntry<M> | undefined {
     const { order, walked } = walk;
@@ -2560,7 +2560,7 @@ export class AgentStreamPublisher {
     if (key === walk.restartAt) order.reset();
     const indexKey = indexed === undefined ? undefined : transcriptIndexKey(key);
     const first = indexKey === undefined ? walked.get(key) : indexed?.rowOf(indexKey)?.at;
-    const held = heldAt(key);
+    const held = heldAt === undefined ? this.#history.get(key)?.at : heldAt(key);
     const own = first ?? position?.at;
     const at = held ?? own ?? order.next(message.timestamp, key);
     if (

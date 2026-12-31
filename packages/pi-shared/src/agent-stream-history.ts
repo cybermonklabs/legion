@@ -461,6 +461,7 @@ export class TranscriptRows {
   readonly #rows: TranscriptRow[] = [];
   #unsorted = false;
   readonly #byKey = new Map<string, TranscriptRow>();
+  readonly #keyBuffer = Buffer.allocUnsafe(2 * TRANSCRIPT_INDEX_KEY_CHARS);
   #imageRow: { readonly tie: string; readonly row: TranscriptRow } | undefined;
 
   retained(): { rows: number; bytes: number } {
@@ -477,7 +478,8 @@ export class TranscriptRows {
       held.position = position;
       return;
     }
-    const detached = Buffer.from(indexKey, "utf16le").toString("utf16le");
+    const bytes = this.#keyBuffer.write(indexKey, "utf16le");
+    const detached = this.#keyBuffer.toString("utf16le", 0, bytes);
     const row: TranscriptRow = { at, indexKey: detached, position };
     const last = this.#rows.at(-1);
     if (last !== undefined && last.at >= at) this.#unsorted = true;
