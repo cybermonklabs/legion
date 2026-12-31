@@ -116,9 +116,7 @@ func (s *Server) inReferenceSnapshot(ctx context.Context, listing *refs.Referenc
 			return err
 		}
 		held, listing.Viewer = viewing, viewer
-		if hooks := s.ReferenceReadHooks; hooks != nil && hooks.AfterViewer != nil {
-			hooks.AfterViewer()
-		}
+		s.Hooks.RunAfterReferencesViewer()
 		return read(held, tx)
 	})
 	return held, err

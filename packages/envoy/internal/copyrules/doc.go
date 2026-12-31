@@ -15,6 +15,10 @@
 // EncodedBytes, the envelope's size as the stream stores it, which the bus's payload limit reads,
 // stands beside FinishedBody because both count one encoding of the envelope: the finished body is
 // that count plus the escapes a second encoding adds, so the two measures cannot drift apart.
+// FinishedText counts those same escapes in a text as it stands, for whoever makes a copy of one.
+//
+// EventRepository names the repository of a GitHub event, for the listener and for a copy's word that
+// a message is too large (internal/copyform) alike.
 //
 // The package imports no NATS package, directly or through its imports, so a reader judges by these
 // rules with no server: it takes a message as its subject, its raw header block and its bytes.
