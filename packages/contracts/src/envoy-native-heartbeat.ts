@@ -8,7 +8,6 @@ import {
 } from "./envoy-native-records";
 import {
   count,
-  gapsFull,
   hexId,
   mailboxes,
   mapText,
@@ -41,8 +40,7 @@ export type HeartbeatMailRequest =
  * its copies that the host does not have yet. `list_write` is the id of the list in `list_seq`; both are
  * null when no list is in force. A number or id different from the library's own is a reason for `list`.
  * `list_read` says fan-out read that number and id; only with the library's own list and `gaps` false does
- * this heartbeat confirm the list stood when sent. `unknown.gaps_full` means the record has no room for
- * another gap, so the library can read and confirm its recorded gaps before its list is answered.
+ * this heartbeat confirm the list stood when sent.
  */
 export type HeartbeatMail =
   | {
@@ -58,7 +56,7 @@ export type HeartbeatMail =
       readonly given_again: boolean;
       readonly replaces_wanted: boolean;
     }
-  | { readonly state: "unknown"; readonly retry_after_ms: number; readonly gaps_full?: true };
+  | { readonly state: "unknown"; readonly retry_after_ms: number };
 
 export const HEARTBEAT_PRESENCES = ["stands", "ended"] as const;
 export type HeartbeatPresence = (typeof HEARTBEAT_PRESENCES)[number];
@@ -116,8 +114,7 @@ function readMailRequest(reader: RecordReader): HeartbeatMailRequest {
 
 function readMail(reader: RecordReader): HeartbeatMail {
   const state = word(reader, "state");
-  if (state === "unknown")
-    return { state, retry_after_ms: milliseconds(reader, "retry_after_ms"), ...gapsFull(reader) };
+  if (state === "unknown") return { state, retry_after_ms: milliseconds(reader, "retry_after_ms") };
   if (state !== "known") reader.fail(`state ${quoted(state)} is none of known, unknown`);
   const mailbox_id = storeId(reader, "mailbox_id");
   const log_id = storeId(reader, "log_id");
@@ -179,7 +176,7 @@ function mailText(mail: HeartbeatMail): string {
   }
   const otherFields =
     mail.state === "known"
-      ? ["retry_after_ms", "gaps_full"]
+      ? ["retry_after_ms"]
       : [
           "mailbox_id",
           "log_id",
@@ -203,7 +200,6 @@ function mailText(mail: HeartbeatMail): string {
     ? objectText([
         ["state", quoted(mail.state)],
         ["retry_after_ms", number(mail.retry_after_ms)],
-        ...present("gaps_full", mail.gaps_full, String),
       ])
     : objectText([
         ["state", quoted(mail.state)],
