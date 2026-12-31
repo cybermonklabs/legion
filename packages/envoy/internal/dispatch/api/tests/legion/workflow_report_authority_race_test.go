@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -38,6 +39,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead ends the daemon's token while
+// GitHub holds the launch's answer. The refused launch is the second step of a named invocation, and
+// its answer is still the one that a new request of the token gets, which names no step.
+//
+// Control: a recheck whose refusal is written as the handler's own names the first step.
 func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
@@ -108,13 +114,16 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			brokerURL := broker.DelegationReplica(t, ciphertest.DaemonExchangeAccount+"="+project+"="+ciphertest.ExchangePerson+"="+daemonSession)
 			daemon := mintLaunchAuthorityDaemon(t, broker, brokerURL)
 			verifierClock := clocktest.New(time.Now())
-			newVerifier := func(client *http.Client) *ciphertoken.Verifier {
-				return apitest.StubBrokerTokens(t, f.BrokerTokens, func(options *ciphertoken.Options) {
+			verifierOptions := func(client *http.Client) func(*ciphertoken.Options) {
+				return func(options *ciphertoken.Options) {
 					options.BrokerURL = brokerURL
 					options.Account = ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, broker.UIToken))
 					options.Now = verifierClock.Now
 					options.HTTP = client
-				})(f.Database)
+				}
+			}
+			newVerifier := func(client *http.Client) *ciphertoken.Verifier {
+				return apitest.StubBrokerTokens(t, f.BrokerTokens, verifierOptions(client))(f.Database)
 			}
 			owner := store.IssueOwner(f.Issue.Key)
 			var introspections atomic.Int32
@@ -216,6 +225,22 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			}
 			deps.GitHub = client
 
+			var freshHandler http.Handler
+			if tc.revoke {
+				freshHandler, _, _, _ = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+					BrokerTokens: apitest.StubBrokerTokens(t, f.BrokerTokens, verifierOptions(http.DefaultClient))})
+			}
+			invoked := func(request *http.Request) *http.Request {
+				if tc.revoke {
+					request.Header.Set("Dispatch-Invocation-Id", "a-note-and-a-launch")
+					request.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+				}
+				return request
+			}
+			note := invoked(f.RequestFor(t, http.MethodPost, "/comments", daemon, map[string]any{"body": "The launch follows."}))
+			note.Header.Set(contracts.IdempotencyKeyHeader, "note")
+			apitest.WantStatus(t, "the daemon's note before its launch", f.Serve(note), http.StatusCreated)
+
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
 			if err := pgx.BeginFunc(ctx, f.Database.Pool, func(tx pgx.Tx) error {
@@ -230,7 +255,7 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			}); err != nil {
 				t.Fatalf("check the owner lock probe against a held lock: %v", err)
 			}
-			request := f.RequestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1", daemon, binding).WithContext(ctx)
+			request := invoked(f.RequestFor(t, http.MethodPut, "/runs/"+attempt+"/launches/1", daemon, binding)).WithContext(ctx)
 			presented, ok := ciphertoken.Presented(request)
 			if !ok || presented != daemon.Token {
 				t.Fatal("the launch did not present the minted daemon credential")
@@ -253,12 +278,14 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 				t.Fatalf("issue owner lock free while GitHub held the response = %t, error %v, want a free lock", free, err)
 			}
 
+			fresh := httptest.NewRecorder()
 			if tc.revoke {
 				revokeLaunchAuthorityToken(t, ctx, brokerURL, broker.UIToken, presented)
-				fresh := newVerifier(http.DefaultClient)
-				if _, _, err := fresh.LiveKeptUntil(ctx, request); !errors.Is(err, ciphertoken.ErrNotActive) {
+				if _, _, err := newVerifier(http.DefaultClient).LiveKeptUntil(ctx, request); !errors.Is(err, ciphertoken.ErrNotActive) {
 					t.Fatalf("a fresh verifier checked the presented credential after revocation: %v, want an inactive token", err)
 				}
+				freshHandler.ServeHTTP(fresh, daemon.Broker.Presenting(t, http.MethodGet, "/api/v2/me", presented, nil).WithContext(ctx))
+				apitest.RequireRefused(t, fresh, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE")
 			}
 			cached, _, err := verifier.LiveKeptUntil(ctx, request)
 			if err != nil || cached.Session != daemonSession || !cached.LegionStatus ||
@@ -292,6 +319,12 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 					t.Errorf("the launch with the revoked daemon credential returned %d %s, want 401 BROKER_TOKEN_NOT_ACTIVE", answer.Code, answer.Body.String())
 				} else {
 					apitest.RequireRefused(t, answer, http.StatusUnauthorized, "BROKER_TOKEN_NOT_ACTIVE")
+				}
+				if answer.Body.String() != fresh.Body.String() {
+					t.Errorf("the in-flight launch was refused with %s, want what the token's fresh request got: %s", answer.Body, fresh.Body)
+				}
+				if echoed := answer.Header().Values(contracts.IdempotencyKeyHeader); len(echoed) != 0 {
+					t.Errorf("the refused launch names its key %q, want no key, as the refusal of a new request names none", echoed)
 				}
 				if launches != 0 {
 					t.Errorf("the revoked daemon credential stored %d launches, want zero", launches)
