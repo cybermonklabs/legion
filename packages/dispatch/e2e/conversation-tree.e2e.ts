@@ -1679,3 +1679,83 @@ for (const width of [1440, 800] as const) {
     );
   });
 }
+
+for (const what of ["post", "question"] as const) {
+  // SLOW(>=2s): a seeded issue, a draft in one tab, a second tab that loads twice, and their reads.
+  test(`tree-edit-earlier-build: an edit of a ${what} that a tab of an earlier build left unanswered is not sent over newer words while another tab holds a draft of that row; the draft is stored, and the earlier words can be copied`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(DESK);
+    const seeded = await seedTree();
+    const id = await ownRow(seeded.key, what, "The newer saved words.");
+    const path = `/issues/${seeded.key}/conversation?conversation=tree`;
+    const draft = "The draft of the newer page.";
+    const earlier = "Words of the earlier build.";
+    await page.goto(path);
+    await rowOf(page, id).locator("[data-tree-words]").click();
+    await page.keyboard.press("e");
+    const editor = page.locator(`[data-tree-editor="${id}"]`);
+    await expect(editor).toBeFocused();
+    await editor.fill(draft);
+
+    const old = await page.context().newPage();
+    await old.setViewportSize(DESK);
+    const [kind = "", node = ""] = id.split("/");
+    const key = `earlier-${node}`;
+    await old.addInitScript(
+      ({ entry, name }) => {
+        if (window !== window.top || window.sessionStorage.getItem("seeded") !== null) return;
+        window.sessionStorage.setItem("seeded", "1");
+        window.sessionStorage.setItem(name, JSON.stringify(entry));
+      },
+      {
+        entry: {
+          carried: "PATCH",
+          detail: null,
+          issue: seeded.key,
+          key,
+          keyed: true,
+          kind: "write",
+          label: "Save the words",
+          login: "alice",
+          made: "saved",
+          presentation: "indicator",
+          pressedAt: Date.now(),
+          request:
+            kind === "comment"
+              ? { body: { body: earlier }, method: "PATCH", path: `/api/v1/comments/${node}` }
+              : { body: { question: earlier }, method: "PATCH", path: `/api/v2/asks/${node}` },
+          sent: true,
+          state: { status: "sending" },
+          target: null,
+          version: 1,
+        },
+        name: `dispatch.write:${key}`,
+      }
+    );
+    const sent: string[] = [];
+    old.on("request", (request) => {
+      if (request.method() === "PATCH") sent.push(request.postData() ?? "");
+    });
+    for (const load of ["the first load", "the next load"]) {
+      await old.goto(path);
+      await expect(rowOf(old, id)).toBeVisible();
+      const pending = old.getByTestId("pending-writes");
+      await expect(pending, load).toContainText(earlier);
+      await expect(pending.getByRole("button", { name: "Copy your text" }), load).toBeVisible();
+      await expect(pending.getByRole("button", { name: "Retry" }), load).toHaveCount(0);
+      await old.waitForTimeout(1_500);
+      expect(
+        sent.filter((body) => body.includes(earlier)),
+        `${load}: the earlier words went out`
+      ).toEqual([]);
+      expect(await storedText(seeded.key, id), load).not.toBe(earlier);
+    }
+
+    await page.bringToFront();
+    await expect(editor).toHaveValue(draft);
+    await editor.press("Escape");
+    await expect.poll(() => storedText(seeded.key, id), "the draft is stored").toBe(draft);
+    await expect(wordsOf(rowOf(page, id))).toHaveText(draft);
+  });
+}
