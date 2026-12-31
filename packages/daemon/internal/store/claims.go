@@ -1060,6 +1060,21 @@ func (s *Store) ClaimByBootTokenHash(ctx context.Context, hash []byte) (supervis
 	return s.claimWhere(ctx, "c.boot_token_hash = $1", hash)
 }
 
+// QueueClaimStop locks the claim before queue takes the stop's outbox row. A start that locks the
+// claim before it takes its own row (StartTaskRetryPastStop) then either reads this stop's mark or
+// takes a later row than the stop. Taken the other way round, a start could take a later row and
+// commit before the stop records its mark, and the stop would no longer hold.
+func QueueClaimStop(ctx context.Context, tx pgx.Tx, token claim.Token, queue func() (int64, error)) error {
+	if _, err := tx.Exec(ctx, `select 1 from claims where token = $1 for update`, string(token)); err != nil {
+		return fmt.Errorf("lock claim %s for its stop: %w", token, err)
+	}
+	stop, err := queue()
+	if err != nil {
+		return err
+	}
+	return RecordClaimStartStop(ctx, tx, token, stop)
+}
+
 func RecordClaimStartStop(ctx context.Context, tx pgx.Tx, token claim.Token, stop int64) error {
 	if _, err := tx.Exec(ctx, `update claims set stopped_start_row = $2,
 		boot_relaunch_owed = boot_relaunch_owed and last_start_row > $2
