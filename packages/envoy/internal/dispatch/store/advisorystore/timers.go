@@ -228,7 +228,7 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
 			if state.tx == nil {
 				state.tx = make(map[lockID]txHold)
 			}
-			state.tx[id] = txHold{h, len(state.savepoints)}
+			state.tx[id] = txHold{h, 0}
 		default:
 			h.end(at)
 		}

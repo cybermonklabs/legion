@@ -2,7 +2,6 @@ package advisorystore
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -307,7 +306,7 @@ func waitKeysSQL(first, second string) string {
 		numbers, key = first+` as a, `+second+` as b`, `a, b`
 	}
 	return `with sorted as materialized (
-	select distinct on (` + key + `, shared) k.n - 1 as i, ` + numbers + `, k.shared as shared
+	select k.n - 1 as i, ` + numbers + `, k.shared as shared
 	from unnest($1::text[], $2::bool[]) with ordinality as k(input, shared, n)
 	order by ` + key + `, shared, i
 )
@@ -431,16 +430,11 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 			a.listed = append(a.listed, index)
 			continue
 		}
-		if a.statement.tries && len(a.granted) != 0 && index != a.granted[len(a.granted)-1]+1 {
-			break
-		}
 		a.granted = append(a.granted, index)
 		a.attempt.serverGrant = at
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil {
-		a.err = fmt.Errorf("advisorystore: a statement over keys of %s: %w", a.statement.row.Name, err)
-	}
+	a.err = rows.Err()
 	a.attempt.finish(a.attempt.sent.ctx, conn, state, time.Now(), a.err, true)
 	return a.err
 }
