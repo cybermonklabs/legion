@@ -3,6 +3,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 type keptAnswer int
@@ -78,43 +80,70 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 	return refused
 }
 
+// A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
+// from a record of its own would say them after all.
+func recoveredNamingWrites(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if !core.KeyedMethod(route) || sightReadsPathRow(route.Sight) {
+			continue
+		}
+		switch keptAnswerOf(route) {
+		case keptIssue, keptProject, keptQuestion:
+			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
+				refused = append(refused, route.Method+" "+route.Pattern)
+			}
+		}
+	}
+	return refused
+}
+
 var (
-	errKeptUnjudged       = errors.New("you may no longer see what it names")
-	errKeptByOtherSession = errors.New("another agent of this person wrote it, and this token lists its projects")
+	errKeptUnjudged   = errors.New("you may no longer see what it names")
+	errKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
 )
 
 // The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
 // as hidden and leaves the refusal to the handler, which a repeat doesn't reach.
-func (s *server) seesKept(mounted core.ApiRoute) func(http.ResponseWriter, *http.Request, core.KeyedRoute, core.HeldRequestKey) bool {
-	missing := s.missingTargetAnswer(mounted)
-	names, gated := keptAnswerOf(mounted), sightReadsPathRow(mounted.Sight)
-	return func(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, held core.HeldRequestKey) bool {
-		if missing != nil && (access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))) {
-			missing(w, r)
-			return false
-		}
-		if gated {
-			return true
-		}
-		err := s.refuseKept(r, names, held)
-		switch {
-		case err == nil:
-			return true
-		case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptByOtherSession):
-			s.WriteHandlerError(w, r, err)
-		case held.Status == nil:
-			s.writeKeyCommitted(w, r, route, r.Header.Get(contracts.IdempotencyKeyHeader), held)
-		default:
-			s.RefuseAnswerNotKept(w, r, route, held, err.Error())
-		}
+func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+	refused := held.Status != nil && !held.Succeeded()
+	if missing := s.missingTargetAnswer(mounted); missing != nil && !refused &&
+		(access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))) {
+		missing(w, r)
 		return false
 	}
+	if sightReadsPathRow(mounted.Sight) || route.JudgesStoredSuccess(held) {
+		return true
+	}
+	err := s.refuseKept(r, keptAnswerOf(mounted), held)
+	switch {
+	case err == nil:
+		return true
+	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
+		s.WriteHandlerError(w, r, err)
+	case held.Status == nil:
+		s.writeKeyCommitted(w, r, route, r.Header.Get(contracts.IdempotencyKeyHeader), held)
+	case !refused && !held.Committed:
+		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: "+
+			"the request stored nothing in Dispatch and may have acted elsewhere, as a stop of an agent's turn does, so check that before you send it again under a new %s",
+			*held.Status, err, contracts.IdempotencyKeyHeader))
+	default:
+		s.RefuseAnswerNotKept(w, r, route, held, err.Error())
+	}
+	return false
 }
 
-// A lost answer has no words to hold back, and the writes that name something have no other way to their answer.
+// viewerHidingRows is the caller's own view, and whether any row is hidden from it.
+func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
+	viewer, err = s.RequestViewer(core.RequestWithViewer(r, caller).Context())
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
+}
+
+// A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
+// A lost answer has no words to hold back (recoveredNamingWrites).
 func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
-	if names == keptNoProject {
-		return s.refuseOtherSession(r, held)
+	if names == keptNoProject || held.Status != nil && !held.Succeeded() {
+		return s.refuseOtherWriter(r, held)
 	}
 	ctx := r.Context()
 	if !core.ViewerHidesRows(ctx) {
@@ -147,7 +176,7 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 		return err
 	case keptQuestion:
 		if named.Project == "" {
-			return s.refuseOtherSession(r, held)
+			return s.refuseOtherWriter(r, held)
 		}
 		project = named.Project
 	}
@@ -161,18 +190,19 @@ func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldReq
 }
 
 // Every agent of a person shares the person's keys, and nobody can tell from such an answer which project its words are
-// about.
-func (s *server) refuseOtherSession(r *http.Request, held core.HeldRequestKey) error {
+// about. So it goes to the person at their own sign-in, and to an agent only if the agent itself wrote it. A service, a
+// CI run and a delegated session have keys of their own (requestKeyLogin).
+func (s *server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) error {
 	caller, _, admitted := core.AdmittedCallerOf(r)
-	if !admitted || caller.Credential == nil || len(caller.Credential.Projects) == 0 {
+	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated || caller.Owner == nil {
 		return nil
 	}
-	if writer := keyWriter(caller.Credential); writer != "" && (writer == held.Writer || writer == "session "+held.ChargedSession) {
+	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || writer == "session "+held.ChargedSession) {
 		return nil
 	}
-	viewer, err := s.RequestViewer(core.RequestWithViewer(r, caller).Context())
-	if err == nil && !access.SeesEveryRow(viewer) {
-		err = errKeptByOtherSession
+	_, hides, err := s.viewerHidingRows(r, caller)
+	if hides {
+		return errKeptForAnother
 	}
 	return err
 }

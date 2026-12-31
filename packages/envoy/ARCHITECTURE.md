@@ -648,6 +648,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A repeat under an `Idempotency-Key` gets the kept answer only while its caller sees what that answer names (`internal/dispatch/api/request_key_sight.go`).
   All agents of a person share the person's keys, so the check asks for whoever repeats, not for whoever wrote.
   A keyed write whose path names no row says in `keptAnswers` what its answer names, or the server does not start.
+  A write of the caller's own things or of the deployment needs no entry: its answer names no project.
+  What names no project, and a kept refusal, goes to the person at their own sign-in and to the agent that sent the first request, because nobody can tell from it which project its words are about.
+
 - A repeat under an `Idempotency-Key` leaves out each related item and near copy its caller may no longer read, and finds them by the member names in `keptMembers` (`internal/dispatch/api/request_key_replay_access.go`), so an answer's new member that names an item is added there, or a repeat returns the item unfiltered.
 
 - An answering search transaction resolves its current viewer and every row-derived ranking input together, so a gate read or losing hedge cannot lend another snapshot's hidden issue order to its answer.

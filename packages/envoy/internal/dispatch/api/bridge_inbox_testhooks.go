@@ -15,8 +15,6 @@ type InboxReadResponseForTest = inboxReadResponse
 
 var MisplacedIssueTargetsForTest = misplacedIssueTargets
 
-var UnstatedKeptAnswersForTest = unstatedKeptAnswers
-
 var MyRepliesCursorOfForTest = myRepliesCursorOf
 
 const MyRepliesStateDismissedForTest = myRepliesStateDismissed

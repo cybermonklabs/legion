@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/hopheader"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -132,7 +133,6 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	keepsAnswer := !mounted.AnswerHoldsSecret
 	run := s.slowed(handler)
 	base := mounted.Keyed()
-	base.SeesKept = s.seesKept(mounted)
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
 			return s.RequireCallerReads(&core.ReplayedRefusal{ResponseWriter: w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
@@ -154,7 +154,6 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if mounted.KeyedFor != nil {
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
-				route.SeesKept = base.SeesKept
 			}
 		}
 		if prepared == nil {
@@ -234,7 +233,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 
 		key.Echo(w)
-		claim, answered := s.claimRequestKey(w, r, login, key.Logical, prepared.digest, route)
+		claim, answered := s.claimRequestKey(w, r, login, key.Logical, prepared.digest, mounted, route)
 		if answered {
 			return
 		}
@@ -699,18 +698,6 @@ func takeOwnRefusal(headers http.Header) bool {
 
 const storedWriter = core.StoredSuccessorValue + "writer"
 
-func keyWriter(credential *model.Credential) string {
-	switch {
-	case credential == nil:
-		return ""
-	case credential.Session != "":
-		return "session " + credential.Session
-	case credential.TokenID != "":
-		return "token " + credential.TokenID
-	}
-	return ""
-}
-
 func takeStoredWriter(headers http.Header) string {
 	values := headers[storedWriter]
 	delete(headers, storedWriter)
@@ -778,7 +765,7 @@ func (s *server) lookUpRequestKeyAnswers(ctx context.Context, w http.ResponseWri
 }
 
 func (s *server) claimRequestKey(
-	w http.ResponseWriter, r *http.Request, login, key, digest string, route core.KeyedRoute,
+	w http.ResponseWriter, r *http.Request, login, key, digest string, mounted core.ApiRoute, route core.KeyedRoute,
 ) (claim core.RequestKeyClaim, answered bool) {
 	ctx, cancel := s.Clock().WithTimeout(context.WithoutCancel(r.Context()), core.KeyedBookkeeping)
 	defer cancel()
@@ -841,7 +828,7 @@ func (s *server) claimRequestKey(
 			continue
 		}
 		state := held.State(digest, route)
-		if s.answerHeldKey(w, r, key, held, state, route) {
+		if s.answerHeldKey(w, r, key, held, state, mounted, route) {
 			return claim, true
 		}
 		if state == core.KeyExpired {
@@ -945,7 +932,7 @@ func filterKeyedHeaders(headers http.Header) {
 }
 
 func (s *server) answerHeldKey(
-	w http.ResponseWriter, r *http.Request, key string, held core.HeldRequestKey, state core.KeyState, route core.KeyedRoute,
+	w http.ResponseWriter, r *http.Request, key string, held core.HeldRequestKey, state core.KeyState, mounted core.ApiRoute, route core.KeyedRoute,
 ) bool {
 	if prepared := preparedKeyedRequestOf(r); prepared != nil && prepared.inspectErr != nil {
 		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Succeeded()
@@ -961,8 +948,8 @@ func (s *server) answerHeldKey(
 		held.NoteChargedSession(r.Context())
 		return true
 	}
-	wrote := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered && held.Succeeded()
-	if wrote && route.SeesKept != nil && !route.SeesKept(w, r, route, held) {
+	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
+	if answered && !s.seesKept(w, r, mounted, route, held) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}
@@ -1066,7 +1053,7 @@ func (s *server) answerFromKeyAlone(
 	}
 	if found {
 		state := held.State(prepared.digest, route)
-		if s.answerHeldKey(w, r, key.Logical, held, state, route) {
+		if s.answerHeldKey(w, r, key.Logical, held, state, mounted, route) {
 			return
 		}
 		if state == core.KeyAbandoned {
@@ -1375,7 +1362,7 @@ func (s *server) settleRequestKey(
 			headers[storedOwnRefusal] = []string{}
 		}
 		if caller, _, admitted := core.AdmittedCallerOf(r); admitted {
-			if writer := keyWriter(caller.Credential); writer != "" {
+			if writer := access.WriterMark(caller); writer != "" {
 				headers[storedWriter] = []string{writer}
 			}
 		}

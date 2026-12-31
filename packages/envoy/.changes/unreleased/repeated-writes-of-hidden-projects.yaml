@@ -4,6 +4,8 @@ body: >-
   names. Once the project is private and the caller is not on its list, a repeated `POST /issues`, `POST /projects`,
   `POST /api/v2/going-requests`, a comment on an issue and each write to an ask answer as for a missing row, and write
   nothing. The same holds for another agent of the person whose token does not list the project. What names no project,
-  such as a question asked of every project, goes to an agent whose token lists projects only if its own session,
-  or this personal token, wrote it; else the repeat answers `ANSWER_NOT_KEPT`. While every project is public, each repeat answers as before.
+  such as a question asked of every project, goes to the person at their own sign-in, and to an agent or a personal
+  token only if it wrote it itself; else the repeat answers `ANSWER_NOT_KEPT`. A refusal of a write whose path names no
+  item is kept for the same callers. A repeated stop of a command run reads the run anew, and a repeated broadcast gives
+  no title for a session that its sender no longer sees. While every project is public, each repeat answers as before.
 time: 2026-12-31T03:45:00Z
