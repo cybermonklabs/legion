@@ -725,7 +725,7 @@ func multiplyCopy(ctx context.Context, database *store.Store, rec *copyRecord, o
 		return err
 	}
 	logger := newLogger("copy")
-	if err := mp.fillSource(ctx, logger); err != nil {
+	if err := mp.fillSource(ctx, logger, opts); err != nil {
 		return err
 	}
 

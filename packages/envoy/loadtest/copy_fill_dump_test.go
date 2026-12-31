@@ -72,6 +72,9 @@ const (
 	// The fill makes the partitions of meaning_vectors, each with a check of its own.
 	fillChecks = `select string_agg(concat_ws(' ', c.conrelid::regclass, c.conname, pg_get_constraintdef(c.oid), c.convalidated), e'\n' order by c.conrelid::regclass::text, c.conname)
 		from pg_constraint c join pg_class held on held.oid = c.conrelid where c.contype = 'c' and c.connamespace = 'public'::regnamespace and not held.relispartition`
+	// The copy's own progress table is not there before its first run.
+	fillIndexes = `select string_agg(concat_ws(' ', pg_get_indexdef(x.indexrelid), x.indisvalid and x.indisready and x.indislive), e'\n' order by x.indexrelid::regclass::text)
+		from pg_index x join pg_class held on held.oid = x.indrelid where held.relnamespace = 'public'::regnamespace and not held.relispartition and held.relname <> 'loadtest_copy_progress'`
 	fillSteps = `select coalesce(string_agg(concat_ws(' ', step, table_name, done_at), e'\n' order by step, table_name), '') from public.loadtest_copy_progress`
 	fillModes = `select string_agg(concat_ws(' ', tgrelid::regclass, tgname, tgenabled), e'\n' order by tgrelid::regclass::text, tgname)
 		from pg_trigger where not tgisinternal and tgrelid in (select oid from pg_class where relnamespace = 'public'::regnamespace)`
@@ -79,14 +82,22 @@ const (
 
 // TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills ends a scrub and stops in each of the source's two
 // fills. The next run goes on where they stopped, one more writes nothing, and the statistics are newer than the
-// fills. A check that is not validated is away between the runs and stands after them as before. A restore of a
-// dump of the database holds each record of the fills and the mode of each trigger.
+// fills, and then in the builds of the indexes that the fill of the keys set aside. A check that is not validated
+// is away between the runs, and it and each index stand after them as before. A restore of a dump of the
+// database holds each record of the fills and the mode of each trigger.
 func TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills(t *testing.T) {
 	t.Parallel()
 	c := openFillCopy(t)
 	checks := c.read(fillChecks)
 	if !strings.Contains(checks, "check_results_role_check") || !strings.Contains(checks, "NOT VALID") {
 		t.Fatalf("premise: the source has the checks\n%s\nwant check_results_role_check among them, not valid", checks)
+	}
+	indexes := c.read(fillIndexes)
+	asideIndexes := []string{"embeddings_cosine_issue", "search_text_versions_search", "comments_search"}
+	for _, name := range asideIndexes {
+		if !strings.Contains(indexes, "INDEX "+name+" ") {
+			t.Fatalf("premise: the source lacks the index %s", name)
+		}
 	}
 	c.opts.FillSource, c.opts.StopAfterSteps = true, 1
 	if _, err := c.run(0); !errors.Is(err, errCopyStopped) {
@@ -103,8 +114,30 @@ func TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills(t *testing.T) {
 	if strings.Contains(c.read(fillChecks), "NOT VALID") {
 		t.Error("a stopped fill holds a check that is not validated")
 	}
+	held := c.read(fillIndexes)
+	for _, name := range asideIndexes {
+		if strings.Contains(held, "INDEX "+name+" ") {
+			t.Errorf("a stopped fill of the keys holds the index %s, into which each row enters its text or its vector again", name)
+		}
+	}
+	for _, name := range []string{"graph_tuples_current", "search_text_versions_item_start", "comment_blocks_node_id"} {
+		if !strings.Contains(held, "INDEX "+name+" ") {
+			t.Errorf("a stopped fill of the keys lacks the index %s, which it does not set aside", name)
+		}
+	}
+	c.opts.StopAfterSteps = 1
+	if _, err := c.run(0); !errors.Is(err, errCopyStopped) {
+		t.Fatalf("the run to stop after the first build of an index ended with %v", err)
+	}
+	c.opts.StopAfterSteps = 0
 
 	rec := c.mustRun(0)
+	if after := c.read(fillIndexes); after != indexes {
+		t.Errorf("the filled source has the indexes\n%s\nwant them as before the fill:\n%s", after, indexes)
+	}
+	if left := c.read(`select count(*)::text from public.loadtest_copy_progress where step like 'buildindex%' or step like '%set aside%'`); left != "0" {
+		t.Errorf("the filled source holds %s records of builds or of what was set aside, by which the multiply would pass over its own", left)
+	}
 	if after := c.read(fillChecks); after != checks {
 		t.Errorf("the filled source has the checks\n%s\nwant them as before the fill:\n%s", after, checks)
 	}
@@ -139,6 +172,7 @@ func TestAScrubbedSourceIsFilledOnceAndItsDumpCarriesTheFills(t *testing.T) {
 	restored := newFillCase(t, storetest.Restore(t, c.database), c.opts)
 	for what, sql := range map[string]string{
 		"the checks":                   fillChecks,
+		"the indexes":                  fillIndexes,
 		"the records of the copy":      fillSteps,
 		"the modes of the triggers":    fillModes,
 		"the steps of the key fill":    `select string_agg(to_jsonb(f)::text, e'\n' order by table_name) from key_fills f`,
@@ -189,6 +223,9 @@ func TestACopyOfAFilledDumpEqualsOneThatFillsItself(t *testing.T) {
 	}
 	if vectors, amiss := readVectorCopies(t, t.Context(), restored.database.Pool); vectors == 0 || amiss != 0 {
 		t.Errorf("the restored copy lacks %d of its %d vectors", amiss, vectors)
+	}
+	if got, want := restored.read(fillIndexes), late.read(fillIndexes); got != want {
+		t.Errorf("the restored copy has the indexes\n%s\nwant those of the copy that filled itself:\n%s", got, want)
 	}
 	if got, want := restored.read(fillChecks), late.read(fillChecks); got != want || !strings.Contains(got, "NOT VALID") {
 		t.Errorf("the restored copy has the checks\n%s\nwant those of the copy that filled itself:\n%s", got, want)
@@ -242,11 +279,11 @@ func TestARestoreWithoutItsFillsIsRefused(t *testing.T) {
 			t.Errorf("the refused multiply of a restore %s gave the copy the multiple %s", when, multiple)
 		}
 	}
-	refused("without fills", []string{"meaning_vectors", "stored keys"}, []string{"checks"})
+	refused("without fills", []string{"meaning_vectors", "stored keys"}, []string{"checks", "indexes"})
 	restored.opts.FillSource = true
 	restored.stopKeyFillAt("comments")
 	restored.opts.FillSource = false
-	refused("whose key fill stopped", []string{"stored keys", "comments", "the checks that the fill set aside"}, []string{"meaning_vectors"})
+	refused("whose key fill stopped", []string{"stored keys", "comments", "the checks that the fill set aside", "the indexes that the fill set aside"}, []string{"meaning_vectors"})
 
 	judge := func(c copyCase) error {
 		c.Helper()
@@ -281,6 +318,9 @@ func TestAMultiplyEndsAKeyFillThatStoppedAfterTheScrub(t *testing.T) {
 	c.stopKeyFillAt("comments")
 	c.opts.FillSource = false
 	rec := c.mustRun(2)
+	if missing := c.read(`select coalesce(string_agg(name, ' '), '') from unnest(array['embeddings_cosine_issue', 'search_text_versions_search', 'comments_search']) name where to_regclass(name) is null`); missing != "" {
+		t.Errorf("the multiplied copy lacks the indexes %s of its source", missing)
+	}
 	if after := c.read(fillChecks); after != checks {
 		t.Errorf("the multiplied copy has the checks\n%s\nwant those of its source:\n%s", after, checks)
 	}
@@ -328,10 +368,18 @@ func TestTheFillsLeftOfASourceAreNamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("with the checks away", "the checks that the fill set aside")
-	if err := mp.fillScrubbed(t.Context(), log.New(io.Discard, "", 0)); err != nil {
+	indexes := c.read(fillIndexes)
+	if err := mp.setFillIndexesAside(t.Context(), c.opts); err != nil {
+		t.Fatal(err)
+	}
+	want("with the indexes away too", "the checks that the fill set aside", "the indexes that the fill set aside")
+	if err := mp.fillScrubbed(t.Context(), log.New(io.Discard, "", 0), c.opts); err != nil {
 		t.Errorf("the fills of a source that has them: %v", err)
 	}
-	want("once the checks are back")
+	want("once both are back")
+	if after := c.read(fillIndexes); after != indexes {
+		t.Errorf("the indexes are\n%s\nwant them as before the fill:\n%s", after, indexes)
+	}
 	if after := c.read(fillChecks); after != checks {
 		t.Errorf("the checks are\n%s\nwant them as before the fill:\n%s", after, checks)
 	}

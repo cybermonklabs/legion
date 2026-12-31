@@ -354,7 +354,7 @@ func (c copyCase) beginMultiply(multiple int) {
 		c.Fatal(err)
 	}
 	mp := &copyMultiplier{db: c.database, progress: progress, rec: rec, meta: meta, boundaries: copyBoundaryTables(meta)}
-	if err := mp.fillSource(ctx, log.New(io.Discard, "", 0)); err != nil {
+	if err := mp.fillSource(ctx, log.New(io.Discard, "", 0), copyOptions{CopyID: mp.progress.copyID}); err != nil {
 		c.Fatal(err)
 	}
 	tables, _ := copyReplicatedTables(meta)

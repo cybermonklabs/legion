@@ -483,7 +483,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			if opts.StopAfterSteps > 0 {
 				masking.stopper = &copyStopper{left: opts.StopAfterSteps}
 			}
-			if err := masking.fillScrubbed(ctx, logger); err != nil {
+			if err := masking.fillScrubbed(ctx, logger, opts); err != nil {
 				return nil, fmt.Errorf("fill the scrubbed source (the same command goes on from there): %w", err)
 			}
 			if err := masking.renewStatistics(ctx, copyStepScrubStatistics, logger); err != nil {

@@ -26,7 +26,7 @@ const (
 
 // fillScrubbed ends the source's two long fills after the scrub, so that a dump of the scrubbed copy carries the
 // vectors and the stored keys, and no copy restored from it writes them again.
-func (mp *copyMultiplier) fillScrubbed(ctx context.Context, logger *log.Logger) error {
+func (mp *copyMultiplier) fillScrubbed(ctx context.Context, logger *log.Logger, opts copyOptions) error {
 	left, err := mp.fillsLeft(ctx)
 	if err != nil || len(left) == 0 {
 		return err
@@ -42,10 +42,22 @@ func (mp *copyMultiplier) fillScrubbed(ctx context.Context, logger *log.Logger) 
 		return fmt.Errorf("fill the source's meaning vectors: %w", err)
 	}
 	if mp.rec.carriesKeys() {
+		filled, err := mp.progress.done(ctx, copyStepFillKeys, "", 0)
+		if err != nil {
+			return err
+		}
+		if !filled {
+			if err := mp.setFillIndexesAside(ctx, opts); err != nil {
+				return err
+			}
+		}
 		if _, err := mp.runStep(ctx, copyStepKeyFill, "", 0, func(pgx.Tx) error { return nil }); err != nil {
 			return fmt.Errorf("begin the fill of the stored keys: %w", err)
 		}
 		if err := mp.writeStoredKeys(ctx, logger, copyStepFillKeys); err != nil {
+			return err
+		}
+		if err := mp.putFillIndexesBack(ctx, logger, opts); err != nil {
 			return err
 		}
 	}
@@ -97,6 +109,12 @@ func (mp *copyMultiplier) fillsLeft(ctx context.Context) ([]string, error) {
 	}
 	if aside {
 		left = append(left, "the checks that the fill set aside")
+	}
+	if aside, err = mp.progress.done(ctx, copyStepFillIndexes, "", 0); err != nil {
+		return nil, err
+	}
+	if aside {
+		left = append(left, "the indexes that the fill set aside")
 	}
 	done, err := mp.db.MeaningVectorsFillDone(ctx)
 	if err != nil {
@@ -166,8 +184,9 @@ func (mp *copyMultiplier) refuseUnfilledRestore(ctx context.Context) error {
 // takes its vectors over with its rows. The multiply builds again only the indexes that it found, so one that it
 // drops is built here too. A copy that has its maps has listed the vectors that its replicas take, so a fill after
 // that would write some replicas' vectors twice. What fillScrubbed began ends here too: its record of each
-// step of the stored keys stands in the schema that the maps drop, and the maps record the checks that they find.
-func (mp *copyMultiplier) fillSource(ctx context.Context, logger *log.Logger) error {
+// step of the stored keys stands in the schema that the maps drop, and the multiply records the checks and the
+// indexes that it finds.
+func (mp *copyMultiplier) fillSource(ctx context.Context, logger *log.Logger, opts copyOptions) error {
 	mapped, err := mp.progress.done(ctx, copyStepMaps, "", 0)
 	if err != nil || mapped {
 		return err
@@ -183,6 +202,9 @@ func (mp *copyMultiplier) fillSource(ctx context.Context, logger *log.Logger) er
 		if err := mp.writeStoredKeys(ctx, logger, copyStepFillKeys); err != nil {
 			return err
 		}
+	}
+	if err := mp.putFillIndexesBack(ctx, logger, opts); err != nil {
+		return err
 	}
 	if err := mp.putFillChecksBack(ctx); err != nil {
 		return err
