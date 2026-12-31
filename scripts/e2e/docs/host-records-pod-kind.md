@@ -28,8 +28,10 @@ Every read then runs a container of that image ID, with `--cpus 1 --memory 512m`
 A selection of both hosts makes six reads; Claude alone makes four and Oh My Pi alone three.
 The script refuses the run, before it creates a cluster, unless it made every read its selection needs and compared each one.
 `images/preflight.txt` in the evidence directory names the image, its ID, the commit and the reads it compared.
-After kind loads the image, the node must hold it as that ID, either as its own image ID or as a digest of its registry or imported names.
-Docker's image ID is the config digest with Docker's classic image store and the manifest digest with the containerd image store, where the node names that digest among its image's digests.
+After kind loads the image, the node must hold it.
+Either the node's own image ID, or the digest of one of its registry or imported names, is that ID, or the node's image has the same layers, creation time and configuration as the image the preflight inspected.
+With Docker's classic image store, the image ID is the config digest, which is the node's image ID.
+With the containerd image store, it is the digest of the manifest or index: the published route's node names the digest it pulled, but `kind load docker-image` exports the image again under another digest, so the local route compares the image's content.
 
 Each host agent checks its executable's version again inside the pod.
 When Pi starts a rollback on the base image, its agent omits the candidate version comparison because that image carries its own pin.

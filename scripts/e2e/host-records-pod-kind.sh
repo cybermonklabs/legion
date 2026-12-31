@@ -129,7 +129,11 @@ else
   kind_sandbox_load_image "$image"
 fi
 docker exec "$kind_node" crictl inspecti "$image" >"$evidence/images/node-image.json"
-jq -e --arg id "$image_id" '.status.id == $id or any(.status.repoDigests[]?; endswith("@" + $id))' "$evidence/images/node-image.json" >/dev/null ||
+jq -e --arg id "$image_id" --slurpfile inspected "$evidence/images/inspect.json" \
+  '$inspected[0][0] as $docker | .info.imageSpec as $spec |
+    ([.status.id] + [.status.repoDigests[]? | sub("^.*@"; "")] | any(. == $id)) or
+    ($spec.rootfs.diff_ids == $docker.RootFS.Layers and $spec.created == $docker.Created and $spec.config == $docker.Config)' \
+  "$evidence/images/node-image.json" >/dev/null ||
   refuse "kind holds $image as another image than $image_id, the one the image preflight read"
 printf '%s\n' "cluster=$kind_cluster" "image=$image" "image_id=$image_id" "commit=$head" >"$evidence/cluster-image-preflight.txt"
 if [ -n "$base_image" ]; then kind_sandbox_load_image "$base_image"; fi
