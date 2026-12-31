@@ -1416,6 +1416,10 @@ func (c *Client) watchDrain(active *nats.Subscription, conn *nats.Conn, reconnec
 
 func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscription, subject) }
 
+// ReleaseFailedCore gives up the registration that a SubscribeCore which returned an error left for subject, so
+// that no recovery binds it.
+func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
+
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
 	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
