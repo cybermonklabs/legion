@@ -95,9 +95,9 @@ export function ArtifactDocument({
       owner.kind === "issue"
         ? ["comments", owner.key, artifact.id]
         : ["artifact", owner.artifactId, "comments"],
-    queryFn: () =>
+    queryFn: (context) =>
       owner.kind === "issue"
-        ? api.listComments(owner.key, artifact.id)
+        ? api.listComments(owner.key, artifact.id, context.signal)
         : api.listArtifactComments(owner.artifactId),
   });
   const ask = useQuery({

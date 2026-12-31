@@ -49,7 +49,10 @@ function useIssueItemWords(
   });
   const comments = useQuery({
     enabled: false,
-    queryFn: issueKey === undefined ? skipToken : () => api.listComments(issueKey),
+    queryFn:
+      issueKey === undefined
+        ? skipToken
+        : ({ signal }) => api.listComments(issueKey, undefined, signal),
     queryKey: ["comments", issueKey],
   });
   const messages = useQuery({

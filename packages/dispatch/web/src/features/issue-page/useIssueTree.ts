@@ -112,7 +112,7 @@ function useLastAnswered(refs: readonly string[], answered: boolean): readonly s
 export const issueCommentsQuery = (key: string) =>
   queryOptions({
     queryKey: issueCommentsKey(key),
-    queryFn: () => api.listComments(key),
+    queryFn: ({ signal }) => api.listComments(key, undefined, signal),
   });
 
 export const issueMessagesQuery = (key: string) =>

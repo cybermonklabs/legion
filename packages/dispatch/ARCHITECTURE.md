@@ -48,6 +48,7 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Lists read whole in `api/client.ts`: `api/every-row.ts`, which reads every page of the projects, a person's agent tokens, the people who can sign in and an issue's comments (`api/comment-pages.ts`).
   Neighbouring pages share one row, and a walk in which they do not share it starts again, because a concurrent change can shift offset pages.
+  The third walk asks for one page after another, so that a row which moves between two pages is in one of them.
   After three walks the read of the comments fails, and the three other lists give the rows of the last walk.
   No walk checks the total, so a comment written meanwhile starts no second walk.
   Each of these lists has four page slots of its own.

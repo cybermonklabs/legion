@@ -54,6 +54,22 @@ test("a row added past the last page the first total called for is read too", as
   expect(list.asked).toEqual([0, 199, 398]);
 });
 
+test("a list that moves on every walk loses no row, though its last page answers first", async () => {
+  const { list, readPage } = projectList(2 * PAGE_ROWS);
+  const before = [...list.rows];
+  const rows = await everyRow(async (offset) => {
+    if (offset === PAGE_ROWS - 1) {
+      await new Promise((resolve) => setTimeout(resolve));
+      const added = list.rows.length;
+      list.rows.unshift(`NEW${added + 1}`, `NEW${added}`);
+    }
+    return readPage(offset);
+  }, projects());
+  expect(list.asked.filter((offset) => offset === 0)).toHaveLength(3);
+  expect(rows.filter((row) => !row.startsWith("NEW"))).toEqual(before);
+  expect(new Set(rows).size).toBe(rows.length);
+});
+
 test("a refused later page reaches the caller as its own error, and is asked for once", async () => {
   const { list, readPage } = projectList(2 * PAGE_ROWS);
   const refused = new Error("the page was refused");

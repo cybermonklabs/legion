@@ -1905,9 +1905,9 @@ export class DispatchApiClient {
     await this.send(askFollowerRequest(id, sessionId), bounds);
   }
 
-  listComments(key: string, artifact?: string): Promise<CommentWithTrees[]> {
+  listComments(key: string, artifact?: string, signal?: AbortSignal): Promise<CommentWithTrees[]> {
     return everyComment((page) =>
-      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page })
+      this.read("/api/v2/issues/{key}/comments", { key }, { artifact, ...page }, { signal })
     );
   }
 

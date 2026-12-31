@@ -1,4 +1,5 @@
 const PAGES_IN_FLIGHT = 4;
+const WALKS = 3;
 const ROWS_SHARED_WITH_PAGE_BEFORE = 1;
 
 export interface RowsPage<Row> {
@@ -58,13 +59,14 @@ export async function everyRow<Row>(
         throw error;
       }
     });
-  for (let attempt = 1; ; attempt += 1) {
+  for (let walk = 1; ; walk += 1) {
     const first = await read(0);
     const step = (first.items?.length ?? 0) - ROWS_SHARED_WITH_PAGE_BEFORE;
+    const totalReadAtOnce = walk < WALKS ? first.total : 0;
     const offsets: number[] = [];
     for (
       let offset = step;
-      step > 0 && offset + ROWS_SHARED_WITH_PAGE_BEFORE < first.total;
+      step > 0 && offset + ROWS_SHARED_WITH_PAGE_BEFORE < totalReadAtOnce;
       offset += step
     ) {
       offsets.push(offset);
@@ -88,7 +90,7 @@ export async function everyRow<Row>(
       return last !== undefined && next !== undefined && meets(last, next);
     });
     if (consistent) return [...rows.values()];
-    if (attempt === 3) {
+    if (walk === WALKS) {
       if (ifItKeepsMoving === "rows") return [...rows.values()];
       throw new Error(ifItKeepsMoving.error);
     }
