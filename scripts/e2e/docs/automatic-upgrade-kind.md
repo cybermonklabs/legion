@@ -1,7 +1,8 @@
 # automatic-upgrade-kind.sh
 
 The proof runs the whole daemon on a disposable kind cluster with Agent Sandbox and gVisor.
-It changes the worker image in the daemon's configuration and restarts the daemon.
+It changes the worker image in the daemon's configuration and restarts the same linked daemon in the test process.
+An upgrade to a different daemon binary and pod replacement when it becomes due are separate checks.
 The same task attempt continues in its session and issue pod with its unpushed work and open question.
 The project's controller takes no turn.
 
@@ -23,10 +24,10 @@ The shared fixture provisions each run's own NATS through the same server's loop
 
 The driver serves Git over TLS and a GitHub REST stand-in to the issue pod.
 It reads the origin repository directly to check which commits are published.
-The Dispatch stand-in records the implementer's open question in the issue's event history and publishes its `ask.opened` notification.
+The Dispatch stand-in records a question from the implementer's session in the issue's event history and publishes its `ask.opened` notification.
 The model stand-in directs the implementer to commit work, then to read the workspace after the daemon restarts.
 
-The script gives that container a route to the pods' addresses through the kind node.
+The script gives the driver container a route to the pods' addresses through the kind node.
 
 The model stand-in holds the implementer's turn after it commits work.
 After the new daemon boots, the driver answers the original model request with a tool call that reads the implementer's workspace.
@@ -44,7 +45,7 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`boot-on-the-image-the-run-starts-from`|the daemon loads the boot's file, seeds the task through its start path and serves|
 |`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it. The daemon records the implementer's question as open and waiting on a person. The driver reads the task, attempt, session and pod.|
 |`the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots with the second image in its configuration while the implementer is in a turn, and the issue pod stays on the first image|
-|`the-task-resumes-in-its-session-with-its-unpushed-work`|the task attempt and session continue their turn in the original pod. The workspace still contains the commit that origin has never held, and the implementer's question remains open.|
+|`the-task-resumes-in-its-session-with-its-unpushed-work`|the task attempt and session continue their turn in the original pod. The workspace still contains the commit, origin does not list it, and the implementer's question remains open.|
 |`the-task-stays-in-its-pod-on-the-first-image`|the same issue pod and session remain on the first image for three minutes after the turn ends|
 |`no-controller-took-a-turn`|the project's controller sent no model request and the cluster lists no controller pod|
 
@@ -52,7 +53,7 @@ Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_
 
 |control|what it does|the step it fails at|
 |:---|:---|:---|
-|`controller-minute`|the upgrade waits for the project's controller to agree its minute, which no controller of this run does|`part1-the-controller-agrees-the-upgrade-minute`|
+|`controller-minute`|the driver adds a wait for a controller before the restart|`part1-the-controller-agrees-the-upgrade-minute`|
 |`replace-unsafe`|the control deletes the original pod while it holds the unpushed commit|`the-task-stays-in-its-pod-on-the-first-image`|
 |`discard-task`|the operator asks the current implementer to retry with a fresh session|`the-task-resumes-in-its-session-with-its-unpushed-work`|
 |`discard-work`|the implementer abandons its local commit before the workspace read|`the-task-resumes-in-its-session-with-its-unpushed-work`|

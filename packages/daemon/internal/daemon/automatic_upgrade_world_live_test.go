@@ -305,9 +305,10 @@ func (m *upgradeModel) command(act upgradeAction) string {
 	switch act.kind {
 	case "commit":
 		lines = append(lines,
-			fmt.Sprintf(`printf '%%s\n' 'Automatic upgrade proof %s: work %d.' > automatic-upgrade-work-%d.txt`, m.marker, act.n, act.n),
-			fmt.Sprintf(`jj commit -m 'Automatic upgrade proof: work %d' 2>&1`, act.n),
-			fmt.Sprintf(`echo "UPGRADE-WORK %d $(jj log --no-graph --limit 1 -r @- -T commit_id 2>&1)"`, act.n))
+			fmt.Sprintf(`printf '%%s\n' 'Automatic upgrade proof %s: work %d.' > automatic-upgrade-work-%d.txt || exit 1`, m.marker, act.n, act.n),
+			fmt.Sprintf(`jj commit -m 'Automatic upgrade proof: work %d' || exit 1`, act.n),
+			`committed=$(jj log --no-graph --limit 1 -r @- -T commit_id) || exit 1`,
+			fmt.Sprintf(`printf 'UPGRADE-WORK %d %%s\n' "$committed"`, act.n))
 	}
 	return strings.Join(lines, "\n")
 }
