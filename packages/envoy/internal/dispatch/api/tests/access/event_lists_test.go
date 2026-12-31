@@ -394,7 +394,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 		{plantedEvent{name: "an actor of the hidden project", kind: "issue.updated", actor: placed}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "the agent that acted for a person", kind: "comment.resolved", actor: map[string]any{"kind": "user", "id": "alice", "act": map[string]any{"session": f.HiddenSession}}},
 			nil, []string{f.HiddenSession}, ""},
-		{plantedEvent{name: "an author in the payload", kind: "suggestion.created", payload: map[string]any{"author": placed}}, nil, []string{f.HiddenSession}, ""},
+		{plantedEvent{name: "an author in the payload", kind: "comment.created", payload: map[string]any{"author": placed}}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of a document's event", document: f.Seen.Document, kind: "artifact.renamed", actor: agent}, nil, []string{f.HiddenSession}, ""},
 	}
 	planted := make([]plantedEvent, len(rows))
