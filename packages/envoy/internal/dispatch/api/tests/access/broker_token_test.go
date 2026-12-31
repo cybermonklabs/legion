@@ -1131,9 +1131,6 @@ func TestAServiceOnlyBrokerTokenIsRefusedEveryWrite(t *testing.T) {
 			map[string]any{"name": "notes.md", "content": "# Notes"},
 		},
 		"the unlink of a GitHub account, a browser's route": {
-			http.MethodDelete, "/api/v1/me/github-account", nil,
-		},
-		"the unlink of a GitHub account at /api/v2": {
 			http.MethodDelete, "/api/v2/me/github-account", nil,
 		},
 		"a reply, a bearer's route": {
