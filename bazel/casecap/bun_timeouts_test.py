@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, main, mock
 
 from bazel_patterns import RuleGraph
+from casecap import bun_timeouts
+from casecap.ast_server_test_helper import AstServers, serve_ast_answers
 from casecap.bun_timeouts import (
     apply_bootstrap_bounds,
     check,
@@ -26,6 +28,11 @@ from casecap.bun_timeouts import (
     stale_source_rows,
     syntax_inputs,
 )
+from casecap.bun_timeouts import ast_answers as ast_answers_alone
+
+
+def setUpModule():
+    serve_ast_answers("casecap.bun_timeouts", "bun-timeout-ast.cjs")
 
 
 class BunTimeoutTest(TestCase):
@@ -41,6 +48,33 @@ class BunTimeoutTest(TestCase):
         problems = parsed["head"]["problems"]
         compare_sources(file, parsed["base"]["calls"], parsed["head"]["calls"], [("//test:control", 120_000, 60_000)], {}, problems, table_bounds=table_bounds)
         return problems
+
+    def test_the_ast_server_answers_as_the_script_run_alone(self):
+        """Every other batch of this module goes to the server that setUpModule starts. This control runs
+        the script alone as well and fails when the two answers differ."""
+        self.assertIsInstance(bun_timeouts.ast_answers, AstServers)
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        )
+        file = "pkg/entry.test.ts"
+        text = ('import { beforeAll, describe, setDefaultTimeout, test } from "bun:test";\n'
+                'setDefaultTimeout(20_000);\nbeforeAll(setup, 20_000);\n'
+                'describe("scope", () => {\n  test("row", async () => {}, 5_000);\n});\n')
+        batches = (
+            {"base": [file, text], "head": [file, text.replace("5_000", "4_999")]},
+            {"other": ["pkg/other.test.ts", 'import { test } from "bun:test";\ntest("solo", () => {}, 1_000);\n']},
+        )
+        for index, batch in enumerate(batches):
+            with self.subTest(batch=index):
+                alone = ast_answers_alone(compiler, batch)
+                self.assertEqual(alone.keys(), batch.keys())
+                self.assertTrue(all(answer["calls"] for answer in alone.values()))
+                self.assertEqual(bun_timeouts.ast_answers(compiler, batch), alone)
+        with self.assertRaises(subprocess.CalledProcessError):
+            bun_timeouts.ast_answers(compiler, {"broken": 1})
+        self.assertEqual(bun_timeouts.ast_answers(compiler, batches[0]), ast_answers_alone(compiler, batches[0]))
 
     def test_cli_literal_and_toml_types(self):
         self.assertEqual(command_timeout(["--timeout", "20000"]), 20_000)

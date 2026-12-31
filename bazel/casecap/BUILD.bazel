@@ -83,7 +83,8 @@ tool_harness_test(
 )
 
 # Graph controls using the pinned TypeScript syntax tree reader. The registration tests import a
-# helper from capture_bun_registrations_test.py.
+# helper from capture_bun_registrations_test.py. The source controls send their syntax-tree batches to
+# one node process (ast_server_test_helper.py), as the action controls below do.
 tool_harness_test(
     name = "bun_timeouts_test",
     size = "small",
@@ -95,6 +96,8 @@ tool_harness_test(
         "casecap.registrations_test",
     ],
     data = [
+        "ast_server_test_helper.py",
+        "bun-ast-server.cjs",
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "bun_timeouts_test.py",
@@ -123,7 +126,9 @@ tool_harness_test(
 )
 
 # The action budget controls run in their own target, which keeps each target well inside the small
-# timeout. They import a helper from capture_bun_registrations_test.py.
+# timeout. They import a helper from capture_bun_registrations_test.py. Their syntax-tree batches go to
+# one node process (ast_server_test_helper.py), which loads the TypeScript compiler once: a process per
+# batch spent about 50 CPU seconds loading it and took this target past the timeout on a busy runner.
 tool_harness_test(
     name = "bun_action_timeouts_test",
     size = "small",
@@ -133,7 +138,9 @@ tool_harness_test(
         "casecap.bun_action_timeouts_test",
     ],
     data = [
+        "ast_server_test_helper.py",
         "bun-action-timeout-ast.cjs",
+        "bun-ast-server.cjs",
         "bun-timeout-ast.cjs",
         "bun_action_timeouts.py",
         "bun_action_timeouts_test.py",

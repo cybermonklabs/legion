@@ -3,7 +3,6 @@
 const { createHash } = require("node:crypto");
 const fs = require("node:fs");
 const ts = require(process.argv[2]);
-const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
@@ -563,8 +562,13 @@ function scan(file, text) {
   };
 }
 
-process.stdout.write(
-  JSON.stringify(
-    Object.fromEntries(Object.entries(input).map(([key, [file, text]]) => [key, scan(file, text)]))
-  )
-);
+function answers(input) {
+  return Object.fromEntries(
+    Object.entries(input).map(([key, [file, text]]) => [key, scan(file, text)])
+  );
+}
+
+// The tests load this file once through bun-ast-server.cjs and ask it for many batches.
+if (require.main === module)
+  process.stdout.write(JSON.stringify(answers(JSON.parse(fs.readFileSync(0, "utf8")))));
+else module.exports = { answers };
