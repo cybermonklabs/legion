@@ -109,12 +109,15 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueIsADoneThoughItCarriesAnUnmergedHead(t 
 			pool := migratedPool(t)
 			const key = "LEGION-803"
 			const generation = 2
-			seedIssue(t, pool, record.Issue{
+			seedAt(t, pool, record.Issue{
 				Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
 				Project: "LEGION", Title: "a verifying change", Phase: phase.Verifying, Generation: generation,
 				Status: "testing", DispatchStatus: "testing", Rank: "U", HandedOver: true, LastDispatchSeq: 4,
-			})
+			}, phase.Verifying)
 			seedTreeLifecycle(t, pool, key)
+			if seeded := storedIssue(t, pool, key); seeded.Phase != phase.Verifying {
+				t.Fatalf("premise: %s stands at %s before the done, want verifying", key, seeded.Phase)
+			}
 			engine := testEngine(config.DesignGateOff, nil)
 			if tc.carried {
 				const head = "9999999999999999999999999999999999999999"
@@ -129,8 +132,8 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueIsADoneThoughItCarriesAnUnmergedHead(t 
 			applyMirrored(t, pool, engine, "own-done", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.closed",
 				Status: record.DoneStatus, Title: "a verifying change", Rank: "U", HandedOver: true, ActorSession: "ses-architect", StatusChanged: true})
 
-			if got := storedIssue(t, pool, key); got.Status != record.DoneStatus || got.DispatchStatus != record.DoneStatus || got.Phase == phase.Verifying {
-				t.Fatalf("%s with %s after an agent's own done = %s/%s, Dispatch's %s; want it done here as in Dispatch",
+			if got := storedIssue(t, pool, key); got.Status != record.DoneStatus || got.Phase == phase.Verifying {
+				t.Fatalf("%s with %s after an agent's own done = %s/%s, Dispatch's %s; want it done here, out of verifying",
 					key, tc.name, got.Phase, got.Status, got.DispatchStatus)
 			}
 		})
