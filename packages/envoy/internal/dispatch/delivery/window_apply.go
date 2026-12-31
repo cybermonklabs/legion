@@ -113,7 +113,11 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		}
 		return windowSource{repo: repo, readinessStatus: &s}, nil
 	}
-	if payload["kind"] == "ruleset" {
+	// The listener of the release before this one (legion-envoy-v67.4.1) sends a ruleset delivery as
+	// kind policy, which names the repository as this build's kind ruleset does. While the two
+	// releases run, this build takes it as the same wake, whether it carries GitHub's body or the
+	// marker of an omitted body, before the reads of a body below, which would drop both.
+	if payload["kind"] == "ruleset" || payload["kind"] == "policy" {
 		if !readinessTopic {
 			return windowSource{}, nil
 		}
