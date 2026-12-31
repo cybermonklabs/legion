@@ -5,6 +5,7 @@ package search_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -113,7 +114,7 @@ func (p *textsPlannedAhead) Write(message []byte) (int, error) {
 func newBesideWorld(t *testing.T, project string) (w *searchAtCutWorld, statements *textsPlannedAhead, cut asof.Cut) {
 	t.Helper()
 	statements = &textsPlannedAhead{StatementCounter: &apitest.StatementCounter{}}
-	w = newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, project, "Trim the "+searchAtCutQuery, "The trimming notes of a lantern.")
+	w = newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements, CutStatementBound: apitest.PastTheRun}, project, "Trim the "+searchAtCutQuery, "The trimming notes of a lantern.")
 	w.Comment(t, `it's a lantern: $1 and \' "$2" -- E'\\'`)
 	w.Message(t, "The lantern keeper's rota.")
 	apitest.ProcessAllPending(t, w.database, w.embedder)
@@ -216,15 +217,18 @@ func TestASearchAtACutThatEndsEarlyLeavesNoReadOfItsConnections(t *testing.T) {
 	const theLockAndTheSearch = 1 + 2
 	requireNoneOpen := func(t *testing.T) {
 		t.Helper()
-		testwait.Eventually(t, "the search to give both connections back", func() bool { return w.database.Pool.Stat().AcquiredConns() == 0 })
-		var open int
-		if err := w.database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend' and (state like 'idle in transaction%' or state = 'active' and query like '%meaning_%')`).Scan(&open); err != nil {
-			t.Fatal(err)
-		}
-		if open != 0 {
-			t.Errorf("%d transactions of the search are still open", open)
-		}
+		testserver.AwaitBackgroundWrites(t, w.served)
+		testwait.Until(t, "the search to leave no connection in use and no transaction open", func() (string, bool) {
+			if held := w.database.Pool.Stat().AcquiredConns(); held != 0 {
+				return fmt.Sprintf("%d connections are in use", held), false
+			}
+			var open string
+			if err := w.database.Pool.QueryRow(context.Background(), `select coalesce(string_agg(format('%s, waiting on %s, since %s: %s', state, coalesce(wait_event, 'nothing'), xact_start, left(query, 200)), '; '), '') from pg_stat_activity
+				where datname = current_database() and pid <> pg_backend_pid() and backend_type = 'client backend' and (state like 'idle in transaction%' or state = 'active' and query like '%meaning_%')`).Scan(&open); err != nil {
+				t.Fatal(err)
+			}
+			return "still open: " + open, open == ""
+		})
 	}
 	search := func(ctx context.Context) <-chan *httptest.ResponseRecorder {
 		answered := make(chan *httptest.ResponseRecorder, 1)
