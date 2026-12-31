@@ -4,7 +4,7 @@
 #![allow(missing_docs)]
 
 use incremental::ability::ABILITIES;
-use incremental::message::Question;
+use incremental::message::{Answer, Question};
 use incremental::store::{Maker, Record, Store};
 use leanplug::{opens, plug};
 use serde_json::{Value, json};
@@ -1269,6 +1269,51 @@ fn a_native_step_of_a_known_c_compiler_does_not_run_again_for_who_starts_it() {
         assert_eq!(native("umask 027").is_empty(), is_known, "{name}: another mask of rights");
         assert_eq!(native("umask 027"), [""; 0], "{name}");
         assert_eq!(native("umask 027; ulimit -St 100000").is_empty(), is_known, "{name}: another limit");
+    }
+}
+
+/// A store comes to a machine with another processor. Each step with `-march=native` runs there, and its reason names the processor. The
+/// control: where no argument asks for it, no record has that question, and nothing runs.
+#[test]
+fn a_step_with_code_for_this_processor_runs_on_another_one_and_says_why() {
+    let asked = Question::Own("processor".to_owned(), "of this machine".to_owned());
+    for (flags, steps) in [(json!(["-march=native"]), 2), (json!([]), 0)] {
+        let project = Project::of(&format!("processor-{steps}"), "-- one\n", 4, 2);
+        project.uses(&json!({"cc_flags": flags}));
+        let ran = || -> BTreeMap<String, String> {
+            let (is_good, _, _, [ends, said]) = project.try_of(&[], &[]);
+            assert!(is_good, "{said}");
+            let ran = ends.lines().filter_map(|line| line.strip_prefix("ran ")?.trim_start().split_once(": "));
+            ran.map(owned).collect()
+        };
+        assert!(ran().len() > 2, "the first build makes all");
+        assert_eq!(ran(), BTreeMap::new());
+
+        let dir = project.0.join("store");
+        let mut store = Store::open(&dir).unwrap();
+        let other = store.facts.note(asked.clone(), Answer::Found("of another machine".to_owned()));
+        let (mut records, mut asking) = (Vec::new(), BTreeSet::new());
+        for unit in store.units() {
+            for record in store.records(unit) {
+                let mut record = Record::clone(record);
+                for list in &mut record.notes {
+                    let is_asked = |note: &u32| *store.facts.question(*note) == asked;
+                    if list.iter().any(is_asked) {
+                        asking.insert(unit.clone());
+                    }
+                    *list = list.iter().map(|note| if is_asked(note) { other } else { *note }).collect();
+                }
+                records.push(record);
+            }
+        }
+        assert_eq!(asking.len(), steps, "{asking:?}");
+        let maker = records[0].maker.clone();
+        fs::remove_dir_all(dir.join("records")).unwrap();
+        fs::create_dir(dir.join("records")).unwrap();
+        store.write(&maker, records).unwrap();
+        let why = r#"{"own":["processor","of this machine"]} changed"#;
+        assert_eq!(ran(), asking.into_iter().map(|unit| (unit, why.to_owned())).collect());
+        assert_eq!(ran(), BTreeMap::new(), "their records are of this machine now");
     }
 }
 

@@ -206,9 +206,16 @@ impl Shared {
         self.node(name).map(Work::Module).or_else(|| self.step_of.get(name).copied().map(Work::Step))
     }
 
-    /// What the plug-in hands a step's tool, or that this can not be told. Then it runs each time.
-    fn native(&self, step: usize) -> Answer {
-        native::identity(&self.project, &self.steps[step]).map_or(Answer::Unknown, Answer::Found)
+    /// The answer to a question of a step ([`native::asks`]), or that this can not be told. Then it runs each time.
+    fn of_step(&self, question: &Question) -> Answer {
+        let found = match question {
+            Question::Own(kind, name) if kind == "native" => {
+                self.step_of.get(name).and_then(|step| native::identity(&self.project, &self.steps[*step]).ok())
+            }
+            Question::Own(kind, _) if kind == native::PROCESSOR => native::processor::of_this_machine(),
+            _ => None,
+        };
+        found.map_or(Answer::Unknown, Answer::Found)
     }
 
     /// Makes one file of native code, under the recorder. Gives what the engine reads of it, as for a run under `--watch`
@@ -216,7 +223,8 @@ impl Shared {
     /// its tool, the step runs once more with whole paths, as Lake gives them ([`native::Paths`]).
     fn make(&self, step: usize) -> Vec<Event> {
         let step_of = &self.steps[step];
-        let native = self.native(step);
+        let answered = |question: Question| Asked::Got(question.clone(), self.of_step(&question));
+        let asked: Vec<Asked> = native::asks(&self.project, step_of).into_iter().map(answered).collect();
         let mut paths = native::paths_of(&self.project, step_of);
         loop {
             let mut ran = not_done(&step_of.name);
@@ -239,7 +247,7 @@ impl Shared {
             ran.ended = Ended::Done;
             ran.outputs = linked.outputs;
             ran.asked = linked.asked;
-            ran.asked.push(Asked::Got(own("native", &step_of.name), native.clone()));
+            ran.asked.extend(asked.iter().cloned());
             let missing = |why: &[String]| Complete::No(format!("{}: {}", step_of.name, why.join("; ")).into());
             // Nobody saw it: it is not kept, and the next run does it again.
             let Some(process) = linked.watched else {
@@ -691,7 +699,8 @@ impl Lake {
         match self.shared.work(unit) {
             Some(Work::Module(node)) => self.shared.asks(node),
             Some(Work::Step(step)) => {
-                Asks { asks: vec![own("native", &self.shared.steps[step].name)], complete: Complete::Unsaid }
+                let asks = native::asks(&self.shared.project, &self.shared.steps[step]);
+                Asks { asks, complete: Complete::Unsaid }
             }
             None => Asks::default(),
         }
@@ -712,8 +721,8 @@ impl Lake {
                 let is_refused = |work: &Work| matches!(work, Work::Module(node) if shared.refused(*node).is_some());
                 as_loaded(shared.work(name).filter(|work| !is_refused(work)).map(|_| "yes".to_owned()))
             }
-            Question::Own(kind, name) if kind == "native" => {
-                Given::Answer(shared.step_of.get(name).map_or(Answer::Unknown, |step| shared.native(*step)))
+            Question::Own(kind, _) if kind == "native" || kind == native::PROCESSOR => {
+                Given::Answer(shared.of_step(question))
             }
             Question::Own(kind, _) if kind == "toolchain" => Given::Answer(shared.toolchain()),
             Question::Own(kind, name) if kind == "inputs" => {

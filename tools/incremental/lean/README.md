@@ -139,6 +139,7 @@ A compiled program that somebody names like one of these tools, and that writes 
 What the plug-in does to start a step's tool, before that program runs, is not the step's.
 
 Where an argument asks the tool for code for the processor of this machine (`-march=native`, `-mtune=native`, `-mcpu=native`), the step is another one on another processor: its vendor, family, model, stepping, cache size and flags count, as `/proc/cpuinfo` gives them, and not how many there are or how fast they run.
+The reason of its run says so: `{"own":["processor","of this machine"]} changed`.
 On x86 the tool asks the processor itself, by an instruction and no call of the system, so the record of the step can't say it.
 
 What those tools ask of the machine and write nothing of does not count where no other program ran in the step: how much memory there is, the limits of the process, who runs them and with which mask of rights, whether their errors go to a terminal, and how many processors they may use.
