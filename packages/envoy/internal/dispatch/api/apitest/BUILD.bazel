@@ -193,6 +193,7 @@ go_library(
         "document_ids.go",
         "document_precondition.go",
         "document_read_one_version.go",
+        "document_reads.go",
         "document_roles.go",
         "document_search.go",
         "document_search_oracle.go",
