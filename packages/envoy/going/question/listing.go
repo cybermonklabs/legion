@@ -31,6 +31,7 @@ const (
 	pickWaitingOn = "waiting_on"
 	priorityAsk   = "priority:"
 	listedMax     = 50
+	othersNamed   = 8
 	childrenRead  = 250
 	everSince     = "1970-01-01T00:00:00Z"
 	countColumn   = "issues"
@@ -272,7 +273,7 @@ func (a *answer) sayUnmatched(l listing, source listed) {
 	limit := strings.Join(l.unmatched, " and ")
 	part := ""
 	if !source.whole {
-		part = fmt.Sprintf(" These are not all %d of them, so say that others may fit.", source.total)
+		part = fmt.Sprintf(" These are not all%s of them, so say that others may fit.", ofAll(source.counted, source.total))
 	}
 	a.facts = append(a.facts, fmt.Sprintf("The question limits the %s to %s it names, and none of the %d %s that Dispatch read fits that name.%s Say so in a few words, give no number for it, and never answer for the %s without that limit.",
 		noun, limit, len(source.rows), source.of, part, noun))
@@ -573,7 +574,7 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		}
 	}
 	noun := l.noun()
-	if err := a.countFact(ctx, l, len(matched)); err != nil {
+	if err := a.countFact(ctx, l, matched); err != nil {
 		return err
 	}
 	if !l.asks && labelsAsked.MatchString(a.request.Words) {
@@ -647,14 +648,20 @@ func askColumns(rows []map[string]any) []string {
 // countFact says how many items the answer is about. It gives a number only when the server
 // counted it: the list read was whole, or a count read of the same filters answers it. Where the
 // question's filters keep some of a whole read, it gives the whole too, or says that they keep all.
-func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
+func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any) error {
+	matched := len(rows)
 	if l.source.whole && (matched > 0 || !l.countable) {
 		a.keepCount(l.described[0], matched)
 		fact := fmt.Sprintf("Number of %s: %d.", l.described[0], matched)
 		if whole := len(l.rows); len(l.filters()) > 0 && l.source.of != "" {
 			switch {
 			case matched < whole:
-				fact += fmt.Sprintf(" That is %d of the %d %s in all: give both numbers.", matched, whole, l.source.of)
+				fact += fmt.Sprintf(" That is %d of all %d %s: give both numbers.", matched, whole, l.source.of)
+				if others := otherIssues(l.rows, rows); !l.asks && len(others) == 1 {
+					fact += " The other is " + others[0] + ": name it too."
+				} else if !l.asks && len(others) <= othersNamed {
+					fact += fmt.Sprintf(" The other %d are %s: name them too.", len(others), strings.Join(others, ", "))
+				}
 			case matched == whole:
 				fact += fmt.Sprintf(" That is every one of the %d %s: say so.", whole, l.source.of)
 			}
@@ -695,6 +702,22 @@ func (a *answer) countFact(ctx context.Context, l listing, matched int) error {
 	a.facts = append(a.facts, fmt.Sprintf("Dispatch read %d %s, which is not all of them, and it could not count them all. Say that the answer is of these %d, and give no number for all of them.",
 		matched, l.described[0], matched))
 	return nil
+}
+
+// otherIssues are the issues of a whole read that the question's filters left out, each with its
+// status.
+func otherIssues(read, kept []map[string]any) []string {
+	held := map[string]bool{}
+	for _, row := range kept {
+		held[fmt.Sprint(row["key"])] = true
+	}
+	var others []string
+	for _, row := range read {
+		if key := fmt.Sprint(row["key"]); !held[key] {
+			others = append(others, fmt.Sprintf("%s (%s)", key, statusWords(fmt.Sprint(row["status"]))))
+		}
+	}
+	return others
 }
 
 func (a *answer) keepCount(described string, count int) {

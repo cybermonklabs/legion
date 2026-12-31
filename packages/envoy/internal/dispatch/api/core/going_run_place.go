@@ -17,7 +17,7 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 		return sources
 	}
 	sources.add(sourceProject, place.Project)
-	sources.add(sourceIssue, place.Issue)
+	sources.add(sourcePlace, place.Issue)
 	sources.add(sourceSession, place.Session)
 	path, query, _ := strings.Cut(place.Path, "?")
 	segments := strings.Split(path, "/")
@@ -27,7 +27,7 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 		}
 		switch {
 		case text.IsIssueKey(segment):
-			sources.add(sourceIssue, segment)
+			sources.add(sourcePlace, segment)
 		case text.IsSessionID(segment):
 			sources.add(sourceSession, segment)
 		case at > 0 && segments[at-1] == "projects" && ProjectKeyPattern.MatchString(segment):
@@ -42,7 +42,7 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 	}
 	for _, key := range values["issue"] {
 		if text.IsIssueKey(key) {
-			sources.add(sourceIssue, key)
+			sources.add(sourcePlace, key)
 		}
 	}
 	return sources
@@ -50,7 +50,10 @@ func goingPlaceSources(place *goingrun.Context) goingSources {
 
 // HideLostPlaces sets each place to nil whose person can no longer read something it names: its
 // issue, its project, its session, or an issue, project or session that its page's path names.
-// A place is a source of its run, so no route names one that its person lost.
+// A place is a source of its run, so no route names one that its person lost. An issue key that
+// no issue holds is judged by the project its prefix names, so a place may name an issue not yet
+// created; a key that an issue held once (below its project's next number) and no issue holds now
+// is lost, as the issue that stood under it may stand in a project its person cannot read.
 func (s *Server) HideLostPlaces(ctx context.Context, reader model.Actor, places ...**goingrun.Context) error {
 	return hideLostPlaces(places, func(wanted goingSources) (goingSources, error) {
 		return s.HiddenSources(ctx, reader, wanted)
