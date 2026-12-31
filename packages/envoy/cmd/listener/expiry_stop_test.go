@@ -681,12 +681,12 @@ func withheldByTheListener(_ *testing.T, h *handedOut, _ uint64) {
 	h.refusingRecordWrites(func() {
 		run := h.run()
 		held := h.relays.messageHeld(run, h.stream, h.msg.StreamSeq)
-		h.relays.refuse(run, h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, withheldProjectNotHeld), held)
+		h.relays.refuse(run, h.stream, h.msg, "", withheldProjectNotHeld, h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, frameDrops(withheldProjectNotHeld)), held)
 	})
 }
 
 func aCopyOfCIThatIsGone(_ *testing.T, h *handedOut, _ uint64) {
-	h.refusingRecordWrites(func() { h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, "ci_copy_absent") })
+	h.refusingRecordWrites(func() { h.relays.acknowledgeWithheld(h.sessionID, h.stream, h.msg, frameDrops("ci_copy_absent")) })
 }
 
 func takenToItsRolesLane(t *testing.T, h *handedOut, _ uint64) {
@@ -925,7 +925,7 @@ func TestAWithheldMessageBehindTheFloorIsToldOf(t *testing.T) {
 	}
 	withhold := func(msg bus.SessionMessage) {
 		held := r.relays.messageHeld(run, start.StreamID, msg.StreamSeq)
-		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, withheldProjectNotHeld), held)
+		r.relays.refuse(run, start.StreamID, msg, "", withheldProjectNotHeld, r.relays.acknowledgeWithheld(r.sessionID, start.StreamID, msg, frameDrops(withheldProjectNotHeld)), held)
 	}
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge)
