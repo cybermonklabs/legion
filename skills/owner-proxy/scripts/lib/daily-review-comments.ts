@@ -156,9 +156,8 @@ export async function readReviewComments(
   const id = field(meta, "id");
   if (typeof id !== "string") throw new Error(`No artifact ID for ${document}`);
   const createdAt = field(meta, "created_at");
-  const publishedAt = typeof createdAt === "string" ? Date.parse(createdAt) : undefined;
-  if (publishedAt !== undefined && !Number.isFinite(publishedAt))
-    throw new Error(`Invalid publication time for ${document}`);
+  const publishedAt = typeof createdAt === "string" ? Date.parse(createdAt) : NaN;
+  if (!Number.isFinite(publishedAt)) throw new Error(`No publication time for ${document}`);
   const rows = await get(`/api/v1/artifacts/${encodeURIComponent(id)}/comments`);
   if (!Array.isArray(rows)) throw new Error(`No comments list for ${document}`);
   const comments: ReviewComment[] = [];
@@ -168,11 +167,7 @@ export async function readReviewComments(
       field(field(row, "anchor"), "block_id") ??
       field(field(row, "reply_block"), "block_id") ??
       field(row, "block_id");
-    if (
-      comment &&
-      typeof block === "string" &&
-      (publishedAt === undefined || publishedAt <= Date.parse(comment.at))
-    ) {
+    if (comment && typeof block === "string" && publishedAt <= Date.parse(comment.at)) {
       comments.push({ ...comment, block, link: `${document}/comment/${comment.id}` });
     }
   }

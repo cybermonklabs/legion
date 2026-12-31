@@ -141,7 +141,7 @@ test.each([
       readComments: (source: string) =>
         readReviewComments(source, async (path) => {
           if (path === "/api/v1/issues/TEST-1/artifacts/owner-proxy-review-md")
-            return { id: "review-artifact" };
+            return { id: "review-artifact", created_at: publishedAt };
           if (path !== "/api/v1/artifacts/review-artifact/comments") throw new Error(path);
           return [
             { ...valid, id: "unrelated", anchor: { block_id: "other" } },
@@ -171,6 +171,33 @@ test.each([
     ]);
   })
 );
+
+test("rejects review feedback when the source artifact has no publication time", () =>
+  withLedger(async (f) => {
+    await f.append({
+      type: "daily_review",
+      kind: "proxy",
+      state: "sent",
+      document,
+      ask_id: "review-ask",
+      sections: { section: f.act.id },
+      entry_ids: [f.act.id],
+      expires_at: expiresAt,
+    });
+    const candidate = { ...ownerComment(replacement), anchor: { block_id: "section" } };
+    const delivery = {
+      readAsk: noReviewAsk,
+      readComments: (source: string) =>
+        readReviewComments(source, async (path) => {
+          if (path === "/api/v1/issues/TEST-1/artifacts/owner-proxy-review-md")
+            return { id: "review-artifact" };
+          if (path === "/api/v1/artifacts/review-artifact/comments") return [candidate];
+          throw new Error(`Unexpected request ${path}`);
+        }),
+    };
+    await expect(recordDailyFeedback({ ...f, delivery })).rejects.toThrow(/publication time/i);
+    expect((await f.ledger.readDays()).filter((row) => row.type === "review_comment")).toEqual([]);
+  }));
 
 async function reportFixture(f: Fixture) {
   const decoy = await f.append({
