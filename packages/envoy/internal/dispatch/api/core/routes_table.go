@@ -78,8 +78,6 @@ type RouteDecl struct {
 
 	Shape RouteShape
 
-	HandlerKey HandlerKey
-
 	BodyLimit         routing.BodyLimit
 	Replay            func(*Server) KeyedReplay
 	Resumes           bool

@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -380,10 +379,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 	},
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
-	contract := testserver.NewTourContract(t)
-	steps := testserver.TourSteps()
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, inventory routeInventory) {
+	tour := inventory.routeTour(t)
+	contract := testserver.NewTourContractOver(t, inventory.document)
+	steps := inventory.sentSteps()
+	refusals := maps.Clone(tourRefusals)
+	maps.DeleteFunc(refusals, func(route string, _ []testserver.TourRefusal) bool { return !inventory.sends(route) })
 	first := map[string]testserver.TourStep{}
 	for _, step := range steps {
 		if _, seen := first[step.Route()]; !seen {
@@ -412,7 +413,7 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 			}
 		})
 	}
-	tour.WalkRefusals(t, "tourRefusals", tourRefusals, first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
+	tour.WalkRefusals(t, "tourRefusals", refusals, first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
 		if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.Document, "paths", route.Pattern,
 			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())

@@ -32,7 +32,7 @@ func TestARouteOffersProblemContentOnlyInTheProblemForm(t *testing.T) {
 	t.Parallel()
 	t.Run("the document the table renders", func(t *testing.T) {
 		t.Parallel()
-		tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+		tree, _ := testserver.ReadOpenAPITreeOf(t, api.RenderOpenAPI, core.ApiV2ForTest)
 		document, _ := tree.(map[string]any)
 		if bound, other, _ := holdV2Problems(t, document, api.OpenAPIRoutesForTest(core.ApiV2ForTest)); bound+other == 0 {
 			t.Fatal("the document the table renders held no /api/v2 operation, so this read nothing")

@@ -6,6 +6,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"io"
 	"maps"
 	"net/http"
@@ -17,24 +34,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 const personNodesRoute = "GET /api/v1/people/{login}/nodes"
@@ -53,9 +52,9 @@ var traversalWords = []string{
 // tuple store is a second way to hold what Dispatch already held, so the risk it carries is
 // reach: a new read that answers more than the read it stands beside, or an old read that
 // quietly answers something else. Each sub-test holds one half of that.
-func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.ApiRouteForTest) {
+func theStoreAddsNoReachAndNoReadChangesShape(t *testing.T, inventory routeInventory) {
 	t.Run("the person read admits a person and nobody else", personReadReach)
-	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, served) })
+	t.Run("a declared shape is not an authorization", func(t *testing.T) { threeBadRequests(t, inventory) })
 	t.Run("a build that cannot address the new kinds reads what it read before", olderBuildReadsTheGraph)
 	t.Run("an ask's followers who never commented read the same before and after the backfill", followersAcrossTheBackfill)
 }
@@ -237,17 +236,18 @@ func routesBeforeThisChild(t *testing.T, table []core.ApiRouteForTest) []core.Ap
 	return rows
 }
 
-func threeBadRequests(t *testing.T, table []core.ApiRouteForTest) {
+func threeBadRequests(t *testing.T, inventory routeInventory) {
 	issuer := apitest.NewServiceTokenIssuer(t)
 	broker := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		DashboardAssets:          testserver.HoldingSourceMap(apitest.StoredSourceMapName),
 		CiStamps:                 testserver.StampedCIStamps{},
 		Oidc:                     issuer.Verifier(t),
 		ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
+		Register:                 inventory.register,
 	})
 	reader := issuer.MintAs(t, apitest.ProjectRepositoryReader)
 	handler, served := broker.Handler, broker.Served
-	rows := routesBeforeThisChild(t, table)
+	rows := routesBeforeThisChild(t, inventory.routes)
 
 	for _, route := range rows {
 		if route.Caller.Kind == routing.CallerNone {
@@ -875,7 +875,7 @@ func seedTwoProjects(t *testing.T, broker *testserver.BrokerTokenRig) crossProje
 		map[string]string{"state": "stopped"}, "alice"); stopped.Code != http.StatusOK {
 		t.Fatalf("stop the seeded command-bar run: status=%d body=%s", stopped.Code, stopped.Body.String())
 	}
-	seedGoingPlan(t, database, owned.goingRun, owned.issue)
+	callerfixture.SeedGoingPlan(t, database, owned.goingRun, owned.issue)
 	checks := apitest.DecodeBody[model.NearCopyChecksPage](t, apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/near-copy-checks?project=TEST", nil, "alice"))
 	if len(checks.Checks) == 0 {
