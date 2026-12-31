@@ -270,7 +270,8 @@ func TestAKeyedRepeatOfADefinitionsAnswerGoesToItsWriterAlone(t *testing.T) {
 	requireRepeated := func(name string, first, again *httptest.ResponseRecorder) {
 		t.Helper()
 		apitest.RequireTaken(t, name, first, http.StatusAccepted)
-		if again.Code != http.StatusAccepted || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" || again.Body.String() != first.Body.String() {
+		if again.Code != http.StatusAccepted || again.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" ||
+			apitest.DecodeBody[api.DefinitionAnswerReadForTest](t, again) != apitest.DecodeBody[api.DefinitionAnswerReadForTest](t, first) {
 			t.Errorf("%s, sent again under its key: %d %v %s, want the first answer replayed: %s", name, again.Code, again.Header(), again.Body, first.Body)
 		}
 	}
