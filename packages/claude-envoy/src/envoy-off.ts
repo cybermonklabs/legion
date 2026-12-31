@@ -42,8 +42,10 @@ export function inboundOffChannelSession(options: {
 export async function serveEnvoyOff(
   serverInfo: { readonly name: string; readonly version: string },
   refusal: string,
+  initialized: () => void,
 ): Promise<void> {
   const server = new Server(serverInfo, { capabilities: { tools: {} } })
+  server.oninitialized = initialized
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [] }))
   server.setRequestHandler(CallToolRequestSchema, async () => {
     throw new Error(refusal)

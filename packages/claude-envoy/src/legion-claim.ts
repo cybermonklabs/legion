@@ -57,11 +57,23 @@ export function logLegion(line: string): void {
   process.stderr.write(`[legion] ${line}\n`)
 }
 
-export function paneEnd(): () => void {
+/**
+ * Ends the program that started this server, and no other. The parent read here is that program only if
+ * it still ran then, which its answer to the server shows: another process may have taken the server over.
+ */
+export function paneEnd(): { readonly end: () => void; readonly answered: () => void } {
   const pid = process.ppid
-  const started = pid > 1 ? processStarted(pid) : undefined
-  return () => {
-    if (started === undefined || !endProcess({ pid, started })) process.kill(process.pid, "SIGTERM")
+  const started = processStarted(pid)
+  const answer = Promise.withResolvers<void>()
+  return {
+    end: () => {
+      void answer.promise.then(() => {
+        if (started === undefined || !endProcess({ pid, started })) {
+          process.kill(process.pid, "SIGTERM")
+        }
+      })
+    },
+    answered: answer.resolve,
   }
 }
 

@@ -3,7 +3,7 @@ body: |-
   When a Legion worker on Claude Code cannot take its claim, the plugin's Envoy server ends Claude Code, so that the daemon starts it again.
   It sent that signal to its parent process of that moment.
   When Claude Code had already ended, the parent was the process that had taken the server over, which in a pod can be the one that runs the role.
-  The server now remembers Claude Code when it starts, and signals only that process. When it is gone, the server ends itself.
+  The server now remembers its parent when it starts, and signals that process only after Claude Code has answered the server, which shows that the parent is Claude Code. When Claude Code is gone, the server ends itself.
 time: 2026-12-31T03:59:17Z
 custom:
     Issue: INFRA-8609

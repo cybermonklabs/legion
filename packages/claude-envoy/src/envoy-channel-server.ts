@@ -4872,7 +4872,7 @@ function pluginStateDirectory(): string {
 }
 
 export async function runEnvoyChannelServer(): Promise<void> {
-  const endPane = paneEnd()
+  const { end: endPane, answered: paneAnswered } = paneEnd()
   const directory = projectDirectory()
   const pane = await legionPane(process.env)
   let stopping = false
@@ -4932,7 +4932,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     if (pane !== undefined) {
       stopPane(`a Legion pane needs Envoy for its task; ${refusal}`, paneServer)
     }
-    await serveEnvoyOff(MCP_SERVER_INFO, refusal)
+    await serveEnvoyOff(MCP_SERVER_INFO, refusal, paneAnswered)
     return
   }
   const identity = new SessionIdentity(
@@ -5128,6 +5128,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
     }
     void session.shutdown().finally(stopped.resolve)
   }
+  server.oninitialized = paneAnswered
   process.stdin.once("end", stop)
   process.once("SIGTERM", stop)
   process.once("SIGINT", stop)
