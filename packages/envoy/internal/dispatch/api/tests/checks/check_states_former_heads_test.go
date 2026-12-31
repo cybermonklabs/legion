@@ -485,7 +485,7 @@ func TestAFormerHeadOfAnOpenPullRequestKeepsItsStates(t *testing.T) {
 		}
 		wantPublishedIsComputed(t, "the tester's fail of k2 at H1", rig, "k2", apitest.EachHeadH1)
 
-		if retracted := apitest.RetractAsPerson(t, rig.Handler, fail, "The run was against the wrong build."); retracted.Code != 201 {
+		if retracted := apitest.RetractAsPerson(t, rig.Handler, fail, "The run was against the wrong build."); retracted.Code != 200 {
 			t.Fatalf("retract the tester's fail: status=%d body=%s", retracted.Code, retracted.Body.String())
 		}
 		apitest.WantEvents(t, "the tester's fail retracted", testserver.SettleOwed(t, rig), apitest.StateWant{Check: "k2", Head: apitest.EachHeadH1, State: "yes", Reason: ""})

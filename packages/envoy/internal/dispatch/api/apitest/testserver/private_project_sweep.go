@@ -26,7 +26,7 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 	}
 	record := func(what, issue string) string {
 		t.Helper()
-		response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
+		response := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", apitest.ResultBody("k1", "pass", apitest.NewHeadCommit, nil))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
 		}

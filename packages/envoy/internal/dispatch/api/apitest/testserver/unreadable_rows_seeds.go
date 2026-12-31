@@ -125,7 +125,7 @@ func (s *UnreadableRowSeeds) answeredAsk(words string) apitest.UnreadableRowSeed
 func (s *UnreadableRowSeeds) retractedResult(onChild bool) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
 		id, _ := s.Result(onChild)(t, place)
-		apitest.RequireTaken(t, "retract the result "+id, apitest.RetractAsSession(t, s.Rig.Handler, id, apitest.BrokerTestSession, apitest.UnreadableRowRetract), http.StatusCreated)
+		apitest.RequireTaken(t, "retract the result "+id, apitest.RetractAsSession(t, s.Rig.Handler, id, apitest.BrokerTestSession, apitest.UnreadableRowRetract), http.StatusOK)
 		return id, ""
 	}
 }

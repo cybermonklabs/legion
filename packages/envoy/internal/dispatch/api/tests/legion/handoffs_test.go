@@ -143,7 +143,7 @@ func TestHandoffBodyReadsBackExactlyAsWritten(t *testing.T) {
 }
 
 // The body cap is contracts.DispatchHandoffBodyMax bytes: a body of exactly that many is
-// recorded, one byte more is 413 CAP_EXCEEDED naming the cap, and so is a request far past it.
+// recorded, one byte more is 413 REQUEST_TOO_LARGE naming the cap, and so is a request far past it.
 func TestHandoffBodyCapIsEnforcedInBytes(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
@@ -158,9 +158,9 @@ func TestHandoffBodyCapIsEnforcedInBytes(t *testing.T) {
 		"past the request cap": `{"a":"` + strings.Repeat("<", 2*contracts.DispatchHandoffBodyMax) + `"}`,
 	} {
 		response := apitest.PostHandoff(t, handler, issue.Key, "review", body)
-		if response.Code != http.StatusRequestEntityTooLarge || apitest.ResponseCode(t, response) != "CAP_EXCEEDED" ||
+		if response.Code != http.StatusRequestEntityTooLarge || apitest.ResponseCode(t, response) != "REQUEST_TOO_LARGE" ||
 			!strings.Contains(response.Body.String(), fmt.Sprint(contracts.DispatchHandoffBodyMax)) {
-			t.Fatalf("%s: status=%d body=%.300s, want 413 CAP_EXCEEDED naming the cap", name, response.Code, response.Body.String())
+			t.Fatalf("%s: status=%d body=%.300s, want 413 REQUEST_TOO_LARGE naming the cap", name, response.Code, response.Body.String())
 		}
 	}
 	if latest := apitest.DecodeBody[model.Handoff](t, apitest.SessionRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/handoffs/review/latest", nil)); latest.Version != 1 {
@@ -206,7 +206,7 @@ func TestHandoffWriteRefusals(t *testing.T) {
 			http.StatusForbidden, "HANDOFF_FORBIDDEN",
 		},
 		"an issue that does not exist": {
-			apitest.PostHandoff(t, handler, "TEST-999", "implement", `{}`), http.StatusNotFound, "NOT_FOUND",
+			apitest.PostHandoff(t, handler, "TEST-999", "implement", `{}`), http.StatusNotFound, "ISSUE_NOT_FOUND",
 		},
 	} {
 		if tc.response.Code != tc.status || apitest.ResponseCode(t, tc.response) != tc.code {

@@ -225,7 +225,9 @@ func negativeControlRoutes(handler http.Handler, issueKey string) []negativeCont
 	return []negativeControlRoute{
 		{prefix: "POST /api/v1/issues/{key}/results: ", status: http.StatusCreated, stores: true, codeName: apicode.Code.V1Name,
 			send: func(t *testing.T, body map[string]any) *httptest.ResponseRecorder {
-				return testserver.RecordResult(t, handler, issueKey, body)
+				testserver.HoldRole(t, handler, issueKey, "implementer", "ses-implementer")
+				body["actor"] = map[string]any{"kind": "session", "id": "ses-implementer"}
+				return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/results", body)
 			}},
 		{prefix: "POST /api/v1/issues/{key}/results/dry-run: ", status: http.StatusOK, stores: false, codeName: apicode.Code.V1Name,
 			send: post("/api/v1/issues/" + issueKey + "/results/dry-run")},

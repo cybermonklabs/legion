@@ -114,7 +114,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 		"a result at the head under words that moved", model.CommitAtBasis, true, false, "older")
 	currencyIs(t, read, "k1", first.Result.ID,
 		"a result at another commit under words that moved", model.CommitOtherCommit, true, false, "older")
-	if response := apitest.RetractAsPerson(t, handler, moved.Result.ID, "The run was against the wrong branch."); response.Code != http.StatusCreated {
+	if response := apitest.RetractAsPerson(t, handler, moved.Result.ID, "The run was against the wrong branch."); response.Code != http.StatusOK {
 		t.Fatalf("retract %s: status=%d body=%s", moved.Result.ID, response.Code, response.Body.String())
 	}
 	currencyIs(t, readRawResults(t, handler, issue.Key, core.NoCommitNamedForTest), "k1", moved.Result.ID,
@@ -126,7 +126,7 @@ func TestEachResultAnswersTheCurrencyOfTheClientBeforeTheResultsContract(t *test
 	retractedAtHead := apitest.DecodeBody[apitest.RecordedResult](t, testserver.RecordResult(t, handler, issue.Key,
 		apitest.ResultBody("k3", "pass", apitest.NewHeadCommit, nil)))
 	for _, id := range []string{retractedAtHead.Result.ID, first.Result.ID} {
-		if response := apitest.RetractAsPerson(t, handler, id, "The run was against the wrong branch."); response.Code != http.StatusCreated {
+		if response := apitest.RetractAsPerson(t, handler, id, "The run was against the wrong branch."); response.Code != http.StatusOK {
 			t.Fatalf("retract %s: status=%d body=%s", id, response.Code, response.Body.String())
 		}
 	}

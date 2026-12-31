@@ -20,7 +20,7 @@ import (
 func RecordResultAsSession(t *testing.T, handler http.Handler, issue, session string, body map[string]any) displaymodel.CheckResult {
 	t.Helper()
 	body["actor"] = map[string]any{"kind": "session", "id": session}
-	response := BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+	response := BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s as %s: status=%d body=%s", issue, session, response.Code, response.Body.String())
 	}
@@ -29,15 +29,15 @@ func RecordResultAsSession(t *testing.T, handler http.Handler, issue, session st
 
 func RetractAsSession(t *testing.T, handler http.Handler, resultID, session, reason string) *httptest.ResponseRecorder {
 	t.Helper()
-	return BearerRequest(t, handler, http.MethodPost, "/api/v1/results/"+resultID+"/retract", map[string]any{
-		"actor": map[string]any{"kind": "session", "id": session}, "reason": reason,
+	return BearerRequest(t, handler, http.MethodPut, "/api/v2/results/"+resultID+"/state", map[string]any{
+		"state": "retracted", "actor": map[string]any{"kind": "session", "id": session}, "reason": reason,
 	})
 }
 
 func RetractAsPerson(t *testing.T, handler http.Handler, resultID, reason string) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/results/"+resultID+"/retract",
-		map[string]any{"reason": reason}, "alice")
+	return DispatchRequest(t, handler, http.MethodPut, "/api/v2/results/"+resultID+"/state",
+		map[string]any{"state": "retracted", "reason": reason}, "alice")
 }
 
 func StoredRetraction(t *testing.T, database *store.Store, resultID string) (model.CheckResultRetraction, bool) {

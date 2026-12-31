@@ -19,7 +19,7 @@ func SupersessionBody(earlier, reason string) map[string]any {
 
 func RecordBranchResultAsPerson(t *testing.T, handler http.Handler, issue, person string, body map[string]any) displaymodel.CheckResult {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, person)
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, person)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record result as %s: %d %s", person, response.Code, response.Body.String())
 	}

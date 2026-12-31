@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,13 +44,14 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 
 	own := apitest.RecordResultAsSession(t, handler, parent.Key, "ses-recorder", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	byRecorder := apitest.RetractAsSession(t, handler, own.ID, "ses-recorder", "The run was against the wrong commit.")
-	if byRecorder.Code != http.StatusCreated {
+	if byRecorder.Code != http.StatusOK {
 		t.Fatalf("the recording session retracts its own result: status=%d body=%s", byRecorder.Code, byRecorder.Body.String())
 	}
-	answered := apitest.DecodeBody[model.CheckResultRetraction](t, byRecorder)
-	if answered.ResultID != own.ID || answered.Reason != "The run was against the wrong commit." ||
-		answered.Session != "ses-recorder" || answered.Actor.ID != "ses-recorder" {
-		t.Fatalf("the retraction = %+v, want ses-recorder's against %s with its reason", answered, own.ID)
+	answered := apitest.DecodeBody[displaymodel.CheckResult](t, byRecorder)
+	stored, _ := apitest.StoredRetraction(t, database, own.ID)
+	if answered.ID != own.ID || answered.Retracted == nil || answered.Retracted.Reason != "The run was against the wrong commit." ||
+		answered.Retracted.Actor.ID != "ses-recorder" || stored.Session != "ses-recorder" {
+		t.Fatalf("the retraction of %s = %+v, stored %+v, want ses-recorder's against %s with its reason", answered.ID, answered.Retracted, stored, own.ID)
 	}
 
 	fromChild := apitest.RecordResultAsSession(t, handler, child.Key, "ses-worker", apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1}))
@@ -58,18 +60,19 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	}
 	claimIssueFor(t, database, child.Key, "ses-claimant")
 	byClaimant := apitest.RetractAsSession(t, handler, fromChild.ID, "ses-claimant", "The tester ran the wrong suite.")
-	if byClaimant.Code != http.StatusCreated {
+	if byClaimant.Code != http.StatusOK {
 		t.Fatalf("the claimant of the recording issue retracts: status=%d body=%s", byClaimant.Code, byClaimant.Body.String())
 	}
 
 	third := apitest.RecordResultAsSession(t, handler, parent.Key, "ses-worker", apitest.ResultBody("k1", "pass", apitest.MergeCommit, nil))
 	byPerson := apitest.RetractAsPerson(t, handler, third.ID, "The check's words were misread.")
-	if byPerson.Code != http.StatusCreated {
+	if byPerson.Code != http.StatusOK {
 		t.Fatalf("a person retracts: status=%d body=%s", byPerson.Code, byPerson.Body.String())
 	}
-	person := apitest.DecodeBody[model.CheckResultRetraction](t, byPerson)
-	if person.Session != "" || person.Actor.Kind != "user" || person.Actor.ID != "alice" {
-		t.Fatalf("a person's retraction = %+v, want alice and no session", person)
+	person := apitest.DecodeBody[displaymodel.CheckResult](t, byPerson).Retracted
+	stored, _ = apitest.StoredRetraction(t, database, third.ID)
+	if person == nil || stored.Session != "" || person.Actor.Kind != "user" || person.Actor.ID != "alice" {
+		t.Fatalf("a person's retraction = %+v, stored %+v, want alice and no session", person, stored)
 	}
 
 	for _, id := range []string{own.ID, fromChild.ID, third.ID} {
@@ -118,7 +121,9 @@ func TestResultIsRetractedByItsRecorderByTheClaimantAndByAPerson(t *testing.T) {
 	}{
 		{"the recording session on /api/v2", hidden.ID, retractOnV2("ses-recorder")},
 		{"the claimant on /api/v1", claimed.ID, func(resultID string) *httptest.ResponseRecorder {
-			return apitest.RetractAsSession(t, handler, resultID, "ses-claimant", "The tester ran the wrong suite.")
+			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/results/"+resultID+"/retract", map[string]any{
+				"actor": map[string]any{"kind": "session", "id": "ses-claimant"}, "reason": "The tester ran the wrong suite.",
+			})
 		}},
 		{"the claimant on /api/v2", claimed.ID, retractOnV2("ses-claimant")},
 	} {
@@ -171,7 +176,7 @@ func TestResultRetractionRefusesEveryOtherCallerAndASecondRetraction(t *testing.
 		t.Fatalf("an id no result has: status=%d body=%s", missing.Code, missing.Body.String())
 	}
 
-	if first := apitest.RetractAsSession(t, handler, result.ID, "ses-recorder", "The suite was stale."); first.Code != http.StatusCreated {
+	if first := apitest.RetractAsSession(t, handler, result.ID, "ses-recorder", "The suite was stale."); first.Code != http.StatusOK {
 		t.Fatalf("the recording session retracts: status=%d body=%s", first.Code, first.Body.String())
 	}
 	second := apitest.RetractAsPerson(t, handler, result.ID, "Retracting it again.")
@@ -230,11 +235,11 @@ func TestResultRetractionIsTakenOnAClosedIssueAndForAnAfterMergeCheck(t *testing
 	afterMerge := apitest.RecordResultAsSession(t, handler, issue.Key, "ses-recorder", apitest.ResultBody("k2", "pass", apitest.MergeCommit, nil))
 
 	first := apitest.RetractAsPerson(t, handler, beforeMerge.ID, "The run never touched the server.")
-	if first.Code != http.StatusCreated {
+	if first.Code != http.StatusOK {
 		t.Fatalf("retract a before_merge result on a closed issue: status=%d body=%s", first.Code, first.Body.String())
 	}
 	second := apitest.RetractAsPerson(t, handler, afterMerge.ID, "Production answered at another commit.")
-	if second.Code != http.StatusCreated {
+	if second.Code != http.StatusOK {
 		t.Fatalf("retract an after_merge result on a closed issue: status=%d body=%s", second.Code, second.Body.String())
 	}
 	if events := apitest.RetractionEventsOn(t, database, issue.Key); events != 2 {
@@ -278,18 +283,18 @@ func TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict(t 
 	for range 2 {
 		answer := testwait.Receive(t, "a retraction to answer once the lock was released", answers)
 		switch code, _ := testserver.RefusalOf(t, answer); {
-		case answer.Code == http.StatusCreated:
-			codes["201"]++
+		case answer.Code == http.StatusOK:
+			codes["200"]++
 		case answer.Code == http.StatusConflict && code == "RESULT_RETRACTED":
 			codes["409 RESULT_RETRACTED"]++
 		default:
-			t.Fatalf("a raced retraction: status=%d body=%s, want 201 or 409 RESULT_RETRACTED: the route read "+
+			t.Fatalf("a raced retraction: status=%d body=%s, want 200 or 409 RESULT_RETRACTED: the route read "+
 				"whether a retraction stands before it held the check issue's owner lock (store.LockOwner)",
 				answer.Code, answer.Body.String())
 		}
 	}
-	if codes["201"] != 1 || codes["409 RESULT_RETRACTED"] != 1 {
-		t.Fatalf("the raced retractions answered %v, want one 201 and one 409 RESULT_RETRACTED", codes)
+	if codes["200"] != 1 || codes["409 RESULT_RETRACTED"] != 1 {
+		t.Fatalf("the raced retractions answered %v, want one 200 and one 409 RESULT_RETRACTED", codes)
 	}
 	if _, stands := apitest.StoredRetraction(t, database, result.ID); !stands {
 		t.Fatalf("result %s carries no retraction row", result.ID)

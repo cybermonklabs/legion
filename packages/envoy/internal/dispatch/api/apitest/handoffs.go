@@ -12,8 +12,8 @@ import (
 
 func PostHandoff(t *testing.T, handler http.Handler, issueKey, phase, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	return SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/handoffs/"+phase, map[string]any{
-		"actor": SessionActor(), "body": body,
+	return SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/handoffs", map[string]any{
+		"phase": phase, "actor": SessionActor(), "body": body,
 	})
 }
 

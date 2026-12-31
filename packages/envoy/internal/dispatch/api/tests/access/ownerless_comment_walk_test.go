@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -628,14 +629,14 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 			return created, created.PublishedAt != nil
 		})
 	}
-	answers := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v1/agents/"+apitest.TourRecipient+"/answers", nil, "alice")
-	requireNoOwnerlessText(t, "GET /api/v1/agents/"+apitest.TourRecipient+"/answers", answers)
-	listed := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answers)
+	answers := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/agents/"+apitest.TourRecipient+"/answers", nil, "alice")
+	requireNoOwnerlessText(t, "GET /api/v2/agents/"+apitest.TourRecipient+"/answers", answers)
+	listed := apitest.DecodeBody[conversations.SessionAnswersV2ForTest](t, answers)
 	at := slices.IndexFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool {
 		return item.ID == walk.post || item.ID == walk.reply
 	})
 	if answers.Code != http.StatusOK || at >= 0 {
-		t.Errorf("GET /api/v1/agents/%s/answers: status=%d, the ownerless thread at item %d, want 200 listing neither %s nor %s: %.3000s",
+		t.Errorf("GET /api/v2/agents/%s/answers: status=%d, the ownerless thread at item %d, want 200 listing neither %s nor %s: %.3000s",
 			apitest.TourRecipient, answers.Code, at, walk.post, walk.reply, answers.Body.String())
 	}
 	for _, control := range walk.thread.controls {
@@ -643,7 +644,7 @@ func (walk *ownerlessWalk) listAnswers(t *testing.T) {
 			encoded, err := json.Marshal(item)
 			return item.ID == control.id && err == nil && strings.Contains(string(encoded), control.marker)
 		}) {
-			t.Errorf("GET /api/v1/agents/%s/answers lists no item of %s %s, which mentions the session: %.3000s",
+			t.Errorf("GET /api/v2/agents/%s/answers lists no item of %s %s, which mentions the session: %.3000s",
 				apitest.TourRecipient, control.name, control.id, answers.Body.String())
 		}
 	}

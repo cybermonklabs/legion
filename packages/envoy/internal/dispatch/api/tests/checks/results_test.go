@@ -167,7 +167,7 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{
 		"role": role, "actor": map[string]any{"kind": "session", "id": session},
 	})
-	recorded := apitest.BearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	recorded := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body)
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result naming %s: status=%d body=%s", role, recorded.Code, recorded.Body.String())
 	}
@@ -181,7 +181,7 @@ func TestAResultFromASessionThatHoldsARoleWithADigitIsRecorded(t *testing.T) {
 	}
 
 	body["role"] = "Qa"
-	refused := apitest.BearerRequest(t, handler, http.MethodPost, owner+"/results", body)
+	refused := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body)
 	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
 		t.Fatalf("record a result naming Qa: status=%d body=%s, want 400 RESULT_INPUT", refused.Code, refused.Body.String())
 	}
@@ -2593,7 +2593,7 @@ func TestARetractedPassDoesNotStand(t *testing.T) {
 	}
 
 	reason := "The run was against the wrong branch."
-	if retracted := apitest.RetractAsPerson(t, handler, pass.Result.ID, reason); retracted.Code != http.StatusCreated {
+	if retracted := apitest.RetractAsPerson(t, handler, pass.Result.ID, reason); retracted.Code != http.StatusOK {
 		t.Fatalf("retract the pass: status=%d body=%s", retracted.Code, retracted.Body.String())
 	}
 

@@ -39,10 +39,10 @@ func recordAs(t *testing.T, handler http.Handler, issue, session string, body ma
 	t.Helper()
 	var response *httptest.ResponseRecorder
 	if session == "" {
-		response = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body, "alice")
+		response = apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body, "alice")
 	} else {
 		body["actor"] = map[string]any{"kind": "session", "id": session}
-		response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results", body)
+		response = apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results", body)
 	}
 	if response.Code != http.StatusCreated {
 		t.Fatalf("record a result on %s as %q: status=%d body=%s", issue, session, response.Code, response.Body.String())
@@ -180,7 +180,7 @@ func TestTheDryRunPrintsTheRoleTheSessionHolds(t *testing.T) {
 	} {
 		body := named("k1", "pass", apitest.HeadCommit, "implementer")
 		body["actor"] = map[string]any{"kind": "session", "id": each.session}
-		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", body)
+		response := apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", body)
 		if response.Code != http.StatusOK {
 			t.Fatalf("the dry run as %s: status=%d body=%s", each.session, response.Code, response.Body.String())
 		}
@@ -331,19 +331,19 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	}
 	dry := unnamed("k1", "pass", apitest.HeadCommit)
 	dry["actor"] = map[string]any{"kind": "session", "id": apitest.BrokerTestSession}
-	dryRun := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", dry)
+	dryRun := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", dry)
 	apitest.RequireTaken(t, "the unproven dry run", dryRun, http.StatusOK)
 	if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, dryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Fatalf("the unproven dry run printed %q, want %q", line, noRoleLine)
 	}
 
-	staleDryRun := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results/dry-run", token, unnamed("k1", "pass", apitest.HeadCommit)))
+	staleDryRun := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/results/dry-run", token, unnamed("k1", "pass", apitest.HeadCommit)))
 	apitest.RequireTaken(t, "preview with only a shared-token holder", staleDryRun, http.StatusOK)
 	if line := apitest.DecodeBody[issues.CheckResultDryRunForTest](t, staleDryRun).Line; !strings.Contains(line, noRoleLine) {
 		t.Errorf("the stale-holder dry run printed %q, want %q", line, noRoleLine)
 	}
 
-	stale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))
+	stale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))
 	apitest.RequireTaken(t, "the tester records with only a shared-token holder", stale, http.StatusCreated)
 	staleAnswer := apitest.DecodeBody[roleAnswer](t, stale)
 	if staleAnswer.Result.Role != "" || staleAnswer.Result.Session != apitest.BrokerTestSession {
@@ -352,7 +352,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	if !strings.Contains(staleAnswer.RoleNotice, "daemon must republish "+issue) {
 		t.Errorf("role notice %q does not tell the daemon to republish %s", staleAnswer.RoleNotice, issue)
 	}
-	namedStale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, named("k1", "pass", apitest.HeadCommit, "tester")))
+	namedStale := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", token, named("k1", "pass", apitest.HeadCommit, "tester")))
 	apitest.RequireTaken(t, "the tester names the role from an unproven publication", namedStale, http.StatusCreated)
 	if answer := apitest.DecodeBody[roleAnswer](t, namedStale); answer.Result.Role != "" || answer.RoleNotTaken != "tester" ||
 		!strings.Contains(answer.RoleNotice, "daemon must republish "+issue) || strings.Contains(answer.RoleNotice, "the session holds") {
@@ -360,7 +360,7 @@ func TestAProvenSessionsProjectTakesARoleOnlyFromACredentialThatProvesTheSession
 	}
 	rig.PublishRoles(t, issue, issues.IssueRoleHolderForTest{Role: "tester", Session: apitest.BrokerTestSession})
 
-	proven := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))
+	proven := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", token, unnamed("k1", "pass", apitest.HeadCommit)))
 	apitest.RequireTaken(t, "the tester's broker token records", proven, http.StatusCreated)
 	if answer := apitest.DecodeBody[roleAnswer](t, proven); answer.Result.Role != "tester" || answer.Result.Session != apitest.BrokerTestSession || answer.RoleNotice != "" {
 		t.Fatalf("the tester's own broker token = %+v, want role tester as %s and no notice", answer, apitest.BrokerTestSession)

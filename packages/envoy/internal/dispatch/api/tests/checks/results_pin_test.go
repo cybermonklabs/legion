@@ -57,7 +57,7 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 			check := ref + row.suffix
 			body := apitest.ResultBody(check, "pass", apitest.HeadCommit, nil)
 			before, _ := readRows(t)
-			preview := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results/dry-run", body, "alice")
+			preview := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results/dry-run", body, "alice")
 			if row.accepted {
 				if preview.Code != http.StatusOK {
 					t.Errorf("preview %s: status=%d body=%s, want 200", check, preview.Code, preview.Body)
@@ -70,7 +70,7 @@ func TestAResultPinMustNameTheChecksCurrentWords(t *testing.T) {
 				t.Errorf("preview %s changed the row count from %d to %d", check, before, count)
 			}
 
-			written := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", body, "alice")
+			written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body, "alice")
 			count, version := readRows(t)
 			if !row.accepted {
 				if code, message := testserver.RefusalOf(t, written); written.Code != http.StatusBadRequest ||
@@ -96,7 +96,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 	rewordedSibling := strings.Replace(siblingChecks, "A sibling check nobody reworded.", "A sibling check somebody reworded.", 1)
 	for _, tc := range []struct {
 		name, route, edit                  string
-		v2, unpinned, restore, personScope bool
+		v1, unpinned, restore, personScope bool
 		removeGrant, holdRefresh, noEdit   bool
 		lookupRefusal                      int
 	}{
@@ -104,13 +104,13 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 		{name: "preview with a current pin", route: "/results/dry-run", noEdit: true},
 		{name: "preview without a pin", route: "/results/dry-run", unpinned: true, noEdit: true},
 		{name: "preview with a missing commit", route: "/results/dry-run", noEdit: true, lookupRefusal: http.StatusBadRequest},
-		{name: "v2 write with a missing commit after grant removal", route: "/results", v2: true, removeGrant: true, noEdit: true, lookupRefusal: http.StatusBadRequest},
-		{name: "v2 preview with an unreadable linked repository", route: "/results/dry-run", v2: true, noEdit: true, lookupRefusal: http.StatusBadGateway},
+		{name: "v2 write with a missing commit after grant removal", route: "/results", removeGrant: true, noEdit: true, lookupRefusal: http.StatusBadRequest},
+		{name: "v2 preview with an unreadable linked repository", route: "/results/dry-run", noEdit: true, lookupRefusal: http.StatusBadGateway},
 		{name: "write with stale pin", route: "/results"},
-		{name: "write with restored words", route: "/results", restore: true},
-		{name: "v2 write with restored words", route: "/results", v2: true, restore: true},
-		{name: "v2 preview after grant removal", route: "/results/dry-run", v2: true, removeGrant: true},
-		{name: "v2 write loses grant during refresh", route: "/results", v2: true, removeGrant: true, holdRefresh: true},
+		{name: "write with restored words", route: "/results", v1: true, restore: true},
+		{name: "v2 write with restored words", route: "/results", restore: true},
+		{name: "v2 preview after grant removal", route: "/results/dry-run", removeGrant: true},
+		{name: "v2 write loses grant during refresh", route: "/results", removeGrant: true, holdRefresh: true},
 		{name: "unpinned write with reworded check", route: "/results", unpinned: true},
 		{name: "unpinned retry after grant removal", route: "/results", unpinned: true, removeGrant: true},
 		{name: "first write with unchanged pinned words", route: "/results", edit: rewordedSibling},
@@ -187,9 +187,9 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 				testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, string(model.MemberRestricted), apitest.BrokerTestProject)
 				testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, string(model.MemberRestricted), apitest.PrivateTestProject)
 			}
-			api := "/api/v1"
-			if tc.v2 {
-				api = "/api/v2"
+			api := "/api/v2"
+			if tc.v1 {
+				api = "/api/v1"
 			}
 			path := api + "/issues/" + child + tc.route
 			ref := "k1"
@@ -293,7 +293,7 @@ func TestAResultWriteRechecksProjectAccessUnderOwnerLocks(t *testing.T) {
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Holds the check", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+parent, "verification.md", siblingChecks)
-	path := "/api/v1/issues/" + child + "/results"
+	path := "/api/v2/issues/" + child + "/results"
 	body := apitest.ResultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", apitest.HeadCommit, nil)
 	request := rig.Caller.Presenting(t, http.MethodPost, path, apitest.ScopedToken, body).
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
@@ -317,7 +317,7 @@ func TestAnUnpinnedResultDoesNotReportContentionAfterAccessLoss(t *testing.T) {
 	child := rig.Issue(t, apitest.BrokerTestProject, "Records a result on its parent's check", map[string]any{"parent": parent})
 	owner := "/api/v1/issues/" + parent
 	document := apitest.UploadDocument(t, rig.Handler, owner, "verification.md", siblingChecks).Artifact.ID
-	path := "/api/v1/issues/" + child + "/results"
+	path := "/api/v2/issues/" + child + "/results"
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil)
 	request := rig.Caller.Presenting(t, http.MethodPost, path, apitest.ScopedToken, body).
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
@@ -349,7 +349,7 @@ func TestAResultPinUsesFreshProjectGrantsOnInitialRead(t *testing.T) {
 	grantPath := "/api/v1/projects/" + apitest.PrivateTestProject + "/access/persons/" + apitest.SnapshotReader
 	apitest.RequireTaken(t, "grant access to the check's project", rig.AsPerson(t, http.MethodPut, grantPath, nil), http.StatusOK)
 
-	path := "/api/v1/issues/" + child + "/results/dry-run"
+	path := "/api/v2/issues/" + child + "/results/dry-run"
 	body := apitest.ResultBody("dispatch://"+parent+"/artifact/verification-md#b-k1@v1", "pass", apitest.HeadCommit, nil)
 	apitest.RequireTaken(t, "read the check while the grant exists", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, path, body, apitest.SnapshotReader), http.StatusOK)
 	request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, apitest.SnapshotReader).
@@ -423,7 +423,7 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-" + blockID + "@v2"
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recorded := apitest.StartResultRequest(handler, request)
 	retryAt := clock.awaitWait(t, recorded)
@@ -668,6 +668,7 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, DeferBlockIndexBlocks: blockBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Check words indexed in one pass", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
+	results := "/api/v2/issues/" + issue.Key + "/results"
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
 	large := siblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
 	apitest.UploadDocument(t, handler, owner, "verification.md", large)
@@ -677,14 +678,14 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 		t.Fatalf("block index stands at v%d, want it owed", *indexed)
 	}
 	stale := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
+	for _, path := range []string{results + "/dry-run", results} {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, apitest.ResultBody(stale, "pass", apitest.HeadCommit, nil), "alice")
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
 			t.Errorf("%s before reconciliation: status=%d body=%s, want 400 UNKNOWN_CHECK", path, response.Code, response.Body)
 		}
 	}
 	current := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v4"
-	for _, path := range []string{owner + "/results/dry-run", owner + "/results"} {
+	for _, path := range []string{results + "/dry-run", results} {
 		request := apitest.NewDispatchRequest(t, http.MethodPost, path, apitest.ResultBody(current, "pass", apitest.HeadCommit, nil), "alice").
 			WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 		done := apitest.StartResultRequest(handler, request)
@@ -703,7 +704,7 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 
 	for _, pin := range []int{2, 3, 4} {
 		ref := fmt.Sprintf("dispatch://%s/artifact/verification-md#b-k1@v%d", issue.Key, pin)
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, results, apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
 		if response.Code != http.StatusCreated {
 			t.Errorf("write %s: status=%d body=%s, want 201", ref, response.Code, response.Body)
 			continue
@@ -715,7 +716,7 @@ func TestAResultPinCanNameCurrentWordsAcrossADeferredIndexPass(t *testing.T) {
 	retyped := ":::requirement{#k1}\nA requirement now holds this ID.\n:::\n\n" + strings.Repeat("- A list item.\n", blockBound)
 	apitest.UploadDocument(t, handler, owner, "verification.md", retyped)
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v5"
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results/dry-run", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, results+"/dry-run", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
 	if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "UNKNOWN_CHECK" {
 		t.Errorf("preview a requirement before the index catches up: status=%d body=%s, want 400 UNKNOWN_CHECK", response.Code, response.Body)
 	}
@@ -730,7 +731,7 @@ func TestAResultPinStillMatchesAfterOnlyTheChecksBranchesChange(t *testing.T) {
 	apitest.UploadDocument(t, handler, owner, "verification.md",
 		strings.Replace(siblingChecks, `surface="cli"`, `surface="cli"`+wordsMovedBranch, 1))
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("write %s after a branch-only edit: status=%d body=%s, want 201", ref, response.Code, response.Body)
 	}

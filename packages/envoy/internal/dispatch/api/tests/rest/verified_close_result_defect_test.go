@@ -63,7 +63,7 @@ func TestVerifiedCloseRecognizesOnlyAnExactLateCheckResultAsAPlanDefect(t *testi
 				}
 			}
 			if tc.retract {
-				apitest.WantStatus(t, "retract the exact late failure", apitest.RetractAsPerson(t, rig.Handler, late.ID, "The stand-in was pointed at the wrong document."), http.StatusCreated)
+				apitest.WantStatus(t, "retract the exact late failure", apitest.RetractAsPerson(t, rig.Handler, late.ID, "The stand-in was pointed at the wrong document."), http.StatusOK)
 			}
 			apitest.WantStatus(t, "a person reopens the same issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
 				map[string]any{"status": "todo"}, "alice"), http.StatusOK)

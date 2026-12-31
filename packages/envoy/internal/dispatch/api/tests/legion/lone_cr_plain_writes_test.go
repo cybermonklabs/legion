@@ -89,7 +89,7 @@ func TestPlainFieldWritesStoreLineFeeds(t *testing.T) {
 				"state": "retracted", "reason": sent,
 			}, "alice")
 		}
-		return apitest.RetractAsPerson(t, handler, id, sent)
+		return apitest.DispatchRequest(t, handler, http.MethodPost, prefix+"/results/"+id+"/retract", map[string]any{"reason": sent}, "alice")
 	}
 	priorityAttribute := func(t *testing.T, id, name string) string {
 		t.Helper()

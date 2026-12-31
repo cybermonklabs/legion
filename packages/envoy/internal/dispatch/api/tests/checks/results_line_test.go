@@ -315,7 +315,7 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESK", "Line", "A spec\n")
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.TwoChecks)
-	target := "/api/v1/issues/" + issue.Key + "/results/dry-run"
+	target := "/api/v2/issues/" + issue.Key + "/results/dry-run"
 	body := apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{
 		"run":              "go test ./... # RESK-1",
 		"observed":         "RESK-1's open-items v14 lists every row.",
