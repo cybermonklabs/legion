@@ -10,8 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -22,9 +25,9 @@ var (
 	offered = Rules{Offer: Offered}
 )
 
-func fixture(t *testing.T) Store {
+func fixture(t *testing.T, params ...string) Store {
 	t.Helper()
-	dsn := storetest.URL(t)
+	dsn := storetest.URL(t, params...)
 	parsed, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("the test database's URL does not parse")
@@ -668,6 +671,46 @@ func shownPlace(place *int64) string {
 	return strconv.FormatInt(*place, 10)
 }
 
+func inAZoneWhoseSummerTimeEndedTenDaysAgo(t *testing.T, s Store) Store {
+	t.Helper()
+	dayWithoutLeapDay := func(ago time.Duration) int {
+		at := time.Now().Add(-ago)
+		return time.Date(2001, at.Month(), min(at.Day(), 28), 0, 0, 0, 0, time.UTC).YearDay()
+	}
+	config := s.Pool.Config()
+	config.ConnConfig.RuntimeParams["timezone"] = fmt.Sprintf("WWW0SSS,J%d,J%d", dayWithoutLeapDay(120*24*time.Hour), dayWithoutLeapDay(10*24*time.Hour))
+	pool, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	there := Store{Pool: pool, Schema: s.Schema}
+	var longer bool
+	scan(t, there, &longer, `select now() - interval '33 days' = now() - interval '793 hours'`)
+	if !longer {
+		t.Fatal("33 days are 792 hours in this zone, so this run shows nothing")
+	}
+	return there
+}
+
+func TestAnOldPathLapsesAfterTheSameTimeInEachTimeZone(t *testing.T) {
+	const session = "example-session"
+	s := fixture(t)
+	link := connect(t, s, session, Legacy).Link
+	there := inAZoneWhoseSummerTimeEndedTenDaysAgo(t, s)
+	for span, want := range map[string]string{"791:30:00": string(Legacy), "792:30:00": StoredNone} {
+		away(t, s, session, span)
+		if got := read(t, there, session); got.Path != want {
+			t.Errorf("%s after its last use the path is read as %q, want %q", span, got.Path, want)
+		}
+		if got, err := there.Stored(t.Context(), offered, Login{Session: session}); err != nil || got.Path != want {
+			t.Errorf("%s after its last use the path is told as %q (%v), want %q", span, got.Path, err, want)
+		}
+	}
+	away(t, s, session, "792:30:00")
+	refuseExactly(t, there, offered, forANewLink(session, Legacy, link), RefusedNoPath)
+}
+
 func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	s := fixture(t)
 	for session, path := range map[string]Path{"example-lapsed": Legacy, "example-live": Legacy, "example-native": Native} {
@@ -683,6 +726,19 @@ func TestTheSweepLeavesEveryPathThatCounts(t *testing.T) {
 	scan(t, s, &left, `select array_agg(session order by session) from session_paths`)
 	if want := []string{"example-live", "example-native"}; !reflect.DeepEqual(left, want) {
 		t.Fatalf("the sweep left %v, want %v", left, want)
+	}
+}
+
+func TestTheSweepDeletesNoMoreAtATimeThanItAsksFor(t *testing.T) {
+	s := fixture(t, storetest.SubqueryAgainForEachRow...)
+	exec(t, s, `insert into session_paths (session, path, link, set_at, used_at)
+		select 'ses_' || n, 'legacy', n::text, now(), now() - interval '34 days' from generate_series(1, 1500) n`)
+	deleted := storetest.CountDeletes(t, s.Pool, "session_paths")
+	if err := s.Sweep(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	if each, want := deleted(), []int{1000, 500}; !reflect.DeepEqual(each, want) {
+		t.Fatalf("of 1500 paths that count as none the sweep deleted %v at a time, want %v", each, want)
 	}
 }
 
