@@ -611,11 +611,16 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 			"name": name, "precondition": apitest.UploadBaseNamed(t, handler, path, name), "content": markdown,
 		}, author)
 	}
+	restoreSeeding := pmdoc.CreateStagedForTest()
+	t.Cleanup(restoreSeeding)
 	targetPlan := ":::plan_task{#build role=\"implementer\"}\nBuild it.\n:::\n\n" +
 		":::requirement{#rule}\nThe build works.\n:::\n"
 	for _, issue := range []model.Issue{target, private} {
 		apitest.WantStatus(t, "publish the target plan", publish(issue, "plan.md", targetPlan, "alice"), http.StatusCreated)
 	}
+	apitest.WantStatus(t, "publish the plan that the current reader edits",
+		publish(source, "reader.md", ":::plan_task{#work role=\"implementer\"}\nUse the dependency.\n:::\n", "bob"), http.StatusCreated)
+	restoreSeeding()
 	apitest.SeedExec(t, database, "make the hidden project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 
 	task := func(role, attribute, value string) string {
@@ -628,7 +633,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	for _, need := range []string{block, whole, defaultTask} {
 		t.Run("reader refuses "+need, func(t *testing.T) {
 			apitest.ExpectRefusal(t, "the current reader cannot introduce a qualified need",
-				publish(source, "plan.md", task(authored, "needs", need), "bob"),
+				publish(source, "reader.md", task(authored, "needs", need), "bob"),
 				http.StatusBadRequest, "INVALID_MARKDOWN", "cannot introduce")
 		})
 	}
