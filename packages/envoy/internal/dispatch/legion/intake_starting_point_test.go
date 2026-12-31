@@ -2,7 +2,6 @@ package legion
 
 import (
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,21 +11,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the line as cmd/dispatch's own handler writes it.
 func TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler(t *testing.T) {
 	logs := &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	logtest.SetDefault(t, logging.NewCloudHandler(logs))
 	daemon := newFakeDaemon(t, daemonState("INFRA", 15, planning("INFRA")))
 	database, setting := configured(t, daemon.URL)
 	if err := ReadWhole(t.Context(), database.Pool, setting, ReadReasonStart); err != nil {
 		t.Fatalf("read INFRA's daemon whole: %v", err)
 	}
-	line := logs.Lines(wholeReadLine)
-	if !strings.Contains(line, "stateSeq=15 ") {
-		t.Errorf("the whole read's line under Dispatch's text handler is %q, want it to name stateSeq=15", strings.TrimSpace(line))
+	if line := logs.Lines(wholeReadLine); !strings.Contains(line, `"stateSeq":15,`) {
+		t.Errorf("the whole read's line under Dispatch's handler is %q, want it to name stateSeq 15", strings.TrimSpace(line))
 	}
 }
 
