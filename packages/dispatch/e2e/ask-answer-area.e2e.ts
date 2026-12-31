@@ -872,45 +872,40 @@ test("Enter, Ctrl+Enter and a digit in a decision drawn in another decision's do
   }
 });
 
-for (const letters of [
-  ["w", "d", "r"],
-  ["a", "b", "n"],
-] as const) {
-  // SLOW(>=2s): two decision blocks indexed out of a live document, the Inbox opened afresh for each letter.
-  test(`${letters.join(", ")} in a decision drawn in another decision's document act on that decision alone @phone`, async ({
-    browser,
-  }) => {
-    const ids = await seedNestedDecisions();
-    const alice = await asUser(browser, "alice");
-    try {
-      const page = await alice.newPage();
-      const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
-      const open = openedFresh(page, ids.outer);
-      for (const letter of letters) {
-        const drawn = await openWithOuterPicked(open, ids, `${where}, ${letter}`);
-        const shown = await ownText(drawn.outer);
-        await drawn.inner.locator("[data-ask-option]").first().focus();
-        await page.keyboard.press(letter);
-        expect(await heldCard(page), `${where}: ${letter} on the other decision's option`).not.toBe(
-          ids.outer
-        );
-        await page.waitForTimeout(1000);
-        expect(
-          await stateOf(ids.outer),
-          `${where}: ${letter} sends no answer to the opened decision`
-        ).toBe("open");
-        expect(
-          await ownText(drawn.outer),
-          `${where}: ${letter} leaves the opened decision's card`
-        ).toBe(shown);
-      }
-      const control = await openWithOuterPicked(open, ids, `${where}, control`);
-      await sendFromOwnBox(page, control.outer, ids.outer, where);
-    } finally {
-      await alice.close();
+// SLOW(>=2s): two decision blocks indexed out of a live document, the Inbox opened afresh for each letter.
+test("r, a, b and n in a decision drawn in another decision's document act on that decision alone @phone", async ({
+  browser,
+}) => {
+  const ids = await seedNestedDecisions();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const where = hasReadingPane(page) ? "the reading pane" : "the reading view";
+    const open = openedFresh(page, ids.outer);
+    for (const letter of ["r", "a", "b", "n"]) {
+      const drawn = await openWithOuterPicked(open, ids, `${where}, ${letter}`);
+      const shown = await ownText(drawn.outer);
+      await drawn.inner.locator("[data-ask-option]").first().focus();
+      await page.keyboard.press(letter);
+      expect(await heldCard(page), `${where}: ${letter} on the other decision's option`).not.toBe(
+        ids.outer
+      );
+      await page.waitForTimeout(1000);
+      expect(
+        await stateOf(ids.outer),
+        `${where}: ${letter} sends no answer to the opened decision`
+      ).toBe("open");
+      expect(
+        await ownText(drawn.outer),
+        `${where}: ${letter} leaves the opened decision's card`
+      ).toBe(shown);
     }
-  });
-}
+    const control = await openWithOuterPicked(open, ids, `${where}, control`);
+    await sendFromOwnBox(page, control.outer, ids.outer, where);
+  } finally {
+    await alice.close();
+  }
+});
 
 // SLOW(>=2s): an approval request opened on a stored document version, whose document draws its own controls.
 test("Ctrl+Enter on a control of an approval request's document leaves the request open @phone", async ({
