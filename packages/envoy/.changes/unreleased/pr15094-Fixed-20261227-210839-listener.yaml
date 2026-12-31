@@ -23,6 +23,10 @@ body: |-
   first synced listing a listener no longer reads one as listing no private project, with
   `ENVOY_STREAMS_OPERATOR_MADE` set or not. The gauge `envoy_private_projects_absent` stays for
   dashboards that still read it and always reads 0.
+  `envoy-infra buckets create --empty-private-projects`, for a hub that no Dispatch serves, makes
+  `envoy_private_projects` where it is absent and writes a finished list that names no private
+  project with Dispatch's writer; it writes nothing in a bucket that already holds any message.
+  The single-node compose's `buckets` one-shot passes it, so its listener serves sessions as before.
 time: 2026-12-27T21:08:39Z
 custom:
     Issue: pr15094

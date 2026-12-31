@@ -2,13 +2,17 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "buckets",
-    srcs = ["buckets.go"],
+    srcs = [
+        "buckets.go",
+        "private_projects.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/buckets",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -22,6 +26,7 @@ go_test(
         "buckets_test.go",
         "create_test.go",
         "main_test.go",
+        "private_projects_test.go",
         "recreate_test.go",
         "restore_test.go",
     ],
