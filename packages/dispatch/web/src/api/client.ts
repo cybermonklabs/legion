@@ -86,7 +86,6 @@ import type {
   Agent,
   AgentPodRow,
   AgentStateRow,
-  AgentToken,
   ArtifactVersionContent,
   ArtifactVersionText,
   AskRewriteAnswer,
