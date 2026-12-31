@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -712,7 +713,7 @@ func newVerifySim(t *testing.T, processes int) *verifySim {
 
 func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOpens time.Duration) *verifySim {
 	t.Helper()
-	h := newVerifyHarness(t, verdictAppID)
+	h := newVerifyHarnessOn(t, verdictAppID, testnats.DirectURL(t))
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 	sim := &simClock{Fake: clocktest.New(harnessStart), running: map[*simBudget]bool{}, waiting: -1}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: h.github.serve})

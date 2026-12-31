@@ -41,8 +41,9 @@ const LegacyImage = "docker.io/library/nats:2.10@sha256:5498ba57b9471840be3d15b0
 var Images = []struct{ Name, Ref string }{{"scratch", Image}, {"hub", HubImage}}
 
 type ownServer struct {
-	once sync.Once
-	uri  string
+	once    sync.Once
+	started *Server
+	uri     string
 }
 
 var own = struct {
@@ -84,13 +85,35 @@ func URL(t testing.TB) string {
 		})
 	}
 	server.once.Do(func() {
-		_, address := StartConfig(t, ownConfig, []string{"-js"}, false)
-		server.uri = fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, strings.TrimPrefix(address, "nats://"))
+		started, address := StartConfig(t, ownConfig, []string{"-js"}, false)
+		server.started = started
+		server.uri = ownURI(strings.TrimPrefix(address, "nats://"))
 	})
 	if server.uri == "" {
 		t.Fatalf("testnats: an earlier call by %s failed to start its NATS server", name)
 	}
 	return server.uri
+}
+
+func ownURI(address string) string {
+	return fmt.Sprintf("nats://%s:%s@%s", ownUser, ownUser, address)
+}
+
+// DirectURL returns the address at which the server of URL(t) itself listens, past the relay that
+// URL's address names. The relay adds a connection to the way of each message, which a test that
+// sends tens of thousands of requests one after another pays for on each. The address holds for one
+// run of the server, so it is for a test that never stops, reloads or freezes its server.
+func DirectURL(t testing.TB) string {
+	t.Helper()
+	URL(t)
+	own.Lock()
+	started := own.servers[t.Name()].started
+	own.Unlock()
+	address, err := started.address()
+	if err != nil {
+		t.Fatalf("read where the test's own NATS server listens: %v", err)
+	}
+	return ownURI(address)
 }
 
 type unboundTB struct {
