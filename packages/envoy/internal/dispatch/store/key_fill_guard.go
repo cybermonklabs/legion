@@ -172,7 +172,8 @@ func (guard *keyFillGuard) begin(ctx context.Context, tx pgx.Tx) (err error) {
 
 // end runs every deferred trigger and compares PostgreSQL's counts of written rows with its own: its table has as many as
 // the batch gave keys, each table that takes keys has as many as the propagations report (dispatch.keys_passed_<table>),
-// and every other table has none. PostgreSQL keeps what a session's earlier transactions wrote in these counts until the
+// and every other table has none, but for one update of key_fills and, in a batch that feeds agent_sessions, the writes of
+// session_tuple_marks (refuses). PostgreSQL keeps what a session's earlier transactions wrote in these counts until the
 // session reports it, so the check compares two readings of one transaction. A NOTIFY and a step of a sequence are not
 // counted. A trigger that logs each changed column of its table therefore has to leave the keys out before the table gets
 // them, as those of delivery_runs and delivery_run_jobs do not do yet.

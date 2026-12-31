@@ -34,8 +34,9 @@ func SourceOf(table, id string, read displaymodel.SearchProtection) displaymodel
 // them from, and answers the sources in their order with the protection that their rows then store. A source whose row
 // does not stand, or still has no keys, stays Unfilled. It writes nothing for a row that has its keys. Where a row could
 // not be filled within sourceFillLimit, it answers the sources as they then stand together with the error. A request
-// waits for FillSources, so that one stops after 5 seconds and says which sources still have no keys: one slow row alone
-// can take three and a half, and the placing of a session that another transaction holds a minute.
+// waits for FillSources, so its fill stops after 5 seconds and it says which sources still have no keys; its reads of the
+// sources after the fill take ctx's own limit. One slow row alone can take three and a half seconds, and the placing of
+// a session that another transaction holds a minute.
 //
 // It fills the sources that its caller names even while the key fill is paused. Like the fill's step
 // agent_sessions_projects, it places a session before it fills a row that takes its project from that session, because
