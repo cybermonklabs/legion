@@ -192,14 +192,18 @@ func TestACloseRefusesAPersonsTokenAsItRefusesTheSignedInPerson(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, project, reason string
+		child                 bool
 		code                  apicode.Code
 	}{
 		{name: "an issue that may not close", project: "VCPR", code: apicode.CloseDeliveryMissing},
-		{name: "a close with a reason", project: "VCPS", reason: "Cancel the unfinished work.", code: apicode.CloseCallerForbidden},
+		{name: "a close with a reason of an issue with an open child", project: "VCPS", reason: "Cancel the unfinished work.", child: true, code: apicode.CloseChildOpen},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewCloseRig(t, tc.project)
+			if tc.child {
+				apitest.CreateChildIssue(t, rig.Handler, rig.Project, rig.Issue, "An open child\n")
+			}
 			refusal := func(caller testserver.TourCaller) map[string]any {
 				t.Helper()
 				body := map[string]any{"request_id": uuid.NewString(), "expected_revision": rig.Revision(t)}
