@@ -161,7 +161,12 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "review_commit_overlaps_write", joinRunner: true, editVerification: "check", concurrentReview: "append before", wantCarries: 5},
 	}
 	contract := testserver.NewTourContract(t)
+	// land picks a path by its phrase; a phrase outside this list would run another path unseen.
+	lands := []string{"", "after reuse", "waiting", "after carry", "after switch on", "after carry retracted", "after base moved and carry retracted"}
 	for _, tc := range cases {
+		if !slices.Contains(lands, tc.land) {
+			t.Fatalf("case %s names the land path %q, which is none of %q", tc.name, tc.land, lands[1:])
+		}
 		if verificationTiming != (tc.editVerification != "") {
 			continue
 		}
