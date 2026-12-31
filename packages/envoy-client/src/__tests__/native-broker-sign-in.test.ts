@@ -1,4 +1,4 @@
-import { afterEach, expect, setSystemTime, test } from "bun:test";
+import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,17 +11,21 @@ import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/na
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
+import { brokerCredential, heldTokenFor } from "../broker-credential";
 import { createTransportPath } from "../host/transport-path";
 import { brokerSignIn } from "../native/broker-sign-in";
-import type { SignedIn } from "../native/role-links";
-import type { NatsToken, NatsTokenFunctions } from "../nats-credential";
+import type { SignedIn } from "../native/mail-connection";
+import { type NatsToken, type NatsTokenFunctions, sharedTokenFunctions } from "../nats-credential";
+import { natsBrokerStandIns } from "./broker-stand-ins";
 
 const key = await newDpopKey();
 const REFUSED = "'Authorization Violation'";
 const TOKEN_LIFE_MS = 3600000;
+const { podEnvironment } = natsBrokerStandIns("native-broker-sign-in");
 
 afterEach(() => {
   setSystemTime();
+  mock.restore();
 });
 
 function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boolean } = {}) {
@@ -480,7 +484,7 @@ test("a sign-in whose rights change before its first CONNECT starts again at onc
   await signed.connection.close();
 });
 
-async function pathHost() {
+async function pathHost(tokens?: NatsTokenFunctions) {
   const r = rig();
   let rights = rightsTo("ACME");
   let held: NatsToken | undefined;
@@ -506,6 +510,7 @@ async function pathHost() {
     firstConnectionStands: true,
     deliveryModes: { kind: "known", takes: [] },
     broker: {
+      admitted: () => {},
       trade: async () => {
         if (held !== undefined) return held;
         r.change(rights);
@@ -519,7 +524,7 @@ async function pathHost() {
         dropped.push(token.token.accessToken);
         held = undefined;
       },
-      admitted: () => {},
+      ...tokens,
     },
     startRelay: async ({ connection }) => {
       starts.push("relay");
@@ -637,3 +642,75 @@ test("two sign-ins that stand in the other order leave neither token to be shown
   expect(host.controller.status()).toEqual({ kind: "connected", path: "relay" });
   await host.controller.close();
 });
+
+test("a new token whose answer names no path does not hold up the next request for one", async () => {
+  const host = await pathHost();
+  const signed = await host.signIn();
+  const asksAnew = async () => {
+    const ends = signed.refresh?.(new AbortController().signal).catch(() => "none came");
+    await host.clock.runUntil(host.clock.now() + 20_000);
+    return Promise.race([ends, nextTurn().then(() => "it still waits")]);
+  };
+  host.movesTo("elsewhere");
+  host.renewsWith(["ACME"]);
+  expect(await asksAnew()).toBe("none came");
+  expect(host.controller.status()).toEqual({ kind: "connected", path: "native" });
+  host.movesTo("native");
+  host.renewsWith(["ACME"]);
+  expect(await asksAnew()).toBe(true);
+  await signed.connection.close();
+  await host.controller.close();
+});
+
+for (const isBehindPath of [false, true])
+  test(`a token that another user of the shared client asked for before the call is not the new one${isBehindPath ? ", also where the host selects the path" : ""}`, async () => {
+    const env = podEnvironment("http://broker.test");
+    let requests = 0;
+    const arrived = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const answer = async () => {
+      requests += 1;
+      const number = requests;
+      if (number === 2) {
+        arrived.resolve();
+        await gate.promise;
+      }
+      return Response.json({
+        access_token: `shared-${number}`,
+        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+        token_type: "DPoP",
+        expires_in: 600,
+        envoy_path: "native",
+        authority: rightsTo("ACME"),
+      });
+    };
+    spyOn(globalThis, "fetch").mockImplementation(answer as unknown as typeof fetch);
+    const tokens = sharedTokenFunctions(env, SESSION);
+    const r = rig();
+    const host = isBehindPath ? await pathHost(tokens) : undefined;
+    const signIn =
+      host?.signIn ??
+      brokerSignIn({
+        ...r.options,
+        tokens,
+        dial: async (options) => {
+          await authenticate(options);
+          return r.hub.connect();
+        },
+      });
+    const signed = await signIn();
+    const other = brokerCredential(env, SESSION);
+    const headers = await other.headers("GET", "http://dispatch.test/");
+    other.stale?.(undefined, headers);
+    const others = other.headers("GET", "http://dispatch.test/");
+    await arrived.promise;
+    const isSame = signed.refresh?.(new AbortController().signal);
+    await nextTurn();
+    gate.resolve();
+    await others;
+    expect(await isSame).toBe(true);
+    expect(requests).toBe(3);
+    expect(heldTokenFor(env, SESSION)?.token.accessToken).toBe("shared-3");
+    await signed.connection.close();
+    await host?.controller.close();
+  });

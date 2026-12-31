@@ -12,16 +12,18 @@ const PLACEMENTS: Record<DialogPlacement, string> = {
   bottom: "max-h-dvh inset-x-0 bottom-0 rounded-t-lg shadow-lg",
 };
 
-export type DialogWidth = "sm" | "md" | "lg";
+export type DialogWidth = "sm" | "md" | "lg" | "2xl";
 const WIDTHS: Record<DialogWidth, string> = {
   sm: "max-w-sm",
   md: "max-w-md",
   lg: "max-w-lg",
+  "2xl": "max-w-2xl",
 };
 const WIDE_WIDTHS: Record<DialogWidth, string> = {
   sm: "xl:max-w-sm",
   md: "xl:max-w-md",
   lg: "xl:max-w-lg",
+  "2xl": "xl:max-w-2xl",
 };
 
 function widthOf(placement: DialogPlacement, width: DialogWidth) {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
+--- a/packages/envoy/internal/fanout/fanouttest/measure.go
++++ b/packages/envoy/internal/fanout/fanouttest/measure.go
+@@ -643,7 +643,7 @@
+ 				kind = native.SessionMailCopyKindTooLarge
+ 			}
+ 			switch {
+-			case c.Kind != kind || !isOwed:
++			case c.Kind != kind && c.Kind != native.SessionMailCopyKindMessage || !isOwed:
+ 				of.Unowed++
+ 				of.example("%s of slice %d holds a %s of %d at %d, which the day does not owe it", session, slice, c.Kind, c.LogSeq, c.Seq)
+ 				continue

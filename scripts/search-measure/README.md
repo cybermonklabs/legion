@@ -144,6 +144,8 @@ CHANGE_ISSUE=ACME-2 RECORD_ISSUE=ACME-3 AIMS=(--aim short --aim question)
    The gate grades with the judge, through the model gateway that `--gateway-url` names, each item in a run's first ten that the set has no grade for.
    `ANTHROPIC_BASE_URL` is not set in agent pods, so name the gateway.
    The dry run and the gate each write to Dispatch with `dispatch artifact`: the new grades and the four runs go to the set's issue, INFRA-4896, and the record goes to `$RECORD_ISSUE` for the dry run and to `$CHANGE_ISSUE` for the gate.
+   To keep the reads of production low, give the gate and `outcome` `--read-pace SECONDS`: they then read Dispatch one request at a time, each request (and each try again after a 5xx) starting at least SECONDS after the one before, the reads of the items the judge grades included.
+   The gate reads each Dispatch path once for both sides and both modes: an item's record once, and the text the judge grades once more where the item is a document or an issue with a primary document.
 
    ```bash
    GATE=(--commit "$PRODUCTION_COMMIT" "${AIMS[@]}" --main-full main-full.jsonl.gz --main-keywords main-keywords_only.jsonl.gz
