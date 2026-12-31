@@ -399,7 +399,9 @@ func TestTwoListenersHandOverAHealthyLaneBesideOneThatNATSCannotRead(t *testing.
 	healthy, _ := keep("healthy", bus.Keep{})
 	damaged, unreadable := keep("damaged", bus.Keep{For: keepFor, Key: "damaged"})
 	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
-	reads.Damage((keptLane{role: role, keepFor: keepFor}).subject(), unreadable...)
+	damagedLane := (keptLane{role: role, keepFor: keepFor}).subject()
+	reads.Damage(damagedLane, unreadable...)
+	reads.Fail(bustest.LastRead, damagedLane, -1)
 
 	var mu sync.Mutex
 	var sent []string
