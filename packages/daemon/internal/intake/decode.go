@@ -566,7 +566,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		controllerMove := actorSession != "" && moved && issue.StatusRole == string(claim.RoleController)
 		// Dispatch names the managing parent only on the park it verified for that parent's proven
 		// session, so that move carries the managing parent's authority over its child (R35).
-		managingPark := actorSession != "" && moved && issue.StatusRole == managingParentStatusRole
+		managingPark := actorSession != "" && moved && issue.StatusRole == managingParentStatusRole && event.Actor.Proven
 		statusRole := sessionStatusRole(actorSession, moved, issue.StatusRole)
 		claimedBy, claimKnown := issueEventClaim(issue.Claim, unread)
 		links, linksKnown := issueEventLinks(issue.ExternalLinks, unread)

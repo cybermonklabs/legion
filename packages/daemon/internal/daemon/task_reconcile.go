@@ -1089,7 +1089,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if err := settle(); err != nil {
 				return err
 			}
-			scan.stopped = true
 		}
 	}
 	return nil
