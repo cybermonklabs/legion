@@ -193,9 +193,13 @@ func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
 // dispatch://INFRA-3570/artifact/verification-md#b-v-done@v160), so a verified close with the check
 // still open came too early, and a relaunch must not hide it. A cancelled close, a fold among them,
 // is excluded as HeldRetro excludes it.
+//
+// Only the issue's own team holds the check after the close (TeamIssue): the done issue's daemon keeps
+// the check's worker and relaunches it (INFRA-10393). A team of another issue holds the check as its
+// outside task, whose daemon does not relaunch it on a closed source issue.
 func (w *TaskWorkflow) HeldProductionCheck(a *TaskAttempt) bool {
 	if w.Open || w.closeDisposition != model.IssueCloseOrdinary || w.closeFoldedInto != "" ||
-		a == nil || !a.Current || w.RevokedByFold(a) || a.Report != nil {
+		a == nil || a.TeamIssue != w.Issue || !a.Current || w.RevokedByFold(a) || a.Report != nil {
 		return false
 	}
 	if source, production := w.ProductionSource(a); !production || source == nil {
