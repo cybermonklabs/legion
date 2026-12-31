@@ -21,7 +21,7 @@ body: |-
   A task's own statement-timeout failure stays visible regardless of the database's message
   language. Proven earlier cancellation is not a failure at boot or after an outlived build.
   Where a write of its project keeps a meaning-vector index's first try from being recorded, the pass
-  leaves the index out with one INFO line, and the next pass records it and builds.
+  leaves the index out with an INFO line, and the next pass records it and builds.
   First-try cleanup keeps the age another process's active ranking needs, and a successful BM25
   build reports its repack warning even when declaration cleanup fails.
   The migration runner's WARNING lines about an attempt that was refused a lock at once, or that failed
