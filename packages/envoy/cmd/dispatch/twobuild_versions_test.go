@@ -1651,10 +1651,15 @@ func assertVersionForms(t *testing.T, database *store.Store) {
 
 func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) {
 	t.Parallel()
-	builds := newTwoBuildsOnThePreviousSchema(t)
+	build := openPreviousBuild(t)
+	database := storetest.OpenEmpty(t)
+	createLaneSteps(t, database)
+	builds := twoBuildsOn(t, build, twoBuildCurrentBeside(t, build), database)
 	dispatchSlots.reserve(t, 3)
 	tools := storetest.RequireClients(t, builds.database)
-	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
+	previous := builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
+	migrateSQL(t, database, `insert into twobuild_harness.lane_steps values (1, $1, 'boot')`, laneBootCommit(t, previous))
+	requireEarlierBuildAlone(t, database, build.commit)
 	world := writePreviousWorld(t, builds)
 	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
 	awaitVersionReadBackUpgrade(t, builds, world)

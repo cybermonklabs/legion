@@ -805,6 +805,13 @@ func Empty(t testing.TB) string {
 	return newTestDatabase(t, emptyTemplate)
 }
 
+// OpenEmpty is like Empty but opens the store with Open's test connection settings.
+func OpenEmpty(t testing.TB) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, emptyTemplate, nil)
+}
+
 // newTestDatabase returns the connection string of a new database of t's, a copy of template
 // (createTestDatabase), dropped after t ends, with JIT off: what Empty and CopyOf share, each after
 // its own ready.

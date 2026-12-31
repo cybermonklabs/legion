@@ -185,6 +185,21 @@ func migrateLaneDatabase(t *testing.T, dsn string, earlier, later twoBuildExecut
 	runLaneSteps(t, dsn, true, []laneStep{{earlier, "boot"}, {later, "migrate"}})
 }
 
+func createLaneSteps(t *testing.T, db *store.Store) {
+	t.Helper()
+	migrateSQL(t, db, `create schema twobuild_harness;
+		create table twobuild_harness.lane_steps (
+			seq int primary key, build_commit text not null, step text not null
+		)`)
+}
+
+func laneBootCommit(t *testing.T, process *dispatchProcess) string {
+	t.Helper()
+	var health struct{ Commit string }
+	getJSON(t, process, "/healthz", &health)
+	return health.Commit
+}
+
 func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nolint:unused,nolintlint // used by the twobuild rows
 	t.Helper()
 	db, err := store.Open(testwait.Context(t), dsn)
@@ -192,10 +207,7 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 		t.Fatal(err)
 	}
 	defer db.Pool.Close()
-	migrateSQL(t, db, `create schema twobuild_harness;
-		create table twobuild_harness.lane_steps (
-			seq int primary key, build_commit text not null, step text not null
-		)`)
+	createLaneSteps(t, db)
 	for i, step := range steps {
 		var commit string
 		if step.step == "migrate" {
@@ -216,9 +228,7 @@ func runLaneSteps(t *testing.T, dsn string, seed bool, steps []laneStep) { //nol
 				p = step.binary.start(t, dsn, options)
 				waitTwoBuildHealthy(t, p)
 			}
-			var health struct{ Commit string }
-			getJSON(t, p, "/healthz", &health)
-			commit = health.Commit
+			commit = laneBootCommit(t, p)
 			if seed && i == 0 {
 				seedThroughTheEarlierBuild(t, p, dsn)
 			}
