@@ -99,19 +99,13 @@ func BenchmarkTheActivityFeedsColdStages(b *testing.B) {
 	if len(events) != coldFeedComments {
 		b.Fatalf("the feed of %s holds %d events, want %d", key, len(events), coldFeedComments)
 	}
-	entries := core.EventDisplayTextsForTest(nil, events...)
+	entries, _ := core.EventDisplayTextsForTest(events)
 	keys := make([]texttrees.Key, 0, len(entries))
-	seen := make(map[texttrees.Key]struct{}, len(entries))
 	for _, entry := range entries {
 		if entry.Mode != pmdoc.DisplayBody {
 			b.Fatalf("the feed of %s carries a non-body text (mode %d), which these steps do not read", key, entry.Mode)
 		}
-		textKey := texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode}
-		if _, repeated := seen[textKey]; repeated {
-			continue
-		}
-		seen[textKey] = struct{}{}
-		keys = append(keys, textKey)
+		keys = append(keys, texttrees.Key{Sum: pmdoc.TextSum(entry.Text), Mode: entry.Mode})
 	}
 	table := texttrees.New(database.Pool)
 	stored, err := table.ReadKeys(ctx, keys)
