@@ -109,12 +109,23 @@ func runExecutedInputs(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+type executedTree interface {
+	Stat(name string) (fs.FileInfo, error)
+	Lstat(name string) (fs.FileInfo, error)
+	Readlink(name string) (string, error)
+	ReadFile(name string) ([]byte, error)
+}
+
 func executedByCommand(workspace string, entries []string) (executedInventory, error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return executedInventory{}, err
 	}
 	defer func() { _ = root.Close() }()
+	return executedInventoryOf(root, entries)
+}
+
+func executedInventoryOf(root executedTree, entries []string) (executedInventory, error) {
 	for _, entry := range entries {
 		info, err := root.Stat(entry)
 		if err != nil {
@@ -283,7 +294,7 @@ func executedBoundary(c byte) bool {
 	return !executedWord(c) && !strings.ContainsRune("/.$-", rune(c))
 }
 
-func executedRealPath(root *os.Root, name string) (string, bool) {
+func executedRealPath(root executedTree, name string) (string, bool) {
 	var resolved []string
 	pending := strings.Split(name, "/")
 	for hops := 0; len(pending) > 0; {
@@ -320,7 +331,7 @@ func executedRealPath(root *os.Root, name string) (string, bool) {
 	return strings.Join(resolved, "/"), true
 }
 
-func executedLinkOut(root *os.Root, name string) bool {
+func executedLinkOut(root executedTree, name string) bool {
 	for p := name; p != "." && p != "/"; p = path.Dir(p) {
 		if info, err := root.Lstat(p); err == nil && info.Mode()&fs.ModeSymlink != 0 {
 			return true
