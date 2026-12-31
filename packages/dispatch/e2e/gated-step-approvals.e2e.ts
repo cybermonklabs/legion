@@ -462,3 +462,61 @@ test("the issue page follows a change of its project's gate", async ({ browser }
     await alice.close();
   }
 });
+
+test("with a touch screen at 1280 px a press on a control of the approvals lands on that control, also where they stand on several lines", async ({
+  browser,
+}) => {
+  await createProject({ key: "GATETOUCH", name: "Both steps by touch" });
+  await setGatedSteps("GATETOUCH", ["criteria", "spec"]);
+  const issue = await createIssue({ project: "GATETOUCH", spec: "The plan.", title: "By touch" });
+  const verification = await createIssueArtifact(issue.key, {
+    content: "# Verification\n\nOne check.\n",
+    name: "verification.md",
+  });
+  await requestApproval(issue.primary_artifact_id, { summary: "Read it." });
+  await requestApproval(verification.artifact.id, { summary: "Read it." });
+
+  const alice = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await alice.newPage();
+    await page.goto(`/issues/${issue.key}`);
+    const actions = stateActions(page);
+    await expect(actions.getByRole("button", { name: "Awaiting approval" })).toHaveCount(2);
+    await expect(actions.getByRole("button", { name: /^Request changes\b/ })).toHaveCount(2);
+    const drawn = await actions.evaluate((row) => {
+      row.style.maxWidth = "420px";
+      row.scrollIntoView({ block: "center" });
+      const controls = [...row.querySelectorAll("button, select, a[href]")].filter(
+        (control) => control.getClientRects().length > 0
+      );
+      const nameOf = (control: Element | null | undefined) =>
+        control?.getAttribute("aria-label") ?? control?.textContent ?? "nothing";
+      const wrong = new Set<string>();
+      for (const control of controls) {
+        const face = control.getBoundingClientRect();
+        for (const x of [face.left + face.width * 0.2, face.left + face.width * 0.8]) {
+          for (const y of [face.top + 1, face.bottom - 1]) {
+            const hit = document.elementFromPoint(x, y)?.closest("button, select, a[href]");
+            if (hit !== control) wrong.add(`${nameOf(hit)} takes a press on ${nameOf(control)}`);
+          }
+        }
+      }
+      const chips = [...row.querySelectorAll("[data-approval-artifact]")];
+      return {
+        chipHeights: chips.map((chip) => chip.getBoundingClientRect().height),
+        coarse: matchMedia("(any-pointer: coarse)").matches,
+        chipLines: new Set(chips.map((chip) => chip.getBoundingClientRect().top)).size,
+        wrong: [...wrong],
+      };
+    });
+    expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    expect(drawn.chipLines, "UNKNOWN: the two approvals stand on one line").toBe(2);
+    expect(drawn.chipHeights).toEqual([28, 28]);
+    expect(drawn.wrong).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
