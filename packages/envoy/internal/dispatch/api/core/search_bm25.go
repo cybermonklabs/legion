@@ -98,7 +98,7 @@ func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
 	  when 'ask' then exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
 	    left join issues i on i.key = k.issue_key
 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
+	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.of("coalesce(i.project_key, a.project_key)") + ` offset 0)
 	  when 'message' then exists (select from messages m join issues i on i.key = m.issue_key
 	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)
 	  else false end)`
