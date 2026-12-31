@@ -14,6 +14,16 @@ import (
 
 const openAPIHookRefusalLayer = "the test hooks (SLOW_WRITE_CUT_OFF)"
 
+// RenderPublicOpenAPIForTest renders the public documents for tests of their declared routes.
+func RenderPublicOpenAPIForTest() ([]OpenAPIFile, error) {
+	return renderPublicOpenAPI()
+}
+
+// AppendOpenAPIHooksForTest adds the test-hook document to already rendered public documents.
+func AppendOpenAPIHooksForTest(public []OpenAPIFile) ([]OpenAPIFile, error) {
+	return appendOpenAPIHooks(public)
+}
+
 func renderOpenAPIHooks() ([]OpenAPIFile, error) {
 	hooked := &server{Server: &core.Server{Deps: everyRouteDeps()}}
 	routes := slices.DeleteFunc(hooked.routes(), func(route core.ApiRoute) bool { return !route.TestHook })

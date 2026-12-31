@@ -217,7 +217,8 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 		if !held || raw == nil {
 			return nil
 		}
-		return apitest.SameShape(t, apitest.MustEncode(t, raw))
+		// decodedAnswer has already normalized the response to Go's generic JSON values.
+		return apitest.MustEncode(t, raw)
 	}
 	apitest.EachPlace(answer, path.Steps, 0, nil, nil, func(above, holder map[string]any, value any) {
 		if path.Entry.Only != nil && !path.Entry.Only(holder) {
@@ -238,7 +239,7 @@ func readStoredTexts(t *testing.T, answer any, path apitest.StoredTextPath) []ap
 				}
 				var beside json.RawMessage
 				if index < len(trees) && trees[index] != nil {
-					beside = apitest.SameShape(t, apitest.MustEncode(t, trees[index]))
+					beside = apitest.MustEncode(t, trees[index])
 				}
 				places = append(places, apitest.StoredTextPlace{
 					Text: text, Tree: beside, Mode: mode, Where: path.At() + "." + strconv.Itoa(index),

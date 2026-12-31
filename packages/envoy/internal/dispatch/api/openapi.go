@@ -78,11 +78,27 @@ type OpenAPIFile struct {
 // table's own order. The public documents are rendered in one call because the emitter's own
 // tables serve both, and a row of them is stale only when neither document reads it.
 func RenderOpenAPI() ([]OpenAPIFile, error) {
+	files, err := renderPublicOpenAPI()
+	if err != nil {
+		return nil, err
+	}
+	return appendOpenAPIHooks(files)
+}
+
+func appendOpenAPIHooks(files []OpenAPIFile) ([]OpenAPIFile, error) {
+	hooks, err := renderOpenAPIHooks()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(files, hooks), nil
+}
+
+func renderPublicOpenAPI() ([]OpenAPIFile, error) {
 	documents, err := openAPIDocuments()
 	if err != nil {
 		return nil, err
 	}
-	files := make([]OpenAPIFile, 0, len(documents)+1)
+	files := make([]OpenAPIFile, 0, len(documents))
 	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
 		rendered, err := encodeOpenAPISpec(version, documents[version].spec)
 		if err != nil {
@@ -90,11 +106,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: int(version), Path: openAPIDocumentPathOf(version), Bytes: rendered})
 	}
-	hooks, err := renderOpenAPIHooks()
-	if err != nil {
-		return nil, err
-	}
-	return append(files, hooks...), nil
+	return files, nil
 }
 
 func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {

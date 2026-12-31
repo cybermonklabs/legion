@@ -19,11 +19,23 @@ import (
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
 
-var RenderedOpenAPI = sync.OnceValues(api.RenderOpenAPI)
+var renderedPublicOpenAPI = sync.OnceValues(api.RenderPublicOpenAPIForTest)
+
+var RenderedOpenAPI = sync.OnceValues(func() ([]api.OpenAPIFile, error) {
+	public, err := renderedPublicOpenAPI()
+	if err != nil {
+		return nil, err
+	}
+	return api.AppendOpenAPIHooksForTest(public)
+})
 
 func RenderOpenAPI(t testing.TB, version core.ApiVersionForTest) []byte {
 	t.Helper()
-	files, err := RenderedOpenAPI()
+	render := RenderedOpenAPI
+	if version == core.ApiV1ForTest || version == core.ApiV2ForTest {
+		render = renderedPublicOpenAPI
+	}
+	files, err := render()
 	if err != nil {
 		t.Fatalf("RenderOpenAPI: %v", err)
 	}
