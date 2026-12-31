@@ -229,7 +229,7 @@ func TestAPriorityPageKeepsNativeEligibilityAndCancelledCloseSequence(t *testing
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project, priority = "WITNESS", "listing-witness"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, "alice")
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": priority, "title": "Listing witness"}, "alice")
 	blocker := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Cancelled prerequisite", "advances": []string{priority}})
 	closeTestIssue(t, handler, blocker.Key)
@@ -282,7 +282,7 @@ func TestTheListAnswersACloseSequenceOnlyWhereTheLastCloseCancelled(t *testing.T
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	const project = "CANCELS"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": project}, "alice")
 	const cancelled, ordinary, reopened = "cancelled", "ordinary", "reopened"
 	want := map[string]int64{}
 	for _, history := range [][]string{
@@ -706,7 +706,7 @@ func TestTheProjectListCountsWhatMainsSubqueryDid(t *testing.T) {
 	if len(want) < 2 || counted == 0 {
 		t.Fatalf("main's project list answered %v, want several projects and at least one open ask among them", want)
 	}
-	listed := apitest.DecodeBody[[]model.Project](t, apitest.DispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/projects", nil, "alice"))
+	listed := apitest.DecodeBody[core.PageForTest[model.Project]](t, apitest.DispatchRequest(t, fixture.handler, http.MethodGet, "/api/v2/projects?limit=200", nil, "alice")).Items
 	got := make([]string, 0, len(listed))
 	for _, project := range listed {
 		got = append(got, fmt.Sprint(project.Key, project.Name, project.OpenAsks, project.CreatedAt))
@@ -846,7 +846,7 @@ func newIssueListFixture(t *testing.T) issueListFixture {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	ctx := context.Background()
 	for _, project := range []string{"LIST", "OTHER"} {
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{
 			"key": project, "name": project,
 		}, "alice"); response.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, response.Code, response.Body.String())

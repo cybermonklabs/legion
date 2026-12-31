@@ -180,7 +180,7 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents, outboxEvents                   <-chan struct{}
+	searchItemsQueue, outboxEvents                    <-chan struct{}
 	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
