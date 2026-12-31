@@ -140,7 +140,7 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		}
 	}
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time().Add(time.Second))
@@ -271,7 +271,7 @@ func fixedSearchProblems(route core.ApiRouteForTest, cut asof.Cut, world *testse
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
 	}
 	absent := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := asof.ValidAbsent(apptest.RouteName(route), route.AbsentFields, absent); err != nil {
+	if err := testserver.ValidAbsent(apptest.RouteName(route), route.AbsentFields, absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	doc, err := apitest.DecodeAsOfBody(answer.Body)
