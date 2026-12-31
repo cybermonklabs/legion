@@ -65,7 +65,7 @@ func (m eventStoreMachine) start(ctx *pulumi.Context, instanceType string, ami p
 		InstanceType:       pulumi.String(instanceType),
 		IamInstanceProfile: profile,
 		PrimaryNetworkInterface: ec2.InstancePrimaryNetworkInterfaceArgs{
-			NetworkInterfaceId: m.eni.ID(), DeleteOnTermination: pulumi.Bool(false),
+			NetworkInterfaceId: m.eni.ID(),
 		},
 		MetadataOptions: ec2.InstanceMetadataOptionsArgs{
 			HttpEndpoint: pulumi.String("enabled"), HttpTokens: pulumi.String("required"), HttpPutResponseHopLimit: pulumi.Int(1),
