@@ -97,8 +97,6 @@ func TestTaskCopiesLive(t *testing.T) {
 	l.check("one-pod", func() { l.onePod(example.Key, conflict.Key) })
 }
 
-// branch is the branch the daemon names for task id in its brief (taskbranch.Of): each task that
-// produces work, a in the issue's working copy included, gets legion/<KEY>.<id>.
 func (l *taskCopiesLive) branch(id string) string {
 	return claim.TaskBranch(l.key, id)
 }
@@ -128,10 +126,6 @@ func (l *taskCopiesLive) selectPlan(issue scratchIssue, conflicting bool) {
 		if id != "a" && id != "b" && (id != "c" || len(needs["c"]) != 0) {
 			from = " --from <revision>"
 		}
-		// The daemon's brief sends a, placed in the issue's working copy, to its own copy with the
-		// working-copy command (taskbranch.Choice.OwnCopy), so a's text names none: a passes only
-		// where the daemon names a's branch. For a worktree placement the brief names the branch
-		// alone, and the plan gives the command.
 		placement, command := "", ""
 		if id != "a" {
 			placement = ` workspace="worktree"`
@@ -322,8 +316,6 @@ func (l *taskCopiesLive) prepare(id string, worker composedWorker, baseID string
 	if !offered || branch != wantBranch || (baseID != "" && from != "<revision>") {
 		l.t.Fatalf("task %s was not sent a working-copy command for %s: %q", id, wantBranch, worker.brief)
 	}
-	// The plan gives a worktree task its command, so the daemon's own sentence naming the branch
-	// (taskbranch.Choice.Brief) is checked apart from it.
 	if named := "Your task's branch is `" + wantBranch + "`."; !strings.Contains(worker.brief, named) {
 		l.t.Fatalf("the daemon's brief of task %s does not name its branch with %q: %q", id, named, worker.brief)
 	}

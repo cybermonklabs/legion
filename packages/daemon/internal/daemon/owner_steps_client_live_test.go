@@ -57,8 +57,7 @@ type ownerStepsClientLive struct {
 	fixture     fixturegit.Runner
 	workspaces  map[string]string
 	heads       map[string]string
-	// copies holds the Git and Jujutsu storage of each task copy openTaskCopy opened, by directory.
-	copies map[string]copyStorage
+	copies      map[string]copyStorage
 }
 
 type copyStorage struct {
@@ -428,8 +427,6 @@ func newOwnerStepsClientLive(t *testing.T, proof liveProof, issues int) *ownerSt
 	for _, issue := range r.issues {
 		branch := claim.IssueBranch(issue.key)
 		head := r.repo.Commit(t, branch, map[string]string{"implementation.txt": issue.key + "\n"}, "implement "+issue.key)
-		// The daemon's layout under the state directory home: the client derives a task's own
-		// copy from it (workspace.TaskDir) and refuses a LEGION_WORKSPACE elsewhere.
 		located, err := workspace.Location(home, ghrepo.MustParse(liveRepo), issue.key)
 		if err != nil {
 			t.Fatal(err)
@@ -556,12 +553,6 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 	} else {
 		task.worker.startTurn(received)
 	}
-	// The daemon names each task that produces work its own branch, and sends the implementer,
-	// placed in the issue's working copy, to that branch's own copy (taskbranch.Choice.OwnCopy); the
-	// tester produces no work and keeps the issue's working copy. No launch here ran before the
-	// daemon named branches, so no attempt is one that taskbranch.Choose marks Earlier: for such an
-	// attempt the brief names the branch, but sends no working-copy command and tells the agent to
-	// keep a branch it already pushed, and the report identity names no branch.
 	want := ""
 	if role == claim.RoleImplementer {
 		want = claim.TaskBranch(l.key, id)
@@ -575,14 +566,6 @@ func (l *ownerStepsClientLive) take(id string, role claim.Role, revision string)
 	return task
 }
 
-// openTaskCopy does what the brief's working-copy command does for a task the daemon names its
-// own branch (taskbranch.Choice.Brief, workspace.WorkingCopyStart.Prepare): a branch missing on
-// origin starts at the command's --from, or at origin's default head without one, and a branch
-// origin has stays where it is. The branch's copy opens beside the issue's working copy; a copy an
-// earlier launch opened is reopened as it stands, with any work it holds (workspace.ProvisionTask),
-// where it still holds the Git and Jujutsu storage it was opened with. Then it does the agent's
-// push: the issue's work, which must descend from the branch's head, moves the branch on origin,
-// and the copy moves onto it, where the client reads the task's work.
 func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 	t := l.t
 	t.Helper()
@@ -642,7 +625,6 @@ func (l *ownerStepsClientLive) openTaskCopy(task attestationTask) {
 		task.start.Run, branch, made, start, opened, dir, head)
 }
 
-// storageOf reads the Git and Jujutsu storage of a colocated copy.
 func storageOf(dir string) (copyStorage, error) {
 	git, gitErr := os.Stat(filepath.Join(dir, ".git"))
 	jj, jjErr := os.Stat(filepath.Join(dir, ".jj", "repo"))
