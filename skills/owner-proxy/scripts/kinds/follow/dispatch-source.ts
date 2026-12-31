@@ -3,6 +3,7 @@ import type { FollowDue } from "./types.ts";
 
 export type DispatchRow = Record<string, unknown>;
 export type ReadPath = (path: string) => Promise<unknown>;
+export type ReadPost = (kind: "comment" | "message", id: unknown) => Promise<DispatchRow>;
 
 export interface DispatchScope {
   item: string;
@@ -91,6 +92,29 @@ export function row(value: unknown, field: string): DispatchRow {
   const result = object(value);
   if (!result) throw new Error(`Dispatch returned an invalid ${field}`);
   return result;
+}
+
+export function scopedPostReader(read: ReadPath, scope: DispatchScope): ReadPost {
+  const pending = new Map<string, Promise<DispatchRow>>();
+  return (kind, id) => {
+    if (typeof id !== "string" || !objectId.test(id))
+      throw new Error(`Dispatch returned an invalid ${kind} ID`);
+    const path = kind === "comment" ? `/api/v1/comments/${id}` : `${scope.path}/messages/${id}`;
+    const previous = pending.get(path);
+    if (previous) return previous;
+    const request = read(path).then((value) => {
+      const detail = row(value, `${kind} detail`);
+      const post = row(detail[kind], kind);
+      if (
+        post.id !== id ||
+        (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
+      )
+        throw new Error(`Dispatch returned a different ${kind}`);
+      return post;
+    });
+    pending.set(path, request);
+    return request;
+  };
 }
 
 export function records(value: unknown, field: string): unknown[] {

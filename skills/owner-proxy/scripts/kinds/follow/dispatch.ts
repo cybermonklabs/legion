@@ -3,7 +3,7 @@ import { object, text } from "../dispatch/shape.ts";
 import { type DispatchRead, readAsDispatchOwner } from "../dispatch/transport.ts";
 import { dispatchDelivery } from "./dispatch-delivery.ts";
 import { dispatchProgress } from "./dispatch-progress.ts";
-import { records, row, scopeOf, timeline } from "./dispatch-source.ts";
+import { records, row, scopedPostReader, scopeOf, timeline } from "./dispatch-source.ts";
 import { causeOf, dispatchWorkflow, type WorkflowObservation } from "./dispatch-workflow.ts";
 import { dispatchAction, ownNotification } from "./dispatch-write.ts";
 import type { FollowDue, FollowInspection } from "./types.ts";
@@ -72,10 +72,11 @@ export function createDispatchInspector(
     const target = targetOf(workOwner);
     const replies = records(detail.replies, "ask replies").map((value) => row(value, "ask reply"));
     const events = await timeline(get, scope);
-    const progress = dispatchProgress(due, scope, ask, workOwner, replies, events);
-    if (progress) return { progress };
+    const readPost = scopedPostReader(get, scope);
+    const observed = await dispatchProgress(due, scope, ask, workOwner, replies, events, readPost);
+    if (observed.progress) return observed;
     const readDelivery = await dispatchDelivery(
-      get,
+      readPost,
       due,
       scope,
       target,
@@ -87,28 +88,28 @@ export function createDispatchInspector(
       (error: unknown) => ({ error })
     );
     let workflow: WorkflowObservation | undefined;
-    let workflowReadFailure: { error: unknown } | undefined;
+    let readFailure = observed.readFailure;
     if (scope.issue && due.step === "approval_progress") {
       try {
         workflow = await dispatchWorkflow(get, scope.issue, due, progressOnly);
       } catch (error) {
-        workflowReadFailure = { error };
+        readFailure ??= { error };
       }
     }
     if (workflow?.progress) return { progress: workflow.progress };
-    if ("error" in readDelivery) throw readDelivery.error;
+    if ("error" in readDelivery) throw readFailure?.error ?? readDelivery.error;
     const { delivery } = readDelivery;
     if (progressOnly) {
       if (delivery.delivered) {
-        const readFailure = workflowReadFailure ?? delivery.readFailure;
-        return { delivered: delivery.delivered, ...(readFailure && { readFailure }) };
+        const failed = readFailure ?? delivery.readFailure;
+        return { delivered: delivery.delivered, ...(failed && { readFailure: failed }) };
       }
-      if (workflowReadFailure) throw workflowReadFailure.error;
+      if (readFailure) throw readFailure.error;
       return {};
     }
     let cause: FollowInspection["cause"];
     try {
-      if (workflowReadFailure) throw workflowReadFailure.error;
+      if (readFailure) throw readFailure.error;
       const diagnosis =
         scope.issue && due.step !== "approval_progress" && !delivery.cause
           ? await dispatchWorkflow(get, scope.issue, due)

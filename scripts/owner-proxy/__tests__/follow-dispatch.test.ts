@@ -312,6 +312,33 @@ test.each([
   }
 );
 
+test.each([
+  ["same asker and exact link", asker, askRef, true],
+  ["same asker and another link", asker, `${askRef}/unrelated`, false],
+  ["different writer and exact link", cover, askRef, false],
+] as const)(
+  "a truncated comment uses its exact Dispatch detail to confirm progress (%s)",
+  async (_case, author, link, advances) => {
+    const prefix = "I filed the change. ".repeat(300);
+    const event = issueEvent(
+      12,
+      12,
+      "comment.created",
+      after,
+      { ...comment, ask_id: null, body: prefix, body_truncated: true },
+      asker
+    );
+    const source = fixture({
+      events: [event],
+      issueComment: { ...comment, ask_id: null, author, body: `${prefix}\n${link}.` },
+    });
+    expect(await source.inspect(question, mark, config, true)).toEqual(
+      advances ? { progress: { at: after, ref: `${issueRef}/comment/${commentId}` } } : {}
+    );
+    expect(source.reads.filter((path) => path === `/api/v1/comments/${commentId}`)).toHaveLength(1);
+  }
+);
+
 test("an accepted linked issue comment prevents a second copy outside the ask thread", async () => {
   const issueComment = {
     ...comment,

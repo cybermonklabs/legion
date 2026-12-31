@@ -5,9 +5,8 @@ import {
   type DispatchEvent,
   type DispatchRow,
   type DispatchScope,
-  type ReadPath,
+  type ReadPost,
   referencesDispatchItem,
-  row,
   timeOf,
 } from "./dispatch-source.ts";
 import { sourceAttribution } from "./identity.ts";
@@ -59,7 +58,7 @@ interface DeliveryObservation {
 }
 
 export async function dispatchDelivery(
-  read: ReadPath,
+  read: ReadPost,
   due: FollowDue,
   scope: DispatchScope,
   target: string | undefined,
@@ -85,16 +84,9 @@ export async function dispatchDelivery(
     threadLogins?: unknown;
   }[] = [];
   let readFailure: { error: unknown } | undefined;
-  async function readCandidate(kind: "comment" | "message", path: string, id: unknown) {
+  async function readCandidate(kind: "comment" | "message", id: unknown) {
     try {
-      const detail = row(await read(path), `${kind} detail`);
-      const post = row(detail[kind], kind);
-      if (
-        post.id !== id ||
-        (scope.issue ? post.issue_key !== scope.issue : post.artifact_id !== scope.artifact)
-      )
-        throw new Error(`Dispatch returned a different ${kind}`);
-      return post;
+      return await read(kind, id);
     } catch (error) {
       readFailure ??= { error };
     }
@@ -117,7 +109,7 @@ export async function dispatchDelivery(
       existing.threadLogins = payload.thread_logins;
       continue;
     }
-    const post = await readCandidate("comment", `/api/v1/comments/${payload.id}`, payload.id);
+    const post = await readCandidate("comment", payload.id);
     if (post && post.deleted_at == null && addressesNextStep(post)) {
       candidates.push({ post, ref, kind: "comment", threadLogins: payload.thread_logins });
     }
@@ -134,7 +126,7 @@ export async function dispatchDelivery(
       const id = text(payload.id);
       if (!id || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id))
         throw new Error("Dispatch returned an invalid message ID");
-      const message = await readCandidate("message", `${scope.path}/messages/${id}`, id);
+      const message = await readCandidate("message", id);
       if (message && message.deleted_at == null && addressesNextStep(message)) {
         candidates.push({
           post: message,

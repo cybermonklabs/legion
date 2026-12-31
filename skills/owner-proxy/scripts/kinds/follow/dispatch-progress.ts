@@ -4,13 +4,14 @@ import {
   type DispatchRow,
   type DispatchScope,
   eventRef,
+  type ReadPost,
   records,
   referencesDispatchItem,
   row,
   sameActor,
   timeOf,
 } from "./dispatch-source.ts";
-import type { FollowDue, FollowWitness } from "./types.ts";
+import type { FollowDue, FollowInspection, FollowWitness } from "./types.ts";
 
 const phases = [
   "triage",
@@ -46,14 +47,15 @@ export function approvalVersions(due: FollowDue): Map<string, number> {
   );
 }
 
-export function dispatchProgress(
+export async function dispatchProgress(
   due: FollowDue,
   scope: DispatchScope,
   ask: DispatchRow,
   owner: DispatchRow | undefined,
   replies: DispatchRow[],
-  events: DispatchEvent[]
-): FollowWitness | undefined {
+  events: DispatchEvent[],
+  readPost: ReadPost
+): Promise<Pick<FollowInspection, "progress" | "readFailure">> {
   const after = timeOf(due.since);
   const approval = due.step !== "asker_action";
   const versions = approval ? approvalVersions(due) : undefined;
@@ -63,6 +65,7 @@ export function dispatchProgress(
     text(object(ask.block_artifact)?.id) ??
     text(ask.question_document);
   const found: FollowWitness[] = [];
+  let readFailure: FollowInspection["readFailure"];
   const resolution = object(ask.resolution);
   if (
     due.step === "document_revision" &&
@@ -125,13 +128,30 @@ export function dispatchProgress(
       }
     }
     if (!recent) continue;
-    if (
-      type === "comment.created" &&
-      attributed &&
-      due.step !== "document_revision" &&
-      (payload.ask_id === scope.ask ||
-        (payload.ask_id == null && (approval || referencesDispatchItem(payload.body, scope.item))))
-    ) {
+    if (type === "comment.created" && attributed && due.step !== "document_revision") {
+      if (payload.ask_id !== scope.ask) {
+        if (payload.ask_id != null) continue;
+        if (!approval) {
+          let body = payload.body;
+          if (payload.body_truncated === true) {
+            try {
+              const post = await readPost("comment", payload.id);
+              if (
+                post.ask_id != null ||
+                post.deleted_at != null ||
+                post.edited_at != null ||
+                !sameActor(object(post.author), owner)
+              )
+                continue;
+              body = post.body;
+            } catch (error) {
+              readFailure ??= { error };
+              continue;
+            }
+          }
+          if (!referencesDispatchItem(body, scope.item)) continue;
+        }
+      }
       found.push({ at, ref: scope.commentRef(payload.id) });
     }
     if (type === "artifact.version") {
@@ -161,7 +181,8 @@ export function dispatchProgress(
         found.push(witness);
     }
   }
-  return found.sort((a, b) =>
+  const [progress] = found.sort((a, b) =>
     timeOf(a.at) < timeOf(b.at) ? -1 : timeOf(a.at) > timeOf(b.at) ? 1 : 0
-  )[0];
+  );
+  return { ...(progress && { progress }), ...(readFailure && { readFailure }) };
 }
