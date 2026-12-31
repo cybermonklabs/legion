@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  Dispatch no longer serves `GET /api/v1/issues/{key}/legion` and `GET /api/v1/issues/{key}/attestations`:
+  each answers `410 API_V1_ENDED`. Read an issue's Legion state as the `legion` member of
+  `GET /api/v2/issues/{key}?include=legion`, which has the same body, and refuses an unknown issue with
+  `404 ISSUE_NOT_FOUND`. Read an issue's attestations at `GET /api/v2/issues/{key}/attestations`, which
+  answers as before.
+time: 2026-12-31T09:30:00Z
+custom:
+  Issue: INFRA-10468
