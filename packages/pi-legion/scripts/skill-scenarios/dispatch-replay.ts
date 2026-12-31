@@ -5,6 +5,7 @@ import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
 import { readPaths } from "./approval-paths";
+import { capturedArtifact } from "./captured-lookups";
 import { badRequestPath, goPathSegments } from "./go-request-path";
 import { parsedJson } from "./json-text";
 import type {
@@ -14,6 +15,7 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
+import { type MovedRead, movedDocumentRead } from "./replay-moved-reads";
 import { isJson } from "./replay-values";
 import type { ReplayWrites } from "./replay-writes";
 import {
@@ -305,29 +307,55 @@ function issueReadForm(
   };
 }
 
-function includedBlocks(
-  route: string
-): { readonly route: string; readonly id: string } | undefined {
-  const { pathname, search } = new URL(route, "http://localhost");
-  const [api, v2, kind, id, ...rest] = goPathSegments(pathname) ?? [];
-  const sent = pathname.split("/")[4];
-  return api === "api" &&
-    v2 === "v2" &&
-    kind === "artifacts" &&
-    id !== undefined &&
-    rest.length === 0 &&
-    search === "?include=blocks"
-    ? { route: `/api/v1/artifacts/${sent}/blocks`, id }
-    : undefined;
+function bodyText(body: string | Uint8Array): string {
+  return typeof body === "string" ? body : Buffer.from(body).toString("utf8");
 }
 
-function documentOfBlocks(id: string, body: string | Uint8Array): string {
-  const blocks = parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
-  return JSON.stringify({ id, blocks });
+function listedDocument(
+  byPath: ReadonlyMap<string, CapturedRead>,
+  route: string
+): CapturedRead | undefined {
+  const [, version, kind, owner = "", , slug] = goPathSegments(route) ?? [];
+  if (version !== "v1") return undefined;
+  const key = kind === "issues" && slug !== undefined ? owner : undefined;
+  if (key === undefined && (kind !== "artifacts" || slug !== undefined)) return undefined;
+  const found = capturedArtifact(
+    byPath.keys(),
+    (path) => {
+      const read = byPath.get(path);
+      return read?.status === 200 && "body" in read ? parsedJson(read.body) : undefined;
+    },
+    (artifact) =>
+      key === undefined ? artifact.id === owner : artifact.slug === slug || artifact.name === slug,
+    key
+  );
+  return found === undefined
+    ? undefined
+    : {
+        path: route,
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(found.artifact),
+      };
+}
+
+interface ReplayedAnswer {
+  readonly status: number;
+  readonly contentType: string;
+  readonly body: string | Uint8Array;
+}
+
+function movedAnswer(
+  read: MovedRead,
+  { status, contentType, body }: ReplayedAnswer
+): ReplayedAnswer {
+  if (!contentType.includes("json")) return { status, contentType, body };
+  const answered = read.answer(status, parsedJson(bodyText(body)));
+  return { status: answered.status, contentType, body: JSON.stringify(answered.body) };
 }
 
 function uncountedIssue(route: string, body: string | Uint8Array): string {
-  const issue = parsedJson(typeof body === "string" ? body : Buffer.from(body).toString("utf8"));
+  const issue = parsedJson(bodyText(body));
   if (!isJson(issue))
     throw new Error(`the answer of GET ${route} holds no issue to answer without its count`);
   return JSON.stringify({ ...issue, [REFERENCED_BY_COUNT]: null });
@@ -371,8 +399,8 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
       const [named] = asOf.values;
       const atCut = asOf.values.length === 1 && named !== undefined && parseInstant(named) === cut;
       const readRoute = atCut ? asOf.route : route;
-      const document = includedBlocks(readRoute);
-      const form = issueReadForm(document?.route ?? readRoute, replay.issueReadCounts);
+      const movedRead = movedDocumentRead(readRoute);
+      const form = issueReadForm(movedRead?.route ?? readRoute, replay.issueReadCounts);
       if ("refusal" in form) {
         await recordRead(form.refusal.status, true);
         return new Response(request.method === "HEAD" ? null : form.refusal.body, {
@@ -381,10 +409,11 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         });
       }
       const capturedRoute = form.route;
-      const asAsked = (status: number, body: string | Uint8Array) => {
-        if (status < 200 || status >= 300) return body;
-        if (document !== undefined) return documentOfBlocks(document.id, body);
-        return form.uncounted ? uncountedIssue(capturedRoute, body) : body;
+      const asAsked = (answer: ReplayedAnswer): ReplayedAnswer => {
+        if (movedRead !== undefined) return movedAnswer(movedRead, answer);
+        return form.uncounted && answer.status >= 200 && answer.status < 300
+          ? { ...answer, body: uncountedIssue(capturedRoute, answer.body) }
+          : answer;
       };
       const asked = new URL(capturedRoute, request.url);
       const served =
@@ -400,18 +429,21 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
           await recordRead(404, false);
           return notCapturedAnswer("dispatch", "for this route");
         }
-        const answeredBody = request.method === "HEAD" ? null : asAsked(served.status, served.body);
-        await recordRead(served.status, true, served.marks);
-        const answered = served.status >= 200 && served.status < 300;
-        return new Response(answeredBody, {
-          status: served.status,
+        const { status, contentType, body: answeredBody } = asAsked(served);
+        await recordRead(status, true, served.marks);
+        const answered = status >= 200 && status < 300;
+        return new Response(request.method === "HEAD" ? null : answeredBody, {
+          status,
           headers: {
-            "content-type": served.contentType,
+            "content-type": contentType,
             ...(atCut && answered ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
           },
         });
       }
-      const answer = byPath.get(capturedRoute);
+      const answer =
+        byPath.get(capturedRoute) ??
+        byPath.get(readRoute) ??
+        (movedRead === undefined ? undefined : listedDocument(byPath, capturedRoute));
       if (!answer) {
         const { path = capturedRoute, latest = path } = capturedHandoffPaths(asked);
         const withheld = replay.withheld.includes(path) || replay.withheld.includes(latest);
@@ -419,19 +451,22 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         return notCapturedAnswer("dispatch", "for this route");
       }
       const noBody = answer.status === 204 || answer.status === 205 || answer.status === 304;
-      const answeredBody =
-        request.method === "HEAD" || noBody
-          ? null
-          : asAsked(
-              answer.status,
-              "body" in answer ? answer.body : Buffer.from(answer.bodyBase64, "base64")
-            );
-      await recordRead(answer.status, true);
-      const namesCut = atCut && (noBody || (answer.status >= 200 && answer.status < 300));
-      return new Response(answeredBody, {
+      const captured = {
         status: answer.status,
+        contentType: answer.contentType,
+        body: "body" in answer ? answer.body : Buffer.from(answer.bodyBase64, "base64"),
+      };
+      const {
+        status,
+        contentType,
+        body: answeredBody,
+      } = noBody || answer.path !== capturedRoute ? captured : asAsked(captured);
+      await recordRead(status, true);
+      const namesCut = atCut && (noBody || (status >= 200 && status < 300));
+      return new Response(request.method === "HEAD" || noBody ? null : answeredBody, {
+        status,
         headers: {
-          "content-type": answer.contentType,
+          "content-type": contentType,
           ...(namesCut ? { [DISPATCH_AS_OF_HEADER]: replay.at } : {}),
         },
       });
