@@ -2272,6 +2272,43 @@ for (const kind of ["post", "requirement"] as const) {
     }
   }
 
+  for (const emptied of [false, true]) {
+    test(`a letter typed in the open row of a new ${kind} whose retry waits stays and is saved when the first tab has not heard yet that a second one deleted the row${emptied ? ", with another row kept beside it" : ""}`, () =>
+      onFakeClock(async () => {
+        const { restore, sent, state } = server(lost);
+        const [first, second] = [tabOf([top]), tabOf([top])];
+        const closes = [first.attach(), second.attach()];
+        try {
+          begin(first);
+          await tick(5);
+          heard();
+          expect(first.store.snapshot().lines[0]?.failed).toBeDefined();
+          if (emptied) {
+            second.store.open({ ...line, key: "line:other" });
+            second.store.type("line:other", "Another row.");
+            heard();
+          }
+          second.store.type(line.key, "");
+          second.store.remove(line.key);
+          first.store.type(line.key, "Begun. M");
+          heard();
+          expect(words(first), "the letter is gone").toContain("Begun. M");
+          expect(words(second)).toContain("Begun. M");
+          expect(sent).toHaveLength(1);
+
+          state.answer = () => Promise.resolve(answer);
+          first.live(null);
+          first.store.leave(line.key);
+          await tick(50, 10);
+          expect(sent.map((each) => each.words)).toEqual(["Begun.", "Begun.", "Begun. M"]);
+          expect(new Set(sent.map(({ key }) => key)).size).toBe(2);
+        } finally {
+          for (const close of closes) close();
+          restore();
+        }
+      }));
+  }
+
   test(`a new ${kind} that a second tab deletes while its send is out does not come back when its own tab writes in another row, and stays when its own tab writes in it`, () =>
     onFakeClock(async () => {
       for (const writes of ["line:other", line.key]) {

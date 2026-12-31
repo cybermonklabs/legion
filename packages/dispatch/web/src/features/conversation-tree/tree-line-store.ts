@@ -323,8 +323,14 @@ function createStore(login: string, issueKey: string): HeldStore {
   };
 
   const writeOn = (key: string, change: Partial<Line>) => {
+    const line = lineOf(key);
     sync();
     putAway.delete(key);
+    const wasSent = line?.create !== undefined || line?.stored !== undefined;
+    if (line !== undefined && wasSent && lineOf(key) === undefined) {
+      commit((before) => withOpened(before, { ...line, ...change }));
+      return;
+    }
     patch(key, change);
   };
 
