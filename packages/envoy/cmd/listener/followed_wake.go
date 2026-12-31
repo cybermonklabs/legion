@@ -234,7 +234,7 @@ func followedWakeRefusal(cfg listenerDeliveryHandlerConfig, project wakeProject,
 
 func judgedForOneMessage(err error) bool {
 	if unsent := asUnsentWake(err); unsent != nil {
-		return !unsent.waits
+		return false
 	}
 	return errors.Is(err, errFollowerMayNotRead) || errors.Is(err, errPrivateProjectsUnknown) || errors.Is(err, errSessionUnjudged)
 }
