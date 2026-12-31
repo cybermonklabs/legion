@@ -126,6 +126,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_CLICKHOUSE_SCHEMA_USER":            {"invalid-secret", nil},
 	"DISPATCH_CLICKHOUSE_PROJECTS_USER":          {"invalid-secret", nil},
 	"DISPATCH_CLICKHOUSE_READ_USER":              {"invalid-secret", nil},
+	"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES":    {"invalid-secret", nil},
 	"DISPATCH_POD_VIEW_PROJECT":                  {"invalid_secret", nil},
 	"DISPATCH_POD_VIEW_LOCATIONS":                {"invalid_secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},
 	"DISPATCH_POD_VIEW_EVICTIONS":                {"invalid-secret", map[string]string{"DISPATCH_POD_VIEW_PROJECT": "example-project"}},

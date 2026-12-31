@@ -66,7 +66,7 @@ func TestTheBootSnapshotReadsEachProjectAtItsOwnVisibilityEvent(t *testing.T) {
 		t.Fatalf("Q's change took id %d, not above P's in-flight %d, so the in-flight case is not reached", y.ID, x.ID)
 	}
 
-	snapshot, err := projectVisibilities(database.Pool)(ctx)
+	snapshot, err := projectVisibilities(database.Pool, nil)(ctx)
 	if err != nil {
 		t.Fatalf("read the boot snapshot: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 	createIssueNaming(t, database.Pool, "PP-2", "PP", 2, "acme/pp-default")
 	createIssueNaming(t, database.Pool, "PP-3", "PP", 3, "")
 	createIssueNaming(t, database.Pool, "RR-1", "RR", 1, "acme/rr")
-	snapshot, err := projectVisibilities(database.Pool)(ctx)
+	snapshot, err := projectVisibilities(database.Pool, nil)(ctx)
 	if err != nil {
 		t.Fatalf("read the boot snapshot: %v", err)
 	}
@@ -138,6 +138,53 @@ func TestTheBootSnapshotCarriesEachProjectsRepositories(t *testing.T) {
 		}
 	}
 	t.Logf("the snapshot's repositories: %v", read)
+}
+
+func seedAPrivateAndAPublicProjectOfOneRepository(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `
+		insert into people (email, member_kind) values ('olga@example.com', 'full');
+		insert into projects (key, name, default_assignee, owner, visibility) values
+			('PRIV', 'Private', 'olga@example.com', 'olga@example.com', 'private'),
+			('PUB', 'Public', 'olga@example.com', 'olga@example.com', 'public');
+	`); err != nil {
+		t.Fatalf("seed a private and a public project: %v", err)
+	}
+	setDefaultRepository(t, pool, "PRIV", "acme/priv-default")
+	createIssueNaming(t, pool, "PRIV-1", "PRIV", 1, "acme/priv-issue")
+	createIssueNaming(t, pool, "PRIV-2", "PRIV", 2, "acme/shared")
+	createIssueNaming(t, pool, "PUB-1", "PUB", 1, "acme/shared")
+}
+
+func TestThePublicRepositoriesStayOutOfAPrivateProjectsList(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedAPrivateAndAPublicProjectOfOneRepository(t, database.Pool)
+	for _, row := range []struct {
+		name   string
+		public []string
+		priv   []string
+	}{
+		{"no public repository", nil, []string{"acme/priv-default", "acme/priv-issue", "acme/shared"}},
+		{"acme/shared is public", []string{"acme/shared"}, []string{"acme/priv-default", "acme/priv-issue"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			projects, err := projectVisibilities(database.Pool, row.public)(t.Context())
+			if err != nil {
+				t.Fatalf("read the list of projects: %v", err)
+			}
+			read := map[string][]string{}
+			for _, project := range projects {
+				read[project.Project] = project.Repositories
+			}
+			if !slices.Equal(read["PRIV"], row.priv) {
+				t.Errorf("the private project's list is %q, want %q", read["PRIV"], row.priv)
+			}
+			if want := []string{"acme/shared"}; !slices.Equal(read["PUB"], want) {
+				t.Errorf("the public project's list is %q, want %q", read["PUB"], want)
+			}
+		})
+	}
 }
 
 type listStore struct {
@@ -218,7 +265,7 @@ func TestAWorkerThatKeepsTheListAloneSendsNoMigration(t *testing.T) {
 			defer worker.Wait()
 			defer stop()
 			worker.Go(func() {
-				runEventStore(ctx, telemetry.Config{URL: clickHouse.URL, Schema: telemetry.Login{User: "legion_projects"}, ProjectsOnly: row.projectsOnly}, database, nil)
+				runEventStore(ctx, telemetry.Config{URL: clickHouse.URL, Schema: telemetry.Login{User: "legion_projects"}, ProjectsOnly: row.projectsOnly}, database, nil, nil)
 			})
 			testwait.Until(t, "the worker's second read of the list the store holds", func() (int, bool) {
 				reads := len(clickHouse.sent(readsTheList))
@@ -234,6 +281,35 @@ func TestAWorkerThatKeepsTheListAloneSendsNoMigration(t *testing.T) {
 				t.Errorf("control: the worker that migrates sent %q, none of which names legion_schema_versions, so the check cannot fail", migrations)
 			}
 		})
+	}
+}
+
+func TestAWorkerStoresAPrivateProjectsListWithoutThePublicRepositories(t *testing.T) {
+	t.Parallel()
+	clickHouse := startListStore(t)
+	database := storetest.Open(t)
+	seedAPrivateAndAPublicProjectOfOneRepository(t, database.Pool)
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	state := &startupState{
+		ctx: ctx, runner: jobRunner{roles: workerRole}, database: database,
+		boot: bootConfig{
+			ClickHouse:                   telemetry.Config{URL: clickHouse.URL, Schema: telemetry.Login{User: "legion_projects"}, ProjectsOnly: true},
+			ClickHousePublicRepositories: []string{"acme/shared"},
+		},
+	}
+	state.startEventStoreMigrations()
+	stored := testwait.Until(t, "the worker's first list", func() ([]string, bool) {
+		lists := clickHouse.sent(storesTheList)
+		return lists, len(lists) > 0
+	})
+	for project, want := range map[string]string{
+		"PRIV": `"repositories":["acme/priv-default","acme/priv-issue"]`,
+		"PUB":  `"repositories":["acme/shared"]`,
+	} {
+		if !strings.Contains(stored[0], `"project_key":"`+project+`"`) || !strings.Contains(stored[0], want) {
+			t.Errorf("the worker stored the list %s, want %s with %s", stored[0], project, want)
+		}
 	}
 }
 
@@ -287,7 +363,7 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 		t.Fatalf("seed a project: %v", err)
 	}
 	stored := &listedProjects{}
-	refresh := &projectsRefresh{read: projectVisibilities(database.Pool), store: stored, timeout: time.Second, current: time.Now()}
+	refresh := &projectsRefresh{read: projectVisibilities(database.Pool, nil), store: stored, timeout: time.Second, current: time.Now()}
 	refresh.migrated.Store(true)
 
 	lock, err := database.Pool.Begin(ctx)
@@ -302,7 +378,7 @@ func TestAProjectsRefreshGivesUpAtItsDeadlineWhileALockHoldsProjects(t *testing.
 	defer stopUnbounded()
 	control := make(chan error, 1)
 	go func() {
-		_, err := projectVisibilities(database.Pool)(unbounded)
+		_, err := projectVisibilities(database.Pool, nil)(unbounded)
 		control <- err
 	}()
 

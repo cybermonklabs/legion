@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -9,12 +11,35 @@ import (
 )
 
 type telemetryBootConfig struct {
-	ClickHouse telemetry.Config
+	ClickHouse                   telemetry.Config
+	ClickHousePublicRepositories []string
 }
 
 func collectBootTelemetryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
 	boot.ClickHouse = clickHouseConfig(env, boot.Roles, problems)
+	var err error
+	boot.ClickHousePublicRepositories, err = clickHousePublicRepositories(env)
+	problems.invalid("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES", err)
 	return boot
+}
+
+func clickHousePublicRepositories(env settingValues) ([]string, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES"))
+	if raw == "" {
+		return nil, nil
+	}
+	var repositories []string
+	for entry := range strings.SplitSeq(raw, ",") {
+		repository := strings.ToLower(strings.TrimSpace(entry))
+		owner, name, _ := strings.Cut(repository, "/")
+		if owner == "" || name == "" || strings.Contains(name, "/") {
+			return nil, fmt.Errorf("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: entry %q: must be owner/name, such as acme/widgets", entry)
+		}
+		if !slices.Contains(repositories, repository) {
+			repositories = append(repositories, repository)
+		}
+	}
+	return repositories, nil
 }
 
 func clickHouseConfig(env settingValues, roles dispatchroles.Set, problems *settingProblems) telemetry.Config {

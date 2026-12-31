@@ -130,8 +130,10 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	setDefaultRepository(t, database.Pool, "PRIV", "acme/priv-default")
 	setDefaultRepository(t, database.Pool, "PUB", "acme/pub-default")
 	createIssueNaming(t, database.Pool, "PRIV-1", "PRIV", 1, "acme/priv-issue")
+	createIssueNaming(t, database.Pool, "PRIV-2", "PRIV", 2, "acme/shared")
 	createIssueNaming(t, database.Pool, "PUB-1", "PUB", 1, "acme/pub-issue")
-	snapshot, err := projectVisibilities(database.Pool)(ctx)
+	everybodys := []string{"acme/shared"}
+	snapshot, err := projectVisibilities(database.Pool, everybodys)(ctx)
 	if err != nil {
 		t.Fatalf("read the boot snapshot: %v", err)
 	}
@@ -144,14 +146,14 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	}
 
 	var rows []string
-	for _, repository := range []string{"Acme/Priv-Default", "acme/priv-issue", "acme/pub-default", "acme/pub-issue", "acme/loose-repo"} {
+	for _, repository := range []string{"Acme/Priv-Default", "acme/priv-issue", "acme/pub-default", "acme/pub-issue", "acme/loose-repo", "acme/shared"} {
 		rows = append(rows, repositoryEnvelopeRows(t, repository)...)
 	}
 	if err := eventStore.Client(telemetrytest.Connect).Exec(ctx, "INSERT INTO events.bus_in (stream, subject, body) FORMAT JSONEachRow\n"+strings.Join(rows, "\n")+"\n"); err != nil {
 		t.Fatalf("insert the GitHub and CI rows as the reader: %v", err)
 	}
-	all := "['acme/loose-repo','acme/priv-default','acme/priv-issue','acme/pub-default','acme/pub-issue']"
-	public := "['acme/loose-repo','acme/pub-default','acme/pub-issue']"
+	all := "['acme/loose-repo','acme/priv-default','acme/priv-issue','acme/pub-default','acme/pub-issue','acme/shared']"
+	public := "['acme/loose-repo','acme/pub-default','acme/pub-issue','acme/shared']"
 	for _, lane := range repositoryLanes {
 		if stored := repositoriesSeen(t, eventStore, telemetrytest.Admin, lane.table); stored != all {
 			t.Fatalf("events.%s holds rows of %s, want a row of each of %s, so a view's want of a row is its filter's doing", lane.table, stored, all)
@@ -176,8 +178,8 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	}
 	seen("after Dispatch's boot snapshot", public)
 	for _, lane := range []struct{ stream, lane string }{{"ENVOY_NOTIFICATIONS", "github"}, {"ENVOY_CI_EVENTS", "ci"}} {
-		if fresh, held := freshRepositoryRows(t, eventStore, lane.stream, lane.lane, "'acme/loose-repo', 'acme/pub-default', 'acme/pub-issue'"); fresh != held || held == 0 {
-			t.Errorf("events.bus_freshness counts %d rows for lane %s, want %d, its rows of acme/loose-repo and PUB's repositories", fresh, lane.lane, held)
+		if fresh, held := freshRepositoryRows(t, eventStore, lane.stream, lane.lane, "'acme/loose-repo', 'acme/pub-default', 'acme/pub-issue', 'acme/shared'"); fresh != held || held == 0 {
+			t.Errorf("events.bus_freshness counts %d rows for lane %s, want %d, its rows of acme/loose-repo, acme/shared and PUB's repositories", fresh, lane.lane, held)
 		}
 	}
 
@@ -207,7 +209,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	pass := func(of string, stored *telemetry.Snapshot, want int) {
 		t.Helper()
 		eventStore.AwaitLaterVisibilityWrite(t)
-		if changed, err := stored.Update(ctx, projectVisibilities(database.Pool), true); err != nil || changed != want {
+		if changed, err := stored.Update(ctx, projectVisibilities(database.Pool, everybodys), true); err != nil || changed != want {
 			t.Errorf("%s stored %d projects, %v; want %d", of, changed, err, want)
 		}
 	}
@@ -249,7 +251,7 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 		telemetrytest.Direct(t, eventStore, telemetrytest.Publish{Route: "dispatch-outbox", Event: data})
 	}
 	eventStore.Settle(t)
-	seen("after PRIV and PUB are made private by events that name no repository", "['acme/loose-repo']")
+	seen("after PRIV and PUB are made private by events that name no repository", "['acme/loose-repo','acme/shared']")
 
 	for _, lane := range repositoryLanes {
 		before := "SELECT * FROM events." + lane.table
@@ -312,7 +314,7 @@ func TestAWorkerThatKeepsTheListAloneHidesARepositoryNamedLater(t *testing.T) {
 		t.Fatalf("the store records the versions %v, want some and none from %s on, so that a worker has migrations to leave alone", held, oldestWaitingMigration)
 	}
 	first := telemetry.NewSnapshot(telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema})
-	if stored, err := first.Update(t.Context(), projectVisibilities(database.Pool), true); err != nil || stored == 0 {
+	if stored, err := first.Update(t.Context(), projectVisibilities(database.Pool, nil), true); err != nil || stored == 0 {
 		t.Fatalf("the first list stored %d projects, %v; want %s", stored, err, booted)
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: eventStore.NATSURL, SkipProvision: true, Env: map[string]string{
@@ -482,7 +484,7 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	if !telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), time.Hour) {
 		t.Fatal("the first worker's boot did not end its migrations")
 	}
-	if stored, err := telemetry.NewSnapshot(cfg).Update(ctx, projectVisibilities(database.Pool), true); err != nil || stored == 0 {
+	if stored, err := telemetry.NewSnapshot(cfg).Update(ctx, projectVisibilities(database.Pool, nil), true); err != nil || stored == 0 {
 		t.Fatalf("the first worker's pass stored %d projects, %v; want its snapshot", stored, err)
 	}
 	onSilent("CREATE DATABASE events ENGINE = " + strings.TrimSpace(engine))
@@ -510,7 +512,7 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	var worker sync.WaitGroup
 	defer worker.Wait()
 	defer stop()
-	worker.Go(func() { runEventStore(running, cfg, database, wake) })
+	worker.Go(func() { runEventStore(running, cfg, database, nil, wake) })
 	waiting := func() string {
 		t.Helper()
 		answer, err := eventStore.Client(telemetrytest.Admin).Query(ctx, "SELECT count() FROM system.processes WHERE query LIKE 'CREATE TABLE IF NOT EXISTS events.legion_schema_versions%' FORMAT TabSeparatedRaw")

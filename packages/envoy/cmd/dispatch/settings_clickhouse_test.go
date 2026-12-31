@@ -4,6 +4,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -83,6 +84,20 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		if boot := resolveWith(t, withOverrides(clickHouseProjectsSettings, map[string]string{"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": "inline"})); boot.ClickHouse.Schema.Password != "" {
 			t.Errorf("DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD beside the projects user: password = %q, want none: it is the schema user's alone", boot.ClickHouse.Schema.Password)
+		}
+	},
+	"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES": func(t *testing.T) {
+		for _, login := range []map[string]string{clickHouseSettings, clickHouseProjectsSettings} {
+			if boot := resolveWith(t, login); len(boot.ClickHousePublicRepositories) != 0 {
+				t.Errorf("no DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: the public repositories are %q, want none", boot.ClickHousePublicRepositories)
+			}
+			boot := resolveWith(t, withOverrides(login, map[string]string{"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES": " Acme/Shared, acme/.github,acme/shared "}))
+			if want := []string{"acme/shared", "acme/.github"}; !slices.Equal(boot.ClickHousePublicRepositories, want) {
+				t.Errorf("DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES: the public repositories are %q, want %q", boot.ClickHousePublicRepositories, want)
+			}
+		}
+		for _, value := range []string{"shared", "acme/", "/shared", "acme/shared/more", "acme/shared,", "acme/shared,,acme/other"} {
+			refusedWith(t, withClickHouse(map[string]string{"DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES": value}), "DISPATCH_CLICKHOUSE_PUBLIC_REPOSITORIES")
 		}
 	},
 	"DISPATCH_CLICKHOUSE_READ_USER": func(t *testing.T) {

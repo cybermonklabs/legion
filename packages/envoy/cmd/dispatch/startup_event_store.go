@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -32,7 +34,7 @@ const projectVisibilitiesStatement = `
 	from projects p
 	order by p.key`
 
-func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Visibility, error) {
+func projectVisibilities(pool *store.Pool, public []string) func(context.Context) ([]telemetry.Visibility, error) {
 	return func(ctx context.Context) ([]telemetry.Visibility, error) {
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 		if err != nil {
@@ -55,6 +57,11 @@ func projectVisibilities(pool *store.Pool) func(context.Context) ([]telemetry.Vi
 		if err != nil {
 			return nil, fmt.Errorf("read each project's visibility: %w", err)
 		}
+		for i, project := range visibilities {
+			if project.Visibility == model.ProjectPrivate {
+				visibilities[i].Repositories = slices.DeleteFunc(project.Repositories, func(repository string) bool { return slices.Contains(public, repository) })
+			}
+		}
 		return visibilities, tx.Commit(ctx)
 	}
 }
@@ -74,9 +81,9 @@ const (
 	eventStoreProjectsCaughtUp   = "dispatch: the ClickHouse event store's copy of each project's visibility and repositories is current again"
 )
 
-func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, wake <-chan struct{}) {
+func runEventStore(ctx context.Context, cfg telemetry.Config, database *store.Store, public []string, wake <-chan struct{}) {
 	refresh := &projectsRefresh{
-		read: projectVisibilities(database.Pool), store: telemetry.NewSnapshot(cfg), projectsOnly: cfg.ProjectsOnly,
+		read: projectVisibilities(database.Pool, public), store: telemetry.NewSnapshot(cfg), projectsOnly: cfg.ProjectsOnly,
 		timeout: eventStoreProjectsPassTimeout, current: time.Now(),
 	}
 	keepProjects(ctx, refresh, wake, func(ctx context.Context) bool {

@@ -81,5 +81,7 @@ func (state *startupState) startEventStoreMigrations() {
 	} else {
 		slog.Info("dispatch: starting the event store migrations")
 	}
-	state.runner.startJob(jobEventStoreMigrations, func() { runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.wakes.eventStore) })
+	state.runner.startJob(jobEventStoreMigrations, func() {
+		runEventStore(state.ctx, state.boot.ClickHouse, state.database, state.boot.ClickHousePublicRepositories, state.wakes.eventStore)
+	})
 }
