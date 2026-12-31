@@ -2210,6 +2210,9 @@ func retry(m *Machine, ctx context.Context, ev Event) error {
 				"refusedRun", refusedRun, "lastRefusal", lastRefusal)
 		}
 		budgets := Budgets{}
+		if start.childArchitectRetry {
+			budgets = m.claim.Budgets
+		}
 		if oneAttemptLeft {
 			budgets = m.claim.Budgets.OneAttemptLeft(m.deps.Limits)
 			m.log.Info("supervise: retrying with one attempt left of each budget the failure spent",
