@@ -86,7 +86,8 @@ Each `needs` and `attests` names each task as Dispatch's block reference to it i
   - `early`: `implementer`, with `merges="true"`, so it merges by itself; `early-test`, a `tester` that needs and attests it; and `early-accept`, an `acceptance` task with `agent="owner"` that needs `early-test`.
     A merge needs a test or review that attests each task it holds, and an owner's acceptance is neither, so `early` cannot merge without `early-test`.
 
-  - `left` and `right`: `implementer` each, with `merges="false"`, each needing `early`. A task that is not a check or a joiner waits for the merge of a separately merging task it needs, so both start once `early` has merged, and then run at once.
+  - `left` and `right`: `implementer` each, with `merges="false"`, each needing `early`.
+    A task that is not a check or a joiner waits for the merge of a separately merging task it needs, so both start once `early` has merged, and then run at once.
 
   - `checks`: a `joiner` that needs `left` and `right`, with `merges="true"`: it joins their work on one branch and merges it.
     `checks-test` (`tester`) and `checks-review` (`reviewer`) each need `checks` and attest `left`, `right` and `checks`, so they judge the joined head at one time; `checks-accept`, an `acceptance` task with `agent="owner"`, needs both.
