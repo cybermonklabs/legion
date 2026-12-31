@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
+import type { Actor, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
@@ -12,7 +12,9 @@ import {
 import { type AgentPart, AgentParts } from "../refs/AgentName";
 import type { PostDeletion } from "../refs/post-marks";
 import type { DwellRef } from "../shell/useDwell";
+import { Avatar } from "./Avatar";
 import {
+  capabilitiesForTarget,
   duplicateText,
   isSafeRetry,
   MODE_LABELS,
@@ -23,23 +25,6 @@ import {
 import { deliveryHeadline, failedText, type TargetedMessageAttempt } from "./delivery-headline";
 import { ReplyButton } from "./ReplyButton";
 import { useTabAgents } from "./tab-values";
-
-export function capabilitiesForTarget(
-  target: string | null | undefined,
-  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
-): readonly string[] | undefined {
-  if (target === null || target === undefined || agents === undefined) return undefined;
-  if (target.startsWith("session:")) {
-    const held = agents.find((agent) => `session:${agent.session_id}` === target);
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  if (target.startsWith("role:")) {
-    const role = target.slice("role:".length);
-    const held = agents.find((agent) => (agent.roles ?? []).includes(role));
-    return held === undefined ? undefined : (held.capabilities ?? []);
-  }
-  return undefined;
-}
 
 export type RetryCapabilities =
   | { readonly judged: readonly string[] | undefined }
@@ -196,45 +181,31 @@ export function DeliveryRetry({
   );
 }
 
-interface TargetedMessageCardProps {
+interface TargetedMessageProps {
   readonly answeredBy?: Actor;
-  readonly body: ReactNode;
+  readonly author?: Actor;
   readonly capabilities: RetryCapabilities;
-  readonly current?: boolean;
+  readonly children: ReactNode;
   readonly deleted: PostDeletion | null;
   readonly deliveries: readonly TargetedMessageAttempt[];
-  readonly header: ReactNode;
   readonly onReply?: () => void;
   readonly onRetry?: (delivery: MessageDeliveryMode) => void;
   readonly replyDisabled?: boolean;
-  readonly register?: DwellRef;
   readonly retrying?: boolean;
   readonly targetName: AgentPart;
-  readonly thread?: ReactNode;
-  readonly turnID: string;
 }
 
 export function TargetedMessageCard({
-  answeredBy,
-  body,
-  capabilities,
+  children,
   current = false,
-  deleted,
-  deliveries,
-  header,
-  onReply,
-  onRetry,
   register,
-  replyDisabled = false,
-  retrying = false,
-  targetName,
-  thread,
   turnID,
-}: TargetedMessageCardProps): ReactNode {
-  const retry =
-    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
-      ? onRetry
-      : undefined;
+}: {
+  readonly children: ReactNode;
+  readonly current?: boolean;
+  readonly register?: DwellRef;
+  readonly turnID: string;
+}): ReactNode {
   return (
     <li
       aria-current={current ? "true" : undefined}
@@ -242,11 +213,35 @@ export function TargetedMessageCard({
       data-turn={turnID}
       ref={register}
     >
+      {children}
+    </li>
+  );
+}
+
+export function TargetedMessage({
+  answeredBy,
+  author,
+  capabilities,
+  children,
+  deleted,
+  deliveries,
+  onReply,
+  onRetry,
+  replyDisabled = false,
+  retrying = false,
+  targetName,
+}: TargetedMessageProps): ReactNode {
+  const retry =
+    answeredBy === undefined && !takenAsUserTurn(deliveries) && resendable(deleted)
+      ? onRetry
+      : undefined;
+  return (
+    <>
       <div className="flex gap-3">
-        {header}
-        <div className="min-w-0 flex-1">{body}</div>
+        {author === undefined ? null : <Avatar actor={author} />}
+        <div className="min-w-0 flex-1">{children}</div>
         {onReply === undefined || deleted !== null ? null : (
-          <ReplyButton className="self-start" disabled={replyDisabled} onClick={onReply} />
+          <ReplyButton disabled={replyDisabled} onClick={onReply} />
         )}
       </div>
       <DeliveryStatus
@@ -264,7 +259,6 @@ export function TargetedMessageCard({
           targetName={targetName}
         />
       )}
-      {thread}
-    </li>
+    </>
   );
 }

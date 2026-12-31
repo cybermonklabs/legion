@@ -57,12 +57,9 @@ var containmentHolders = map[string]string{
 	"KV_envoy_fanout_liveness":    "STORE",
 	"KV_envoy_session_consumers":  "STORE",
 	"KV_envoy_consumer_repairs":   "STORE",
-	"KV_envoy_session_positions":  "STORE",
+	"KV_envoy_session_records":    "STORE",
 	"KV_envoy_context_records":    "STORE",
-	"KV_envoy_session_marks":      "STORE",
-	"ENVOY_CATCHUP_REQUESTS":      "STORE",
 	"KV_envoy_transfers":          "STORE",
-	"KV_envoy_sender_budget":      "STORE",
 	"ENVOY_CONTROL":               "STORE",
 }
 
@@ -100,7 +97,6 @@ var fixtureContextRows = topology.ContextSourceRows{
 var fixtureReaders = []Reader{
 	{Stream: "KV_envoy_presence", Durable: "fanout-presence-0"},
 	{Stream: "KV_envoy_presence", Durable: "fanout-presence-1"},
-	{Stream: "KV_envoy_session_positions", Durable: "fanout-positions-0"},
 }
 
 func declared(t *testing.T, step Step, in Inputs) Layout {
@@ -686,18 +682,11 @@ func TestTopologyInputsReadsProvisionedFanoutReaders(t *testing.T) {
 			"$JS.API.CONSUMER.RESET.KV_envoy_presence.fanout-presence-1",
 			"$JS.API.CONSUMER.INFO.KV_envoy_presence.fanout-presence-1",
 			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.fanout-presence-1",
-			"$JS.API.CONSUMER.RESET.KV_envoy_session_positions.fanout-positions-0",
-			"$JS.API.CONSUMER.INFO.KV_envoy_session_positions.fanout-positions-0",
-			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_positions.fanout-positions-0",
 		}, consumerCalls(declared(t, step, in)), step)
 		require.Empty(t, consumerCalls(declared(t, step, none)), step)
 	}
 }
 
-// A context-source stream row with no subject, and a consumer on the presence or position bucket
-// whose durable is no one subject token, are refused where topologyInputs converts the rows, so
-// a fault of topology's own rows never reaches a declaration. Each row's sound twin, the same
-// table with the subject or durable a fixture names, converts.
 func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 	t.Parallel()
 	stream := func(subject string) ([]topology.Store, topology.ContextSourceRows) {
@@ -716,7 +705,6 @@ func TestTopologyInputsRefusesAMalformedStreamOrReaderRow(t *testing.T) {
 	}{
 		{"stream-no-subject", stream, "envoyctx.deliver.>", ""},
 		{"presence-durable-dotted", reader("envoy_presence"), "fanout-presence-0", "a.b"},
-		{"positions-durable-dotted", reader("envoy_session_positions"), "fanout-positions-0", "fanout.positions"},
 		{"durable-wildcard", reader("envoy_presence"), "fanout-presence-0", "fanout-*"},
 		{"durable-empty", reader("envoy_presence"), "fanout-presence-0", ""},
 	} {
@@ -1126,6 +1114,79 @@ func TestTheIntakeReceiverCrossesExactlyItsCalls(t *testing.T) {
 	}
 }
 
+// The move tool sits alone in MOVETOOL at each step, an account with no JetStream, which imports
+// exactly the tool's own calls, each same-name from the account that holds the store it names, with
+// $JS.API.INFO from JETSTREAM. A put of a record of a move crosses into it and into no other
+// account, CLIENTS among them. CLIENTS takes the two leader reads of the records: at the first hold
+// through its whole-API import, and at the containment cut as two same-name imports from STORE, the
+// only imports of its own that reach the bucket's stream. Past the reader accounts' stream info no
+// other account's import reaches it. The calls are written here as literals.
+func TestTheRecordsOfMovesCrossAsTheMoveToolsCallsAndTheListenersTwoReadsAlone(t *testing.T) {
+	t.Parallel()
+	const records, puts = "KV_envoy_transfers", "$KV.envoy_transfers.>"
+	reads := []string{"$JS.API.STREAM.INFO.KV_envoy_transfers", "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
+	calls := map[string]string{
+		puts:     records,
+		reads[0]: records,
+		reads[1]: records,
+		"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":           "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS":        "ENVOY_NOTIFICATIONS",
+		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*":       "ENVOY_NOTIFICATIONS",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers": "KV_envoy_session_consumers",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_interests":         "KV_envoy_interests",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions":    "KV_envoy_known_sessions",
+	}
+	for _, step := range declaredSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			l := declared(t, step, Inputs{})
+			tool := mustAccount(t, l, "MOVETOOL")
+			require.Nil(t, tool.JetStream, "MOVETOOL holds JetStream")
+			var placed []Occupant
+			for _, p := range l.Placements {
+				if p.Account == "MOVETOOL" {
+					placed = append(placed, p.Occupant)
+				}
+			}
+			require.Equal(t, []Occupant{{Kind: "session-move", User: natscred.ServiceUser}}, placed, "MOVETOOL's occupants")
+
+			want := []ServiceImport{{Subject: "$JS.API.INFO", From: "JETSTREAM"}}
+			for call, stream := range calls {
+				holder := containmentHolderAt(step, stream)
+				want = append(want, ServiceImport{Subject: call, From: holder})
+				exporter := mustAccount(t, l, holder)
+				k := slices.IndexFunc(exporter.ServiceExports, func(e ServiceExport) bool { return e.Subject == call })
+				require.GreaterOrEqual(t, k, 0, "%s exports no %s", holder, call)
+				require.Contains(t, exporter.ServiceExports[k].To, "MOVETOOL", "%s's export of %s", holder, call)
+				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response of %s's export of %s", holder, call)
+			}
+			require.ElementsMatch(t, want, tool.ServiceImports, "MOVETOOL's service imports")
+			require.Empty(t, tool.StreamImports, "MOVETOOL's stream imports")
+
+			for _, a := range l.Accounts {
+				for _, i := range a.ServiceImports {
+					require.False(t, a.Name != "MOVETOOL" && natsgrant.SubjectsOverlap(i.Subject, puts), "%s imports %s, which carries a put of a record", a.Name, i.Subject)
+				}
+				services, streams := importsReaching(t, l, a.Name, records, puts)
+				require.Empty(t, streams, "%s's stream imports that reach %s", a.Name, records)
+				switch {
+				case a.Name == "MOVETOOL", strings.HasPrefix(a.Name, readerAccountPrefix):
+				case a.Name != "CLIENTS":
+					require.Empty(t, services, "%s's service imports that reach %s", a.Name, records)
+				case step == StepFirstHold:
+					for _, read := range reads {
+						k := slices.IndexFunc(services, func(i ServiceImport) bool { return bus.SubjectContains(i.Subject, read) })
+						require.GreaterOrEqual(t, k, 0, "no import of CLIENTS carries %s", read)
+						require.Equal(t, ServiceImport{Subject: "$JS.API.>", From: "JETSTREAM"}, services[k], "CLIENTS' import that carries %s", read)
+					}
+				default:
+					require.ElementsMatch(t, []ServiceImport{{Subject: reads[0], From: "STORE"}, {Subject: reads[1], From: "STORE"}}, services, "CLIENTS' service imports that reach %s", records)
+				}
+			}
+		})
+	}
+}
+
 func containmentHolderAt(step Step, stream string) string {
 	if step == StepFirstHold {
 		return "JETSTREAM"
@@ -1285,52 +1346,31 @@ func TestROLEImportsExactlyTheRoleStorageGrant(t *testing.T) {
 
 const fixtureCatchupRequests = "layout.catchup.requests.>"
 
-var catchupDurables = map[string]string{"envoy-catchup": "ENVOY_CATCHUP_REQUESTS", "catchup-retirements": "ENVOY_NOTIFICATIONS"}
-
 func fixtureCatchupInputs() Inputs {
-	single, streamed := topology.ResponseSingleton, topology.ResponseStream
+	single := topology.ResponseSingleton
 	calls := []CatchupStorageCall{
 		{Call: "notifications.envoy.catchup.visibility", Target: "ENVOY_NOTIFICATIONS", Response: single},
 		{Call: "notifications.envoy.deadletter.*.*", Target: "ENVOY_NOTIFICATIONS", Response: single},
-		{Call: fixtureCatchupRequests, Target: "ENVOY_CATCHUP_REQUESTS", Response: single},
 	}
-	for _, stream := range []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS", "KV_envoy_context_records", "ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_session_positions", "KV_envoy_sender_budget"} {
+	for _, stream := range []string{"ENVOY_MAILBOXES", "ENVOY_NOTIFICATIONS", "KV_envoy_context_records", "KV_envoy_transfers", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_private_projects"} {
 		calls = append(calls, CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single})
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			calls = append(calls,
-				CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single},
-				CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single},
-			)
+			calls = append(calls, CatchupStorageCall{Call: "$JS.API.DIRECT.GET." + stream + ".$KV." + bucket + ".>", Target: stream, Response: single})
+			if stream != "KV_envoy_transfers" {
+				calls = append(calls, CatchupStorageCall{Call: "$KV." + bucket + ".>", Target: stream, Response: single})
+			}
 		}
 	}
-	for _, durable := range []string{"envoy-catchup", "catchup-retirements"} {
-		consumer := catchupDurables[durable] + "." + durable
-		calls = append(calls,
-			CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO." + consumer, Target: durable, Response: single},
-			CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + consumer, Target: durable, Response: streamed},
-			CatchupStorageCall{Call: "$JS.ACK." + consumer + ".>", Target: durable, Response: single},
-		)
-	}
+	calls = append(calls, CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: topology.ResponseStream})
 	return Inputs{
 		CatchupStorageCalls: calls,
 		CatchupStreamSubjects: map[string][]string{
-			"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests},
-			"ENVOY_NOTIFICATIONS":    {"notifications.envoy.catchup.visibility", "notifications.envoy.deadletter.*.*"},
+			"ENVOY_MAILBOXES":     {fixtureCatchupRequests},
+			"ENVOY_NOTIFICATIONS": {"notifications.envoy.catchup.visibility", "notifications.envoy.deadletter.*.*"},
 		},
 	}
 }
 
-// At each step the catch-up storage account holds catch-up's storage alone and no JetStream, and
-// with catch-up's storage calls it imports exactly each call, same-name from the account that
-// holds the store it targets, a durable's stream for a durable, with $JS.API.INFO from JETSTREAM;
-// each call's export answers a pull with a stream of responses and every other call with one. A
-// call another account imports too, fan-out's info of the position bucket and, at the containment
-// cut, CLIENTS' info of the notification stream, and ROLE's info of that stream, shares that
-// account's export and its zero response. With no calls it imports $JS.API.INFO alone, and every
-// other account imports the same with the calls as without them. Catch-up's three stores sit in
-// JETSTREAM at the first hold and in STORE at the containment cut, where no account but
-// CATCHUP_STORE and the reader accounts imports a JetStream API call, a key or the flow control of
-// one of them: CLIENTS imports none.
 func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T) {
 	t.Parallel()
 	in := fixtureCatchupInputs()
@@ -1339,7 +1379,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			bare, l := declared(t, step, Inputs{}), declared(t, step, in)
-			for _, stream := range []string{"ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_sender_budget"} {
+			for _, stream := range []string{"KV_envoy_session_records"} {
 				require.Equal(t, containmentHolderAt(step, stream), holderOf(l, stream), "%s holds %s", step, stream)
 			}
 			store := mustAccount(t, l, "CATCHUP_STORE")
@@ -1354,9 +1394,6 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			want := []ServiceImport{info}
 			for _, c := range in.CatchupStorageCalls {
 				stream := c.Target
-				if s, durable := catchupDurables[c.Target]; durable {
-					stream = s
-				}
 				holder := holderOf(l, stream)
 				want = append(want, ServiceImport{Subject: c.Call, From: holder})
 				exporter := mustAccount(t, l, holder)
@@ -1370,18 +1407,21 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 			require.Equal(t, []ServiceImport{info}, mustAccount(t, bare, "CATCHUP_STORE").ServiceImports, "CATCHUP_STORE's imports with no calls")
 
 			shared := map[string][]string{
-				"$JS.API.STREAM.INFO.KV_envoy_session_positions": {"FANOUT"},
-				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS":        {"ROLE"},
+				"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS": {"MOVETOOL", "ROLE"},
+				"$JS.API.STREAM.INFO.KV_envoy_transfers":  {"MOVETOOL"},
 			}
 			if step == StepContainment {
-				shared["$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS"] = []string{"CLIENTS", "ROLE"}
+				for _, stream := range []string{"ENVOY_NOTIFICATIONS", "KV_envoy_transfers"} {
+					call := "$JS.API.STREAM.INFO." + stream
+					shared[call] = append(shared[call], "CLIENTS")
+				}
 			}
 			for subject, others := range shared {
 				exporter := mustAccount(t, l, holderOf(l, strings.TrimPrefix(subject, "$JS.API.STREAM.INFO.")))
 				k := slices.IndexFunc(exporter.ServiceExports, func(e ServiceExport) bool { return e.Subject == subject })
 				require.GreaterOrEqual(t, k, 0, "%s exports no %s", exporter.Name, subject)
-				require.ElementsMatch(t, append(others, "CATCHUP_STORE"), exporter.ServiceExports[k].To, "%s's export of %s", exporter.Name, subject)
-				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response %s and CATCHUP_STORE share on %s", others, subject)
+				require.ElementsMatch(t, append(slices.Clone(others), "CATCHUP_STORE"), exporter.ServiceExports[k].To, "%s's export of %s", exporter.Name, subject)
+				require.Equal(t, Response{}, exporter.ServiceExports[k].Response, "the response %q and CATCHUP_STORE share on %s", others, subject)
 			}
 
 			require.Len(t, l.Accounts, len(bare.Accounts))
@@ -1402,7 +1442,7 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 				}
 				for _, i := range a.ServiceImports {
 					named, _ := jsNames(i.Subject)
-					for _, own := range []string{"ENVOY_CATCHUP_REQUESTS", "KV_envoy_transfers", "KV_envoy_sender_budget"} {
+					for _, own := range []string{"KV_envoy_session_records"} {
 						bucket, kv := strings.CutPrefix(own, "KV_")
 						reaches := named == own || natsgrant.SubjectsOverlap(i.Subject, "$JS.FC."+own+".>") || (kv && natsgrant.SubjectsOverlap(i.Subject, "$KV."+bucket+".>"))
 						require.False(t, reaches, "%s imports %s, which reaches %s", a.Name, i.Subject, own)
@@ -1413,18 +1453,6 @@ func TestTheCatchupStorageCallsCrossIntoTheCatchupStoreAccountAlone(t *testing.T
 	}
 }
 
-// A catch-up storage row is refused, naming its call and its target, when its target is none of
-// catch-up's eight stores and two durables, or its call does not name its target: a JetStream API
-// request or an acknowledgement whose stream token is not its target's stream, or, for a durable,
-// whose consumer token is not the durable, and any other call, a put or a stored publish, that no
-// capture of its target's stream holds whole, a durable's included; a call that only overlaps a
-// capture is refused too. A direct get of the control store is refused, naming it, while its two
-// leader reads are taken. A row with no call or no response type is refused. A stream subject the
-// input adds is refused, naming it, when it is given for a bucket, a durable or no stream of
-// catch-up's, is empty, reaches catch-up's census subject, or overlaps a capture of another stream,
-// a bucket's keys, an object store's subjects and another added subject among them. With no
-// captures added, a stored publish on the requests stream, on the mailbox stream, or on a
-// notification subject no stream captures is refused.
 func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T) {
 	t.Parallel()
 	single := topology.ResponseSingleton
@@ -1434,14 +1462,18 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		streams map[string][]string
 		named   []string
 	}{
-		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_presence", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_presence"}},
+		{"no-catchup-store", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_role_outcomes", Target: "KV_envoy_role_outcomes", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_role_outcomes", "KV_envoy_role_outcomes"}},
 		{"control-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL.notifications.envoy.control.catchup.witness", "ENVOY_CONTROL"}},
 		{"control-stream-level-direct-get", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.ENVOY_CONTROL", Target: "ENVOY_CONTROL", Response: single}, nil, []string{"$JS.API.DIRECT.GET.ENVOY_CONTROL", "ENVOY_CONTROL"}},
-		{"another-stores-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "KV_envoy_transfers"}},
-		{"another-streams-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_presence.envoy-catchup", "envoy-catchup"}},
-		{"another-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_CATCHUP_REQUESTS.other", Target: "envoy-catchup", Response: single}, nil, []string{"$JS.API.CONSUMER.INFO.ENVOY_CATCHUP_REQUESTS.other", "envoy-catchup"}},
-		{"a-streams-call-for-a-durable", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", Target: "catchup-retirements", Response: single}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "catchup-retirements"}},
-		{"another-streams-ack", CatchupStorageCall{Call: "$JS.ACK.ENVOY_NOTIFICATIONS.envoy-catchup.>", Target: "envoy-catchup", Response: single}, nil, []string{"$JS.ACK.ENVOY_NOTIFICATIONS.envoy-catchup.>", "envoy-catchup"}},
+		{"a-record-of-moves-put", CatchupStorageCall{Call: "$KV.envoy_transfers.k1", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$KV.envoy_transfers.k1 is no read of KV_envoy_transfers"}},
+		{"every-record-of-moves-put", CatchupStorageCall{Call: "$KV.envoy_transfers.>", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$KV.envoy_transfers.> is no read of KV_envoy_transfers"}},
+		{"records-of-moves-purge", CatchupStorageCall{Call: "$JS.API.STREAM.PURGE.KV_envoy_transfers", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.STREAM.PURGE.KV_envoy_transfers is no read of KV_envoy_transfers"}},
+		{"records-of-moves-consumer", CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE.KV_envoy_transfers.c1", Target: "KV_envoy_transfers", Response: single}, nil, []string{"$JS.API.CONSUMER.CREATE.KV_envoy_transfers.c1 is no read of KV_envoy_transfers"}},
+		{"another-stores-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_presence", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_presence", "ENVOY_MAILBOXES"}},
+		{"retired-durable", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: topology.ResponseStream}, nil, []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CATCHUP_REQUESTS.envoy-catchup", "envoy-catchup"}},
+		{"retired-requests", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_CATCHUP_REQUESTS", "ENVOY_CATCHUP_REQUESTS"}},
+		{"retired-budget", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_sender_budget", Target: "KV_envoy_sender_budget", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_sender_budget", "KV_envoy_sender_budget"}},
+		{"retired-positions", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_session_positions", Target: "KV_envoy_session_positions", Response: single}, nil, []string{"$JS.API.STREAM.INFO.KV_envoy_session_positions", "KV_envoy_session_positions"}},
 		{"wildcard-stream-token", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.*", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.INFO.*", "ENVOY_MAILBOXES"}},
 		{"wildcard-verb", CatchupStorageCall{Call: "$JS.API.STREAM.*.ENVOY_MAILBOXES", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$JS.API.STREAM.*.ENVOY_MAILBOXES", "ENVOY_MAILBOXES"}},
 		{"account-info", CatchupStorageCall{Call: "$JS.API.INFO", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"$JS.API.INFO", "ENVOY_NOTIFICATIONS"}},
@@ -1449,23 +1481,25 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		{"a-put-on-a-stream", CatchupStorageCall{Call: "$KV.envoy_transfers.k1", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"$KV.envoy_transfers.k1", "ENVOY_MAILBOXES"}},
 		{"census-publish", CatchupStorageCall{Call: "envoy.catchup.census", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"envoy.catchup.census", "ENVOY_MAILBOXES"}},
 		{"uncaptured-publish", CatchupStorageCall{Call: "layout.catchup.other.x", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"layout.catchup.other.x", "ENVOY_MAILBOXES"}},
-		{"publish-overlapping-its-capture", CatchupStorageCall{Call: "layout.catchup.>", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"layout.catchup.>", "ENVOY_CATCHUP_REQUESTS"}},
+		{"publish-overlapping-its-capture", CatchupStorageCall{Call: "layout.catchup.>", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"layout.catchup.>", "ENVOY_MAILBOXES"}},
 		{"publish-overlapping-an-added-capture", CatchupStorageCall{Call: "notifications.envoy.>", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"notifications.envoy.>", "ENVOY_NOTIFICATIONS"}},
-		{"publish-another-stream-captures", CatchupStorageCall{Call: "notifications.agent.p1.s1", Target: "ENVOY_CATCHUP_REQUESTS", Response: single}, nil, []string{"notifications.agent.p1.s1", "ENVOY_CATCHUP_REQUESTS"}},
-		{"requests-with-no-subjects", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": nil}, []string{fixtureCatchupRequests, "ENVOY_CATCHUP_REQUESTS"}},
+		{"publish-another-stream-captures", CatchupStorageCall{Call: "notifications.agent.p1.s1", Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"notifications.agent.p1.s1", "ENVOY_MAILBOXES"}},
+		{"requests-with-no-subjects", CatchupStorageCall{Call: fixtureCatchupRequests, Target: "ENVOY_MAILBOXES", Response: single}, map[string][]string{"ENVOY_MAILBOXES": nil}, []string{fixtureCatchupRequests, "ENVOY_MAILBOXES"}},
 		{"publish-with-no-capture-added", CatchupStorageCall{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single}, nil, []string{"notifications.envoy.catchup.unplanned", "ENVOY_NOTIFICATIONS"}},
-		{"publish-on-a-durable", CatchupStorageCall{Call: "notifications.envoy.catchup.visibility", Target: "catchup-retirements", Response: single}, nil, []string{"notifications.envoy.catchup.visibility", "catchup-retirements"}},
+		{"retired-retirements", CatchupStorageCall{Call: "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.catchup-retirements", Target: "catchup-retirements", Response: single}, nil, []string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.catchup-retirements", "catchup-retirements"}},
 		{"no-response-type", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.ENVOY_MAILBOXES", Target: "ENVOY_MAILBOXES"}, nil, []string{"$JS.API.STREAM.INFO.ENVOY_MAILBOXES", "response"}},
 		{"no-call", CatchupStorageCall{Target: "ENVOY_MAILBOXES", Response: single}, nil, []string{"names no call", "ENVOY_MAILBOXES"}},
 		{"subjects-of-a-bucket", CatchupStorageCall{}, map[string][]string{"KV_envoy_transfers": {"$KV.envoy_transfers.>"}}, []string{"KV_envoy_transfers"}},
 		{"subjects-of-a-durable", CatchupStorageCall{}, map[string][]string{"envoy-catchup": {"layout.catchup.durable.>"}}, []string{"envoy-catchup"}},
-		{"empty-stream-subject", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests, ""}}, []string{"ENVOY_CATCHUP_REQUESTS", "empty subject"}},
+		{"empty-stream-subject", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, ""}}, []string{"ENVOY_MAILBOXES", "empty subject"}},
 		{"census-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"envoy.catchup.census"}}, []string{"ENVOY_MAILBOXES", "envoy.catchup.census"}},
-		{"census-wildcard-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests, "envoy.catchup.>"}}, []string{"ENVOY_CATCHUP_REQUESTS", "envoy.catchup.>", "envoy.catchup.census"}},
+		{"census-wildcard-capture", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, "envoy.catchup.>"}}, []string{"ENVOY_MAILBOXES", "envoy.catchup.>", "envoy.catchup.census"}},
 		{"capture-of-another-stream", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.agent.>"}}, []string{"ENVOY_MAILBOXES", "notifications.agent.>", "ENVOY_NOTIFICATIONS"}},
-		{"capture-of-a-bucket", CatchupStorageCall{}, map[string][]string{"ENVOY_CATCHUP_REQUESTS": {fixtureCatchupRequests, "$KV.envoy_transfers.k1"}}, []string{"ENVOY_CATCHUP_REQUESTS", "$KV.envoy_transfers.k1", "KV_envoy_transfers"}},
+		{"capture-of-a-lane-another-stream-can-take", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.notice.>"}}, []string{"ENVOY_MAILBOXES", "notifications.envoy.notice.>", "ENVOY_NOTIFICATIONS"}},
+		{"capture-of-the-brokers-wake-lane", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.brokerwake.>"}}, []string{"ENVOY_MAILBOXES", "notifications.envoy.brokerwake.>", "ENVOY_NOTIFICATIONS"}},
+		{"capture-of-a-bucket", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {fixtureCatchupRequests, "$KV.envoy_transfers.k1"}}, []string{"ENVOY_MAILBOXES", "$KV.envoy_transfers.k1", "KV_envoy_transfers"}},
 		{"capture-of-an-object-store", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"$O.envoy_intake_bodies.C.x"}}, []string{"ENVOY_MAILBOXES", "$O.envoy_intake_bodies.C.x", "OBJ_envoy_intake_bodies"}},
-		{"capture-of-another-added", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"layout.catchup.*.r1"}}, []string{"layout.catchup.*.r1", fixtureCatchupRequests}},
+		{"capture-of-another-added", CatchupStorageCall{}, map[string][]string{"ENVOY_MAILBOXES": {"notifications.envoy.catchup.*"}}, []string{"notifications.envoy.catchup.*", "ENVOY_NOTIFICATIONS"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1487,7 +1521,7 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 	}
 
 	for _, row := range []CatchupStorageCall{
-		{Call: "layout.catchup.requests.r1", Target: "ENVOY_CATCHUP_REQUESTS", Response: single},
+		{Call: "layout.catchup.requests.r1", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "notifications.envoy.mailbox.session.s1", Target: "ENVOY_MAILBOXES", Response: single},
 		{Call: "notifications.envoy.catchup.unplanned", Target: "ENVOY_NOTIFICATIONS", Response: single},
 	} {
@@ -1514,11 +1548,23 @@ func TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget(t *testing.T)
 		}
 	})
 
+	t.Run("record-of-moves-reads", func(t *testing.T) {
+		t.Parallel()
+		in := fixtureCatchupInputs()
+		for _, read := range []string{"$JS.API.STREAM.MSG.GET.KV_envoy_transfers", "$JS.API.DIRECT.GET.KV_envoy_transfers"} {
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: read, Target: "KV_envoy_transfers", Response: single})
+		}
+		for _, step := range declaredSteps {
+			_, err := Declared(step, in)
+			require.NoError(t, err, "%s refuses a read of the records of moves", step)
+		}
+	})
+
 	t.Run("consumer-peer-calls", func(t *testing.T) {
 		t.Parallel()
 		in := fixtureCatchupInputs()
 		for _, verb := range []string{"REMOVE", "EVACUATE"} {
-			in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: "$JS.API.CONSUMER.PEER." + verb + ".ENVOY_CATCHUP_REQUESTS.envoy-catchup", Target: "envoy-catchup", Response: single})
+			in.CatchupStorageCalls = append(in.CatchupStorageCalls, CatchupStorageCall{Call: "$JS.API.CONSUMER.PEER." + verb + ".ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: single})
 		}
 		for _, step := range declaredSteps {
 			_, err := Declared(step, in)
@@ -1578,19 +1624,6 @@ func TestThePresenceBucketCrossesIntoCLIENTSWithNoConsumerCall(t *testing.T) {
 		"$JS.API.STREAM.MSG.GET.KV_envoy_presence": {},
 		"$JS.API.DIRECT.GET.KV_envoy_presence":     {Type: topology.ResponseStream},
 	}, crossed, "the services PRESENCE exports to CLIENTS; a consumer call among them could change a reader of fan-out's")
-}
-
-func TestTheMarkStoreHasNoOrdinaryCLIENTSImportsAtContainment(t *testing.T) {
-	t.Parallel()
-	const bucket, stream = "envoy_session_marks", "KV_envoy_session_marks"
-	first := declared(t, StepFirstHold, Inputs{})
-	require.Contains(t, first.Moves, Move{Store: stream, From: "$G", To: "JETSTREAM"})
-	for _, subject := range []string{"$JS.API.>", "$JS.ACK.>", "$JS.FC.>"} {
-		require.Contains(t, mustAccount(t, first, "CLIENTS").ServiceImports, ServiceImport{Subject: subject, From: "JETSTREAM"})
-	}
-	services, streams := importsReaching(t, declared(t, StepContainment, Inputs{}), "CLIENTS", stream, "$KV."+bucket+".>")
-	require.Empty(t, services, "CLIENTS' service imports that reach %s", stream)
-	require.Empty(t, streams, "CLIENTS' stream imports that reach %s", stream)
 }
 
 func storeCalls(stream string) []string {
@@ -1653,12 +1686,12 @@ func TestImportsReachingFindsAWildcardImport(t *testing.T) {
 	for _, subject := range []string{
 		"$JS.API.STREAM.LEADER.STEPDOWN.*", "$JS.API.STREAM.PEER.REMOVE.*", "$JS.API.STREAM.PEER.EVACUATE.*",
 		"$JS.API.CONSUMER.LEADER.STEPDOWN.*.>", "$JS.API.CONSUMER.PEER.REMOVE.*.*", "$JS.API.CONSUMER.PEER.EVACUATE.*.*",
-		"$JS.API.CONSUMER.PEER.REMOVE.KV_envoy_session_marks.c1", "$JS.API.CONSUMER.PEER.EVACUATE.KV_envoy_session_marks.c1",
+		"$JS.API.CONSUMER.PEER.REMOVE.ENVOY_CONTROL.c1", "$JS.API.CONSUMER.PEER.EVACUATE.ENVOY_CONTROL.c1",
 		"$JS.API.ACCOUNT.STREAM.MOVE.*.*", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.*.*",
-		"$JS.API.ACCOUNT.STREAM.MOVE.STORE.KV_envoy_session_marks", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.STORE.KV_envoy_session_marks",
+		"$JS.API.ACCOUNT.STREAM.MOVE.STORE.ENVOY_CONTROL", "$JS.API.ACCOUNT.STREAM.CANCEL_MOVE.STORE.ENVOY_CONTROL",
 	} {
 		want := []ServiceImport{{Subject: subject, From: "STORE"}}
-		services, streams := importsReaching(t, Layout{Accounts: []Account{{Name: "CLIENTS", ServiceImports: want}}}, "CLIENTS", "KV_envoy_session_marks")
+		services, streams := importsReaching(t, Layout{Accounts: []Account{{Name: "CLIENTS", ServiceImports: want}}}, "CLIENTS", "ENVOY_CONTROL")
 		require.Equal(t, want, services, subject)
 		require.Empty(t, streams, subject)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -154,9 +155,76 @@ func TestTheNewestRevisionTheLeaderCannotReadIsNoEmptyBucket(t *testing.T) {
 	}
 }
 
+func TestAKeyInABlockTheLeaderCannotOpenIsOneItDoesNotReturn(t *testing.T) {
+	t.Parallel()
+	bus.SkipAsRoot(t)
+	const key, keys = "asked.a", "asked.*"
+	server, url := testnats.Start(t)
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	held, err := js.CreateKeyValue(bus.GuardBucket(listedBucket, 1))
+	if err != nil {
+		t.Fatalf("make the bucket: %v", err)
+	}
+	written, err := held.PutString(key, "written")
+	if err != nil {
+		t.Fatalf("put %s: %v", key, err)
+	}
+	if _, err := held.PutString("beside", "keeps the block's file when the key leaves"); err != nil {
+		t.Fatalf("put a second key in the block of %s: %v", key, err)
+	}
+	last := bus.RollPastFirstBlock(t, held)
+	block := bus.FirstBlock(t, server, "KV_"+listedBucket)
+	server.Stop(t)
+	bus.MakeUnopenable(t, block)
+	server.Start(t)
+	if js, err = testnats.Connect(t, url).JetStream(testnats.MaxWait(t)); err != nil {
+		t.Fatalf("open JetStream after the damage: %v", err)
+	}
+	var leaves atomic.Bool
+	infos := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.INFO.KV_"+listedBucket, func(request []byte) ([]byte, error) {
+		if leaves.CompareAndSwap(true, false) {
+			bus.RestorePermissions(t, block)
+			if err := js.PurgeStream("KV_"+listedBucket, &natsgo.StreamPurgeRequest{Subject: testnats.KVSubject(listedBucket, key)}); err != nil {
+				t.Errorf("remove %s before the leader lists it: %v", key, err)
+			}
+		}
+		return request, nil
+	})
+	conn := testnats.Connect(t, infos.URL())
+	relayed, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream through the list's relay: %v", err)
+	}
+	ctx := testwait.Context(t)
+	kv, err := bus.OpenKeyValue(ctx, conn, relayed, listedBucket)
+	if err != nil {
+		t.Fatalf("open the bucket after the damage: %v", err)
+	}
+	if newest, err := kv.LastRevisionFromLeader(ctx, "filler"); err != nil || newest != last {
+		t.Fatalf("the newest revision of a key in a block that opens = %d (%v), want %d", newest, err, last)
+	}
+	if entry, err := kv.GetListedFromLeader(ctx, key); !errors.Is(err, bus.ErrUnreadableSubject) || entry != nil {
+		t.Errorf("GetListedFromLeader = %v (%v), want no entry and bus.ErrUnreadableSubject", entry, err)
+	}
+	if newest, err := kv.LastRevisionFromLeader(ctx, keys); !errors.Is(err, bus.ErrUnreadableSubject) || newest != 0 {
+		t.Errorf("LastRevisionFromLeader = %d (%v), want 0 and bus.ErrUnreadableSubject", newest, err)
+	}
+	if entry, err := kv.NextFromLeader(ctx, keys, written); !errors.Is(err, natsgo.ErrKeyNotFound) || entry != nil {
+		t.Errorf("NextFromLeader = %v (%v), want no entry and nats.ErrKeyNotFound", entry, err)
+	}
+	leaves.Store(true)
+	if entry, err := kv.GetListedFromLeader(ctx, key); !errors.Is(err, natsgo.ErrKeyNotFound) || entry != nil {
+		t.Errorf("GetListedFromLeader of a key that left after its block could not open = %v (%v), want no entry and nats.ErrKeyNotFound", entry, err)
+	}
+}
+
 func TestTheFirstMessageFromARevisionIsTheLeaders(t *testing.T) {
 	t.Parallel()
-	_, kv := listedKeys(t, testnats.URL(t))
+	url := testnats.URL(t)
+	_, kv := listedKeys(t, url)
 	ctx := testwait.Context(t)
 	first, err := kv.Put("asked.a", []byte("written"))
 	if err != nil {
@@ -187,6 +255,28 @@ func TestTheFirstMessageFromARevisionIsTheLeaders(t *testing.T) {
 	}
 	if entry, err := kv.NextFromLeader(ctx, "asked.*", first+3); !errors.Is(err, natsgo.ErrKeyNotFound) {
 		t.Fatalf("the first message past the newest = %v (%v), want nats.ErrKeyNotFound", entry, err)
+	}
+	conn, servers := testnats.Connect(t, url), 0
+	for _, form := range testnats.ServerWrites() {
+		revision := form.Write(t, conn, listedBucket, "asked.c", "written")
+		entry, err := kv.NextFromLeader(ctx, "asked.*", revision)
+		if err != nil {
+			t.Fatalf("%s, read from its revision %d: %v", form.Name, revision, err)
+		}
+		newest, err := kv.NewestFromLeader(ctx, "asked.c")
+		if err != nil {
+			t.Fatalf("%s, read as the key's newest: %v", form.Name, err)
+		}
+		read, want := bus.LeaderEntryOf(entry), bus.LeaderEntryOf(newest)
+		if !reflect.DeepEqual(read, want) {
+			t.Fatalf("%s, read from its revision, is %+v, want %+v, as the read of the key's newest", form.Name, read, want)
+		}
+		if read.Kind == bus.LeaderServerWritten {
+			servers++
+		}
+	}
+	if servers == 0 {
+		t.Fatal("no form was read as an entry that the server wrote")
 	}
 }
 

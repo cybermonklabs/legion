@@ -375,6 +375,10 @@ if [ -z "$sample_file" ]; then
   pass
 fi
 
+begin nats
+two_builds_nats
+pass
+
 begin fake-envoy
 two_builds_fake_envoy
 pass
@@ -410,9 +414,9 @@ target_url=$base_url
 
 sign_in_readers
 
-call_alice POST /api/v1/projects '{"key":"PUB","name":"Public","default_assignee":"alice@example.com"}' >/dev/null ||
+call_alice POST /api/v2/projects '{"key":"PUB","name":"Public","default_assignee":"alice@example.com"}' >/dev/null ||
   fail "the base build refused project PUB"
-call_alice POST /api/v1/projects '{"key":"PRIV","name":"Private","default_assignee":"alice@example.com"}' >/dev/null ||
+call_alice POST /api/v2/projects '{"key":"PRIV","name":"Private","default_assignee":"alice@example.com"}' >/dev/null ||
   fail "the base build refused project PRIV"
 
 pub1_key=$(call_alice POST /api/v1/issues '{"project":"PUB","title":"The cited issue","force":true}' | json_field key) ||

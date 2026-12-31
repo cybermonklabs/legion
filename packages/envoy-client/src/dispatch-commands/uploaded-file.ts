@@ -1,5 +1,5 @@
 import type { Artifact } from "@legion/contracts";
-import type { AsOfRead, DispatchClient } from "../dispatch-http";
+import type { AsOfRead, DispatchClient, DocumentArtifact } from "../dispatch-http";
 import { shownPictureLine } from "../dispatch-picture-tools";
 import {
   oversizePictureText,
@@ -17,6 +17,10 @@ export function newestVersion<T extends { readonly number: number }>(
     if (newest === undefined || version.number > newest.number) newest = version;
   }
   return newest;
+}
+
+export function versionsOf(artifact: DocumentArtifact): Artifact["versions"] | undefined {
+  return "versions" in artifact ? artifact.versions : undefined;
 }
 
 export async function readUploadedFile(
