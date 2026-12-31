@@ -67,8 +67,9 @@ type Options struct {
 // classes and writes the whole list. An event only wakes a pass.
 //
 // If the update gets a conflict, the pass starts again from a new read and a new list of the
-// callers. It does not send the same object again. A pass that has not ended one minute after it
-// started fails, and counts as a failed pass.
+// callers. It does not send the same object again. A pass makes at most writeAttempts updates, so
+// a conflict on the last one fails the pass even if time remains. A pass that has not ended one
+// minute after it started fails, and counts as a failed pass.
 type Keeper struct {
 	writer  *Writer
 	source  runtime.CallerSource
