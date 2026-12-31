@@ -185,7 +185,7 @@ func legionVolumeNames(roles []claim.Role, exchange, blockWork, lattice bool) []
 	if blockWork {
 		names = append(names, workDiskMountVolume, workDiskStateVolume)
 	}
-	if lattice {
+	if false && lattice {
 		names = append(names, latticeTokenVolume, latticeCAVolume)
 	}
 	for _, role := range roles {
@@ -223,7 +223,7 @@ func legionMountPaths(exchange, blockWork, lattice bool) []string {
 		paths = append(paths, workDiskPath)
 	}
 	slices.Sort(paths)
-	if lattice {
+	if false && lattice {
 		paths = append(paths, latticeTokenDir, latticeCADir)
 	}
 	return paths
