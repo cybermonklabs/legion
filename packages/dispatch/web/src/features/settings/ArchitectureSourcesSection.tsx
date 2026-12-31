@@ -84,6 +84,8 @@ export function ArchitectureSourcesSection(): ReactNode {
     combine: sourcesOfEveryProject,
     queries: (projects.data ?? []).map(({ key }) => projectArchitectureSourcesQuery(key)),
   });
+  const [opened, setOpened] = useState(false);
+  if (!opened && projects.isSuccess && !sources.isPending) setOpened(true);
   const saveSource = useKeyedWrite({
     inline: true,
     label: (input: { project: string; repo: string; branch: string }) =>
@@ -166,21 +168,12 @@ export function ArchitectureSourcesSection(): ReactNode {
         again.
       </p>
 
-      {sources.isPending || projects.isPending ? (
+      {!opened && (sources.isPending || projects.isPending) ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading architecture sources…</p>
       ) : null}
-      {sources.isError ? (
-        <div className="mt-6">
-          <QueryError
-            message="Couldn't load architecture sources."
-            onRetry={sources.refetch}
-            retrying={sources.isFetching}
-          />
-        </div>
-      ) : null}
-      {projects.isSuccess ? (
+      {opened && projects.data !== undefined ? (
         <>
-          {sources.rows.length > 0 || !(sources.isPending || sources.isError) ? (
+          {sources.rows.length > 0 || !sources.isError ? (
             <TableShell
               className="mt-6"
               holdsControls={sources.rows.length > 0}
@@ -291,6 +284,15 @@ export function ArchitectureSourcesSection(): ReactNode {
                 )}
               </TableBody>
             </TableShell>
+          ) : null}
+          {sources.isError ? (
+            <div className="mt-6">
+              <QueryError
+                message="Couldn't load architecture sources."
+                onRetry={sources.refetch}
+                retrying={sources.isFetching}
+              />
+            </div>
           ) : null}
 
           <form

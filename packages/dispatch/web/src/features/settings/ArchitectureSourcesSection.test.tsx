@@ -785,6 +785,33 @@ test("the sources of every project are in one table, in the order of the project
   }
 });
 
+test("the first table shows once every project's sources are read, not one project at a time", async () => {
+  const server = sourceServer([architectureSource, opsSource]);
+  const coreRead = Promise.withResolvers<void>();
+  const page = await sourcesOf(
+    async (project) => {
+      if (project === "CORE") await coreRead.promise;
+      return server.list(project);
+    },
+    server.put,
+    server.remove,
+    [core, ops]
+  );
+  try {
+    await waitFor(() => expect(page.queryClient.isFetching()).toBe(1));
+    await afterFrameAndTasks();
+    expect(page.section.getByText("Loading architecture sources…")).toBeInTheDocument();
+    expect(page.section.queryByRole("table")).not.toBeInTheDocument();
+
+    coreRead.resolve();
+    expect(await page.section.findByRole("cell", { name: "acme/runbooks" })).toBeInTheDocument();
+    expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
+    expect(page.section.queryByText("Loading architecture sources…")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
 test("one project's failed read keeps the other sources and the form, and Retry reads that project alone", async () => {
   const user = userEvent.setup();
   const server = sourceServer([architectureSource, opsSource]);
@@ -823,13 +850,17 @@ test.each([
   ["is read", undefined],
   ["cannot be read", new ApiError(500, { code: "INTERNAL", error: "boom" })],
 ])(
-  "a new project whose sources are out, then %s, leaves the table and the box in use on the page",
+  "a new project whose sources are out, then %s, puts nothing above the table and keeps the box in use",
   async (_end, failure) => {
     const server = sourceServer([architectureSource, opsSource]);
+    const opsAsked = Promise.withResolvers<void>();
     const opsRead = Promise.withResolvers<void>();
     const page = await sourcesOf(
       async (project) => {
-        if (project === "OPS") await opsRead.promise;
+        if (project === "OPS") {
+          opsAsked.resolve();
+          await opsRead.promise;
+        }
         return server.list(project);
       },
       server.put,
@@ -840,7 +871,8 @@ test.each([
       await userEvent.setup().type(box, "acme/wid");
       page.listProjects.mockResolvedValue([core, ops]);
       await act(() => page.queryClient.invalidateQueries({ queryKey: projectsQuery().queryKey }));
-      expect(await page.section.findByText("Loading architecture sources…")).toBeInTheDocument();
+      await act(() => opsAsked.promise);
+      expect(page.section.queryByText("Loading architecture sources…")).not.toBeInTheDocument();
       expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
       expect(box).toHaveFocus();
 
@@ -851,9 +883,13 @@ test.each([
         ).toBeInTheDocument();
       } else {
         opsRead.reject(failure);
-        expect(await page.section.findByRole("alert")).toHaveTextContent(
-          "Couldn't load architecture sources."
-        );
+        const alert = await page.section.findByRole("alert");
+        expect(alert).toHaveTextContent("Couldn't load architecture sources.");
+        const table = page.section.getByRole("table", { name: "Architecture sources" });
+        expect(
+          table.compareDocumentPosition(alert) & Node.DOCUMENT_POSITION_FOLLOWING,
+          "the notice stands below the table"
+        ).toBeTruthy();
       }
       expect(page.section.getByRole("cell", { name: "legion/arch" })).toBeInTheDocument();
       expect(box).toHaveFocus();
