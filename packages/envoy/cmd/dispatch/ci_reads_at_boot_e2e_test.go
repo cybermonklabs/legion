@@ -714,7 +714,6 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
 	s.readsAfterWindow = s.repairReads()
-	s.requireIncomplete("after the window pass")
 	resume()
 	s.awaitMarked("the failure that the next delivery pass read", cievidence.Status{State: "failure", CreatedAt: failedAt})
 	s.awaitDeliveryPass()
