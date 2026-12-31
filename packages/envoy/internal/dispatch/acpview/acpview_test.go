@@ -740,7 +740,7 @@ func TestACommandOfAPerson(t *testing.T) {
 	t.Parallel()
 	started := `{"sessionUpdate":"_shell_started","messageId":"d2","command":"git status","_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
 	ended := `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","output":"clean\n","exitCode":1,"ended":"exit","_meta":{"dev.theorem.legion/actingFor":"person:ana@example.com"}}`
-	report := "!git status\n\n```\nclean\n```\n\nThe command ended with exit status 1."
+	report := "!git status⏎⏎```⏎clean⏎```⏎⏎The command ended with exit status 1."
 	l := startLauncher(t)
 	l.say(programSession, turnStarted("t1"), said("m1", "One "), started)
 	v := watch(t, newSource(t, l, agentstream.NewMemory()))
@@ -756,14 +756,15 @@ assistant
   text: One two.
 user (message d2) (user ana@example.com)
   text: ` + report
-	v.waitFor("the command ended", page, func() bool { return strings.TrimSpace(page.text()) == strings.TrimSpace(want) })
+	v.waitFor("the turn ended", page, func() bool { return !strings.Contains(page.text(), "(streaming)") })
+	page.want(want)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
 
 	restarted := startLauncher(t)
 	restarted.say(programSession, `{"sessionUpdate":"_shell_ended","messageId":"d2","command":"git status","ended":"unknown"}`)
 	newScreen(t).apply(watch(t, newSource(t, restarted, agentstream.NewMemory())).replay().Frames).want(`
 user (message d2) (system Unknown writer)
-  text: ` + "!git status\n\nThe command printed nothing.\n\nThe command was stopped.")
+  text: !git status⏎⏎The command printed nothing.⏎⏎The command was stopped.`)
 }
 
 func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {
