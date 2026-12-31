@@ -295,7 +295,7 @@ func (s *Postgres) PendingLateCounts(ctx context.Context, tx pgx.Tx, project str
 					or pending.count->'boundaryAwaits' @> jsonb_build_array(jsonb_build_object('generation', launch.generation))
 				)
 			)
-		) order by pending.id for update`, project)
+		) order by pending.id collate "C" for update`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read the pending late counts of %s: %w", project, err)
 	}

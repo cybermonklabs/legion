@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -251,6 +252,9 @@ func (w *workflowRuntime) applyLegacyEndProofs(ctx context.Context, proofs []leg
 	if len(proofs) == 0 {
 		return nil
 	}
+	slices.SortFunc(proofs, func(a, b legacyEndProof) int {
+		return cmp.Compare(a.Record.ID, b.Record.ID)
+	})
 	records := record.NewStore()
 	var waiting []legacyEndCount
 	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)

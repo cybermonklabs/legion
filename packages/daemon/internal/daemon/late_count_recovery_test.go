@@ -375,6 +375,104 @@ func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.
 	})
 }
 
+func TestDeliveredEndRecoveryLocksRetriedCountsInSweepOrder(t *testing.T) {
+	t.Parallel()
+	r := deliveredRecoveryRig(t, 2, func(http.ResponseWriter, *http.Request) bool { return false })
+	pool := r.st.Pool()
+	issue := r.issues[0].key
+	first := seedDeliveredRecoveryCount(t, r, issue, "10000000-0000-4000-8000-000000000001", "fixture/lock-order", 3)
+	second := first
+	second.Record.ID = "20000000-0000-4000-8000-000000000002"
+	second.Record.Step++
+	unrelated := seedDeliveredRecoveryCount(t, r, r.issues[1].key, "30000000-0000-4000-8000-000000000003", "fixture/unrelated", 5)
+	unrelatedRow := func() string {
+		var row string
+		if err := pool.QueryRow(t.Context(), `select to_jsonb(pending)::text from step_late_counts pending where id = $1`,
+			unrelated.Record.ID).Scan(&row); err != nil {
+			t.Fatalf("read the unrelated pending count: %v", err)
+		}
+		return row
+	}
+	before := unrelatedRow()
+	r.heldOutbox.hold(issue, record.OutboxKindStepRecord)
+	var ambiguous []int64
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := r.records.KeepLateCount(ctx, tx, second.LateCount); err != nil {
+			return err
+		}
+		for _, ended := range []time.Time{second.endedAt, second.endedAt.Add(time.Second)} {
+			end := second.Record
+			end.StartedAt, end.EndedAt, end.Result = &second.StartedAt, &ended, new("passed")
+			id, err := r.records.EnqueueID(ctx, tx, mustOutboxRow(t, issue, end, ended))
+			if err != nil {
+				return err
+			}
+			ambiguous = append(ambiguous, id)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := engineConfig(r.cfg, "", nil)
+	cfg.RecoverDeliveredEnds = true
+	recovery := &workflowRuntime{pool: pool, dispatchProject: r.cfg.Project, log: quietLogger(),
+		engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
+	offline := errors.New("Dispatch step ends unavailable")
+	retried, err := recovery.recoverLegacyIssue(t.Context(), t.Context(), recoveryStepEndReply{err: offline},
+		legacyEndIssue{key: issue, counts: []legacyEndCount{{LateCount: first.LateCount}, {LateCount: second.LateCount}}})
+	if !errors.Is(err, offline) || len(retried) != 2 || retried[0].Record.ID != second.Record.ID || retried[1].Record.ID != first.Record.ID {
+		t.Fatalf("first read left %v and error %v, want the ambiguous second count followed by the first count after Dispatch failed", retried, err)
+	}
+	t.Logf("the retry queues %s before %s after the Dispatch read fails", retried[0].Record.ID, retried[1].Record.ID)
+	if tag, err := pool.Exec(t.Context(), `delete from outbox where id = any($1::bigint[])`, ambiguous); err != nil || tag.RowsAffected() != 2 {
+		t.Fatalf("remove both ambiguous copies before reading Dispatch: %v, error %v", tag, err)
+	}
+	var ends []dispatch.StepEnd
+	for _, count := range []deliveredRecoveryCount{first, second} {
+		s := count.Record
+		ends = append(ends, dispatch.StepEnd{ID: s.ID, Task: s.Task, Step: s.Step, Kind: s.Kind,
+			Role: s.Role, Type: s.Type, Agent: s.Agent, Generation: s.Generation,
+			StartedAt: &count.StartedAt, EndedAt: &count.endedAt})
+	}
+	held := holdLock(t, pool.Config(), first.Record.ID, `select 1 from step_late_counts where id = $1 for update`, first.Record.ID)
+	defer func() { _ = held.tx.Rollback(context.Background()) }()
+	if _, err := held.tx.Exec(t.Context(), `set local deadlock_timeout = '100ms'`); err != nil {
+		t.Fatal(err)
+	}
+	writing := make(chan error, 1)
+	go func() {
+		pending, err := recovery.recoverLegacyIssue(t.Context(), t.Context(), recoveryStepEndReply{ends: ends},
+			legacyEndIssue{key: issue, counts: retried})
+		if err == nil && len(pending) != 0 {
+			err = fmt.Errorf("retry left %d counts pending", len(pending))
+		}
+		writing <- err
+	}()
+	waiter := awaitWaiter(t, pool, writing, nil, "the retry's legacy count writer",
+		"select count, extract(epoch%from step_late_counts%and id = $3 and agent = $4 for update%", held)
+	t.Logf("the retry's proof writer %d waits on the sweep backend %d for %s", waiter.pid, held.pid, first.Record.ID)
+	counts, sweepErr := r.records.PendingLateCounts(testwait.Context(t), held.tx, r.cfg.Project)
+	if sweepErr != nil {
+		t.Fatalf("the late-final sweep could not lock the ready counts in ID order: %v", sweepErr)
+	}
+	if len(counts) != 3 || counts[0].Record.ID != first.Record.ID || counts[1].Record.ID != second.Record.ID ||
+		counts[2].Record.ID != unrelated.Record.ID {
+		t.Fatalf("the late-final sweep returned %v, want the two retry counts and the unrelated count in ID order", counts)
+	}
+	held.commit(t)
+	if err := testwait.Receive(t, "the retry to settle both counts after the sweep releases its locks", writing); err != nil {
+		t.Fatal(err)
+	}
+	first.requireAmendment(t, r, 3)
+	second.requireAmendment(t, r, 3)
+	if after := unrelatedRow(); after != before {
+		t.Fatalf("the unrelated count changed during recovery: before %s, after %s", before, after)
+	}
+	if got := unrelated.amendments(t, r); len(got) != 0 || unrelated.step(t, r).Answers != nil {
+		t.Fatalf("recovery amended the unrelated count: %+v", got)
+	}
+}
+
 type deadlineStepEndReader struct {
 	*dispatch.HTTPClient
 	heldIssue string
@@ -600,7 +698,7 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 			}
 			cfg := engineConfig(r.cfg, "", nil)
 			cfg.RecoverDeliveredEnds = true
-			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: recoveryStepEndReply{client, answer}, dispatchProject: r.cfg.Project,
+			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: recoveryStepEndReply{HTTPClient: client, ends: answer}, dispatchProject: r.cfg.Project,
 				log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
 			err = recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false)
 			if pending, amendments := count.pending(t, r), count.amendments(t, r); pending != 1 || len(amendments) != 0 {
@@ -618,10 +716,11 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 type recoveryStepEndReply struct {
 	*dispatch.HTTPClient
 	ends []dispatch.StepEnd
+	err  error
 }
 
 func (r recoveryStepEndReply) IssueStepEnds(context.Context, string) ([]dispatch.StepEnd, error) {
-	return r.ends, nil
+	return r.ends, r.err
 }
 
 func TestDeliveredEndRecoveryRequiresACompleteStepList(t *testing.T) {
