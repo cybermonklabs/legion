@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // Ledger is what one transaction of a caller has written into documents and not published yet.
@@ -263,11 +264,15 @@ func (l *Ledger) queuedAskAuthors(artifactID string, authors map[string]model.Ac
 	}
 }
 
-func (l *Ledger) QueueVersion(ctx context.Context, artifactID, markdown string, authors []model.Actor, summary *string, schemaVersion int) (model.Version, error) {
+func (l *Ledger) QueueVersion(ctx context.Context, artifactID string, stored Stored, authors []model.Actor, summary *string) (model.Version, error) {
 	if err := l.writes.Refusal(); err != nil {
 		return model.Version{}, err
 	}
-	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, markdown, authors, summary != nil, summary, nil, l.RenderStampOf(artifactID, markdown), schemaVersion)
+	prepared, held := l.wholeTexts[artifactID]
+	if !held || prepared.markdown != stored.Markdown {
+		return model.Version{}, fmt.Errorf("queue document %s version: no prepared metadata for the written text", artifactID)
+	}
+	return queueVersionInsert(withLedger(ctx, l), l.writes.Tx(), artifactID, stored.Markdown, authors, summary != nil, summary, nil, prepared.stamp, prepared.schemaVersion, prepared.taskRuns)
 }
 
 type pendingRoom struct {
@@ -739,7 +744,7 @@ func (l *Ledger) commitConsuming(ctx context.Context, commit func(context.Contex
 	l.creditRooms()
 	l.logUploads()
 	for _, prepared := range l.closing {
-		prepared.settlement.reconciliation.logCopiedBlocks(l.service.logger, prepared.settlement.room)
+		prepared.settlement.reconciliation.logWritten(l.service, prepared.settlement.room)
 	}
 	return nil
 }
@@ -1074,40 +1079,44 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
+type versionTaskRuns struct {
+	number int
+	starts map[string]int
+}
+
 type wholeText struct {
 	markdown      string
 	schemaVersion int
 	stamp         RenderStamp
 	repaired      bool
+	taskRuns      versionTaskRuns
 }
 
-func (l *Ledger) wroteWholeText(artifactID string, written wholeText) {
+func planTaskIDs(tree *pmdoc.Node) []string {
+	var ids []string
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if id := node.ID(); node.Type == versions.PlanTaskBlockType && id != "" {
+			ids = append(ids, id)
+		}
+		return true
+	})
+	return ids
+}
+
+func (l *Ledger) wroteWholeText(ctx context.Context, tx pgx.Tx, artifactID string, written wholeText, tree *pmdoc.Node) error {
 	if l == nil {
-		return
+		return nil
+	}
+	runs, err := prepareVersionTaskRuns(ctx, tx, artifactID, planTaskIDs(tree))
+	if err != nil {
+		return err
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
+	written.taskRuns = runs
 	l.wholeTexts[artifactID] = written
-}
-
-func (l *Ledger) wholeTextOf(artifactID string) (wholeText, bool) {
-	if l == nil {
-		return wholeText{}, false
-	}
-	written, held := l.wholeTexts[artifactID]
-	return written, held
-}
-
-func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {
-	if l == nil {
-		return 0
-	}
-	written, held := l.wholeTexts[artifactID]
-	if !held || written.markdown != markdown {
-		return 0
-	}
-	return written.schemaVersion
+	return nil
 }
 
 type uploadOrphans struct {
@@ -1141,6 +1150,13 @@ func (l *Ledger) repairedOf(artifactID, markdown string) bool {
 
 func (l *Ledger) publish() {
 	var published []publishedWrite
+	defer func() {
+		for _, write := range published {
+			if !write.finished {
+				l.service.finishPublished(write)
+			}
+		}
+	}()
 	for _, artifactID := range l.order {
 		if write := l.live[artifactID]; !write.finished {
 			if shown, ok := l.service.publishLiveWrite(write); ok {

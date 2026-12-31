@@ -222,16 +222,6 @@
     },
     "body": "{\"code\":\"ENVOY_UNAVAILABLE\",\"error\":\"the Envoy listener did not say whether session planner (planner) is still working\"}\n"
   },
-  "v1/delivery-settings-access": {
-    "status": 409,
-    "content_type": "application/json",
-    "headers": {
-      "Link": [
-        "\u003c/api/v2/settings/delivery\u003e; rel=\"successor-version\""
-      ]
-    },
-    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n"
-  },
   "v1/deploys-only-token": {
     "status": 403,
     "content_type": "application/json",
@@ -662,6 +652,12 @@
     "content_type": "application/problem+json",
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_json\",\"title\":\"Bad Request\",\"status\":400,\"detail\":\"invalid JSON body: unexpected EOF\",\"code\":\"INVALID_JSON\",\"error\":\"invalid JSON body: unexpected EOF\"}\n"
+  },
+  "v2/delivery-settings-access": {
+    "status": 409,
+    "content_type": "application/json",
+    "headers": {},
+    "body": "{\"code\":\"DELIVERY_SETTINGS_ACCESS\",\"error\":\"Dispatch cannot read the deploy repository acme/widgets: the GitHub App is not installed\"}\n"
   },
   "v2/deploys-only-token": {
     "status": 403,

@@ -36,7 +36,11 @@ func (s *Server) lockedComment(ctx context.Context, tx pgx.Tx, id string) (model
 	if err := core.RefuseClosed(open, core.RefusedWhenClosed); err != nil {
 		return model.Comment{}, err
 	}
-	return s.LoadComment(ctx, tx, id)
+	comment, err := s.LoadComment(ctx, tx, id)
+	if err != nil {
+		return model.Comment{}, err
+	}
+	return comment, core.ClaimCommented(tx, comment)
 }
 
 func (s *Server) lockedCommentAllowingClosed(ctx context.Context, tx pgx.Tx, id string) (model.Comment, store.OwnerLock, error) {
@@ -145,9 +149,6 @@ func (s *Server) reopenCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	var comment model.Comment
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
-		if err == nil {
-			err = s.claimMarked(ctx, tx, comment)
-		}
 		return err
 	})
 	if err != nil {
@@ -546,9 +547,6 @@ func (s *Server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		err := mutation.PrepareIssueWrite(ctx, tx)
 		if err == nil {
 			comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
-		}
-		if err == nil {
-			err = s.claimMarked(ctx, tx, comment)
 		}
 		if err == nil && action != "resolve" {
 			err = core.LockSuggestionPlanHolder(ctx, tx, comment)

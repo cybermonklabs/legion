@@ -174,7 +174,7 @@ func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
-// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// CopiedBuckets lists the watcher-fed buckets that the operator provisions. It includes the
 // interest and role-claim buckets (internal/store), the session registry and the known-session
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
 // deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
@@ -588,9 +588,10 @@ func SessionReplySubject(inbox, sessionID string) string {
 // must: an id of * admits every session's replies, and since the entry ends in >, the entry of an
 // id also admits the replies of every id that extends it by a dot (a's entry admits a.b's, and
 // a.b's admits a.b.c's), so no session id may hold a dot. An id such as a* is one plain token and
-// admits nothing extra. The one builder of a session grant checks it first: natsgrant.Session
-// calls natsgrant.SessionToken before it calls SessionReplies, and the NATS auth service refuses
-// such an id as bad_session_id (natscallout's decideSession).
+// admits nothing extra. Both builders of a session's grant check it first: natsgrant.Session calls
+// natsgrant.SessionToken before it calls SessionReplies, and natsgrant.NativeSession has
+// natsgrant.RoleSession refuse it. The NATS auth service refuses such an id as bad_session_id
+// (natscallout's decideSession).
 func SessionReplies(sessionID string) string {
 	return nats.InboxPrefix + "*." + sessionID + ".>"
 }
@@ -621,7 +622,7 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no filter
 // built from the stream's subjects does (StreamSubjects), and the listener's durable, whose filter
 // takes every subject the stream stores, acknowledges a record under it undelivered
-// (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
+// (cmd/listener's jetStreamDeliveryHandler). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
@@ -762,32 +763,22 @@ const RefusedMessageEndSubjectPrefix = NotificationTopicPrefix + "envoy.refused_
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
 // (listenerOwnStreamLanes), each as the prefix every topic of that lane begins with
 // (`notifications.envoy.kept.`) rather than the `>` pattern the stream carries it as. That is the
-// shape a caller names a lane in and builds a topic of one with: the publish route's refusal
-// names the lane it refused, and the row that tests that refusal is the lanes themselves
-// (cmd/listener), so a lane the stream gains is named and covered with nothing written out a
-// second time. A caller judging one topic asks ListenerOwnLaneOf instead, which reads the same
-// list.
+// shape a caller builds a topic of one with. A caller judging one topic asks ListenerOwnLaneOf
+// instead, which reads the same list.
 func ListenerOwnLanes() []string {
 	return lanePrefixes(listenerOwnStreamLanes)
 }
 
 // ListenerOwnLaneOf is the lane of the listener's own that topic lies under, spelled as
 // ListenerOwnLanes spells it, and "" for a topic under none. It is the one test a caller makes
-// of such a topic, and the name it puts in a refusal: the publish route refuses one, since a
-// session writing a drain cursor or a resume floor would take over a role's lane or move
-// another session's delivery (cmd/listener/api.go). So a lane added to listenerOwnStreamLanes
-// is covered wherever the question is asked, and no caller lists a lane of its own.
+// of such a topic, so a lane added to listenerOwnStreamLanes is covered wherever the question is
+// asked, and no caller lists a lane of its own.
 func ListenerOwnLaneOf(topic string) string {
 	return laneOf(listenerOwnStreamLanes, topic)
 }
 
-// StreamFilterLanes reports streamFilterLanes, each spelled as ListenerOwnLanes spells a lane.
-func StreamFilterLanes() []string {
-	return lanePrefixes(streamFilterLanes)
-}
-
-// StreamFilterLaneOf is the envoy lane topic lies under, spelled as StreamFilterLanes spells it,
-// and "" for a topic under neither.
+// StreamFilterLaneOf is the lane of streamFilterLanes that topic lies under, spelled as
+// ListenerOwnLanes spells a lane, and "" for a topic under neither.
 func StreamFilterLaneOf(topic string) string {
 	return laneOf(streamFilterLanes, topic)
 }
@@ -960,6 +951,13 @@ func StreamSubjects() []string {
 // the stream takes it.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
+}
+
+// StreamCapturableSubjects reports every subject the stream captures or can take: what
+// StreamCarriedSubjects reports and the two envoy lanes (streamFilterLanes). A caller that judges
+// what a deployed stream can hold takes it.
+func StreamCapturableSubjects() []string {
+	return slices.Concat(streamCarriedSubjects, streamFilterLanes)
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary

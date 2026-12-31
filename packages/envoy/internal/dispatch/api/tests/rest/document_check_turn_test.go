@@ -141,6 +141,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 	resolved := thread(1)
 	requireTurnsSucceed(t, process.send(t, onComment("the first resolve", http.MethodPost, resolved, "/resolve", map[string]any{})))
 	answered := thread(2)
+	replied := posted(replyIn(answered))
 	writes := []turnRequest{
 		turnReplace(document, turnParagraph(3), "edited"),
 		onComment("the accept", http.MethodPost, suggestion(4), "/accept", map[string]any{}),
@@ -172,6 +173,7 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 		turnMessage(issue.Key, "the message"),
 		{name: "the hand-over of an ask of the document", method: http.MethodPut, target: blockAsk + "/asked-of", body: map[string]any{"asked_of": "bob"}},
 		{name: "the start of a rewrite of an ask of the document", method: http.MethodPost, target: blockAsk + "/rewrites"},
+		onComment("the resolve of a reply", http.MethodPost, replied, "/resolve", map[string]any{}),
 	} {
 		process.requireAnswered(t, process.send(t, write), "while they wait")
 	}
