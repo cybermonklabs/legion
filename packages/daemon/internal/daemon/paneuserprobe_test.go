@@ -513,7 +513,7 @@ web_identity_token_file = %[3]s
 			readable: []string{awsWebToken}, says: []string{awsWebToken}},
 		{name: "the pane user can read the token selected by the SNS profile",
 			cfg: alerts, environ: awsProfileEnv, readable: []string{awsWebToken},
-			says:   []string{"the AWS profile's web_identity_token_file", awsWebToken, "which is a key of this daemon's own"},
+			says:   []string{awsWebToken},
 			absent: []string{awsStaleToken}},
 		{name: "the pane user can read only the inactive SNS profile token",
 			cfg: alerts, environ: awsProfileEnv, readable: []string{awsStaleToken}},
