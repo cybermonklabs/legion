@@ -642,6 +642,10 @@ type refusedGrants struct{ t testing.TB }
 
 var errGrantsRefused = errors.New("the store refused the grants' read")
 
+func (q refusingGrants) WithOwnerReads(_ context.Context, _ store.OwnerRule, read func(store.Queryer) error) error {
+	return read(q)
+}
+
 func (q refusingGrants) QueryRow(context.Context, string, ...any) pgx.Row { return refusedGrants{q.t} }
 
 func (r refusedGrants) Scan(...any) error {
@@ -1032,9 +1036,12 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 
 // A stream of an answer or of a command run is observed before its response starts, and once. Each
 // poll of an answer that cites an item reads its reader's grants again (canReplayShortCard), and the
-// row holds that read, by which time the observation is made and after which it is unchanged.
+// row holds that read, by which time the observation is made and after which it is unchanged. The
+// stream's admission reads the grants once too, on the request's timer, so the row holds the first
+// read on no timer.
 //
-// Control: a stream that leaves its timer to timeAuth has no observation at either point.
+// Controls: a stream that leaves its timer to timeAuth, and a poll that goes by the grants its
+// admission read, each end with no read held.
 func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	t.Parallel()
 	open := func(handler http.Handler, path string) (*apitest.GoingStreamSink, <-chan struct{}) {
@@ -1053,6 +1060,16 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		t.Parallel()
 		registry := metrics.New()
 		held := apitest.NewHeldStatement(t, access.VisibleProjectsSQL)
+		var admission atomic.Int32
+		held.When = func(ctx context.Context, _ *pgx.Conn) bool {
+			if core.AuthTimeOfForTest(ctx) == nil {
+				return true
+			}
+			if held.Armed.Load() {
+				admission.Add(1)
+			}
+			return false
+		}
 		handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Metrics: registry, Tracer: held})
 		issue := apitest.CreateInteractionIssue(t, handler, "GSO", "Where the answer reads", "The issue the comment is on.")
 		const phrase = "zarquonobservedcomment"
@@ -1074,7 +1091,14 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 
 		held.Armed.Store(true)
 		sink, served := open(handler, "/api/v2/going-requests/"+run.ID+"/stream")
-		testwait.Receive(t, "the stream's poll to read its reader's grants", held.Reached)
+		select {
+		case <-held.Reached:
+		case <-served:
+			t.Fatalf("the stream ended before a poll read its reader's grants: it wrote\n%q", sink.Text())
+		}
+		if reads := admission.Load(); reads != 1 {
+			t.Errorf("the stream's admission read its reader's grants %d times, want once, before the poll's own read", reads)
+		}
 		testserver.RequireAuthMoved(t, "the stream, while its poll reads", before, testserver.AuthCounts(t, registry), map[core.AuthCredentialForTest]int64{core.AuthHeaderForTest: 1})
 		admitted := testserver.AuthSum(t, registry, core.AuthHeaderForTest)
 		held.Let()

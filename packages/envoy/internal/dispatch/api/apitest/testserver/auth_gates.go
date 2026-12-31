@@ -244,11 +244,12 @@ func PlanGateRows(t *testing.T, gates *GateReads) []apitest.GateRow {
 			if err != nil {
 				return err
 			}
-			reader, err := api.ServerGoingPlanReaderForTest(w.Server, r.Context(), api.ServerDepsForTest(w.Server).Store.Pool, person)
+			ctx := core.WithRequestViewerForTest(r.Context(), person)
+			reader, err := api.ServerGoingPlanReaderForTest(w.Server, ctx, api.ServerDepsForTest(w.Server).Store.Pool, person)
 			if err != nil {
 				return err
 			}
-			_, err = core.PlanBackendAskForTest(reader, r.Context(), ask)
+			_, err = core.PlanBackendAskForTest(reader, ctx, ask)
 			return err
 		})},
 	}
