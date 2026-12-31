@@ -448,6 +448,7 @@
 #                           in turn; the base side takes 1 alone
 #   ISSUE_LIST_PROFILE      v1-tenfold alone: the seed's profile, tenfold where empty; tenth seeds a tenth of
 #                           production's issues, to try the harness
+#   ISSUE_LIST_NODE         the node the pod runs on (the downward API's spec.nodeName), which run.txt names
 #   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
 #   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
 #   ISSUE_LIST_WORK         default /scratch: the build-scratch claim, or for load, v2-tenfold and v1-tenfold an
@@ -461,8 +462,8 @@
 #                           and whose window holds three groups' 30 judged minutes and the two later
 #                           groups' warm-ups
 #   ISSUE_LIST_KIND_WRITES  heap-only alone: each kind's writes in the kinds phase, default 200
-#   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
-#                           the node's other pods (`run-step.sh --help` says how it reads the box);
+#   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node runs other pods too, so the quiet-box gate would
+#                           read them (`run-step.sh --help` says how it reads the box);
 #                           the step still records box_busy_before in meta.json
 #
 # The submitter renders the Job with yq (render reads the environment below and the mode's row of
@@ -798,7 +799,8 @@ render() {
         with(select(strenv(ISSUE_LIST_DISK) == "local-ssd");
           (.spec.template.spec.volumes[] | select(.name == "scratch")) = {"name": "scratch", "emptyDir": {"sizeLimit": "200Gi"}} |
           (.spec.template.spec.containers[0].resources.requests["ephemeral-storage"],
-           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi")' \
+           .spec.template.spec.containers[0].resources.limits["ephemeral-storage"]) = "550Gi") |
+        with(select(strenv(ISSUE_LIST_DISK) != "local-ssd"); del(.spec.template.spec.affinity))' \
       "$job_dir/issue-list-job.yaml"
   ) || return 2
   # shellcheck disable=SC2016 # yq's regular expression
@@ -3886,6 +3888,7 @@ v2_start=${ISSUE_LIST_V2_START_STATE:-}
 v1_part=${ISSUE_LIST_V1_PART:-}
 profile=${ISSUE_LIST_PROFILE:-tenfold}
 cpus=${ISSUE_LIST_CPUS:-}
+node=${ISSUE_LIST_NODE:-}
 work=${ISSUE_LIST_WORK:-/scratch}
 
 
@@ -3921,6 +3924,8 @@ umask 077
 bucket=$ISSUE_LIST_BUCKET/$run
 [[ $head_commit =~ $hex40 ]] || fail "ISSUE_LIST_COMMIT='$head_commit' is not a 40-hex commit"
 [[ $cpus =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_CPUS='$cpus' is not a whole number of CPUs"
+[[ $node =~ ^[a-z0-9]([a-z0-9.-]*[a-z0-9])?$ ]] ||
+  fail "ISSUE_LIST_NODE='$node' is not a node's name: the Job gives the container its node through the downward API (spec.nodeName)"
 case $mode in
   check-stream | scale-tests) [[ -z $base_commit || $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit" ;;
   *) [[ $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit, which $mode needs" ;;
@@ -3946,9 +3951,9 @@ source "$src/scripts/e2e/lib/nats-server.sh"
 if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
 command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
 
-note "run $run: $mode at $head_commit${base_commit:+, base $base_commit}${side:+, the $side}, $cpus CPUs, results to $bucket"
-printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nquality_report=%s\nv2_start_state=%s\nv1_part=%s\nstarted=%s\n%s\n' \
-  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$quality" "$v2_start" "$v1_part" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
+note "run $run: $mode at $head_commit${base_commit:+, base $base_commit}${side:+, the $side}, on the node $node, $cpus CPUs, results to $bucket"
+printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nnode=%s\nquality_report=%s\nv2_start_state=%s\nv1_part=%s\nstarted=%s\n%s\n' \
+  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$node" "$quality" "$v2_start" "$v1_part" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
 upload "$out/run.txt"
 
 case $mode in
