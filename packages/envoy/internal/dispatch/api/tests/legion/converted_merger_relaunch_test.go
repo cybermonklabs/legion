@@ -689,14 +689,26 @@ func TestAConvertedMergersNextAttemptIsAConvertedMergerToo(t *testing.T) {
 // role prompt says, and Dispatch accepts the report as a generated merger's: the merger's pass
 // stands, and the implementer's work is delivered. The control is the same report with no merge
 // commit, which Dispatch accepts too.
+//
+// The daemon's import writes no GitHub ids into a placement (legacyTaskWorkflow.placement). When
+// the implementer's launch holds none, no observation delivers its work (R34), and the merger's
+// report with the merge commit is accepted when the merged head holds the implementer's report:
+// the merger's pass stands, and the work stays undelivered. When the implementer reported another
+// commit than the merged head, that report is refused.
 func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		merge bool
+		name              string
+		merge, unanchored bool
+		reported          string
+		want              int
 	}{
-		{name: "with the merge commit", merge: true},
-		{name: "with no merge commit", merge: false},
+		{name: "with the merge commit", merge: true, want: http.StatusOK},
+		{name: "with no merge commit", want: http.StatusOK},
+		{name: "with the merge commit, from an implementer whose launch holds no GitHub ids", merge: true, unanchored: true, want: http.StatusOK},
+		{name: "with no merge commit, from an implementer whose launch holds no GitHub ids", unanchored: true, want: http.StatusOK},
+		{name: "with the merge commit of a head without the report of an implementer whose launch holds no GitHub ids", merge: true,
+			unanchored: true, reported: apitest.LifecycleNextHead, want: http.StatusConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -706,20 +718,34 @@ func TestAConvertedMergerReportsTheMergeCommitOfItsPullRequest(t *testing.T) {
 				apitest.SettlementRepo, strings.Repeat("b", 40))
 			work, merger, binding := uuid.NewString(), uuid.NewString(), uuid.NewString()
 			worker := f.Worker(t, "session-merged-merger")
-			importConvertedSettlement(t, f, work, merger, binding, f.Worker(t, "session-merged-implementer"), worker)
+			tasks, attempts := convertedSettlement(f, work, merger, binding, f.Worker(t, "session-merged-implementer"), worker)
+			if tc.unanchored {
+				placement := attempts[0]["launches"].([]map[string]any)[0]["placement"].(map[string]any)
+				delete(placement, "repository_id")
+				delete(placement, "pull_id")
+			}
+			if tc.reported != "" {
+				attempts[0]["report"].(map[string]any)["commit"] = tc.reported
+			}
+			importConvertedPlan(t, f.TaskWorkflowRig, f.Team, tasks, attempts)
 			const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 			mergeTaskPull(t, f, apitest.SettlementPull, apitest.TaskWorkflowHead, merge)
 			pull := &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
 			if tc.merge {
 				pull.MergeCommit = merge
 			}
-			receipt := f.ReportFor(t, merger, binding, worker, report.Facts{Summary: "GitHub merged the converted work.",
-				Commit: apitest.TaskWorkflowHead, PullRequest: pull})
+			facts := report.Facts{Summary: "GitHub merged the converted work.", Commit: apitest.TaskWorkflowHead, PullRequest: pull}
+			if tc.want != http.StatusOK {
+				apitest.WantStatus(t, "the merger's report with the merge commit of a head without the implementer's report",
+					f.Submit(t, merger, binding, worker, facts), tc.want)
+				return
+			}
+			receipt := f.ReportFor(t, merger, binding, worker, facts)
 			w := f.Workflow(t)
 			if kept := apitest.TaskAttemptIn(t, w, merger); kept.Report == nil || kept.Report.ID != receipt.ID || !kept.PassStands ||
-				!apitest.TaskAttemptIn(t, w, work).Delivered {
+				apitest.TaskAttemptIn(t, w, work).Delivered == tc.unanchored {
 				t.Fatalf("the converted merger's report %s left the merger %+v and the implementer's work %+v; want the merger's pass "+
-					"standing and the work delivered", receipt.ID, kept, apitest.TaskAttemptIn(t, w, work))
+					"standing and the work delivered only when its launch holds GitHub ids (%t)", receipt.ID, kept, apitest.TaskAttemptIn(t, w, work), !tc.unanchored)
 			}
 		})
 	}
