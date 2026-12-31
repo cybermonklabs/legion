@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -241,7 +242,7 @@ func (s *Server) RouteRosterOrUnknown(ctx context.Context) RouteRoster {
 
 func warnRoutesUnknown(ctx context.Context, err error) {
 	if ctx.Err() == nil {
-		slog.Warn("dispatch: routes read unknown", "error", err)
+		slog.Warn("dispatch: routes read unknown", apirefusal.LogFields(err)...)
 	}
 }
 

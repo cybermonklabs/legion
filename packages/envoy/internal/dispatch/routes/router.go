@@ -1184,7 +1184,11 @@ func routeRefusalForm(req *http.Request) apirefusal.Form {
 }
 
 func underAPI(req *http.Request, roots []string) bool {
-	segments := strings.SplitN(filepath.Clean("/"+req.URL.EscapedPath()), "/", 4)
+	return namesRoot(filepath.Clean("/"+req.URL.EscapedPath()), roots)
+}
+
+func namesRoot(escapedPath string, roots []string) bool {
+	segments := strings.SplitN(escapedPath, "/", 4)
 	if len(segments) < 3 {
 		return false
 	}
