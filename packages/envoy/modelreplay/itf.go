@@ -40,7 +40,7 @@ type Trace struct {
 }
 
 const (
-	actionKey = "mbt::actionTaken"
+	actionKey = "mbt::plantedAction"
 	picksKey  = "mbt::nondetPicks"
 )
 
