@@ -697,7 +697,7 @@ func TestAStreamedListingReadsTheListOnce(t *testing.T) {
 							listing = &st
 						}
 						if inStreamTransaction {
-							if tempWritten, diskSorts := planSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
+							if tempWritten, diskSorts := apitest.PlanSpills(t, plan); n == 7558 && (tempWritten > 0 || diskSorts > 0) {
 								t.Errorf("Scale(%d): under %v a statement of the stream writes %.0f temporary blocks and sorts on disk %d times, want none:\n%s", n, streamSettings, tempWritten, diskSorts, st.Sql)
 							}
 						}
@@ -893,31 +893,6 @@ func seedLongStreamIssues(t *testing.T, database *store.Store, project string, c
 		t.Fatalf("seed %d issues of %s: %v", count, project, err)
 	}
 	recomputePriorityProjections(t, database)
-}
-
-func planSpills(t *testing.T, plan json.RawMessage) (float64, int) {
-	t.Helper()
-	type node struct {
-		TempWrittenBlocks float64 `json:"Temp Written Blocks"`
-		SortSpaceType     string  `json:"Sort Space Type"`
-		Plans             []node  `json:"Plans"`
-	}
-	var root node
-	if err := json.Unmarshal(plan, &root); err != nil {
-		t.Fatalf("decode the plan: %v", err)
-	}
-	diskSorts := 0
-	var walk func(node)
-	walk = func(n node) {
-		if n.SortSpaceType == "Disk" {
-			diskSorts++
-		}
-		for _, child := range n.Plans {
-			walk(child)
-		}
-	}
-	walk(root)
-	return root.TempWrittenBlocks, diskSorts
 }
 
 func heapBytes(name string) uint64 {
