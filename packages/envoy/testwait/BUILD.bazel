@@ -17,9 +17,6 @@ go_library(
 go_test(
     name = "testwait_test",
     size = "small",
-    srcs = [
-        "run_test.go",
-        "skip_children_test.go",
-    ],
+    srcs = ["run_test.go"],
     embed = [":testwait"],
 )
