@@ -398,7 +398,7 @@ _MERGE_BOT_RUNTIME = dict(
     },
     shared = True,
     tags = [
-        "cpu:2",
+        "cpu:4",
         "resources:memory:2900",
     ],
     tools = [
@@ -406,6 +406,29 @@ _MERGE_BOT_RUNTIME = dict(
         "git",
     ],
 )
+
+# First-level subtests of TestMergeBotStagingRuntime that run in three small parts, so that each part
+# runs few leaves: leaves that run at once slow each other, and a leaf that waits for a free
+# -test.parallel slot adds a whole leaf's time. dispatch_merge_bot_runtime_test skips them and runs
+# the rest: red and recovery.
+# keep
+_STAGING_GROUPS = [
+    "group",
+    "staging",
+]
+
+# keep
+_STAGING_PUSHES = [
+    "land",
+    "push-ci",
+]
+
+# keep
+_STAGING_REFS = [
+    "inactive",
+    "refs",
+    "tell",
+]
 
 # keep
 _LIVE_TESTS = {
@@ -676,21 +699,79 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
-        cases = [
-            "TestMergeBotOneJobLandRead",
-            "TestMergeGroupCIAndDispatchResultsAreIndependent",
-            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
-            "TestMergeBotResultsReadsRuntime",
-            "TestMergeBotStagingRuntime",
+        args = [
+            "-test.skip",
+            anchored(["TestMergeBotStagingRuntime"]) + "/" + anchored(_STAGING_GROUPS + _STAGING_PUSHES + _STAGING_REFS),
         ],
+        cases = ["TestMergeBotStagingRuntime"],
         rule = dict(
             name = "dispatch_merge_bot_runtime_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
         ) | _MERGE_BOT_RUNTIME,
     ),
     dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_groups_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+        subtests = _STAGING_GROUPS,
+    ),
+    dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_pushes_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+        subtests = _STAGING_PUSHES,
+    ),
+    dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_refs_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+        subtests = _STAGING_REFS,
+    ),
+    dict(
+        cases = ["TestMergeBotOneJobLandRead"],
+        rule = dict(name = "dispatch_merge_bot_land_test") | _MERGE_BOT_RUNTIME,
+    ),
+    dict(
+        cases = ["TestMergeBotResultsReadsRuntime"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_results_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+    ),
+    dict(
+        cases = [
+            "TestMergeGroupCIAndDispatchResultsAreIndependent",
+            "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
+        ],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_checks_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
+    ),
+    dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
-        rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_recovery_test",
+            size = "small",
+            timeout = "short",
+            deadline = 60,
+        ),
     ),
     dict(
         cases = ["TestEachRuntimeControlFindsEachAnchorOnce"],
@@ -949,7 +1030,7 @@ go_test(
     ),  # keep
     args = [
         "-test.skip",
-        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS for case in part["cases"]]),
+        anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS if "subtests" not in part for case in part["cases"]]),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
     data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
