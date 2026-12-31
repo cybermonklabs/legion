@@ -119,12 +119,13 @@ var orderStarts = map[string]string{
 func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
 	t.Parallel()
 	depth := 4
-	if os.Getenv("LATE") != "" {
+	if *EverySearch {
 		depth = 5
 	}
+	search := NewSearch(t, "orders of up to %d events from each start", depth)
 	for start, before := range orderStarts {
 		t.Run(start, func(t *testing.T) {
-			orders := 0
+			ends := search.Part()
 			var plays func(steps []int)
 			run := func(steps []int) bool {
 				p := &orderPlay{leaseHand: newLeaseHand(t), now: scriptTime(0)}
@@ -132,7 +133,7 @@ func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
 					if t.Failed() || !strings.HasPrefix(what, os.Getenv("CHECK")) {
 						return
 					}
-					t.Errorf("%s: %s: %s", start, strings.Join(p.trace, ", "), what)
+					search.Complains(t, 1, what, start+": "+strings.Join(p.trace, ", "))
 				}
 				p.wrong, p.odd, p.tellsLost = tells, tells, true
 				var first []int
@@ -155,15 +156,16 @@ func TestLeaseEveryOrderOfAFewEvents(t *testing.T) {
 				return true
 			}
 			plays = func(steps []int) {
-				if orders++; t.Failed() || !run(steps) || len(steps) == depth {
+				if search.Plays.Add(1); t.Failed() || !run(steps) || len(steps) == depth {
 					return
 				}
 				for n := range orderSteps {
 					plays(append(steps[:len(steps):len(steps)], n))
 				}
 			}
-			plays(nil)
-			t.Logf("%d orders", orders)
+			if plays(nil); !t.Failed() {
+				ends()
+			}
 		})
 	}
 }
