@@ -1,7 +1,6 @@
 package mergebotstore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
 func stagingTester(tester string) string {
@@ -22,27 +22,12 @@ func stagingTester(tester string) string {
 
 const appendBuildEventSQL = `insert into merge_bot_build_journal(repo,staging,push,kind,job,payload) values($1,$2,$3,$4,$5,$6)`
 
-var jsonNUL, journalNUL = []byte(`\u0000`), fmt.Appendf(nil, `\u%04x`, mergebot.JournalNUL)
-
 func buildEventPayload(e mergebot.BuildEvent) ([]byte, error) {
 	payload, err := json.Marshal(e)
-	if err != nil || !bytes.Contains(payload, jsonNUL) {
-		return payload, err
+	if err != nil {
+		return nil, err
 	}
-	out := make([]byte, 0, len(payload))
-	for i := 0; i < len(payload); i++ {
-		switch {
-		case payload[i] != '\\':
-			out = append(out, payload[i])
-		case bytes.HasPrefix(payload[i:], jsonNUL):
-			out = append(out, journalNUL...)
-			i += len(jsonNUL) - 1
-		default:
-			out = append(out, payload[i], payload[i+1])
-			i++
-		}
-	}
-	return out, nil
+	return nuljson.WithoutNul(payload), nil
 }
 
 // AppendBuildEvent inserts one event of the build-service tester's journal. Rows are never
