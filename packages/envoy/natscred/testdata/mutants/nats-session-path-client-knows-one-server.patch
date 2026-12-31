@@ -3,7 +3,7 @@
 # must fail: TestEachServersRefusalCountsAtTheFirstConnection/both-refuse/at-once
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -630,7 +630,7 @@
+@@ -432,7 +432,7 @@
  }
  
  func withServers(nc *nats.Conn, urls []string) (*nats.Conn, error) {

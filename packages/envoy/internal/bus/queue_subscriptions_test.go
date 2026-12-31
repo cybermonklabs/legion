@@ -154,11 +154,6 @@ func TestAQueueSubscriptionRevokedBeforeItIsKeptDoesNotStand(t *testing.T) {
 	t.Parallel()
 	const served = "envoy.queue.served"
 	client, conn := queueClient(t, served)
-	requireRevokedBeforeKept(t, client, conn, served)
-}
-
-func requireRevokedBeforeKept(t *testing.T, client *Client, conn *nats.Conn, served string) {
-	t.Helper()
 	subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(*nats.Msg) {})
 	judging := make(chan struct{})
 	client.afterCoreSendFlush = func() {

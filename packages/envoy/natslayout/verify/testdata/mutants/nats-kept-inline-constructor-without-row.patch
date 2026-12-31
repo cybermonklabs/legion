@@ -3,7 +3,7 @@
 # must fail: TestEveryConstantSubjectUnderACaptureLiesUnderARow/head-positive
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -656,6 +656,9 @@
+@@ -643,6 +643,9 @@
  	return KeptCursorPrefix + role
  }
  

@@ -3,7 +3,7 @@
 # must fail: TestAServersRefusalIsNotHiddenByTheServersThatItAnnounces
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -565,7 +565,6 @@
+@@ -366,7 +366,6 @@
  		}
  		if oneByOne {
  			next.Servers = pools[try%len(pools)]

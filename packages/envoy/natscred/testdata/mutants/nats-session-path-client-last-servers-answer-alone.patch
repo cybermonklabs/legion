@@ -5,7 +5,7 @@
 # must fail: TestEachServersRefusalCountsAtTheFirstConnection/both-refuse/in-the-background
 --- a/packages/envoy/internal/bus/connect.go
 +++ b/packages/envoy/internal/bus/connect.go
-@@ -548,7 +548,7 @@
+@@ -349,7 +349,7 @@
  		}()
  	}
  	pools := [][]string{urls}
