@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -54,6 +55,15 @@ func newFormerAgentRig(t *testing.T, agent, next string) *formerAgentRig {
 
 func formerAgentRigWith(t *testing.T, agent, next string, runs *taskway.Registry) *formerAgentRig {
 	t.Helper()
+	r := formerAgentIssue(t, agent, runs)
+	r.former, r.machine = r.startTurn(t, 0)
+	r.giveNext(agent, next)
+	return r
+}
+
+// formerAgentIssue is the rig before the task's first start.
+func formerAgentIssue(t *testing.T, agent string, runs *taskway.Registry) *formerAgentRig {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	r := &formerAgentRig{issueRig: newIssueRig(t), st: st, runs: runs}
@@ -79,16 +89,18 @@ func formerAgentRigWith(t *testing.T, agent, next string, runs *taskway.Registry
 	}
 	r.snapshot = stopReplacementSnapshot(take.TeamRun, false)
 	r.snapshot.Repository, r.snapshot.Attempts[0].Definition.Agent = new("acme/widgets"), agent
-	r.former, r.machine = r.startTurn(t, 0)
+	return r
+}
 
-	after := stopReplacementSnapshot(take.TeamRun, true)
+// giveNext has the former agent's report in Dispatch, and the task's next attempt with the next agent.
+func (r *formerAgentRig) giveNext(agent, next string) {
+	after := stopReplacementSnapshot(r.team, true)
 	after.Repository = r.snapshot.Repository
 	after.Attempts[0].Definition.Agent, after.Attempts[1].Definition.Agent = agent, next
 	after.Attempts[0].Launches[0].Agent = agent
 	r.report(&after.Attempts[0], r.former)
 	after.Attempts[1].Previous, after.Attempts[1].Launches = custodyTestAttempt, nil
 	r.snapshot = after
-	return r
 }
 
 // startTurn runs one task of the snapshot until its agent is in the turn of that task.
@@ -355,6 +367,58 @@ func TestAnotherAgentGetsATaskOnlyAfterItsFormerAgentHasEnded(t *testing.T) {
 			t.Fatalf("after its turn the architect's stop is call %d and the next agent's start is call %d, want only the start", stop, start)
 		}
 	})
+}
+
+// leftByAFailedStart is a runtime under tmux whose failed start left a launcher: no start gave its
+// locator, and the search finds it for as long as it runs.
+type leftByAFailedStart struct {
+	*fake.Runtime
+	runs atomic.Bool
+}
+
+func (r *leftByAFailedStart) FindTaskProcess(_ context.Context, worker claim.Token, generation uint64) (runtime.Locator, bool, error) {
+	return runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: worker, Incarnation: "4711:42",
+		Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1", Generation: generation}}, r.runs.Load(), nil
+}
+
+func TestAnotherAgentWaitsForWhatAFailedStartOfTheFormerAgentLeft(t *testing.T) {
+	t.Parallel()
+	r := formerAgentIssue(t, "alpha", nil)
+	left := &leftByAFailedStart{Runtime: r.rt}
+	left.runs.Store(true)
+	r.sup.deps.Runtime = left
+	r.rt.ScriptSpawn(fake.SpawnResult{Err: errors.New("the skill installer failed")})
+	if err := r.run(t, 0); err != nil {
+		t.Logf("the read whose start fails: %v", err)
+	}
+	launch, found, err := r.st.LatestTaskLaunch(t.Context(), custodyTestIssue, "build", custodyTestAttempt)
+	machine, exists := r.sup.Machine(launch.Claim)
+	if err != nil || !found || !exists {
+		t.Fatalf("the failed start left the launch %+v (%t) and a worker: %t, %v", launch, found, exists, err)
+	}
+	testwait.Returns(t, "the failed start", machine.Wait)
+	if c := machine.View().Claim; c.Locator != nil {
+		t.Fatalf("the start did not fail: the claim holds %+v", c.Locator)
+	}
+	r.former, r.machine = launch, machine
+	r.giveNext("alpha", "beta")
+
+	r.rt.FailStop(errors.New("the launcher still runs"))
+	for range 2 {
+		r.runAndWait(t, "the launcher still runs")
+		if _, start := r.calls(); start >= 0 {
+			t.Fatalf("the next agent started at call %d, and the launcher of the failed start still runs", start)
+		}
+	}
+
+	left.runs.Store(false)
+	r.rt.FailStop(nil)
+	if err := r.run(t, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, start := r.calls(); start < 0 {
+		t.Error("nothing of the failed start is left, and the next agent did not start")
+	}
 }
 
 func TestATaskThatStaysWithItsAgentStopsNothing(t *testing.T) {
