@@ -11,6 +11,7 @@ import { NO_REFUSED_READS } from "./nothing";
 import { heardAs, isOfNoUse } from "./page-place";
 import { lateFacts, pageFacts, wordsOf } from "./pages";
 import { refusedAlone } from "./refusals";
+import { refusingAfter } from "./refuse-sent";
 import { needsStart, startOwed } from "./restoration";
 import { loneFollow, refusedIn } from "./too-large";
 import { callKey, type SessionAnswer, type SessionRequest } from "./types";
@@ -222,7 +223,7 @@ export function answerFacts(
     return {
       ...next,
       settled: new Set([...next.settled, asked.target]),
-      refusing: new Map([...next.refusing].filter(([other]) => other !== key)),
+      refusing: refusingAfter(next, key, asked.target),
     };
   }
   if (request.verb === "list" && !("end" in request.request) && isListResult(answer.result))

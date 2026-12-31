@@ -10,13 +10,21 @@ import { namedWait } from "./waits";
 export const isOwnLoss = ({ kind, session }: SessionMailPage["gaps"][number]): boolean =>
   kind === "lost" && session === SESSION;
 
-/** @internal A page of a full record brings its gaps alone. It moves no number and no place, and is no first page. */
+/** @internal A page of a full record brings its gaps alone. It moves no number and no place, and is no first page. One that is `isLate`
+ * comes after its read has ended, and says nothing of what the reads owe. */
 export function fullPageFacts(
   facts: Facts,
   call: number,
   page: SessionMailPage,
-  { isAsked }: Pick<Host, "isAsked">,
-  now: number
+  {
+    host: { isAsked },
+    isLate,
+    now,
+  }: {
+    readonly host: Pick<Host, "isAsked">;
+    readonly isLate: boolean;
+    readonly now: number;
+  }
 ): Facts {
   const names = page.gaps.map(gapName);
   const next = crossesGaps(facts, page);
@@ -30,9 +38,13 @@ export function fullPageFacts(
   return {
     ...next,
     ...namedWait(next, call, page, now),
-    hasGapWord: false,
-    fullOn: facts.link,
-    refusedReads: { ...NO_REFUSED_READS, link: facts.link },
+    ...(isLate
+      ? {}
+      : {
+          hasGapWord: false,
+          fullOn: facts.link,
+          refusedReads: { ...NO_REFUSED_READS, link: facts.link },
+        }),
     broughtGaps: new Set([...next.broughtGaps, ...names]),
     fullGaps: new Set([...next.fullGaps, ...names]),
     slept: { ...slept, gaps: new Map([...words, ...slept.gaps]) },
@@ -49,7 +61,8 @@ export const isForFull = (
   places.size === 0 &&
   gaps.every((gap) => fullGaps.has(gapName(gap)));
 
-/** @internal The receipt is owed on the connection of that page. On a later one these gaps go with its first page, as others do. */
+/** @internal The receipt names the mailbox of that page, and is owed on its connection. On a later one, or in another mailbox, these gaps go
+ * with the first page, as others do. */
 export const fullDemands = (facts: Facts): readonly string[] =>
   facts.fullOn === facts.link &&
   [...facts.fullGaps].some((name) => facts.gaps.get(name) === false && !isToldByList(facts, name))
