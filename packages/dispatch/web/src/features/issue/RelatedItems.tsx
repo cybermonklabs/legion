@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { api } from "../../api/client";
-import { readFailed } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
@@ -26,19 +26,21 @@ function useRelatedItems(project: string, title: string) {
   }, [trimmed]);
   const enabled = project !== "" && debounced.length >= RELATED_TITLE_MIN;
   const shown = project !== "" && trimmed.length >= RELATED_TITLE_MIN;
+  const queryKey = ["related", project, debounced];
   const query = useQuery({
     enabled,
     gcTime: 0,
     queryFn: ({ signal }) => api.relatedItems(project, debounced, { signal }),
-    queryKey: ["related", project, debounced],
+    queryKey,
     staleTime: 0,
   });
-  return { query, shown, trimmed, waiting: debounced !== trimmed };
+  const read = usePageRead(queryKey, query);
+  return { query, read, shown, trimmed, waiting: debounced !== trimmed };
 }
 
 export function RelatedItems({ project, title }: { project: string; title: string }): ReactNode {
-  const { query, shown, trimmed, waiting } = useRelatedItems(project, title);
-  const failed = shown && !waiting && readFailed(query);
+  const { query, read, shown, trimmed, waiting } = useRelatedItems(project, title);
+  const failed = shown && !waiting && read.replaced;
   const answer = failed || waiting ? undefined : query.data;
   const checking = shown && !failed && answer === undefined;
   let body: ReactNode;

@@ -212,6 +212,63 @@ test("opening References reads its first page and leaves Referenced by closed", 
   }
 });
 
+test("an opened list of references keeps its rows and the focus when a later read of the counts gets no answer, and goes when Dispatch refuses it", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  let failure: Error | undefined;
+  const { getIssueReferences, listArtifacts, view } = renderTab(
+    [artifact],
+    async (shape) => {
+      if (shape.counts === "only") {
+        if (failure !== undefined) throw failure;
+        return { references_count: 1, referenced_by_count: 0, truncated: false };
+      }
+      return {
+        items: [
+          {
+            also_references: false,
+            row: {
+              node: graphNode({ id: "link-0", kind: "issue" }),
+              name: "Linked issue 0",
+              kinds: ["mentions"],
+              via: { id: "CORE-1", kind: "issue" },
+            },
+          },
+        ],
+        limit: 50,
+        offset: 0,
+        total: 1,
+      };
+    },
+    { queryClient }
+  );
+  const readAgain = (error: Error) => {
+    failure = error;
+    return act(() => queryClient.invalidateQueries());
+  };
+  try {
+    const summary = await screen.findByText("References (1)");
+    await user.click(summary);
+    const row = await screen.findByText("Linked issue 0");
+    expect(summary).toHaveFocus();
+    await readAgain(noAnswer());
+    expect(screen.getByText("Linked issue 0")).toBe(row);
+    expect(screen.queryByText(/References unavailable/)).not.toBeInTheDocument();
+    expect(summary).toHaveFocus();
+
+    await readAgain(refusal());
+    expect(screen.queryByText("Linked issue 0")).not.toBeInTheDocument();
+    expect(screen.getByText(/References unavailable/)).toBeInTheDocument();
+  } finally {
+    view.unmount();
+    stopFocusFixup();
+    queryClient.clear();
+    listArtifacts.mockRestore();
+    getIssueReferences.mockRestore();
+  }
+});
+
 test("Show more references is held while it reads, and hands the focus on once the last page is in", async () => {
   const user = userEvent.setup();
   const last = Promise.withResolvers<void>();

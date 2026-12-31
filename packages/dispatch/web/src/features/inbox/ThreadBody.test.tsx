@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, expect, spyOn } from "bun:test";
+import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -416,6 +416,41 @@ test("a session the live list no longer holds says so and offers no composer", a
   expect(ended.textContent).toBe("Not in the live session list — it may have ended.");
   expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
+});
+
+test("an Agent reply box keeps its words and the focus when the list that @ asks for gets no answer, and goes once a list no longer has the session", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  listed([session]);
+  const list = Promise.withResolvers<Agent[]>();
+  const listAgents = api.listAgents as Mock<typeof api.listAgents>;
+  listAgents.mockReturnValue(list.promise);
+  spy("listUsers", []);
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  const user = userEvent.setup();
+  try {
+    const client = renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await user.click(field);
+    await user.keyboard("Ask @");
+    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    await act(async () => list.reject(noAnswer()));
+    await afterFrameAndTasks();
+    expect(client.getQueryState(["agents"])?.status).toBe("error");
+    expect(screen.getByRole("textbox", { name: "Comment" })).toBe(field);
+    expect(field).toHaveFocus();
+    expect(field.value).toBe("Ask @");
+    expect(screen.queryByTestId("agent-session-ended")).not.toBeInTheDocument();
+
+    await user.keyboard("{Backspace}");
+    (api.listAgentStates as Mock<typeof api.listAgentStates>).mockImplementation(statesOf([]));
+    await act(() => client.refetchQueries());
+    expect(await screen.findByTestId("agent-session-ended")).toBeInTheDocument();
+    expect(field).not.toBeInTheDocument();
+  } finally {
+    stopFocusFixup();
+  }
 });
 
 test("a listed session that advertises no delivery mode warns above its composer", async () => {

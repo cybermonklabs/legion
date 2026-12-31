@@ -3,10 +3,11 @@ import type { ReactNode } from "react";
 
 import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { readFailed, usePageRead } from "../../api/page-error";
+import { usePageRead } from "../../api/page-error";
 import { listAllProjectDocuments } from "../../api/queries";
 import type { Artifact, ArtifactV2 } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
+import { RefreshFailed } from "../../components/RefreshFailed";
 import { SectionError } from "../../components/SectionError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -75,7 +76,7 @@ export function DeletedDocumentRoute({
         : listAllProjectDocuments(owner.project, true),
   });
   const read = usePageRead(queryKey, documents);
-  if (readFailed(documents)) {
+  if (read.replaced) {
     return (
       <SectionError error={read.error} message="Could not load this document." reads={[read]} />
     );
@@ -90,5 +91,10 @@ export function DeletedDocumentRoute({
   if (artifact.deleted_at === undefined) {
     return <p className={textMutedOnCanvas}>Loading document…</p>;
   }
-  return <DeletedDocument artifact={artifact} />;
+  return (
+    <>
+      <RefreshFailed className="mb-4" reads={[read]} what="this document" />
+      <DeletedDocument artifact={artifact} />
+    </>
+  );
 }

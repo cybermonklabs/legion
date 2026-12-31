@@ -1,15 +1,19 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { renderHook } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerRequests } from "../../__tests__/network";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
+import type { Artifact } from "../../api/types";
 import {
   type TreeIssue,
   useConversationHere,
   useThreadsHere,
 } from "../conversation-tree/tree-here";
+import { conversationTreeQuery } from "../conversation-tree/useConversationTree";
 import { useConversationPage, useThreadsRuledOut } from "./conversation-switch";
 
 const KEY = "CORE-1";
@@ -86,6 +90,45 @@ test("with the tree turned off, an issue with no parent that works in its tree d
     "off, ?threads=1": { ...TODAY, threads: true, threadsRuledOut: false },
     "on, nothing asked": TREE,
   });
+});
+
+test("a first read of the tree that gets no answer shows today's page, and each later try leaves it there while it is out", async () => {
+  window.localStorage.removeItem(STORED);
+  const client = new QueryClient({ defaultOptions: { queries: { retryDelay: 1 } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const later = Promise.withResolvers<void>();
+  let waits = false;
+  answerRequests(
+    http.get(`/api/v2/issues/${KEY}/tree`, async () => {
+      if (waits) await later.promise;
+      return Response.json({ error: "Dispatch is starting" }, { status: 503 });
+    })
+  );
+  const child: TreeIssue = { closed_at: null, conversation_nodes: false, parent: "CORE-9" };
+  const spec = { versions: [{ number: 1, size: 20 }] } as Artifact;
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const hook = renderHook(() => useConversationPage(KEY, child, spec, "?conversation=tree"), {
+    wrapper,
+  });
+  const { queryKey } = conversationTreeQuery(KEY);
+  try {
+    expect(hook.result.current).toEqual({ threads: undefined, tree: undefined, views: "wait" });
+    await waitFor(() => expect(client.getQueryState(queryKey)?.status).toBe("error"));
+    const drawn = hook.result.current;
+    expect(drawn.tree).toBeDefined();
+    expect(drawn.views).toBe("today");
+    waits = true;
+    void client.refetchQueries({ queryKey });
+    await waitFor(() => expect(client.getQueryState(queryKey)?.fetchStatus).toBe("fetching"));
+    hook.rerender();
+    expect(hook.result.current).toEqual(drawn);
+  } finally {
+    hook.unmount();
+    later.resolve();
+    client.clear();
+  }
 });
 
 function unknownAt(search: string, stored: { page?: string; conversation?: string }): boolean {

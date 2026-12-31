@@ -61,7 +61,7 @@ import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { TurnSuggestion } from "../margin/SuggestionDiff";
 import { AgentName } from "../refs/AgentName";
-import { registeredAgent, useAgentStates } from "../refs/agent-registry";
+import { type AgentRow, registeredAgent, useAgentStates } from "../refs/agent-registry";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
@@ -698,6 +698,18 @@ function LiveTurnNote({
   );
 }
 
+function useKnownAgent(sessionId: string): {
+  readonly agent: AgentRow | undefined;
+  readonly isPending: boolean;
+} {
+  const live = useAgentStates({ sessions: [sessionId] });
+  const listed = registeredAgent(live.agents, sessionId);
+  const last = useRef(listed);
+  if (listed !== undefined || live.current) last.current = listed;
+  const agent = last.current?.session_id === sessionId ? last.current : undefined;
+  return { agent, isPending: live.isPending };
+}
+
 function AgentThreadBody({
   openAtFirstUnread,
   thread,
@@ -715,8 +727,7 @@ function AgentThreadBody({
     queryFn: () => timing.read((press) => api.listAgentMessages(sessionId, press)),
   });
   const shown = usePageRead(options.queryKey, messages);
-  const live = useAgentStates({ sessions: [sessionId] });
-  const agent = registeredAgent(live.agents, sessionId);
+  const { agent, isPending } = useKnownAgent(sessionId);
   const sendKey = threadSendKey(thread.thread_id);
   const hold = useSending(sendKey);
   const read: MessageRead | undefined = messages.data?.find(
@@ -821,7 +832,7 @@ function AgentThreadBody({
         />
       </QuotableText>
       {}
-      {agent === undefined && !live.isPending ? (
+      {agent === undefined && !isPending ? (
         <p className={`mt-2 text-xs ${textMutedOnCanvas}`} data-testid="agent-session-ended">
           {ENDED_SESSION_LINE}
         </p>

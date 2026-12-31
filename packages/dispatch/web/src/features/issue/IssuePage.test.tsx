@@ -3682,6 +3682,49 @@ test("a deleted document keeps its own page through a later read with no answer"
   }
 });
 
+test.each([
+  ["the page of a deleted document", 1],
+  ["the words that no document stands there", 0],
+] as const)(
+  "%s stays when a later read of the deleted documents gets no answer, and goes when Dispatch refuses it",
+  async (_what, lines) => {
+    const page = openDesignDocument();
+    const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(
+      lines === 0 ? [] : [{ ...designDocument, deleted_at: "2026-11-30T10:00:00Z" }]
+    );
+    const drawn = () =>
+      lines === 0
+        ? screen.queryByText("No artifact design on CORE-1.")
+        : screen.queryByTestId("deleted-document");
+    const readAgain = async (error: ApiError) => {
+      listArtifacts.mockRejectedValue(error);
+      await act(() =>
+        page.queryClient.refetchQueries({ queryKey: ["artifacts", "CORE-1", "include_deleted"] })
+      );
+      await afterFrameAndTasks();
+    };
+    try {
+      page.draw();
+      await screen.findByRole("heading", { name: "design.md" });
+      await page.readAgain(new ApiError(404, { error: "no such artifact" }));
+      await waitFor(() => expect(drawn()).toBeInTheDocument());
+      const before = drawn();
+      await readAgain(noAnswer());
+      expect(drawn()).toBe(before);
+      expect(
+        screen.queryAllByText(/^Could not refresh .*Showing what was last loaded\.$/u)
+      ).toHaveLength(lines);
+
+      await readAgain(refusal());
+      expect(drawn()).not.toBeInTheDocument();
+      expect(screen.getByText("Could not load this document.")).toBeInTheDocument();
+    } finally {
+      page.end();
+      listArtifacts.mockRestore();
+    }
+  }
+);
+
 test("Retry of a document that could not be loaded stays, held, while its read is out, and hands the focus on when the document comes", async () => {
   const page = openDesignDocument();
   page.read.mockRejectedValue(noAnswer());

@@ -2240,7 +2240,7 @@ test("a handoff's opened text stays when a later read of it gets no answer, and 
   }
 });
 
-test("a sent message whose list gets no answer after it leaves the line that the messages could not be loaded, under the turns already drawn", async () => {
+test("a sent message whose list gets no answer after it leaves the line that the messages could not be loaded, over the turns already drawn", async () => {
   const user = userEvent.setup();
   const stub = stubLists({ messages: [thread(message("message-a", { body: "Message A" }))] });
   const list = api.listIssueMessages as Mock<typeof api.listIssueMessages>;

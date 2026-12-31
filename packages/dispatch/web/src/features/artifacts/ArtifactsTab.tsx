@@ -552,7 +552,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const read = usePageRead(issueArtifactsQuery(issueKey).queryKey, artifacts);
   const referencesQuery = issueReferenceCountsQuery(issueKey);
   const references = useQuery(referencesQuery);
-  const referencesRead = useReadState(referencesQuery.queryKey);
+  const referencesRead = usePageRead(referencesQuery.queryKey, references);
   const orderedArtifacts = useMemo(
     () =>
       [...(artifacts.data ?? [])].sort((left, right) => {
@@ -627,7 +627,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         </p>
       )}
       {}
-      {referencesRead.error !== undefined ? (
+      {referencesRead.replaced ? (
         <QueryError
           error={referencesRead.error}
           message={`References unavailable: ${apiErrorMessage(referencesRead.error, "the read failed")}`}
