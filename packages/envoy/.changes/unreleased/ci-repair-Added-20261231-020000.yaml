@@ -4,7 +4,7 @@ body: |-
   request, a former head of one, or the head of one that merged in the last 30 days: a run, suite or
   workflow run that is overdue, a run whose events disagree, a suite that lacks runs, and an object that
   was too large for NATS. Before, it asked only for objects whose event was proved lost. It asks again
-  for up to 24 hours. Then it writes the WARN `dispatch ci repair: gave up`, counts the object in the new
+  for up to 24 hours. Then it writes the WARNING `dispatch ci repair: gave up`, counts the object in the new
   metric `envoy_dispatch_ci_repair_gave_up_objects{can_hold,head_open}`, and works out the check states of
   its pull requests again. `envoy_dispatch_ci_repair_answers_total` counts these reads under `need` `1` to
   `10` and `12`. Lost objects stay under `11`.
@@ -13,7 +13,7 @@ body: |-
   until something newer than the gap proves it. A status at the head of a merge group is not asked for:
   it waits for a newer event of its context.
   The new lines start `dispatch ci repair:`. INFO: `owed objects`, `the reads after a gap started`, and
-  `the reads after a gap ended`, which is an ERROR where the gap still holds a head. WARN: `an owed object
+  `the reads after a gap ended`, which is an ERROR where the gap still holds a head. WARNING: `an owed object
   remains unread`, `a repository's owed objects remain unread`, `the App does not cover some repositories
   of an account; their owed objects remain unread`, `the App's repositories of an account were not listed;
   each of them that owes an object is asked for`, and `the intake is stuck or holds no position; no owed

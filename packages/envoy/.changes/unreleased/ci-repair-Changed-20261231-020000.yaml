@@ -22,11 +22,11 @@ body: |-
   `owed` reads.
   A pass ends each of its three reads of the view `ci_repair_needs` after 20 seconds and goes on without
   it. `envoy_dispatch_ci_repair_needs_read_timeouts_total{read}` counts these reads.
-  New lines that start `dispatch ci repair:`. WARN: `a read of the owed objects ran out of time, so the
+  New lines that start `dispatch ci repair:`. WARNING: `a read of the owed objects ran out of time, so the
   pass goes on without it`, `the stream of the answers is too full, so these reads stop for this pass` and
   `no recent answer of GitHub names the highest count of this limit; the reads that draw on it wait for the
   next pass`. ERROR: `the pass cannot ask how full the stream of the answers is, so these reads stop`.
-  New lines that start `dispatch ci loss recovery:`. WARN: `the pass sends nothing, as the most that may
+  New lines that start `dispatch ci loss recovery:`. WARNING: `the pass sends nothing, as the most that may
   send have begun`, `the pass reads no status alone, as the most passes that may have done so; the rest
   waits`, `a request for several objects failed, so each of them goes alone`, `receipts of a repository
   remain unread`, `a repository names another installation than the pass's; the account waits for the next

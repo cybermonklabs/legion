@@ -465,5 +465,5 @@ func (s *bootReadsServer) dumpRepairFactsOnFailure(suite int64) {
 		}
 		rows.Close()
 	}
-	s.t.Logf("the CI repair and intake lines:\n%s", s.process.Output.Lines(`msg="dispatch ci `))
+	s.t.Logf("the CI repair and intake lines:\n%s", rawLines(s.process.linesMatching(logLineStarting("dispatch ci "))))
 }

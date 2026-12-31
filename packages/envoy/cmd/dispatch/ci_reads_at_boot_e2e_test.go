@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -45,30 +46,33 @@ const bootReadsBaseAhead = 20 * time.Minute
 
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
 
-const bootReadsGapLine = "dispatch ci intake: messages left the stream before Dispatch read them"
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsWindowPassLine = `msg="dispatch: merge window reconcile pass"`
 const bootReadsDeliveryInterval = 5 * time.Second
-const bootReadsDeliverySkipLine = `msg="dispatch duty: leased pass skipped" lease=` + deliveryReconcileLeaseName
-const bootReadsDeliveryPassLine = `msg="dispatch delivery: delivery is not configured`
+
+var (
+	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
+	bootReadsWindowPassLine   = logLine("dispatch: merge window reconcile pass")
+	bootReadsDeliverySkipLine = logLine("dispatch duty: leased pass skipped", "lease", deliveryReconcileLeaseName)
+	bootReadsDeliveryPassLine = logLineStarting("dispatch delivery: delivery is not configured")
+)
 
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +
 	"The unit tests pass at the head.\n:::\n"
 
 type bootReadsLoop struct {
 	name          string
-	line          string
+	line          lineWant
 	firstBootOnly bool
 }
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the webhook redelivery sweep", `msg="webhook redelivery sweep"`, false},
-	{"the GitHub rate reading", `"msg":"github_rate_reading"`, false},
-	{"the merge-group cancel, which writes its start and no pass", `msg="dispatch: merge group cancel on"`, false},
+	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
+	{"the GitHub rate reading", logLine("github_rate_reading"), false},
+	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
 	{"the merge window reconcile", bootReadsWindowPassLine, true},
-	{"the merge window evaluator", `msg="dispatch: merge window pass"`, true},
+	{"the merge window evaluator", logLine("dispatch: merge window pass"), true},
 }
 
 func bootReadsTestSettings() map[string]string {
@@ -264,11 +268,10 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 		if loop.firstBootOnly && !firstBoot {
 			continue
 		}
-		bootReadsAwait(s.t, loop.name+"'s line "+loop.line, func() (string, bool) {
-			return "no such line yet", process.Output.Lines(loop.line) != ""
+		bootReadsAwait(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
+			return "no such line yet", process.loggedLine(loop.line)
 		})
-		first, _, _ := strings.Cut(process.Output.Lines(loop.line), "\n")
-		s.t.Logf("%s: %s", loop.name, first)
+		s.t.Logf("%s: %s", loop.name, process.linesMatching(loop.line)[0].Raw)
 	}
 }
 
@@ -353,12 +356,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	s.github.answerStatus(bootReadsRequiredAtH3, http.StatusBadGateway, map[string]any{"message": "Server Error"})
 	second := s.start("the boot after the purge")
 	s.readsAfterGap(older)
-	filterMatch := `level=ERROR msg="` + bootReadsGapLine + `"`
+	recordedOutside := bootReadsGapLine.at("ERROR").with("reason", "recorded_outside_the_intake")
 	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
-		lines := second.Output.Lines(`msg="` + bootReadsGapLine + `"`)
-		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
+		return rawLines(second.linesMatching(bootReadsGapLine)), second.loggedLine(recordedOutside)
 	})
-	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
+	t.Logf("the gap's ERROR line, %s: %s", recordedOutside, rawLines(second.linesMatching(bootReadsGapLine)))
 	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
@@ -414,15 +416,18 @@ func (s *bootReadsServer) readsAfterGap(older uint64) {
 		return fmt.Sprintf("%+v, held %t", head.Statuses[i], held),
 			!held && head.Statuses[i].State == "failure" && head.Statuses[i].CreatedAt.Equal(s.base.Add(time.Minute))
 	})
-	var lines []string
+	var lines []dispatchlog.Line
 	bootReadsAwait(t, "the line that ends the reads after the gap", func() (string, bool) {
-		lines = slices.Collect(strings.Lines(s.process.Output.Lines(`msg="` + bootReadsGapReadsLine)))
-		return strings.Join(lines, ""), len(lines) > 1
+		lines = s.process.linesMatching(logLineStarting(bootReadsGapReadsLine))
+		return rawLines(lines), len(lines) > 1
 	})
-	for i, want := range []string{`level=INFO msg="` + bootReadsGapReadsLine + `started" heads=2`, `level=INFO msg="` + bootReadsGapReadsLine + `ended" heads=0`} {
-		t.Logf("the reads after the gap: %s", strings.TrimSpace(lines[i]))
-		if len(lines) != 2 || !strings.Contains(lines[i], want) {
-			t.Fatalf("the reads after the gap wrote %q, want 2 lines, line %d with %q", lines, i+1, want)
+	for i, want := range []lineWant{
+		logLine(bootReadsGapReadsLine+"started", "heads", "2").at("INFO"),
+		logLine(bootReadsGapReadsLine+"ended", "heads", "0").at("INFO"),
+	} {
+		t.Logf("the reads after the gap: %s", lines[i].Raw)
+		if len(lines) != 2 || !want.holds(lines[i]) {
+			t.Fatalf("the reads after the gap wrote %s, want 2 lines, line %d of %s", rawLines(lines), i+1, want)
 		}
 	}
 }
@@ -569,9 +574,9 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
-	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
+	passes := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
-		now := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
+		now := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
 }
@@ -708,9 +713,9 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	for _, path := range []string{"/api/v1/issues/" + key + "/results", "/api/v2/issues/" + key + "/checks"} {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
-	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
+	passes := len(s.process.linesMatching(bootReadsWindowPassLine))
 	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
-		now := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
+		now := len(s.process.linesMatching(bootReadsWindowPassLine))
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
 	s.readsAfterWindow = s.repairReads()
@@ -724,7 +729,7 @@ func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
 	t.Helper()
 	period := duty.LeasePeriod(bootReadsDeliveryInterval)
 	key := duty.PassKey(deliveryReconcileLeaseName, period)
-	skips := func() int { return strings.Count(s.process.Output.String(), bootReadsDeliverySkipLine) }
+	skips := func() int { return len(s.process.linesMatching(bootReadsDeliverySkipLine)) }
 	before := skips()
 	bootReadsAwait(t, "the delivery reconcile to skip a pass as served", func() (string, bool) {
 		if _, err := s.database.Pool.Exec(t.Context(), `insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)

@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -612,13 +612,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", platform.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", platform.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", platform.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
 	},
 	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"

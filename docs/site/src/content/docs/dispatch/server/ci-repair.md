@@ -373,10 +373,10 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 - `dispatch ci repair: a repository's owed objects remain unread`: the App cannot read the repository, or its lookup failed.
   The pass spends one lookup on it and its objects stay owed.
 
-- `dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread` (WARN): the App's own lists leave out `count` repositories of `account` (`repos`) that owe an object.
+- `dispatch ci repair: the App does not cover some repositories of an account; their owed objects remain unread` (WARNING): the App's own lists leave out `count` repositories of `account` (`repos`) that owe an object.
   Install the App on them, or leave them: the pass sends no request for them.
 
-- `dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for` (WARN): GitHub did not answer the App's own lists, so this pass looks up each repository that owes an object.
+- `dispatch ci repair: the App's repositories of an account were not listed; each of them that owes an object is asked for` (WARNING): GitHub did not answer the App's own lists, so this pass looks up each repository that owes an object.
 
 - `dispatch ci repair: the intake is stuck or holds no position; no owed object is read this pass`: copies wait and the intake has committed nothing for 2 minutes, or it has recorded no position on the copy stream.
 
@@ -385,7 +385,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci repair: report the objects that gave up` and `dispatch ci repair: list the owed objects` (ERROR): a database or broker read failed, so the pass leaves that part out and the next one tries again.
 
-- `dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it` (WARN): a statement on the view `ci_repair_needs` reached its limit (`limit_seconds`), and the next pass tries again.
+- `dispatch ci repair: a read of the owed objects ran out of time, so the pass goes on without it` (WARNING): a statement on the view `ci_repair_needs` reached its limit (`limit_seconds`), and the next pass tries again.
   Where `read` is `due`, the pass reads no object that the record proves owed and does not look at the reads after a gap.
   Where it is `gap_reads`, the pass reads no status that a gap holds.
   Where it is `gave_up`, the gauge of the objects that gave up keeps its last value, and a new give-up is not logged and owes no check states until a later pass reads it.
@@ -395,7 +395,7 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
   The lost objects are still read and the stored answers are still published.
   Run no full CI backfill on this release ([needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits)): it gives every commit in the repair's scope rows, and the reads of the view then take longer.
 
-- `dispatch ci repair: the stream of the answers is too full, so these reads stop for this pass` (WARN): once in a pass for each stop, with `reads` (`lost` or `owed`), the bytes that the stream holds (`stream_bytes`), its limit (`stream_limit`) and the share in percent (`stop_percent`).
+- `dispatch ci repair: the stream of the answers is too full, so these reads stop for this pass` (WARNING): once in a pass for each stop, with `reads` (`lost` or `owed`), the bytes that the stream holds (`stream_bytes`), its limit (`stream_limit`) and the share in percent (`stop_percent`).
   The gauge `envoy_dispatch_ci_repair_stream_stop` is 1 for each `reads` that the last pass stopped, else 0.
 
 - `dispatch ci repair: the pass cannot ask how full the stream of the answers is, so these reads stop` (ERROR): NATS gave no answer; the gauge is 1 here too.
@@ -433,9 +433,9 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: released lapsed claims`: the pass gave back `claims` claims whose reads did not end within 30 minutes, so their receipts are owed again, and `waiting` claims wait for the next pass.
 
-- `dispatch ci loss recovery: lapsed claims stay for the next pass` (WARN): the write that gives back `claims` claims failed.
+- `dispatch ci loss recovery: lapsed claims stay for the next pass` (WARNING): the write that gives back `claims` claims failed.
 
-- `dispatch ci repair: no recent answer of GitHub names the highest count of this limit; the reads that draw on it wait for the next pass` (WARN): once in a pass for each limit (`resource`) of an `installation` whose count is unknown.
+- `dispatch ci repair: no recent answer of GitHub names the highest count of this limit; the reads that draw on it wait for the next pass` (WARNING): once in a pass for each limit (`resource`) of an `installation` whose count is unknown.
   No answer named its highest count in the last 5 minutes, or the process keeps none.
   Where a count is kept, `stale_reset`, `stale_used` and `stale_age` give its reset, its used count and its age; where the pass's reading failed, `probe_error` gives its error; `passes_held` counts the passes in a row in which this limit was unknown.
   A full limit writes no such line.
@@ -447,14 +447,14 @@ The down file of migration `20261223055212_ci_stub_rows` serves only a rollback 
 
 - `dispatch ci loss recovery: receipts of a repository remain unread`: the App is not installed on a repository, or its installation is suspended, so the pass reads none of its receipts and the cursor moves past them.
 
-- `dispatch ci loss recovery: a request for several objects failed, so each of them goes alone` (WARN): the query for `objects` commit statuses of `account`, or the list for that many other objects, got no usable answer.
+- `dispatch ci loss recovery: a request for several objects failed, so each of them goes alone` (WARNING): the query for `objects` commit statuses of `account`, or the list for that many other objects, got no usable answer.
   After a query, the pass sends no other query for several statuses; after a list, the next lists still go out.
 
-- `dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits` (WARN): `passes` passes of the last `minutes` minutes read statuses of the `installation` one by one, so the ones that this pass has left stay owed.
+- `dispatch ci loss recovery: the pass reads no status alone, as the most passes that may have done so; the rest waits` (WARNING): `passes` passes of the last `minutes` minutes read statuses of the `installation` one by one, so the ones that this pass has left stay owed.
 
 - `dispatch ci loss recovery: record that the pass reads statuses one by one; it reads none so` (ERROR): the write to `ci_repair_passes` failed, so the statuses stay owed.
 
-- `dispatch ci loss recovery: a repository names another installation than the pass's; the account waits for the next pass` (WARN): GitHub covers `repo` with `installation`, and the pass began the reads of `account` with `pass_installation`, as after the App was installed again.
+- `dispatch ci loss recovery: a repository names another installation than the pass's; the account waits for the next pass` (WARNING): GitHub covers `repo` with `installation`, and the pass began the reads of `account` with `pass_installation`, as after the App was installed again.
   Only the kind of read that met it stops, lost objects or owed ones.
 
 - `dispatch ci loss recovery: count owed objects` (ERROR): the count after the reads failed or took more than 30 seconds, so the pass writes no `owed` line and the two gauges below keep the numbers of the pass before.

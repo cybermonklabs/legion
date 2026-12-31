@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const unconfiguredReconcileLine = `msg="dispatch delivery: delivery is not configured`
+var unconfiguredReconcileLine = logLineStarting("dispatch delivery: delivery is not configured")
 
 func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T) {
 	t.Parallel()
@@ -52,8 +52,8 @@ func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T
 		}
 		return ""
 	})
-	if passes := process.logLines(unconfiguredReconcileLine); len(passes) != 1 {
-		t.Fatalf("the server ran %d delivery reconcile passes, want the first alone: %v", len(passes), passes)
+	if passes := process.linesMatching(unconfiguredReconcileLine); len(passes) != 1 {
+		t.Fatalf("the server ran %d delivery reconcile passes, want the first alone: %s", len(passes), rawLines(passes))
 	}
 	entry := answer.reads[string(githubreads.DeliveryReconcile)]
 	if entry.State != "failed" || entry.Cause == nil {
@@ -68,21 +68,17 @@ func TestAStartedServerNamesEachDefaultRepositoryTheAppDoesNotCover(t *testing.T
 		t.Errorf("/healthz's %s cause names acme/widgets, which the App covers: %s", githubreads.DeliveryReconcile, *entry.Cause)
 	}
 
-	for _, row := range []struct {
-		message string
-		fields  []string
-	}{
-		{"dispatch: delivery reconcile skipped a repository it holds no token for", []string{"repositories_without_app=acme/gone ", "count=1"}},
-		{"dispatch: delivery reconcile skipped a repository whose App installation is suspended", []string{"account=Frozen ", "defaults_unchecked=frozen/tools"}},
+	for _, want := range []lineWant{
+		logLine("dispatch: delivery reconcile skipped a repository it holds no token for", "repositories_without_app", "acme/gone", "count", "1"),
+		logLine("dispatch: delivery reconcile skipped a repository whose App installation is suspended", "account", "Frozen", "defaults_unchecked", "frozen/tools"),
 	} {
-		lines := process.logLines("level=WARN", "msg="+strconv.Quote(row.message))
-		if len(lines) != 1 || !holdsAll(lines[0], row.fields...) {
-			t.Errorf("the first pass logged %q as %v, want one line holding %q", row.message, lines, row.fields)
+		if lines := process.linesMatching(want.at("WARNING")); len(lines) != 1 {
+			t.Errorf("the first pass logged %d warnings of %s, want one:\n%s", len(lines), want, process.Output.String())
 		}
 	}
-	for _, line := range process.logLines("level=WARN") {
-		if strings.Contains(strings.ToLower(line), "acme/widgets") {
-			t.Errorf("the server warned of acme/widgets, which the App covers: %s", line)
+	for _, line := range process.serverLines() {
+		if line.Level == "WARNING" && strings.Contains(strings.ToLower(line.Raw), "acme/widgets") {
+			t.Errorf("the server warned of acme/widgets, which the App covers: %s", line.Raw)
 		}
 	}
 
@@ -173,6 +169,6 @@ func serveInstalledApp(t *testing.T, installations ...appInstallation) *githubte
 func awaitReconcilePass(t *testing.T, process *dispatchProcess) {
 	t.Helper()
 	testwait.Until(t, "the delivery reconcile's first pass", func() (string, bool) {
-		return "no line " + unconfiguredReconcileLine, len(process.logLines(unconfiguredReconcileLine)) != 0
+		return "no line of " + unconfiguredReconcileLine.String(), process.loggedLine(unconfiguredReconcileLine)
 	})
 }

@@ -230,7 +230,7 @@ GitHub gives Dispatch no token for a repository that no live installation covers
 A person mends that by installing the App on the repository, by ending the suspension of its installation, or by changing the project's default repository.
 The check leaves out a repository that only an issue names, because a person or an agent can write any `owner/name` there.
 
-It writes these lines at WARN:
+It writes these lines at WARNING:
 
 - `dispatch: delivery reconcile skipped a repository it holds no token for`, with `repositories_without_app` and `count`: one line for all default repositories that no installation covers.
 
