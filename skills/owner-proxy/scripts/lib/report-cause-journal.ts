@@ -30,6 +30,18 @@ export async function planCauseNotices(
   const history = `${runReportPath()}.failure-causes.jsonl`;
   const { open, seen, notices } = await readCauseHistory(history, scope);
   const priorComplete = completedCauseNotices(records);
+  // Open notices written before source-scoped keys keep their original cause and receipt.
+  const outages = new Map<string, Occurrence>();
+  for (const row of open.values()) {
+    if (
+      (row.failure.type === "source_unreadable" ||
+        row.failure.recoveredFrom === "source_unreadable") &&
+      row.failure.kind &&
+      row.failure.sourceFailure &&
+      !outages.has(row.source)
+    )
+      outages.set(row.source, row);
+  }
   const replaced = new Set<string>();
   const started: Notice[] = [];
   const assignedClosures = new Map<string, string>();
@@ -84,10 +96,14 @@ export async function planCauseNotices(
         fresh.set(row.cause, members);
       }
       for (const { retryOf: id, failure } of pending) {
-        const recovered = failure.recoveredFrom
-          ? open.get(reportCauseKey({ ...failure, type: failure.recoveredFrom, item: undefined }))
-          : undefined;
-        const cause = recovered?.cause ?? reportCauseKey(failure);
+        const outage =
+          failure.kind &&
+          failure.sourceFailure &&
+          (failure.recoveredFrom || failure.type === "source_unreadable")
+            ? outages.get(failure.kind)
+            : undefined;
+        const recovered = failure.recoveredFrom ? outage : undefined;
+        const cause = outage?.cause ?? reportCauseKey(failure);
         if (!recovered) present.add(cause);
         if (seen.has(id)) continue;
         const prior = recovered ?? open.get(cause);
@@ -124,12 +140,7 @@ export async function planCauseNotices(
         const closes = priorClosure
           ? replaced.has(priorClosure)
           : row.failure.recoveredFrom &&
-            row.cause ===
-              reportCauseKey({
-                ...row.failure,
-                type: row.failure.recoveredFrom,
-                item: undefined,
-              }) &&
+            row.cause === outages.get(row.source)?.cause &&
             closing.has(row.cause) &&
             row.notice === open.get(row.cause)?.notice &&
             complete.has(row.notice);
@@ -143,6 +154,7 @@ export async function planCauseNotices(
         if (
           outage?.failure.type === "source_unreadable" &&
           outage.failure.sourceFailure &&
+          (!outage.failure.kind || outages.get(outage.source)?.cause === cause) &&
           !closures.has(cause)
         ) {
           closures.set(cause, [outage]);

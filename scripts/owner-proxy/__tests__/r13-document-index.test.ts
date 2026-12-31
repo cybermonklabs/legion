@@ -61,7 +61,15 @@ test("the native entry links all bounded parts and records each item count", () 
 });
 
 test("the item cap splits an 18-item source recovery into parts of eight, eight, and two", () => {
-  const { fullList } = withReportDocumentItemLimit(8, () => plannedUnder(1_650));
+  const { body, fullList } = planNotice(
+    { ...config, report_notice_items: 5, report_part_items: 8 },
+    destination,
+    dispatchCreateKey("configured-index"),
+    batch,
+    false,
+    []
+  );
+  expect(itemReferences(body)).toEqual(items.slice(0, 5));
   if (!fullList || typeof fullList === "string" || !fullList.parts)
     throw new Error("Expected a native entry with multiple full-list parts");
   const links = [...fullList.content.matchAll(countedLink)];
@@ -171,4 +179,18 @@ test("the first part of a large single-item report records its item and timestam
   if (!fullList || typeof fullList === "string" || !fullList.parts)
     throw new Error("Expected a multipart report");
   expect(fullList.parts[0]?.content).toContain(`${at} (questions ${items[0]})`);
+});
+
+test("an impossible notice unit limit reports that it cannot fit the required link", () => {
+  const file = "file:/fixture/reports.jsonl";
+  expect(() =>
+    planNotice(
+      { ...config, report_to: file, report_notice_units: 1 },
+      file,
+      dispatchCreateKey("tiny-notice"),
+      batch,
+      false,
+      []
+    )
+  ).toThrow(/report_notice_units.*count and full-list link/);
 });

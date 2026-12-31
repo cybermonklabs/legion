@@ -87,6 +87,7 @@ test("sends one closure notice and records all 18 items under the original sourc
       arrived: received,
     }));
     const error = "The question source credential was rejected";
+    const changedError = `${error} (request synthetic-3)`;
     const sources = (result: SourceResult): WakeRuntime["sources"] => [
       {
         kind: "questions",
@@ -97,11 +98,19 @@ test("sends one closure notice and records all 18 items under the original sourc
       },
     ];
     for (const [index, time] of [at, next, later].entries()) {
-      await wake.execute(time, { sources: sources({ ok: false, error }) });
+      await wake.execute(time, {
+        sources: sources({ ok: false, error: index === 2 ? changedError : error }),
+      });
       expect(wake.delivered.map(({ type }) => type)).toEqual(
         index === 0 ? ["source_unreadable"] : ["source_unreadable", "source_unreadable_twice"]
       );
     }
+    const failures = wake.records.filter(
+      ({ failure_type, state }) => failure_type === "source_unreadable" && state === "observed"
+    );
+    expect(failures.map(({ failure_at }) => failure_at)).toEqual([at, next, later]);
+    expect(new Set(failures.map(({ report_notice_key }) => report_notice_key)).size).toBe(1);
+    expect(failures[2]?.message).toContain(changedError);
     await wake.execute(restoredAt, {
       sources: sources({ ok: true, count: recovered.length, items: recovered }),
     });

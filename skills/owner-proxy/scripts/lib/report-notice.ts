@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
+import { MAX_REPORT_ITEMS, MAX_REPORT_UNITS } from "./config-values.ts";
 import { failureCommentBody, normalizeDispatchCommentBody } from "./failure-delivery.ts";
 import type { ProxyFailure, ReportConfig } from "./failure-report.ts";
 import { planDelivery } from "./failure-report-plan.ts";
@@ -12,15 +13,13 @@ import {
   planReportDocument,
 } from "./report-document-markdown.ts";
 
-const maxItems = 50;
-const maxUnits = 32_000;
 const maxDocumentBytes = 1_048_576;
 const itemLimits = new AsyncLocalStorage<number>();
 const documentByteLimits = new AsyncLocalStorage<number>();
 const documentItemLimits = new AsyncLocalStorage<number>();
 
 export function withReportNoticeItemLimit<T>(limit: number, run: () => T): T {
-  return itemLimits.run(Math.min(limit, maxItems), run);
+  return itemLimits.run(Math.min(limit, MAX_REPORT_ITEMS), run);
 }
 
 export function withReportDocumentByteLimit<T>(limit: number, run: () => T): T {
@@ -193,9 +192,10 @@ export function planNotice(
     body: original.body,
     ...(closureMembers.length && { closureMembers }),
   };
-  const limit = itemLimits.getStore() ?? maxItems;
+  const limit = itemLimits.getStore() ?? config.report_notice_items ?? MAX_REPORT_ITEMS;
+  const unitLimit = config.report_notice_units ?? MAX_REPORT_UNITS;
   const items = new Set(group.map(({ failure }) => failure.item).filter(Boolean)).size;
-  if (items <= limit && original.units <= maxUnits) return base;
+  if (items <= limit && original.units <= unitLimit) return base;
 
   const causes = new Set(group.map(({ cause }) => cause)).size;
   const count = `${causes} cause${causes === 1 ? "" : "s"}, ${items} item${items === 1 ? "" : "s"}.`;
@@ -214,20 +214,25 @@ export function planNotice(
       key,
       count,
       normalizeDispatchCommentBody(text),
-      maxUnits,
+      MAX_REPORT_UNITS,
       documentByteLimits.getStore() ?? maxDocumentBytes,
       documentItemStarts(failure, sections),
-      documentItemLimits.getStore()
+      documentItemLimits.getStore() ?? config.report_part_items
     );
     link = `${destination}/artifact/${fullList.slug}@v1`;
   }
 
   const preview = { ...failure, item: undefined, message: `${count}\n\nFull list: ${link}` };
+  const envelopeUnits = render(preview).units;
+  if (envelopeUnits > unitLimit)
+    throw new Error(
+      `report_notice_units needs ${envelopeUnits} units for the count and full-list link`
+    );
   const listedItems = new Set<string>();
   for (const { failure: member } of group) {
     if (member.item && !listedItems.has(member.item) && listedItems.size >= limit) continue;
     const message = `${preview.message}\n\n${describeFailure(member)}`;
-    if (render({ ...preview, message }).units > maxUnits) break;
+    if (render({ ...preview, message }).units > unitLimit) break;
     preview.message = message;
     if (member.item) listedItems.add(member.item);
   }
@@ -241,8 +246,9 @@ export function reportCauseKey({
   key,
   sourceFailure,
 }: Pick<ProxyFailure, "type" | "kind" | "item" | "key" | "sourceFailure">): string {
-  const source =
-    type === "source_unreadable" || type === "missed_event" ? sourceFailure : undefined;
+  if (type === "source_unreadable" && sourceFailure && kind)
+    return JSON.stringify([type, "source", kind]);
+  const source = type === "source_unreadable" ? sourceFailure : undefined;
   const grant =
     type === "grant_expiring" && key?.startsWith("grant_expiring:")
       ? key.slice("grant_expiring:".length)

@@ -30,9 +30,15 @@ export interface ProxyFailure {
   sourceFailure?: string;
 }
 
-export type ReportConfig = Pick<ProxyConfig, "ledger" | "owner" | "report_ceiling"> & {
-  report_to?: string;
-};
+export type ReportConfig = Pick<
+  ProxyConfig,
+  | "ledger"
+  | "owner"
+  | "report_ceiling"
+  | "report_notice_items"
+  | "report_notice_units"
+  | "report_part_items"
+> & { report_to?: string };
 
 export interface ReportDelivery {
   channel: "comment";
