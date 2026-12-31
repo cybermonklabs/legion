@@ -140,7 +140,7 @@ func (r *reading) back(ctx context.Context, enough bool) (more bool, err error) 
 	}
 	for r.from > r.first {
 		from, lines, err := r.client.lines(ctx, r.want.session, r.first, r.from-1)
-		if goneUntil(err) >= r.from {
+		if goneUntil(err) >= r.from && !r.onward {
 			break
 		}
 		if err != nil {
@@ -214,7 +214,7 @@ func (r *reading) forward(ctx context.Context, f *fold) error {
 		if lines == nil {
 			var err error
 			_, lines, err = r.client.lines(ctx, r.want.session, p.from, p.to)
-			if goneUntil(err) > p.to {
+			if goneUntil(err) > p.to && !r.onward {
 				f.from, f.began, f.whole, r.whole = p.to+1, p.to+1, true, true
 				continue
 			}

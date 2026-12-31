@@ -736,6 +736,19 @@ user (message d2) (user ana@example.com)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
 }
 
+func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	corrected := "d1@2026-12-30T05:01:12.123456Z"
+	l.say(programSession, turnStarted("t1"), person("d1", "Stop at tne."), person(corrected, "Stop at ten."), turnEnded("t1", "cancelled"),
+		fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":"dropped"}`, corrected))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d1) (user ana@example.com)
+  text: Stop at tne.
+user (message d1) (user ana@example.com) (dropped)
+  text: Stop at ten.`)
+}
+
 func TestAnEarlierPageShowsAStateThatCameAfterItsTurn(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -925,11 +938,19 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 		meanwhile func(*launcher)
 		again     bool
 	}{
-		"lines came meanwhile":           {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
-		"no line came":                   {joinTimeout, func(*launcher) {}, true},
-		"it was lost at once":            {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, false},
-		"the program started again":      {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
-		"lines are gone":                 {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
+		"lines came meanwhile":      {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
+		"no line came":              {joinTimeout, func(*launcher) {}, true},
+		"it was lost at once":       {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, false},
+		"the program started again": {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
+		"lines are gone":            {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
+		"lines go while they are read": {joinTimeout, func(l *launcher) {
+			had := int64(len(l.lines))
+			l.say(programSession, missing...)
+			l.mu.Lock()
+			l.partBytes = 1
+			l.mu.Unlock()
+			l.onRead(func(int) { l.drop(had + 2) })
+		}, false},
 		"more came than a view can keep": {joinTimeout, func(l *launcher) { l.say(programSession, slices.Repeat(missing, 9)...) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {

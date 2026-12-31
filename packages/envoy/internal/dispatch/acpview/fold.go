@@ -325,7 +325,8 @@ func (f *fold) userMessage(l line, saved bool) {
 func (f *fold) sentRow(l line, id string) *row {
 	f.closeReply(l)
 	r := f.newRow(l, "u:")
-	r.user, r.deliveryID = true, id
+	r.user = true
+	r.deliveryID, _, _ = strings.Cut(id, "@")
 	if f.session == f.log.root {
 		r.author = authorOf(l.update.Meta.ActingFor)
 	}
