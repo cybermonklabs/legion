@@ -25,8 +25,8 @@
 -- workflow when it queues its own done, and keeps it in the workflow when Dispatch's done came from
 -- the daemon's own write while its record still had the issue in the workflow (closeRootWriteAhead
 -- in packages/daemon/internal/workflow/close_root.go of that release). So the steps below come in
--- three groups, each at its place in the rollback runbook
--- docs/kubernetes/the-ways-back-a-rollback-runs.md: let the queued close rows run before its step 2
+-- three groups, each at its place in the rollback runbook:
+-- let the queued close rows run before its step 2
 -- stops the daemons; read them again with every daemon stopped, before its step 5 runs the ways
 -- back; and release each issue that release keeps in the workflow while Dispatch shows it done only
 -- after its step 7 has started the daemons of the release before, not in its step 6. Run each read
