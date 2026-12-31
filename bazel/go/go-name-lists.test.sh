@@ -175,7 +175,7 @@ check_names() {
 
 rule() {
   local IFS=$'\t' field
-  local -a fields=("${RULE_SRCS-}" "${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
+  local -a fields=("${RULE_ENV-}" "${RULE_TEST-}" "${RULE_SERVICE-}" "${RULE_BINARIES-}"
     "${RULE_GOTAGS-}" "$@")
   for field in "${fields[@]}"; do
     if [[ $field == *$'\t'* || $field == *$'\n'* ]]; then
@@ -195,13 +195,11 @@ def listed(text):
     return [] if text == "-" else text.split(",")
 
 for line in sys.stdin:
-    sources, env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
+    env, test, service, binaries, gotags, label, kind, race, tags, data, *args = (
         line.removesuffix("\n").split("\t")
     )
     attributes = [{"name": "args", "stringListValue": args}, {"name": "tags", "stringListValue": listed(tags)},
                   {"name": "data", "stringListValue": listed(data)}]
-    if sources:
-        attributes.append({"name": "srcs", "stringListValue": listed(sources)})
     if race != "-":
         attributes.append({"name": "race", "stringValue": race})
     if env:
