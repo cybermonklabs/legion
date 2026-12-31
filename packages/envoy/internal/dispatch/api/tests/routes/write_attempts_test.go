@@ -217,13 +217,13 @@ func TestTheRecordOfASessionsUseIsNoAttemptOfItsWrite(t *testing.T) {
 	t.Parallel()
 	for i, record := range []struct {
 		name          string
-		ends, private bool
+		ends, limited bool
 		status        int
 		attempts      int
 		comments      int64
 	}{
 		{"that a deadlock ended", true, false, http.StatusCreated, 1, 1},
-		{"that a deadlock ended twice where a project is private", true, true, http.StatusInternalServerError, 1, 0},
+		{"that a deadlock ended twice where a person is a limited member", true, true, http.StatusInternalServerError, 1, 0},
 		{"that committed before the write met another", false, false, http.StatusCreated, 2, 1},
 	} {
 		t.Run(record.name, func(t *testing.T) {
@@ -231,9 +231,8 @@ func TestTheRecordOfASessionsUseIsNoAttemptOfItsWrite(t *testing.T) {
 			handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
 			path := "/api/v1/issues/" + testserver.CreateTestIssue(t, handler, "TEST", "An issue that a session writes on") + "/comments"
 			token := apitest.MintPersonalToken(t, handler, "alice", "agent", nil).Token
-			if record.private {
-				testserver.SeedSessionProjects(t, database, "HIDDEN")
-				apitest.SeedExec(t, database, "make another project private", `update projects set visibility = 'private', owner = 'alice' where key = 'HIDDEN'`)
+			if record.limited {
+				apitest.SeedExec(t, database, "make a person a limited member", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 			}
 			if record.ends {
 				apitest.SeedExec(t, database, "end each record of a session's use in a deadlock", `
@@ -287,9 +286,10 @@ func TestAWriteConflictAnswersInTheFormOfItsVersion(t *testing.T) {
 		name, media string
 		problem     bool
 	}{{"v1", "application/json", false}, {"v2", apirefusal.ProblemContentType, true}} {
-		for _, key := range []string{"", "in-its-form"} {
+		for i, key := range []string{"", "in-its-form"} {
 			t.Run(version.name+" key="+key, func(t *testing.T) {
-				path := "/api/" + version.name + "/issues/" + testserver.CreateTestIssue(t, handler, "FORM", "An issue that no attempt changes")
+				project := fmt.Sprintf("FORM%s%d", strings.ToUpper(version.name), i)
+				path := "/api/" + version.name + "/issues/" + testserver.CreateTestIssue(t, handler, project, "An issue that no attempt changes")
 				apitest.ArmConflict(t, handler, http.MethodPatch, path, "every", store.BeforeFirstWrite, "")
 				response := apitest.KeyedRequest(t, handler, http.MethodPatch, path, map[string]any{"title": "Changed"}, "alice", key)
 				testserver.RequireWriteConflict(t, response, key)

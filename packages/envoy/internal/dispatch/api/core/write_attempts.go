@@ -37,7 +37,7 @@ func answeredConflictOf(r *http.Request) *AnsweredConflict {
 }
 
 func (a *KeyedAnswer) Reset() {
-	a.header, a.status, a.refusal, a.Recipients = nil, 0, "", nil
+	a.header, a.status, a.HeldRefusal, a.Recipients = nil, 0, HeldRefusal{}, nil
 	a.Body.Reset()
 }
 
