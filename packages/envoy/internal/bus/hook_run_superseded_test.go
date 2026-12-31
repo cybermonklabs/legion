@@ -295,10 +295,10 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 	}
 	t.Cleanup(client.Close)
 	var delivered atomic.Int32
-	if _, err := client.Subscribe("", func(msg *nats.Msg) {
+	if _, err := client.Subscribe(PushConsumer{Stream: Stream, Name: consumer}, func(msg *nats.Msg) {
 		delivered.Add(1)
 		_ = msg.Ack()
-	}, nats.Bind(Stream, consumer), nats.ManualAck()); err == nil {
+	}); err == nil {
 		t.Fatal("the durable was bound before the client's first connection; the test needs that connection's restore to bind it")
 	}
 	var calls atomic.Int32
@@ -322,7 +322,7 @@ func TestTheRestoresBindOutlivesTheRunItsConnectionLossSuperseded(t *testing.T) 
 		t.Fatalf("the first connection's run was not superseded by the cut: %v", err)
 	}
 	testwait.Until(t, "the reconnect's run to be done with the durable bound after the cut", func() (string, bool) {
-		called, due, bound := calls.Load(), client.hooksDue(), client.SubOK()
+		called, due, bound := calls.Load(), client.hooksDue(), client.SubOKForTest()
 		return fmt.Sprintf("hook calls %d, hooks due %t, durable bound %t; already-bound lines:\n%s", called, due, bound, logs.Lines("already bound")),
 			called >= 2 && !due && bound
 	})

@@ -106,6 +106,26 @@ async function expectOpenAboveQuestion(hand: Hand): Promise<void> {
     .toBe(true);
 }
 
+async function observeBadge(hand: Hand): Promise<() => Promise<string[]>> {
+  const record = await hand.frame.evaluateHandle((frame) => {
+    const words: string[] = [];
+    const observer = new MutationObserver(() => {
+      const text = frame.querySelector("[data-ask-rewrite]")?.textContent?.trim();
+      if (text && text !== words.at(-1)) words.push(text);
+    });
+    observer.observe(frame, { characterData: true, childList: true, subtree: true });
+    return { observer, words };
+  });
+  return async () => {
+    const words = await record.evaluate(({ observer, words }) => {
+      observer.disconnect();
+      return words;
+    });
+    await record.dispose();
+    return words;
+  };
+}
+
 async function sendsRewrite(
   page: Page,
   hand: Hand,
@@ -115,6 +135,7 @@ async function sendsRewrite(
   line: string
 ): Promise<void> {
   const answered = page.waitForResponse((response) => isRewriteOf(askId, response.request()));
+  const readBadge = await observeBadge(hand);
   await press();
   const response = await answered;
   expect(response.status()).toBe(202);
@@ -124,8 +145,11 @@ async function sendsRewrite(
   await expect(instructionsBox(hand).box).toHaveCount(0);
   if (body !== null) await expect(rewriteControl(hand)).toBeFocused();
   const badge = badgeOf(hand.frame);
-  await expect(badge).toHaveText("Rewriting…");
   await expect(badge).toHaveText("Rewritten", { timeout: 20_000 });
+  const words = await readBadge();
+  const running = words.indexOf("Rewriting…");
+  expect(running, "the frame drew the pending badge").toBeGreaterThanOrEqual(0);
+  expect(words.lastIndexOf("Rewritten")).toBeGreaterThan(running);
   await expect(hand.question).toContainText(line);
 }
 
@@ -138,9 +162,14 @@ async function expectRuleLine(page: Page, hand: Hand, rule: string): Promise<voi
   if (isPhone(page)) {
     await expect(line).toBeVisible();
     await expect(line).toHaveText(new RegExp(`^${literal(rule)}`));
-    const drawn = await line.boundingBox();
-    const badge = await badgeOf(hand.frame).boundingBox();
-    expect(drawn !== null && badge !== null && drawn.y >= badge.y + badge.height - 1).toBe(true);
+    const gap = await hand.frame.evaluate((frame) => {
+      const [badge, rule] = ["[data-ask-rewrite]", "[data-ask-rewrite-rule]"].map((part) =>
+        frame.querySelector(part)?.getBoundingClientRect()
+      );
+      if (!badge?.height || !rule?.height) return null;
+      return rule.top - badge.bottom;
+    });
+    expect(gap, "the rule stands under the badge").toBeGreaterThanOrEqual(-1);
   } else {
     await expect(line).toBeHidden();
   }
@@ -179,7 +208,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   const item = items.nth(1);
   await expect(item).toHaveAttribute("data-ask-menu-item", "rewrite-with-instructions");
   await expect(item).toContainText("Rewrite with instructions…");
-  await expect(item.locator("kbd")).toHaveText("⇧R");
+  await expect(item.locator("kbd")).toHaveText("R");
+  await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(1);
   await item.click();
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue("draft");

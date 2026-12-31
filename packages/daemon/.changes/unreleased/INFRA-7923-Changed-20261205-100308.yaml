@@ -6,7 +6,7 @@ body: |-
     whose session header names the id, so it never hands Oh My Pi a file that holds another
     session. A session that the id table does not lead to is found by its name, with the same header
     check, and each caller logs a warning that names it. A database with no id table is read by name,
-    as before.
+    now with that header check too.
     The answer loop resumes the row `FindByID` finds whatever its name, such as `current.jsonl`;
     it used to refuse a row whose name does not end in `_<id>.jsonl`.
     `Import`, `Append` and `Replace` write, in their own transaction, the id row and the blob

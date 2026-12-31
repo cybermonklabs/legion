@@ -66,6 +66,14 @@ const RoleTopicPrefix = "notifications.role."
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = "notifications.dispatch.issue."
 
+// DispatchRecordTopicPrefix begins each issue's plan and step records.
+const DispatchRecordTopicPrefix = "notifications.dispatch.record."
+
+// PrivatePrefix begins a private project's physical subject wrapper.
+const PrivatePrefix = "private."
+
+const DispatchServerStartedSubject = "notifications.dispatch.server.started"
+
 // NoProject is the project token of a message name that belongs to no project: an agent message
 // or a role lane outside every project. No project key (ProjectKeyPattern) can be it. Generated
 // from NO_PROJECT in packages/contracts.
@@ -90,12 +98,12 @@ func ControllerRoleToken(project string) string {
 }
 
 // MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message the bus refused before it sent anything, because the
-// deployed stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed): nothing
-// was stored, and the same message may be sent again once the stream captures the topic. Generated
-// from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which envoy-client's transport reads to tell
-// this answer from a 5xx after which the message may have been stored, so the listener and the
-// client cannot word it apart.
+// /v1/messages/publish answer for a message that was refused before anything was sent: the deployed
+// stream does not capture a topic this build stores (bus.ErrSubjectNotDeployed), or the listener is
+// at the end of its stop. Nothing was stored, and the same message may be sent again once the stream
+// captures the topic or a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in
+// packages/contracts, which envoy-client's transport reads to tell this answer from a 5xx after which
+// the message may have been stored, so the listener and the client cannot word it apart.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -103,6 +111,14 @@ const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent a
 // DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts, whose doc comment states the retry promise
 // this window bounds, so the stream, the hosts and the dashboard read one number.
 const DeliveryDuplicateWindow = 259200000 * time.Millisecond
+
+// DeliveryAcceptWindowInterval is how long after an attempt opens Dispatch takes a session's
+// accept of it as fresh, as a Postgres interval. A later accept is refused (409 ACCEPT_STALE) for a
+// connected-only message or a session switch, and otherwise unless the session proves it was
+// handed the message within the last minute. Generated from DELIVERY_ACCEPT_WINDOW_MS in
+// packages/contracts, which the agent live view also reads: in the page that sent a person's Send,
+// it decides how long the Send waits below the session's streamed rows while no row carries it.
+const DeliveryAcceptWindowInterval = "60000 milliseconds"
 
 // IssueClaimUnresponsiveGrace is how long an issue claim is held for a holder the Envoy registry
 // calls unresponsive: a session that missed its heartbeats keeps the issue it is working until it
@@ -249,9 +265,8 @@ const SearchDegradedMeaningTimeout = "meaning_timeout"
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
-// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
-// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built; runSearch marks the answer. An answer already marked for its meaning half keeps that
+// mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = "indexes_building"
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -459,8 +474,8 @@ const DispatchEventBodyMax = 32000
 
 // DispatchEventTypes is every event type Dispatch writes to its log, sorted: the members of the
 // DispatchEvent union. Generated from DISPATCH_EVENT_TYPES in packages/contracts, which the
-// TypeScript compiler holds to that union, so a Go reader that sorts every type, as the keyword
-// fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
+// TypeScript compiler holds to that union, so a Go reader of every type learns of a new type from
+// it.
 var DispatchEventTypes = []string{
 	"access_group.changed",
 	"architecture.sync_failed",
@@ -525,6 +540,7 @@ var DispatchEventTypes = []string{
 	"message.delivery",
 	"message.edited",
 	"message.withdrawn",
+	"node.changed",
 	"plan.recorded",
 	"priority.updated",
 	"project.access_changed",
@@ -751,10 +767,26 @@ const StepTaskRule = "lowercase letters, digits and hyphens, starting with a let
 // CommitIDPattern is the form of a whole commit id as GitHub and git name one: lowercase
 // hexadecimal, 40 digits in a repository whose objects are named in SHA-1 and 64 in one named in
 // SHA-256. CommitIDRule says it in words, which the refusal of either side gives. Generated from
-// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; envoy's commitid package holds
-// every Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
+// COMMIT_ID_PATTERN and COMMIT_ID_RULE_WORDS in packages/contracts; ValidCommitID holds every
+// Dispatch route, reader and writer of a commit to them, so client and server cannot drift.
 const CommitIDPattern = "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 const CommitIDRule = "40 lowercase hex characters, or 64 for a SHA-256 repository"
+
+// CommitIDSHA1 and CommitIDSHA256 are git's names of the object formats that name a commit in SHA-1
+// and in SHA-256. Generated from COMMIT_ID_SHA1 and COMMIT_ID_SHA256 in packages/contracts.
+const CommitIDSHA1 = "sha1"
+const CommitIDSHA256 = "sha256"
+
+// CommitIDFormats holds each object format that CommitIDPattern takes, by git's name of it and the
+// count of hexadecimal digits in its ids. Generated from COMMIT_ID_FORMATS in packages/contracts,
+// from which CommitIDPattern and CommitIDRule are made too.
+var CommitIDFormats = []struct {
+	Name      string
+	HexLength int
+}{
+	{"sha1", 40},
+	{"sha256", 64},
+}
 
 // ProjectNameMax is the longest project name, in UTF-16 units, that POST /api/v1/projects
 // accepts. Generated from PROJECT_NAME_MAX in packages/contracts so the server's refusal, the
@@ -924,6 +956,9 @@ const DispatchFilePickerUploadSource = "file-picker"
 const IdempotencyKeyHeader = "Idempotency-Key"
 const IdempotencyReplayedHeader = "Idempotency-Replayed"
 
+const DispatchInvocationIDHeader = "Dispatch-Invocation-Id"
+const DispatchInvocationDigestHeader = "Dispatch-Invocation-Digest"
+
 // IdempotencyKeyMax is the longest key and IdempotencyKeyPattern a whole one. Generated from
 // IDEMPOTENCY_KEY_MAX and IDEMPOTENCY_KEY_PATTERN in packages/contracts so the server's refusal and
 // the keys every client mints cannot drift apart.
@@ -980,9 +1015,8 @@ const IdempotencyLease = 60000 * time.Millisecond
 const IdempotencyRunLimit = 600000 * time.Millisecond
 
 // DispatchAsOfNotServed is the code of the 400 for an as_of that a route cannot answer. A route
-// that holds no history answers only the present, and it refuses every as_of with this code. A
-// route that answers as_of refuses with this code a filter parameter that it cannot evaluate at
-// that time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
+// that answers as_of can refuse with this code a filter parameter that it cannot evaluate at that
+// time. The message names that parameter. Generated from DISPATCH_AS_OF_NOT_SERVED in
 // packages/contracts so the server's refusal and every client's reading of it cannot drift apart.
 const DispatchAsOfNotServed = "AS_OF_NOT_SERVED"
 
@@ -1103,6 +1137,23 @@ const BusUnansweredPrefix = "envoy: the message bus did not answer"
 const DispatchLoginHeader = "Dispatch-Login"
 const DispatchLoginChanged = "LOGIN_CHANGED"
 
+// LegionEpochHeader is the request header that names a Legion daemon write's project and epoch
+// (<project>/<epoch>), which Dispatch compares with the project's fence; a daemon write without it
+// is at epoch 0. The codes beside it are the fence's refusals a client can act on: StaleEpochCode,
+// a write below the fence or with no header above 0; EpochNotRaisedCode, a write above the fence;
+// FenceBusyCode and FenceNotCheckedCode, a raise of the fence, answered with a Retry-After. Beside
+// them, RoleHoldersChangedCode refuses a write of an issue's role-holder set whose
+// expected_revision is not the stored set's, once its epoch passed the fence's first check. Generated from LEGION_EPOCH_HEADER and the *_CODE constants beside it in
+// packages/contracts, so the server's answers and every client's reading of them cannot drift apart.
+const (
+	LegionEpochHeader      = "Legion-Epoch"
+	StaleEpochCode         = "STALE_EPOCH"
+	EpochNotRaisedCode     = "EPOCH_NOT_RAISED"
+	FenceBusyCode          = "FENCE_BUSY"
+	FenceNotCheckedCode    = "FENCE_NOT_CHECKED"
+	RoleHoldersChangedCode = "ROLE_HOLDERS_CHANGED"
+)
+
 // DispatchAsksHeader is the request header a reader of the text routes (and /api/v2 artifact reads
 // with include=text) sends, as Dispatch-Asks: 1, to say that it reads their asks member and should
 // be served markdown with none of an ask block's eight server-owned attributes. Generated from
@@ -1181,6 +1232,16 @@ func DispatchIssueSubject(project, issueKey, typ string) string {
 	return "notifications.dispatch.issue." + project + "." + issueKey + "." + typ
 }
 
+// DispatchDocumentSubject names a document event under its project and slug.
+func DispatchDocumentSubject(project, slug, typ string) string {
+	return "notifications.dispatch.document." + project + "." + slug + "." + typ
+}
+
+// DispatchProjectSubject names an event of a project.
+func DispatchProjectSubject(project, typ string) string {
+	return "notifications.dispatch.project." + project + "." + typ
+}
+
 func AgentSubject(project, session string) string {
 	return "notifications.agent." + project + "." + session
 }
@@ -1209,19 +1270,16 @@ func RoleSubject(project, role string) string {
 	return "notifications.role." + project + "." + role
 }
 
+// RoleTopic names the legacy role lane from its unchanged claim token.
+func RoleTopic(token string) string {
+	return "notifications.role." + token
+}
+
 func LegionWakeSubject(token string) string {
 	return "notifications.legion." + token + ".wake"
 }
 
-// LegionStateSuffix ends the state lane of every Legion deployment, so that a reader of every
-// deployment's state lane names them all with one pattern, LegionNoticeTopicPrefix + "*" +
-// LegionStateSuffix, as Dispatch's durable does. LegionStateSubject is the state lane of the
-// Legion deployment whose project token is token: the daemon publishes its state events there,
-// one message per committed transaction. Generated from LEGION_STATE_SUFFIX and
-// legionStateSubject in packages/contracts, so the daemon's publish and Dispatch's filter name
-// one lane.
-const LegionStateSuffix = ".state"
-
+// LegionStateSubject names one deployment's lane, or every deployment's lane for token "*".
 func LegionStateSubject(token string) string {
 	return "notifications.legion." + token + ".state"
 }
@@ -1240,6 +1298,11 @@ func LegionWorkerSubject(token string) string {
 // the runner's publish and the bot's filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return "notifications.legion." + token + ".mergebot.run." + event
+}
+
+// GithubFilter names a GitHub subject filter without sanitizing its wildcards.
+func GithubFilter(pattern string) string {
+	return "notifications.github." + pattern
 }
 
 // GithubRepositoryPrefix begins every GitHub subject with its repository's owner and name, each one

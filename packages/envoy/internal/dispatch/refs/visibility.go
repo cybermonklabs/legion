@@ -1,7 +1,6 @@
 package refs
 
 import (
-	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -13,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error
+type nodeLoader func(read *nodeRead, kind string, byRefKey bool, ids []string, nodes map[[2]string]resolvedNode) error
 
 // nodeKind is one node kind's entry in the registry below: the loader that reads the kind's
 // nodes, and the predicate that decides which of them the acting person may see
@@ -40,8 +39,11 @@ type nodeLoader func(ctx context.Context, q store.Queryer, who model.Actor, kind
 type nodeKind struct {
 	// load reads the kind's nodes. It is nil for a kind no read of the graph resolves
 	// (unresolvedKind), and such a kind is no key of nodeKinds.
-	load   nodeLoader
-	access sourceAccessRule
+	load nodeLoader
+	// access is the kind's rule on who may read a node of it by its project, its conversation or its
+	// owner (sourceReadable). Every kind that has a loader states one (registryRefusal).
+	access    sourceAccessRule
+	countTest sourceNodeTest
 	// visibility is the kind's rule: which of its nodes a read answers (VisibleKind).
 	visibility nodeVisibility
 	authorOnly bool
@@ -140,6 +142,10 @@ func init() {
 	graphstore.AdmitAuthorOnly(authorOnlyKinds()...)
 }
 
+// registryRefusal is why init refuses registry, nil where it refuses nothing: an entry written as
+// a literal instead of through one of the constructors, which took the zero predicate by default
+// (nodeKind.stated), or an entry that resolves with no access rule, whose nodes would reach every
+// reader (nodeKind.access).
 func registryRefusal(registry map[string]nodeKind) error {
 	for _, kind := range slices.Sorted(maps.Keys(registry)) {
 		switch entry := registry[kind]; {
@@ -251,6 +257,11 @@ func (k nodeKind) storedAsBlock() nodeKind {
 
 func (k nodeKind) withAccess(rule sourceAccessRule) nodeKind {
 	k.access = rule
+	return k
+}
+
+func (k nodeKind) withCountTest(test sourceNodeTest) nodeKind {
+	k.countTest = test
 	return k
 }
 
@@ -425,6 +436,19 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
 	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
 	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+}
+
+// StoredComments is what a read outside this package that lists comments adds to its statement to
+// answer the stored state and visibility of each, and to hold each to what the reader may see, from
+// one read of the store for the whole list rather than one for each comment: with, a relation of the
+// statement's `with` list; columns, the state and then the visibility, each null where every reader
+// takes the comment for live and project-visible (StoredStateAndVisibility); and predicate, true of a
+// comment the reader may see (VisibleKind). address is the SQL of the id of the comment in hand,
+// idsExpr the SQL of a text[] of the ids of the list, and param the placeholder VisibilityArg is
+// bound at.
+func StoredComments(address, idsExpr, param string) (with, columns, predicate string) {
+	with, _, columns, predicate = visibleStoredRows("comment", address, idsExpr, param)
+	return with, columns, predicate
 }
 
 func unlikeAbsentRow(kind, alias string) string {

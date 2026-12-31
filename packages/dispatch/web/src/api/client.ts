@@ -31,6 +31,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -45,7 +46,7 @@ import {
   WEB_CAPABILITY_SEND_AT_COMMIT,
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -57,6 +58,7 @@ import {
 } from "../lib/browser-timings";
 import { beginRead, endRead } from "../lib/read-observation";
 import { runningBuild } from "./build";
+import { noteDispatchTime } from "./dispatch-clock";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -481,11 +483,6 @@ export function isAgentHistoryNoAnswer(error: unknown): boolean {
   );
 }
 
-/**
- * Whether a read was refused: a 4xx, but for the 408 and the 429 of a server that is slow or busy.
- * Every other error, such as a lost network, a body that breaks off or a page in place of JSON
- * under a 200, says nothing about what was asked for.
- */
 export function isReadRefusal(error: unknown): boolean {
   return (
     error instanceof ApiError &&
@@ -507,7 +504,8 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isReferencesTimeout(error) &&
     !isSearchTimeout(error) &&
     !isMapTooLarge(error) &&
-    !isFinalGitHubProxyError(error)
+    !isFinalGitHubProxyError(error) &&
+    !isAgentHistoryNoAnswer(error)
   );
 }
 
@@ -621,6 +619,18 @@ export function createArtifactCommentRequest(
 
 export function askHandOnRequest(id: string, askedOf: string) {
   return writeRequest("put", "/api/v1/asks/{id}/asked-of", { id }, { asked_of: askedOf });
+}
+
+export function projectAccessRequest(
+  key: string,
+  input: Body<"/api/v2/projects/{key}/access", "put">
+) {
+  return writeRequest("put", "/api/v2/projects/{key}/access", { key }, input);
+}
+
+export function projectAccessPersonRequest(key: string, email: string, listed: boolean) {
+  const path = "/api/v2/projects/{key}/access/persons/{email}";
+  return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
 export function askSnoozeRequest(id: string, snoozedUntil: string) {
@@ -759,8 +769,6 @@ type BrowserArtifactUploadInput = CreateArtifactInput &
     | { readonly file?: undefined; readonly uploadSource?: never }
   );
 
-/**
- *  the field `delete_count`, which the form sends as the number's text. */
 function artifactUploadBody(
   input: BrowserArtifactUploadInput
 ): Body<"/api/v1/issues/{key}/artifacts", "post"> | FormData {
@@ -1017,6 +1025,10 @@ function statesOfList(
     });
 }
 
+export interface MyInboxRead {
+  readonly answer: MeInbox;
+  readonly asOf: string;
+}
 export class DispatchApiClient {
   constructor(
     private readonly fetchImpl: FetchImplementation,
@@ -1341,15 +1353,23 @@ export class DispatchApiClient {
     params: PathParams<Op<P, "get">>,
     query: QueryParams<Op<P, "get">> | undefined,
     press: NamedPress | undefined,
-    signal?: AbortSignal
+    {
+      answered,
+      signal,
+    }: { readonly answered?: (response: Response) => void; readonly signal?: AbortSignal } = {}
   ): Promise<Json200<Op<P, "get">>> {
     const timing = timeInboxRead(pattern, press);
-    if (timing === undefined) return this.read(pattern, params, query, { signal });
+    if (timing === undefined && answered === undefined) {
+      return this.read(pattern, params, query, { signal });
+    }
     return this.exchange(
       routeUrl(pattern, params, query),
       { signal },
       undefined,
-      (response) => response.json() as Promise<Json200<Op<P, "get">>>,
+      (response) => {
+        answered?.(response);
+        return response.json() as Promise<Json200<Op<P, "get">>>;
+      },
       timing
     );
   }
@@ -1395,31 +1415,6 @@ export class DispatchApiClient {
 
   getProjectAccess(project: string) {
     return this.read("/api/v2/projects/{key}/access", { key: project });
-  }
-
-  putProjectAccess(
-    project: string,
-    input: Body<"/api/v2/projects/{key}/access", "put">,
-    bounds: WriteBounds
-  ) {
-    return this.put("/api/v2/projects/{key}/access", { key: project }, input, bounds);
-  }
-
-  addProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
-    return this.put(
-      "/api/v2/projects/{key}/access/persons/{email}",
-      { key: project, email },
-      undefined,
-      bounds
-    );
-  }
-
-  removeProjectAccessPerson(project: string, email: string, bounds: WriteBounds) {
-    return this.remove(
-      "/api/v2/projects/{key}/access/persons/{email}",
-      { key: project, email },
-      bounds
-    );
   }
 
   listMembers(query: Query<"/api/v2/members", "get"> = {}) {
@@ -1629,6 +1624,25 @@ export class DispatchApiClient {
 
   getInbox() {
     return this.read("/api/v1/inbox", {});
+  }
+
+  getMyInbox(
+    query: { readonly waiting_on?: string; readonly shape?: "counts" | "list" } = {}
+  ): Promise<MyInboxRead> {
+    return this.exchange(
+      routeUrl("/api/v2/me/inbox", {}, query),
+      {},
+      undefined,
+      async (response) => {
+        const asOf = response.headers.get(DISPATCH_AS_OF_HEADER);
+        if (asOf === null) {
+          throw new Error(
+            `GET /api/v2/me/inbox answered without its ${DISPATCH_AS_OF_HEADER} header`
+          );
+        }
+        return { answer: (await response.json()) as MeInbox, asOf };
+      }
+    );
   }
 
   getAsksWaitingCount() {
@@ -1859,7 +1873,9 @@ export class DispatchApiClient {
   }
 
   getComment(id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, signal);
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.comment, { id }, undefined, press, {
+      signal,
+    });
   }
 
   resolveComment(id: string, bounds: WriteBounds) {
@@ -1944,7 +1960,13 @@ export class DispatchApiClient {
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
-      press
+      press,
+      {
+        answered: (response) => {
+          const date = Date.parse(response.headers.get("Date") ?? "");
+          if (Number.isFinite(date)) noteDispatchTime(date);
+        },
+      }
     );
   }
 
@@ -1974,13 +1996,9 @@ export class DispatchApiClient {
   }
 
   getMessage(key: string, id: string, press?: NamedPress, signal?: AbortSignal) {
-    return this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessage,
-      { id, key },
-      undefined,
-      press,
-      signal
-    );
+    return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.issueMessage, { id, key }, undefined, press, {
+      signal,
+    });
   }
 
   getMessageThread(id: string) {
@@ -2304,6 +2322,16 @@ export class DispatchApiClient {
     );
   }
 
+  getReferencedByPage(
+    query: Query<"/api/v1/reference-rows", "get">,
+    options: { signal?: AbortSignal } = {}
+  ) {
+    return this.read("/api/v1/reference-rows", {}, query, options);
+  }
+
+  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
+    return this.read("/api/v1/reference-row-count", {}, query);
+  }
   getGitHubSnippet(
     owner: string,
     repo: string,

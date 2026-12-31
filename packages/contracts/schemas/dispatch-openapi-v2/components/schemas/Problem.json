@@ -1,0 +1,50 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "applied": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "hint": {
+      "type": "string"
+    },
+    "problems": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/ProblemStep"
+      },
+      "type": "array"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

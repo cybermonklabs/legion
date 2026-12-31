@@ -30,7 +30,7 @@ const lateForwardProcess = "process-of-the-previous-holder"
 func lateForwardHub(t *testing.T, machine string) (listenerURL, sessionsURL string) {
 	t.Helper()
 	config := fmt.Sprintf("jetstream {}\nauthorization {\n  users = [\n    { user: listener, password: listener, permissions: %s },\n    { user: sessions, password: sessions }\n  ]\n}\n",
-		grantPermissions(natsgrant.Listener(machine)))
+		grantPermissions(natsgrant.Listener(machine, storeWords)))
 	_, uri := testnats.StartConfig(t, config, []string{"-js"}, false)
 	return asUser(t, uri, "listener"), asUser(t, uri, "sessions")
 }
@@ -240,10 +240,9 @@ type sendCost struct {
 	frameReads, laneReads, lanePublishes atomic.Int64
 }
 
-func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
+func watchSendCost(t *testing.T, rig *crashRig, role string) *sendCost {
 	t.Helper()
 	cost := &sendCost{}
-	agent := strconv.Quote(contracts.LegacyAgentSubject(holder))
 	lane := bus.KeptRoleSubject(role)
 	quotedLane := strconv.Quote(lane)
 	quotedPrefix, _ := json.Marshal(bus.KeptTopicPrefix + ">")
@@ -251,7 +250,7 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		switch {
 		case strings.Contains(string(msg.Data), quotedLane), strings.Contains(string(msg.Data), string(quotedPrefix)):
 			cost.laneReads.Add(1)
-		case strings.Contains(string(msg.Data), agent):
+		case readsOneSequence(msg.Data):
 			cost.frameReads.Add(1)
 		}
 	})
@@ -268,6 +267,15 @@ func watchSendCost(t *testing.T, rig *crashRig, role, holder string) *sendCost {
 		t.Fatal(err)
 	}
 	return cost
+}
+
+func readsOneSequence(request []byte) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(request, &fields) != nil {
+		return false
+	}
+	_, exact := fields["seq"]
+	return exact && len(fields) == 1
 }
 
 func (c *sendCost) counts(t *testing.T, rig *crashRig) (frameReads, laneReads, lanePublishes int64) {

@@ -43,7 +43,6 @@
 ["TestTheChangedMethodGivesTheWorkersAnswer"]	300
 ["TestTheClientKeepsTheProxyPasswordOutOfItsErrors"]	300
 ["TestTheWorkerTakesACommitOfEitherObjectForm"]	300
-["TestTheWorkersCommitRuleIsTheSharedOne"]	300
 ["TestWorkerAcceptsManagedUserRepository"]	300
 ["TestWorkerAnswersARepositoryOfEitherObjectFormat"]	300
 ["TestWorkerCachesImmutableAnswersAndKeepsQuestionOrder"]	300

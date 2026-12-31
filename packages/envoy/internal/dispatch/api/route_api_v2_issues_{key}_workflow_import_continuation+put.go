@@ -6,32 +6,33 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
-		Sight:       sightPath,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/issues/{key}/workflow/import/continuation", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightPathForAPI,
 		Description: "Continue one worker the earlier daemon started during rollback. The selected import, team, inputs, positional run and session must still match. An exact retry returns the stored run identity.",
-		Handler:     s.continueTaskImport, Resource: "workflow-import-continuation", Kind: kindItem,
-		Body:  requestBody{Kind: bodyJSON, Type: workflowstore.TaskImportContinuation{}},
-		Shape: routeShape{Status: http.StatusOK, Response: workflowstore.TaskContinuationReceipt{}},
-		Scope: scopeProject, ProjectOf: projectPathIssue,
+		Handler:     (&server{Server: s}).continueTaskImport, Resource: "workflow-import-continuation", Kind: core.KindItemForAPI,
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: workflowstore.TaskImportContinuation{}},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: workflowstore.TaskContinuationReceipt{}},
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		NoCommand: "program-only:workflow-import-continuation",
-		Refusals:  documentRefusals(undeclaredKeyRefusal, issueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
+		Refusals:  core.DocumentRefusals(core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportConflictRefusal),
 	}
 })
 
 func (s *server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
-	s.mutateTask(w, r, "", false, func(ctx context.Context, tx pgx.Tx, writer issueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
-		if !writer.provesProjectDaemon(workflow.Project) {
+	s.mutateTask(w, r, false, func(ctx context.Context, tx pgx.Tx, writer core.IssueWriter, workflow *workflowstore.TaskWorkflow, _ string) (any, bool, error) {
+		if !writer.ProvesProjectDaemon(workflow.Project) {
 			return nil, false, errReportDaemon
 		}
-		input := v2Body[workflowstore.TaskImportContinuation](r)
+		input := core.V2Body[workflowstore.TaskImportContinuation](r)
 		if len(input.Attempt.Launches) != 1 || !text.IsSessionID(input.Attempt.Launches[0].Session) {
-			return nil, false, errReportStale
+			return nil, false, core.ErrReportStale
 		}
 		for _, field := range []struct {
 			name  string
@@ -40,13 +41,13 @@ func (s *server) continueTaskImport(w http.ResponseWriter, r *http.Request) {
 			{"import_id", &input.ID}, {"plan_id", &input.Plan}, {"attempt.id", &input.Attempt.ID},
 			{"attempt.team_run", &input.Attempt.TeamRun}, {"binding_id", &input.Attempt.Launches[0].BindingID},
 		} {
-			id, err := runReportUUID(field.name, *field.value)
+			id, err := core.RunReportUUID(field.name, *field.value)
 			if err != nil {
 				return nil, false, err
 			}
 			*field.value = id
 		}
-		answer, changed, err := workflow.ContinueImport(ctx, tx, input, legionDaemonSessionPrefix+workflow.Project)
+		answer, changed, err := workflow.ContinueImport(ctx, tx, input, core.LegionDaemonSessionPrefix+workflow.Project)
 		if err != nil || !changed || input.Attempt.Report == nil {
 			return answer, changed, err
 		}

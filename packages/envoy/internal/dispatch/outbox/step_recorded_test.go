@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes")
+var updateRecordFixtures = flag.Bool("update", false, "rewrite packages/contracts/fixtures/dispatch-events/step-recorded.json and plan-recorded.json from the events TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone publishes, and task-dependency-wake.json from the wake TestTheTaskDependencyWakeIsTheExampleOfItsReaders makes")
 
 var recordFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "dispatch-events")
 
@@ -197,7 +197,7 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		eventID := "dispatch-" + strconv.FormatInt(id, 10)
 		if message.Subject != wakeSubject || envelope.Topic != wakeSubject || envelope.EventID != eventID ||
 			envelope.DedupeKey != eventID+":dependency:"+recordIssueKey ||
-			wake != (report.TaskDependencyWake{ID: id, IssueKey: recordIssueKey, Project: "TT", Type: report.TaskDependencyChangedEvent}) {
+			wake != report.NewTaskDependencyWake(id, recordIssueKey, "TT") {
 			t.Fatalf("the issue message on %s is %+v carrying %+v, want the wake of %s in project TT for its plan event",
 				message.Subject, envelope, wake, recordIssueKey)
 		}
@@ -252,6 +252,9 @@ func TestAStepRecordedGoesOutQuietOnItsRecordSubjectAlone(t *testing.T) {
 		var carried model.Event
 		if err := json.Unmarshal([]byte(envelope.Payload), &carried); err != nil {
 			t.Fatalf("decode the event of %s as a model.Event: %v", message.Subject, err)
+		}
+		if carried.Payload, err = model.DecodeEventPayload(carried.Type, published.Payload); err != nil {
+			t.Fatalf("decode the payload of %s: %v", message.Subject, err)
 		}
 		rebuilt, subjects, err := Envelope(carried, "")
 		if err != nil || !reflect.DeepEqual(rebuilt, envelope) || !slices.Equal(subjects, []string{message.Subject}) {
@@ -322,6 +325,36 @@ func holdRecordFixture(t *testing.T, name string, captured []json.RawMessage) {
 	}
 }
 
+// The example is the wake as the outbox publishes it. delivery.test.ts of packages/envoy-client gives
+// it to the reader of each session that follows the woken issue.
+func TestTheTaskDependencyWakeIsTheExampleOfItsReaders(t *testing.T) {
+	t.Parallel()
+	source := contracts.Envelope{EventID: "dispatch-7001", Source: "dispatch", SourceEventID: "7001",
+		DedupeKey: "dispatch-7001", IssuedAt: 1798600000000, TraceID: "trace-7001"}
+	wake, err := taskDependentDestination(source, 7001, taskDependentIssue{project: "TT", issue: recordIssueKey})
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := json.MarshalIndent(wake.envelope, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(recordFixtures, "task-dependency-wake.json")
+	if *updateRecordFixtures {
+		if err := os.WriteFile(path, append(published, '\n'), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	example, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(example), published) {
+		t.Fatalf("the outbox publishes\n%s\nand the example of its readers is\n%s\nrewrite it with -update", published, example)
+	}
+}
+
 func TestARecordShapedEventOfAnotherTypeIsNotARecord(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -388,9 +421,10 @@ func TestARecordRowInFlightIsNotReadTwice(t *testing.T) {
 			}
 			deps := Deps{Store: database}
 			deps.lanes = newLanes(func() {})
+			holder := holding(t, deps).instance
 			readOf := func(name string) (pendingEvent, bool, bool) {
 				t.Helper()
-				pending, stopped, excluded, err := readBatch(ctx, deps)
+				pending, stopped, excluded, err := readBatch(ctx, deps, holder)
 				if err != nil || stopped {
 					t.Fatalf("%s: stopped %v, %v", name, stopped, err)
 				}
@@ -448,7 +482,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	}
 	deps := Deps{Store: database}
 	deps.lanes = newLanes(func() {})
-	pending, stopped, _, err := readBatch(ctx, deps)
+	pending, stopped, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil || stopped {
 		t.Fatalf("read the batch: stopped %v, %v", stopped, err)
 	}
@@ -495,7 +529,7 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 	}
 	var carried report.TaskDependencyWake
 	if err := json.Unmarshal([]byte(planWakes[0].Payload), &carried); err != nil ||
-		carried != (report.TaskDependencyWake{ID: plan.ID, IssueKey: recordIssueKey, Project: "TT", Type: report.TaskDependencyChangedEvent}) {
+		carried != report.NewTaskDependencyWake(plan.ID, recordIssueKey, "TT") {
 		t.Fatalf("plan record %d's wake carries %+v (%v), want plan record %d waking %s of TT", plan.ID, carried, err, plan.ID, recordIssueKey)
 	}
 	if woke := wakesOf(batch[owned.ID]); len(woke) != 0 {
@@ -506,17 +540,17 @@ func TestAPlanRecordWakesItsIssueAndTheIssuesOwnEventBesideItDoesNot(t *testing.
 func TestAStepSummaryReadsChangedAsTheStoreNamesIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		changed []any
+		changed []string
 		want    string
 	}{
-		{[]any{workflowstore.AttributeResult, workflowstore.AttributeEndedAt, workflowstore.AttributeReturnedTo}, "tester step 3 failed, back to step 2"},
-		{[]any{workflowstore.AttributeStartedAt}, "tester step 3 started"},
+		{[]string{workflowstore.AttributeResult, workflowstore.AttributeEndedAt, workflowstore.AttributeReturnedTo}, "tester step 3 failed, back to step 2"},
+		{[]string{workflowstore.AttributeStartedAt}, "tester step 3 started"},
 	} {
-		payload := map[string]any{
-			"role": "tester", "step": float64(3), "kind": workflowstore.StepKindStep,
-			"result": workflowstore.ResultFailed, "returned_to": float64(2), "changed": tc.changed,
+		step := model.StepRecordedEventPayload{
+			StepRecord: model.StepRecord{Role: "tester", Step: 3, Kind: workflowstore.StepKindStep, Result: workflowstore.ResultFailed, ReturnedTo: new(2)},
+			Changed:    tc.changed,
 		}
-		if got := stepSummary(payload); got != tc.want {
+		if got := stepSummary(step); got != tc.want {
 			t.Errorf("stepSummary of a write that changed %v = %q, want %q", tc.changed, got, tc.want)
 		}
 	}
@@ -526,10 +560,10 @@ func TestARecordRowOfAnotherTypeHasNoEnvelope(t *testing.T) {
 	t.Parallel()
 	record := &recordIssue{key: recordIssueKey, project: "TT"}
 	actor := model.Actor{Kind: "session", ID: "legion-daemon:TT"}
-	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record); err == nil {
+	if item, err := envelope(model.Event{ID: 7, Type: "result.recorded", Actor: actor, Payload: model.CheckResultEventPayload{Issue: recordIssueKey}}, "", record); err == nil {
 		t.Fatalf("a record row of type result.recorded was built for %s, want no envelope", item.Topic)
 	}
-	item, err := envelope(model.Event{ID: 8, Type: model.StepRecordedEventType, Actor: actor, Payload: map[string]any{"issue": recordIssueKey}}, "", record)
+	item, err := envelope(model.Event{ID: 8, Type: model.StepRecordedEventType, Actor: actor, Payload: model.StepRecordedEventPayload{StepRecord: model.StepRecord{Issue: recordIssueKey}}}, "", record)
 	if want := contracts.DispatchRecordSubject("TT", recordIssueKey, model.StepRecordedEventType); err != nil || item.Topic != want {
 		t.Fatalf("a step.recorded row was built for %q (%v), want %s", item.Topic, err, want)
 	}

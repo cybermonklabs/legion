@@ -1,4 +1,5 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
@@ -239,10 +240,10 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
           <LabelPill>{state}</LabelPill>
         )}
         {agreed ? (
-          <span data-done-entry-agreed="">
-            <span aria-hidden="true" className={linkText}>
-              ✓
-            </span>{" "}
+          <span className="flex items-center gap-1" data-done-entry-agreed="">
+            <span className={linkText}>
+              <Icon name="check" />
+            </span>
             {WORDS.agreed}
           </span>
         ) : null}

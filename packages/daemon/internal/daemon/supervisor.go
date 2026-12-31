@@ -341,7 +341,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if unfinishedLaunch {
+		if unfinishedLaunch || c.BootRelaunchOwed {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -385,7 +385,11 @@ func (s *supervisor) add(token claim.Token, m *supervise.Machine) {
 				s.beforeDecision(token, ev)
 			}
 			if err := m.Handle(working, ev); err != nil {
-				s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+				retry := s.decisionFailed(token, fmt.Sprintf("%T", ev), err, "supervise: an event failed")
+				if spawn, ok := ev.(supervise.RequestSpawn); retry && ok && spawn.Unfinished && spawn.UnfinishedGeneration != nil &&
+					errors.Is(err, supervise.ErrRetryOwedRelaunch) {
+					s.deps.Clock.AfterFunc(s.deps.Timeouts.Probe, func() { s.post(token, spawn) })
+				}
 			}
 		}
 	}()
@@ -865,4 +869,12 @@ func (b *inbox) close() {
 	b.items = nil
 	b.mu.Unlock()
 	b.signal()
+}
+
+func (s *supervisor) claimView(token claim.Token) (supervise.Claim, bool) {
+	m, held := s.supervisedMachine(token)
+	if !held {
+		return supervise.Claim{}, false
+	}
+	return m.View().Claim, true
 }

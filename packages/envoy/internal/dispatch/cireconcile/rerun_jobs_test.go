@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -235,7 +235,7 @@ func (h *harness) rerunHarnessSettled(verify bool, attempt rerunAttempt) *nats.S
 	return settlements
 }
 
-func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Duration) (cistore.Summary, time.Duration, bool) {
+func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Duration) (cirecord.Summary, time.Duration, bool) {
 	h.t.Helper()
 	began, step := h.ciClock.Now(), max(listenerTick, within/120)
 	for h.ciClock.Now().Before(began.Add(within)) {
@@ -249,7 +249,7 @@ func (h *harness) rerunSettlement(settlements *nats.Subscription, within time.Du
 			h.ciClock.Advance(step)
 		}
 	}
-	return cistore.Summary{}, within, false
+	return cirecord.Summary{}, within, false
 }
 
 func (h *harness) wantRerunSettled(settlements *nats.Subscription, within time.Duration, passed, failed, skipped int) {
@@ -677,8 +677,8 @@ func TestALaterRerunSettlesAfterARefusedJobList(t *testing.T) {
 					h.rerunListed(rerunFailedJobs("failure"))
 					h.rerunDelivered(rerunFailedJobs("failure"))
 					h.wantRerunHeld(settlements, rerunSettlesIn)
-					if listed := h.github.countPath(rerunJobsPath); listed != 1 {
-						t.Fatalf("GitHub was asked for the run's jobs %d times, want once", listed)
+					if listed := h.github.countPath(rerunJobsPath); listed == 0 || listed > 2 {
+						t.Fatalf("GitHub was asked for the run's jobs %d times, want 1, or 2 where the first changed the record", listed)
 					}
 					h.rerunListed(third())
 					h.rerunDelivered(row.delivered)

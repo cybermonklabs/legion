@@ -13,7 +13,9 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -85,48 +87,6 @@ func TestAReadWhoseNewestRecordCannotBeReadCompletesNothingAndIsReadAgain(t *tes
 	}
 }
 
-// A run of reads whose newest record cannot be read is read again less and less often: 5, 10, 20
-// and 40 s apart, then once a minute, so a bucket whose newest record no read can read is not read
-// every 5 s for as long as that lasts. Nothing is removed and no read completes meanwhile. The
-// watcher's scan idle waits are kept apart (idleFunc) and its stream probe is off, so every wait it
-// arms through afterFunc is a re-read.
-func TestReadsWhoseNewestRecordCannotBeReadAreReadAgainLessOften(t *testing.T) {
-	t.Parallel()
-	_, kv := bucket(t, testnats.URL(t))
-	putKeys(t, kv, "a.one", "b.unwatched")
-	leader := newLeaderReads(kv)
-	leader.fail.Store(true)
-	into := newSeen()
-	into.hold("a.gone")
-	timers := &pending{}
-	w := kvwatch.New("test cache", bus.NewKeyValue(leader, kv.WatchHandle(), kv.Streams()), into, kvwatch.WithKeys("a.*"),
-		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
-	t.Cleanup(w.Stop)
-	w.Start()
-
-	wants := []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute, time.Minute}
-	armed := 0
-	for i, want := range wants {
-		eventually(t, "the failed read to arm its re-read, or a read to complete", func() bool {
-			return len(timers.all()) > armed || len(into.completions()) != 0
-		})
-		waits := timers.all()
-		if done := len(into.completions()); done != 0 || len(waits) != armed+1 {
-			t.Fatalf("after failed read %d: %d reads completed, %d re-reads armed; want none completed and one re-read more", i+1, done, len(waits)-armed)
-		}
-		next := waits[armed]
-		if next.delay != want {
-			t.Fatalf("re-read %d of the run waits %v, want %v", i+1, next.delay, want)
-		}
-		armed = len(waits)
-		if i < len(wants)-1 {
-			next.fire()
-		}
-	}
-	if !into.has("a.gone") {
-		t.Fatalf("after %d failed reads the copy holds %v; want a.gone kept", len(wants), into.keyList())
-	}
-}
 func TestAReadWhoseNewestRecordNeverArrivesIsReadAgainAtItsIdleWait(t *testing.T) {
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
@@ -217,6 +177,44 @@ func TestAStreamReadAnotherCopyAnsweredVouchesForNoRead(t *testing.T) {
 	}
 }
 
+// TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete: the copy's watch ends its first
+// delivery before the newest record, whose block the stream's leader cannot open. The copy is read again,
+// and is complete once the leader reads the record.
+func TestACopyWhoseWatchEndsBeforeARecordTheLeaderCannotReadIsNotComplete(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	_, held := bucket(t, url)
+	putKeys(t, held, "one")
+	unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+	unread.Fail(bustest.LastRead, testnats.KVSubject(testBucketName, ">"), -1)
+	relayed := testnats.Connect(t, unread.URL())
+	t.Cleanup(relayed.Close)
+	kv, err := bus.OpenKeyValue(testwait.Context(t), relayed, jetStream(t, relayed), testBucketName)
+	if err != nil {
+		t.Fatalf("open the bucket through the relay: %v", err)
+	}
+	watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle()}
+	watches.End(0)
+	into := newSeen()
+	timers := &pending{}
+	w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), into,
+		kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(timers.afterFunc()), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	t.Cleanup(w.Stop)
+	w.Start()
+	eventually(t, "the read to arm its re-read, or to complete", func() bool {
+		return len(timers.armed(readAgainAfter)) == 1 || len(into.completions()) != 0
+	})
+	if w.Following() || len(into.completions()) != 0 {
+		t.Fatalf("beside a record that the leader cannot read: Following %v, %d reads completed; want neither", w.Following(), len(into.completions()))
+	}
+	unread.Heal()
+	timers.last(t, readAgainAfter).fire()
+	eventually(t, "the re-read's completion", w.Following)
+	if !into.has("one") {
+		t.Fatal("the completed copy lacks the record")
+	}
+}
+
 var notLeaderAnswers = []struct {
 	name    string
 	cluster *jetstream.ClusterInfo
@@ -225,6 +223,7 @@ var notLeaderAnswers = []struct {
 		Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-1"}}}},
 	{name: "the preferred member of a scale-up, naming another server leader among its peers", cluster: &jetstream.ClusterInfo{Name: "envoy-nats",
 		Leader: "envoy-nats-0", Replicas: []*jetstream.PeerInfo{{Name: "envoy-nats-0", Current: true}, {Name: "envoy-nats-2"}}}},
+	{name: "a member with no Raft node yet, naming itself alone", cluster: &jetstream.ClusterInfo{Name: "envoy-nats", Leader: "envoy-nats-1"}},
 }
 
 type answeredBy struct {
@@ -238,7 +237,7 @@ func (k answeredBy) Stream(ctx context.Context, name string) (jetstream.Stream, 
 		return nil, err
 	}
 	info := *stream.CachedInfo()
-	info.Cluster = k.cluster
+	info.Config.Replicas, info.Cluster = 3, k.cluster
 	return staleStream{Stream: stream, info: &info}, nil
 }
 

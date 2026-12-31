@@ -13,6 +13,7 @@ go_library(
         "delegation.go",
         "googleaccount.go",
         "googleaccounts.go",
+        "hub.go",
         "introspect.go",
         "principal.go",
         "shape.go",
@@ -31,6 +32,7 @@ go_library(
         "//packages/envoy/internal/redirects",
         "//packages/envoy/internal/serverwait",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/listenerwire/native",
         "@com_authelia_provider_oauth2//:oauth2",
         "@com_authelia_provider_oauth2//handler/rfc9449",
         "@com_authelia_provider_oauth2//token/jose",
@@ -56,6 +58,7 @@ go_test(
         "googleaccount_test.go",
         "googleaccounts_test.go",
         "legion_daemon_prefix_test.go",
+        "mail_projects_test.go",
         "membership_held_test.go",
         "principal_test.go",
         "resultstoken_test.go",
@@ -67,7 +70,6 @@ go_test(
         "//:bazel_pins",  # keep
     ],
     embed = [":ciphertoken"],
-    services = ["postgres_dispatch"],
     tools = ["quint"],  # keep
     deps = [
         "//packages/envoy/internal/cipher/api/unreadablekeysettest",
@@ -76,8 +78,6 @@ go_test(
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/store/dpopreplay",
-        "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dpopproof",
         "//packages/envoy/internal/googleidentity",
         "//packages/envoy/internal/goroutinetest",

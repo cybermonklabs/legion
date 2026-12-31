@@ -154,21 +154,26 @@ func issueLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		'blocked_by'::text as kind,
 		b.target_key as target_key,
-		coalesce(l.created_at, s.created_at) as created_at
+		case when l.created_at <= ` + cut + ` then l.created_at else s.created_at end as created_at,
+		l.project_key, l.target_project_key, l.target_owner_required, l.target_parties,
+		l.copied_project_keys, l.copied_owner_required, l.copied_parties
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements_text(` + jsonArray(`s.payload->'blocked_by'`) + `) as b(target_key)
 	left join public.issue_links l on l.issue_key = i.key and l.kind = 'blocked_by'
-		and l.target_key = b.target_key and l.created_at <= ` + cut
+		and l.target_key = b.target_key`
 }
 
 func issueExternalLinksShadow(cut string) string {
 	return `select i.key as issue_key,
 		x.link->>'url' as url,
-		coalesce(nullif(x.link->>'kind', ''), 'url') as kind
+		coalesce(nullif(x.link->>'kind', ''), 'url') as kind,
+		current_keys.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
 	cross join lateral jsonb_array_elements(` + jsonArray(`s.payload->'external_links'`) + `) as x(link)
+	left join public.issue_external_links current_keys on current_keys.issue_key = i.key
+		and current_keys.url = x.link->>'url'
 	where jsonb_typeof(x.link) = 'object' and x.link->>'url' is not null`
 }
 
@@ -176,11 +181,12 @@ func issueComponentsShadow(cut string) string {
 	return `select i.key as issue_key,
 		s.payload->'components'->>'mode' as mode,
 		s.payload->'components'->>'reason' as reason,
-		coalesce(c.created_at, s.created_at) as created_at,
-		coalesce(c.updated_at, s.created_at) as updated_at
+		case when c.updated_at <= ` + cut + ` then c.created_at else s.created_at end as created_at,
+		case when c.updated_at <= ` + cut + ` then c.updated_at else s.created_at end as updated_at,
+		c.project_key
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s
-	left join public.issue_components c on c.issue_key = i.key and c.updated_at <= ` + cut + `
+	left join public.issue_components c on c.issue_key = i.key
 	where jsonb_typeof(s.payload->'components') = 'object'
 		and s.payload->'components'->>'mode' in ('explicit', 'none')
 		and s.payload->'components'->>'inherited_from' is null`

@@ -3,6 +3,7 @@ load("//bazel/go:required_cases.bzl", "required_cases_check")  # keep
 
 # gazelle:build_tags e2e
 # gazelle:build_tags sandbox_retained_role_init
+# gazelle:build_tags sandbox_runtime_suite
 
 go_library(
     name = "sandbox",
@@ -23,6 +24,9 @@ go_library(
         "issue_suspend.go",
         "issueworkdisk.go",
         "launcher.go",
+        "launcher_agent.go",
+        "launcher_agent_login.go",
+        "launcher_agent_orders.go",
         "launcher_auth.go",
         "leak_check.go",
         "manifest.go",
@@ -75,6 +79,8 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
+        "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/natsurl",
         "@com_github_google_uuid//:uuid",
@@ -164,6 +170,7 @@ go_test(
         "install_test.go",
         "issue_suspend_test.go",
         "issueworkdisk_test.go",
+        "keeper_start_test.go",
         "kept_launch_test.go",
         "kept_lost_container_test.go",
         "kept_overlays_paths_test.go",
@@ -179,8 +186,17 @@ go_test(
         "launch_replacement_reads_nothing_test.go",
         "launch_session_test.go",
         "launch_took_test.go",
+        "launcher_agent_login_test.go",
+        "launcher_agent_order_test.go",
+        "launcher_agent_orders_test.go",
+        "launcher_agent_record_test.go",
+        "launcher_agent_report_test.go",
+        "launcher_agent_test.go",
+        "launcher_optional_agent_test.go",
         "launcher_rebind_test.go",
         "launcher_reconnect_test.go",
+        "launcher_start_golden_test.go",
+        "launcher_state_refusal_test.go",
         "launcher_state_test.go",
         "launcher_test.go",
         "launcher_wait_test.go",
@@ -214,6 +230,7 @@ go_test(
         "memory_guard_test.go",
         "memory_kill_queue_test.go",
         "memory_test.go",
+        "merged_head_retry_test.go",
         "merged_heads_pod_test.go",
         "model_omp_test.go",
         "names_test.go",
@@ -265,6 +282,8 @@ go_test(
         "slot_owner_drift_test.go",
         "slot_test.go",
         "spendattrs_test.go",
+        "start_script_output_test.go",
+        "suite_test.go",
         "suspend_unconnected_test.go",
         "task_launch_recovery_test.go",
         "testpg_disk_test.go",
@@ -340,6 +359,7 @@ go_test(
         "//packages/daemon/internal/repocache",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
+        "//packages/daemon/internal/runtime/runtimetest",
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",
@@ -361,6 +381,7 @@ go_test(
         "//packages/daemon/internal/workspace",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/githubrate",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testgo",
@@ -474,6 +495,23 @@ go_tagged_test(
         "requires-userns",
         "x86_64",
     ],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_tagged_test(
+    name = "sandbox_runtime_suite_test",
+    size = "small",
+    timeout = "short",
+    of = "sandbox_test",
+    deadline = 60,
+    services = [],
+    shards = 6,
+    tag = "sandbox_runtime_suite",
+    tags = ["x86_64"],
     tools = [
         "git",
         "jj",

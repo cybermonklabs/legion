@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A person's own list of answers and replies loads fast when it is filtered to one issue's tree
+  (`GET /api/v1/me/answers?root=`). In a list of 229,830 items, some pages of a large tree took up to
+  0.9 seconds, because each item was compared with every issue of the tree. The answers are the same.
+time: 2026-12-29T19:00:00Z
+custom:
+  Issue: INFRA-7292

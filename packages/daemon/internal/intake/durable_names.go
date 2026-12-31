@@ -263,7 +263,7 @@ func (d *durableNames) open(ctx context.Context, config jetstream.ConsumerConfig
 			return nil, d.failed(logical, sel, consumernames.OperationSelect, err)
 		}
 	}
-	if created && info.Config.DeliverPolicy == jetstream.DeliverNewPolicy {
+	if created {
 		d.toldOfGap(logical)
 	}
 	js, err := d.on(ctx, current)
@@ -292,7 +292,7 @@ func (d *durableNames) recordLastFloor(ctx context.Context, logical, current str
 }
 
 func (d *durableNames) info(ctx context.Context, logical string) (*jetstream.ConsumerInfo, error) {
-	sel, err := d.names.Select(ctx, logical, nil)
+	sel, err := d.names.Select(ctx, logical)
 	d.closeRetired(logical, sel.Record.Current, sel.Record.Retired)
 	switch {
 	case err != nil:
@@ -413,6 +413,18 @@ func (d *durableNames) physicalConfig(config jetstream.ConsumerConfig, name stri
 	}
 	maps.Copy(config.Metadata, d.naming.Metadata(logical))
 	return config
+}
+
+func (d *durableNames) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	d.mu.Lock()
+	js, open := d.generations[physical]
+	d.mu.Unlock()
+	if !open {
+		return nil, fmt.Errorf("read consumer %s on: %w", physical, nats.ErrConnectionClosed)
+	}
+	consumer, err := js.Consumer(ctx, notificationStream, physical)
+	eventline.APIError("durableNames.again", "CONSUMER.INFO", err)
+	return consumer, err
 }
 
 type durableServer struct{ d *durableNames }
