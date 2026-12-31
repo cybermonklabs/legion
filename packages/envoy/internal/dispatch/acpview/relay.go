@@ -6,6 +6,8 @@ import (
 	"io"
 	"slices"
 
+	"github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/acprelay"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -27,7 +29,7 @@ func OverRelay(dial Dial, sessions Sessions) Dial {
 			return nil, agentstream.ErrNoResponder
 		}
 		agent, err := dial(ctx, sessionID)
-		if errors.Is(err, acprelay.ErrNobody) {
+		if errors.Is(err, acprelay.ErrNobody) || errors.Is(err, nats.ErrConnectionClosed) {
 			return nil, agentstream.ErrNoResponder
 		}
 		if errors.Is(err, acprelay.ErrTooManyViewers) {

@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -112,7 +114,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 				slog.Error("dispatch: connect the agent conversation relay", "error", err)
 				state.exitBoot()
 			}
-			views, err := dispatchViews(boot, state.envoyConfig.Envoy.NatsURLs, state.env)
+			views, err := dispatchViews(boot, state.envoyConfig.Envoy.NatsURLs, state.env, slog.Default())
 			if err != nil {
 				slog.Error("dispatch: connect the views of agents", "error", err)
 				state.exitBoot()
@@ -204,14 +206,31 @@ func (state *startupState) connectNATS(name string, extra ...bus.ConnectOption) 
 	return bus.Connect(state.envoyConfig.Envoy.NatsURLs, options...)
 }
 
-// dispatchViews dials the agents that people look at. A connection of its own is up or is an error.
-func dispatchViews(boot bootConfig, urls []string, env settingValues) (*acprelay.Dialer, error) {
+// dispatchViews dials the agents that people look at. A connection of its own is up or is an error. NATS can refuse
+// the login the relay's subjects: that closes the connection, so the dial ends at once and the next one logs in again.
+func dispatchViews(boot bootConfig, urls []string, env settingValues, log *slog.Logger) (*acprelay.Dialer, error) {
 	credential, err := bus.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return nil, err
 	}
+	var refused sync.Once
 	return &acprelay.Dialer{Connect: func() (*natsgo.Conn, error) {
-		return bus.Dial("dispatch-views", urls, env.lookup, credential, bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(5*time.Second))
+		conn, err := bus.Dial("dispatch-views", urls, env.lookup, credential, bus.WithLogger(log), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(5*time.Second))
+		if err != nil {
+			return nil, err
+		}
+		others := conn.ErrorHandler()
+		conn.SetErrorHandler(func(conn *natsgo.Conn, in *natsgo.Subscription, err error) {
+			if !errors.Is(err, natsgo.ErrPermissionViolation) {
+				others(conn, in, err)
+				return
+			}
+			refused.Do(func() {
+				log.Warn("dispatch: its NATS login may not reach agents over ACP, so their pages say that they do not answer", "error", err)
+			})
+			conn.Close()
+		})
+		return conn, nil
 	}}, nil
 }
 
