@@ -85,8 +85,8 @@ func seedWideThread(t *testing.T, database *store.Store, issue, spec string) str
 // The two triggers that mark a comment for the lists showing it take most of the crowd's time and
 // write only tables that the statement does not read, so they stay off in the test's own database.
 // Every trigger of the schema that sets a column of comments stays on: over narrower rows the
-// statement gets another plan, and the budget misses that work. The rows have no node, since the
-// statement reads none and the facts of 10,000 comments take longer than a statement may.
+// statement gets another plan, and the budget misses that work. The rows have no node: the statement
+// reads none, and the budget was measured without them.
 const (
 	crowdThreads = 1000
 	crowdReplies = 9
