@@ -12,8 +12,6 @@ import (
 // What the tests of going alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var AgentListenerClaimChangeForTest = (*AgentListener).claimChange
-
 var AgentListenerEndForTest = (*AgentListener).end
 
 var AgentListenerClaimForTest = (*AgentListener).claim
@@ -21,10 +19,6 @@ var AgentListenerClaimForTest = (*AgentListener).claim
 var AgentListenerClaimOneForTest = (*AgentListener).claimOne
 
 func AgentListenerDecisionTimeForTest(v *AgentListener) *time.Duration { return &v.DecisionTime }
-
-var AgentListenerHoldChangeForTest = (*AgentListener).holdChange
-
-var AgentListenerPlanChangesForTest = (*AgentListener).planChanges
 
 var AgentListenerRecordReadForTest = (*AgentListener).recordRead
 
@@ -40,15 +34,9 @@ func AgentListenerLeaseSlotsForTest(v *AgentListener) *atomic.Int64 { return &v.
 
 var AgentListenerRenewForTest = (*AgentListener).renew
 
-func AgentListenerRowTimeForTest(v *AgentListener) *time.Duration { return &v.rowTime }
-
-func AgentListenerRunTimeForTest(v *AgentListener) *time.Duration { return &v.runTime }
-
 var AgentListenerStepForTest = (*AgentListener).step
 
 func AgentListenerWgForTest(v *AgentListener) *sync.WaitGroup { return &v.wg }
-
-var AgentListenerWorkChangeForTest = (*AgentListener).workChange
 
 type AgentResponseForTest = AgentResponse
 
@@ -57,33 +45,6 @@ const AutoReviewYesForTest = autoReviewYes
 func CallerKindFactsPersonsOwnSignInOfForTest(v CallerKindFacts) bool { return v.PersonsOwnSignIn }
 
 const ChangeEarlierTurnsForTest = goingEarlierTurns
-
-const ChangeOnlyReplyForTest = changeOnlyReply
-
-type ChangeWorkFieldsForTest struct {
-	A   *AgentListener
-	Run agentwire.ClaimedRun
-}
-
-type ChangeWorkForTest = changeWork
-
-var ChangeWorkReadForTest = (*changeWork).read
-
-var ChangeWorkRecordReadForTest = (*changeWork).recordRead
-
-var ChangeWorkReplyForTest = (*changeWork).reply
-
-var ChangeWorkRequestForTest = (*changeWork).request
-
-var ChangeWorkRetriedForTest = (*changeWork).retried
-
-var ChangeWorkShowForTest = (*changeWork).show
-
-func ChangeWorkSourcesForTest(v *changeWork) *goingSourceList { return &v.sources }
-
-var CheckGoingArgumentsForTest = CheckGoingArguments
-
-var GoingCLIOnlyForTest = GoingCLIOnly
 
 const GoingApproverAutoReviewForTest = goingApproverAutoReview
 
@@ -97,27 +58,11 @@ var GoingAutoReviewVerdictForTest = goingAutoReviewVerdict
 
 var GoingAutoReviewWordsForTest = goingAutoReviewWords
 
-var GoingReadSourcesForTest = goingReadSources
-
 const GoingRowMovedWordsForTest = goingRowMovedWords
 
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
 var GoingRowWordsForTest = goingRowWords
-
-func NewChangeWorkForTest(f ChangeWorkFieldsForTest) *changeWork {
-	return &changeWork{a: f.A, run: f.Run}
-}
-
-func QuestionWorkAForTest(v *QuestionWork) *AgentListener { return v.a }
-
-func QuestionWorkChangeWorkForTest(v *QuestionWork) *changeWork { return v.changeWork }
-
-var QuestionWorkRequestForTest = (*QuestionWork).request
-
-var QuestionWorkRetriedForTest = (*QuestionWork).retried
-
-func QuestionWorkRunForTest(v *QuestionWork) agentwire.ClaimedRun { return v.run }
 
 const ReviewAgentSessionForTest = reviewAgentSession
 
@@ -133,9 +78,11 @@ const ReviewTextForTest = reviewText
 
 const ReviewUnsureForTest = reviewUnsure
 
-var ServerChangePlannerForTest = (*Server).changePlanner
-
 var ServerSerializeGoingWritesForTest = (*Server).serializeGoingWrites
+
+var CheckGoingArgumentsForTest = CheckGoingArguments
+
+var GoingCLIOnlyForTest = GoingCLIOnly
 
 func GoingAnswerItemsErrForTest(v *goingAnswerItems) error { return v.err }
 
@@ -155,8 +102,6 @@ type GoingAnswerItemsFieldsForTest struct {
 var GoingBarCallerForTest = GoingBarCaller
 
 const GoingCallTimeForTest = GoingCallTime
-
-type GoingDocumentBaseForTest = goingDocumentBase
 
 var GoingEndReasonForTest = GoingEndReason
 

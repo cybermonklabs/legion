@@ -139,6 +139,12 @@ func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 		"/api/v2/me":     true,
 	}
 	sources := api.GoingReadSourcesForTest()
+	served := servedV2Routes()
+	catalogue, err := api.BuildGoingAPIForTest(served)
+	if err != nil {
+		t.Fatalf("%s: %v", goingCatalogueFor, err)
+	}
+	mounts := catalogue.Mounts()
 	bound := 0
 	for _, route := range served {
 		if route.Method != http.MethodGet || !mounts[[2]string{route.Method, route.Pattern}] {
