@@ -23,7 +23,7 @@ grant select (ask_id, ref, footer_at, pictures, pictures_at, project_key) on pub
 lock table "public"."ask_attachments"
   in share row exclusive mode nowait;
 create or replace function public.ask_attachments_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
+language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   t public.ask_attachments%rowtype;
   k record;
