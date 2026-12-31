@@ -31,6 +31,59 @@ test("daily learning reads a truncated comment at the comment's own microsecond 
   });
 });
 
+test.each(["404", "503"] as const)(
+  "daily learning classifies required comment reads answered with HTTP %s",
+  async (status) => {
+    await withDailyLearningFixture(async (fixture) => {
+      const commentAt = "2026-12-30T23:03:00.200001Z";
+      const id = "331ed017-ac56-4ae6-9b40-000000000014";
+      const path = `/api/v1/comments/${id}?as_of=${encodeURIComponent(commentAt)}`;
+      await fixture.update({
+        events: [
+          {
+            id: 14,
+            at: "2026-12-30T23:03:00.200002Z",
+            commentAt,
+            type: "comment.answered",
+            text: "Keep a verified fallback. Restore it before switching traffic.",
+            excerpt: "Keep a verified fallback.",
+          },
+        ],
+        modelFault: "empty",
+        commentReadStatus: status === "404" ? 404 : 503,
+      });
+      const firstAt = "2026-12-30T23:45:00.000Z";
+      const first = await fixture.run("2026-12-30", "first-read", firstAt);
+      expect(first.exitCode, first.stderr).toBe(0);
+      const outcomes = async () =>
+        (await fixture.rows()).filter(({ verdict }) => verdict === "cannot_judge");
+      const expected = { required_read: path, item: `dispatch://CASE-24/comment/${id}` };
+      if (status === "404") {
+        expect(await outcomes()).toEqual([expect.objectContaining(expected)]);
+      } else {
+        expect(await outcomes()).toEqual([]);
+        expect(await fixture.reports()).toEqual([]);
+        const lastAt = "2026-12-31T00:15:00.000Z";
+        const retry = await fixture.run("2026-12-31", "last-read", lastAt);
+        expect(retry.exitCode, retry.stderr).toBe(0);
+        expect(await outcomes()).toEqual([
+          expect.objectContaining({
+            ...expected,
+            first_failure_at: firstAt,
+            last_failure_at: lastAt,
+          }),
+        ]);
+      }
+      const state = await fixture.read();
+      expect(state.requests?.filter(({ argv }) => argv.at(-1) === path)).toHaveLength(
+        status === "404" ? 1 : 2
+      );
+      expect(state.modelInputs ?? []).toEqual([]);
+      expect(state.edits).toEqual([]);
+    });
+  }
+);
+
 test("daily fixture separates document metadata, numbered text and missing versions", async () => {
   await withDailyLearningFixture(async (fixture) => {
     const version = {
@@ -57,12 +110,23 @@ test("daily fixture separates document metadata, numbered text and missing versi
       [`${root}/versions/1e0`, 400, "INVALID_VERSION"],
       [`${root}/versions/3`, 404, "VERSION_NOT_FOUND"],
       ["/api/v1/search?q=restore", 404, "NOT_FOUND"],
+      ["/api/v1/search/results?q=restore&project=A", 400, "INVALID_PROJECT"],
+      ["/api/v1/search/results?q=restore&project=ABCDEFGHIJK", 400, "INVALID_PROJECT"],
+      ["/api/v1/search/results?q=restore&number_project=A", 400, "INVALID_NUMBER_PROJECT"],
+      ["/api/v1/issues/CASE-88/events?exclude_types=fixture.nonexistent", 400, "INVALID_QUERY"],
+      ["/api/v1/issues/CASE-88/events?exclude_types=comment.created,", 400, "INVALID_QUERY"],
       ["/api/v2/events?offset=-1", 400, "INVALID_OFFSET"],
       ["/api/v2/events?limit=1001", 400, "INVALID_LIMIT"],
       ["/api/v2/events?extra=1", 400, "QUERY_KEY_UNKNOWN"],
     ] as const) {
       expect(await fixture.request(path)).toMatchObject({ status, body: { code } });
     }
+    expect((await fixture.request("/api/v1/search/results?q=restore&project=CASE")).status).toBe(
+      200
+    );
+    expect(
+      (await fixture.request("/api/v1/issues/CASE-88/events?exclude_types=comment.created")).status
+    ).toBe(200);
     const metadata = (await fixture.request(root)).body as { versions: unknown[] };
     expect(metadata.versions).toEqual([
       expect.objectContaining({ number: 1 }),

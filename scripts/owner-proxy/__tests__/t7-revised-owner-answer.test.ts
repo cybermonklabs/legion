@@ -43,6 +43,24 @@ test.each([
   });
 });
 
+test("daily learning checks the latest owner selection before each edit POST", async () => {
+  await withDailyLearningFixture(async (fixture) => {
+    expect((await fixture.run()).exitCode).toBe(0);
+    await fixture.answer(["Edit 1", "Edit 2"], "Apply both edits");
+    await fixture.update({ withdrawAfterFirstEdit: ["Edit 1"] });
+    const result = await fixture.run("2026-12-31", "selection-recheck");
+    expect(result.exitCode, result.stderr).toBe(0);
+    const state = await fixture.read();
+    const [ask] = state.asks;
+    expect(state.answers?.[ask.id]?.answer.selected).toEqual(["Edit 1"]);
+    expect(state.calls.filter((call) => /^POST .*\/edits$/.test(call))).toHaveLength(1);
+    expect(state.paragraphs).toEqual([firstEdit, untouched]);
+    expect(await fixture.rows()).toContainEqual(
+      expect.objectContaining({ type: "learning_edit", state: "applied", version: 2 })
+    );
+  });
+});
+
 test("daily learning offers the deselected edit as a separate revert and applies a newly selected tick", async () => {
   await withDailyLearningFixture(async (fixture) => {
     expect((await fixture.run()).exitCode).toBe(0);

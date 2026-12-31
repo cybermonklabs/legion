@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
+import { EVENT_TYPE_MEMBERS } from "../../../../packages/contracts/src/dispatch-api-event-members.ts";
 import { loadConfig } from "../../../../skills/owner-proxy/scripts/lib/config.ts";
 import {
   entrySection,
@@ -103,6 +104,8 @@ type State = {
   searchResults?: { kind: string; id: string; author?: unknown; ask?: unknown }[];
   answers?: Record<string, { answer: NativeAnswer; fault?: string }>;
   previousAnswers?: Record<string, NativeAnswer[]>;
+  withdrawAfterFirstEdit?: string[];
+  commentReadStatus?: 404 | 503;
   laterOwnerText?: string;
   wrongHistoricalBlock?: boolean;
   wrongHistoricalVersion?: boolean;
@@ -125,6 +128,7 @@ type State = {
 const nativePreload = String.raw`import assert from 'node:assert/strict';
 import { fstatSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 const source = ${JSON.stringify(source)};
+const eventTypes = new Set(${JSON.stringify(Object.keys(EVENT_TYPE_MEMBERS))});
 const spec = ${JSON.stringify(spec)};
 const otherSpec = ${JSON.stringify(otherSpec)};
 const owner = ${JSON.stringify(owner)};
@@ -504,6 +508,14 @@ if (method === 'POST') {
       markdown: markdownNow(),
     };
     (state.versions ??= []).push(approved);
+    if (state.edits.length === 1 && state.withdrawAfterFirstEdit) {
+      const ask = state.asks.find(({ id }) => body.summary.includes('/ask/' + id + ' '));
+      const previous = ask && state.answers?.[ask.id]?.answer;
+      assert(previous && previous.user === owner);
+      (state.previousAnswers ??= {})[ask.id] = [previous];
+      state.answers[ask.id] = { answer: { ...previous, selected: state.withdrawAfterFirstEdit,
+        at: '2026-12-31T01:02:00.000001Z' } };
+    }
     if (state.laterOwnerText) {
       state.paragraphs[index] = state.laterOwnerText;
       state.versions.push({ number: approved.number + 1, created_at: '2026-12-31T01:02:00.000001Z',
@@ -616,8 +628,10 @@ if (method === 'POST') {
   bad(Array.from(q).length >= 2 || /^\d+$/.test(q));
   if (q.length > 1000) return refuse(400, 'CAP_EXCEEDED');
   bad(kind.every((value) => ['issue', 'document', 'comment', 'ask', 'message'].includes(value)));
-  bad(!filter('project') || /^[A-Z][A-Z0-9]*$/.test(filter('project')), 'INVALID_PROJECT');
-  bad(!filter('number_project') || /^[A-Z][A-Z0-9]*$/.test(filter('number_project')), 'INVALID_NUMBER_PROJECT');
+  const project = filter('project').trim();
+  const numberProject = filter('number_project').trim();
+  bad(!project || /^[A-Z][A-Z0-9]{1,9}$/.test(project), 'INVALID_PROJECT');
+  bad(!numberProject || /^[A-Z][A-Z0-9]{1,9}$/.test(numberProject), 'INVALID_NUMBER_PROJECT');
   bad(!query.has('keywords_only') || ['true', 'false'].includes(filter('keywords_only')), 'INVALID_KEYWORDS_ONLY');
   bad(!query.has('status') || ['triage', 'icebox', 'backlog', 'todo', 'in_progress',
     'testing', 'needs_review', 'retro', 'done'].includes(filter('status').trim()), 'INVALID_STATUS');
@@ -640,6 +654,8 @@ if (method === 'POST') {
   if (!post || cut && timestamp(post.created_at) > timestamp(cut))
     return refuse(404, kind === 'comment' ? 'COMMENT_NOT_FOUND' : 'MESSAGE_NOT_FOUND');
   if (event?.excerpt !== undefined && cut) assert.equal(cut, post.created_at);
+  if (event?.excerpt !== undefined && state.commentReadStatus)
+    return refuse(state.commentReadStatus, state.commentReadStatus === 404 ? 'COMMENT_NOT_FOUND' : 'INTERNAL');
   respond({ [kind]: post, replies: [] });
 } else if (route === '/api/v1/references') {
   params('to from kind since limit offset dependency_kind');
@@ -706,6 +722,10 @@ if (method === 'POST') {
   ]);
 } else if (specArtifact && route === root + '/events' || issue && route === issueRoot + '/events') {
   const cut = params('ids after before order limit as_of exclude_types');
+  const excludes = query.get('exclude_types')?.trim();
+  const kinds = excludes ? excludes.split(',').map((type) => type.trim()) : [];
+  bad(kinds.length <= 50 && kinds.every((type) => eventTypes.has(type)));
+  const excluded = new Set(kinds);
   const ids = query.get('ids')?.trim();
   const selected = ids ? ids.split(',').map((id) => {
     bad(/^\+?\d+$/.test(id.trim()) && Number(id) > 0 && Number.isSafeInteger(Number(id)));
@@ -797,7 +817,6 @@ if (method === 'POST') {
         artifact_id: post.artifact_id, actor: post.author, created_at: eventTime(event.at),
         payload: { ...post, ...(event.excerpt !== undefined && { body: event.excerpt, body_truncated: true }) } };
     });
-  const excluded = new Set((query.get('exclude_types') ?? '').split(',').map((type) => type.trim()));
   const events = [...opened, ...docs, ...intervening, ...answers, ...history, ...approvals, ...notices, ...sourceRecords]
     .filter(({ type, created_at, id, seq }) => !excluded.has(type) &&
       (!cut || timestamp(created_at) <= timestamp(cut)) &&

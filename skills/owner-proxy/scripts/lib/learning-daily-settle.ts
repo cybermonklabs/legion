@@ -74,7 +74,7 @@ export async function settleLearningBatches(
             batch_key: write.key,
             learning_issue: issue,
             state: "answer",
-            answer: selected,
+            answer: { selected: selected.selected, answer_event_id: selected.answer_event_id },
           });
         }
         let unsettled = false;
@@ -116,9 +116,13 @@ export async function settleLearningBatches(
                   write.key,
                   { ...edit, keep: edit.keep },
                   index,
-                  ticked
+                  ticked,
+                  selected.stillCurrent
                 )
-              : await applyDailyEdit(journal, write.key, edit, index, { selection });
+              : await applyDailyEdit(journal, write.key, edit, index, {
+                  selection,
+                  stillCurrent: selected.stillCurrent,
+                });
             if (applied === undefined) unsettled = true;
             if (applied === false)
               failed(

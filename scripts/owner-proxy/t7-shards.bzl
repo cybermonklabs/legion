@@ -349,6 +349,8 @@ _SHARDS = {
     "daily_native_fixture_contract": {
         "t7-daily-fixture-contract": [
             "daily learning reads a truncated comment at the comment's own microsecond cut",
+            "daily learning classifies required comment reads answered with HTTP 404",
+            "daily learning classifies required comment reads answered with HTTP 503",
             "daily fixture separates document metadata, numbered text and missing versions",
             "daily fixture expires transport keys and retains the ask's logical marker",
         ],
@@ -372,8 +374,8 @@ _SHARDS = {
     },
     "daily_history_refusals": {
         "t7-daily-learning": [
-            "daily learning retries a mismatched historical version and keeps its document untouched",
-            "daily learning retries a mismatched historical Markdown and keeps its document untouched",
+            "daily learning refuses a mismatched historical version and keeps its document untouched",
+            "daily learning refuses a mismatched historical Markdown and keeps its document untouched",
             "daily learning applies an immutable proposal after its slug moves to another document",
         ],
     },
@@ -391,6 +393,7 @@ _SHARDS = {
         "t7-revised-owner-answer": [
             "daily learning after a token answer a direct replacement applies only its ticks",
             "daily learning after a token answer an unjoined replacement authorizes no edits",
+            "daily learning checks the latest owner selection before each edit POST",
             "daily learning offers the deselected edit as a separate revert and applies a newly selected tick",
             "saved learning proposals keep their original slug or UUID wording across a restart",
         ],

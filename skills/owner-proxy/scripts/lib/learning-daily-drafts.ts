@@ -78,7 +78,8 @@ export async function settleRacedDraft(
   batchKey: string,
   edit: DailyEdit & { keep: NonNullable<DailyEdit["keep"]> },
   index: number,
-  selected: boolean
+  selected: boolean,
+  stillCurrent: () => Promise<boolean>
 ) {
   const { records, append } = journal;
   const { key, version, block } = edit.keep;
@@ -107,10 +108,12 @@ export async function settleRacedDraft(
         text: edit.old ?? "",
       },
       index,
-      { revert: race }
+      { revert: race, stillCurrent }
     );
     if (outcome === undefined) return;
     state = outcome ? "reverted" : "changed";
+  } else if (!(await stillCurrent())) {
+    return;
   }
   await append({
     type: "learning_draft_decision",

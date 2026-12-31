@@ -2,7 +2,12 @@ import { askItem } from "../kinds/dispatch/shape.ts";
 import { PROJECT_KEY } from "./config.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
-import { getLearning } from "./learning-daily-events.ts";
+import { UnreadableDispatchFact } from "./judge-read-failures.ts";
+import {
+  type DailyReadConfig,
+  getDailyFact,
+  readDailyFact,
+} from "./learning-daily-history-read.ts";
 import { issueKey, uuid, verifiedOwnerActor } from "./learning-daily-store-identity.ts";
 import { dispatchAnswerText, dispatchLesson } from "./learning-records.ts";
 import { isSelectedSample, type LearningSamples } from "./learning-samples.ts";
@@ -52,6 +57,8 @@ function eventRoot({ project, issue_key, artifact_id }: NativeEvent): string | u
 }
 
 async function ownerPostText(
+  config: DailyReadConfig,
+  scope: { item: string; project: string; revision: number },
   kind: "comment" | "message",
   path: string,
   post: Record<string, unknown>,
@@ -62,30 +69,34 @@ async function ownerPostText(
   if (post.body_truncated !== true) return body;
   if (typeof created_at !== "string" || !Number.isFinite(Date.parse(created_at)))
     throw new Error("Dispatch did not date the owner's post");
-  const historical = asObject(await getLearning(`${path}?as_of=${encodeURIComponent(created_at)}`));
-  const held = asObject(historical?.[kind]);
-  if (
-    !held ||
-    held.id !== post.id ||
-    held.created_at !== created_at ||
-    (held.issue_key ?? null) !== (post.issue_key ?? null) ||
-    (held.artifact_id ?? null) !== (post.artifact_id ?? null) ||
-    !verifiedOwnerActor(held.author, owner) ||
-    typeof held.body !== "string" ||
-    held.body.length <= body.length ||
-    !held.body.startsWith(body)
-  )
-    throw new Error("Dispatch did not prove the full text at the owner's post");
-  return held.body;
+  const cut = `${path}?as_of=${encodeURIComponent(created_at)}`;
+  return readDailyFact(config, { kind: "proxy", ...scope, arrived: null }, cut, async () => {
+    const historical = asObject(await getDailyFact(cut));
+    const held = asObject(historical?.[kind]);
+    if (
+      !held ||
+      held.id !== post.id ||
+      held.created_at !== created_at ||
+      (held.issue_key ?? null) !== (post.issue_key ?? null) ||
+      (held.artifact_id ?? null) !== (post.artifact_id ?? null) ||
+      !verifiedOwnerActor(held.author, owner) ||
+      typeof held.body !== "string" ||
+      held.body.length <= body.length ||
+      !held.body.startsWith(body)
+    )
+      throw new UnreadableDispatchFact("Dispatch did not prove the full text at the owner's post");
+    return held.body;
+  });
 }
 
 export async function nativeDailyWords(
   event: NativeEvent,
-  owner: string,
+  config: DailyReadConfig,
   records: readonly ProxyEntry[],
   samples: LearningSamples,
   excluded: { ask(ref: string): boolean; seen: ReadonlySet<string>; answers: ReadonlySet<number> }
 ): Promise<OwnerWords | undefined> {
+  const owner = config.owner.email.toLowerCase();
   const { id: eventId, type, actor, project, issue_key, artifact_id, payload, created_at } = event;
   const body = asObject(payload);
   const root = eventRoot(event);
@@ -136,7 +147,14 @@ export async function nativeDailyWords(
     const path = message
       ? `/api/v1/issues/${issue_key}/messages/${body.id}`
       : `/api/v1/comments/${body.id}`;
-    const text = await ownerPostText(kind, path, body, owner);
+    const text = await ownerPostText(
+      config,
+      { item: link, project, revision: eventId },
+      kind,
+      path,
+      body,
+      owner
+    );
     if (text.trim()) return { link, project, text, context: ref, at, eventId };
     return;
   }

@@ -11,7 +11,7 @@ import {
 import { type DailyEdit, projectSpec, readSpecText } from "./learning-daily-documents.ts";
 import { editResult, partitionSpecEdits } from "./learning-daily-drafts.ts";
 import { getLearning, learningEventHead } from "./learning-daily-events.ts";
-import { dailyHistoryReader } from "./learning-daily-history-read.ts";
+import { DailyReadFailure, dailyHistoryReader } from "./learning-daily-history-read.ts";
 import { proposeEdits } from "./learning-daily-propose.ts";
 import { planDeselectedLearningReverts } from "./learning-daily-reverts.ts";
 import { dayPlans, pendingDailyAsks, unfinishedBatch } from "./learning-daily-schedule.ts";
@@ -45,6 +45,14 @@ export async function planDailyEdits(
   const historyUnavailable = (project: string, ref: string, error: unknown, artifact: string) => {
     blocked.add(artifact);
     deferredProjects.add(project);
+    if (error instanceof DailyReadFailure && error.terminal) {
+      unreadProjects.add(project);
+      for (const plan of plans) {
+        for (const edit of [...plan.edits, ...plan.drafts]) {
+          if (edit.project === project) blocked.add(edit.artifact);
+        }
+      }
+    }
     failed(ref, error);
   };
   const pendingAsks = new Set<string>();
@@ -91,7 +99,14 @@ export async function planDailyEdits(
     blocked,
     (artifact, version, immutable, project) => readHistory(artifact, project, version, immutable)
   );
+  const beforeSettlement = records.length;
   await settlePrevious();
+  const appliedDuringSettlement = new Set(
+    records
+      .slice(beforeSettlement)
+      .filter(({ type, state }) => type === "learning_edit" && state === "applied")
+      .map(({ edit_key }) => edit_key)
+  );
   const reverts = await planDeselectedLearningReverts(
     records,
     plans,
@@ -101,7 +116,13 @@ export async function planDailyEdits(
     blocked,
     failed
   );
-  const { excluded, stale, races } = priorChoices(records, plans, owner, day);
+  const { excluded, stale, races } = priorChoices(
+    records,
+    plans,
+    owner,
+    day,
+    appliedDuringSettlement
+  );
   const renewed = await renewStaleEdits(stale, blocked, failed);
   const targets = new Set<string>();
   const choices = [...reverts, ...races, ...renewed, ...proposals].filter((edit) => {
@@ -139,7 +160,13 @@ function choiceKey({ artifact, block, words }: DailyEdit) {
   return JSON.stringify([artifact, block, words]);
 }
 
-function priorChoices(records: ProxyEntry[], plans: DailyPlan[], owner: string, day: string) {
+function priorChoices(
+  records: ProxyEntry[],
+  plans: DailyPlan[],
+  owner: string,
+  day: string,
+  appliedDuringSettlement: ReadonlySet<ProxyEntry["edit_key"]>
+) {
   const excluded = new Set<string>();
   const stale = new Map<string, DailyEdit>();
   const superseded = new Set(plans.flatMap(({ edits }) => edits.map((edit) => edit.supersedes)));
@@ -175,7 +202,10 @@ function priorChoices(records: ProxyEntry[], plans: DailyPlan[], owner: string, 
         }
         const key = dailyEditKey(batch.write.key, index);
         const state = editStates.get(key);
-        if (selected && !selected.has(batch.options[index].label)) {
+        if (
+          appliedDuringSettlement.has(key) ||
+          (selected && !selected.has(batch.options[index].label))
+        ) {
           excluded.add(choiceKey(edit));
         } else if (
           selected &&

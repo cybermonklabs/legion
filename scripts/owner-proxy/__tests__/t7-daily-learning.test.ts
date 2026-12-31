@@ -27,7 +27,7 @@ test("daily learning waits for the owner's selection before editing a spec", asy
         with: "Restore from backup before switching traffic.",
       },
     ]);
-    expect((await fixture.read()).asks).toHaveLength(1);
+    expect((await fixture.read()).asks).toEqual(pending.asks);
     expect(await fixture.rows()).toContainEqual(
       expect.objectContaining({
         type: "learning_edit",
@@ -1125,7 +1125,7 @@ test.each(["edit", "ask", "proposal"] as const)(
 );
 
 test.each(["version", "Markdown"] as const)(
-  "daily learning retries a mismatched historical %s and keeps its document untouched",
+  "daily learning refuses a mismatched historical %s and keeps its document untouched",
   async (mismatch) => {
     await withDailyLearningFixture(async (fixture) => {
       const artifact = "891ed017-ac56-4ae6-9b40-65f4da98dd6b";
@@ -1159,22 +1159,20 @@ test.each(["version", "Markdown"] as const)(
           ? { wrongHistoricalVersion: true }
           : { wrongHistoricalMarkdown: "A mismatched block layout.\n" }),
       });
-      const firstAt = "2026-12-30T23:45:00.000Z";
-      const lastAt = "2026-12-31T00:15:00.000Z";
-      await fixture.run("2026-12-30", "failing-reader", firstAt);
-      expect((await fixture.rows()).some(({ verdict }) => verdict === "cannot_judge")).toBe(false);
-      await fixture.run("2026-12-31", "retrying-reader", lastAt);
+      const run = await fixture.run("2026-12-30", "failing-reader", "2026-12-30T23:45:00Z");
+      expect(run.exitCode, run.stderr).toBe(0);
       const rows = await fixture.rows();
       expect(
         rows.filter(({ type, verdict }) => type === "verdict" && verdict === "cannot_judge")
       ).toEqual([
         expect.objectContaining({
           item: `dispatch://CASE/artifact/${artifact}`,
-          first_failure_at: firstAt,
-          last_failure_at: lastAt,
-          required_read: expect.stringContaining("/versions/"),
+          required_read: `/api/v1/artifacts/${artifact}/versions/2 historical blocks`,
         }),
       ]);
+      expect(
+        rows.find(({ verdict }) => verdict === "cannot_judge")?.first_failure_at
+      ).toBeUndefined();
       const state = await fixture.read();
       expect(state.historyReads).toContain("version:2");
       expect(state.paragraphs).toEqual([change.markdown.trim()]);

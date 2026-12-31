@@ -23,6 +23,10 @@ const bounds = {
   after: 10,
   head: 14,
 };
+const readConfig = {
+  path: "/fixture/owner-proxy.yaml",
+  owner: { email: bounds.owner, github: "owner" },
+};
 const ask = "231ed017-ac56-4ae6-9b40-000000000013";
 const row = {
   event_id: "13",
@@ -216,26 +220,26 @@ test("admits a direct answer and excludes the proxy's exact receipt, a delegated
     },
   };
   const ref = `dispatch://CASE-4/ask/${ask}`;
-  expect(await nativeDailyWords(directAnswer, bounds.owner, [], samples, excluded)).toMatchObject({
+  expect(await nativeDailyWords(directAnswer, readConfig, [], samples, excluded)).toMatchObject({
     eventId: 14,
     link: ref,
     text: "Preserve the verified copy.",
     at: event.created_at,
   });
   expect(
-    await nativeDailyWords({ ...directAnswer, id: 13 }, bounds.owner, [], samples, excluded)
+    await nativeDailyWords({ ...directAnswer, id: 13 }, readConfig, [], samples, excluded)
   ).toBeUndefined();
   expect(
     await nativeDailyWords(
       { ...directAnswer, actor: { ...directActor, act: { session: "proxy" } } },
-      bounds.owner,
+      readConfig,
       [],
       samples,
       excluded
     )
   ).toBeUndefined();
   expect(
-    await nativeDailyWords(directAnswer, bounds.owner, [], samples, {
+    await nativeDailyWords(directAnswer, readConfig, [], samples, {
       ...excluded,
       ask: (link) => link === ref,
     })
@@ -270,7 +274,7 @@ test("uses the native standalone review reason and leaves a linked review to the
     },
   ]);
   expect(() => assertDailySourceCoverage(stored, [review], bounds)).not.toThrow();
-  expect(await nativeDailyWords(review, bounds.owner, [], samples, excluded)).toMatchObject({
+  expect(await nativeDailyWords(review, readConfig, [], samples, excluded)).toMatchObject({
     link: `dispatch://CASE-4/artifact/${artifact}@v2`,
     eventId: 13,
     text: "Verify the rollback first.",
@@ -278,14 +282,14 @@ test("uses the native standalone review reason and leaves a linked review to the
   expect(
     await nativeDailyWords(
       { ...review, payload: { ...review.payload, ask_id: ask } },
-      bounds.owner,
+      readConfig,
       [],
       samples,
       excluded
     )
   ).toBeUndefined();
   expect(
-    await nativeDailyWords({ ...review, artifact_id: ask }, bounds.owner, [], samples, excluded)
+    await nativeDailyWords({ ...review, artifact_id: ask }, readConfig, [], samples, excluded)
   ).toBeUndefined();
 });
 

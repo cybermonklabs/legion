@@ -152,7 +152,7 @@ export async function ownerWords(
     if (typeof receiptId === "string" && followupReceipts.has(receiptId.toLowerCase())) continue;
     try {
       if (await isPendingApproval(event, project)) continue;
-      const word = await nativeDailyWords(event, owner, sourceReceipts, samples, excluded);
+      const word = await nativeDailyWords(event, config, sourceReceipts, samples, excluded);
       if (!word) continue;
       const receipt =
         event.type === "ask.answered" || event.type === "artifact.changes_requested"

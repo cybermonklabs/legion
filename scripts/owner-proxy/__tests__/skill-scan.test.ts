@@ -3,6 +3,7 @@ import { cp, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { memoryRoot } from "@legion/test-fixtures/memory-root";
 
 const skillDirectory = fileURLToPath(new URL("../../../skills/owner-proxy/", import.meta.url));
 
@@ -26,7 +27,7 @@ test("C1 finds the four plants in one copy and scans both clean packages", async
       .join(", ")}`
   );
   console.info(`C1 configured login check: ${login ? "enabled" : "unset"} (OWNER_PROXY_C1_GITHUB)`);
-  const scratch = await mkdtemp(join(tmpdir(), "owner-proxy-c1-"));
+  const scratch = await mkdtemp(join(memoryRoot({ need: 2_000_000 }), "owner-proxy-c1-"));
   const plantFile = "SKILL.md";
   const source = targets[0].directory;
   try {

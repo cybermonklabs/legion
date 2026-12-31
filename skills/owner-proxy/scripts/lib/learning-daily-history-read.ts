@@ -7,8 +7,11 @@ import {
 } from "./judge-read-failures.ts";
 import { readSpecText, type SpecSnapshot } from "./learning-daily-documents.ts";
 import { learningDispatchGet } from "./learning-dispatch-create.ts";
+import { VersionTextMismatch } from "./learning-version-text.ts";
 import type { RequestBinding } from "./request-binding.ts";
 import { WakeDeadlineExceeded } from "./wake-deadline.ts";
+
+export type DailyReadConfig = Pick<ProxyConfig, "path" | "owner">;
 
 export class DailyReadFailure extends Error {
   readonly terminal: boolean;
@@ -31,7 +34,7 @@ export async function getDailyFact(path: string) {
 }
 
 export async function readDailyFact<T>(
-  config: ProxyConfig,
+  config: DailyReadConfig,
   scope: RequestBinding & { revision: string | number },
   read: string,
   operation: () => Promise<T>
@@ -63,7 +66,15 @@ export function dailyHistoryReader(config: ProxyConfig) {
       config,
       { kind: "proxy", item, project, revision: version, arrived: null },
       read,
-      () => readSpecText(artifact, version, immutable, getDailyFact)
+      async () => {
+        try {
+          return await readSpecText(artifact, version, immutable, getDailyFact);
+        } catch (error) {
+          if (error instanceof VersionTextMismatch)
+            throw new UnreadableDispatchFact(error.message, { cause: error });
+          throw error;
+        }
+      }
     );
     reads.set(key, result);
     return result;

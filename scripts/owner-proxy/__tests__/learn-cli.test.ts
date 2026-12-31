@@ -67,4 +67,4 @@ test("a standalone ledger reader accepts learning receipts and rejects a malform
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 20_000);
+});

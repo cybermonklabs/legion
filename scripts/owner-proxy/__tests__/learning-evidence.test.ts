@@ -68,4 +68,4 @@ test("learning evidence includes the first shadow answer after readiness and ide
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
-}, 20_000);
+});

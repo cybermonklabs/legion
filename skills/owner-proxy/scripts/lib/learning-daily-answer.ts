@@ -19,11 +19,15 @@ function verifyChoices(value: unknown, batch: Batch) {
   );
 }
 
+type DailySelection =
+  | { selected: string[]; answer_event_id: null }
+  | { selected: string[]; answer_event_id: number; stillCurrent: () => Promise<boolean> };
+
 export async function dailySelection(
   journal: LearningJournal,
   batch: Batch,
   saved: ProxyEntry
-): Promise<{ selected: string[]; answer_event_id: number | null } | undefined> {
+): Promise<DailySelection | undefined> {
   const { ask_id: id, opened_event_id: eventId } = saved;
   const { issue } = batch;
   if (
@@ -117,5 +121,12 @@ export async function dailySelection(
   const latest = history?.at(-1);
   if (!first || !latest || first.answer.orderAt < openedAt)
     throw new Error(`Cannot attribute the owner's selection in ${saved.ask_ref}`);
-  return { selected: [...latest.answer.selected].sort(), answer_event_id: latest.id };
+  return {
+    selected: [...latest.answer.selected].sort(),
+    answer_event_id: latest.id,
+    async stillCurrent() {
+      const current = asObject(await getLearning(`/api/v1/asks/${id}`));
+      return isDeepStrictEqual(current?.ask, ask);
+    },
+  };
 }

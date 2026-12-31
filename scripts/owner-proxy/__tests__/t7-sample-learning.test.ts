@@ -191,7 +191,10 @@ async function checkDailySampleCutoff(
   legacy: readonly ProxyEntry[]
 ) {
   const spawn = Bun.spawn;
-  Bun.spawn = (({ cmd, stdin }: { cmd: string[]; stdin: Blob }) => {
+  Bun.spawn = ((command: string[] | { cmd: string[]; stdin: Blob }, ...args: unknown[]) => {
+    if (Array.isArray(command) || command.cmd[0] !== "tq")
+      return Reflect.apply(spawn, Bun, [command, ...args]);
+    const { cmd, stdin } = command;
     expect(cmd.slice(0, 4)).toEqual(["tq", "sql", "--format", "JSONEachRow"]);
     expect(cmd.slice(4, 9)).toEqual([
       "--param",

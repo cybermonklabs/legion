@@ -26,9 +26,9 @@ export interface EditSelection {
 }
 
 type EditAuthority =
-  | { selection: EditSelection }
+  | { selection: EditSelection; stillCurrent: () => Promise<boolean> }
   | { draft: true }
-  | { revert: LandedDraftEdit }
+  | { revert: LandedDraftEdit; stillCurrent: () => Promise<boolean> }
   | { recoveryOnly: true };
 
 export async function applyDailyEdit(
@@ -122,6 +122,7 @@ export async function applyDailyEdit(
         return true;
       }
     } else {
+      if ("stillCurrent" in authority && !(await authority.stillCurrent())) return;
       const outcome = await postLearningCreate(`${root}/edits`, write, payload, requestKey).catch(
         async (error) => {
           if (!(error instanceof LearningWriteRefused)) throw error;
