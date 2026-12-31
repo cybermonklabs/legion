@@ -330,7 +330,8 @@ function fenceOpener(
     return undefined;
   }
   const past = runEnd(text, at, end, character);
-  if (past - at < 3) {
+  // CONTROL (tester, scratch): a fence of three marks no longer opens a code block.
+  if (past - at < 4) {
     return undefined;
   }
   if (character === BACKTICK) {
