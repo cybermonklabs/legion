@@ -2162,6 +2162,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		rendered = renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, runs: rendered.runs}
 	}
 	rendered.stagedLinks = batch.stagedLinks
+	accesslog.EditOf(ctx).WroteDocument(len(rendered.markdown))
 	outcome.Written = batch.readBack(rendered.tree, rendered.markdown, rendered.offsets)
 	return outcome, written, rendered, nil
 }
