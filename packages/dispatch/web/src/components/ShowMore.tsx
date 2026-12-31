@@ -1,7 +1,7 @@
 import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { armHeldClick, heldPress } from "./held-press";
+import { armHeldClick, useReadPress } from "./held-press";
 import type { PageWords } from "./tooltips";
 
 interface MoreWords {
@@ -74,14 +74,15 @@ export function ShowMore({
 }: {
   fetching: boolean;
   hasMore: boolean;
-  onFetch: () => void;
+  onFetch: () => Promise<unknown>;
 }): ReactNode {
+  const { onClick } = useReadPress(fetching, onFetch);
   if (!hasMore) {
     return null;
   }
   return (
     <div className="mt-4">
-      <Button onClick={heldPress(fetching, onFetch).onClick} pending={fetching}>
+      <Button onClick={onClick} pending={fetching}>
         {fetching ? "Loading…" : "Show more"}
       </Button>
     </div>
