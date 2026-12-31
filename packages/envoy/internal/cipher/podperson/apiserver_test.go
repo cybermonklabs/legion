@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/oauth2"
 
@@ -247,6 +248,114 @@ func TestManagedPersonalRecipientRejectsAnUnconfiguredPlacementCopy(t *testing.T
 	}
 }
 
+func TestManagedPersonalRecipientRefusesAnAdoptedLaunchChain(t *testing.T) {
+	t.Parallel()
+	claim := podperson.OwnerReference{APIVersion: "extensions.agents.x-k8s.io/v1beta1", Kind: "SandboxClaim", Name: "claim", UID: "claim-uid", Controller: true}
+	for _, row := range []struct {
+		name    string
+		edit    func(o managedFixtureObjects)
+		refused bool
+	}{
+		{"a legacy pod-name annotation on the Pod", func(o managedFixtureObjects) { o.podNotes["agents.x-k8s.io/pod-name"] = "warm-0" }, true},
+		{"an adoptable label on the Pod", func(o managedFixtureObjects) { o.podLabels["agents.x-k8s.io/adoptable"] = "true" }, true},
+		{"the warm launch type on the Pod", func(o managedFixtureObjects) { o.podLabels["agents.x-k8s.io/launch-type"] = "warm" }, true},
+		{"a warm pool on the Sandbox", func(o managedFixtureObjects) { o.boxLabels["agents.x-k8s.io/warm-pool-sandbox"] = "pool" }, true},
+		{"an adoptable mark in the Pod template", func(o managedFixtureObjects) { o.templateNotes["agents.x-k8s.io/adoptable"] = "true" }, true},
+		{"an owner of the Sandbox", func(o managedFixtureObjects) { o.boxMeta["ownerReferences"] = []podperson.OwnerReference{claim} }, true},
+		{"a second owner of the Pod", func(o managedFixtureObjects) {
+			refs := o.podMeta["ownerReferences"].([]podperson.OwnerReference)
+			o.podMeta["ownerReferences"] = append(refs, podperson.OwnerReference{APIVersion: "v1", Kind: "ConfigMap", Name: "extra", UID: "extra-uid"})
+		}, true},
+		// The controller writes the name hash on every Pod it makes, so it proves no adoption.
+		{"the controller's name hash on the Pod", func(o managedFixtureObjects) { o.podLabels["agents.x-k8s.io/sandbox-name-hash"] = "abc123" }, false},
+		{"a cold launch type on the Pod", func(o managedFixtureObjects) { o.podLabels["agents.x-k8s.io/launch-type"] = "cold" }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			persons := managedPersonalFixtureWith(t, "", "", "", "", row.edit)
+			recipient, err := persons.ManagedRecipient(t.Context(), adaToken, adaPod())
+			if !row.refused {
+				if err != nil || recipient == nil || recipient.Owner != "ada@example.com" {
+					t.Fatalf("managed login = %+v, %v; want the verified owner", recipient, err)
+				}
+				return
+			}
+			if !errors.Is(err, podperson.ErrManagedPodAdopted) || !errors.Is(err, podperson.ErrManagedPodUnverified) || recipient != nil {
+				t.Fatalf("managed login = %+v, %v; want ErrManagedPodAdopted, which is ErrManagedPodUnverified", recipient, err)
+			}
+			if person, _, err := persons.ManagedForExchange(t.Context(), adaToken, adaPod(), "broker-exchange"); !errors.Is(err, podperson.ErrManagedPodAdopted) || person != "" {
+				t.Fatalf("managed exchange = %q, %v; want ErrManagedPodAdopted", person, err)
+			}
+		})
+	}
+}
+
+func TestManagedPersonalRecipientRefusesAWorkerWithoutProtection(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		edit func(o managedFixtureObjects)
+	}{
+		{"no protection pins", func(o managedFixtureObjects) { o.settings.Protection = nil }},
+		{"three protection pins", func(o managedFixtureObjects) { o.settings.Protection = o.settings.Protection[:3] }},
+		{"no session label setting", func(o managedFixtureObjects) { o.settings.SessionLabel = "" }},
+		{"a binding that only warns", func(o managedFixtureObjects) {
+			o.replies["GET /apis/admissionregistration.k8s.io/v1/validatingadmissionpolicybindings/launch-binding"].(map[string]any)["spec"] =
+				map[string]any{"policyName": "launch", "validationActions": []string{"Warn"}}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			persons := managedPersonalFixtureWith(t, "", "", "", "", row.edit)
+			recipient, err := persons.ManagedRecipient(t.Context(), adaToken, adaPod())
+			if !errors.Is(err, podperson.ErrManagedPodUnprotected) || !errors.Is(err, podperson.ErrManagedPodUnverified) || recipient != nil {
+				t.Fatalf("managed login = %+v, %v; want ErrManagedPodUnprotected, which is ErrManagedPodUnverified", recipient, err)
+			}
+		})
+	}
+}
+
+func TestPersonOfPodForExchangeRefusesAProtectedPodWithoutARecipient(t *testing.T) {
+	t.Parallel()
+	cutover := time.Now().Add(-time.Hour)
+	for _, regime := range []struct {
+		name    string
+		cutover *time.Time
+		want    error
+	}{
+		{"with the legacy label path retired", nil, podperson.ErrNotRostered},
+		{"inside the legacy owner-label window", &cutover, podperson.ErrManagedPodUnverified},
+	} {
+		for _, row := range []struct {
+			name string
+			edit func(o managedFixtureObjects)
+		}{
+			{"a protected Pod name", func(managedFixtureObjects) {}},
+			{"a protected Pod with a broken launch chain", func(o managedFixtureObjects) { delete(o.podNotes, "example.com/launcher") }},
+			{"an Engineering mark on a protected Pod", func(o managedFixtureObjects) {
+				o.podNotes["agent-session/launch-mode"] = podperson.EngineeringLoginService
+			}},
+		} {
+			t.Run(regime.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				persons := managedPersonalFixtureWith(t, "", "", "", "", func(o managedFixtureObjects) {
+					o.settings.LegacyOwnerLabelCutover = regime.cutover
+					row.edit(o)
+				})
+				// The label path of the exchange never answers for a protected Pod, even one whose
+				// owner label names a rostered person: only a verified Recipient does.
+				person, assignment, err := persons.PersonOfPodForExchange(t.Context(), adaToken, adaPod())
+				if !errors.Is(err, regime.want) || person != "" || assignment != (identity.SandboxAssignment{}) {
+					t.Fatalf("label exchange = %q, %+v, %v; want %v and no person", person, assignment, err, regime.want)
+				}
+				if person, err := persons.PersonOfOrdinaryPod(t.Context(), adaToken, adaPod()); !errors.Is(err, regime.want) || person != "" {
+					t.Fatalf("ordinary person = %q, %v; want %v", person, err, regime.want)
+				}
+			})
+		}
+	}
+}
+
 type managedFixtureDirectory struct{ *groupstest.Directory }
 
 func (d managedFixtureDirectory) MemberIdentity(group, login string) (string, bool) {
@@ -261,7 +370,21 @@ func (d managedFixtureDirectory) VerifyMemberIdentity(_ context.Context, group, 
 	return fresh && id == subject && id == workspaceID, nil
 }
 
+// managedFixtureObjects are the objects and settings the fixture's worker serves, which a test may
+// change before the first read.
+type managedFixtureObjects struct {
+	podLabels, podNotes, boxLabels, boxNotes, templateLabels, templateNotes map[string]string
+	podMeta, boxMeta                                                        map[string]any
+	replies                                                                 map[string]any
+	settings                                                                *podperson.ManagedSettings
+}
+
 func managedPersonalFixture(t *testing.T, podRecord, sandboxRecord, marker, value string) *podperson.Persons {
+	t.Helper()
+	return managedPersonalFixtureWith(t, podRecord, sandboxRecord, marker, value, nil)
+}
+
+func managedPersonalFixtureWith(t *testing.T, podRecord, sandboxRecord, marker, value string, edit func(managedFixtureObjects)) *podperson.Persons {
 	t.Helper()
 	const (
 		namespace    = "engineering"
@@ -301,12 +424,13 @@ func managedPersonalFixture(t *testing.T, podRecord, sandboxRecord, marker, valu
 	podMeta["ownerReferences"] = []podperson.OwnerReference{{
 		APIVersion: podperson.SandboxAPIVersion, Kind: podperson.SandboxKind, Name: name, UID: managedTestSandboxUID, Controller: true,
 	}}
+	boxMeta := metadata(managedTestSandboxUID, boxLabels, boxNotes)
 	replies := map[string]any{
 		"GET /api/v1/namespaces/engineering/pods/" + name: map[string]any{
 			"kind": "Pod", "metadata": podMeta, "status": map[string]string{"phase": "Pending"},
 		},
 		"GET /apis/" + podperson.SandboxAPIVersion + "/namespaces/engineering/sandboxes/" + name: map[string]any{
-			"apiVersion": podperson.SandboxAPIVersion, "kind": podperson.SandboxKind, "metadata": metadata(managedTestSandboxUID, boxLabels, boxNotes),
+			"apiVersion": podperson.SandboxAPIVersion, "kind": podperson.SandboxKind, "metadata": boxMeta,
 			"spec": map[string]any{"podTemplate": map[string]any{"metadata": map[string]any{"labels": templateLabels, "annotations": templateNotes}}},
 		},
 	}
@@ -362,13 +486,18 @@ func managedPersonalFixture(t *testing.T, podRecord, sandboxRecord, marker, valu
 		return "", nil
 	}
 	p.SubjectReplaced = func(context.Context, string, string, string) (bool, error) { return false, nil }
-	p.Workers = map[string]podperson.ManagedWorker{cluster: {
-		Worker: worker, Manager: worker,
-		Settings: podperson.ManagedSettings{
-			Namespaces: []string{namespace}, Audience: "broker-exchange", NamePrefix: namePrefix,
-			ClassAnnotation: classKey, ClassValue: "personal", OwnerAnnotation: ownerKey, OwnerIssuer: ownerIssuer,
-			LauncherAnnotation: launcherKey, SessionLabel: sessionLabel, Protection: protection, ManagerNamespaces: []string{namespace},
-		},
-	}}
+	settings := podperson.ManagedSettings{
+		Namespaces: []string{namespace}, Audience: "broker-exchange", NamePrefix: namePrefix,
+		ClassAnnotation: classKey, ClassValue: "personal", OwnerAnnotation: ownerKey, OwnerIssuer: ownerIssuer,
+		LauncherAnnotation: launcherKey, SessionLabel: sessionLabel, Protection: protection, ManagerNamespaces: []string{namespace},
+	}
+	if edit != nil {
+		edit(managedFixtureObjects{
+			podLabels: podLabels, podNotes: podNotes, boxLabels: boxLabels, boxNotes: boxNotes,
+			templateLabels: templateLabels, templateNotes: templateNotes,
+			podMeta: podMeta, boxMeta: boxMeta, replies: replies, settings: &settings,
+		})
+	}
+	p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker, Manager: worker, Settings: settings}}
 	return p
 }

@@ -3,6 +3,7 @@ package podperson
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -18,6 +19,33 @@ var ErrManagedPodUnverified = errors.New("the broker could not verify this manag
 
 // ErrManagedPodProofRequired asks the authenticated recipient to present its current projected token.
 var ErrManagedPodProofRequired = errors.New("the managed pod must present its current projected token")
+
+// ErrManagedPodAdopted means the protected Pod or its Sandbox carries a warm-pool adoption mark, the
+// Pod has an owner other than its one controller Sandbox, or the Sandbox has any owner. Such a
+// launch chain is not the launcher's own, so it proves no owner.
+var ErrManagedPodAdopted = fmt.Errorf("%w: the Pod or its Sandbox carries a warm-pool adoption mark or an extra owner reference", ErrManagedPodUnverified)
+
+// ErrManagedPodUnprotected means the worker lacks a verification setting or a pinned admission
+// protection, or the live protection does not match its pins.
+var ErrManagedPodUnprotected = fmt.Errorf("%w: the worker's verification settings or pinned admission protection are absent or do not match", ErrManagedPodUnverified)
+
+// adoptionMarks are the upstream agent-sandbox marks of a warm-pool or adopted Pod. The broker refuses
+// them on a protected Pod, its Sandbox and the Sandbox's Pod template, as a label or an annotation.
+// The controller's agents.x-k8s.io/sandbox-name-hash label is on every Pod and is not one of them.
+var adoptionMarks = []string{"agents.x-k8s.io/pod-name", "agents.x-k8s.io/adoptable", "agents.x-k8s.io/warm-pool-sandbox"}
+
+// adopted reports whether labels or annotations carry an adoption mark or the warm launch type.
+func adopted(labels, annotations map[string]string) bool {
+	for _, key := range adoptionMarks {
+		if _, present := labels[key]; present {
+			return true
+		}
+		if _, present := annotations[key]; present {
+			return true
+		}
+	}
+	return labels["agents.x-k8s.io/launch-type"] == "warm" || annotations["agents.x-k8s.io/launch-type"] == "warm"
+}
 
 // ResourcePin identifies the independently checked generation of an admission object.
 type ResourcePin struct {
@@ -152,8 +180,11 @@ func (s ManagedSettings) protected(pod Pod, name string) bool {
 }
 
 func (m ManagedWorker) reviewedPod(ctx context.Context, audiences []string, token string, claims identity.PodClaims) (Pod, string, error) {
-	if m.Worker == nil || m.Settings.Audience == "" || (!m.complete() && m.Settings.Engineering == nil) {
+	if m.Worker == nil || m.Settings.Audience == "" {
 		return Pod{}, "", ErrManagedPodUnverified
+	}
+	if !m.complete() && m.Settings.Engineering == nil {
+		return Pod{}, "", ErrManagedPodUnprotected
 	}
 	return reviewPod(ctx, m.Worker, audiences, token, claims, true)
 }
@@ -199,7 +230,10 @@ func (p *Persons) managedRecipientForLogin(ctx context.Context, token string, cl
 }
 
 func (p *Persons) managedRecipient(ctx context.Context, worker ManagedWorker, claims identity.PodClaims, name string, pod Pod, assignment *identity.SandboxAssignment) (*Recipient, error) {
-	if reason := p.notRostered(claims.Issuer, claims.Subject, true); !worker.complete() || reason != "" {
+	if !worker.complete() {
+		return nil, ErrManagedPodUnprotected
+	}
+	if reason := p.notRostered(claims.Issuer, claims.Subject, true); reason != "" {
 		return nil, ErrManagedPodUnverified
 	}
 	person, err := p.managedOwner(worker.Settings, pod, name)
@@ -308,12 +342,18 @@ func (p *Persons) verifyManaged(ctx context.Context, m ManagedWorker, claims ide
 	if parent == nil || parent.Name != name {
 		return nil, ErrManagedPodUnverified
 	}
+	if len(pod.OwnerReferences) != 1 || adopted(pod.Labels, pod.Annotations) {
+		return nil, ErrManagedPodAdopted
+	}
 	box, err := m.Worker.Sandbox(ctx, pod.Namespace, parent.Name)
 	if err != nil {
 		return nil, managedReadError(err)
 	}
 	if !sandboxMatches(box, pod.Namespace, *parent) || !s.sandboxLaunchMatches(box, person, launcher, session) {
 		return nil, ErrManagedPodUnverified
+	}
+	if len(box.OwnerReferences) != 0 || adopted(box.Labels, box.Annotations) || adopted(box.TemplateLabels, box.TemplateAnnotations) {
+		return nil, ErrManagedPodAdopted
 	}
 	directory, ok := p.Groups.(interface {
 		MemberIdentity(group, login string) (id string, fresh bool)
@@ -409,6 +449,9 @@ func (m ManagedWorker) verifyPlacement(ctx context.Context, recipient Recipient,
 	if !sandboxMatches(box, recipient.Namespace, parent) || box.ManagedBy != s.ManagerManagedBy ||
 		!s.sandboxLaunchMatches(box, recipient.Owner, recipient.Launcher, recipient.Session) {
 		return Placement{}, ErrManagedPodUnverified
+	}
+	if len(box.OwnerReferences) != 0 || adopted(box.Labels, box.Annotations) || adopted(box.TemplateLabels, box.TemplateAnnotations) {
+		return Placement{}, ErrManagedPodAdopted
 	}
 	var workload struct {
 		APIVersion string `json:"apiVersion"`
@@ -511,7 +554,7 @@ func pinnedProtection(pins []ProtectionPin) bool {
 
 func (a *APIServer) verifyProtection(ctx context.Context, pins []ProtectionPin) error {
 	if !pinnedProtection(pins) {
-		return ErrManagedPodUnverified
+		return ErrManagedPodUnprotected
 	}
 	for _, pin := range pins {
 		policy, err := a.admission(ctx, "validatingadmissionpolicies", "ValidatingAdmissionPolicy", pin.Policy)
@@ -523,7 +566,7 @@ func (a *APIServer) verifyProtection(ctx context.Context, pins []ProtectionPin) 
 			return err
 		}
 		if policy.Spec.FailurePolicy != "Fail" || binding.Spec.PolicyName != pin.Policy.Name || !slices.Contains(binding.Spec.ValidationActions, "Deny") {
-			return ErrManagedPodUnverified
+			return ErrManagedPodUnprotected
 		}
 	}
 	return nil
