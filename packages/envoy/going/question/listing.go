@@ -309,6 +309,7 @@ func (a *answer) listChildren(ctx context.Context, parent string) (listed, error
 var (
 	groupNamed  = regexp.MustCompile(`(?i)\b(?:by|per)\s+(?:(?:claim|closed|closing|created|creation|ask)\s+)?(?:status|state|priority|assignee|person|label|tag|project|parent|epic|claim|holder|week|month|day)\b|\bper\s+(?:agent|session)\b`)
 	countNamed  = regexp.MustCompile(`(?i)\b(?:how\s+many|numbers?\s+of|counts?|totals?)\b`)
+	openCounted = regexp.MustCompile(`(?i)\bhow\s+many\s+(?:(?:issues|of\s+them|are|is|still)\s+)*open\b|\bnumbers?\s+of\s+open\b|\bopen\s+(?:issues?\s+)?(?:count|total)\b`)
 	itemsNamed  = regexp.MustCompile(`(?i)\b(?:list|which)\s+(?:(?:all|of|the|every|me|my|our|open|closed|done|finished|blocked|unassigned|P\d|[\p{L}\p{N}]+-(?:labell?ed|tagged)|(?-i:[A-Z][A-Z0-9]+))\s+)*(?:issues|bugs|asks|alerts|tickets|P\ds)\b`)
 	itemsMaybe  = regexp.MustCompile(`(?i)\b(?:list\w*|names?|which|what|whose|each|every|sort\w*|order\w*|rank\w*)\b`)
 	labelNamed  = regexp.MustCompile(`(?i)([\p{L}\p{N}]+)-(?:labell?ed|tagged)\b|\bwith\s+(?:the|an?)\s+([\p{L}\p{N}_./-]+)\s+(?:label|tag)\b`)
@@ -343,6 +344,10 @@ func (a *answer) labelOf(picked string) string {
 	switch {
 	case picked == "any" && named:
 		return pickOther
+	case !named && slices.ContainsFunc(a.projects, func(project projectRead) bool {
+		return strings.EqualFold(project.Name, picked) && a.namesProject(project)
+	}):
+		return "any"
 	case picked == pickOther && labelsAsked.MatchString(words) && len(labelWord.FindAllString(words, 2)) == 1:
 		return "any"
 	}
@@ -394,7 +399,7 @@ func (a *answer) shapeListing(found decisions, asks bool, scope, parent string) 
 			noun += " that wait on " + person
 		}
 	} else {
-		l.alsoOpen = found.yes(pickAlsoOpen) && found.pick(pickStatus) != "open"
+		l.alsoOpen = found.pick(pickStatus) != "open" && (found.yes(pickAlsoOpen) || openCounted.MatchString(a.request.Words))
 		switch status := found.pick(pickStatus); status {
 		case "any", "":
 		case "open":
@@ -729,7 +734,10 @@ func (a *answer) countFact(ctx context.Context, l listing, rows []map[string]any
 // openCount says how many issues of the listing's project or parent are open, for a question that
 // asks that beside the items it limits. The number is the server's count, or the count of a whole read.
 func (a *answer) openCount(ctx context.Context, l listing) error {
-	of, values := "open issues", url.Values{"open": {"true"}}
+	of, values, whole := "open issues", url.Values{"open": {"true"}}, ""
+	if l.source.counted && l.source.of != "" {
+		whole = fmt.Sprintf(", of all %d %s", l.source.total, l.source.of)
+	}
 	switch {
 	case l.parent != "":
 		of += " under " + l.parent
@@ -745,7 +753,7 @@ func (a *answer) openCount(ctx context.Context, l listing) error {
 				open++
 			}
 		}
-		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d.", of, open))
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d%s. Give both numbers.", of, open, whole))
 		return nil
 	}
 	total, counted, err := a.count(ctx, "/api/v2/issues", "Count the "+of, values)
@@ -753,7 +761,7 @@ func (a *answer) openCount(ctx context.Context, l listing) error {
 	case err != nil:
 		return err
 	case counted:
-		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d. This number is the server's count.", of, total))
+		a.facts = append(a.facts, fmt.Sprintf("Number of %s: %d%s. This number is the server's count: give both numbers.", of, total, whole))
 	default:
 		a.facts = append(a.facts, fmt.Sprintf("Dispatch could not count the %s. Say so, and give no number for them.", of))
 	}
