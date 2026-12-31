@@ -1633,7 +1633,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - In `nativeclient` a wish of the host for a role ends with a definite answer to its own claim or to the look before a claim by force, and never with the word `lost` alone.
   A look that went out after the wish ends it too if it names this session, or a holder who keeps the role while the claim has to wait.
-  A refusal ends no wish where a soft claim can still win the role from the holder that it names: one that is not live, one that has handed the role back, or the program's last session (`mayWinFrom`).
+  No wish ends as lost while a claim of this process can still win: the look or the refusal that says so went out five seconds after every claim that has no definite answer, whatever its word, connection, rights or mode (`outlasts`).
+  Only a wish that a late `held` has granted once ends also while such a claim is out.
+  `unavailable` is no definite answer, since the service can have stored the claim all the same; a look from after it settles that claim.
+  A refusal keeps the wish open where its holder has handed the role back or is another process of this session, whoever an older look names, since neither says when it was true.
+  A claim by force that is refused in the name of one who is not live, or of the program's last session, goes on as a soft one.
   Each wish that is answered with a hold brings its own `held`, also where the session held the role all the time, so a host tells a new hold by `HeldSince` and not by the word.
   After a `not_allowed` the host's word stays, as a soft wish, and nobody is known to have the role until an answer under rights that allow it.
   An overtaken `held` answers the wish without saying who holds the role: the value keeps only that it came, and what is known then decides, also later.
