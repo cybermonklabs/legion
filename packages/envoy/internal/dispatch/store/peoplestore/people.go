@@ -202,12 +202,16 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
 // to email's browsers (bindPrincipal), and the answer is that binding's run, "" for none. It
 // retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
-// creates email's row when there is none and takes it for no key update (lockPersonRow), reading
-// its subject and its sign-in epoch, so two sign-ins to one address take turns; ends every session
-// of the address under a domain sign-in whose subject another account held (SignInSubject); binds
-// the principal; and writes the sign-in, whose write of signed_in_at moves the epoch (migration
-// 20261208222018), all in that one transaction, the locks in that order: people, user_sessions,
-// browser_principals.
+// takes the address's passkey lock as a lock wait (store.LockPasskeyAddress): a first passkey
+// sign-in of the address (access.PrepareInvitedMember) takes it before it creates the person's
+// row, which it holds uncommitted through its whole transaction, whose link lock waits past the
+// role's default statement_timeout, so this sign-in waits there past that default, and not on that
+// row under it. Then it creates email's row when there is none and takes it for no key update
+// (lockPersonRow), reading its subject and its sign-in epoch, so two sign-ins to one address take
+// turns; ends every session of the address under a domain sign-in whose subject another account
+// held (SignInSubject); binds the principal; and writes the sign-in, whose write of signed_in_at
+// moves the epoch (migration 20261208222018), all in that one transaction, the locks in that order:
+// the address's passkey lock, people, user_sessions, browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
@@ -217,6 +221,9 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockPasskeyAddress(ctx, tx, email); err != nil {
+		return "", fmt.Errorf("record a sign-in: %w", err)
+	}
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)
