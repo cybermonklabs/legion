@@ -12,6 +12,7 @@ var leaseCases = []leaseScript{
 	{"K3c the claim that takes the new epoch over is lost twice", "held", 90, "claim@10 unheard, claim@10.5 lost, claim@15 lost, read@10 answers +2", "9.9 gone, 10 break", 60, "held@1", "me", "", "release 0"},
 	{"K4 by force with an epoch, and the answer is lost", "none", 90, "claim@10 unheard", "0 B takes, 10 host force, 12 C takes", 60, "lost C@17", "C", "1 1", ""},
 	{"K4b by force without an epoch, and the answer is lost", "none", 90, "claim@10 unheard", "10 host force, 12 B takes", 60, "lost B@17", "B", "none", "claim 1"},
+	{"K4h a read on a new connection, a second behind a claim without an epoch", "held", 90, "claim@80-81 lost", "10 host release, 60 gone, 80 host force, 80.5 B takes, 81 break", 100, "held@1, lost B@81.2", "B", "none", "claim 2"},
 	{"K4c nobody has the role any more", "none", 90, "claim@10 unheard", "10 host force, 12 free", 60, "held@17", "me", "none", "claim 2"},
 	{"K4f an older read names the holder while the claim waits", "held", 90, "read@90 arrives 97, claim@90 waits 120", "80 host release, 90.5 host force, 96 B takes", 400, "held@1, lost B@180.2", "B", "1", "claim 2"},
 	{"K4e a soft claim waits, and then the host claims by force", "none", 90, "claim@0 waits 120", "0 host claim, 1 host force, 5 B takes", 330, "lost B@90.2", "B", "", "claim 1"},

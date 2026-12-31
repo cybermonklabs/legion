@@ -9,6 +9,7 @@ import (
 
 const (
 	leaseMargin    = 10 * time.Second
+	leaseSettles   = 5 * time.Second
 	leaseEndRepeat = time.Second
 	leaseWhole     = 1_000_000
 )
@@ -115,6 +116,10 @@ type leaseWord struct {
 	over   moment
 	isLost bool
 	lost   leaseLoss
+
+	isGranted bool
+	returned  moment
+	settledBy time.Time
 }
 
 type leaseLoss struct {
@@ -567,19 +572,27 @@ func (l *lease) forgets(now time.Time) {
 			}
 		}
 	}
-	l.tries = slices.DeleteFunc(l.tries, func(t leaseTry) bool {
+	isDone := func(t *leaseTry) bool {
 		switch {
 		case last[t.call.verb] == t.number, t.number == ofWord, t.number == old, t.number == newest:
 			return false
 		case named[t.number]:
-			return isOld(&t) && !t.answer.isDefinite()
+			return isOld(t) && !t.answer.isDefinite()
 		case t.call.verb == native.RoleCallVerbClaim:
-			return isOld(&t) || t.answer.isDefinite() || !t.isOpen() && !l.canWin(&t)
+			return isOld(t) || t.answer.isDefinite() || !t.isOpen() && !l.canWin(t)
 		case t.call.verb == native.RoleCallVerbRelease:
-			return isOld(&t) || !t.isOpen() && (!t.answer.isDefinite() || t.call.epoch != l.epoch() && t.call.epoch != l.restored.epoch && t.call.epoch != released)
+			return isOld(t) || !t.isOpen() && (!t.answer.isDefinite() || t.call.epoch != l.epoch() && t.call.epoch != l.restored.epoch && t.call.epoch != released)
 		}
-		return !t.isOpen() || t.link != l.links || isOld(&t)
-	})
+		return !t.isOpen() || t.link != l.links || isOld(t)
+	}
+	for i := range l.tries {
+		if t := &l.tries[i]; isDone(t) && l.isUnsettled(t) {
+			if l.word.settledBy = t.at.Add(leaseSettles); t.isBlind() {
+				l.word.settledBy = t.at
+			}
+		}
+	}
+	l.tries = slices.DeleteFunc(l.tries, func(t leaseTry) bool { return isDone(&t) })
 	l.ends = slices.DeleteFunc(l.ends, func(e leaseEnd) bool {
 		return e.epoch < l.known.epoch && !slices.ContainsFunc(l.tries, func(t leaseTry) bool { return t.isOpen() && t.knew == e.epoch })
 	})

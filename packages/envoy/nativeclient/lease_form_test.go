@@ -218,23 +218,25 @@ func TestLeaseE5ARefusalThatCannotBePlacedBringsAClaim(t *testing.T) {
 		"nobody has it":            {leaseHeldAnswer(3), heardHeld},
 		"no answer":                {leaseAnswer{}, heardNothing},
 	} {
-		h := newLeaseHand(t)
-		h.claim(false, scriptTime(0))
-		claim := h.goesAt(0, "claim")
-		h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(5)), leaseOf(leaseB, 2), scriptTime(5.25))
-		h.answered(claim, refusalBy(leasePast), scriptTime(5.5))
-		if !h.isWishOpen() {
-			t.Errorf("%s: the refusal ends the wish", name)
-			continue
-		}
-		next := h.goesAt(5.5, "claim")
-		if run.answer.result != "" {
-			h.answered(next, run.answer, scriptTime(5.75))
-		} else {
-			h.nextClaimAt(5.5, 10.5)
-		}
-		if h.lease.heard.kind != run.word {
-			t.Errorf("%s: the host hears %+v", name, h.lease.heard)
+		for _, overtaken := range []leaseAnswer{refusalBy(leasePast), refusalAway(leaseC, true)} {
+			h := newLeaseHand(t)
+			h.claim(false, scriptTime(0))
+			claim := h.goesAt(0, "claim")
+			h.answered(h.sent(leaseCall{verb: "read"}, 0, scriptTime(5)), leaseOf(leaseB, 2), scriptTime(5.25))
+			h.answered(claim, overtaken, scriptTime(5.5))
+			if !h.isWishOpen() {
+				t.Errorf("%s: the refusal ends the wish", name)
+				continue
+			}
+			next := h.goesAt(5.5, "claim")
+			if run.answer.result != "" {
+				h.answered(next, run.answer, scriptTime(5.75))
+			} else {
+				h.nextClaimAt(5.5, 10.5)
+			}
+			if h.lease.heard.kind != run.word {
+				t.Errorf("%s: the host hears %+v", name, h.lease.heard)
+			}
 		}
 	}
 }
