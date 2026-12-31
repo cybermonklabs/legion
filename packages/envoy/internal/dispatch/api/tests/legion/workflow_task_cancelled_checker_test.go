@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -64,7 +65,7 @@ func TestCancellingANamedCheckerKeepsTheIndependentPassAndApprovedChecksAtTheMer
 			}
 			named := f.Take(t, "named", f.Team)
 			f.ConfirmAt(t, named, f.Worker(t, "session-named-reviewer"), apitest.TaskWorkflowHead)
-			gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+			gate := delivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 			require := func(stage string, failing []string) {
 				t.Helper()
 				results, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
