@@ -15,8 +15,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -349,12 +351,13 @@ func TestADroppedRetainedListingIsListedAgainAndAppliesThroughTheDaemon(t *testi
 	}
 }
 
-// TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChangesNothing: the listing is dropped as above,
-// and before the relist Dispatch takes the issue out of the live tree and closes it again (seq 4: done, a root), as
-// when the move is undone. The relist reads the issue once more and queues nothing: the
-// trigger sees no further write of the move, no retained-listing line or owed-pass failure follows, and the record
-// stays as it was. A relist of an issue that no longer needs one costs one read and is harmless.
-func TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChangesNothing(t *testing.T) {
+// TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNoMove: the listing is dropped as above, and
+// before the relist Dispatch takes the issue out of the live tree and closes it again (seq 4: done, a root), as when the
+// move is undone. The relist reads the issue once more. That listing of a handed-over done root is one admission
+// retains (NeedsRetainedListing), so it is queued and the owed pass applies it: the record takes seq 4 and stays a done
+// root at generation 2. The trigger sees no further write of the move, and no retained-listing line or owed-pass
+// failure follows. A relist of an issue that no longer needs the dropped listing applies the issue's current state.
+func TestADroppedListingWhoseIssueIsClosedAgainBeforeTheRelistTakesTheCloseAndNoMove(t *testing.T) {
 	t.Parallel()
 	r := newRelistDaemonRig(t, 1000)
 	r.await(t, "the drop of the retained listing at the sixth failure", 3*time.Minute, func() bool { return r.lines(t, relistListingDroppedMsg) == 1 })
@@ -367,6 +370,12 @@ func TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChanges
 		relistIssueUpdated(r.board.project, r.moved, 9204, 4, record.DoneStatus, "B", "", "status", "parent"))
 	before := r.board.shown[r.moved]
 	r.board.mu.Unlock()
+	stored := readIssue(t, r.st.Pool(), r.moved)
+	closed := intake.DispatchIssue{Key: r.moved, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: record.DoneStatus,
+		Title: r.moved, Rank: "B", HandedOver: true, StatusChanged: true}
+	if stored == nil || !admit.NeedsRetainedListing(stored, closed) {
+		t.Fatalf("the listing of %s at seq 4 is not one admission retains for the record %+v: the case's premise", r.moved, stored)
+	}
 	if n := r.lines(t, retainedRelistMsg); n != 0 {
 		t.Fatalf("the relist came before the board changed (%d lines); the 3 s wait did not hold", n)
 	}
@@ -385,8 +394,8 @@ func TestADroppedListingWhoseIssueNoLongerDiffersAtTheRelistIsReadOnceAndChanges
 		t.Fatalf("%d owed-pass failure lines, want none", n)
 	}
 	got := readIssue(t, r.st.Pool(), r.moved)
-	if got.Parent != nil || got.Status != record.DoneStatus || got.Phase != phase.Done {
-		t.Fatalf("%s after the relist = parent %v, status %s, phase %s, generation %d, cursor %d; want it still a done root",
+	if got.Parent != nil || got.Status != record.DoneStatus || got.Phase != phase.Done || got.Generation != 2 || got.LastDispatchSeq != 4 {
+		t.Fatalf("%s after the relist = parent %v, status %s, phase %s, generation %d, cursor %d; want the close at seq 4 taken: a done root, generation 2, cursor 4",
 			r.moved, got.Parent, got.Status, got.Phase, got.Generation, got.LastDispatchSeq)
 	}
 }

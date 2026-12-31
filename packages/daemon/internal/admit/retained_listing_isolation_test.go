@@ -100,6 +100,10 @@ func TestARetainedListingThatFailsRollsBackAloneAndIsDroppedAfterSixPassesInARow
 		t.Fatalf("after owed pass 1, %s stands in the tree of %s at seq %d, want its own tree at seq 1: the refused listing rolls back",
 			bad, got.Tree, got.LastDispatchSeq)
 	}
+	if got := issue(t, pool, after); got.Tree != tree || got.LastDispatchSeq != 2 {
+		t.Fatalf("after owed pass 1, %s stands in the tree of %s at seq %d, want %s at seq 2: the listing after the refused one applies too",
+			after, got.Tree, got.LastDispatchSeq, tree)
+	}
 	for n := 2; n <= 5; n++ {
 		pass(n)
 	}

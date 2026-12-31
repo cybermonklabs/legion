@@ -647,13 +647,40 @@ func TestAnOwedPassThatKeepsFailingWaitsADoublingRestUpToFiveMinutes(t *testing.
 		t.Fatalf("the loop wrote %d lines %q, want one warning, at the first failure: %s", len(warned), loadOwedFailedMsg, r.logs.String())
 	}
 	capped := linesOf(t, r.logs, owedPassCappedMsg)
-	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(9) || capped[0]["error"] != "apply engine transition for LEGION-2: try 9" {
+	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(9) || capped[0]["error"] != "apply engine transition for LEGION-2: try 9" ||
+		capped[0]["every"] != float64(5*time.Minute) {
 		t.Fatalf("the loop wrote %d lines %q, want one error, once the ninth failure in a row made the wait five minutes: %s", len(capped), owedPassCappedMsg, r.logs.String())
 	}
 	recovered := linesOf(t, r.logs, owedPassRecoveredMsg)
 	if len(recovered) != 1 || recovered[0]["level"] != "INFO" || recovered[0]["failures"] != float64(10) || recovered[0]["by"] != "the owed pass" {
 		t.Fatalf("the loop wrote %d lines %q, want one, naming the ten failures in a row before the owed pass's try that paid: %s", len(recovered), owedPassRecoveredMsg, r.logs.String())
 	}
+}
+
+// TestAnOwedPassWhoseRestIsOverFiveMinutesNamesThatWaitWhenItKeepsFailing: an owed pass whose apply takes 3 min and
+// fails rests twice that, 6 min, longer than the five-minute cap, so its wait is the rest from the first failure. The
+// error line that the wait reached its longest names that wait, 6 min, not five minutes (INFRA-9179).
+func TestAnOwedPassWhoseRestIsOverFiveMinutesNamesThatWaitWhenItKeepsFailing(t *testing.T) {
+	t.Parallel()
+	r := newOwedPassRig(t, "boot-a")
+	last := r.passed("intake.ControllerTick", 0, 0)
+	r.clock.Advance(time.Hour)
+	r.answerWith(func(n int, apply owedPassApply) (intake.Result, error) {
+		if n == 1 {
+			r.clock.Advance(3 * time.Minute)
+			return intake.Result{}, fmt.Errorf("the database refused apply %d", n)
+		}
+		return r.ran(apply)
+	})
+	r.owe(1)
+	failed := r.next("the apply that takes 3 min and fails")
+	retryAt := failed.at.Add(3 * time.Minute).Add(6 * time.Minute)
+	r.armedAt("the retry 6 min after the failure, twice the failed pass's 3 min", retryAt)
+	capped := linesOf(t, r.logs, owedPassCappedMsg)
+	if len(capped) != 1 || capped[0]["level"] != "ERROR" || capped[0]["failures"] != float64(1) || capped[0]["every"] != float64(6*time.Minute) {
+		t.Fatalf("the loop wrote %d lines %q (%v), want one error naming one failure and the wait of 6 min: %s", len(capped), owedPassCappedMsg, capped, r.logs.String())
+	}
+	r.appliedAt("the retry 6 min after the failure", retryAt, last)
 }
 
 // TestAnOwedPassWhoseCountAnotherPassPaysEndsItsFailuresThere: an owed pass fails three times in a row, and then a rank
@@ -917,6 +944,6 @@ const loadPassMsg = "admission: pass"
 const loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
 
 const (
-	owedPassCappedMsg    = "admission: the owed pass keeps failing; it tries again every five minutes until a try applies"
+	owedPassCappedMsg    = "admission: the owed pass keeps failing; it tries again at its longest wait until a try applies"
 	owedPassRecoveredMsg = "admission: the owed admission work applied after the owed pass failed"
 )
