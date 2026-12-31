@@ -347,8 +347,7 @@ function askedIn(owner: (typeof COMMENTS)[number]["owner"]): Promise<Fixture> {
 }
 
 function dispatchOfKeys() {
-  const stored: string[] = []
-  const sent: { readonly key: string; readonly path: string }[] = []
+  const sent: { readonly key: string; readonly path: string; readonly input: unknown }[] = []
   const server = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
@@ -358,8 +357,7 @@ function dispatchOfKeys() {
         if (read.refusal !== undefined) return read.refusal
         const key = request.headers.get("Idempotency-Key") ?? ""
         const path = new URL(request.url).pathname
-        sent.push({ key, path })
-        if (stored.length === 0) stored.push(String(read.body["body"]))
+        sent.push({ key, path, input: read.body })
         return Response.json({}, { status: 201 })
       },
       { judged: () => true },
@@ -369,7 +367,7 @@ function dispatchOfKeys() {
   const config = { url: server.url.origin, credential: bearerCredential(fixtureSecret("dsp")) }
   const reply: UserTurnRouterOptions["reply"] = (target, result, _recipient, client) =>
     postDeliveryReply(config, sessionId, target, result, undefined, client)
-  return { reply, sent, stored }
+  return { reply, sent }
 }
 
 test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment }))))(
@@ -384,9 +382,12 @@ test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment 
     }).enqueue({ subject, raw: f.raw }, openDelivery)
 
     expect(dispatch.sent).toEqual([
-      { key: "the-first-key:v2", path: `/api/v2/comments/${messageId}/${route}` },
+      {
+        key: "the-first-key:v2",
+        path: `/api/v2/comments/${messageId}/${route}`,
+        input: expect.objectContaining({ body: "the saved answer" }),
+      },
     ])
-    expect(dispatch.stored).toEqual(["the saved answer"])
     const { completions, owed } = await f.runtime.read()
     expect(completions.map(({ outcome }) => outcome.kind)).toEqual(["answered-side-question"])
     expect(owed).toEqual([])
@@ -411,7 +412,7 @@ test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment 
     const cutOff = questionsOn(killed)
       .enqueue({ subject, raw: f.raw }, openDelivery)
       .catch(() => undefined)
-    await until("Dispatch to have the answer", () => dispatch.stored.length > 0)
+    await until("Dispatch to have the answer", () => dispatch.sent.length > 0)
     await killed.close()
     await cutOff
 
@@ -419,9 +420,9 @@ test.each(HOSTS.flatMap((host) => COMMENTS.map((comment) => ({ host, ...comment 
     const [first, ...later] = dispatch.sent
     expect(first?.path).toBe(`/api/v2/comments/${messageId}/${route}`)
     expect(first?.key).toEndWith(":v2")
+    expect(first?.input).toMatchObject({ body: "answer 1" })
     expect(later).toEqual([first as NonNullable<typeof first>])
     expect(asked).toBe(1)
-    expect(dispatch.stored).toEqual(["answer 1"])
     expect((await f.runtime.read()).owed).toEqual([])
   },
 )
