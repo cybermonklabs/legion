@@ -426,6 +426,29 @@ test("the stand-in answers a Markdown round trip, an upload and a document's blo
   expect(moved.written).toEqual([uploads, uploads]);
 });
 
+test("a document's blocks under /api/v2 are the capture of the same encoded address under /api/v1", async () => {
+  const path = "/api/v1/artifacts/notes%2Fart/blocks";
+  const blocks = [{ id: "p-1", type: "paragraph" }];
+  const reads = [...capture, capturedAnswer(path, blocks)];
+  const server = await dispatchReplayStandIn(fresh(), {
+    issueReadCounts: true,
+    reads,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes: replay(reads, { at }),
+    onFault: unexpectedFault,
+  });
+  try {
+    const old = await fetch(new URL(path, server.url));
+    expect([old.status, await old.json()]).toEqual([200, blocks]);
+    const moved = await fetch(new URL("/api/v2/artifacts/notes%2Fart?include=blocks", server.url));
+    expect([moved.status, await moved.json()]).toEqual([200, { id: "notes/art", blocks }]);
+  } finally {
+    await server.stop(true);
+  }
+});
+
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {
   const directory = fresh();
   const server = await dispatchReplayStandIn(directory, {
