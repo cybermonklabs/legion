@@ -17,6 +17,7 @@ go_library(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
+        "//packages/envoy/infra/waitingmetrics",
     ],
 )
 
@@ -84,6 +85,7 @@ go_test(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natslayout",
         "//packages/envoy/rolegeneration",

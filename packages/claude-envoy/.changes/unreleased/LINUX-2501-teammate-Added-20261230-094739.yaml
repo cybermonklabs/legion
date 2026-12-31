@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  In the live view of a Claude Code session, a message from a teammate shows under the teammate's
+  name with the teammate's words, live and after a reload. When one delivery holds messages from
+  more than one teammate, each message starts with the name of the teammate who sent it, and a
+  message with no usable name says that its sender is not recorded. Before, the row named only
+  Claude Code and showed no words.
+time: 2026-12-30T09:47:39Z
+custom:
+  Issue: LINUX-2501

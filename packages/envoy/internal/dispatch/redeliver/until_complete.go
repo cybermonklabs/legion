@@ -7,25 +7,12 @@ import (
 	"slices"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 const leaseRetry = 5 * time.Second
 
 var errLeaseLost = errors.New("the connection that holds the redelivery lease is gone")
-
-type watchedLease struct {
-	duty.Leases
-	conn *pgxpool.Conn
-}
-
-func (l *watchedLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
-	conn, err := l.Leases.Acquire(ctx)
-	l.conn = conn
-	return conn, err
-}
 
 // RunUntilComplete makes the passes Run makes, one after the other, until one is complete and no
 // claim runs, and answers nil then, or ctx's error where ctx ends first. A pass does not see the
@@ -34,14 +21,14 @@ func (l *watchedLease) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 // meanwhile. While another process holds the lease it tries for it again every few seconds. Where
 // the lease's connection is lost it asks GitHub nothing until it holds the lease again.
 func (s *Sweeper) RunUntilComplete(ctx context.Context, leases duty.Leases) error {
-	lease := &watchedLease{Leases: leases}
+	lease := &duty.HeldLease{Leases: leases}
 	for {
 		complete := false
 		duty.Exclusive(ctx, s.Logger, lease, webhookRedeliveryLease, time.Time{}, 0, func(ctx context.Context) {
 			s.leaseHeld = func() error {
 				ctx, cancel := duty.LeaseCall()
 				defer cancel()
-				if err := lease.conn.Ping(ctx); err != nil {
+				if err := lease.Conn.Ping(ctx); err != nil {
 					return fmt.Errorf("%w: %w", errLeaseLost, err)
 				}
 				return nil

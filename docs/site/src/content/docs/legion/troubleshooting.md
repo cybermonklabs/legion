@@ -100,8 +100,7 @@ legion config check --config legion.yaml
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files entry <file> is under no runtime.kubernetes.pod.volume_mounts mount_path: …` (or `… is not among the items volume <name> projects …`) | As for a role's overlay: under Kubernetes an arm's overlay must be a file the operator's mounts carry, so mount the ConfigMap holding it, or add the item. It is refused at `mode: off` too, since a unit already drawn into the arm still names it. Mounting it replaces no running issue pod: a role in a pod that lacks the file runs without it until the issue's next pod. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM>.config_files …` or `projects.<KEY>.experiments.<NAME>.variants.<ARM>.instructions …` (another refusal) | The message names the entry: an empty list, a relative or unclean path, a path holding `:`, which separates the overlays `PI_CONFIG_FILES` names, a path named twice, or, under tmux, an overlay no role drawn into the arm could read. |
 | `instructions file <path> of experiment <experiment> variant <variant> could not be read: …` or `instructions file <path> of experiment <experiment> variant <variant> is empty` (or, for a path the message does not print, `instructions of experiment <experiment> variant <variant> names a file that could not be read: …` or `instructions of experiment <experiment> variant <variant> names a file that is empty`) | Boot reads every declared arm's `instructions` from the daemon's own disk and puts its text in the prompt of every role of a unit drawn into that arm, so give it a readable file with text in it, or take the key out, which appends nothing. Boot reads it whatever the experiment's mode is, since a unit already drawn into the arm is given it. The path is printed as a memory block's is, and an experiment's or an arm's name that holds a token's run as `[a name that holds a token's run]`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner or default (got "…")` | An arm's `plan` says how the issues drawn into it are done, `owner` or `default`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. Legion takes from its owner only a version that changes nothing but the text of its running task `default`. Once the daemon records such an issue, every other `register_plan` and every `stop_task` of its owner are answered `409 PLAN_NOT_TAKEN`. |
-| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan is owner-alone: the owner doing the whole issue itself in one step. This release of Legion does not carry it out yet.` | This release takes `owner` and `default` alone: write one of them, or take `plan` out of every arm of the experiment. |
+| `projects.<KEY>.experiments.<NAME>.variants.<ARM>.plan must be owner, default or owner-alone (got "…")` | An arm's `plan` says how the issues drawn into it are done: `owner`, `default` or `owner-alone`. An issue of `owner` takes the plan its owner gives with `register_plan`. An issue of `default` runs the project's `default_steps`. An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance. The owner of a `default` or `owner-alone` issue can change only the text of its work task: `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record. `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch refuses it for the experiment group, the reason is "the recorded plan experiment allows only the default work task's text to change". `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`. |
 | `projects.<KEY>.experiments.<NAME>.variants.<ARM> names no plan: each variant of an experiment that sets plan names how its issues are done` | An experiment that names `plan` in one arm names it in every arm, so that each issue it draws is in a group: write `plan` in each arm, or in none. |
 | `projects.<KEY>.experiments.<NAME> sets plan and is unit <unit>: an experiment that sets how an issue is done draws for each issue, so write unit: issue` | Each issue keeps the group of its own draw for its whole life, so an experiment that sets `plan` draws for each issue: write `unit: issue`. |
 | `projects.<KEY>.experiments.<NAME> and projects.<KEY>.experiments.<NAME> both set plan: one experiment sets how an issue is done` | Each issue would hold two words on how it is done, which may disagree, and one experiment would be measured under the other's arms: keep `plan` in one experiment of the project. |
@@ -1253,12 +1252,14 @@ in that interval, including returned kept places. An older kept place can delay 
 The log's `joinedAt` names the original join; `turnsWaited` counts from that join within one
 daemon boot, or from the kept place's return after a restart.
 
-A daemon restart forgets each waiting wake's place but a kept one. The launches it finds unfinished, a
-claim launching with no process, and the relaunches of processes the previous daemon found dead go
-back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
-oldest first, so among those a claim that waited before the restart goes ahead of work owed after
-it; the stale-plugin pass takes its places as it reaches the gate, and while the project is paused
-the unfinished launches wait for the resume instead. A relaunch that reaches its gate an interval
+A daemon restart forgets each waiting wake's place but a kept one.
+Boot takes up unfinished launches with no recorded process locator, queued claims still owed a
+replacement, and relaunches for recorded process deaths.
+When pacing is enabled, boot orders eligible relaunches within each queue by the time their held
+tasks were queued, oldest first. Claims with no queued time go last.
+The stale-plugin pass takes its places as it reaches the gate.
+While the project is paused, unfinished launches wait for resume.
+A relaunch that reaches its gate an interval
 or more after the pacing let out the place the boot took for it — its admission waits behind every
 other launch's — joins its queue afresh, at the back unless the pacing has drained, and the daemon
 logs `supervise: this launch reached the wake gate an interval or more after the pacing let out the
@@ -2418,14 +2419,24 @@ legion state --config legion.yaml --json | jq '.consumers[] | {name, waiting, ol
   `$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS` it is the stored-message get
   ([Envoy](/legion/dispatch/envoy/#the-nats-grant-a-legion-daemon-needs)).
 
-With shared intake, recovery falls back to the stream's last sequence when it cannot confirm the
-last matching Dispatch event. It logs `where the Dispatch consumer's
-stored messages end is not known`.
-If a hold persists while the consumer reports no waiting messages, look for
+While NATS does not confirm the last matching Dispatch event, recovery changes nothing and tries
+again. The `error` of its line then holds `read notification stream target`. The line is `workflow:
+the issues of the repositories to recover were not recovered from Dispatch's listing; recovering
+them again`.
+With shared intake, if a hold persists while the consumer reports no waiting messages, look for
 `read Dispatch stream coverage for a quiet consumer`. This means the daemon could not confirm the
-hold's target sequence. Check the logged `error` and any NATS permission refusal for the leader probes on
+hold's target sequence. For each of these lines, check the logged `error` and any NATS permission
+refusal for the leader probes on
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-leader` and
 `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<consumer>-probe-empty`.
+
+A hold counts only the Dispatch consumer that it was made with. Where NATS or an operator made that
+consumer again, or its rank projects changed, the daemon reads a new target through the one that
+runs and logs `admission: a hold waits for a new Dispatch target, since its own is not of the
+consumer that runs` once, at INFO. While it cannot read one, it logs the warning `admission: a hold
+has no Dispatch target of the consumer that runs, and none can be read yet` at each look, every two
+seconds, and keeps the hold: an event whose project the daemon no longer follows can be the reason
+until it is handled. Its `error` says why.
 
 ## A message the intake gave up
 
@@ -2511,15 +2522,16 @@ A give-up of a Dispatch message also has the daemon read the issue it was about 
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
 down the path the event of that move takes: a person's `backlog` or `done` whose event was given up
 still stops the issue, and a removal of the label still takes a root waiting in the line out of it.
-When the Dispatch consumer is created where the stream may have passed events it never delivered —
-at the next message because the database keeps no position for it, or at a stored position older
-than the stream's first message, of which the daemon warns — the daemon reads every issue of
-its project the same way, in one listing; at boot, the boot's own listing is that read. Neither
+When the daemon makes the Dispatch consumer again, at the next message or at the place that the
+database keeps for it, the stream may have passed events that the consumer never delivered. So the
+daemon then reads every issue of its project the same way, in one listing; at boot, the boot's own
+listing is that read. Neither
 read writes anything to Dispatch of its own: a write either queues through the outbox, as that
-event's own write would, or does not happen. Each field it repairs is logged at `WARN` as
-`workflow: the issue reconcile repaired the daemon's copy of an issue from Dispatch`, naming the
-issue, the field, both values and `repairs_total`, the count since the daemon started. A read that
-fails, and an issue the read left out of the daemon's decision, are read again on the daemon's own
+event's own write would, or does not happen. The daemon writes no line for a field that it repairs
+this way. A read that fails is logged at `WARN` as `workflow: the issue reconcile could not read an
+issue from Dispatch; it reads it again`, or for the listing as `workflow: the issue reconcile could
+not read Dispatch's listing; it reads it again`. A read that could not be applied is logged as
+`could not reconcile current admission work`. The daemon reads each of these again on its own
 backoff; where Dispatch answers nothing at all, the reads after it wait for that backoff too.
 
 An operator acts on the records with `legion intake replay` and `legion intake discard`
@@ -2974,18 +2986,14 @@ A person can end the repeated line with an edit or move that writes the issue's 
   consumers was gone when the daemon opened it, for example after the stream was recreated,
   and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
-  delivered; the one at `start`, applied already, is dropped as a duplicate. Nothing to do. A
+  delivered; the one at `start`, applied already, is dropped as a duplicate. The stream keeps 72
+  hours of messages, so where `start` is older than that, the messages between may be gone. The
+  daemon reads every issue from Dispatch again at each start, at each reconnect and when it makes
+  its Dispatch consumer again, which repairs the issues' state. A wake report or a stored notice
+  among those messages stays lost. A
   consumer the daemon has no applied message recorded for starts at the next message instead, with
   no line. On fresh names (`consumer_names: fresh`) a missing consumer is made again under a
   new name at the start its `intake_consumers` row proves, never by time, with no line.
-- **`intake: a missing durable consumer's last applied message is older than the stream's first
-  message; …`** (a warning with `consumer`, `start` and `stream_first`). The stream keeps 72 hours
-  of messages, and the last message the consumer applied is older than the oldest it still holds.
-  Only an applied event, or one the daemon gave up, moves that position, not one the daemon
-  acknowledged without acting on, so on a quiet project the consumer may have handled every event
-  between `start` and `stream_first` before it went missing. Any it had not reached may have been
-  missed. An issue one of them would have moved waits for its next Dispatch event or for the
-  daemon to reconcile the issue from Dispatch.
 - **`intake: a durable consumer's physical name could not be settled`** (an error line with
   `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
   each of its durable consumers, including `legion-go-<project>-dispatch`, `-wake`, `-kept`, the

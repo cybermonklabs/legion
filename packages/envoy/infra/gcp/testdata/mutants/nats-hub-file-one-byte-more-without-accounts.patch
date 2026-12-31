@@ -11,4 +11,4 @@
 +		configMap["merge"] = pulumi.Map{"data": pulumi.Map{clusteredHubAuthConf: pulumi.String(s.authConf + "\n")}}
  	} else {
  		annotations[clusteredHubNatsConfAnnotation] = pulumi.Map{"$tplYaml": pulumi.String(clusteredHubNatsConfTemplate)}
- 		podTemplate["patch"], container["patch"] = clusteredHubFileVolume(s), clusteredHubFileMount()
+ 		podPatch, container["patch"] = append(podPatch, clusteredHubFileVolume(s)...), clusteredHubFileMount()

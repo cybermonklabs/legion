@@ -1001,7 +1001,7 @@ jobs:
               check_results "$selected" "$BEP_DIR/bep.json" "${LEGION_PACKAGE_PART:-}"
             fi
           fi
-          exit "$result"
+          ci_bazel_exit "$result" || exit "$result"
 
       - name: Release report disk reserve
         if: always() && steps.package-check.outcome != 'failure'
