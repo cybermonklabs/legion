@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { hexId } from "../../test/native/hex-id";
 import {
+  answerTo,
   comes,
   copy,
   known,
   list,
+  messages,
   page,
   Rig,
   reconnect,
@@ -190,6 +192,99 @@ test.each([
   rig.answer("mail", page([copy(1), copy(2)]));
   beat(rig, 50, 60, known(2n));
   expect(times(rig)).toEqual([50, 50]);
+});
+
+test("confirmed H18: a message that came live and is open at the host holds neither clock", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  comes(rig, copy(1));
+  expect(messages(rig)).toEqual(["m1"]);
+  beat(rig, 30, 40, known(1n));
+  expect(times(rig)).toEqual([30, 30]);
+  rig.word("m1", "not-now");
+  beat(rig, 50, 60, known(1n));
+  expect(times(rig)).toEqual([50, 30]);
+});
+
+test("confirmed H19: a higher number of an open message holds nothingMissingAt until a read has gone over what lies before it", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  comes(rig, copy(1));
+  comes(rig, copy(4, { message_id: "m1" }));
+  beat(rig, 30, 40, known(1n));
+  expect(times(rig)).toEqual([30, 10]);
+  rig.answer("mail", page([copy(2), copy(4, { message_id: "m1" })], 4n));
+  expect(messages(rig)).toEqual(["m1", "m2"]);
+  beat(rig, 50, 60, known(4n));
+  expect(times(rig)).toEqual([50, 50]);
+});
+
+test("confirmed H20: another message that is only dropped holds nothingMissingAt beside one that is open", () => {
+  const rig = running();
+  rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map() });
+  comes(rig, copy(2, { before: 0n }));
+  expect(messages(rig)).toEqual(["m2"]);
+  beat(rig, 10, 20, known(2n));
+  expect(times(rig)).toEqual([10, 10]);
+  comes(rig, copy(1));
+  beat(rig, 30, 40, known(2n));
+  expect(times(rig)).toEqual([30, 10]);
+});
+
+const other = { mailbox_id: "m2" };
+
+test("confirmed H21: a number that came before the move to its mailbox holds nothingMissingAt until a page has come, and only a heartbeat from after that page moves it on", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  comes(rig, copy(7, { message_id: "early" }), "m2");
+  expect(rig.state.mailbox.store).toBe("m2");
+  const before = heartbeatFence(rig.state, 30);
+  rig.answer("mail", page([copy(5)], 5n, other));
+  const mail = { ...known(5n), ...other };
+  rig.event({ kind: "heartbeat", fence: before, mail }).run();
+  expect(times(rig)).toEqual([30, 10]);
+  beat(rig, 50, 60, mail);
+  expect(times(rig)).toEqual([50, 50]);
+});
+
+test("confirmed H22: a page whose read went out before that number came does not end it", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  comes(rig, copy(1, { message_id: "way" }), "m2").answer("mail", page([], 1n, other));
+  comes(rig, copy(1, { message_id: "back" }));
+  const { call } = rig.last("mail");
+  comes(rig, copy(7, { message_id: "early" }));
+  answerTo(rig, { call }, { result: page([], 5n) });
+  expect(rig.state.mailbox.store).toBe("m1");
+  beat(rig, 30, 40, known(5n));
+  expect(times(rig)).toEqual([30, 10]);
+});
+
+test("confirmed H23: a number of the present mailbox holds nothingMissingAt also after a page to a read that did not name it", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  comes(rig, copy(1, { message_id: "way" }), "m2").answer("mail", page([], 1n, other));
+  comes(rig, copy(1, { message_id: "back" })).answer("mail", page([], 5n));
+  beat(rig, 30, 40, known(5n));
+  expect(times(rig)).toEqual([30, 30]);
+  comes(rig, copy(7));
+  comes(rig, copy(2, { message_id: "late" }), "m2").advance(rig.now + 5_000);
+  expect(rig.last("mail").request).toEqual({ verb: "mail", request: { after: new Map() } });
+  rig.answer("mail", page([], 5n));
+  expect(rig.state.mailbox).toMatchObject({ store: "m1", reading: "stands", hasMore: false });
+  beat(rig, 6_000, 6_010, known(5n));
+  expect(times(rig)).toEqual([6_000, 30]);
+});
+
+test("confirmed H24: a copy of a mailbox that was left holds nothingMissingAt of the present one no more", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  comes(rig, copy(3)).answer("mail", page([], 0n, { more: true }));
+  comes(rig, copy(1, { message_id: "way" }), "m2");
+  rig.advance(rig.now + 5_000).answer("mail", page([], 1n, other));
+  expect(rig.state.mailbox).toMatchObject({ store: "m2", dropped: [{ id: "m3", store: "m1" }] });
+  beat(rig, 30, 40, { ...known(1n), ...other });
+  expect(times(rig)).toEqual([30, 30]);
 });
 
 test("confirmed H13: a list that waits for its save holds both clocks", () => {
