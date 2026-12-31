@@ -13,7 +13,7 @@ export interface ListRead {
 export function useListRead(
   what: string,
   queryKey: QueryKey,
-  query: Pick<UseQueryResult, "data" | "error" | "fetchStatus" | "refetch">
+  query: Pick<UseQueryResult<unknown, unknown>, "data" | "error" | "fetchStatus" | "refetch">
 ): ListRead {
   const client = useQueryClient();
   const read = usePageRead(queryKey, query);

@@ -1257,9 +1257,14 @@ test.each([403, 404])(
       client.fetchQuery({ queryFn, queryKey: commentsRead }).catch(() => undefined);
     await read(() => Promise.reject(serverDown.error));
     expect(failedRead(client, commentsRead)?.refused).toBe(false);
-    await read(() => Promise.reject(new ApiError(status, { error: "no" })));
+    const refusal = new ApiError(status, { error: "no" });
+    await read(() => Promise.reject(refusal));
     await read(() => Promise.reject(serverDown.error));
-    expect(failedRead(client, commentsRead)).toEqual({ ...serverDown, refused: true });
+    expect(failedRead(client, commentsRead)).toEqual({
+      error: refusal,
+      nextPage: false,
+      refused: true,
+    });
     await read(() => Promise.resolve(["read"]));
     await read(() => Promise.reject(serverDown.error));
     expect(failedRead(client, commentsRead)).toEqual(serverDown);

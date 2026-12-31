@@ -631,7 +631,7 @@ for (const kind of ["comment", "message", "agent"] as const) {
       const pane = await screen.findByTestId("inbox-pane");
       await read.answer(LONGER);
       expect(await within(pane).findByText(REPLY)).toBeVisible();
-      const first = within(pane).getByText(REPLY);
+      const before = shownWords(pane);
       const again = act(async () => {
         void client.refetchQueries({ predicate: ({ state }) => state.data !== undefined });
       });

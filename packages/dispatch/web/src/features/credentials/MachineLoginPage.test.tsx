@@ -300,8 +300,7 @@ test.each([
     const lookup = spyOn(api, "lookupMachineCredential")
       .mockResolvedValueOnce(machineRecord())
       .mockReturnValue(read.promise);
-    const logins = spyOn(api, "getMachineLogins").mockResolvedValueOnce({
-      credentials: [
+    const logins = spyOn(api, "getMachineLogins").mockResolvedValueOnce([
         {
           approved_by: "ada@example.com",
           credential_id: "cred-devbox",
@@ -315,8 +314,7 @@ test.each([
           service: null,
           subject: null,
         },
-      ],
-    });
+    ]);
     const approve = spyOn(api, "approveCredentialRecord").mockReturnValue(decision.promise);
     const denial = Promise.withResolvers<never>();
     const deny = spyOn(api, "denyCredentialRecord").mockReturnValue(denial.promise);

@@ -2,9 +2,8 @@ import { Button } from "@legion/design/ui";
 import { type QueryKey, type UseQueryResult, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
-import type { WriteBounds } from "../../api/client";
-import { usePageRead } from "../../api/page-error";
 import type { WriteBounds, WriteRequest } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { waitingForPausedReads } from "../../api/query-client";
 import { readWithinBound } from "../../api/read-bound";
 import { holdHandOff, pressOfWrite } from "../../components/focus-place";

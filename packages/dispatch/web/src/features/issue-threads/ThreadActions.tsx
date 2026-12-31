@@ -254,17 +254,16 @@ export function useThreadActions(
   const actions = useCallback(
     (turn: ThreadTurn): ReactNode => {
       if (pinId === undefined || turn.id !== thread?.thread_id) return null;
-      const pin = <CardPin onPin={togglePin} pinned={pinned} />;
-      if (root === undefined || closed || turn.id !== root.id) return pin;
+      const acts = root !== undefined && !closed && turn.id === root.id;
       return (
         <span className="contents" ref={box}>
-          {pending ? (
+          {acts && pending ? (
             <span className={`text-xs ${textMutedOnSurfaceMuted}`} role="status">
               Saving…
             </span>
           ) : null}
-          {pin}
-          {threadActs(root)}
+          <CardPin onPin={togglePin} pinned={pinned} />
+          {acts ? threadActs(root) : null}
         </span>
       );
     },

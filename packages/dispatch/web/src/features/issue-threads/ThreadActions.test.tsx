@@ -249,7 +249,7 @@ async function discardAfterRevisit(
   client: DispatchQueryClient,
   root: Comment,
   name: string,
-  settle?: () => Promise<void>
+  { says = "The comment changed.", settle }: { says?: string; settle?: () => Promise<void> } = {}
 ): Promise<void> {
   const user = userEvent.setup();
   const drawn = (visit: number) => (
@@ -259,7 +259,7 @@ async function discardAfterRevisit(
   );
   const view = render(drawn(0));
   await user.click(screen.getByRole("button", { name }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("The comment changed.");
+  expect(await screen.findByRole("alert")).toHaveTextContent(says);
   if (settle !== undefined) await act(settle);
   view.rerender(drawn(1));
   const discard = screen.getByRole("button", { name: "Discard" });
@@ -277,23 +277,35 @@ test("Discard of a refused Resolve after the reader left the thread and came bac
   expect(screen.getByRole("button", { name: "Resolve" })).toHaveFocus();
 });
 
-test("Discard of a refused act whose thread could not be read again focuses the pane's scroller", async () => {
-  spyOn(api, "acceptComment").mockRejectedValueOnce(
-    new ApiError(409, { error: "The comment changed." })
-  );
-  const client = seeded(ANCHORED);
-  await discardAfterRevisit(client, ANCHORED, "Accept suggestion", async () => {
-    await expect(
-      client.fetchQuery({
-        ...commentQuery(ANCHORED.id),
-        queryFn: () => Promise.reject(new ApiError(503, { error: "down" })),
-        staleTime: 0,
-      })
-    ).rejects.toThrow();
-  });
-  expect(screen.queryByRole("button", { name: "Accept suggestion" })).toBeNull();
-  expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
-});
+test.each([
+  { act: "a refused act", place: "that act, which stays", refusal: { error: "The comment changed." } },
+  {
+    act: "an act that came after the decision",
+    place: "the pane's scroller",
+    refusal: { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" },
+  },
+])(
+  "Discard of $act whose thread could not be read again focuses $place",
+  async ({ refusal }) => {
+    spyOn(api, "acceptComment").mockRejectedValueOnce(new ApiError(409, refusal));
+    const client = seeded(ANCHORED);
+    await discardAfterRevisit(client, ANCHORED, "Accept suggestion", {
+      says: "code" in refusal ? DECIDED_WORDS : refusal.error,
+      settle: async () => {
+        await expect(
+          client.fetchQuery({
+            ...commentQuery(ANCHORED.id),
+            queryFn: () => Promise.reject(new ApiError(503, { error: "down" })),
+            staleTime: 0,
+          })
+        ).rejects.toThrow();
+      },
+    });
+    const accept = screen.queryByRole("button", { name: "Accept suggestion" });
+    if ("code" in refusal) expect(accept).toBeNull();
+    expect(accept ?? screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
+  }
+);
 
 function SwitchedActions({ root }: { readonly root: Comment }): ReactNode {
   const actions = useThreadActions(ISSUE, { kind: "comment", thread_id: root.id } as MyReplyRow);
@@ -565,7 +577,8 @@ for (const lands of [true, false]) {
     const resolve = spyOn(api, "resolveComment")
       .mockRejectedValueOnce(refusal)
       .mockReturnValue(answer.promise);
-    spyOn(api, "getComment").mockResolvedValue(threadOf(RESOLVED));
+    let stored = ROOT;
+    spyOn(api, "getComment").mockImplementation(async () => threadOf(stored));
     drawPane(client);
     await user.click(await screen.findByRole("button", { name: "Resolve" }));
     const retry = await screen.findByRole("button", { name: RETRY_RESOLVE });
@@ -578,8 +591,10 @@ for (const lands of [true, false]) {
     expect(held).toHaveAttribute("aria-disabled", "true");
     expect(screen.getByText("Saving…")).toHaveAttribute("role", "status");
     await act(async () => {
-      if (lands) answer.resolve(RESOLVED);
-      else answer.reject(refusal);
+      if (lands) {
+        stored = RESOLVED;
+        answer.resolve(RESOLVED);
+      } else answer.reject(refusal);
       await answer.promise.catch(() => {});
     });
     if (lands) {
