@@ -8,10 +8,15 @@ export type CallKind = "list" | "mail" | "receipt" | "refuse";
 export interface CallBound {
   readonly spentTo: Readonly<Partial<Record<CallKind, number>>>;
   readonly through: ReadonlySet<string>;
+  readonly furthest: ReadonlyMap<string, bigint>;
   readonly isTold?: true;
 }
 
-export const NEW_BOUND: CallBound = { spentTo: {}, through: new Set() };
+export const NEW_BOUND: CallBound = {
+  spentTo: {},
+  through: new Set(),
+  furthest: new Map(),
+};
 
 export function bounded(turn: Turn, kind: CallKind, call: (turn: Turn) => void): void {
   const next: Turn = { ...turn, acts: [], due: [] };
@@ -44,18 +49,29 @@ export function settle(turn: Turn, before: Session, event: SessionEvent): void {
     update(turn, { bound: NEW_BOUND });
     return;
   }
-  const { through } = turn.state.bound;
+  const { through, furthest } = turn.state.bound;
   const found = settled(before, turn.state, event).filter(({ what }) => !through.has(what));
   const own = event.kind === "answer" ? ownWishes(before, turn.state) : [];
   const paced = event.kind === "answer" ? pacedBy(before, event) : [];
-  for (const kind of new Set([...found.map((one) => one.kind), ...paced])) {
+  const reached = event.kind === "answer" ? reachedBy(before, event) : [];
+  const further = reached.filter(({ what, seq }) => seq > (furthest.get(what) ?? seq));
+  const settling = [...found, ...further.filter(({ isBare }) => isBare)].map(({ kind }) => kind);
+  for (const kind of new Set([...settling, ...paced])) {
     const spentTo = turn.state.bound.spentTo[kind];
     if (spentTo !== undefined) spend(turn, kind, spentTo - STEP_MS);
   }
-  if (found.length + own.length === 0) return;
-  const { bound } = turn.state;
-  const all = new Set([...through, ...found.map(({ what }) => what), ...own]);
-  update(turn, { bound: { ...bound, through: all } });
+  const first = reached.filter(({ what }) => !furthest.has(what));
+  if (found.length + own.length + further.length + first.length === 0) return;
+  update(turn, {
+    bound: {
+      ...turn.state.bound,
+      through: new Set([...through, ...found.map(({ what }) => what), ...own]),
+      furthest: new Map([
+        ...furthest,
+        ...[...first, ...further].map(({ what, seq }) => [what, seq] as const),
+      ]),
+    },
+  });
 }
 
 interface Settled {
@@ -63,7 +79,32 @@ interface Settled {
   readonly what: string;
 }
 
+interface Reached extends Settled {
+  readonly seq: bigint;
+  readonly isBare: boolean;
+}
+
 type Answer = Extract<SessionEvent, { kind: "answer" }>;
+
+function reachedBy(before: Session, { call, answer }: Answer): readonly Reached[] {
+  if (!("result" in answer) || !before.attempts.some((attempt) => attempt.call === call)) return [];
+  const { result } = answer;
+  if ("places" in result)
+    return [...result.places].map(([session, { seq }]) => ({
+      kind: "receipt",
+      what: `place ${result.mailbox_id} ${session}`,
+      seq,
+      isBare: true,
+    }));
+  if (!("copies" in result)) return [];
+  const isBare = result.more && result.copies.length === 0;
+  return [...result.through].map(([session, { seq }]) => ({
+    kind: "mail",
+    what: `page ${result.mailbox_id} ${session}`,
+    seq,
+    isBare,
+  }));
+}
 
 function pacedBy(before: Session, { call, answer }: Answer): readonly CallKind[] {
   if (!("refusal" in answer) || answer.refusal.retry_after_ms === undefined) return [];
