@@ -32,39 +32,34 @@ import (
 const testSettingsTaken = true
 
 type bootTestSettings struct {
-	BlockIndexTestWake       bool
-	ExtraLeaseCaller         string
-	MigrateTestRetryBudget   time.Duration
-	DeliveryShortHolds       bool
-	DeliveryStandbyReports   bool
-	SafeDeleteHooks          *safedeletehooks.Switches
-	CoverageStatementTimeout time.Duration
-	OIDCGiveUp               clock.Deadline
-	CreateStaged             bool
-	DeliveryCommit           string
-	GoingFrozenSearch        *core.GoingFrozenSearch
-	RoomFaults               roombus.FaultSettings
-	LargeTableBytes          int64
-	SmallIndexBuildBudget    time.Duration
-	ExtraMigrations          string
-	RetiredIndexes           []string
-}
-
-func testStoreOptions(boot bootConfig) []store.OpenOption {
-	var opts []store.OpenOption
-	if boot.SmallIndexBuildBudget > 0 {
-		opts = append(opts, store.WithIndexBuildBudget(boot.SmallIndexBuildBudget))
-	}
-	if boot.LargeTableBytes > 0 {
-		opts = append(opts, store.WithLargeTableBytes(boot.LargeTableBytes))
-	}
-	if boot.ExtraMigrations != "" {
-		opts = append(opts, store.WithExtraMigrations(os.DirFS(boot.ExtraMigrations)))
-	}
-	if len(boot.RetiredIndexes) > 0 {
-		opts = append(opts, store.WithRetiredIndexes(boot.RetiredIndexes...))
-	}
-	return opts
+	BlockIndexTestWake        bool
+	ExtraLeaseCaller          string
+	MigrateTestRetryBudget    time.Duration
+	DeliveryShortHolds        bool
+	DeliveryStandbyReports    bool
+	SafeDeleteHooks           *safedeletehooks.Switches
+	CoverageStatementTimeout  time.Duration
+	OIDCGiveUp                clock.Deadline
+	CreateStaged              bool
+	DeliveryCommit            string
+	GoingFrozenSearch         *core.GoingFrozenSearch
+	RoomFaults                roombus.FaultSettings
+	EmbedderOff               bool
+	PoolBudget                int
+	PoolIdle                  time.Duration
+	MigrateWaitOnce           bool
+	SearchIndexBackground     bool
+	ReconcileAtStart          bool
+	CIReconcileAtStart        bool
+	ArchitectureImportAtStart bool
+	MergeBotFast              bool
+	SearchFillShortHold       bool
+	ListenerRosterUncached    bool
+	IndexBuildJobOff          bool
+	LargeTableBytes           int64
+	SmallIndexBuildBudget     time.Duration
+	ExtraMigrations           string
+	RetiredIndexes            []string
 }
 
 var testSettingRows = []setting{

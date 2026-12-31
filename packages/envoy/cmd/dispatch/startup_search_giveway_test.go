@@ -38,7 +38,7 @@ func TestASmallSearchBuildThatGivesWayLeavesBackgroundWorkWithoutAFailure(t *tes
 	logtest.SetDefault(t, records)
 	done := make(chan bool, 1)
 	go func() {
-		done <- buildSearchIndexesWhereSmall(ctx, database, false, searchIndexLines{
+		done <- buildSearchIndexesWhereSmall(ctx, database, bootConfig{}, searchIndexLines{
 			built: "built", background: "background", deferred: "deferred", readFailed: "read failed", sizeFailed: "size failed", buildFailed: "build failed",
 		})
 	}()
