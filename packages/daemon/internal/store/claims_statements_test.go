@@ -347,6 +347,161 @@ func TestEveryStoreStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	}
 }
 
+type afterEachQuery struct {
+	*pgplan.Meter
+	after func(ctx context.Context, conn *pgx.Conn, sql string)
+}
+
+type afterEachQueryKey struct{}
+
+func (a afterEachQuery) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(a.Meter.TraceQueryStart(ctx, conn, data), afterEachQueryKey{}, data.SQL)
+}
+
+func (a afterEachQuery) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	a.Meter.TraceQueryEnd(ctx, conn, data)
+	if sql, ok := ctx.Value(afterEachQueryKey{}).(string); ok && data.Err == nil {
+		a.after(ctx, conn, sql)
+	}
+}
+
+// Autovacuum's vacuum of issues, which the fixture fills, can end between the meter's plan of a statement and that
+// statement's measured run, and PostgreSQL then plans the statement again inside the run. The test ends a vacuum of
+// issues at that point, and turns autovacuum off on issues so that no other vacuum of issues lands elsewhere in it.
+func TestTheClaimsIndexCheckMeasuresAgainARunThatAVacuumMadePlanAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dsn := migratedStoreTemplate.Clone(t, "legion_store_plan")
+	seedDatabase(t, dsn, pgplan.ClaimsFixture, planSeed, "alter table issues set (autovacuum_enabled = false)")
+	sealer, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgplan.Seal(t, sealer, "claims")
+	sealer.Close()
+	meter := pgplan.New(t, "claims")
+	vacuumed, measuredRuns := false, 0
+	st := meteredStore(t, dsn, afterEachQuery{Meter: meter, after: func(ctx context.Context, _ *pgx.Conn, sql string) {
+		custom := strings.HasPrefix(sql, "explain ") && strings.HasSuffix(sql, "_custom")
+		switch {
+		case custom && strings.HasPrefix(sql, "explain (analyze"):
+			measuredRuns++
+		case custom && !vacuumed:
+			vacuumed = true
+			other, err := pgxpool.New(ctx, dsn)
+			if err != nil {
+				t.Errorf("open the vacuum's connection: %v", err)
+				return
+			}
+			defer other.Close()
+			if _, err := other.Exec(ctx, "vacuum issues"); err != nil {
+				t.Errorf("vacuum issues: %v", err)
+			}
+		}
+	}})
+	if _, err := st.LeftPods(ctx, "legion", "legion", []string{"done"}); err != nil {
+		t.Fatal(err)
+	}
+	if !vacuumed {
+		t.Fatal("the meter sent no plan of a custom form, so nothing vacuumed issues")
+	}
+	statements := meter.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("LeftPods sent %d statements that read claims, want one", len(statements))
+	}
+	pgplan.Require(t, "internal/store Store.LeftPods 1", statements[0], "claims", byIssue(planProbed))
+	if measuredRuns != 2 {
+		t.Errorf("the meter ran the custom form's measured run %d times, want 2: one that the vacuum made plan again, then one of the plan that it cached",
+			measuredRuns)
+	}
+}
+
+// measureAfterAPlanDrop sends a statement that reads claims through send, on a fresh copy of template, and returns the
+// meter's measurement of its custom form with the number of measured runs that the meter sent for that form. With
+// drop, the connection drops its cached plans right after the meter's plan-only EXPLAIN of the custom form, so that
+// PostgreSQL plans the statement again in the first measured run.
+func measureAfterAPlanDrop(t *testing.T, template string, drop bool, send func(ctx context.Context, tx pgx.Tx) error) (pgplan.Measurement, int) {
+	t.Helper()
+	ctx := context.Background()
+	meter := pgplan.New(t, "claims")
+	dropped, measuredRuns := false, 0
+	st := meteredStore(t, pgplan.Copy(t, template), afterEachQuery{Meter: meter, after: func(ctx context.Context, conn *pgx.Conn, sql string) {
+		custom := strings.HasPrefix(sql, "explain ") && strings.HasSuffix(sql, "_custom")
+		switch {
+		case custom && strings.HasPrefix(sql, "explain (analyze"):
+			measuredRuns++
+		case custom && drop && !dropped:
+			dropped = true
+			if _, err := conn.Exec(ctx, "discard plans", pgx.QueryExecModeSimpleProtocol); err != nil {
+				t.Errorf("discard plans: %v", err)
+			}
+		}
+	}})
+	if err := Transact(ctx, st.pool, send); err != nil {
+		t.Fatal(err)
+	}
+	if drop && !dropped {
+		t.Fatal("the meter sent no plan of a custom form, so nothing dropped its plan")
+	}
+	statements := meter.Statements()
+	if len(statements) != 1 {
+		t.Fatalf("the call sent %d statements that read claims, want one", len(statements))
+	}
+	for _, measured := range statements[0].Measured {
+		if measured.Form == pgplan.Custom {
+			return measured, measuredRuns
+		}
+	}
+	t.Fatal("the meter measured no custom form of the statement")
+	return pgplan.Measurement{}, 0
+}
+
+// queueLeftIssues queues an issue suspension for each issue of a project that left the workflow done and holds claims.
+// It reads claims in a semi-join on c.issue = i.key, as Store.LeftPods' statement does, and planning it searches
+// claims_issue once. Its outbox rows set off no trigger.
+const queueLeftIssues = `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+select 'issue_suspend', i.key, jsonb_build_object('tree', i.tree, 'generation', 0, 'treeGeneration', 0), 0, now(), ''
+from issues i
+where i.project = $1 and i.key <> i.tree and i.phase = 'done' and i.status = any($2)
+	and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
+	and not exists (select 1 from outbox o where o.issue = i.key and o.kind = 'issue_suspend')`
+
+// A statement that writes and reads claims, planned again in its measured run, is measured again, and that run must
+// find the rows that the first run found, not the rows that the first run wrote: here, the first run's suspensions
+// would leave the next run no issue to read the claims of. The test compares the counts of a measurement whose plan
+// the connection dropped with those of one whose plan nothing dropped, each on its own copy of one template.
+// Autovacuum is off on the template's claims, issues and outbox, so that the two copies hold the same pages.
+func TestTheClaimsIndexCheckMeasuresAgainAWriteThatPlannedAgainOnTheRowsItFirstFound(t *testing.T) {
+	t.Parallel()
+	template := migratedStoreTemplate.Clone(t, "legion_store_plan_writes")
+	seedDatabase(t, template, pgplan.ClaimsFixture, planSeed, `alter table claims set (autovacuum_enabled = false);
+alter table issues set (autovacuum_enabled = false);
+alter table outbox set (autovacuum_enabled = false)`)
+	sealer, err := pgxpool.New(context.Background(), template)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgplan.Seal(t, sealer, "claims")
+	sealer.Close()
+	queue := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, queueLeftIssues, "legion", []string{"done"}, "legion")
+		return err
+	}
+	reused, reusedRuns := measureAfterAPlanDrop(t, template, false, queue)
+	again, againRuns := measureAfterAPlanDrop(t, template, true, queue)
+	if reusedRuns != 1 || againRuns != 2 {
+		t.Fatalf("the meter sent %d measured runs of the custom form with the plan that it cached, and %d after a drop of that plan; want 1, then 2: one that PostgreSQL planned again, then one of the plan that it cached",
+			reusedRuns, againRuns)
+	}
+	if reused.RowsRead == 0 {
+		t.Fatal("the measured run read no rows of claims, so its counts cannot show which rows it found")
+	}
+	if again.RowsRead != reused.RowsRead || again.HeapRowsFetched != reused.HeapRowsFetched {
+		t.Errorf("after a drop of its plan, the meter measured %d rows read and %d heap rows fetched of claims; want the %d and %d of the run whose plan it cached",
+			again.RowsRead, again.HeapRowsFetched, reused.RowsRead, reused.HeapRowsFetched)
+	}
+}
+
 func outOfWorkflow(status string) bool { return status == "done" }
 
 // retireSeed is a close of LEGION-7 that the boot retires into an issue suspension: its claims' turns are over, its
