@@ -1199,7 +1199,7 @@ async function expectApproves(
 ): Promise<void> {
   const approve = foot().getByRole("button", { name: "Approve" });
   await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
-  expect(foot().queryByText(/^You are reading version/)).toBeNull();
+  expect(foot().queryByText(/^You (are reading|read) version/)).toBeNull();
   await user.click(approve);
   await waitFor(() => expect(answerAsk.mock.calls).toHaveLength(1));
   expect(answerAsk.mock.calls[0]?.[1]).toEqual({
@@ -1389,7 +1389,7 @@ test("a document whose newest version is newer than the one the request names op
   }
 });
 
-test("a request over two documents holds Approve for the drawn document's version, and names that document", async () => {
+test("a document the reader read at the named version and then looked at an older version of holds nothing once the reader leaves it", async () => {
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   const { view } = renderApproval(decided(twoDocumentApproval()));
@@ -1409,6 +1409,96 @@ test("a request over two documents holds Approve for the drawn document's versio
     expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
     expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v4", "verification.md v2"]);
     await expectApproves(user, answerAsk, "2026-10-08T00:00:00Z");
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+function verificationAt(row: InboxRow, at: number, editedAt: string): InboxRow {
+  return {
+    ...row,
+    approval: row.approval && {
+      ...row.approval,
+      documents:
+        row.approval.documents?.map((document) =>
+          document.artifact_id === VERIFICATION.id ? { ...document, version: at } : document
+        ) ?? null,
+    },
+    edited_at: editedAt,
+  };
+}
+
+test("a document the reader read only at a version the request no longer names holds Approve until the named version is drawn", async () => {
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const row = decided(twoDocumentApproval());
+  const { rerender, view } = renderApproval(verificationAt(row, 1, "2026-10-08T00:00:00Z"));
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "verification.md v1" }));
+    expect(await screen.findByLabelText("Document version 1")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "spec.md v4" }));
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+
+    rerender(verificationAt(row, 2, MOVED_AT));
+
+    expect(await screen.findByRole("tab", { name: "verification.md v2" })).toBeInTheDocument();
+    await expectHeld(
+      user,
+      answerAsk,
+      "You read version 1 of verification.md. This request is for version 2."
+    );
+
+    await user.click(screen.getByRole("tab", { name: "verification.md v2" }));
+    expect(await screen.findByLabelText("Document version 2")).toBeInTheDocument();
+    await expectApproves(user, answerAsk, MOVED_AT);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a document the reader read at the named version holds Approve when the request moves it on, until the new version is drawn", async () => {
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const row = decided(twoDocumentApproval());
+  const { client, rerender, view } = renderApproval(row);
+
+  try {
+    await openVerification(user);
+    await moveSpecTo5(client, rerender, row);
+
+    expect(tabs().map((tab) => tab.textContent)).toEqual(["spec.md v5", "verification.md v2"]);
+    expect(screen.getByLabelText("Document version 2")).toBeInTheDocument();
+    await expectHeld(
+      user,
+      answerAsk,
+      "You read version 4 of spec.md. This request is for version 5."
+    );
+
+    await user.click(screen.getByRole("tab", { name: "spec.md v5" }));
+    expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
+    await expectApproves(user, answerAsk, MOVED_AT);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a document the reader never opened holds nothing when the request moves it on", async () => {
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const row = decided(twoDocumentApproval());
+  const { rerender, view } = renderApproval(row);
+
+  try {
+    expect(await screen.findByLabelText("Document version 4")).toBeInTheDocument();
+    rerender(verificationAt(row, 3, MOVED_AT));
+
+    expect(await screen.findByRole("tab", { name: "verification.md v3" })).toBeInTheDocument();
+    await expectApproves(user, answerAsk, MOVED_AT);
   } finally {
     view.unmount();
     answerAsk.mockRestore();

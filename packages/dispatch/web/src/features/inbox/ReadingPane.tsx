@@ -298,6 +298,7 @@ interface ShownDocument {
 
 interface DrawnDocument extends ShownDocument {
   readonly askId: string;
+  readonly opened: Readonly<Record<string, readonly number[]>>;
 }
 
 function namedVersion(
@@ -309,14 +310,20 @@ function namedVersion(
 
 function heldForVersion(
   documents: readonly RequestDocument[],
-  drawn: DrawnDocument | undefined,
-  name: string
+  drawn: DrawnDocument | undefined
 ): string | null {
   if (drawn === undefined) return null;
-  const named = namedVersion(documents, drawn.artifact.id);
-  return named === undefined || named === drawn.version
-    ? null
-    : `You are reading version ${drawn.version} of ${name}. This request is for version ${named}.`;
+  const reading = documents.find(({ document }) => document.artifact_id === drawn.artifact.id);
+  if (reading !== undefined && reading.document.version !== drawn.version) {
+    return `You are reading version ${drawn.version} of ${reading.document.name}. This request is for version ${reading.document.version}.`;
+  }
+  for (const { document } of documents) {
+    const read = drawn.opened[document.artifact_id];
+    if (read !== undefined && !read.includes(document.version)) {
+      return `You read version ${Math.max(...read)} of ${document.name}. This request is for version ${document.version}.`;
+    }
+  }
+  return null;
 }
 
 function latestApproval(reviews: readonly ArtifactReview[]): MarkedAgainst | undefined {
@@ -413,7 +420,15 @@ function ApprovalBody({
     (pickedBaseline === undefined || !pickedBaselineQuery.isPending);
   const pickLanded = pickReady && isText(pickedVersionQuery.data);
   if (pickLanded && (drawnHere?.artifact !== picked || drawnHere.version !== pickedVersion)) {
-    setDrawn({ artifact: picked, askId: ask.id, version: pickedVersion });
+    setDrawn({
+      artifact: picked,
+      askId: ask.id,
+      opened: {
+        ...drawnHere?.opened,
+        [picked.id]: [...new Set([...(drawnHere?.opened[picked.id] ?? []), pickedVersion])],
+      },
+      version: pickedVersion,
+    });
   }
   const shown: ShownDocument | undefined =
     drawnHere ??
@@ -508,7 +523,7 @@ function ApprovalBody({
   const nameOf = (id: string): string =>
     documents.find(({ document }) => document.artifact_id === id)?.document.name ?? approval.name;
   const shownName = nameOf(shownId);
-  const versionHold = heldForVersion(documents, drawnHere, shownName);
+  const versionHold = heldForVersion(documents, drawnHere);
   const pickedName = nameOf(pickedId);
   const head = columnHead({ ask, viewer });
 
