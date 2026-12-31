@@ -7,6 +7,8 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/ciphercontrol",
+        "//packages/envoy/cipherwire",
         "//packages/envoy/internal/redirects",
     ],
 )
