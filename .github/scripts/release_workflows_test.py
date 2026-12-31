@@ -36,7 +36,8 @@ CLI_TARGETS = {
     "darwin/amd64": "macos-15-intel",
     "darwin/arm64": "macos-15",
 }
-CLI_NPM = tuple(target.replace("/", "-").replace("-amd64", "-x64") for target in CLI_TARGETS)
+# The platform packages, as the publisher reads them: from release-version-args.json.
+CLI_NPM = tuple(json.loads((SCRIPTS.parent / "release-version-args.json").read_text())["legion_cli"]["npm"])
 CLI_PUBLISHED_SUMS = "".join(f"{'a' * 64}  legion-cli-{target.replace('/', '-')}.tar.gz\n" for target in CLI_TARGETS)
 ENVOY_PLUGINS = ("pi-envoy", "claude-envoy", "codex-envoy")
 IMAGE_DIGEST = "sha256:" + "9" * 64
@@ -45,6 +46,8 @@ POSTGRES_DIGEST = "sha256:" + hashlib.sha256(POSTGRES_INDEX.encode()).hexdigest(
 PROVIDER_VERSION = "7.36.0-infra8591.1"
 PROVIDER_IDENTITY = "f" * 64
 PROVIDER_TAG = f"envoy-infra-aws-v{PROVIDER_VERSION}"
+GITHUB_SERVER = "https://github.example.invalid"
+GITHUB_REPOSITORY = "example/project"
 WORKER_IMAGE = "ghcr.io/example/project-worker"
 DIST_IMAGE = "ghcr.io/example/project-dist"
 LISTENER_IMAGE = "example.invalid/listener"
@@ -76,6 +79,29 @@ def version_args(family):
 
 def workflow_on(document):
     return document.get("on", document.get(True, {}))
+
+
+@lru_cache(maxsize=None)
+def cli_signer():
+    """The workflow whose job attests the Legion CLI release files: the signer gh attestation verify sees."""
+    signers = {path.name for path in WORKFLOWS.glob("*.y*ml")
+               for job in (load_workflow(path.name).get("jobs") or {}).values()
+               for step in job.get("steps") or ()
+               if step.get("uses", "").startswith("actions/attest-build-provenance@")
+               and "/legion-cli-assets/" in (step.get("with") or {}).get("subject-path", "")}
+    assert len(signers) == 1, f"one workflow must attest the Legion CLI files, found {sorted(signers)}"
+    return signers.pop()
+
+
+def cli_attestation(workflow=None, ref=None, source_ref=None, runner="github-hosted"):
+    """An attestation of a Legion CLI release file, in the terms gh attestation verify matches. By default it is
+    the release's own: by the attesting workflow, on a GitHub-hosted runner, for a push to the branch that
+    release.yaml publishes from."""
+    [branch] = workflow_on(load_workflow("release.yaml"))["push"]["branches"]
+    ref = ref or f"refs/heads/{branch}"
+    repository = f"{GITHUB_SERVER}/{GITHUB_REPOSITORY}"
+    return {"repository": repository, "signer": f"{repository}/.github/workflows/{workflow or cli_signer()}@{ref}",
+            "issuer": "https://token.actions.githubusercontent.com", "source_ref": source_ref or ref, "runner": runner}
 
 
 def truthy(value):
@@ -617,18 +643,36 @@ case $program in
         if [[ $3 == oci://* ]]; then
           [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]]
         else
-          [[ $# = 12 && -f $3 && $4 = --repo && $5 = "$GITHUB_REPOSITORY" &&
-            $6 = --cert-identity && $7 = "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml@refs/heads/main" &&
-            $8 = --cert-oidc-issuer && $9 = https://token.actions.githubusercontent.com &&
-            ${10} = --source-ref && ${11} = refs/heads/main && ${12} = --deny-self-hosted-runners ]]
-          if [[ ${3##*/} = SHA256SUMS ]]; then
-            event cli-sums-attest "${3##*/}"
-            if [[ ${FIXTURE_CLI_SUMS_UNATTESTED:-false} = true ]]; then
-              echo 'no attestation for SHA256SUMS' >&2
-              exit 1
-            fi
-          else
-            event cli-attest "${3##*/}"
+          # As gh does: --repo holds the source repository; --cert-identity the signer, the workflow
+          # file and the ref it ran from, exactly (without it, any workflow of the repository);
+          # --cert-oidc-issuer the issuer (the Actions issuer by default); --source-ref the ref the run
+          # built; --deny-self-hosted-runners a GitHub-hosted runner. FIXTURE_CLI_ATTESTATIONS holds the
+          # attestations of each file by name, "*" for any other file.
+          subject=$3 repo='' identity='' issuer=https://token.actions.githubusercontent.com source_ref='' hosted=false
+          shift 3
+          while [ "$#" -gt 0 ]; do
+            if [ "$1" = --deny-self-hosted-runners ]; then hosted=true; shift; continue; fi
+            [ "$#" -ge 2 ] || exit 2
+            case $1 in
+              --repo) repo=$2 ;;
+              --cert-identity) identity=$2 ;;
+              --cert-oidc-issuer) issuer=$2 ;;
+              --source-ref) source_ref=$2 ;;
+              *) event unanswered "attestation verify $1"; exit 2 ;;
+            esac
+            shift 2
+          done
+          [[ -f $subject && -n $repo ]]
+          name=${subject##*/}
+          if [ "$name" = SHA256SUMS ]; then event cli-sums-attest "$name"; else event cli-attest "$name"; fi
+          if ! jq -e --arg name "$name" --arg repository "$GITHUB_SERVER_URL/$repo" --arg identity "$identity" \
+            --arg issuer "$issuer" --arg ref "$source_ref" --argjson hosted "$hosted" '
+            (.[$name] // .["*"] // []) | any(.[]; .repository == $repository and .issuer == $issuer and
+              (if $identity == "" then .signer | startswith($repository + "/") else .signer == $identity end) and
+              ($ref == "" or .source_ref == $ref) and (($hosted | not) or .runner == "github-hosted"))
+          ' <<< "$FIXTURE_CLI_ATTESTATIONS" > /dev/null; then
+            echo "no attestation for $name satisfies the policy" >&2
+            exit 1
           fi
         fi ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
@@ -885,7 +929,7 @@ class ReleaseWorld:
 
 def expected_effects(sha):
     return {
-        "legion_cli": [*(("npm", f"@sjawhar/legion-cli-{platform}", CLI_FAMILY[1]) for platform in CLI_NPM),
+        "legion_cli": [*(("npm", package, CLI_FAMILY[1]) for package in CLI_NPM),
                        ("release", "legion-cli-v88.9.10")],
         "pi_envoy": [("npm", "@sjawhar/pi-envoy", "33.4.5"), ("release", "pi-envoy-v33.4.5")],
         "pi_legion": [("npm", "@sjawhar/pi-legion", "44.5.6"), ("release", "pi-legion-v44.5.6")],
@@ -913,7 +957,7 @@ class WorkflowRun:
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
                  judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False, rollback_target="",
-                 missing_npm="", cli_previous=None, draft=False):
+                 missing_npm="", cli_previous=None, draft=False, cli_attestations=None):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -955,9 +999,10 @@ class WorkflowRun:
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
             "FIXTURE_MISSING_NPM": missing_npm,
             "FIXTURE_CLI_PUBLISHED_SUMS": CLI_PUBLISHED_SUMS,
+            "FIXTURE_CLI_ATTESTATIONS": json.dumps(cli_attestations or {"*": [cli_attestation()]}),
             "FIXTURE_JUDGE_FAILURE": judge_failure,
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
-            "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
+            "GITHUB_REPOSITORY": GITHUB_REPOSITORY, "GITHUB_SERVER_URL": GITHUB_SERVER,
             "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
             "GITHUB_WORKFLOW_SHA": self.sha,
             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
@@ -1081,6 +1126,7 @@ class WorkflowRun:
         readers = {"FIXTURE_PLANS": ("release-plan",), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",),
+                   "FIXTURE_CLI_ATTESTATIONS": ("attestation verify", "legion-cli-release image-assets"),
                    "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}

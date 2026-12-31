@@ -20,5 +20,8 @@ go_binary(
     name = "go",
     testonly = True,
     embed = [":shipfixture_lib"],
-    visibility = ["//packages/legion-cli:__pkg__"],
+    visibility = [
+        "//:__pkg__",
+        "//packages/legion-cli:__pkg__",
+    ],
 )

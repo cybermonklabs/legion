@@ -9,7 +9,7 @@ This package holds the launcher that the Envoy plugins carry and the guide; the 
 
 - The release list, `.github/legion-cli.json`: the commands under `binaries` and the GitHub-hosted runner of each target under `targets`.
   The root build graph declares the programs in `_RELEASE_PROGRAMS`, and a test compares those names with the release list.
-  Another check compares the built platform package names with the release planner's npm package declarations.
+  Another test runs `legion-cli-release build` over the listed targets and compares the names of the platform packages it builds with `legion_cli.npm` in `.github/release-version-args.json`, the names that the release planner and the publisher read.
 
 - `legion-cli-release build` produces one platform package and one archive for each target, and a `SHA256SUMS` file for all assets.
   The release builds them in `.github/workflows/release-legion-cli.yaml`, a job with no write scope, and runs both copies of each command on a native runner of its target before any publish step can use them.

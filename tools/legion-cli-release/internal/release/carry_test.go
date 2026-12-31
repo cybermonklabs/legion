@@ -338,68 +338,153 @@ func TestImageAssetsPlan(t *testing.T) {
 	}
 }
 
+// attestation is one attestation of a release file, in the terms gh attestation verify matches:
+// the source repository, the signer (the workflow file and the ref it ran from, the certificate's
+// identity), the OIDC issuer, the ref the run built and the kind of runner.
+type attestation struct{ repository, signer, issuer, sourceRef, runner string }
+
+const actionsIssuer = "https://token.actions.githubusercontent.com"
+
+// releaseAttestation is how a release run attests a file: worker-image.yaml, run on a
+// GitHub-hosted runner by a push to main of example/legion on server.
+func releaseAttestation(server string) attestation {
+	repository := server + "/example/legion"
+	return attestation{repository, repository + "/.github/workflows/worker-image.yaml@refs/heads/main", actionsIssuer, "refs/heads/main", "github-hosted"}
+}
+
+// verifyAttestation stands in for gh attestation verify FILE on server: it applies the policy
+// that the flags state to the file's attestations, as gh does, and fails when none satisfies it.
+// --repo holds the source repository; --cert-identity holds the signer exactly, and without it
+// any workflow of the repository signs; --cert-oidc-issuer defaults to the Actions issuer;
+// --source-ref holds the ref the run built; --deny-self-hosted-runners holds a GitHub-hosted runner.
+func verifyAttestation(t *testing.T, server string, records map[string][]attestation, args []string) error {
+	t.Helper()
+	if len(args) < 3 || args[0] != "attestation" || args[1] != "verify" {
+		t.Fatalf("unexpected gh arguments %q", args)
+	}
+	file := args[2]
+	if _, err := os.Stat(file); err != nil {
+		return err
+	}
+	repo, identity, issuer, sourceRef, hosted := "", "", actionsIssuer, "", false
+	for rest := args[3:]; len(rest) > 0; {
+		if rest[0] == "--deny-self-hosted-runners" {
+			hosted, rest = true, rest[1:]
+			continue
+		}
+		if len(rest) < 2 {
+			t.Fatalf("gh flag %s has no value", rest[0])
+		}
+		switch rest[0] {
+		case "--repo":
+			repo = rest[1]
+		case "--cert-identity":
+			identity = rest[1]
+		case "--cert-oidc-issuer":
+			issuer = rest[1]
+		case "--source-ref":
+			sourceRef = rest[1]
+		default:
+			t.Fatalf("the fake gh does not model the flag %s", rest[0])
+		}
+		rest = rest[2:]
+	}
+	if repo == "" {
+		return errors.New("gh attestation verify needs --repo")
+	}
+	repository := server + "/" + repo
+	for _, a := range records[filepath.Base(file)] {
+		signer := a.signer == identity || identity == "" && strings.HasPrefix(a.signer, repository+"/")
+		if a.repository == repository && signer && a.issuer == issuer && (sourceRef == "" || a.sourceRef == sourceRef) && (!hosted || a.runner == "github-hosted") {
+			return nil
+		}
+	}
+	return fmt.Errorf("no attestation of %s satisfies the policy", filepath.Base(file))
+}
+
 func TestImageAssetsAttestsEveryDownload(t *testing.T) {
-	for _, failure := range []string{"", "no attestation matched", "release not found", "no downloads"} {
-		t.Run(failure+" fixture", func(t *testing.T) {
+	files := []string{"sjawhar-legion-cli-linux-arm64-1.2.3.tgz", "sjawhar-legion-cli-linux-x64-1.2.3.tgz"}
+	for _, tc := range []struct {
+		name, server, failure, message string
+		// first changes the attestations of the first file the download gives.
+		first func(attestation) []attestation
+	}{
+		{name: "main signer"},
+		{name: "main signer on another server", server: "https://github.example"},
+		{name: "branch signer", message: "no attestation of " + files[0], first: func(a attestation) []attestation {
+			a.signer, a.sourceRef = strings.TrimSuffix(a.signer, "refs/heads/main")+"refs/heads/feature", "refs/heads/feature"
+			return []attestation{a}
+		}},
+		{name: "branch source", message: "no attestation of " + files[0], first: func(a attestation) []attestation {
+			a.sourceRef = "refs/heads/feature"
+			return []attestation{a}
+		}},
+		{name: "other workflow", message: "no attestation of " + files[0], first: func(a attestation) []attestation {
+			a.signer = strings.Replace(a.signer, "/worker-image.yaml@", "/ci.yaml@", 1)
+			return []attestation{a}
+		}},
+		{name: "self-hosted runner", message: "no attestation of " + files[0], first: func(a attestation) []attestation {
+			a.runner = "self-hosted"
+			return []attestation{a}
+		}},
+		{name: "unattested", message: "no attestation of " + files[0], first: func(attestation) []attestation { return nil }},
+		{name: "release not found", failure: "release not found", message: "release not found"},
+		{name: "no downloads", failure: "no downloads", message: "holds no Linux packages"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			repo, scratch := fixtureRepo(t, `{"alpha":`+alpha+`}`), t.TempDir()
 			dir, output := filepath.Join(scratch, "assets"), filepath.Join(scratch, "github-output")
 			t.Setenv("RELEASE_PLAN", plan("skipped", "1.2.3", fixtureSums()))
 			t.Setenv("GITHUB_OUTPUT", output)
 			t.Setenv("GITHUB_REPOSITORY", "example/legion")
-			t.Setenv("GITHUB_SERVER_URL", "")
-			host := "https://github.com"
-			if failure == "no attestation matched" {
-				host = "https://github.example"
-				t.Setenv("GITHUB_SERVER_URL", host)
+			t.Setenv("GITHUB_SERVER_URL", tc.server)
+			server := tc.server
+			if server == "" {
+				server = "https://github.com"
 			}
-			files := []string{"sjawhar-legion-cli-linux-arm64-1.2.3.tgz", "sjawhar-legion-cli-linux-x64-1.2.3.tgz"}
-			var calls [][]string
+			records := map[string][]attestation{}
+			for _, file := range files {
+				records[file] = []attestation{releaseAttestation(server)}
+			}
+			if tc.first != nil {
+				records[files[0]] = tc.first(releaseAttestation(server))
+			}
+			var verified []string
 			gh := fakeRunner(func(_ string, _ []string, name string, args ...string) ([]byte, error) {
 				same(t, name, "gh")
-				calls = append(calls, args)
 				switch args[0] {
 				case "release":
-					if failure == "release not found" {
-						return nil, errors.New(failure)
+					if tc.failure == "release not found" {
+						return nil, errors.New(tc.failure)
 					}
-					if failure != "no downloads" {
+					if tc.failure != "no downloads" {
 						for _, file := range files {
 							put(t, filepath.Join(dir, file), file)
 						}
 					}
+					return nil, nil
 				case "attestation":
-					if failure == "no attestation matched" {
-						return nil, errors.New(failure)
-					}
-				default:
-					t.Fatalf("unexpected gh arguments %q", args)
+					err := verifyAttestation(t, server, records, args)
+					verified = append(verified, filepath.Base(args[2]))
+					return nil, err
 				}
+				t.Fatalf("unexpected gh arguments %q", args)
 				return nil, nil
 			})
-			code, message := 0, failure
-			if failure != "" {
+			code := 0
+			if tc.message != "" {
 				code = 1
 			}
-			if failure == "no downloads" {
-				message = "holds no Linux packages"
-			}
-			runCommand(t, repo, gh, code, message, "image-assets", dir)
-			want := [][]string{{"release", "download", "legion-cli-v1.2.3", "--pattern", "sjawhar-legion-cli-linux-*-1.2.3.tgz", "--dir", dir}}
-			if failure != "release not found" && failure != "no downloads" {
-				for _, file := range files {
-					want = append(want, []string{"attestation", "verify", filepath.Join(dir, file), "--repo", "example/legion",
-						"--cert-identity", host + "/example/legion/.github/workflows/worker-image.yaml@refs/heads/main",
-						"--cert-oidc-issuer", "https://token.actions.githubusercontent.com", "--source-ref", "refs/heads/main", "--deny-self-hosted-runners"})
-					if failure != "" {
-						break
-					}
+			runCommand(t, repo, gh, code, tc.message, "image-assets", dir)
+			if tc.message != "" {
+				// The first refusal ends the command, and the image build is given no assets.
+				if tc.first != nil {
+					same(t, verified, files[:1])
 				}
-			}
-			same(t, calls, want)
-			if failure != "" {
 				absent(t, output)
 				return
 			}
+			same(t, verified, files)
 			same(t, get(t, filepath.Join(dir, "SHA256SUMS")), fixtureSums())
 			same(t, get(t, output), "build-contexts=legion-cli-assets="+dir+"\n")
 		})

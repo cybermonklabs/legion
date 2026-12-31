@@ -8,6 +8,7 @@ import yaml
 
 from release_workflows_test import (
     CLAUDE_GROUPS,
+    CLI_NPM,
     CLI_PUBLISHED_SUMS,
     CLI_TARGETS,
     ENVOY_PLUGINS,
@@ -19,6 +20,7 @@ from release_workflows_test import (
     WORKFLOWS,
     ReleaseWorkflowTestCase,
     WorkflowRun,
+    cli_attestation,
     oci_bytes,
     packed,
 )
@@ -105,7 +107,8 @@ class ReleaseWorkflowCliStatesTest(ReleaseWorkflowTestCase):
                     for _, package, *_ in run.ledger("npm"):
                         if package.rsplit("/", 1)[-1] in ENVOY_PLUGINS:
                             self.assertGreater(next(i for i, row in enumerate(rows) if row[:2] == ("npm", package)), released)
-                    self.assertEqual(sum(row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-") for row in rows[:released]), 4)
+                    self.assertCountEqual([row[1] for row in rows[:released] if row[0] == "npm" and row[1].startswith("@sjawhar/legion-cli-")],
+                                          CLI_NPM)
 
     def test_cli_carry_uses_only_a_resolved_public_release_on_skip(self):
         others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
@@ -148,19 +151,47 @@ class ReleaseWorkflowCliChecksTest(ReleaseWorkflowTestCase):
         world = self.world("unattested-sums")
         world.cli = ENVOY_PLUGINS
         world.set_release("legion-cli-v87.8.9")
-
-        def withhold_attestation(run):
-            run.base["FIXTURE_CLI_SUMS_UNATTESTED"] = "true"
-
         run = WorkflowRun("unattested-sums", world, workflow_name="dispatch-grant-backfill.yaml",
                           workflow_ref="example/project/.github/workflows/release.yaml@refs/heads/main",
-                          skipped=("legion_cli",), on_before_step={"plan_releases:plan": withhold_attestation})
+                          skipped=("legion_cli",), cli_attestations={"SHA256SUMS": [], "*": [cli_attestation()]})
         self.assertEqual(run.ledger("cli-sums"), [("cli-sums", "legion-cli-v87.8.9")])
         self.assertEqual(run.ledger("cli-sums-attest"), [("cli-sums-attest", "SHA256SUMS")])
         self.assertEqual(run.results["plan_releases"]["result"], "failure")
         self.assertIn("no attestation for SHA256SUMS", str(run.ledger("failure")))
         self.assertEqual(run.results["reserve_releases"]["result"], "skipped")
         self.assertEqual(run.ledger("reserve"), [])
+
+    def test_cli_image_takes_only_packages_the_release_attested(self):
+        # SHA256SUMS keeps the release's own attestation, so the plan resolves the release and each case
+        # reaches image-assets in both image jobs.
+        others = ("pi_legion", "pi_dispatch", *ENVOY_GROUPS, "infra", "nats", "postgres")
+        for name, attestation, published in (
+            ("release", cli_attestation(), True),
+            ("branch-signer", cli_attestation(ref="refs/heads/feature"), False),
+            ("branch-source", cli_attestation(source_ref="refs/heads/feature"), False),
+            ("other-workflow", cli_attestation(workflow="release-legion-cli.yaml"), False),
+            ("self-hosted", cli_attestation(runner="self-hosted"), False),
+        ):
+            with self.subTest(name=name):
+                world = self.world(f"image-{name}")
+                world.cli = ENVOY_PLUGINS
+                world.set_release("legion-cli-v87.8.9")
+                run = WorkflowRun(name, world, skipped=["legion_cli"],
+                                  cli_attestations={"SHA256SUMS": [cli_attestation()], "*": [attestation]})
+                run.assert_published(*others, "pi_envoy", *CLAUDE_GROUPS, *(("worker", *LEGION_GROUPS) if published else ()))
+                images = run.ledger("cli-image")
+                self.assertEqual(set(images), {("cli-image", "legion-cli-v87.8.9")})
+                refused = {row[1]: row[3] for row in run.ledger("failure") if row[2] == "legion_cli"}
+                for job in ("worker_image", "dist_build"):
+                    self.assertEqual(run.results[job]["result"], "success" if published else "failure", run.ledger("failure"))
+                    if published:
+                        self.assertNotIn(job, refused)
+                    else:
+                        self.assertIn("satisfies the policy", refused.get(job, ""), run.ledger("failure"))
+                for kind in ("worker-input", "dist-input"):
+                    self.assertEqual(len(run.ledger(kind)), 1 if published else 0)
+                if published:
+                    self.assertEqual(len(run.ledger("cli-attest")), 2 * len(images))
 
     def test_cli_build_failure_allows_plugins_that_carry_nothing_to_publish(self):
         world = self.world("partial-carry")

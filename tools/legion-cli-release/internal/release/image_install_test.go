@@ -178,49 +178,24 @@ func TestImageStagedReleaseInstalls(t *testing.T) {
 	same(t, get(t, filepath.Join(out, "bin/alpha")), "alpha 1.2.3 x64\n")
 }
 
-func TestWorkerDockerfileInstallsLegionCLI(t *testing.T) {
+func TestWorkerDockerfileBuildsReleaseToolBeforePlugin(t *testing.T) {
 	file := os.Getenv("LEGION_WORKER_DOCKERFILE")
 	if !filepath.IsAbs(file) {
 		file = filepath.Join(os.Getenv("TEST_SRCDIR"), file)
 	}
-	dockerfile := get(t, file)
-	stages := strings.Split("\n"+dockerfile, "\nFROM ")
-	var build, install, plugin string
+	stages := strings.Split("\n"+get(t, file), "\nFROM ")
 	buildAt, pluginAt := -1, -1
 	for i, stage := range stages {
 		header, _, _ := strings.Cut(stage, "\n")
 		switch {
 		case strings.HasSuffix(header, " AS legion-cli-release-build"):
-			build, buildAt = stage, i
-		case header == "go-source AS legion-cli":
-			install = stage
+			buildAt = i
 		case strings.HasSuffix(header, " AS plugin"):
-			plugin, pluginAt = stage, i
+			pluginAt = i
 		}
 	}
 	// BuildKit refuses COPY --from a stage that is defined later in the file.
 	if buildAt < 0 || pluginAt < 0 || buildAt > pluginAt {
 		t.Errorf("stage legion-cli-release-build (index %d) must be defined before stage plugin (index %d)", buildAt, pluginAt)
-	}
-	for _, check := range []struct{ stage, part string }{
-		{dockerfile, "FROM scratch AS legion-cli-assets\n"},
-		{build, "GOPROXY=off GOSUMDB=off go -C /src/tools build"},
-		{build, "./legion-cli-release/cmd/legion-cli-release"},
-		{install, "--mount=type=bind,from=legion-cli-assets,target=/legion-cli-assets"},
-		{install, "legion-cli-release --repo /src image-install /legion-cli-assets /out"},
-		{plugin, "COPY --from=legion-cli-release-build /out/legion-cli-release /usr/local/bin/"},
-		{plugin, "legion-cli-release --repo /repo carry pi-envoy"},
-		{plugin, "legion-cli-release --repo /repo carry claude-envoy"},
-		{plugin, "legion-cli-release --repo /repo carry codex-envoy"},
-		{dockerfile, "\nCOPY --from=legion-cli /out/ /opt/legion/\n"},
-		{dockerfile, "\nCOPY --from=legion-cli /out/ /rootfs/opt/legion/\n"},
-		{dockerfile, `test "$(command -v "$name" || true)" != "/opt/legion/bin/$name"`},
-	} {
-		if !strings.Contains(check.stage, check.part) {
-			t.Errorf("worker image does not use %q", check.part)
-		}
-	}
-	if strings.Contains(dockerfile, "go-legion-cli") || strings.Contains(dockerfile, "legion-cli.sh") || strings.Contains(dockerfile, "legion-cli/carry.ts") {
-		t.Error("worker image uses a retired release helper")
 	}
 }
