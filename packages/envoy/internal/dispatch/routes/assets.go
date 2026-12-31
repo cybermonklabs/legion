@@ -5,9 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"golang.org/x/sync/singleflight"
-
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 )
 
 const (
@@ -25,7 +24,7 @@ type AssetStore interface {
 
 type assetCache struct {
 	*bytelru.Cache[assetCacheKey, []byte]
-	reads singleflight.Group
+	reads connwait.Group
 }
 
 type assetCacheKey struct {

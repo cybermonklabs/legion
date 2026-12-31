@@ -37,6 +37,10 @@ Each maximum covers the calls that ended since that horizon's previous line, the
 A line comes before the write that its own observation starts, and other lines can come while that write runs: the first line after the write ends carries it.
 The maxima cover every caller of the process, so they do not prove which observation one request waited for.
 
+`db_wait_after_commit_ms` is the longest time that the request waited for one database connection after it had committed.
+[No limit](/legion/dispatch/server/database-limits/#how-long-a-request-waits-for-a-connection) ends such a wait, so a high value shows a full pool where no request is refused.
+A line without the field had no such wait.
+
 The line must never hold a token, a cookie, the raw query string, a request body or a response body: most tokens and the session cookie let their holder act as the caller, and a query or a body can quote private text.
 An issue list's line names only the query parameters that the lists take (`query_keys`): any other name in a query can be text that its caller wrote, as after an `&` that a search did not encode.
 

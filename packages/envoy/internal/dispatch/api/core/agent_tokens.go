@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // agentTokenUse is what follows the table in the statement of a token's last use, one text for the
@@ -176,7 +177,7 @@ func (s *Server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 			if token.ReadOnly {
 				recordUse = `update agent_read_tokens ` + agentTokenUse
 			}
-			if _, err := conn.Exec(ctx, recordUse, hash[:]); err != nil {
+			if _, err := conn.Exec(store.AsideFromRequest(ctx), recordUse, hash[:]); err != nil {
 				return identity.KeptToken{}, false, fmt.Errorf("record agent token use: %w", err)
 			}
 		}

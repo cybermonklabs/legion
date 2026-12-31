@@ -34,6 +34,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/legion/statetoken",

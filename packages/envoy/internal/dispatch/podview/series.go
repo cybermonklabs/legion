@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 type podSeries struct {
@@ -401,6 +403,7 @@ func (r *Reader) instantSamples(ctx context.Context, query string, at time.Time,
 		return nil, fmt.Errorf("build the series query: %w", err)
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	accesslog.NoteOutsideCall(ctx)
 	response, err := r.client.Do(request)
 	if err != nil {
 		return nil, fmt.Errorf("query the pods' series: %w", err)

@@ -53,7 +53,7 @@ func (d *DPoPProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jti, _, _, _,
 	}
 	defer cancel()
 	var recorded bool
-	err := d.pool.QueryRow(ctx, SpendStatement, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)
+	err := d.pool.QueryRow(store.AsideFromRequest(ctx), SpendStatement, jti, htu, exp.Add(jtiRetentionMargin), d.judgeAt).Scan(&recorded)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return true, nil
 	}

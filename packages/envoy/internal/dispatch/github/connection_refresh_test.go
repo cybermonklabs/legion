@@ -12,10 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/commitfaulttest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -159,6 +161,50 @@ func TestARefreshOutcomeEndsReleasesOrNeverAsks(t *testing.T) {
 		if claimed || tokens != (row.wantState == "connected" && row.prepare == "") {
 			t.Errorf("%s: tokens kept %t, claim held %t", name, tokens, claimed)
 		}
+	}
+}
+
+func TestARefreshIsRefusedAConnectionOnlyBeforeItAsksGitHub(t *testing.T) {
+	t.Parallel()
+	bounds := connwait.Bounds{First: 100 * time.Millisecond, Later: 400 * time.Millisecond}
+	database := storetest.WithConnectionWaits(t, storetest.Open(t), bounds, 3)
+	connections, c := expiredConnection(t, database)
+	provider := &heldProvider{arrived: make(chan struct{}, 2), release: make(chan struct{}), answer: rotatedPair}
+	type outcome struct {
+		next Connection
+		err  error
+	}
+	refresh := func() <-chan outcome {
+		done := make(chan outcome, 1)
+		go aborttest.Handle(t.Context(), func(ctx context.Context) {
+			next, err := connections.Refresh(ctx, c, provider)
+			done <- outcome{next, err}
+		})
+		return done
+	}
+	release := storetest.HoldConnections(t, database.Pool, 0)
+	before := testwait.Receive(t, "the refresh that gets no connection for its claim", refresh())
+	release()
+	if _, refused := connwait.Refused(before.err); !refused {
+		t.Errorf("a refresh with no connection for its claim ended with %v, want a refused wait", before.err)
+	}
+	if refreshes, _ := provider.seen(); len(refreshes) != 0 {
+		t.Fatalf("GitHub was asked %d times by a refresh that claimed nothing", len(refreshes))
+	}
+
+	done := refresh()
+	testwait.Receive(t, "GitHub to be asked", provider.arrived)
+	release = storetest.HoldConnections(t, database.Pool, 0)
+	close(provider.release)
+	select {
+	case early := <-done:
+		t.Fatalf("the refresh that GitHub answered ended with no connection to store the token: %+v, %v", early.next, early.err)
+	case <-time.After(4 * bounds.Later):
+	}
+	release()
+	after := testwait.Receive(t, "the refresh that waited to store its token", done)
+	if after.err != nil || after.next.State != "connected" || after.next.TokenGeneration != c.TokenGeneration+1 {
+		t.Errorf("the refresh that waited to store its token: %+v, %v, want connected at token generation %d", after.next, after.err, c.TokenGeneration+1)
 	}
 }
 

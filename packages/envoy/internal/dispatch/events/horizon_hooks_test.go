@@ -277,71 +277,44 @@ func TestHorizonCallersShareTheObservationACallerLeft(t *testing.T) {
 	}
 }
 
-func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsAnother(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	db, batches := holdingScriptedHorizonDB(nil, scriptedObservation{newest: 8, xid: 101, selfProves: true})
-	waiting := holdFirstConnection(db)
-	horizon := newHeldHorizon(db)
-	parked := make(chan struct{}, 1)
-	horizon.afterObservationParked = func() { parked <- struct{}{} }
-	leave := startLeaving(ctx, t, "the observe of the starter that left", func(ctx context.Context) error {
-		_, _, err := horizon.observe(ctx, 0, &ownRuns{})
-		return err
-	})
-	testwait.Receive(t, "the starter's observation to wait for a connection", waiting)
-	joined := make(chan observeAnswer, 1)
-	go observeInto(ctx, horizon, 0, joined)
-	testwait.Receive(t, "the other caller to park on the observation waiting for a connection", parked)
-	leave()
-	if got := testwait.Receive(t, "the observe of the caller that joined to return", joined); got.err != nil || got.number != 2 {
-		t.Fatalf("observe of a caller whose observation's starter left before it had a connection = observation %d, %v; want observation 2, which it started itself, and no error", got.number, got.err)
-	}
-	if got := batches.Load(); got != 1 {
-		t.Fatalf("sent %d batches, want 1: the second observation's, and none of the first, whose starter left before it had a connection", got)
-	}
-}
-
-func holdFirstConnection(db *scriptedHorizonDB) (waiting <-chan struct{}) {
-	held := make(chan struct{})
-	var acquires atomic.Int32
-	db.acquiring = func(ctx context.Context) error {
-		if acquires.Add(1) > 1 {
-			return nil
-		}
-		close(held)
-		<-ctx.Done()
-		return ctx.Err()
-	}
-	return held
-}
-
 func TestHorizonAStarterThatLeftTakesNoAnswerOfAnotherCaller(t *testing.T) {
 	t.Parallel()
 	for range 20 { // a starter that finds both its end and its observation's end picks either
 		db, _ := holdingScriptedHorizonDB(nil, scriptedObservation{newest: 8, xid: 101, selfProves: true})
-		waiting, held, released := holdFirstConnection(db), make(chan struct{}), make(chan struct{})
-		release := sync.OnceFunc(func() { close(released) })
-		t.Cleanup(release)
-		var starts atomic.Int32
-		horizon := newHeldHorizon(db)
-		horizon.afterObservationStarted = func() {
-			if starts.Add(1) == 1 {
-				close(held)
-				<-released
+		connected := make(chan struct{})
+		db.acquiring = func(ctx context.Context) error {
+			select {
+			case <-connected:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
 		}
+		started, released, parked := make(chan *horizonFlight, 1), make(chan struct{}), make(chan struct{}, 1)
+		release := sync.OnceFunc(func() { close(released) })
+		t.Cleanup(release)
+		horizon := newHeldHorizon(db)
+		horizon.afterObservationStarted = func() {
+			horizon.mu.Lock()
+			flight := horizon.inFlight
+			horizon.mu.Unlock()
+			started <- flight
+			<-released
+		}
+		horizon.afterObservationParked = func() { parked <- struct{}{} }
 		leaving, leave := context.WithCancel(t.Context())
 		left, other := make(chan observeAnswer, 1), make(chan observeAnswer, 1)
 		go observeInto(leaving, horizon, 0, left)
-		testwait.Receive(t, "the starter to have started its observation", held)
-		testwait.Receive(t, "the starter's observation to wait for a connection", waiting)
+		flight := testwait.Receive(t, "the starter to have started its observation", started)
 		leave()
 		go observeInto(t.Context(), horizon, 0, other)
+		testwait.Receive(t, "the other caller to wait for the starter's observation", parked)
+		close(connected)
 		got := testwait.Receive(t, "the other caller's observe to return", other)
+		testwait.Receive(t, "the observation to finish", flight.finished)
 		release()
-		if got.err != nil {
-			t.Fatalf("observe of the other caller = %v, want its own observation's answer", got.err)
+		if got.err != nil || got.number != flight.number {
+			t.Fatalf("observe of the other caller = observation %d, %v; want observation %d, which it waited for", got.number, got.err, flight.number)
 		}
 		if got := testwait.Receive(t, "the starter's observe to return", left); !errors.Is(got.err, context.Canceled) {
 			t.Fatalf("observe of a starter that left = observation %d, %v; want its own cancellation", got.number, got.err)

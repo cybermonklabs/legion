@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/connwait"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -222,7 +223,7 @@ type meaningQueue struct {
 	clock        clock.Clock
 	identity     string
 
-	cancels []context.CancelFunc
+	cancels []context.CancelCauseFunc
 	wait    duty.Work
 
 	helpersHeld atomic.Int64
@@ -285,7 +286,7 @@ func (s *Server) meaningHelperMarks(ctx context.Context, parameters SearchParame
 		if err != nil {
 			break
 		}
-		marks = append(marks, mark)
+		marks = append(marks, connwait.Apart(mark))
 	}
 	return marks
 }
@@ -310,7 +311,7 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 	q.opening = len(marks)
 	q.mu.Unlock()
 	for _, mark := range marks {
-		ctx, cancel := context.WithCancel(mark)
+		ctx, cancel := context.WithCancelCause(mark)
 		q.cancels = append(q.cancels, cancel)
 		q.wait.Go(func() { q.helper(ctx, snapshot, embedding) })
 	}
@@ -318,7 +319,7 @@ func (q *meaningQueue) startHelpers(marks []context.Context, snapshot string, em
 
 func (q *meaningQueue) stop() {
 	for _, cancel := range q.cancels {
-		cancel()
+		cancel(store.ErrStopped)
 	}
 	q.mu.Lock()
 	q.fatal = cmp.Or(q.fatal, errMeaningQueueStopped)
