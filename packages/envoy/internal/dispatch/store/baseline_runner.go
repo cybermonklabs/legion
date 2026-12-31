@@ -38,9 +38,7 @@ func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locki
 				return fmt.Errorf("read the tables the baseline rewrote: %w", err)
 			}
 			rewritten, recorded = tables, versions
-			if s.inBaseline != nil {
-				return s.inBaseline(ctx)
-			}
+			s.afterBaselineRecord(ctx)
 			return nil
 		})
 	})

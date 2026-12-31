@@ -110,11 +110,11 @@ func closedWithin(paragraph ast.Node, source []byte) bool {
 }
 
 func DisplayJSONWithout(markdown string, mode DisplayMode, hidden []int) json.RawMessage {
-	if len(hidden) == 0 {
-		return DisplayJSON(markdown, mode)
-	}
 	if markdown == "" {
 		return nil
+	}
+	if len(hidden) == 0 {
+		return DisplayJSONOf(TextSum(markdown), markdown, mode)
 	}
 	read := hidingRead{hidden: hidden}
 	tree, err := json.Marshal(displayModeSteps(readForDisplay(markdown, mode, &read), mode).toDisplayJSON())
