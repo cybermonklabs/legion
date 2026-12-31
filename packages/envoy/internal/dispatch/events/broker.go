@@ -213,8 +213,8 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 	storedOpenedEventID := `null::bigint`
 	if takesOpenedEventID {
 		args = append(args, refreshed.ID)
-		storedPayload = `jsonb_set(` + storedPayload + `, '{opened_event_id}', to_jsonb((select min(o.id) from events o
-			where o.type in ` + openedEventTypes + ` and o.payload->>'id' = $` + strconv.Itoa(len(args)) + `)))`
+		storedPayload = `jsonb_set_lax(` + storedPayload + `, '{opened_event_id}', to_jsonb((select min(o.id) from events o
+			where o.type in ` + openedEventTypes + ` and o.payload->>'id' = $` + strconv.Itoa(len(args)) + `)), true, 'return_target')`
 		storedOpenedEventID = `(payload->>'opened_event_id')::bigint`
 	}
 	storedRankRevision := `null::bigint`

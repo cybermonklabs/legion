@@ -148,7 +148,9 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	}
 	defer tx.Rollback(ctx)
 	broker := NewBroker()
-	var event, after, refreshed model.Event
+	unopened := opened
+	unopened.ID = "6f9619ff-8b86-4d11-b42d-00c04fc964fe"
+	var event, after, refreshed, refreshedUnopened model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		if err := broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.opened", Actor: alice, Payload: opened}, func(written model.Event) { event = written }); err != nil {
 			return err
@@ -156,7 +158,10 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 		if err := broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "test.after", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { after = written }); err != nil {
 			return err
 		}
-		return broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.anchor_refreshed", Actor: alice, Payload: opened}, func(written model.Event) { refreshed = written })
+		if err := broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.anchor_refreshed", Actor: alice, Payload: opened}, func(written model.Event) { refreshed = written }); err != nil {
+			return err
+		}
+		return broker.QueueAppend(b, model.Event{IssueKey: new("DA-1"), Type: "ask.anchor_refreshed", Actor: alice, Payload: unopened}, func(written model.Event) { refreshedUnopened = written })
 	}); err != nil {
 		t.Fatalf("append the ask's event: %v", err)
 	}
@@ -211,6 +216,16 @@ func TestDerivedAskOpenedPayloadEqualsTheEncodedPayloadWithItsEventID(t *testing
 	refreshedPayload, ok := refreshed.Payload.(model.AskEventPayload)
 	if !ok || refreshedPayload.OpenedEventID == nil || *refreshedPayload.OpenedEventID != event.ID {
 		t.Errorf("the appended ask.anchor_refreshed carries payload %#v, want the ask's payload naming its ask.opened event's id %d", refreshed.Payload, event.ID)
+	}
+	encodedUnopened, err := json.Marshal(unopened)
+	if err != nil {
+		t.Fatalf("encode the payload of the ask with no ask.opened event: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select payload = $2::jsonb from events where id = $1`, refreshedUnopened.ID, string(encodedUnopened)).Scan(&equal); err != nil {
+		t.Fatalf("read the stored ask.anchor_refreshed payload of the ask with no ask.opened event: %v", err)
+	}
+	if carried, ok := refreshedUnopened.Payload.(model.AskEventPayload); !equal || !ok || carried.OpenedEventID != nil {
+		t.Errorf("the ask.anchor_refreshed of an ask with no ask.opened event: stored as given %t, carries %#v; want its payload with no opened_event_id", equal, refreshedUnopened.Payload)
 	}
 }
 
