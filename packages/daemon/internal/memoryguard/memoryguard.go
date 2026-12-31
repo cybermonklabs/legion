@@ -386,7 +386,7 @@ func newKillWriter(logf func(format string, args ...any), sink func(Kill)) killW
 func (w *killWriter) writeKill(k Kill, shmem uint64, report bool) {
 	w.sequence++
 	k.Guard, k.Sequence = w.id, w.sequence
-	w.logf(endedLine, k.PID, roleName(k.Role), k.SizeBytes, k.ReadingBytes, k.CounterBytes, shmem, k.LimitBytes, k.Rule, k.Sizes, k.LessParent,
+	w.logf(endedLine, k.PID, roleName(k.Role), k.SizeBytes, k.ReadingBytes+1, k.CounterBytes, shmem, k.LimitBytes, k.Rule, k.Sizes, k.LessParent,
 		cmp.Or(k.NewRead, "-"), cmp.Or(k.WarmUp, "-"), cmp.Or(k.First, "-"), k.Executable)
 	if report && w.sink != nil {
 		w.sink(k)
