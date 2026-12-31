@@ -442,10 +442,25 @@ func cloneKeyFillRows(ctx context.Context, tx pgx.Tx, clone keyFillClone, first,
 		changes = append(changes, QuoteLiteral(column)+", "+clone.row[column])
 	}
 	table := pgx.Identifier{"public", clone.relation}.Sanitize()
-	tag, err := tx.Exec(ctx, `insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
-		select `+strings.Join(copied, ", ")+` from (select to_jsonb(t) as value from `+table+` t limit 1) original,
+	original := `(select to_jsonb(t) as value from ` + table + ` t limit 1) original`
+	base := `null::` + table
+	patch := `jsonb_build_object(` + strings.Join(changes, ", ") + `)`
+	var withSeed string
+	if first < last {
+		// Decode the copied columns once. A materialized seed keeps the
+		// original JSON round trip for columns absent from each row's patch.
+		withSeed = `with seed_row as materialized (
+			select value, jsonb_populate_record(` + base + `, value) as seed from ` + original + `
+		) `
+		original, base = `seed_row original`, `original.seed`
+	} else {
+		// The plan proof also uses this statement to measure one insert.
+		patch = `original.value || ` + patch
+	}
+	tag, err := tx.Exec(ctx, withSeed+`insert into `+table+` (`+strings.Join(columns, ", ")+`) overriding system value
+		select `+strings.Join(copied, ", ")+` from `+original+`,
 		generate_series($1::int, $2::int) n,
-		lateral jsonb_populate_record(null::`+table+`, original.value || jsonb_build_object(`+strings.Join(changes, ", ")+`)) copy`, first, last)
+		lateral jsonb_populate_record(`+base+`, `+patch+`) copy`, first, last)
 	if err != nil {
 		return fmt.Errorf("copy a stored row of %s: %w", clone.relation, err)
 	}
