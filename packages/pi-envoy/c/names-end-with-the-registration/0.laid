@@ -10455,11 +10455,13 @@ function installSessionLifecycle(
     const parent = vars.parentTopicRelay;
     vars.parentTopicRelay = undefined;
     if (parent !== undefined) {
-      await parent.unsubscribe(subagentTopicTarget, undefined).catch((error: unknown) =>
-        scrubbedHostLogger.warn("envoy: could not unregister a stopped subagent's topics", {
-          error: messageFor(error),
-        })
-      );
+      await parent
+        .unsubscribe(subagentTopicTarget, [...subagentTopicTarget.topics.keys()])
+        .catch((error: unknown) =>
+          scrubbedHostLogger.warn("envoy: could not unregister a stopped subagent's topics", {
+            error: messageFor(error),
+          })
+        );
       await parent.detachDirect(subagentTopicTarget, vars.subagentID).catch((error: unknown) =>
         scrubbedHostLogger.warn("envoy: could not release a stopped subagent's reply address", {
           error: messageFor(error),
