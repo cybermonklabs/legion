@@ -160,3 +160,58 @@ func TestAnIssueSuspensionWaitsForAnOpenRetroAfterItsCheckCloses(t *testing.T) {
 		})
 	}
 }
+
+// The order: the old root's close queues the suspension of its unfinished child's Sandbox, which waits for the
+// child's last turn; while that turn runs, the root's linger closes and its hand-over of the child is written (or not,
+// or the child closes too); then the turn ends and the suspension is asked again.
+func TestALateSuspensionOfTheOldRootsCloseKeepsTheSandboxOfAChildWhoseHandOverStands(t *testing.T) {
+	t.Parallel()
+	const handOver = `insert into handovers (issue, tree, linger_generation) values ('LEGION-209', 'LEGION-208', 1)`
+	for _, tc := range []struct {
+		name    string
+		changes []string
+		wantAct bool
+	}{
+		{name: "the child's hand-over stands: the Sandbox stays for the child's own tree", changes: []string{handOver}},
+		{name: "no hand-over: the close deletes the Sandbox, as an earlier end of the turn would", wantAct: true},
+		{name: "the child closed after its hand-over: the close deletes the Sandbox nobody needs", wantAct: true,
+			changes: []string{handOver, `update issues set phase = 'done', status = 'done' where key = 'LEGION-209'`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := migratedStore(t)
+			ctx := context.Background()
+			openLingeringTree(t, st)
+			putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Project: "LEGION", Title: "unfinished child",
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1})
+			token, err := claim.NewToken("legion", childIssue, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			put := func(state supervise.ClaimState) {
+				t.Helper()
+				if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: childIssue,
+					Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: state}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			closing := IssueClose{Issue: childIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
+
+			put(supervise.StateWorking)
+			act, err := st.IssueSuspension(ctx, "legion", closing, record.OutOfWorkflow)
+			if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), "stored claim") || act {
+				t.Fatalf("the suspension during the child's last turn = %t, %v; want it to wait for that turn", act, err)
+			}
+			for _, change := range tc.changes {
+				if _, err := st.Pool().Exec(ctx, change); err != nil {
+					t.Fatal(err)
+				}
+			}
+			put(supervise.StateQueued)
+			act, err = st.IssueSuspension(ctx, "legion", closing, record.OutOfWorkflow)
+			if err != nil || act != tc.wantAct {
+				t.Fatalf("the suspension after the child's last turn = %t, %v; want act %t", act, err, tc.wantAct)
+			}
+		})
+	}
+}
