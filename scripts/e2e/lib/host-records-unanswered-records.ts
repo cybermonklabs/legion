@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { closeSync, openSync, readFileSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { Relay } from "./host-records-relay-wire";
 import { type Json, record, until } from "./host-records-runtime";
@@ -8,29 +17,40 @@ import { type Json, record, until } from "./host-records-runtime";
 const TOLD_AFTER_MS = 60_000;
 const QUIET_MS = 75_000;
 const STAYS_MS = 20_000;
-const BEGAN = "Envoy cannot use this session's message records";
-const ENDED = "Envoy can use this session's message records again";
+/** A save on a slow disk ends within this time after its last write. */
+const SAVED_AFTER_MS = 5_000;
+export const BEGAN = "Envoy cannot use this session's message records";
+export const ENDED = "Envoy can use this session's message records again";
 
 interface Mail {
   readonly words: string;
   readonly delivery: Json;
 }
 
+/** A running session of one host, whose records the schedule takes away and gives back. */
 export interface RecordsHost {
   readonly relay: Relay;
   readonly id: string;
   readonly dir: string;
   readonly recordsFile: string;
   readonly tag: (label: string) => string;
+  /** Sends a message, and waits until the conversation shows it and its delivery is settled. */
   readonly handle: (label: string) => Promise<Mail>;
+  /** The text of each row that the conversation shows the agent, in order. */
   readonly rows: () => Promise<readonly string[]>;
+  /** The notices that the host has queued for the agent. */
   readonly queued: () => string | Promise<string>;
+  /** Brings the agent to the point where it reads the queued notices. */
   readonly agentReads: () => Promise<void>;
+  /** How often the host has asked its records to do `operation`. */
   readonly asked: (operation: "read" | "append") => Promise<number>;
+  /** Makes each `operation` of the records fail, or everything work again, also while the host is stopped. */
   readonly silence: (operation: "read" | "append" | undefined) => void;
+  /** Asks the agent to follow `topic`, and does not wait for the end of that turn. */
   readonly askToFollow: (topic: string) => Promise<unknown>;
   readonly follows: (topic: string) => Promise<boolean>;
   readonly stop: () => Promise<void>;
+  /** Starts the session again, and does not wait for its registration. */
   readonly start: () => Promise<void>;
   readonly capture: (label: string) => Promise<void>;
 }
@@ -40,7 +60,8 @@ interface Withheld {
   readonly giveBack: () => void;
 }
 
-type Withhold = (session: RecordsHost, old: Mail) => Withheld;
+/** Takes the records away from the session that has handled `old`. */
+type Withhold = (session: RecordsHost, old: Mail) => Withheld | Promise<Withheld>;
 
 const silent: Withhold = (session) => {
   session.silence("read");
@@ -59,7 +80,11 @@ function writeByte(file: string, at: number, byte: string): void {
   }
 }
 
-const damaged: Withhold = ({ recordsFile }, { delivery }) => {
+/** Damages the file only once no save is under way: the end of a save would hide the damage from the host. */
+export const damaged: Withhold = async ({ recordsFile }, { delivery }) => {
+  await until("the last save of the records to end", async () =>
+    Date.now() - statSync(recordsFile).mtimeMs > SAVED_AFTER_MS ? true : undefined
+  );
   const { event_id: eventId } = JSON.parse(delivery.data);
   const lines = readFileSync(recordsFile, "utf8").split("\n");
   const index = lines.findIndex(
@@ -160,6 +185,7 @@ async function allShown(session: RecordsHost, waiting: readonly string[]): Promi
   );
 }
 
+/** The agent follows a topic while no save works, so the records are asked and refuse, and no message waits. */
 async function withNoneWaiting(session: RecordsHost, old: Mail): Promise<void> {
   const topic = `notifications.team.host-records-quiet-${randomUUID()}`;
   const from = await session.asked("append");
@@ -201,7 +227,7 @@ export async function withSomeWaiting(
   const waiting = ["first", "second"].map((each) => session.tag(`${step}-${each}`));
   const past = await notices(session, ENDED);
   if (isStart) await session.stop();
-  const withheld = withhold(session, old);
+  const withheld = await withhold(session, old);
   const sent = Date.now();
   for (const words of waiting) {
     await relay.publish(session.id, words);
@@ -233,6 +259,7 @@ export async function withSomeWaiting(
   await session.capture(`${step}-answered`);
 }
 
+/** The records of a session give no answer: with no message waiting, with two waiting, and at a start. */
 export async function silentRecords(session: RecordsHost): Promise<void> {
   const old = await session.handle("before");
   await withNoneWaiting(session, old);
@@ -240,8 +267,61 @@ export async function silentRecords(session: RecordsHost): Promise<void> {
   await withSomeWaiting(session, silent, old, true);
 }
 
+/** The record of a handled message is damaged and then whole again: with two messages waiting, and at a start. */
 export async function damagedRecords(session: RecordsHost): Promise<void> {
   const old = await session.handle("before");
   await withSomeWaiting(session, damaged, old, false);
   await withSomeWaiting(session, damaged, old, true);
+}
+
+/** The agent follows the notice of a damaged record file: it removes the named file while the session runs, and restarts the session. */
+export async function removedRecords(session: RecordsHost): Promise<void> {
+  const { recordsFile, relay } = session;
+  const old = await session.handle("before");
+  const waiting = ["first", "second"].map((each) => session.tag(`removed-${each}`));
+  const withheld = await damaged(session, old);
+  const since = Date.now();
+  const deliveries: Json[] = [];
+  for (const words of waiting) {
+    await relay.publish(session.id, words);
+    deliveries.push(await relay.delivery(session.id, words));
+  }
+  const toldAfterMs = await toldOnce(session, withheld, since, old, waiting);
+  const notice = (await session.rows()).find((text) => text.includes(BEGAN));
+  const named = notice?.match(/\((\/[^)]+)\)/)?.[1];
+  assert(named !== undefined, "The notice names no file to remove");
+  assert.equal(realpathSync(named), realpathSync(recordsFile), "The notice names another file");
+  rmSync(named);
+  const copy = await relay.redeliver(old.delivery);
+  await Bun.sleep(STAYS_MS);
+  relay.assertHeld(copy);
+  await nothingShown(session, old, waiting);
+  await session.capture("removed-while-running");
+  await session.stop();
+  const isGone = !existsSync(recordsFile);
+  await session.start();
+  await allShown(session, waiting);
+  for (const delivery of [old.delivery, ...deliveries]) await relay.done(await relay.redeliver(delivery));
+  await session.handle("removed-after");
+  await session.agentReads();
+  const rows = await session.rows();
+  record(join(session.dir, "removed-records.jsonl"), {
+    at: Date.now(),
+    toldAfterMs,
+    isGone,
+    began: holding(rows, BEGAN),
+    ended: holding(rows, ENDED),
+    records: readFileSync(recordsFile, "utf8").split("\n").length - 1,
+  });
+  assert(isGone, "The running session wrote its removed record file again before the restart");
+  assert.deepEqual(
+    {
+      old: holding(rows, old.words),
+      waiting: waiting.map((words) => holding(rows, words)),
+      began: holding(rows, BEGAN),
+    },
+    { old: 1, waiting: [1, 1], began: 1 },
+    "After the restart, the conversation does not hold each message and the notice once"
+  );
+  await session.capture("made-again");
 }
