@@ -1432,7 +1432,7 @@ func TestTheRelayCountsEveryOrderOfTwoCopiesUnderOneFrameAsTheOracleDoes(t *test
 	}
 	scope := twoCopiesUnderOneFrameScope()
 	scope.extras, scope.breaks, scope.forgets = 1, 1, []orderEventKind{orderRestartAtFloor, orderRestartPastFloor}
-	checkOrderScope(t, scope, 34_400)
+	checkOrderScope(t, scope, 34_340)
 }
 
 // Two copies under separate frames must match the oracle after each step.
@@ -1693,7 +1693,7 @@ func TestTheRelayCountsEveryOrderOfAClientThatChangesAfterAProbeAsTheOracleDoes(
 		checkOrderPart(t)
 		return
 	}
-	checkOrderScope(t, replacedClient(probeLayouts()[:1], orderWithheldAnswers[:1]), 12_800)
+	checkOrderScope(t, replacedClient(probeLayouts()[:1], orderWithheldAnswers[:1]), 12_650)
 }
 
 func probeLayouts() [][]orderCopy {

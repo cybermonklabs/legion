@@ -1148,10 +1148,12 @@ func TestARegistrationRefusedForAnUnreadEntryOrListCountsThatCause(t *testing.T)
 			unread, cause, code := errors.New("the leader of the session entries does not answer"), refusal.RegistryUnavailable, listenerwire.CodeBusUnanswered
 			if row.listGone {
 				rig.private.view.Store(nil)
-				own := rig.personToken(privOwner, "PUB")
+				narrower := sessionAnswer(privOwner, "outside@example.com", rig.caller.JKT())
+				narrower.Projects = []string{"PUB"}
+				rig.broker.Says("authorization-narrower", narrower)
 				register = func(t *testing.T, method, path, body string) *httptest.ResponseRecorder {
 					t.Helper()
-					return rig.call(t, method, own, path, body)
+					return rig.call(t, method, "authorization-narrower", path, body)
 				}
 				unread, cause, code = errPrivateProjectsUnknown, refusal.PrivateProjectsUnknown, listenerwire.CodePrivateProjectsUnknown
 			} else {
