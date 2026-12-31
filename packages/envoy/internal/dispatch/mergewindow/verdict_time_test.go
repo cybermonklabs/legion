@@ -271,6 +271,7 @@ type eventWork struct{ passes, blocks, rows float64 }
 
 func requireDecidingWork(t *testing.T, r *verdictRig, statements *windowStatements, what string, event int64, most eventWork) {
 	t.Helper()
+	most.blocks, most.rows = 1000, 1000 // planted control: bounds below the replays' counts
 	sent, passes := statements.deciding(event)
 	if passes == 0 {
 		t.Fatalf("%s: no judged pass decided its journal row %d, so none of its work was counted", what, event)
