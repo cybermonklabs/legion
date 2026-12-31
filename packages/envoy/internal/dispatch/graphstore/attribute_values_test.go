@@ -25,8 +25,8 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		misspelledVisibility = "public"
 	)
 
-	if want := []string{"live", "gone", "proposed", "settled", "overtaken"}; !slices.Equal(NodeStates(), want) {
-		t.Fatalf("NodeStates() = %v, want %v", NodeStates(), want)
+	if want := []string{"live", "gone", "proposed", "settled", "overtaken"}; !slices.Equal(nodeStates[:], want) {
+		t.Fatalf("nodeStates = %v, want %v", nodeStates, want)
 	}
 
 	misstated := func(node Node) Node {
@@ -135,7 +135,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 		requireValueRefused(t, err, AttributeVisibility, misspelledVisibility)
 	})
 
-	for _, state := range NodeStates() {
+	for _, state := range nodeStates {
 		t.Run("a node written "+state, func(t *testing.T) {
 			node := IssueNode("STATE-"+state, "CORE", who, at)
 			node.State = state
@@ -144,7 +144,7 @@ func TestTheStoreRefusesAStateOrVisibilityOutsideItsValues(t *testing.T) {
 			if err != nil || !found || held.State != state {
 				t.Errorf("the row of a node written %s reads %q (found %t, %v)", state, held.State, found, err)
 			}
-			logged, stated, err := CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
+			logged, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, node.Kind, node.ID, AttributeState)
 			if err != nil || !stated || logged != state {
 				t.Errorf("the log of a node written %s reads %q (stated %t, %v)", state, logged, stated, err)
 			}

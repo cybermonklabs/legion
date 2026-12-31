@@ -15,13 +15,17 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -316,7 +320,7 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
+	if err := s.waitForRoomIdle(ctx, artifactID, (*roomState).pendingLocked); err != nil {
 		return err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
@@ -334,8 +338,8 @@ func (s *Service) AfterSettleLockForTest(hook func(room string)) {
 }
 
 // SettlementApplicationName is the application_name a settlement's transaction shows in
-// pg_stat_activity while it runs, where the test hooks are on (Deps.TestHooks); the connection's own
-// name comes back when the transaction ends.
+// pg_stat_activity while it runs, before the process's identity (store.SessionName), where the test
+// hooks are on (Deps.TestHooks); the connection's own name comes back when the transaction ends.
 const SettlementApplicationName = "dispatch-settlement"
 
 // AfterSettleVersionWriteForTest sets the hook a settlement that writes a version runs once it has
@@ -357,31 +361,6 @@ func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
 }
 
-// AfterConditionalEditAdmissionForTest sets the hook a conditional edit runs once its admission
-// has ended, stored or refused, and before acquireEditTurn returns to the
-// request, whose own transaction begins after (afterConditionalEditAdmission). Tests in
-// api/tests/legion read the document's queue rows there, to see whether an admission a raise of
-// the Legion fence refused stored anything, which the request's later release would hide. It is
-// set before the service admits any edit, since an admission reads it unlocked.
-func (s *Service) AfterConditionalEditAdmissionForTest(hook func(artifactID string)) {
-	s.afterConditionalEditAdmission = hook
-}
-
-// QueuedConditionalEditsForTest is this process's own count of the document's queued conditional
-// edits, which its doc_conditional_edit_queue row records (editGate.queued), or 0 where
-// no edit holds the document's gate. Tests in api/tests/legion read it beside that row, to see
-// that a refused edit's release sets both back.
-func (s *Service) QueuedConditionalEditsForTest(artifactID string) int {
-	value, held := s.editGates.Load(artifactID)
-	if !held {
-		return 0
-	}
-	gate := value.(*editGate)
-	gate.mu.Lock()
-	defer gate.mu.Unlock()
-	return gate.queued
-}
-
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
 // (resumeOwedSettlements): it arms the settlement of at most settlementResumeBatch documents whose
 // pending-settlement row is at least age old, those no pass has tried first, as
@@ -391,11 +370,20 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 	return s.resumeOwedSettlements(ctx, age)
 }
 
+// ReleaseRoomPersistenceForTest wakes appends held by HoldRoomPersistenceUntilFlush.
+func (s *Service) ReleaseRoomPersistenceForTest(artifactID string) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.hooks.releaseFlushHold(artifactID)
+	return nil
+}
+
 // IdleForTest waits until the service runs no document work a caller could measure a request
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
+// (waitEvictions) and each such room's idle signal (waitForRoomIdle, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
 // behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
@@ -424,7 +412,7 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 			return nil
 		}
 		for _, room := range busy {
-			if err := s.waitForPendingUpdates(ctx, room); err != nil {
+			if err := s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked); err != nil {
 				return err
 			}
 			if err := s.waitForDurableAppends(ctx, room); err != nil {
@@ -821,6 +809,13 @@ func (s *Service) OnClassQueuedForTest(hook func(room string, cursor *roomCursor
 	s.commitHooks.afterClassQueued.Store(&hook)
 }
 
+// OnRowsBehindReadForTest sets the hook that a read of an open document runs before it reads the
+// stored updates that the document lacks (beforeRowsBehindRead). It is set before the service reads
+// anything, since a read uses it unlocked.
+func (s *Service) OnRowsBehindReadForTest(hook func(room string)) {
+	s.beforeRowsBehindRead = hook
+}
+
 // OnForkPointPositionForTest sets the hook forkPoint runs inside the live-document read, after it
 // has read the commit position and before it copies the document. nil clears it.
 func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
@@ -829,6 +824,17 @@ func (s *Service) OnForkPointPositionForTest(hook func(room string)) {
 		return
 	}
 	s.commitHooks.afterForkPointPosition.Store(&hook)
+}
+
+// OnColdForkDecodedForTest sets the hook coldDocument runs once it has folded the stored history
+// under the lock and decoded the result. It does not run where the store gives a document that the
+// edit can own. nil clears it.
+func (s *Service) OnColdForkDecodedForTest(hook func(room string)) {
+	if hook == nil {
+		s.commitHooks.afterColdForkDecoded.Store(nil)
+		return
+	}
+	s.commitHooks.afterColdForkDecoded.Store(&hook)
 }
 
 // OnReadPointDrainForTest sets the hook drainReadPoint runs once a read of the room at an exact
@@ -1042,11 +1048,187 @@ func (seams *issueSeams) beforeSocketRecord(room string) {
 	}
 }
 
-func (h *testHooks) nameSettlement(ctx context.Context, tx pgx.Tx) error {
+type persistenceSeams struct {
+	afterAppendCommit       func(room string, version persistence.Version)
+	afterAppendCommitFailed func(room string, cause error)
+	beforeAppendRollback    func(room string, conn *pgxpool.Conn)
+	afterAppendRelease      func(room string)
+	storedHistoryHeld       func(room string)
+	beforePruneLock         func(room string)
+	duringCompactionFold    func(room string)
+	duringHistoryMerge      func(readBack *crdt.Doc) *crdt.Doc
+	beforeFold              func(room string)
+}
+
+func (seams *persistenceSeams) onAppendCommit(room string, run []persistence.Version) {
+	if seams.afterAppendCommit != nil {
+		for _, version := range run {
+			seams.afterAppendCommit(room, version)
+		}
+	}
+}
+
+func (seams *persistenceSeams) onAppendCommitFailed(room string, cause error) {
+	if seams.afterAppendCommitFailed != nil {
+		seams.afterAppendCommitFailed(room, cause)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRollback(room string, conn *pgxpool.Conn) {
+	if seams.beforeAppendRollback != nil {
+		seams.beforeAppendRollback(room, conn)
+	}
+}
+
+func (seams *persistenceSeams) onAppendRelease(room string) {
+	if seams.afterAppendRelease != nil {
+		seams.afterAppendRelease(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryHeld(room string) {
+	if seams.storedHistoryHeld != nil {
+		seams.storedHistoryHeld(room)
+	}
+}
+
+func (seams *persistenceSeams) onPruneLock(room string) {
+	if seams.beforePruneLock != nil {
+		seams.beforePruneLock(room)
+	}
+}
+
+func (seams *persistenceSeams) onCompactionFold(room string) {
+	if seams.duringCompactionFold != nil {
+		seams.duringCompactionFold(room)
+	}
+}
+
+func (seams *persistenceSeams) onHistoryMerge(readBack *crdt.Doc) *crdt.Doc {
+	if seams.duringHistoryMerge != nil {
+		return seams.duringHistoryMerge(readBack)
+	}
+	return readBack
+}
+
+func (seams *persistenceSeams) onFold(room string) {
+	if seams.beforeFold != nil {
+		seams.beforeFold(room)
+	}
+}
+
+type catchUpSeams struct {
+	decided   func(room string)
+	afterRead func(room string)
+}
+
+func (seams *catchUpSeams) noteRead(room string) {
+	if seams.afterRead != nil {
+		seams.afterRead(room)
+	}
+}
+
+func (seams *catchUpSeams) noteDecided(room string) {
+	if seams.decided != nil {
+		seams.decided(room)
+	}
+}
+
+type closeGateSeams struct {
+	awaitingCloseGate func(room string)
+}
+
+func (seams *closeGateSeams) onGateWait(room string) {
+	if seams.awaitingCloseGate != nil {
+		seams.awaitingCloseGate(room)
+	}
+}
+
+type roundTripSeams struct {
+	roundTripped func(received, returned time.Time, outcome string)
+}
+
+func (seams *roundTripSeams) onRoundTrip(received, returned time.Time, applied bool) {
+	if seams.roundTripped == nil {
+		return
+	}
+	outcome := roundTripRefused
+	if applied {
+		outcome = roundTripApplied
+	}
+	seams.roundTripped(received, returned, outcome)
+}
+
+// kept for one release: one-source-ref-repair
+type oneSourceSeams struct {
+	held func(refs.OneSourceSeedBatch) time.Duration
+}
+
+func (seams *oneSourceSeams) onSeedBatch(batch refs.OneSourceSeedBatch, held *time.Duration) {
+	if seams.held != nil {
+		*held = seams.held(batch)
+	}
+}
+
+type awarenessWindows struct {
+	beforeWatch        func(room string, aw *awareness.Awareness)
+	beforeSnapshot     func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeRecord       func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeAnswerRecord func(room string, aw *awareness.Awareness, entries []awarenessEntry)
+	beforeResolve      func(room string, batch map[uint64]awarenessEntry)
+	beforeRaise        func(room string, batch map[uint64]awarenessEntry)
+}
+
+func (s *Service) awarenessWindows() awarenessWindows {
+	return awarenessWindows{
+		beforeWatch:        s.beforeAwarenessWatch,
+		beforeRecord:       s.beforeAwarenessRecord,
+		beforeAnswerRecord: s.beforeAwarenessAnswerRecord,
+		beforeResolve:      s.beforeAwarenessResolve,
+	}
+}
+
+func (w awarenessWindows) onWatch(room string, aw *awareness.Awareness) {
+	if w.beforeWatch != nil {
+		w.beforeWatch(room, aw)
+	}
+}
+
+func (w awarenessWindows) onSnapshot(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeSnapshot != nil {
+		w.beforeSnapshot(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeRecord != nil {
+		w.beforeRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onAnswerRecord(room string, aw *awareness.Awareness, entries []awarenessEntry) {
+	if w.beforeAnswerRecord != nil {
+		w.beforeAnswerRecord(room, aw, entries)
+	}
+}
+
+func (w awarenessWindows) onResolve(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeResolve != nil {
+		w.beforeResolve(room, batch)
+	}
+}
+
+func (w awarenessWindows) onRaise(room string, batch map[uint64]awarenessEntry) {
+	if w.beforeRaise != nil {
+		w.beforeRaise(room, batch)
+	}
+}
+
+func (h *testHooks) nameSettlement(ctx context.Context, pool *store.Pool, tx pgx.Tx) error {
 	if h == nil {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, SettlementApplicationName)
+	_, err := tx.Exec(ctx, `select set_config('application_name', $1, true)`, pool.SessionName(SettlementApplicationName))
 	return err
 }
 
