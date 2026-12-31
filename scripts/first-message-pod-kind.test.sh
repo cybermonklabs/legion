@@ -36,8 +36,8 @@ apply() {
     keep) exit 0 ;;
     hang) printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
     hang-once) rm -f "$fx/fault.$1"; printf '%s\n' "$$" >>"$fx/hung.pids"; exec sleep 60 ;;
-    hang-child) printf '%s\n' "$$" >>"$fx/hung.pids"; sleep 60 & printf '%s\n' "$!" | tee -a "$fx/hung.pids" >>"$fx/children.pids"; exec sleep 60 ;;
-    stubborn-child) printf '%s\n' "$$" >>"$fx/hung.pids"; (trap '' TERM; exec sleep 60) & printf '%s\n' "$!" | tee -a "$fx/hung.pids" >>"$fx/children.pids"; exec sleep 60 ;;
+    hang-child) printf '%s\n' "$$" >>"$fx/hung.pids"; probe-child hang & printf '%s\n' "$!" | tee -a "$fx/hung.pids" >>"$fx/children.pids"; exec sleep 60 ;;
+    stubborn-child) printf '%s\n' "$$" >>"$fx/hung.pids"; probe-child stubborn & printf '%s\n' "$!" | tee -a "$fx/hung.pids" >>"$fx/children.pids"; exec sleep 60 ;;
     exit-*) code=$(mode "$1"); exit "${code#exit-}" ;;
   esac
 }
@@ -136,6 +136,22 @@ case " $* " in
     exit 0 ;;
 esac
 echo 'kubectl output'
+SH
+
+printf '#!%s\n' "$BASH" >"$bin/probe-child"
+cat >>"$bin/probe-child" <<'SH'
+record() {
+  local now=${EPOCHREALTIME//[!0-9]/}
+  printf '%s\n' "${now:0:13}" >>"$FIXTURE/children.term"
+}
+case $1 in
+  hang) trap 'record; exit 143' TERM ;;
+  stubborn) trap record TERM ;;
+esac
+while :; do
+  sleep 60 &
+  wait "$!" || true
+done
 SH
 
 printf '#!%s\n' "$BASH" >"$bin/timeout"
@@ -281,27 +297,12 @@ ran_at_stop() {
     "$([ "$recorded" -gt 0 ] && [ "$live" -eq "$recorded" ] && echo true || echo false)"
 }
 
-end_of() {
-  local tenths=0
-  until [ -s "$1" ] || [ "$tenths" -ge 300 ]; do
-    sleep 0.1
-    tenths=$((tenths + 1))
-  done
-  for _ in $(seq 900); do
-    running "$1"
-    [ "$live" -gt 0 ] || break
-    sleep 0.05
-  done
-  if [ "$recorded" -gt 0 ] && [ "$live" -eq 0 ]; then date +%s%3N; fi
-}
-
 child_ran() {
-  local ended after=UNKNOWN
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
-  ended=$(<"$fx/children.ended")
-  if [ -n "$ended" ] && [ -n "$probe_ms" ]; then after=$((ended - probe_ms)); fi
-  check "$1: its child still runs at the probe's deadline (it ends ${after}ms after the probe starts, want ${short}000ms or more)" \
+  local at='' after=UNKNOWN
+  if [ -s "$fx/children.term" ]; then read -r at <"$fx/children.term"; fi
+  if [ -z "$at" ]; then echo "UNKNOWN: the probe's child recorded no TERM in $fx/children.term"; fi
+  if [ -n "$at" ] && [ -n "$probe_ms" ]; then after=$((at - probe_ms)); fi
+  check "$1: its child still runs at the probe's deadline (it takes the deadline's TERM ${after}ms after the probe starts, want ${short}000ms or more)" \
     "$([ "$after" != UNKNOWN ] && [ "$after" -ge $((short * 1000)) ] && echo true || echo false)"
 }
 
@@ -695,8 +696,6 @@ part_probe_hang_child() {
   short=2
   echo hang-child >"$fx/fault.probe"
   start
-  end_of "$fx/children.pids" >"$fx/children.ended" &
-  watcher=$!
   finish
   probe_ms=$(call_started '-dev-probe --cpus ')
   stop_to_cleanup "a probe whose child keeps its output open" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
@@ -714,8 +713,6 @@ part_probe_stubborn_child() {
   short=2
   echo stubborn-child >"$fx/fault.probe"
   start
-  end_of "$fx/children.pids" >"$fx/children.ended" &
-  watcher=$!
   finish
   probe_ms=$(call_started '-dev-probe --cpus ')
   stop_to_cleanup "a probe whose child ignores TERM" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"

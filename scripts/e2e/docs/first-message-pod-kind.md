@@ -101,7 +101,8 @@ no two of its commands under a deadline start 5 seconds or more apart, and the r
 These bounds leave room for a loaded machine and still catch a delay of a few seconds before, between or after the cleanup's steps.
 Each case that sends a signal also checks, by the process ID its stand-in records, that the call it stops still runs just before the signal and is stopped after it.
 A process that has exited counts as ended, also before its parent waits for it.
-Each hung `/dev` probe case checks that the probe started, and a watcher in the test notes when the probe's child ends, which must be at or after the probe's deadline.
+Each hung `/dev` probe case checks that the probe started, and that the probe's child still runs at the probe's deadline:
+the child's stand-in traps TERM and writes the time it takes the deadline's TERM, which must be at or after the deadline, and a child that ended before the deadline writes nothing.
 No bound applies to the whole run, so a loaded machine slows a case without failing it:
 a cleanup that waits for the call's deadline starts late, and the test kills a run still going 45 seconds after it begins to wait for the run's end, which then fails its status check.
 The test checks that:
