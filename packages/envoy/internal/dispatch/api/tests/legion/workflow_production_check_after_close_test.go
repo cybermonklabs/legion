@@ -91,7 +91,7 @@ func TestAHeldProductionCheckRelaunchesOnlyAfterAnOrdinaryClose(t *testing.T) {
 	t.Run("a cancelled close refuses the relaunch", func(t *testing.T) {
 		t.Parallel()
 		h := newHeldProductionCheck(t, false)
-		cancel, _ := cancelThroughParent(t, h.TaskWorkflowRig, "in_progress")
+		_, cancel, _ := cancelThroughParent(t, h.TaskWorkflowRig, "in_progress")
 		cancel()
 		h.requireNoRelaunch(t, h.check, "")
 	})
