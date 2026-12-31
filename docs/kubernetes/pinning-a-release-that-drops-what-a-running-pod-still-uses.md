@@ -28,7 +28,7 @@ Move it to `todo` once the project runs the release and the issue's old pod is g
 An update round replaces a running issue pod only while a role waits for a new one, after a correction of the issue's repository, or when the project's controller asks ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The round asks no role anything.
 It replaces the pod once nothing holds it, with no time limit: no turn runs, no role has begun a task that is still unfinished, no machine of the issue is deciding something, and no role's last activity report names a subagent or background job that runs.
-A role that the launcher runs holds the pod only in a turn and until the launcher sends that turn's end.
+A role that the launcher runs holds the pod by its unfinished task as a role that uses the plugin does, and also in a turn until the launcher sends that turn's end.
 While the round is open, a task that a role has not begun waits for the new pod.
 An unavailable repository cache holds the replacement too if the new pod needs it.
 A role's own push is what keeps its work, and work a role did not push before the pod goes is lost with the disk, a failed claim's and a passed-over claim's included, unless the disk is a kept volume ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)); an operator who wants such work kept runs [Carrying unpushed work out of an issue's pod](carrying-unpushed-work-out-of-an-issues-pod.md#carrying-unpushed-work-out-of-an-issues-pod) before the roll.
