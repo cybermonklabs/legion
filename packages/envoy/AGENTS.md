@@ -48,6 +48,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A new decision for whom a question waits: does it use `AskedOfPersonExpression` (`internal/dispatch/inbox/inboxsql/asks.go`)?
     Otherwise the question can be missing from the right person's Inbox.
 
+  - A statement of the server: does it leave the old message tables alone (`messages`, `message_deliveries` and their siblings)?
+    Every stored message is a comment with the same id, and only the copy of the moved posts (`internal/dispatch/store/moved_posts_copy.go`) reads them.
+
   - A saved approval: does it go through `queueReview` (`internal/dispatch/docs/approval_review.go`)?
     Otherwise it can rank below older ones.
 
