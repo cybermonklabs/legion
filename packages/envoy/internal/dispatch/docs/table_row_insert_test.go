@@ -301,6 +301,7 @@ func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
 
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	t.Parallel()
+	seenBefore, comparedBefore := pmdoc.PlainTableCellAuditCounts()
 	const insertsPerHost, storedPerHost = 1200, 1000
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {
@@ -388,6 +389,11 @@ func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
 	}
 	t.Logf("%d inserts into %d documents in %v: %d stored, %d of them reading back otherwise; %d refused by the read-back, %d by the rows' parse",
 		inserts, len(parses), time.Since(started).Round(time.Millisecond), storedAll, misread, refused, refusedOtherwise)
+	seen, compared := pmdoc.PlainTableCellAuditCounts()
+	if seen <= seenBefore || compared <= comparedBefore || seen-seenBefore <= compared-comparedBefore {
+		t.Fatalf("table-cell audit saw %d cells and compared %d, want both paths", seen-seenBefore, compared-comparedBefore)
+	}
+	t.Logf("table-cell audit saw %d cells and checked %d direct writes against the generic writer", seen-seenBefore, compared-comparedBefore)
 	if misread > 0 {
 		t.Errorf("seed %d: %d of %d stored inserts read back otherwise, want none", seed, misread, storedAll)
 	}

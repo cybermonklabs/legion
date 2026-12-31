@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/yuin/goldmark/ast"
@@ -36,10 +37,33 @@ func (r *renderer) headingInline(nodes []*Node, prefix string) {
 // forceGeneralTableCells exists in the scratch paired timing comparison.
 var forceGeneralTableCells bool
 
+var plainTableCellsSeen, plainTableCellsCompared atomic.Int64
+
+func PlainTableCellAuditCounts() (seen, compared int64) {
+	return plainTableCellsSeen.Load(), plainTableCellsCompared.Load()
+}
+
+func (r *renderer) auditPlainTableCell(nodes []*Node, prefix, value string) {
+	from := r.b.Len()
+	original := *r
+	original.b = bytes.Buffer{}
+	original.b.Write(r.b.Bytes())
+	original.openers = nil
+	original.markRuns = nil
+	written, _ := codePipesOutOfCode(hardBreaksAsSpaces(nodes))
+	original.inlineWithEscapes(written, prefix, inlineContext{tableCell: true})
+	if original.err != nil || original.b.Len() < from || string(original.b.Bytes()[from:]) != value {
+		panic(fmt.Sprintf("plain table cell %q disagrees with generic writer: %q (%v)", value, original.b.Bytes(), original.err))
+	}
+	plainTableCellsCompared.Add(1)
+}
+
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
+	plainTableCellsSeen.Add(1)
 	if !forceGeneralTableCells && r.err == nil && r.heldLineStart == nil && r.htmlLineAt == 0 &&
 		r.segments == nil && r.addresses == nil && len(r.escapedOpeners) == 0 {
 		if value, plain := plainTableCellText(nodes); plain {
+			r.auditPlainTableCell(nodes, prefix, value)
 			r.textFrom = r.b.Len()
 			r.openers = r.openers[:0]
 			r.markRuns = r.markRuns[:0]
