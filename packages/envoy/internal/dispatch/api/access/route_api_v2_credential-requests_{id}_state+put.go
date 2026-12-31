@@ -15,9 +15,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightOpenOnlyForAPI,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
-			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
-			"sent code, never the scopes POST /api/v1/credential-requests/{id}/approve relays for a Dispatch " +
-			"sign-in, so it refuses a sign-in's approval here 400 SCOPES_REQUIRED. The broker " +
+			"confirmation code as the person typed it, which the secrets broker checks on both. scopes goes with " +
+			"state approved alone: the scopes a Dispatch sign-in's approval grants, [] for none. The broker " +
+			"refuses a sign-in's approval that names no scopes, and a box-approve request's that does not name " +
+			"approve alone, 400 SCOPES_REQUIRED, one with a scope the sign-in " +
+			"did not ask for, and any with a machine login, 400 SCOPE_NOT_ASKED, and one with a scope no sign-in " +
+			"may hold 400 SCOPE_NOT_CONSENTABLE; Dispatch refuses scopes with state denied or dismissed 400 " +
+			"INVALID_BODY and asks the broker nothing. The broker " +
 			"decides whether the caller is its approver, refuses a secret request with 403 JUDGE_DECIDES while the " +
 			"model judge holds it and otherwise with 403 DECIDE_ON_BROKER_PAGE, naming its page on the broker in " +
 			"approve_url where the broker serves one, and refuses a code that is missing or not the login's " +
@@ -26,7 +30,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the broker already holds in that state, sent by a caller the broker's rule of who decides it admits, is " +
 			"answered as it stands, relaying nothing: an approval of an approved service's machine login sent by " +
 			"anyone signed in (the broker approves no service's login now), and a decision of another sent by the " +
-			"person its approver names. A deny of a service's machine login " +
+			"person its approver names. An approval that names scopes is always relayed, since the request does " +
+			"not say which scopes were approved. A deny of a service's machine login " +
 			"is relayed, since the broker asks what kind of member its caller is, and where the code read the " +
 			"login already denied, the broker's refusal of a decided login (below) is answered 200 that login as it " +
 			"stands. Answers 200 the request as the broker " +
@@ -56,7 +61,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).putCredentialRequestStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
-			"approved": reflect.TypeFor[credentialRequestStateV2Input](), "denied": reflect.TypeFor[credentialRequestStateV2Input](),
+			"approved": reflect.TypeFor[credentialRequestApproveV2Input](), "denied": reflect.TypeFor[credentialRequestDenyV2Input](),
 			"dismissed": reflect.TypeFor[credentialRequestDismissV2Input](),
 		}},
 		Shape: core.RouteShape{
@@ -72,7 +77,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		CreatesCredentialStates: []string{"approved", "denied"},
 		Scope:                   core.ScopeDeploymentForAPI,
 		IDs:                     &core.IdRoute{Reason: "a credential request id"},
-		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
+		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal, scopesWithoutApprovalRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
 		RefusalForm:             core.RefusalProblem,
 	}
 })
