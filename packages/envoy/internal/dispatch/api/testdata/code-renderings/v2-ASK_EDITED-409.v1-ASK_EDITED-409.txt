@@ -1,0 +1,3 @@
+v1 v2 ASK_EDITED 409, v1 ASK_EDITED 409	409	application/json	{}	{"code":"ASK_EDITED","error":"m"}
+v2 problem v2 ASK_EDITED 409, v1 ASK_EDITED 409	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#ask_edited","title":"Conflict","status":409,"detail":"m","code":"ASK_EDITED","error":"m"}
+v2 v2 ASK_EDITED 409, v1 ASK_EDITED 409	409	application/json	{}	{"code":"ASK_EDITED","error":"m"}

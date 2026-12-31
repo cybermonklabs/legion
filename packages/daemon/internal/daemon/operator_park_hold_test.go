@@ -62,6 +62,11 @@ func (b *operatorParkBoard) storeLocked(actor dispatch.Actor, status string) {
 	b.log = append(b.log, nativeStatusMove(b.issue.Key, b.issue.LastSeq, actor, status, nil))
 }
 
+// ListChildren answers that the board's one issue has no children.
+func (b *operatorParkBoard) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
+}
+
 func (b *operatorParkBoard) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -173,7 +178,7 @@ func newOperatorParkRig(t *testing.T) *operatorParkRig {
 	w.handlers = handlers
 	snaps := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeRoot, Project: "CAPTURE", Open: true, Labeled: true,
 		Status: "in_progress", Revision: 1}}
-	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}

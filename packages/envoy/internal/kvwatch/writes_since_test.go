@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -84,153 +86,180 @@ func TestAScanOfTheWritesSinceARevisionRefusesRevisionZero(t *testing.T) {
 	}
 }
 
-// TestAScanOfTheWritesSinceARevisionGoesOnPastEachWatchThatEndsEarly: a watch made while a write
-// replaces a message delivers its end marker before that write. The scan hands over each key's
-// newest put once, also where the next watch ends early too and another key was written between
-// the two.
-func TestAScanOfTheWritesSinceARevisionGoesOnPastEachWatchThatEndsEarly(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		puts      []string
-		delivered []int
-		between   []string
-		want      []string
-	}{
-		{"in the middle", []string{"a", "b", "c"}, []int{1}, nil, []string{"a", "b", "c"}},
-		{"before its first write", []string{"a"}, []int{0}, nil, []string{"a"}},
-		{"before each of two writes", []string{"a", "b"}, []int{0, 1, 0}, nil, []string{"a", "b"}},
-		{"twice in a row, with a write between", []string{"a"}, []int{0, 1}, []string{"b", "a"}, []string{"b", "a"}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, kv := bucket(t, testnats.URL(t))
-			ctx := testwait.Context(t)
-			put := func(keys []string) {
-				for _, key := range keys {
-					if _, err := kv.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
-						t.Fatalf("put %s: %v", key, err)
-					}
-				}
-			}
-			put(row.puts)
-			watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle(), Before: func(watch int) {
-				if watch == 1 {
-					put(row.between)
-				}
-			}}
-			watches.End(row.delivered...)
-			var got []string
-			scan, err := kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
-				got = append(got, entry.Key)
-				return nil
-			})
-			if err != nil || !slices.Equal(got, row.want) || scan.Puts != len(row.want) {
-				t.Fatalf("the scan handed over %v, counted %+v (%v), want %v", got, scan, err, row.want)
-			}
-			if made := watches.Made(); made != len(row.delivered)+1 {
-				t.Fatalf("the scan made %d watches, want %d: one past each that ended early", made, len(row.delivered)+1)
-			}
-		})
-	}
-}
-
-// TestAScanOfTheWritesSinceARevisionEndsWhereNoWatchDeliversAWrite: the leader names a write that a
-// watch does not deliver, as it does where it cannot open the block that holds the write.
-func TestAScanOfTheWritesSinceARevisionEndsWhereNoWatchDeliversAWrite(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name      string
-		delivered []int
-		again     int
-		want      []string
-		watches   int
-	}{
-		{name: "from the first watch on", delivered: []int{0, 0, 0, 0, 0}, watches: 2},
-		{name: "past a delivered write", delivered: []int{1, 0, 0, 0, 0}, want: []string{"a"}, watches: 3},
-		{name: "with a newer write between two watches", delivered: []int{0, 0, 0, 0, 0}, again: 1, watches: 3},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			_, kv := bucket(t, testnats.URL(t))
-			ctx := testwait.Context(t)
-			put := func(key string) {
-				if _, err := kv.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
-					t.Fatalf("put %s: %v", key, err)
-				}
-			}
-			put("a")
-			put("b")
-			watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle(), Before: func(watch int) {
-				if row.again != 0 && watch == row.again {
-					put("b")
-				}
-			}}
-			watches.End(row.delivered...)
-			var got []string
-			scan, err := kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
-				got = append(got, entry.Key)
-				return nil
-			})
-			if !errors.Is(err, bus.ErrUnreadableSubject) || scan != (kvwatch.KeyScan{}) || !slices.Equal(got, row.want) {
-				t.Fatalf("a scan whose watches leave a write out handed over %v and answered %+v (%v), want %v, no count and bus.ErrUnreadableSubject", got, scan, err, row.want)
-			}
-			if made := watches.Made(); made != row.watches {
-				t.Fatalf("the scan made %d watches, want %d: it ends once two in a row deliver nothing beside one newest write", made, row.watches)
-			}
-		})
-	}
-}
-
-// TestAScanOfTheWritesSinceARevisionEndsWhereTheNewestWriteIsNotRead: the leader finds no message under
-// the keys where it cannot open the block of the newest one, the answer it also gives for a bucket that
-// holds none of them.
-func TestAScanOfTheWritesSinceARevisionEndsWhereTheNewestWriteIsNotRead(t *testing.T) {
+// TestAScanOfTheWritesSinceARevisionGoesOnPastWhatItsWatchesLeaveOut: a watch made while a write
+// replaces a message delivers its end marker before that write. A leader that cannot open the block of
+// a message lists its key, delivers it to no watch and finds no message there or in any later block when
+// it is asked for the first one from a revision in that block on. The scan hands over each other put
+// once, also where a key is written again between two watches.
+func TestAScanOfTheWritesSinceARevisionGoesOnPastWhatItsWatchesLeaveOut(t *testing.T) {
 	t.Parallel()
 	const keys = "asked.*"
 	for _, row := range []struct {
-		name    string
-		written []string
-		missed  int
-		want    []string
-		wantErr error
+		name       string
+		puts       []string
+		unread     [][2]uint64
+		newest     bool
+		delivered  []int
+		between    []string
+		stall      bool
+		want       []string
+		wantUnread []string
+		watches    int
 	}{
-		{name: "never read", written: []string{"asked.a", "other"}, missed: -1, wantErr: bus.ErrUnreadableSubject},
-		{name: "read at the second try", written: []string{"asked.a", "other"}, missed: 1, want: []string{"asked.a"}},
-		{name: "no such key", written: []string{"other"}},
+		{name: "no such key", puts: []string{"other"}},
+		{name: "a watch that ends in the middle", puts: []string{"asked.a", "asked.b", "asked.c"}, delivered: []int{1}, want: []string{"asked.a", "asked.b", "asked.c"}, watches: 2},
+		{name: "a watch that ends before each write", puts: []string{"asked.a", "asked.b"}, delivered: []int{0, 0, 0}, want: []string{"asked.a", "asked.b"}, watches: 2},
+		{name: "two such watches with a write between", puts: []string{"asked.a", "asked.c"}, delivered: []int{0, 0}, between: []string{"asked.b", "asked.c"}, want: []string{"asked.a", "asked.b", "asked.c"}, watches: 3},
+		{name: "the first write", puts: []string{"asked.a", "asked.b"}, unread: [][2]uint64{{1, 1}}, delivered: []int{0}, want: []string{"asked.b"}, wantUnread: []string{"1 to 1"}, watches: 1},
+		{name: "two writes in the middle", puts: []string{"asked.a", "asked.b", "asked.c", "asked.d"}, unread: [][2]uint64{{2, 3}}, delivered: []int{1, 0}, want: []string{"asked.a", "asked.d"}, wantUnread: []string{"2 to 3"}, watches: 2},
+		{name: "writes behind a watch that stalls", puts: []string{"asked.a", "asked.b", "asked.c"}, unread: [][2]uint64{{2, 2}}, delivered: []int{1}, stall: true, want: []string{"asked.a", "asked.c"}, wantUnread: []string{"2 to 2"}, watches: 1},
+		{name: "nine writes in the middle", puts: []string{"asked.a", "asked.b", "asked.c", "asked.d", "asked.e", "asked.f", "asked.g", "asked.h", "asked.i", "asked.j", "asked.k", "asked.l"}, unread: [][2]uint64{{2, 10}}, delivered: []int{1, 0}, want: []string{"asked.a", "asked.k", "asked.l"}, wantUnread: []string{"2 to 10"}, watches: 3},
+		{name: "two parts", puts: []string{"asked.a", "asked.b", "asked.c", "asked.d", "asked.e"}, unread: [][2]uint64{{2, 2}, {4, 4}}, delivered: []int{1, 0, 0}, want: []string{"asked.a", "asked.c", "asked.e"}, wantUnread: []string{"2 to 2", "4 to 4"}, watches: 3},
+		{name: "the newest write", puts: []string{"asked.a", "asked.b"}, unread: [][2]uint64{{2, 2}}, newest: true, delivered: []int{1}, want: []string{"asked.a"}, wantUnread: []string{"2 to 2"}, watches: 1},
+		{name: "each write", puts: []string{"asked.a", "asked.b"}, unread: [][2]uint64{{1, 2}}, newest: true, delivered: []int{0}, wantUnread: []string{"1 to 2"}, watches: 1},
+		{name: "the newest write under another key's", puts: []string{"asked.a", "asked.b", "other"}, unread: [][2]uint64{{2, 2}}, newest: true, delivered: []int{1}, want: []string{"asked.a"}, wantUnread: []string{"2 to 3"}, watches: 1},
+		{name: "the newest write, which the watch delivered", puts: []string{"asked.a", "asked.b"}, newest: true, want: []string{"asked.a", "asked.b"}, watches: 1},
+		{name: "each write, with a newer one at the next watch", puts: []string{"asked.a"}, unread: [][2]uint64{{1, 3}}, delivered: []int{0, 0, 0, 0}, between: []string{"asked.b"}, wantUnread: []string{"1 to 2"}, watches: 2},
+		{name: "a write read as the newest alone", puts: []string{"asked.a"}, unread: [][2]uint64{{1, 1}}, delivered: []int{0, 0, 0, 0}, wantUnread: []string{"1 to 1"}, watches: 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			url := testnats.URL(t)
 			_, held := bucket(t, url)
 			ctx := testwait.Context(t)
-			for _, key := range row.written {
-				if _, err := held.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
-					t.Fatalf("put %s: %v", key, err)
+			put := func(keys []string) {
+				for _, key := range keys {
+					if _, err := held.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
+						t.Fatalf("put %s: %v", key, err)
+					}
 				}
 			}
-			unread := kvwatchtest.StartUnreadKeys(t, url, testBucketName)
+			put(row.puts)
+			unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+			unread.FailWhere(func(read bustest.StoredRead) bool {
+				if read.Kind == bustest.LastRead {
+					return row.newest
+				}
+				return slices.ContainsFunc(row.unread, func(part [2]uint64) bool { return part[0] <= read.Seq && read.Seq <= part[1] })
+			})
 			relayed := testnats.Connect(t, unread.URL())
 			t.Cleanup(relayed.Close)
 			kv, err := bus.OpenKeyValue(ctx, relayed, jetStream(t, relayed), testBucketName)
 			if err != nil {
 				t.Fatalf("open the bucket through the relay: %v", err)
 			}
-			unread.Miss(keys, row.missed)
-			watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle()}
-			if len(row.written) > 1 {
-				watches.End(0)
+			watches := &kvwatchtest.EarlyWatches{KeyValue: kv.WatchHandle(), Stall: row.stall, Before: func(watch int) {
+				if watch == 1 {
+					put(row.between)
+				}
+			}}
+			watches.End(row.delivered...)
+			idle := kvwatch.ScanIdleTimeout
+			if row.stall {
+				idle = time.Second
 			}
 			var got []string
-			_, err = kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), keys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+			scan, err := kvwatch.ScanWritesSince(ctx, bus.NewKeyValue(kv.Legacy(), watches, kv.Streams()), keys, "read writes", 1, idle, slog.Default(), func(entry kvwatch.Entry) error {
 				got = append(got, entry.Key)
 				return nil
 			})
-			if !errors.Is(err, row.wantErr) || !slices.Equal(got, row.want) {
-				t.Fatalf("the scan handed over %v (%v), want %v and %v", got, err, row.want, row.wantErr)
+			if !slices.Equal(got, row.want) || scan.Puts != len(row.want) || errors.Is(err, bus.ErrUnreadableSubject) != (len(row.wantUnread) != 0) || (err != nil && len(row.wantUnread) == 0) {
+				t.Fatalf("the scan handed over %v and counted %+v (%v), want %v and the unread revisions %q", got, scan, err, row.want, row.wantUnread)
+			}
+			if made := watches.Made(); made != row.watches {
+				t.Errorf("the scan made %d watches, want %d", made, row.watches)
+			}
+			for _, part := range row.wantUnread {
+				if !strings.Contains(err.Error(), "revisions "+part+":") {
+					t.Fatalf("the scan's error is %v, want it to name the revisions %s", err, part)
+				}
 			}
 		})
 	}
+}
+
+// TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause: each entry that the scan hands
+// over writes another, so the leader always holds a newer one. The scan makes three more watches past
+// the newest write at its start and ends, and one from the revision after its last hands over the rest.
+// So it does where the leader cannot read that newest write, and the scan takes the one behind it from the
+// leader: the first entry handed over writes two.
+func TestAScanOfTheWritesSinceARevisionEndsBesideWritesThatNeverPause(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		unread    uint64
+		delivered []int
+		first     []string
+		want      []string
+		watches   int
+	}{
+		{"each write read", 0, nil, nil, []string{"a", "b", "late", "late", "late"}, 4},
+		{"the newest write at the start not read", 2, []int{1, 0}, []string{"later"}, []string{"a", "late", "later", "late", "late", "late"}, 5},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := bucket(t, url)
+			unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+			unread.FailWhere(func(read bustest.StoredRead) bool { return read.Kind != bustest.LastRead && read.Seq == row.unread })
+			relayed := testnats.Connect(t, unread.URL())
+			t.Cleanup(relayed.Close)
+			opened, err := bus.OpenKeyValue(testwait.Context(t), relayed, jetStream(t, relayed), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket through the relay: %v", err)
+			}
+			watches := &kvwatchtest.EarlyWatches{KeyValue: opened.WatchHandle()}
+			watches.End(row.delivered...)
+			kv := bus.NewKeyValue(opened.Legacy(), watches, opened.Streams())
+			made := scanBesideWritesThatNeverPause(t, held, kv, watches, row.unread != 0, row.first, row.want)
+			if made != row.watches {
+				t.Errorf("the scan made %d watches, want %d", made, row.watches)
+			}
+		})
+	}
+}
+
+func scanBesideWritesThatNeverPause(t *testing.T, held, kv bus.KeyValue, watches *kvwatchtest.EarlyWatches, wantUnread bool, first, want []string) (made int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	put := func(key string) {
+		if _, err := held.WatchHandle().Put(ctx, key, []byte("written")); err != nil {
+			t.Fatalf("put %s: %v", key, err)
+		}
+	}
+	put("a")
+	put("b")
+	const enough = 20
+	var last uint64
+	scan := func(from uint64, unread bool, visit func()) []string {
+		var got []string
+		_, err := kvwatch.ScanWritesSince(ctx, kv, jetstream.AllKeys, "read writes", from, kvwatch.ScanIdleTimeout, slog.Default(), func(entry kvwatch.Entry) error {
+			if got = append(got, entry.Key); len(got) == enough {
+				return errors.New("the scan does not end")
+			}
+			last = entry.Revision
+			visit()
+			return nil
+		})
+		if errors.Is(err, bus.ErrUnreadableSubject) != unread || (err != nil && !unread) {
+			t.Fatalf("scan from revision %d: %v, after %v, want a write not read: %t", from, err, got, unread)
+		}
+		return got
+	}
+	if got := scan(1, wantUnread, func() {
+		put("late")
+		for _, key := range first {
+			put(key)
+		}
+		first = nil
+	}); !slices.Equal(got, want) {
+		t.Fatalf("a scan beside writes that never pause handed over %v, want %v", got, want)
+	}
+	made = watches.Made()
+	if got, want := scan(last+1, false, func() {}), []string{"late"}; !slices.Equal(got, want) {
+		t.Fatalf("the next scan handed over %v, want %v", got, want)
+	}
+	return made
 }
 
 type watchesFromTheFirstRevision struct{ jetstream.KeyValue }
@@ -276,5 +305,34 @@ func TestAScanOfTheWritesSinceARevisionFailsWhereTheNewestRevisionIsNotRead(t *t
 	scan, err := kvwatch.ScanWritesSince(ctx, unread, jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error { return nil })
 	if !errors.Is(err, natsgo.ErrConnectionClosed) || scan != (kvwatch.KeyScan{}) {
 		t.Fatalf("a scan whose read of the newest revision fails = %+v (%v), want no count and nats.ErrConnectionClosed", scan, err)
+	}
+}
+
+// TestAScanWhoseNewestWriteIsUnreadRefusesACopyThatDoesNotLead: the leader cannot open the block of the
+// newest write, and a copy that is not the leader answers how far the stream goes. That copy can be
+// behind, so its answer ends no scan.
+func TestAScanWhoseNewestWriteIsUnreadRefusesACopyThatDoesNotLead(t *testing.T) {
+	t.Parallel()
+	for _, answered := range notLeaderAnswers {
+		t.Run(answered.name, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			_, held := bucket(t, url)
+			putKeys(t, held, "a")
+			unread := bustest.StartUnreadableKeys(t, url, testBucketName)
+			unread.FailWhere(func(bustest.StoredRead) bool { return true })
+			relayed := testnats.Connect(t, unread.URL())
+			t.Cleanup(relayed.Close)
+			ctx := testwait.Context(t)
+			kv, err := bus.OpenKeyValue(ctx, relayed, jetStream(t, relayed), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket through the relay: %v", err)
+			}
+			behind := bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), answeredBy{JetStream: kv.Streams(), cluster: answered.cluster})
+			scan, err := kvwatch.ScanWritesSince(ctx, behind, jetstream.AllKeys, "read writes", 1, kvwatch.ScanIdleTimeout, slog.Default(), func(kvwatch.Entry) error { return nil })
+			if !errors.Is(err, kvwatch.ErrNotFromLeader) || scan != (kvwatch.KeyScan{}) {
+				t.Fatalf("a scan whose stream read another copy answered = %+v (%v), want no count and ErrNotFromLeader", scan, err)
+			}
+		})
 	}
 }

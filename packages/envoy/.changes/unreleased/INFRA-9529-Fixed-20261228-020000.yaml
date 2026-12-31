@@ -5,9 +5,8 @@ body: |-
   and sends a dead letter to the session that sent the message, where a session did. The publish and
   send routes answer `413` instead. For a takeover, for a successor's hand-over and for a role message
   that the relay finds for a session that no longer holds the role, the letter no longer says that
-  Envoy dropped the message. It names the session that held the role, or the replaced session, says
-  that it may have received the message, and says to look there before sending it again.
-  The letter keeps its key, so no sender gets a second one. The role lane's letter is unchanged.
+  Envoy dropped the message. It says that a session may have received the message.
+  The letter keeps its key, so no sender gets a second one.
   Where the stream answers that the relay's copy is a duplicate, the relay's INFO line now starts
   `listener session relay stored no copy of a role message`, and its WARN for a role message that it
   could not acknowledge says `copied: false`. Both still say that the message was copied where an

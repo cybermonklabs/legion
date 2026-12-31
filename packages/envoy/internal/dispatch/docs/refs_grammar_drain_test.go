@@ -5,7 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var refsGrammarWritten = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -173,7 +177,7 @@ func TestTheDrainIndexesTextStoredWithoutTheWholeGrammar(t *testing.T) {
 	assertRef(t, database, "message", message, "ask", ask, refsGrammarWritten)
 	assertRef(t, database, "ask", standing, "issue", "CORE-2", refsGrammarWritten)
 	// The ask q1 settles writes its question's edge as well: the spec's block index, as a build
-	// with no block index left it, holds no block q1 (refs.AskBlockHeld), and the spec's text does
+	// with no block index left it, holds no block q1 (refs.AskBlockHeldSQL), and the spec's text does
 	// not write CORE-2, so the ask is the key's one source. The rule that read any block id as held
 	// left CORE-2 with no source at all here.
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
@@ -289,5 +293,48 @@ func TestTheDrainOwesADocumentIndexedByAnEarlierGrammar(t *testing.T) {
 	if excerptVersion == nil || *excerptVersion != 1 || excerptBlock == nil || *excerptBlock != holder {
 		t.Fatalf("the document mention's excerpt is block %v at version %v, want block %s at version 1",
 			excerptBlock, excerptVersion, holder)
+	}
+}
+
+// A save writes the document's block-index row and then its grammar row. The drain writes the two
+// the other way round, so it takes the document's owner first and waits for the save there.
+func TestTheGrammarDrainAndASaveOfOneDocumentBothFinish(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	spec := createRawSpec(t, database, "Ship it.\n")
+	source := refs.Owed{Kind: "artifact", ID: spec, Queue: refs.RefsGrammarOwed}
+	if err := database.Pool.QueryRow(ctx, `select enqueued_at from refs_grammar_owed where kind = 'artifact' and id = $1::uuid`,
+		spec).Scan(&source.EnqueuedAt); err != nil {
+		t.Fatalf("read the grammar row the first version wrote: %v", err)
+	}
+
+	save, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testcleanup.Add(t, func() { _ = save.Rollback(context.Background()) })
+	if err := store.LockOwner(ctx, save, store.IssueOwner("CORE-1")); err != nil {
+		t.Fatalf("take the document's owner: %v", err)
+	}
+	if _, err := save.Exec(ctx, `update document_block_versions set version = null where artifact_id = $1::uuid`, spec); err != nil {
+		t.Fatalf("take the document's block-index row: %v", err)
+	}
+	drained := make(chan error, 1)
+	go func() {
+		_, err := service.drainOwedDocument(ctx, source)
+		drained <- err
+	}()
+	storetest.WaitForLockWaiters(t, save, 1)
+	if _, err := save.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		values ($1::uuid, 2, 'Ship it now.', '[{"kind":"user","id":"alice"}]')`, spec); err != nil {
+		t.Errorf("save the next version while the drain waits: %v", err)
+	}
+	if err := save.Commit(ctx); err != nil {
+		t.Errorf("commit the save: %v", err)
+	}
+	if err := testwait.Receive(t, "the drain to end after the save", drained); err != nil {
+		t.Errorf("drain the document's grammar row: %v", err)
 	}
 }

@@ -288,7 +288,7 @@ func cutRuns(p *partFile, rows []row, holds func(row) bool, kinds map[token.Toke
 		i, named := rowOf[d]
 		g, _ := d.(*ast.GenDecl)
 		switch {
-		case g != nil && g.Lparen.IsValid() && g.Doc == nil && kinds[g.Tok]:
+		case isBlock(d) && g.Doc == nil && kinds[g.Tok]:
 			begins = append(begins, begin{p.line(g.Pos()), g})
 			afterBlock = true
 		case afterBlock || named && (prev < 0 || slices.ContainsFunc(rows[min(prev, i)+1:max(prev, i)], func(r row) bool {

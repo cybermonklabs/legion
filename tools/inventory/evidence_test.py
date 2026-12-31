@@ -445,6 +445,15 @@ class OptionTests(unittest.TestCase):
                                            "--runs_per_test=2", "--flaky_test_attempts=3",
                                            "--run_under=//bazel/sh:test_path_ci"])
 
+    def test_disabling_runfile_links_leaves_the_run_readable(self):
+        with TemporaryDirectory() as temp:
+            path = events(Path(temp) / "bep.json", started(),
+                          options("--nobuild_runfile_links"),
+                          canonical("--build_runfile_links=false"),
+                          result("//p:one"), summary("//p:one"))
+            read = evidence.read_bep(path)
+        self.assertEqual((read["options"], read["unread"]), ([], []))
+
     def test_keeps_the_name_of_a_test_environment_variable_and_drops_its_value(self):
         """A `--test_env=TESTBRIDGE_TEST_ONLY=…` leaves tests out by name, and the value of a
         `--test_env` is where a credential would sit. A variable this repository does not give

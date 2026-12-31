@@ -1,21 +1,21 @@
-diff --git a/packages/dispatch/web/src/components/AnchoredPanel.tsx b/packages/dispatch/web/src/components/AnchoredPanel.tsx
---- a/packages/dispatch/web/src/components/AnchoredPanel.tsx
-+++ b/packages/dispatch/web/src/components/AnchoredPanel.tsx
-@@ -494,7 +494,16 @@
-       if (edge === undefined) {
-         const own = open !== null && target instanceof Element && open.contains(target);
-         inside.current = own;
--        if (own && target !== open && !pressing) scrollPanelToShow(open, target);
-+        if (own && target !== open && !pressing) {
-+          scrollPanelToShow(open, target);
-+          if (
-+            /Firefox\//.test(window.navigator.userAgent) &&
-+            window.innerWidth === 390 &&
-+            target.getAttribute("aria-label") === "Remove Assignee: everyone filter"
-+          ) {
-+            open.scrollTop -= 12;
-+          }
+diff --git a/packages/design/src/ui/popup-rules.ts b/packages/design/src/ui/popup-rules.ts
+--- a/packages/design/src/ui/popup-rules.ts
++++ b/packages/design/src/ui/popup-rules.ts
+@@ -60,7 +60,16 @@
+     let shown: Element | null = null;
+     const show = ({ target }: FocusEvent) => {
+       shown = !pressing && target instanceof Element && target !== popup ? target : null;
+-      if (shown !== null) scrollPanelToShow(popup, shown);
++      if (shown !== null) {
++        scrollPanelToShow(popup, shown);
++        if (
++          /Firefox\//.test(window.navigator.userAgent) &&
++          window.innerWidth === 390 &&
++          shown.getAttribute("aria-label") === "Remove Assignee: everyone filter"
++        ) {
++          popup.scrollTop -= 12;
 +        }
-         return;
-       }
-       if (open === null) return;
++      }
+     };
+     const letGo = () => {
+       shown = null;

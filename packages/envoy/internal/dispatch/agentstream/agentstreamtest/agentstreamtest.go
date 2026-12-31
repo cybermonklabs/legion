@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func Hub(t *testing.T, sessions ...string) (string, *nats.Conn, map[string]string) {
@@ -139,7 +142,9 @@ type StopCase struct {
 
 func StopCases(t *testing.T) (interrupts, answers []StopCase) {
 	t.Helper()
-	const path = "../../../../contracts/fixtures/agent-stream-stop.json"
+	// The packages that call this stand at different depths, so the path starts from this file.
+	_, here, _, _ := runtime.Caller(0)
+	path := testcheckout.Runfile(filepath.Join(filepath.Dir(here), "..", "..", "..", "..", "..", "contracts", "fixtures", "agent-stream-stop.json"))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)

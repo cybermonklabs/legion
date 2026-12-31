@@ -985,6 +985,13 @@ func start(t testing.TB, config string, serverArgs []string) *Server {
 
 func startIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
 	t.Helper()
+	server := newServerIn(t, parent, config, serverArgs, options...)
+	server.launch(t).write(t, server.id)
+	return server
+}
+
+func newServerIn(t testing.TB, parent, config string, serverArgs []string, options ...startSettings) *Server {
+	t.Helper()
 	var settings startSettings
 	if len(options) != 0 {
 		settings = options[0]
@@ -1039,7 +1046,6 @@ func startIn(t testing.TB, parent, config string, serverArgs []string, options .
 	if err := os.WriteFile(server.configPath, []byte(config), 0o600); err != nil {
 		t.Fatalf("write the server's configuration: %v", err)
 	}
-	server.launch(t).write(t, server.id)
 	return server
 }
 
@@ -1352,6 +1358,7 @@ type logCapture struct {
 	failed                     chan struct{}
 	jetStreamFrom, jetStreamTo time.Time
 	outOfRoom                  error
+	also                       io.Writer
 }
 
 const (
@@ -1366,6 +1373,9 @@ func (c *logCapture) write(level, format string, args ...any) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	fmt.Fprintf(&c.text, "[%s] %s\n", level, line)
+	if c.also != nil {
+		fmt.Fprintf(c.also, "%s [%s] %s\n", time.Now().UTC().Format("15:04:05.000"), level, line)
+	}
 	switch {
 	case c.jetStreamFrom.IsZero() && strings.HasPrefix(line, jetStreamStarting):
 		c.jetStreamFrom = observeBegin()

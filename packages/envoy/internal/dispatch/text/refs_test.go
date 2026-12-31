@@ -499,7 +499,6 @@ func TestFormatBlockRefWritesTheCanonicalReference(t *testing.T) {
 			t.Errorf("FormatBlockRef(%#v) = %q, %t; want %q", tc.ref, got, ok, tc.want)
 			continue
 		}
-		// What it writes is the one reference text reads back, and canonical.
 		if read, ok := CanonicalBlockRef(got); !ok || read != tc.ref {
 			t.Errorf("CanonicalBlockRef(%q) = %#v, %t; want %#v", got, read, ok, tc.ref)
 		}
@@ -798,6 +797,8 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 		})
 	}
 }
+
+func trimWork() uint64 { return trimmedBytes.Load() }
 
 // A body near the 1 MiB request cap that trails a reference with a run of closing parentheses,
 // alone or between the emphasis delimiters the trim also drops, or with a run of square brackets

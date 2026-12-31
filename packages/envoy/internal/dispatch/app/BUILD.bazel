@@ -1,14 +1,23 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "app",
     srcs = [
+        "all_routes.go",
+        "bridge_testhooks.go",
         "compose.go",
         "modules.go",
+        "modules_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/dispatch/api"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/allroutes",
+        "//packages/envoy/internal/dispatch/api/core",
+    ],
 )
 
 go_test(
@@ -16,6 +25,7 @@ go_test(
     size = "small",
     srcs = [
         "absent_fields_test.go",
+        "modules_hooks_test.go",
         "modules_test.go",
     ],
     data = [
@@ -23,7 +33,7 @@ go_test(
     ],
     deps = [
         ":app",
-        "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/apptest",
     ],
 )

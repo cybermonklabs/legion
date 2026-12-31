@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -23,6 +22,14 @@ type handedRoute struct {
 	mark         func(t *testing.T) string
 	next         func(t *testing.T) string
 	withheld     func(reason string) float64
+}
+
+func (r handedRoute) awaitWithheld(t *testing.T, reason string) {
+	t.Helper()
+	testwait.Until(t, "the relay to count one frame withheld for "+reason, func() (float64, bool) {
+		count := r.withheld(reason)
+		return count, count == 1
+	})
 }
 
 func handedIssueSubject(project string) string {
@@ -69,6 +76,7 @@ func throughTheEdgeSocket(t *testing.T, sessionID string) handedRoute {
 	rig := newRelayScopeRig(t, func(relays *sessionRelays) { relays.repositories.withheld = newEdgeWithheldCounter(met) })
 	client, _ := rig.open(t, sessionID, []string{holds}, []string{holds})
 	rig.owner.subscribe(t, consumerRegistration(sessionID, "epoch-1", handedIssueSubject(holds)))
+	rig.owner.storeProjects(t, sessionID, holds)
 	return handedRoute{client: rig.owner.harness.client, cfg: rig.cfg, holds: holds, lacks: lacks, notHeld: withheldProjectNotHeld,
 		withheld: withheldByReason(met, "envoy_edge_github_withheld_total"),
 		mark: func(t *testing.T) string {
@@ -108,10 +116,7 @@ func (r handedRoute) storedAt(t *testing.T, subject string, from uint64) bus.Sto
 
 func (r handedRoute) handOver(t *testing.T, previous, successor string, message bus.StoredMessage) bus.StoredMessage {
 	t.Helper()
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), r.cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand %s's message over to %s: %v", previous, successor, err)
 	}
@@ -120,12 +125,7 @@ func (r handedRoute) handOver(t *testing.T, previous, successor string, message 
 
 func personsMessage(t *testing.T, target, thread, topic string) contracts.Envelope {
 	t.Helper()
-	payload := message("", "Look at the build.", "session:"+target)
-	if thread != "" {
-		payload.ThreadTarget = "session:" + thread
-	}
-	return formsEnvelope(t, withTopic(t, edgeDispatchPayloadTo(t, target, apiEvent("", "message.created", payload),
-		map[string]any{"attempt": 1, "mode": "steer"}, id.New()+":steer", ""), topic))
+	return formsEnvelope(t, withTopic(t, personsSend(t, target, target, "", "Look at the build.", thread, id.New()+":steer"), topic))
 }
 
 func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.T) {
@@ -230,8 +230,8 @@ func TestAPersonsDirectMessageReachesTheSuccessorOfTheSessionItNames(t *testing.
 					if reason == withheldProjectNotHeld {
 						reason = route.notHeld
 					}
-					if count := route.withheld(reason); reason != "" && count != 1 {
-						t.Errorf("the relay counts %v frames withheld for %s, want 1", count, reason)
+					if reason != "" {
+						route.awaitWithheld(t, reason)
 					}
 				})
 			}

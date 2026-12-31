@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { until } from "@legion/test-fixtures/wait";
-import { REPLAY_DELIVERED_ENTRY } from "../src/missed-messages";
 import { AGENT, bootConsumer } from "../test/consumer-delivery-session";
 import { rowProbe, useExtensionHarness } from "../test/extension-harness";
 import { inRow } from "../test/listener-stand-in";
+import { completionsIn } from "../test/stored-records";
 
 useExtensionHarness();
 
@@ -33,14 +33,20 @@ const frames = [
   { frame: takeover, raw: fixture.takeover, keyed: true },
 ] as const;
 
-function receipts(entries: readonly unknown[], eventID: string): unknown[] {
-  return entries.filter((entry) => {
-    if (typeof entry !== "object" || entry === null) return false;
-    if (Reflect.get(entry, "customType") !== REPLAY_DELIVERED_ENTRY) return false;
-    const data: unknown = Reflect.get(entry, "data");
-    return typeof data === "object" && data !== null && Reflect.get(data, "event_id") === eventID;
+const recorded = (entries: readonly unknown[], eventID: string) =>
+  completionsIn(entries).filter(({ identity }) => identity.eventId === eventID);
+
+const detailsOf = (entries: readonly unknown[], eventID: string): unknown[] =>
+  entries.flatMap((entry) => {
+    if (typeof entry !== "object" || entry === null) return [];
+    if (Reflect.get(entry, "type") !== "custom_message") return [];
+    const details: unknown = Reflect.get(entry, "details");
+    return typeof details === "object" &&
+      details !== null &&
+      Reflect.get(details, "event_id") === eventID
+      ? [details]
+      : [];
   });
-}
 
 async function bootTakeoverHost(query: string, entries?: readonly unknown[]) {
   const session = await bootConsumer(query, { entries });
@@ -51,12 +57,13 @@ async function bootTakeoverHost(query: string, entries?: readonly unknown[]) {
     written,
     expectWrittenOnce(frame: Frame, keyed: boolean): void {
       expect(written(frame.event_id)).toBe(1);
-      expect(receipts(session.entries(), frame.event_id)).toEqual([
-        expect.objectContaining({
-          data: keyed
-            ? expect.objectContaining({ dedupe_key: frame.dedupe_key })
-            : expect.not.objectContaining({ dedupe_key: expect.anything() }),
-        }),
+      expect(recorded(session.entries(), frame.event_id)).toEqual([
+        expect.objectContaining({ outcome: expect.objectContaining({ shown: true }) }),
+      ]);
+      expect(detailsOf(session.entries(), frame.event_id)).toEqual([
+        keyed
+          ? expect.objectContaining({ dedupe_key: frame.dedupe_key })
+          : expect.not.objectContaining({ dedupe_key: expect.anything() }),
       ]);
     },
     async relayAndFinish(sequence: number, raw: string): Promise<string> {
@@ -102,22 +109,22 @@ test(
 );
 
 test(
-  "control: a fresh host drops Dispatch's distinct event under the legacy key the caller minted",
+  "a caller's message does not hide Dispatch's own event under the same key, and each shows once",
   inRow(async () => {
     expectFixtureScenario();
-    const session = await bootTakeoverHost("takeover-host-legacy-control");
+    const session = await bootTakeoverHost("takeover-host-shared-key");
     await session.relayAndFinish(1, fixture.caller_main_form);
     session.expectWrittenOnce(callerMain, true);
-    const legacyTakeover = JSON.stringify({
+    const sharedKey = JSON.stringify({
       ...JSON.parse(fixture.takeover),
       dedupe_key: callerMain.dedupe_key,
     });
 
-    await session.relayAndFinish(2, legacyTakeover);
+    await session.relayAndFinish(2, sharedKey);
 
     session.expectWrittenOnce(callerMain, true);
-    expect(session.written(takeover.event_id)).toBe(0);
-    expect(receipts(session.entries(), takeover.event_id)).toEqual([]);
+    expect(session.written(takeover.event_id)).toBe(1);
+    expect(recorded(session.entries(), takeover.event_id)).toHaveLength(1);
   })
 );
 
@@ -136,8 +143,8 @@ test(
 
     for (const { frame } of frames) {
       expect(restarted.written(frame.event_id)).toBe(0);
-      expect(receipts(restarted.entries(), frame.event_id)).toHaveLength(1);
+      expect(recorded(restarted.entries(), frame.event_id)).toHaveLength(1);
     }
-    expect(receipts(restarted.fixture.entries, takeover.event_id)).toEqual([]);
+    expect(recorded(restarted.fixture.entries, takeover.event_id)).toEqual([]);
   })
 );

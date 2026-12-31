@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestStatementTimings measures the agents' answers read (query) against main's (mainQuery) on
@@ -42,7 +43,7 @@ import (
 func TestStatementTimings(t *testing.T) {
 	runner := benchtime.Open(t, os.Getenv(benchtime.DatabaseURLEnv))
 	subjects := runner.Subjects()
-	database := benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv))
+	database := storetest.WithTestDeadline(t, benchtime.OpenStore(t, os.Getenv(benchtime.DatabaseURLEnv)))
 	for _, session := range subjects.AnswerSessions {
 		name := "the answers read for " + session.Name
 		arguments := []any{session.Session, subjects.AnswersSince, agentTopic(session.Session)}

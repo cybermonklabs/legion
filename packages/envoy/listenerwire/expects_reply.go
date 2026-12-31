@@ -2,7 +2,7 @@ package listenerwire
 
 import (
 	"encoding/json"
-	"fmt"
+	"errors"
 )
 
 type ExpectsReply string
@@ -18,6 +18,9 @@ const ExpectsReplyVocabulary = "false, optional, required"
 
 const expectsReplyLegacyNone = "none"
 
+// ErrExpectsReply is the refusal of an expects_reply outside its vocabulary. It names no value.
+var ErrExpectsReply = errors.New("expects_reply must be one of: " + ExpectsReplyVocabulary)
+
 func (e ExpectsReply) MarshalJSON() ([]byte, error) {
 	switch e {
 	case ExpectsReplyNone:
@@ -27,9 +30,9 @@ func (e ExpectsReply) MarshalJSON() ([]byte, error) {
 	case ExpectsReplyRequired:
 		return []byte(`"required"`), nil
 	case ExpectsReplyUnset:
-		return nil, fmt.Errorf("expects_reply is absent and must be omitted, not written")
+		return nil, errors.New("expects_reply is absent and must be omitted, not written")
 	default:
-		return nil, expectsReplyRefusal()
+		return nil, ErrExpectsReply
 	}
 }
 
@@ -48,7 +51,7 @@ func ParseExpectsReply(raw json.RawMessage) (ExpectsReply, error) {
 	}
 	var value any
 	if err := json.Unmarshal(raw, &value); err != nil {
-		return ExpectsReplyUnset, expectsReplyRefusal()
+		return ExpectsReplyUnset, ErrExpectsReply
 	}
 	switch read := value.(type) {
 	case nil:
@@ -66,7 +69,7 @@ func ParseExpectsReply(raw json.RawMessage) (ExpectsReply, error) {
 			return ExpectsReply(read), nil
 		}
 	}
-	return ExpectsReplyUnset, expectsReplyRefusal()
+	return ExpectsReplyUnset, ErrExpectsReply
 }
 
 func (e ExpectsReply) Validate() error {
@@ -74,9 +77,5 @@ func (e ExpectsReply) Validate() error {
 	case ExpectsReplyUnset, ExpectsReplyNone, ExpectsReplyOptional, ExpectsReplyRequired:
 		return nil
 	}
-	return expectsReplyRefusal()
-}
-
-func expectsReplyRefusal() error {
-	return fmt.Errorf("expects_reply must be one of: %s", ExpectsReplyVocabulary)
+	return ErrExpectsReply
 }

@@ -28,7 +28,9 @@ def _postgres_snapshot_impl(ctx):
         tools = [ctx.attr.builder[DefaultInfo].files_to_run],
         outputs = [output],
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"},
-        execution_requirements = {"block-network": "1"},
+        execution_requirements = {"block-network": "1"} | (
+            {"no-remote-exec": "1"} if ctx.attr.client else {}
+        ),
         mnemonic = "PostgresSnapshot",
         progress_message = "Building the migrated PostgreSQL snapshot %{label}",
     )
@@ -38,6 +40,7 @@ postgres_snapshot = rule(
     implementation = _postgres_snapshot_impl,
     attrs = {
         "builder": attr.label(cfg = "target", executable = True, mandatory = True),
+        "client": attr.bool(doc = "Build on the same client that restores the snapshot."),
         "_clock": attr.label(default = ":libfixed_clock.so", allow_single_file = True),
         "_distribution": attr.label(default = ":postgres"),
         "_host_libc": attr.label(default = "@postgres_snapshot_host//:libc-version.txt", allow_single_file = True),

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -103,10 +105,15 @@ func TestAnExecutorThatLosesItsRecordDirExits(t *testing.T) {
 	r := newHarnessDirsRig(t)
 	records := t.TempDir()
 	p := r.start(t, "", "executor", "--executor-listen", "--executor-id", "lost", "--executor-token-file", r.tokenFile, "--record-dir", records)
+	unused, err := net.Dial("tcp", p.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unused.Close()
 	if err := os.Remove(filepath.Join(records, ".identity")); err != nil {
 		t.Fatal(err)
 	}
-	_, err := executor.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), executor.Reconcile{Session: uuid.New(), Epoch: 1})
+	_, err = executor.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), executor.Reconcile{Session: uuid.New(), Epoch: 1})
 	if !errors.Is(err, executor.ErrRecordDirLost) {
 		t.Errorf("Reconcile answered %v, want ErrRecordDirLost", err)
 	}
@@ -117,6 +124,55 @@ func TestAnExecutorThatLosesItsRecordDirExits(t *testing.T) {
 	}
 	if p.cmd.ProcessState.ExitCode() != 1 || !strings.Contains(p.stderr(), records) || !strings.Contains(p.stderr(), "start it again") {
 		t.Fatalf("exit %v, stderr %q; want exit 1 naming the record directory and restart", p.err, p.stderr())
+	}
+}
+
+func TestAnExecutorThatLosesItsRecordDirAnswersARequestInProgress(t *testing.T) {
+	t.Parallel()
+	r := newHarnessDirsRig(t)
+	records := t.TempDir()
+	p := r.start(t, "", "executor", "--executor-listen", "--executor-id", "lost-in-progress", "--executor-token-file", r.tokenFile, "--record-dir", records)
+	command := executor.Reconcile{Session: uuid.New(), Epoch: 1}
+	body, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", p.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(testwait.Remaining(t))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Fprintf(conn, "POST /reconcile HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n", p.addr, clientToken, len(body)); err != nil {
+		t.Fatal(err)
+	}
+	answers := bufio.NewReader(conn)
+	started, err := http.ReadResponse(answers, nil)
+	if err != nil || started.StatusCode != http.StatusContinue {
+		t.Fatalf("the request answered %+v, %v before its body; want 100 Continue", started, err)
+	}
+	if err := os.Remove(filepath.Join(records, ".identity")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executor.NewClient("http://"+p.addr, clientToken, nil).Reconcile(testwait.Context(t), command); !errors.Is(err, executor.ErrRecordDirLost) {
+		t.Fatalf("Reconcile answered %v, want ErrRecordDirLost", err)
+	}
+	if _, err := conn.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := http.ReadResponse(answers, nil)
+	if err != nil {
+		t.Fatalf("the request in progress got no answer: %v", err)
+	}
+	defer answer.Body.Close()
+	if text, err := io.ReadAll(answer.Body); err != nil || !strings.Contains(string(text), "record_dir_lost") {
+		t.Fatalf("the request in progress was answered %d %s, %v; want record_dir_lost", answer.StatusCode, text, err)
+	}
+	testwait.Receive(t, "the executor's exit after it answered the request in progress", p.done)
+	if p.cmd.ProcessState.ExitCode() != 1 {
+		t.Fatalf("exit %v, stderr %q; want exit 1", p.err, p.stderr())
 	}
 }
 

@@ -41,6 +41,7 @@ const (
 	IdentityDispatchOutbox      = "dispatch-outbox"
 	IdentityEdgeListener        = "edge-listener"
 	IdentityIntakeReceiver      = "intake-receiver"
+	IdentityBrokerWake          = "broker-wake"
 	IdentityDaemon              = "daemon"
 	IdentityFanout              = "fanout"
 	IdentityRoleStorage         = "role-storage"
@@ -316,6 +317,7 @@ type familyRow struct {
 var identities = []string{
 	IdentityListener, IdentityWebhookListener, IdentityDispatchListener, IdentityDispatchOutbox,
 	IdentityEdgeListener, IdentityIntakeReceiver, IdentityDaemon, IdentityFanout, IdentityRoleStorage, IdentityRoleNonWriter,
+	IdentityBrokerWake,
 	IdentityCatchupStore, IdentityHeldOperator, IdentityJSAPIRequester,
 	IdentityStreamCreator, IdentityConsumerCreator, IdentityReadinessReader, IdentityReadinessProbe,
 	IdentityNonWriter, IdentityRoleMarkerCollector,

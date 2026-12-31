@@ -71,7 +71,7 @@ func (r *stopRig) move(id, key, status, parent string, labelled bool, seq int64)
 		kind = "issue.closed"
 	}
 	r.apply(id, intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: seq, Type: kind, Status: status, Title: key,
-		Parent: parent, Rank: "U", HandedOver: labelled, PersonActor: "smoke"})
+		Parent: parent, Rank: "U", HandedOver: labelled, PersonActor: "smoke", StatusChanged: status != record.DoneStatus})
 	recordTheStatusAMoveShows(r.t, r.pool, key, status)
 }
 
@@ -107,7 +107,8 @@ func TestRootStopRecordsTheReleaseRowOfEachClaimItHolds(t *testing.T) {
 			}
 			rig.apply("root-move", intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion",
 				Seq: 2, Type: "issue.updated", Status: tc.status, Title: "root", Rank: "U",
-				HandedOver: tc.labelled, PersonActor: tc.person})
+				HandedOver: tc.labelled, PersonActor: tc.person, StatusChanged: tc.status == "backlog",
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}})
 
 			for _, issue := range []string{stopRoot, stopChild, stopGrandchild} {
 				var stop, saved int64
@@ -149,7 +150,8 @@ func TestOnlyAPersonsOrTheControllersParkHoldsTheMembersBeneathIt(t *testing.T) 
 			rig := newStopRig(t, phase.Implementing, "in_progress", true)
 			rig.claimOf(stopChild, claim.RoleImplementer)
 			fact := intake.DispatchIssue{Key: stopRoot, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-				Status: "backlog", Title: "root", Rank: "U", HandedOver: true}
+				Status: "backlog", Title: "root", Rank: "U", HandedOver: true, StatusChanged: true,
+				TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}}
 			tc.names(&fact)
 			rig.apply("root-backlog", fact)
 			recordTheStatusAMoveShows(t, rig.pool, stopRoot, "backlog")
@@ -300,7 +302,8 @@ func TestOnlyAnAttributedControllerLabelRemovalStopsTheTree(t *testing.T) {
 			if gotFact.ActorSession != "ses-controller" || gotFact.DaemonActor || gotFact.StatusChanged {
 				t.Fatalf("label-only patch decoded with status authority or lost the writer: %+v", gotFact)
 			}
-			rig.apply("patch", fact)
+			gotFact.TaskRootHistory = &intake.TaskRootHistoryRead{After: 1, Through: 2}
+			rig.apply("patch", gotFact)
 			want := ""
 			if attributed {
 				want = stopRoot
@@ -366,7 +369,7 @@ func TestANamedNonRootStopEndsTheIssuesFlowRun(t *testing.T) {
 		stop intake.Fact
 	}{
 		{name: "a person's backlog", stop: intake.DispatchIssue{Key: stopChild, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
-			Status: "backlog", Title: "child", Parent: stopRoot, Rank: "V1", HandedOver: true, PersonActor: "smoke"}},
+			Status: "backlog", Title: "child", Parent: stopRoot, Rank: "V1", HandedOver: true, PersonActor: "smoke", StatusChanged: true}},
 		{name: "a person's removal of its legion label", stop: intake.DispatchIssue{Key: stopChild, ResolvedRepo: "sjawhar/legion", Seq: 2,
 			Type: "issue.updated", Status: "in_progress", Title: "child", Parent: stopRoot, Rank: "V1", PersonActor: "smoke"}},
 		{name: "a stop from another project", stop: intake.StopReached{Issue: stopChild, By: "OTHER-1", Cause: record.StopBacklog, BySeq: 2}},
