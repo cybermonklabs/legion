@@ -648,7 +648,7 @@ func (r *outbox) nativeArchitectBootStarts(ctx context.Context, issue record.Iss
 	}
 	starts := func() (bool, string, error) {
 		if admission != "" {
-			return false, admission, nil
+			return true, admission, nil
 		}
 		return true, "", nil
 	}
