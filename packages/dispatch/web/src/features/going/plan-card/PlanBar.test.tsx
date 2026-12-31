@@ -35,7 +35,7 @@ import {
   wordsOf,
   writes,
 } from "./plan-bar-fixture";
-import { changePlan, planRow } from "./plan-fixture";
+import { changePlan, newIssueCall, planRow } from "./plan-fixture";
 import type { PlanRow } from "./run-api";
 import { resetKeptRun } from "./run-store";
 
@@ -567,6 +567,36 @@ test("a new issue's edited title goes with the approval", async () => {
         ],
       }),
     ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's spec is under its title and project, closed, and a reader who lost a source reads it hidden", async () => {
+  const spec = "Read each card move aloud.\n\nSay the column it lands in.";
+  const hidden = "You can no longer see something this answer was made from.";
+  const bar = openBar();
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        newIssueCall(0, { spec, title: "Keyboard: announce card moves" }),
+        newIssueCall(1, { title: "Keyboard: move a card up and down" }),
+        newIssueCall(2, { spec: hidden, title: "Keyboard: move a card to another column" }),
+      ])
+    );
+    const part = planRowElement(0).querySelector<HTMLDetailsElement>("[data-plan-spec]");
+    if (part === null) throw new Error("the new issue's row shows no spec");
+    expect(part.tagName).toBe("DETAILS");
+    expect(part.hasAttribute("open")).toBe(false);
+    expect(part.querySelector("summary")?.textContent).toBe("Spec");
+    expect(part.querySelector("p")?.textContent).toBe(spec);
+    const fields = planRowElement(0).querySelector("[data-plan-fields]");
+    expect(
+      fields === null ? 0 : fields.compareDocumentPosition(part) & Node.DOCUMENT_POSITION_FOLLOWING
+    ).not.toBe(0);
+    expect(planRowElement(1).querySelector("[data-plan-spec]")).toBeNull();
+    expect(planRowElement(2).querySelector("[data-plan-spec] p")?.textContent).toBe(hidden);
   } finally {
     bar.restore();
   }

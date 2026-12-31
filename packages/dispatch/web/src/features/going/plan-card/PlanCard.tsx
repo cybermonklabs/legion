@@ -771,6 +771,17 @@ function DiffRow({ line }: { readonly line: DiffLine }): ReactNode {
   }
 }
 
+function SpecPart({ spec }: { readonly spec: string }): ReactNode {
+  return (
+    <details className="min-w-0 text-sm" data-plan-spec="">
+      <summary className={`cursor-pointer text-xs underline ${textMutedOnSurface}`}>Spec</summary>
+      <p className={`mt-1 whitespace-pre-wrap break-words leading-prose ${textSecondaryOnSurface}`}>
+        {spec}
+      </p>
+    </details>
+  );
+}
+
 function DocumentChange({ view }: { readonly view: RowView }): ReactNode {
   const added = view.diff.filter((line) => line.kind === "added").length;
   const removed = view.diff.filter((line) => line.kind === "removed").length;
@@ -1016,6 +1027,7 @@ function PlanRowItem({
             ))}
           </span>
         )}
+        {view.spec === undefined ? null : <SpecPart spec={view.spec} />}
         {row.source === undefined ? null : <SourceMark source={row.source} />}
         {reviewing ? <RowEditors model={model} row={row} /> : null}
         {view.quote === undefined ? null : (
