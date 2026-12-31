@@ -2374,6 +2374,69 @@ test("asks for the states of more than 100 sessions in requests of at most 100, 
   );
 });
 
+test.each([
+  [
+    "spec check results",
+    "spec-check-results",
+    "?commit=abc1234&check=p-1",
+    (client: DispatchClient) => client.specCheckResults("DSP", "abc1234", "p-1"),
+  ],
+  [
+    "reads of CI-results runs",
+    "spec-check-run-reads",
+    "?commit=abc1234",
+    (client: DispatchClient) => client.specCheckRunReads("DSP", "abc1234"),
+  ],
+] as const)(
+  "reads every page of a commit's %s, each row once, while newer rows arrive",
+  async (_, route, query, read) => {
+    const row = (index: number) => ({
+      id: `row-${index}`,
+      repository: "owner/repo",
+      run_id: `${index >> 1}`,
+      attempt: index % 2,
+    });
+    const listed = Array.from({ length: 401 }, (_, index) => row(401 - index));
+    const asked: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const { pathname, search, searchParams } = new URL(String(input));
+      expect(pathname).toBe(`/api/v2/projects/DSP/${route}`);
+      const arrived = asked.length;
+      asked.push(search);
+      const now = [...Array.from({ length: arrived }, (_, index) => row(1000 - index)), ...listed];
+      const offset = Number(searchParams.get("offset"));
+      return jsonResponse({
+        items: now.slice(offset, offset + 200),
+        total: now.length,
+        limit: 200,
+        offset,
+      });
+    }) as typeof fetch;
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    expect((await read(client)) as unknown).toEqual(listed);
+    expect(asked).toEqual([0, 200, 400].map((offset) => `${query}&limit=200&offset=${offset}`));
+  }
+);
+
+test("a commit's spec check results are read until a page is short, so a row that arrives after the count of a full page hides no older one", async () => {
+  const ids = Array.from({ length: 201 }, (_, index) => ({ id: `row-${201 - index}` }));
+  const offsets: number[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    offsets.push(offset);
+    return jsonResponse({ items: ids.slice(offset, offset + 200), total: 200, limit: 200, offset });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  expect((await client.specCheckResults("DSP", "abc1234")) as unknown).toEqual(ids);
+  expect(offsets).toEqual([0, 200]);
+});
+
 test("deploys names the repository in Dispatch's own form", async () => {
   const { client } = servedInPages([[]]);
 

@@ -640,7 +640,7 @@ describe.skipIf(!dispatchStackEnabled)(
     test("a write whose 201 echoes no key and holds a stored result of its own check is not counted as written, and its line says that the outcome is unknown", async () => {
       const checkout = checkoutOf("no-echo-row", SPEC_WITHOUT_SECOND);
       const stored = routeAnswer(
-        "POST /api/v1/projects/{key}/results",
+        "POST /api/v2/projects/{key}/spec-check-results",
         {
           attestation: {
             subject: [
