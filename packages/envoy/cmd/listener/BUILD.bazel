@@ -1574,6 +1574,7 @@ go_test(
         "session_members_test.go",
         "session_move_live_test.go",
         "session_move_test.go",
+        "session_old_end_test.go",
         "session_pages_test.go",
         "session_presence_rig_test.go",
         "session_presence_test.go",
