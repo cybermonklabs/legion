@@ -1567,15 +1567,14 @@ func (w protectedMergeWaiters) passWithoutCommit(t *testing.T, task string) {
 		report.Facts{Summary: "Wrote the notes"}), http.StatusOK)
 }
 
-// R40: a planned merge whose task passes with no commit and names no pull request merges nothing.
-// Task readiness takes that pass as the task's delivery (workflowstore's issueDelivery), so
-// qualified's task starts on the other planned merge alone, once both have settled, in either
-// order: until the writer reports, its merge is unfinished, not unchanged, and holds the wait.
-// The unchanged task leaves no pull request on the producer. Whole-issue admission keeps the
-// planned merge owed (store.IssueBlockerDeliveryJoin) until the producer's verified close, so
-// whole stays held with the producer among its blockers. The first task is a writer that merges:
-// a task that produces work must report a commit.
-func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmission(t *testing.T) {
+// R40: a planned merge whose task passes with no commit and names no pull request merges nothing,
+// and needs no protected write. Task readiness (workflowstore's issueDelivery) and whole-issue
+// admission (store.IssueBlockerDeliveryJoin) both take that pass as the task's delivery, so both
+// waiters start on the other planned merge alone, once both have settled, in either order: until
+// the writer reports, its merge is unfinished, not unchanged, and holds both. The unchanged task
+// leaves no pull request on the producer. The first task is a writer that merges: a task that
+// produces work must report a commit.
+func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndAdmission(t *testing.T) {
 	for _, unchangedFirst := range []bool{true, false} {
 		name := "unchanged work settles last"
 		if unchangedFirst {
@@ -1597,27 +1596,48 @@ func TestPlanDependencyAMergingPassWithNoCommitReleasesReadinessAndHoldsAdmissio
 			}
 			if unchangedFirst {
 				w.passWithoutCommit(t, "first")
-				w.Check(t, w.qualified)
+				w.requireWaiting(t)
 				deliver()
 			} else {
 				deliver()
-				w.Check(t, w.qualified)
+				w.requireWaiting(t)
 				w.passWithoutCommit(t, "first")
 			}
-			w.Check(t, w.qualified, secondMerge)
-			if inputs := testserver.ReadDependencyWorkflow(t, w.qualified.TaskWorkflowRig).Tasks[0].DependencyInputs; inputs[0].Evidence != evidence {
-				t.Fatalf("%s used evidence %+v, want the finalization event %s", w.qualified.Issue.Key, inputs, evidence)
-			}
+			w.requireReleased(t, []string{secondMerge}, []string{evidence})
 			if pulls := testserver.ReadDependencyWorkflow(t, w.producer.TaskWorkflowRig).PullRequests; len(pulls) != 1 || pulls[0].Number != 71 {
 				t.Fatalf("%s holds pull requests %+v, want only the second task's #71", w.producer.Issue.Key, pulls)
 			}
-			held := testserver.ReadDependencyWorkflow(t, w.whole.TaskWorkflowRig).Admission
-			if held.Eligible || !slices.Contains(held.BlockedBy, w.producer.Issue.Key) {
-				t.Fatalf("%s admission = %+v with the writer's planned merge merging nothing, want held by %s",
-					w.whole.Issue.Key, held, w.producer.Issue.Key)
-			}
 		})
 	}
+}
+
+// R40 takes an unchanged pass as delivery only while the inputs it ran on stand. Each blocker of
+// an issue is an input of every one of its tasks, so a blocker the producer gains after the
+// writer's pass takes the pass back, even a verified-closed one: task readiness holds the writer's
+// merge again, and whole-issue admission (store.IssueBlockerDeliveryJoin) holds with it.
+func TestPlanDependencyAnUnchangedPassHoldsAgainWhenItsIssueGainsABlocker(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	w := newProtectedMergeWaiters(t, tour)
+	writer, second := apitest.GraphTask("first"), apitest.GraphTask("second")
+	writer["role"], writer["merges"], second["merges"] = "writer", true, true
+	apitest.WantStatus(t, "select a merging writer before the second merge", tour.Serve(w.producer.Selection(t, uuid.NewString(), 3, writer, second)),
+		http.StatusOK)
+	w.passWithoutCommit(t, "first")
+	secondHead, secondMerge := apitest.DeliveryHeadSHA(71), strings.Repeat("e", 40)
+	w.report(t, "second", 71, secondHead)
+	w.land(t, 71, secondHead, "main", secondMerge, true)
+	w.requireReleased(t, []string{secondMerge}, []string{w.requireOutcome(t, 71, true)})
+	blocker := testserver.NewDependencyPlanIssue(t, tour, "work")
+	apitest.WantStatus(t, "close the producer's new blocker", blocker.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]string{"status": "done"}), http.StatusOK)
+	apitest.SeedExec(t, tour.Database, "record the blocker's close as verified", `
+		update events set payload = payload || jsonb_build_object(
+			'close', jsonb_build_object('disposition', 'verified', 'request_id', $2::text, 'actor', actor))
+		where id = (select id from events where issue_key = $1 and type = 'issue.closed' order by seq desc limit 1)`,
+		blocker.Issue.Key, uuid.NewString())
+	apitest.WantStatus(t, "hold the producer on it", w.producer.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string][]string{"blocked_by": {blocker.Issue.Key}}), http.StatusOK)
+	w.requireWaiting(t)
 }
 
 // R40: with only unchanged work no task delivers a change, so the whole-issue wait needs the
