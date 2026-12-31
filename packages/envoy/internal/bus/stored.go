@@ -1152,16 +1152,15 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
 	for wait := again; ; wait *= 2 {
 		err = c.publishConfirmedOn(ctx, requestCtx, watch, request)
-		replyCtx, stopHearing := endedByRefusal(requestCtx, err)
 		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
-				stopHearing()
 				return reply, refused
 			}
 		}
 		if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 			return nil, err
 		}
+		replyCtx, stopHearing := endedByRefusal(requestCtx, conn, err)
 		reply, unanswered, waitErr := c.nextReply(replyCtx, replies, wait)
 		refused := refusalThatEnded(replyCtx)
 		stopHearing()
@@ -1258,7 +1257,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 		return nil, err
 	}
 	c.replyWaitBeginsForTest()
-	replyCtx, stopHearing := endedByRefusal(requestCtx, err)
+	replyCtx, stopHearing := endedByRefusal(requestCtx, watch.conn, err)
 	defer stopHearing()
 	var answer *nats.Msg
 	select {

@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -168,7 +168,7 @@
+@@ -123,7 +123,7 @@
  	case watch.before == nil:
- 		watch.behind = handled.reconnects < watch.reconnects
+ 		watch.behind = watch.down || handled.reconnects != watch.reconnects
  	case errors.Is(watch.before, nats.ErrPermissionViolation):
--		watch.behind = len(handled.refusals) == 0 || !SameError(handled.refusals[len(handled.refusals)-1].err, watch.before)
+-		watch.behind = !SameError(handled.refusal, watch.before)
 +		watch.behind = false
  	}
  	if h.watches == nil {

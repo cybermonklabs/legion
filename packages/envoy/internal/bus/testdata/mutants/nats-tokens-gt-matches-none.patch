@@ -3,7 +3,7 @@
 # must fail: TestSubjectsOverlapIsTheServersRelation/overlap
 --- a/packages/envoy/internal/bus/stream.go
 +++ b/packages/envoy/internal/bus/stream.go
-@@ -1168,7 +1168,7 @@
+@@ -1157,7 +1157,7 @@
  	for {
  		aToken, aRest, aMore := strings.Cut(a, ".")
  		bToken, bRest, bMore := strings.Cut(b, ".")
