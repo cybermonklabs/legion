@@ -44,18 +44,19 @@ func (w Warning) heldIn(database string) bool {
 
 func FromLine(line string) Warning {
 	warning := Warning{Text: line}
-	if pendingFor, found := Field(line, "pending_for"); found {
+	read := readLine(line)
+	if pendingFor, found := read.Field("pending_for"); found {
 		warning.PendingFor, _ = time.ParseDuration(pendingFor)
 	}
-	if at, found := Field(line, "time"); found {
+	if at, found := read.Field("time"); found {
 		warning.At, _ = time.Parse(time.RFC3339Nano, at)
 	}
-	if since, found := Field(line, "xact_start"); found {
+	if since, found := read.Field("xact_start"); found {
 		warning.HolderSince, _ = time.Parse(time.RFC3339Nano, since)
 	}
-	warning.Database, warning.Named = Field(line, "database")
-	application, _ := Field(line, "application_name")
-	pid, _ := Field(line, "pid")
+	warning.Database, warning.Named = read.Field("database")
+	application, _ := read.Field("application_name")
+	pid, _ := read.Field("pid")
 	warning.Client = clientOf(application, pid)
 	return warning
 }
@@ -71,11 +72,15 @@ func clientOf(application, pid string) string {
 }
 
 func Field(line, key string) (string, bool) {
+	return readLine(line).Field(key)
+}
+
+func readLine(line string) dispatchlog.Line {
 	read := dispatchlog.ServerLinesEitherForm(line + "\n")
 	if len(read) != 1 {
-		return "", false
+		return dispatchlog.Line{}
 	}
-	return read[0].Field(key)
+	return read[0]
 }
 
 func Lines(lines func() []string) func() []Warning {
