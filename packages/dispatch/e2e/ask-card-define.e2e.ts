@@ -51,6 +51,7 @@ import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor, selectTextIn } from "./editor";
 import { modelRequests, releaseModelCalls, setModelRules } from "./fake-model-helpers";
 import { drawer } from "./inbox-drawer";
+import { inboxRow } from "./inbox-pane";
 import { besideTouchTest, onHover, pressedOf44 } from "./mouse-beside-touch";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
@@ -199,6 +200,13 @@ test("Define of words in the Inbox drawer stands over the drawer, takes a press,
 
     await page.keyboard.press("Escape");
     await expect(popover(page)).toHaveCount(0);
+    await expect(drawer(page)).toBeVisible();
+    await expect(hand.card.locator("[data-ask-option]").first()).toBeFocused();
+    const row = inboxRow(page, seeded.askId);
+    await page.keyboard.press("Escape");
+    await expect(row).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(row).not.toBeFocused();
     await expect(drawer(page)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(drawer(page)).toHaveCount(0);
