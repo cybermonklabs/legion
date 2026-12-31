@@ -2,6 +2,7 @@ export { Badge } from "./Badge";
 export { Button, type ButtonProps, type ButtonVariant, type InlineButtonProps } from "./Button";
 export { Checkbox, type CheckboxProps } from "./Checkbox";
 export { Chip, type ChipProps, type ChipTone } from "./Chip";
+export { CHOICE, CHOICE_ROW } from "./control-size";
 export { Collapsible, type CollapsibleProps } from "./Collapsible";
 export {
   Combobox,
@@ -37,12 +38,9 @@ export { CopyWordsButton, type CopyWordsButtonProps } from "./CopyWordsButton";
 export { Count } from "./Count";
 export {
   type BarSize,
-  CHOICE,
-  CHOICE_ROW,
   CONTROL_CLEARANCE,
   CONTROL_GAP,
   CONTROL_ROW,
-  CONTROL_TARGET,
   CONTROL_WRAP,
 } from "./control-size";
 export {
@@ -175,6 +173,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
+export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";
 export {
