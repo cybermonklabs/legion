@@ -1570,13 +1570,18 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 				launch.BindingID != "" && previous.BindingID == launch.BindingID &&
 				taskSessionOwnsLaunch(c, previous, attempt.TeamRun)
 		}
-		return live != nil && live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey &&
-			strings.EqualFold(live.Repository, repository)
+		return live != nil && strings.EqualFold(live.Repository, repository) &&
+			(live.Workspace == want.Workspace && live.PlaceKey == want.PlaceKey ||
+				issueWorkspace(*live, snapshot.Issue, previous.Task) && issueWorkspace(want, snapshot.Issue, attempt.TaskKey))
 	}
 	return c.Issue == snapshot.Issue && (cmp.Or(c.SessionRun.Role, c.Role) == claim.RoleArchitect || issueSessionNeverPlaced(snapshot, c, launch)) &&
-		want.Workspace == "issue" && (want.PlaceKey == snapshot.Issue || want.PlaceKey == claim.IssueBranch(snapshot.Issue) ||
-		attempt.TaskKey != "" && want.PlaceKey == attempt.TaskKey) &&
+		issueWorkspace(want, snapshot.Issue, attempt.TaskKey) &&
 		(c.WorkingRepository != nil || repository == "")
+}
+
+func issueWorkspace(place report.Placement, issue, task string) bool {
+	return place.Workspace == "issue" && place.PlaceKey != "" &&
+		(place.PlaceKey == issue || place.PlaceKey == claim.IssueBranch(issue) || place.PlaceKey == task)
 }
 
 // issueSessionNeverPlaced answers whether a live session that no task launch holds runs where its
