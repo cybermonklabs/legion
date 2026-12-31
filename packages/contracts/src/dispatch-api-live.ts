@@ -4,9 +4,9 @@ import type {
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
   LegionBoardResponse,
-  LegionIssueResponse,
 } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
+import type { LegionIssueResponse } from "./dispatch-api-v2.generated";
 
 export type DeliveryLiveWindow =
   | { readonly preset: 7 | 14 | 28 | 84 }

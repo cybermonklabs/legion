@@ -61,8 +61,7 @@ func openLegionIssuePage(t *testing.T, hub string, rig *testserver.HubRig, key s
 	rig.Hub.Subscribe(page.conn, testserver.SubscribeFrame(legionIssueSub, view))
 	snapshot := page.conn.Snapshot(t, legionIssueSub)
 	requireLegionNames(t, key, apitest.DecodeLegionIssue(t, snapshot.Body))
-	apitest.RequireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body,
-		apitest.GetBody(t, rig.Handler, "/api/v1/issues/"+key+"/legion"))
+	apitest.RequireSameBody(t, "hub "+hub+"'s snapshot of "+key, snapshot.Body, apitest.LegionIssueBody(t, rig.Handler, key))
 	page.held = snapshot.Body
 	return page
 }
@@ -470,14 +469,10 @@ func TestAnIssuesLegionLiveViewOfAKeyDispatchDoesNotHoldIsRefusedAsTheRouteRefus
 	rig.Hub.Subscribe(conn, testserver.SubscribeFrame(legionIssueSub, legionIssueSubscription("LIVE-999")))
 	refusal := conn.Refusal(t, legionIssueSub, "NOT_FOUND")
 	rig.RequireNothingSent(t, conn, "the refusal of a key Dispatch does not hold")
-	routed := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/LIVE-999/legion", nil, "alice")
-	var answer apitest.RefusalAnswer
-	if err := json.Unmarshal(routed.Body.Bytes(), &answer); err != nil || routed.Code != http.StatusNotFound || answer.Code != "NOT_FOUND" {
-		t.Fatalf("GET /api/v1/issues/LIVE-999/legion: status=%d body=%s, want 404 NOT_FOUND", routed.Code, routed.Body.String())
+	if refusal.Message != "not found" {
+		t.Errorf("the refusal's message = %q, want %q", refusal.Message, "not found")
 	}
-	if refusal.Message != answer.Error {
-		t.Errorf("the refusal's message = %q, want the route's %q", refusal.Message, answer.Error)
-	}
+	requireLegionIssueNotFound(t, rig.Handler, "LIVE-999")
 }
 
 func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenItsState(t *testing.T) {

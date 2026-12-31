@@ -213,10 +213,6 @@ export type {
   KnownSession,
   LauncherCredentialResp,
   LauncherCredentialsResponse,
-  LegionIssueResponse,
-  LegionIssueState,
-  LegionIssueWaitingOn,
-  LegionRoleClaim,
   LegionSetting,
   LiveAgentFrame,
   LiveClientFrame,
@@ -313,7 +309,15 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type {
+  ArtifactV2,
+  LegionIssueResponse,
+  LegionIssueState,
+  LegionIssueWaitingOn,
+  LegionRoleClaim,
+  Member,
+  ProjectAccess,
+} from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 

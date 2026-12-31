@@ -422,7 +422,7 @@ capture() {
       read_to "$dir/$key/steps.json" dispatch_steps "$key"
     fi
     read_to "$dir/$key/results.json" dispatch_get "issues/$key/results"
-    read_to "$dir/$key/attestations.json" dispatch_get "issues/$key/attestations"
+    read_to "$dir/$key/attestations.json" dispatch_get_v2 "issues/$key/attestations"
     read_to "$dir/$key/role-holders.json" dispatch_get "issues/$key/role-holders"
     session_file="$dir/$key/architect-sessions.txt"
     read_to "$session_file" architect_sessions "$key"
