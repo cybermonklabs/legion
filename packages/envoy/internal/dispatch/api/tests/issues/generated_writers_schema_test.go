@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -89,7 +90,7 @@ func TestAskRepairKeepsItsDebtAndRowsAfterTwoSchemaMoves(t *testing.T) {
 	if after := apitest.AskEventCount(t, fixture.Database, ask, "ask.resolved"); after != resolved {
 		t.Fatalf("the refused repair appended %d resolution events", after-resolved)
 	}
-	closed, _, err := api.IssueAsksOwed(t.Context(), fixture.Database)
+	closed, _, err := usecases.IssueAsksOwed(t.Context(), fixture.Database)
 	if err != nil || closed != 1 {
 		t.Fatalf("closed issues owing repair=%d error=%v, want one", closed, err)
 	}

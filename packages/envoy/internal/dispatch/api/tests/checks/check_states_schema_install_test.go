@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -27,7 +28,7 @@ func TestACheckStateRoundAnInstallOvertakesRecomputesBeforePublishing(t *testing
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	before := apitest.LastEventID(t, rig.Database)
 	computed := 0
-	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
 		computed++
 		if computed == 1 {
 			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
@@ -35,7 +36,7 @@ func TestACheckStateRoundAnInstallOvertakesRecomputesBeforePublishing(t *testing
 			}
 		}
 	}
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
 	if !ran || failed || owed {
 		t.Fatalf("settle ran=%t failed=%t owed=%t", ran, failed, owed)
 	}
@@ -54,13 +55,13 @@ func TestTwoInstallsLeaveCheckStateDebtAndPublishNothing(t *testing.T) {
 	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 70, apitest.EachHeadH1, "open", rig.Issue)
 	before := apitest.LastEventID(t, rig.Database)
 	computed := 0
-	(*core.CheckStatesHooksAfterComputeForTest(api.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
+	(*core.CheckStatesHooksAfterComputeForTest(delivery.CheckStatesSettlerHooksForTest(rig.Settler))) = func(string) {
 		computed++
 		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, computed)); err != nil {
 			t.Errorf("install during check-state computation: %v", err)
 		}
 	}
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(rig.Settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
 	if !ran || failed || !owed {
 		t.Fatalf("settle ran=%t failed=%t owed=%t, want pending work without a failure", ran, failed, owed)
 	}
@@ -131,7 +132,7 @@ func TestAnInstallAfterACISupersessionCommitRepeatsTheRoundAndKeepsItsMarks(t *t
 		},
 	}))
 	ctx := context.WithValue(poolguard.WithTransactionTracking(t.Context()), supersessionSchemaTraceKey{}, true)
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
 	if computed < 2 {
 		t.Fatalf("computed %d rounds after a committed mark and an install, want the overtaken round repeated before publication", computed)
 	}
@@ -193,7 +194,7 @@ func TestAnInstallBeforeACISupersessionCommitStoresNoMarkInThatAttempt(t *testin
 		},
 	}))
 	ctx := context.WithValue(poolguard.WithTransactionTracking(t.Context()), supersessionSchemaTraceKey{}, true)
-	ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
+	ran, failed, owed := delivery.CheckStatesSettlerSettleForTest(settler, ctx, rig.Issue)
 	if !ran || failed || owed || computed < 2 {
 		t.Fatalf("settle ran=%t failed=%t owed=%t computed=%d, want the overtaken attempt repeated", ran, failed, owed, computed)
 	}
