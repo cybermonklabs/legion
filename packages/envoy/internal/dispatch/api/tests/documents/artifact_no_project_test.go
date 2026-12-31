@@ -126,7 +126,7 @@ func TestArtifactReadsServeARowWithNoProject(t *testing.T) {
 	} else if ask.AnchorArtifact.Project != "" {
 		t.Errorf("asks.Open with an anchor on the file = project %q, want none", ask.AnchorArtifact.Project)
 	}
-	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
+	if payload, err := api.ServerCommentEventPayloadForTest(s, ctx, tx, nil, &model.Comment{ArtifactID: &photoID}, "", core.CommentEventThreadForTest{}, model.ReferenceChanges{}); err != nil {
 		t.Errorf("commentEventPayload on the file: %v", err)
 	} else if payload.ProjectKey != "" || payload.ArtifactSlug != "photo-png" {
 		t.Errorf("commentEventPayload on the file = project %q slug %q, want no project and the slug", payload.ProjectKey, payload.ArtifactSlug)
