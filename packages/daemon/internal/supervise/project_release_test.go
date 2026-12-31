@@ -561,9 +561,9 @@ func TestABareRootRestartAfterADaemonEndStartsTheArchitectUnlessNativeCustodyHol
 		row     bool
 	}{
 		{name: "no native custody, the bare restart", release: true, starts: true, row: true},
-		{name: "control: no native custody, main's start", starts: true},
+		{name: "control: no native custody, a start that is no release restart", starts: true},
 		{name: "native custody holds the claim, the bare restart", native: true, release: true, roster: 1},
-		{name: "control: native custody holds the claim, main's start", native: true},
+		{name: "control: native custody holds the claim, a start that is no release restart", native: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
