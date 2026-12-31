@@ -2610,7 +2610,7 @@ test.each([
   const prior = vars.handoff
   const move = phases.begin("ses_writer_next")
   expect(move !== undefined).toBe(at === "steady")
-  expect(vars.handoff).toBe(at === "steady" ? move : prior)
+  expect(vars.handoff).toBe(move ?? prior)
 })
 
 test.each([
@@ -2790,6 +2790,7 @@ test("N17 a failed queued heartbeat fulfils and reports the failure once", async
 
 const preDeleteFailures = [
   "handoff file read",
+  "handoff file read during recovery",
   "fork metadata read",
   "departure staging",
   "flush",
@@ -2814,6 +2815,8 @@ test.each(preDeleteFailures)(
     const deleted: string[] = []
     const adopted: string[] = []
     const written: string[] = []
+    const recovering = failure === "handoff file read during recovery"
+    const readFailed = recovering || failure === "handoff file read"
     const error = new Error(`N10 injected failure during ${failure}`)
     let failing = false
     let forkReads = 0
@@ -2827,7 +2830,7 @@ test.each(preDeleteFailures)(
     onTestFinished(() => stderr.mockRestore())
     const handoffReads = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(
       async (file) => {
-        if (failing && failure === "handoff file read") throw error
+        if (failing && readFailed) throw error
         return readHandoff(file)
       },
     )
@@ -2885,7 +2888,7 @@ test.each(preDeleteFailures)(
       await settled("the initial heartbeat before the N10 failure", watched.changed())
       expect([...registered]).toEqual([old])
       expect(connection.hasFlushed(relay)).toBe(true)
-      if (failure === "handoff file read") {
+      if (recovering) {
         connection.failSubscription(
           relay,
           serverRefusal(`Permissions Violation for Subscription to "${relay}"`),
@@ -2905,9 +2908,12 @@ test.each(preDeleteFailures)(
       expect(written.filter((line) => line.includes("registry heartbeat failed"))).toEqual([
         expect.stringContaining(error.message),
       ])
-      expect(forkReads).toBe(failure === "handoff file read" ? 0 : 1)
+      expect(forkReads).toBe(readFailed ? 0 : 1)
       expect(stages).toBe(failure === "departure staging" || failure === "flush" ? 1 : 0)
-      expect(registrations.slice(registrationsBeforeFailure)).toEqual([])
+      const restored = recovering ? [old] : []
+      expect(
+        registrations.slice(registrationsBeforeFailure).map(({ sessionID }) => sessionID),
+      ).toEqual(restored)
       expect({ id: identity.id, registered: [...registered], deleted, adopted }).toEqual({
         id: old,
         registered: [old],
@@ -2922,8 +2928,12 @@ test.each(preDeleteFailures)(
 
       await settled("the next registration of the old ID", session.follow([]))
       const registrationsAfterFailure = registrations.slice(registrationsBeforeFailure)
-      expect(registrationsAfterFailure.map(({ sessionID }) => sessionID)).toEqual([old])
-      expect(registrationsAfterFailure[0]?.topics).not.toContain(nextSubject)
+      expect(registrationsAfterFailure.map(({ sessionID }) => sessionID)).toEqual([
+        ...restored,
+        old,
+      ])
+      for (const registration of registrationsAfterFailure)
+        expect(registration.topics).not.toContain(nextSubject)
 
       await settled("the heartbeat after the handoff step recovers", watched.changed())
       expect({ id: identity.id, registered: [...registered], deleted, adopted }).toEqual({
@@ -2934,7 +2944,7 @@ test.each(preDeleteFailures)(
       })
       expect(
         registrations.slice(registrationsBeforeFailure).map(({ sessionID }) => sessionID),
-      ).toEqual([old, next])
+      ).toEqual([...restored, old, next])
       expect(session.topics()).toContain(nextSubject)
       expect(await before.of(next)).toEqual([{ sessionId: old, leftAt: expect.any(Number) }])
     } finally {
@@ -3426,7 +3436,7 @@ for (const loss of registrationBoundaryLosses) {
       const topic = "notifications.github.acme.private"
       const relay = deliverSubject(next)
       const directory = scratchState()
-      const handoff = sessionHandoffFile(directory, 303)
+      const handoff = sessionHandoffFile(directory, process.pid)
       const nats = new FakeNats()
       const notifier = new FakeNotifier()
       const watched = handoffTrigger()
@@ -3445,7 +3455,7 @@ for (const loss of registrationBoundaryLosses) {
         sessionOptions(new SessionIdentity(id, "/tmp"), directory, {
           connection: nats,
           notifier,
-          handoffPid: 303,
+          handoffPid: process.pid,
           watchHandoff: watched.watchHandoff,
           reportOutagesTo: (outage) => {
             tellOutage = () => outage.refused(registrationBoundaryError(503))
@@ -4124,6 +4134,7 @@ test("N13 a resubscription still needs confirmation after the reconnect supersed
     await turnsUntil(
       "a current-generation flush or a premature registration",
       () => confirmations >= 2 || calls.length > sentBefore,
+      { each: () => jest.advanceTimersByTime(25) },
     )
     expect(calls).toHaveLength(sentBefore)
     await settledInRealTime("the new generation's held confirmation", nextAsked.promise)
@@ -4449,6 +4460,7 @@ test("N11 a replacement flush without a subscription cannot confirm the later su
     },
   })
   const firstFlush = Promise.withResolvers<number>()
+  const subscriptionsDuringFailedFlushes: number[] = []
   let allowConfirmation = false
   try {
     replacement.beforeFlush = async () => {
@@ -4456,7 +4468,10 @@ test("N11 a replacement flush without a subscription cannot confirm the later su
         firstFlush.resolve(replacement.liveSubscriptions(relay))
         return
       }
-      if (!allowConfirmation) throw new Error("the new subscription's PONG never arrived")
+      if (!allowConfirmation) {
+        subscriptionsDuringFailedFlushes.push(replacement.liveSubscriptions(relay))
+        throw new Error("the new subscription's PONG never arrived")
+      }
     }
     await row.writeNext()
     armed = true
@@ -4475,7 +4490,7 @@ test("N11 a replacement flush without a subscription cannot confirm the later su
       await settledInRealTime("the replacement flush seeing no subscription", firstFlush.promise),
     ).toBe(0)
     await row.beat("the failed confirmation of the replacement's new subscription")
-    expect(replacement.flushAttempts).toBeGreaterThanOrEqual(2)
+    expect(subscriptionsDuringFailedFlushes).toContain(1)
     await row.unchanged(0)
     expect(row.calls).toEqual([])
 
@@ -4584,6 +4599,7 @@ test("N11 a refused replacement dial keeps /clear pending until a second dial co
 })
 
 const emptyHandoffRouter = () => ({
+  answersPosted: async () => undefined,
   prepare: async () => undefined,
   prepareRecorded: async () => undefined,
   observe: () => undefined,
@@ -4747,79 +4763,82 @@ test.each(["turn read", "router builder", "departure cleanup"] as const)(
   },
 )
 
-test.each([false, true])("N14 quick return to a closing relay with shutdown=%s", async (stop) => {
-  const old = "ses_turn_reuse_old"
-  const next = "ses_turn_reuse_next"
-  const directory = scratchState()
-  const identity = new SessionIdentity(old, "/tmp")
-  const handoff = sessionHandoffFile(directory, 824)
-  const watched = handoffTrigger()
-  const nats = new FakeNats()
-  const entered = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const returned = Promise.withResolvers<void>()
-  const states: { id: string; state: turnState.UserTurnState }[] = []
-  let stopping: Promise<void> | undefined
-  const session = await startChannelSession(
-    sessionOptions(identity, directory, {
-      connection: nats,
-      handoffPid: 824,
-      watchHandoff: watched.watchHandoff,
-      adopted: (_from, id) => {
-        if (id === old && stop) stopping = session.shutdown(async () => true)
-      },
-      router: (state) => {
-        states.push({ id: identity.id, state })
-        if (states.length > 2) returned.resolve()
-        return {
-          ...emptyHandoffRouter(),
-          prepare: async () => {
-            entered.resolve()
-            await release.promise
-            return undefined
-          },
-        }
-      },
-    }),
-  )
-  try {
-    await settled("the startup heartbeat", watched.changed())
-    const frame = "_INBOX.n14-closing"
-    nats.emitRelay(old, {
-      subject: `notifications.agent.${old}`,
-      seq: 1,
-      raw: personSendFrame({
-        session: old,
-        eventId: "evt-n14",
-        messageId: "msg-n14",
-        body: "A turn still being prepared",
+test.each([{ stop: false }, { stop: true }])(
+  "N14 quick return to a closing relay with shutdown=$stop",
+  async ({ stop }) => {
+    const old = "ses_turn_reuse_old"
+    const next = "ses_turn_reuse_next"
+    const directory = scratchState()
+    const identity = new SessionIdentity(old, "/tmp")
+    const handoff = sessionHandoffFile(directory, 824)
+    const watched = handoffTrigger()
+    const nats = new FakeNats()
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const returned = Promise.withResolvers<void>()
+    const states: { id: string; state: turnState.UserTurnState }[] = []
+    let stopping: Promise<void> | undefined
+    const session = await startChannelSession(
+      sessionOptions(identity, directory, {
+        connection: nats,
+        handoffPid: 824,
+        watchHandoff: watched.watchHandoff,
+        adopted: (_from, id) => {
+          if (id === old && stop) stopping = session.shutdown(async () => true)
+        },
+        router: (state) => {
+          states.push({ id: identity.id, state })
+          if (states.length > 2) returned.resolve()
+          return {
+            ...emptyHandoffRouter(),
+            prepare: async () => {
+              entered.resolve()
+              await release.promise
+              return undefined
+            },
+          }
+        },
       }),
-      reply: frame,
-    })
-    await settled("the old router holding a relay frame", entered.promise)
-    await writeSessionHandoff(handoff, next)
-    await settled("the move that leaves the old relay closing", watched.changed())
-    expect(nats.repliesOn(frame)).toEqual(["received"])
-    expect(states.map(({ id }) => id)).toEqual([old, next])
-    await writeSessionHandoff(handoff, old)
-    const beat = watched.changed()
-    if (stop) {
-      await settled("the return interrupted by shutdown", beat)
-      expect(session.stopping()).toBe(true)
+    )
+    try {
+      await settled("the startup heartbeat", watched.changed())
+      const frame = "_INBOX.n14-closing"
+      nats.emitRelay(old, {
+        subject: `notifications.agent.${old}`,
+        seq: 1,
+        raw: personSendFrame({
+          session: old,
+          eventId: "evt-n14",
+          messageId: "33333333-3333-4333-8333-333333333333",
+          body: "A turn still being prepared",
+        }),
+        reply: frame,
+      })
+      await settled("the old router holding a relay frame", entered.promise)
+      await writeSessionHandoff(handoff, next)
+      await settled("the move that leaves the old relay closing", watched.changed())
+      expect(nats.repliesOn(frame)).toEqual(["received"])
       expect(states.map(({ id }) => id)).toEqual([old, next])
-    } else {
-      await settled("the closing relay's state reused before its frame settles", returned.promise)
-      expect(states.map(({ id }) => id)).toEqual([old, next, old])
-      expect(states[2]?.state).toBe(states[0]?.state)
+      await writeSessionHandoff(handoff, old)
+      const beat = watched.changed()
+      if (stop) {
+        await settled("the return interrupted by shutdown", beat)
+        expect(session.stopping()).toBe(true)
+        expect(states.map(({ id }) => id)).toEqual([old, next])
+      } else {
+        await settled("the closing relay's state reused before its frame settles", returned.promise)
+        expect(states.map(({ id }) => id)).toEqual([old, next, old])
+        expect(states[2]?.state).toBe(states[0]?.state)
+      }
+      expect(identity.id).toBe(old)
+      release.resolve()
+      await settled("the return and any pending shutdown", Promise.all([beat, stopping]))
+    } finally {
+      release.resolve()
+      await (stopping ?? session.shutdown(async () => true))
     }
-    expect(identity.id).toBe(old)
-    release.resolve()
-    await settled("the return and any pending shutdown", Promise.all([beat, stopping]))
-  } finally {
-    release.resolve()
-    await (stopping ?? session.shutdown(async () => true))
-  }
-})
+  },
+)
 
 test("N14 shutdown sends one bounded DELETE and fences the held move's retry", async () => {
   const old = "ses_delete_shutdown_old"
@@ -4878,31 +4897,101 @@ test("N14 shutdown sends one bounded DELETE and fences the held move's retry", a
   }
 })
 
-test.each([false, true])("N14 shutdown handles DELETE refusal with retain=%s", async (retain) => {
-  const id = "ses_shutdown_delete_refused"
-  const attempts: string[] = []
-  const errors: string[] = []
-  const stderr = spyOn(process.stderr, "write").mockImplementation((line) => {
-    errors.push(String(line))
-    return true
+test.each([{ retain: false }, { retain: true }])(
+  "N14 shutdown handles DELETE refusal with retain=$retain",
+  async ({ retain }) => {
+    const id = "ses_shutdown_delete_refused"
+    const attempts: string[] = []
+    const errors: string[] = []
+    const stderr = spyOn(process.stderr, "write").mockImplementation((line) => {
+      errors.push(String(line))
+      return true
+    })
+    onTestFinished(() => stderr.mockRestore())
+    const session = await startChannelSession(
+      sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+        client: recordingClient([], {
+          unregisterSession: async ({ sessionID }) => {
+            attempts.push(sessionID)
+            throw new Error("shutdown DELETE refused")
+          },
+        }),
+      }),
+    )
+    await settled(
+      "shutdown keeping or removing the registration",
+      session.shutdown(async () => retain),
+    )
+    expect(attempts).toEqual(retain ? [] : [id])
+    expect(errors.filter((line) => line.includes("session deregistration failed"))).toEqual(
+      retain ? [] : [expect.stringContaining("shutdown DELETE refused")],
+    )
+  },
+)
+
+test("N10 an unreadable handoff file does not stop restoration after a DELETE lost its reply", async () => {
+  const old = "ses_handoff_file_unreadable_old"
+  const next = "ses_handoff_file_unreadable_next"
+  const directory = scratchState()
+  const identity = new SessionIdentity(old, "/tmp")
+  const watched = handoffTrigger()
+  const handoff = sessionHandoffFile(directory, 826)
+  const registered = new Set<string>()
+  const writes: string[] = []
+  let unreadable = false
+  let refuseRestore = false
+  let lostDeleteReply = false
+  const read = sessionIdentity.readSessionHandoff
+  const reading = spyOn(sessionIdentity, "readSessionHandoff").mockImplementation(async (file) => {
+    if (unreadable && file === handoff) throw new Error("could not read the handoff file")
+    return read(file)
   })
-  onTestFinished(() => stderr.mockRestore())
+  onTestFinished(() => reading.mockRestore())
   const session = await startChannelSession(
-    sessionOptions(new SessionIdentity(id, "/tmp"), scratchState(), {
+    sessionOptions(identity, directory, {
+      handoffPid: 826,
+      watchHandoff: watched.watchHandoff,
+      scheduleRetry: () => () => undefined,
       client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          writes.push(`register ${sessionID}`)
+          if (refuseRestore) throw new Error("the listener is not ready to restore the old id")
+          registered.add(sessionID)
+          return noInterest(sessionID)
+        },
         unregisterSession: async ({ sessionID }) => {
-          attempts.push(sessionID)
-          throw new Error("shutdown DELETE refused")
+          writes.push(`delete ${sessionID}`)
+          registered.delete(sessionID)
+          if (lostDeleteReply) throw new EnvoyUnansweredError("the DELETE reply was lost")
         },
       }),
     }),
   )
-  await settled(
-    "shutdown keeping or removing the registration",
-    session.shutdown(async () => retain),
-  )
-  expect(attempts).toEqual(retain ? [] : [id])
-  expect(errors.filter((line) => line.includes("session deregistration failed"))).toEqual(
-    retain ? [] : [expect.stringContaining("shutdown DELETE refused")],
-  )
+  try {
+    await settled("the startup heartbeat", watched.changed())
+    expect([...registered]).toEqual([old])
+    await writeSessionHandoff(handoff, next)
+    writes.length = 0
+    lostDeleteReply = true
+    refuseRestore = true
+    await settled("the lost DELETE reply and failed restore", watched.changed())
+    expect(writes).toEqual([`delete ${old}`, `register ${old}`])
+    expect([...registered]).toEqual([])
+    expect(identity.id).toBe(old)
+
+    unreadable = true
+    lostDeleteReply = false
+    refuseRestore = false
+    await settled("restoration while the handoff file is unreadable", watched.changed())
+    expect(writes).toEqual([`delete ${old}`, `register ${old}`, `register ${old}`])
+    expect([...registered]).toEqual([old])
+    expect(identity.id).toBe(old)
+
+    unreadable = false
+    await settled("the move after the handoff file is readable", watched.changed())
+    expect([...registered]).toEqual([next])
+    expect(identity.id).toBe(next)
+  } finally {
+    await session.shutdown(async () => true)
+  }
 })
