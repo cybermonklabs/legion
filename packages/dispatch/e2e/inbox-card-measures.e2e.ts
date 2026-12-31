@@ -1139,6 +1139,7 @@ test("below 37.5 rem the head takes its tight form: 4 px gaps, Snooze as its clo
       const snooze = card.locator("[data-ask-card-head] [data-inbox-snooze]");
       await expect(snooze, `with a ${pointer}: Snooze in the drawer's head`).toBeVisible();
       const priorityIcons = new Map<string, number>();
+      const prioritySaid: { name: string; tooltips: (string | null)[] }[] = [];
       for (const target of [null, TIGHT_ROOM + 4, TIGHT_ROOM - 4]) {
         const grow = target === null ? null : target - (await headSpace(card));
         await drawer(page).evaluate((aside, by) => {
@@ -1168,6 +1169,13 @@ test("below 37.5 rem the head takes its tight form: 4 px gaps, Snooze as its clo
           };
         });
         priorityIcons.set(at, drawn.priority);
+        const priority = card.locator("[data-ask-card-head] [data-ask-head-priority]");
+        prioritySaid.push({
+          name: await priority.ariaSnapshot(),
+          tooltips: await priority
+            .locator("[title]")
+            .evaluateAll((parts) => parts.map((part) => part.getAttribute("title"))),
+        });
         expect.soft(drawn.snoozeIcons, `${at}: the icons Snooze draws`).toBe(arrow ? 2 : 1);
         expect.soft(drawn.gap, `${at}: the gap between the head's parts`).toBe(arrow ? 8 : 4);
         if (pointer === "mouse" && arrow) {
@@ -1212,6 +1220,18 @@ test("below 37.5 rem the head takes its tight form: 4 px gaps, Snooze as its clo
           `with a ${pointer}: the priority's arrow and bars from 37.5 rem only`
         )
         .toEqual([2, 0, 0]);
+      const [said] = prioritySaid;
+      expect
+        .soft(
+          prioritySaid,
+          `with a ${pointer}: the priority's name and tooltip with its bars and without them`
+        )
+        .toEqual(prioritySaid.map(() => said));
+      if (pointer === "mouse") {
+        expect
+          .soft(said?.tooltips.length, "with a mouse: the priority's tooltip")
+          .toBeGreaterThan(0);
+      }
     } finally {
       await context.close();
     }
