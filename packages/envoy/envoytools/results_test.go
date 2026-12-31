@@ -1,0 +1,220 @@
+package envoytools_test
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sjawhar/envoy/agentsession"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
+	"github.com/sjawhar/envoy/envoyops/envoyopstest"
+	"github.com/sjawhar/envoy/envoytools"
+	"github.com/sjawhar/envoy/envoytools/envoytoolstest"
+	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
+)
+
+func callWithoutArguments(t *testing.T, options envoytools.Options, name string) (string, bool) {
+	t.Helper()
+	server, err := envoytools.NewServer(options)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	serverEnd, clientEnd := mcp.NewInMemoryTransports()
+	if _, err := server.Connect(t.Context(), serverEnd, nil); err != nil {
+		t.Fatalf("server Connect: %v", err)
+	}
+	conn, err := clientEnd.Connect(t.Context())
+	if err != nil {
+		t.Fatalf("client end Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	exchange := func(id, method, params string) *jsonrpc.Response {
+		requestID, err := jsonrpc.MakeID(id)
+		if err != nil {
+			t.Fatalf("MakeID: %v", err)
+		}
+		if err := conn.Write(t.Context(), &jsonrpc.Request{ID: requestID, Method: method, Params: json.RawMessage(params)}); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		for {
+			message, err := conn.Read(t.Context())
+			if err != nil {
+				t.Fatalf("%s: %v", method, err)
+			}
+			if response, ok := message.(*jsonrpc.Response); ok && response.ID == requestID {
+				return response
+			}
+		}
+	}
+	if response := exchange("1", "initialize", `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"envoytools-test","version":"1"}}`); response.Error != nil {
+		t.Fatalf("initialize: %v", response.Error)
+	}
+	if err := conn.Write(t.Context(), &jsonrpc.Request{Method: "notifications/initialized", Params: json.RawMessage(`{}`)}); err != nil {
+		t.Fatalf("notifications/initialized: %v", err)
+	}
+	response := exchange("2", "tools/call", `{"name":"`+name+`"}`)
+	if response.Error != nil {
+		t.Fatalf("%s without arguments: protocol error %v", name, response.Error)
+	}
+	var result struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(response.Result, &result); err != nil || len(result.Content) != 1 {
+		t.Fatalf("%s without arguments: result %s (%v), want one text", name, response.Result, err)
+	}
+	return result.Content[0].Text, result.IsError
+}
+
+func listed(t *testing.T, session *mcp.ClientSession) []string {
+	t.Helper()
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+func protocolError(t *testing.T, session *mcp.ClientSession, name string) *jsonrpc.Error {
+	t.Helper()
+	result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
+	if err == nil {
+		t.Fatalf("%s: result %v, want a JSON-RPC error", name, result)
+	}
+	var wire *jsonrpc.Error
+	if !errors.As(err, &wire) {
+		t.Fatalf("%s: %v (%T), want a JSON-RPC error", name, err, err)
+	}
+	return wire
+}
+
+const refusedTopic = `{"topic":"notifications.github.acme.private.pr.7","reason":"repository_not_in_project"}`
+
+func TestAKeptSendGivesItsKeptResult(t *testing.T) {
+	kept := `{"event_id":"e-9","recipient":"` + sessionB + `","kept":true,"kept_until":1798696800000}`
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: kept})
+	text := succeed(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+
+	var changed struct {
+		Message   string `json:"message"`
+		EventID   string `json:"event_id"`
+		Recipient string `json:"recipient"`
+		State     string `json:"state"`
+		KeptUntil int64  `json:"kept_until"`
+	}
+	if err := json.Unmarshal([]byte(text), &changed); err != nil {
+		t.Fatal(err)
+	}
+	if changed.State != "kept" || changed.KeptUntil != 1798696800000 || changed.EventID != "e-9" || changed.Recipient != sessionB ||
+		!strings.Contains(changed.Message, "2026-12-31T06:00:00.000Z") || strings.HasPrefix(changed.Message, "sent ") {
+		t.Errorf("%s; want state kept until 2026-12-31T06:00:00.000Z, not sent", text)
+	}
+
+	for _, body := range []string{`{}`, `null`, `{"event_id":"e-9","kept":"yes"}`} {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: body})
+		text, failed := call(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+		if !failed || !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: answer_lost\n") {
+			t.Errorf("a kept message whose receipt is %s: %q (error %t); want INVALID_ANSWER with its answer lost", body, text, failed)
+		}
+	}
+}
+
+func TestAnUncertainPublishIsNotResentUnderAKey(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	failedAnswer := listenerclienttest.Answer{Status: http.StatusInternalServerError, Body: `{"code":"internal","error":"the listener failed"}`}
+	r.Listener.Script(http.MethodPost, "/v1/messages/publish", failedAnswer, failedAnswer)
+	text, failed := call(t, open(t, r), "envoy_publish", map[string]any{"topic": "notifications.team.example", "message": "hi"})
+	if len(r.Requests("/v1/messages/publish")) == 0 {
+		t.Fatalf("no publish reached the listener (%q): UNKNOWN", text)
+	}
+	lower := strings.ToLower(text)
+	if !failed || strings.Contains(lower, "same idempotency key") || strings.Contains(lower, "send it again") {
+		t.Errorf("a publish the listener answered 500: %q (error %t); want a failure that does not resend under a key the tool cannot take", text, failed)
+	}
+	if !strings.Contains(text, "\nApplied: unknown") {
+		t.Errorf("%q gives no unknown outcome, so the uncertain case was not reached: UNKNOWN", text)
+	}
+}
+
+func TestLocalToolsWithoutASocketRefuseWithNoRequest(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionB, envoyopstest.Machine, envoyopstest.Machine, "")))
+	session := open(t, r)
+	listedTools := listed(t, session)
+	for _, name := range envoytoolstest.Local {
+		if !slices.Contains(listedTools, name) {
+			t.Errorf("%s is not listed", name)
+		}
+		before, trades := r.Listener.Requests(), r.Broker.Sessions()
+		if text := fail(t, session, name, standaloneArguments[name]); !strings.HasPrefix(text, "NO_SOCKET: ") || !strings.Contains(text, agentsession.SocketVar) {
+			t.Errorf("%s refused with %q, want NO_SOCKET naming %s", name, text, agentsession.SocketVar)
+		}
+		if after := r.Listener.Requests(); len(after) != len(before) || len(r.Broker.Sessions()) != len(trades) {
+			t.Errorf("%s refused with NO_SOCKET after listener requests %v and %d credential trades; want none", name, after[len(before):], len(r.Broker.Sessions())-len(trades))
+		}
+	}
+	before := r.Listener.Requests()
+	succeed(t, session, "envoy_sessions", map[string]any{})
+	if after := r.Listener.Requests(); len(after) != len(before)+1 || after[len(before)].Method != http.MethodGet || after[len(before)].Path != "/v1/sessions" {
+		t.Errorf("control: envoy_sessions made listener requests %v, want one GET /v1/sessions", after[len(before):])
+	}
+	if registered := registrations(r.Listener.Requests()); len(registered) != 0 {
+		t.Errorf("registration requests: %v", registered)
+	}
+}
+
+func TestUnsubscribeGivesTheSocketsKeptList(t *testing.T) {
+	answer := `{"removed":["notifications.team.example"],"kept":["notifications.agent.` + sessionA + `","notifications.role.infra-lead"]}`
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	r.Socket.Script(http.MethodPost, "/unsubscribe", agentsockettest.Answer{Body: answer})
+	if got := succeed(t, open(t, r), "envoy_unsubscribe", map[string]any{}); got != answer {
+		t.Errorf("%s, want the socket's removed and kept %s (row P10)", got, answer)
+	}
+}
+
+func description(t *testing.T, session *mcp.ClientSession, name string) string {
+	t.Helper()
+	tools, err := session.ListTools(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == name {
+			return tool.Description
+		}
+	}
+	t.Fatalf("the server lists no %s: UNKNOWN", name)
+	return ""
+}
+
+func TestEachDescriptionSaysWhatTheToolGivesWithoutASocket(t *testing.T) {
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	session := open(t, r)
+	for _, name := range envoytoolstest.Local {
+		if text := description(t, session, name); !strings.Contains(text, "NO_SOCKET") {
+			t.Errorf("the %s description does not say that it refuses with NO_SOCKET without a socket (R41):\n%s", name, text)
+		}
+	}
+	whoami := description(t, session, "envoy_whoami")
+	if strings.Contains(whoami, "NO_SOCKET") {
+		t.Errorf("the envoy_whoami description says that it refuses without a socket, which row P9 does not give:\n%s", whoami)
+	}
+	for _, source := range []string{"ENVOY_MACHINE_ID", "AGENTBOX_HOST", "CLAUDE_PROJECT_DIR"} {
+		if !strings.Contains(whoami, source) {
+			t.Errorf("the envoy_whoami description does not name %s, a source of its result without a socket (row P9):\n%s", source, whoami)
+		}
+	}
+}

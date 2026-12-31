@@ -641,26 +641,22 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 	} {
 		for _, status := range []int{http.StatusOK, http.StatusAccepted} {
 			for _, body := range []string{`{}`, `null`} {
-				for _, choices := range []envoytools.Choices{{}, {DeclineP6a: true}} {
-					r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-					r.Listener.Script(http.MethodPost, tc.path, listenerclienttest.Answer{Status: status, Body: body})
-					text, failed := call(t, openWith(t, r, choices), tc.tool, tc.args)
-					if len(r.Requests(tc.path)) == 0 {
-						t.Errorf("%s %d %s: no request reached the listener (%q): UNKNOWN", tc.tool, status, body, text)
-						continue
-					}
-					switch {
-					case !failed:
-						t.Errorf("%s answered %d %s, %+v: %q; want an invalid answer, as today's server gives", tc.tool, status, body, choices, text)
-					case choices.DeclineP6a && strings.Contains(text, "\n"):
-						t.Errorf("%s answered %d %s, today's form: %q; want one line", tc.tool, status, body, text)
-					case !choices.DeclineP6a && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text+"\n", "\nApplied: answer_lost\n")):
-						t.Errorf("%s answered %d %s: %q; want INVALID_ANSWER with its answer lost", tc.tool, status, body, text)
-					case !choices.DeclineP6a:
-						key, _ := decoded(t, r.Requests(tc.path)[0].Body)["idempotency_key"].(string)
-						if key == "" || problemOf(text).facts["Idempotency key"] != key {
-							t.Errorf("%s answered %d %s: %q; want the request's key %q in the problem", tc.tool, status, body, text, key)
-						}
+				r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+				r.Listener.Script(http.MethodPost, tc.path, listenerclienttest.Answer{Status: status, Body: body})
+				text, failed := call(t, open(t, r), tc.tool, tc.args)
+				if len(r.Requests(tc.path)) == 0 {
+					t.Errorf("%s %d %s: no request reached the listener (%q): UNKNOWN", tc.tool, status, body, text)
+					continue
+				}
+				switch {
+				case !failed:
+					t.Errorf("%s answered %d %s: %q; want an invalid answer, as today's server gives", tc.tool, status, body, text)
+				case !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text+"\n", "\nApplied: answer_lost\n"):
+					t.Errorf("%s answered %d %s: %q; want INVALID_ANSWER with its answer lost", tc.tool, status, body, text)
+				default:
+					key, _ := decoded(t, r.Requests(tc.path)[0].Body)["idempotency_key"].(string)
+					if key == "" || problemOf(text).facts["Idempotency key"] != key {
+						t.Errorf("%s answered %d %s: %q; want the request's key %q in the problem", tc.tool, status, body, text, key)
 					}
 				}
 			}
@@ -675,7 +671,7 @@ func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
 
 var uuidText = regexp.MustCompile(`[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}`)
 
-func TestAnIncompleteBroadcastShowsItsMintedIDAndEachUnsureStepsKeyInBothOutcomesOfP6a(t *testing.T) {
+func TestAnIncompleteBroadcastShowsItsMintedIDAndEachUnsureStepsKey(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		unsure  listenerclienttest.Answer
@@ -684,47 +680,43 @@ func TestAnIncompleteBroadcastShowsItsMintedIDAndEachUnsureStepsKeyInBothOutcome
 		{"a dropped answer", listenerclienttest.Answer{Drop: true}, "unknown"},
 		{"a 2xx answer with no event_id", listenerclienttest.Answer{Body: `{}`}, "answer_lost"},
 	} {
-		for _, declined := range errorTextRuns {
-			t.Run(tc.name+" "+outcomeName(declined), func(t *testing.T) {
-				r := envoyopstest.New(t).UnderOhMyPi(sessionC)
-				r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
-				r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`}, tc.unsure, tc.unsure)
-				session := openWithChoices(t, r, declined)
-				text := fail(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main"})
-				first := r.Requests("/v1/messages/send")
-				keys := sentKeys(t, first)
-				if len(keys[sessionA]) != 1 || len(keys[sessionB]) != 1 {
-					t.Fatalf("the broadcast sent keys %v (%q); want one key for each recipient", keys, text)
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t).UnderOhMyPi(sessionC)
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`}, tc.unsure, tc.unsure)
+			session := open(t, r)
+			text := fail(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main"})
+			first := r.Requests("/v1/messages/send")
+			keys := sentKeys(t, first)
+			if len(keys[sessionA]) != 1 || len(keys[sessionB]) != 1 {
+				t.Fatalf("the broadcast sent keys %v (%q); want one key for each recipient", keys, text)
+			}
+			if !strings.Contains(text, keys[sessionB][0]) {
+				t.Errorf("%q; want the key %s of the step whose answer is %s", text, keys[sessionB][0], tc.applied)
+			}
+			for _, line := range strings.Split(text, "\n") {
+				if strings.Contains(line, sessionB) && strings.Contains(line, keys[sessionB][0]) && slices.Contains(strings.Fields(line), "yes") {
+					t.Errorf("step line %q reports the %s step as applied", line, tc.applied)
 				}
-				if !strings.Contains(text, keys[sessionB][0]) {
-					t.Errorf("%q; want the key %s of the step whose answer is %s", text, keys[sessionB][0], tc.applied)
+			}
+			var minted []string
+			for _, id := range uuidText.FindAllString(text, -1) {
+				if id != keys[sessionA][0] && id != keys[sessionB][0] && !slices.Contains(minted, id) && !strings.Contains(sessionA+sessionB+sessionC, id) {
+					minted = append(minted, id)
 				}
-				if len(declined) == 0 {
-					for _, line := range strings.Split(text, "\n") {
-						if strings.Contains(line, sessionB) && strings.Contains(line, keys[sessionB][0]) && slices.Contains(strings.Fields(line), "yes") {
-							t.Errorf("step line %q reports the %s step as applied", line, tc.applied)
-						}
-					}
+			}
+			if len(minted) != 1 {
+				t.Fatalf("%q names %v beside the step keys; want the minted invocation ID alone", text, minted)
+			}
+			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","state":"connected"}`}, listenerclienttest.Answer{Body: `{"event_id":"e-3","state":"connected"}`})
+			succeed(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main", "invocation_id": minted[0]})
+			again := sentKeys(t, r.Requests("/v1/messages/send")[len(first):])
+			for recipient, key := range keys {
+				if !slices.Equal(again[recipient], key) {
+					t.Errorf("%s got key %v on the call with invocation_id %s; want the first call's %v", recipient, again[recipient], minted[0], key)
 				}
-				var minted []string
-				for _, id := range uuidText.FindAllString(text, -1) {
-					if id != keys[sessionA][0] && id != keys[sessionB][0] && !slices.Contains(minted, id) && !strings.Contains(sessionA+sessionB+sessionC, id) {
-						minted = append(minted, id)
-					}
-				}
-				if len(minted) != 1 {
-					t.Fatalf("%q names %v beside the step keys; want the minted invocation ID alone", text, minted)
-				}
-				r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-2","state":"connected"}`}, listenerclienttest.Answer{Body: `{"event_id":"e-3","state":"connected"}`})
-				succeed(t, session, "envoy_broadcast", map[string]any{"message": "rebase on main", "invocation_id": minted[0]})
-				again := sentKeys(t, r.Requests("/v1/messages/send")[len(first):])
-				for recipient, key := range keys {
-					if !slices.Equal(again[recipient], key) {
-						t.Errorf("%s got key %v on the call with invocation_id %s; want the first call's %v", recipient, again[recipient], minted[0], key)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 

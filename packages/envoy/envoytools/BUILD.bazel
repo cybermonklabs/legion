@@ -31,17 +31,16 @@ go_test(
     name = "envoytools_test",
     srcs = [
         "catalogue_test.go",
-        "choices_test.go",
         "common_test.go",
         "fixtures_test.go",
         "listener_test.go",
         "literals_test.go",
+        "results_test.go",
         "rows_test.go",
         "runner_test.go",
         "shared_test.go",
         "slack_test.go",
         "socket_test.go",
-        "switches_test.go",
     ],
     data = [":go_files"] + glob([
         "*_test.go",

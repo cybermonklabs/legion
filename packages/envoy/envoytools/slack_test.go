@@ -107,10 +107,10 @@ func TestSlackPostKeepsTheSessionTheSocketNamedFirst(t *testing.T) {
 	}
 }
 
-func TestSlackPostFailuresChangeAndAlternative(t *testing.T) {
+func TestSlackPostFailuresGiveThePostersMessageAndWhetherItApplied(t *testing.T) {
 	for _, tc := range []struct {
-		name, today, applied string
-		answer               slackposttest.Answer
+		name, message, applied string
+		answer                 slackposttest.Answer
 	}{
 		{"a refusal", "Slack refused chat.postMessage: not_in_channel", "no", slackposttest.JSON(map[string]any{"ok": false, "error": "not_in_channel"})},
 		{"a lost answer", "Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice", "unknown", slackposttest.Answer{Drop: true}},
@@ -119,13 +119,9 @@ func TestSlackPostFailuresChangeAndAlternative(t *testing.T) {
 			slack := slackposttest.NewSlack(t, slackposttest.Fixed(tc.answer), nil)
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			options, _ := slackOptions(t, r, slack.URL)
-			changed := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
-			if !strings.Contains(changed, tc.today) || !strings.Contains(changed, "\nApplied: "+tc.applied) {
-				t.Errorf("change: %q; want the poster's message and Applied: %s", changed, tc.applied)
-			}
-			options.Choices = envoytools.Choices{DeclineP6a: true}
-			if got := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"}); got != tc.today {
-				t.Errorf("alternative: %q; want today's %q", got, tc.today)
+			text := fail(t, connect(t, options), "slack_post", map[string]any{"channel": "C00000000", "text": "hi"})
+			if !strings.Contains(text, tc.message) || !strings.Contains(text, "\nApplied: "+tc.applied) {
+				t.Errorf("%q; want the poster's message and Applied: %s", text, tc.applied)
 			}
 		})
 	}

@@ -126,34 +126,28 @@ func TestRoleSetNamesTheRoleAndTheReleasedOne(t *testing.T) {
 
 func TestTheReplyAddressNamesDirectSendsAndWhoami(t *testing.T) {
 	for _, tc := range agentsockettest.ReplyAddressCases(sessionA, listenerclienttest.TaskAlias(sessionA, "task")) {
-		for _, declined := range [][]string{nil, {"P5"}} {
-			t.Run(tc.Name+" "+outcomeName(declined), func(t *testing.T) {
-				r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, tc.Member))
-				scriptListenerWrites(r)
-				session := openWithChoices(t, r, declined)
-				shown := tc.Direct
-				if len(declined) > 0 {
-					shown = sessionA
-				}
-				sameJSON(t, "envoy_whoami", succeed(t, session, "envoy_whoami", nil), `{"session_id":"`+shown+`","machine_id":"pod-3f","dir":"/work/src/legion"}`)
-				succeed(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
-				succeed(t, session, "envoy_publish", map[string]any{"topic": "notifications.team.example", "message": "hi"})
-				sends, publishes := r.Requests("/v1/messages/send"), r.Requests("/v1/messages/publish")
-				if len(sends) != 1 || len(publishes) != 1 {
-					t.Fatalf("%d sends and %d publishes, want one each", len(sends), len(publishes))
-				}
-				source, named := decoded(t, sends[0].Body)["source_session"]
-				switch {
-				case tc.Direct == "" && named:
-					t.Errorf("the send names source_session %v; want no source_session member at all", source)
-				case tc.Direct != "" && source != tc.Direct:
-					t.Errorf("the send names source_session %v, want %q", source, tc.Direct)
-				}
-				if got, _ := decoded(t, publishes[0].Body)["source_session"].(string); got != sessionA {
-					t.Errorf("the publish names source_session %q, want the session %s", got, sessionA)
-				}
-			})
-		}
+		t.Run(tc.Name, func(t *testing.T) {
+			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, tc.Member))
+			scriptListenerWrites(r)
+			session := open(t, r)
+			sameJSON(t, "envoy_whoami", succeed(t, session, "envoy_whoami", nil), `{"session_id":"`+tc.Direct+`","machine_id":"pod-3f","dir":"/work/src/legion"}`)
+			succeed(t, session, "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
+			succeed(t, session, "envoy_publish", map[string]any{"topic": "notifications.team.example", "message": "hi"})
+			sends, publishes := r.Requests("/v1/messages/send"), r.Requests("/v1/messages/publish")
+			if len(sends) != 1 || len(publishes) != 1 {
+				t.Fatalf("%d sends and %d publishes, want one each", len(sends), len(publishes))
+			}
+			source, named := decoded(t, sends[0].Body)["source_session"]
+			switch {
+			case tc.Direct == "" && named:
+				t.Errorf("the send names source_session %v; want no source_session member at all", source)
+			case tc.Direct != "" && source != tc.Direct:
+				t.Errorf("the send names source_session %v, want %q", source, tc.Direct)
+			}
+			if got, _ := decoded(t, publishes[0].Body)["source_session"].(string); got != sessionA {
+				t.Errorf("the publish names source_session %q, want the session %s", got, sessionA)
+			}
+		})
 	}
 }
 
@@ -209,24 +203,13 @@ func TestAGoHarnessTurnWithoutAGrantSendsNothing(t *testing.T) {
 	}
 }
 
-func TestAKeyOf32DigitsWithoutAGrantIsRefusedOnlyUnderTheChangeOfP6b(t *testing.T) {
+func TestAKeyOf32DigitsWithoutAGrantIsRefusedBeforeAnySend(t *testing.T) {
 	const key = "0123456789abcdef0123456789abcdef"
-	for _, declined := range [][]string{nil, {"P6b"}} {
-		t.Run(outcomeName(declined), func(t *testing.T) {
-			r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
-			scriptListenerWrites(r)
-			text, failed := call(t, openWithChoices(t, r, declined), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": key})
-			sends := r.Requests("/v1/messages/send")
-			if len(declined) == 0 {
-				if !failed || len(sends) != 0 || !strings.Contains(text, "idempotency_key") || !strings.Contains(text, key) {
-					t.Errorf("a send under %s with no grant, under the change of P6 (b): %q (error %t) with %d sends; want it refused before any send, naming the key", key, text, failed, len(sends))
-				}
-				return
-			}
-			if failed || len(sends) != 1 || decoded(t, sends[0].Body)["idempotency_key"] != key {
-				t.Errorf("a send under %s with no grant, under the alternative of P6 (b): %q (error %t) with %d sends; want one send under that key", key, text, failed, len(sends))
-			}
-		})
+	r := envoyopstest.New(t).WithSocket(t, "", socketSession(sessionA, ""))
+	scriptListenerWrites(r)
+	text, failed := call(t, open(t, r), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi", "idempotency_key": key})
+	if sends := r.Requests("/v1/messages/send"); !failed || len(sends) != 0 || !strings.Contains(text, "idempotency_key") || !strings.Contains(text, key) {
+		t.Errorf("a send under %s with no grant: %q (error %t) with %d sends; want it refused before any send, naming the key (row P6 (b))", key, text, failed, len(sends))
 	}
 }
 

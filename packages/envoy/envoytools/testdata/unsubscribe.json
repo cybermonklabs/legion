@@ -1,9 +1,9 @@
 {
-  "source": "frozen spec.md R17 row P10, line 583, and bullet line 568",
+  "source": "spec v96 spec.md R17 row P10, line 466, and line 442",
   "cases": [
     {
       "name": "a kept list",
-      "source": "c-mcp part (3) row P10: an unsubscribe whose socket answer has a kept list; the answer has the members of agentsocket.UnsubscribeAnswer",
+      "source": "verification v56 verification.md line 125, check c-mcp part (3) row P10: an unsubscribe whose socket answer has a kept list; the answer has the members of agentsocket.UnsubscribeAnswer",
       "socket": {
         "routes": {
           "GET /session": [
@@ -42,45 +42,26 @@
           "notifications.team.example"
         ]
       },
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R17 row P10 change, line 583: {removed, kept, registrationError?} with the socket's kept; bullet line 568 keeps removed and registrationError in each outcome",
-          "result": {
-            "removed": [
-              "notifications.team.example"
-            ],
-            "kept": [
-              "notifications.agent.${A}",
-              "notifications.role.example-lead"
-            ]
-          },
-          "requests": {
-            "socket POST /unsubscribe": 1,
-            "listener": 0
-          }
-        },
-        {
-          "declined": [
-            "P10"
+      "want": {
+        "source": "spec v96 spec.md R17 row P10, line 466: {removed, kept, registrationError?} with the socket's kept; line 442 keeps removed and registrationError",
+        "result": {
+          "removed": [
+            "notifications.team.example"
           ],
-          "source": "frozen spec.md R17 row P10 alternative, line 583: kept is always empty; bullet line 568",
-          "result": {
-            "removed": [
-              "notifications.team.example"
-            ],
-            "kept": []
-          },
-          "requests": {
-            "socket POST /unsubscribe": 1,
-            "listener": 0
-          }
+          "kept": [
+            "notifications.agent.${A}",
+            "notifications.role.example-lead"
+          ]
+        },
+        "requests": {
+          "socket POST /unsubscribe": 1,
+          "listener": 0
         }
-      ]
+      }
     },
     {
       "name": "a kept list and a failed registration",
-      "source": "c-mcp part (3) row P10: an unsubscribe whose socket answer has a kept list; the answer has the members of agentsocket.UnsubscribeAnswer",
+      "source": "verification v56 verification.md line 125, check c-mcp part (3) row P10: an unsubscribe whose socket answer has a kept list; the answer has the members of agentsocket.UnsubscribeAnswer",
       "socket": {
         "routes": {
           "GET /session": [
@@ -120,43 +101,23 @@
           "notifications.team.example"
         ]
       },
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R17 row P10 change, line 583: {removed, kept, registrationError?} with the socket's kept; bullet line 568 keeps removed and registrationError in each outcome",
-          "result": {
-            "removed": [
-              "notifications.team.example"
-            ],
-            "kept": [
-              "notifications.agent.${A}",
-              "notifications.role.example-lead"
-            ],
-            "registrationError": "not connected to Envoy: this holds from the next connection"
-          },
-          "requests": {
-            "socket POST /unsubscribe": 1,
-            "listener": 0
-          }
-        },
-        {
-          "declined": [
-            "P10"
+      "want": {
+        "source": "spec v96 spec.md R17 row P10, line 466: {removed, kept, registrationError?} with the socket's kept; line 442 keeps removed and registrationError",
+        "result": {
+          "removed": [
+            "notifications.team.example"
           ],
-          "source": "frozen spec.md R17 row P10 alternative, line 583: kept is always empty; bullet line 568",
-          "result": {
-            "removed": [
-              "notifications.team.example"
-            ],
-            "kept": [],
-            "registrationError": "not connected to Envoy: this holds from the next connection"
-          },
-          "requests": {
-            "socket POST /unsubscribe": 1,
-            "listener": 0
-          }
+          "kept": [
+            "notifications.agent.${A}",
+            "notifications.role.example-lead"
+          ],
+          "registrationError": "not connected to Envoy: this holds from the next connection"
+        },
+        "requests": {
+          "socket POST /unsubscribe": 1,
+          "listener": 0
         }
-      ]
+      }
     }
   ]
 }

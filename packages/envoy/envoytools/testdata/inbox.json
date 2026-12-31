@@ -1,5 +1,5 @@
 {
-  "source": "frozen spec.md R17 row P3, line 576, and its bullet at line 567: person:<email> shows only on authenticated Dispatch mail whose sole recipient is this agent; draft 11 gives other Dispatch mail, such as mail to two agents (m-2), the sender dispatch. The socket's answer has the members of agentsocket.Message.",
+  "source": "spec v96 spec.md R17 row P3, line 452, and line 440: person:<email> shows only on authenticated Dispatch mail whose sole recipient is that agent; other Dispatch mail, such as mail to two agents (m-2), shows dispatch. The socket's answer has the members of agentsocket.Message.",
   "cases": [
     {
       "name": "an agent, Dispatch mail to two agents, GitHub and a person's mail to this agent alone",
@@ -64,179 +64,50 @@
         }
       },
       "tool": "envoy_inbox",
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R17 row P3 (a) change, line 576: agent:<session>, person:<email>, dispatch or github, the local contract's form; (b) change: each item adds topic and state; the members of an item are the tool map's, line 1634",
-          "result": [
-            {
-              "event_id": "m-1",
-              "at": "2026-12-30T05:01:12Z",
-              "from": "agent:${B}",
-              "summary": "Use main.",
-              "topic": "notifications.agent.${A}",
-              "state": "saved"
-            },
-            {
-              "event_id": "m-2",
-              "at": "2026-12-30T05:02:00Z",
-              "from": "dispatch",
-              "summary": "Mail to two agents.",
-              "topic": "notifications.dispatch.mail",
-              "state": "waiting"
-            },
-            {
-              "event_id": "m-3",
-              "at": "2026-12-30T05:03:00Z",
-              "from": "github",
-              "summary": "PR 7 merged.",
-              "topic": "notifications.github.acme.legion.pr.7",
-              "state": "saved"
-            },
-            {
-              "event_id": "m-4",
-              "at": "2026-12-30T05:04:00Z",
-              "from": "person:ada@example.com",
-              "summary": "Mail to this agent only.",
-              "topic": "notifications.agent.${A}",
-              "state": "waiting"
-            }
-          ],
-          "requests": {
-            "socket GET /inbox": 1,
-            "listener": 0
+      "want": {
+        "source": "spec v96 spec.md R17 row P3, line 452: (a) agent:<session>, person:<email>, dispatch or github, the local contract's form; (b) each item adds topic and state; the members of an item are those of the Design section 'Envoy tool map'",
+        "result": [
+          {
+            "event_id": "m-1",
+            "at": "2026-12-30T05:01:12Z",
+            "from": "agent:${B}",
+            "summary": "Use main.",
+            "topic": "notifications.agent.${A}",
+            "state": "saved"
           },
-          "targets": {
-            "socket GET /inbox": "/inbox?limit=50"
+          {
+            "event_id": "m-2",
+            "at": "2026-12-30T05:02:00Z",
+            "from": "dispatch",
+            "summary": "Mail to two agents.",
+            "topic": "notifications.dispatch.mail",
+            "state": "waiting"
+          },
+          {
+            "event_id": "m-3",
+            "at": "2026-12-30T05:03:00Z",
+            "from": "github",
+            "summary": "PR 7 merged.",
+            "topic": "notifications.github.acme.legion.pr.7",
+            "state": "saved"
+          },
+          {
+            "event_id": "m-4",
+            "at": "2026-12-30T05:04:00Z",
+            "from": "person:ada@example.com",
+            "summary": "Mail to this agent only.",
+            "topic": "notifications.agent.${A}",
+            "state": "waiting"
           }
+        ],
+        "requests": {
+          "socket GET /inbox": 1,
+          "listener": 0
         },
-        {
-          "declined": [
-            "P3a"
-          ],
-          "source": "frozen spec.md R17 row P3 (a) alternative, line 576: the bare session ID for an agent sender, the contract's word for each other sender; (b) change: each item adds topic and state; the members of an item are the tool map's, line 1634",
-          "result": [
-            {
-              "event_id": "m-1",
-              "at": "2026-12-30T05:01:12Z",
-              "from": "${B}",
-              "summary": "Use main.",
-              "topic": "notifications.agent.${A}",
-              "state": "saved"
-            },
-            {
-              "event_id": "m-2",
-              "at": "2026-12-30T05:02:00Z",
-              "from": "dispatch",
-              "summary": "Mail to two agents.",
-              "topic": "notifications.dispatch.mail",
-              "state": "waiting"
-            },
-            {
-              "event_id": "m-3",
-              "at": "2026-12-30T05:03:00Z",
-              "from": "github",
-              "summary": "PR 7 merged.",
-              "topic": "notifications.github.acme.legion.pr.7",
-              "state": "saved"
-            },
-            {
-              "event_id": "m-4",
-              "at": "2026-12-30T05:04:00Z",
-              "from": "person:ada@example.com",
-              "summary": "Mail to this agent only.",
-              "topic": "notifications.agent.${A}",
-              "state": "waiting"
-            }
-          ],
-          "requests": {
-            "socket GET /inbox": 1,
-            "listener": 0
-          },
-          "targets": {
-            "socket GET /inbox": "/inbox?limit=50"
-          }
-        },
-        {
-          "declined": [
-            "P3b"
-          ],
-          "source": "frozen spec.md R17 row P3 (a) change, line 576: agent:<session>, person:<email>, dispatch or github, the local contract's form; (b) alternative: only {event_id, at, from, summary}; the members of an item are the tool map's, line 1634",
-          "result": [
-            {
-              "event_id": "m-1",
-              "at": "2026-12-30T05:01:12Z",
-              "from": "agent:${B}",
-              "summary": "Use main."
-            },
-            {
-              "event_id": "m-2",
-              "at": "2026-12-30T05:02:00Z",
-              "from": "dispatch",
-              "summary": "Mail to two agents."
-            },
-            {
-              "event_id": "m-3",
-              "at": "2026-12-30T05:03:00Z",
-              "from": "github",
-              "summary": "PR 7 merged."
-            },
-            {
-              "event_id": "m-4",
-              "at": "2026-12-30T05:04:00Z",
-              "from": "person:ada@example.com",
-              "summary": "Mail to this agent only."
-            }
-          ],
-          "requests": {
-            "socket GET /inbox": 1,
-            "listener": 0
-          },
-          "targets": {
-            "socket GET /inbox": "/inbox?limit=50"
-          }
-        },
-        {
-          "declined": [
-            "P3a",
-            "P3b"
-          ],
-          "source": "frozen spec.md R17 row P3 (a) alternative, line 576: the bare session ID for an agent sender, the contract's word for each other sender; (b) alternative: only {event_id, at, from, summary}; the members of an item are the tool map's, line 1634",
-          "result": [
-            {
-              "event_id": "m-1",
-              "at": "2026-12-30T05:01:12Z",
-              "from": "${B}",
-              "summary": "Use main."
-            },
-            {
-              "event_id": "m-2",
-              "at": "2026-12-30T05:02:00Z",
-              "from": "dispatch",
-              "summary": "Mail to two agents."
-            },
-            {
-              "event_id": "m-3",
-              "at": "2026-12-30T05:03:00Z",
-              "from": "github",
-              "summary": "PR 7 merged."
-            },
-            {
-              "event_id": "m-4",
-              "at": "2026-12-30T05:04:00Z",
-              "from": "person:ada@example.com",
-              "summary": "Mail to this agent only."
-            }
-          ],
-          "requests": {
-            "socket GET /inbox": 1,
-            "listener": 0
-          },
-          "targets": {
-            "socket GET /inbox": "/inbox?limit=50"
-          }
+        "targets": {
+          "socket GET /inbox": "/inbox?limit=50"
         }
-      ]
+      }
     }
   ]
 }

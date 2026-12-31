@@ -3,7 +3,7 @@
   "tools": [
     {
       "name": "envoy_broadcast",
-      "source": "frozen spec.md R18 line 841 (the filters, the preview of R15 and the recovery by recipient), Design 'Lists and the listener's pages' lines 1776-1785 (session broadcast accepts --machine, --local as its default, --all-machines, --dir, --title and --untitled, and refuses --subagents), R15 line 524 (the preview), line 843 (one key for each recipient, from the invocation)",
+      "source": "spec v96 spec.md R18 line 472 (the filters, the preview of R15 and the recovery by recipient), Design 'Lists and the listener's pages' lines 1172 to 1183 (session broadcast accepts --machine, --local as its default, --all-machines, --dir, --title and --untitled, and refuses --subagents), R15 line 408 (the preview), line 474 (one line for each recipient with the key of that send)",
       "schema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",

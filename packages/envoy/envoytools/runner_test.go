@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 )
 
-var runnerFixtures = []string{"catalogue.json", "inbox.json", "interest.json", "socketless.json", "unknown-tools.json", "unsubscribe.json", "whoami-socketless.json", "zod.json"}
+var runnerFixtures = []string{"bad-input.json", "catalogue.json", "inbox.json", "interest.json", "socketless.json", "unknown-tools.json", "unsubscribe.json", "whoami-socketless.json"}
 
 func routeOf(t *testing.T, route string) (string, string) {
 	t.Helper()
@@ -113,9 +113,6 @@ func checkError(t *testing.T, tool, text string, want errorProperties) {
 	if want.Code != "" && p.code != want.Code {
 		t.Errorf("%q: code %q, want %s", text, p.code, want.Code)
 	}
-	if want.NoCode && p.code != "" {
-		t.Errorf("%q: code %q, want no code line", text, p.code)
-	}
 	if want.Applied != "" && p.facts["Applied"] != want.Applied {
 		t.Errorf("%q: applied %q, want %s", text, p.facts["Applied"], want.Applied)
 	}
@@ -173,9 +170,10 @@ func absentMembers(t *testing.T, text string, absent []string) {
 	}
 }
 
-func runOutcome(t *testing.T, c fixtureCase, o fixtureOutcome) {
+func runCase(t *testing.T, c fixtureCase) {
+	o := c.Want
 	r := rigOf(t, c)
-	session := openWithChoices(t, r, o.Declined)
+	session := open(t, r)
 	if c.List {
 		listed, err := session.ListTools(t.Context(), nil)
 		if err != nil {
@@ -250,7 +248,7 @@ func runOutcome(t *testing.T, c fixtureCase, o fixtureOutcome) {
 	}
 }
 
-func TestEachFixtureCaseGivesTheResultOfEachOutcome(t *testing.T) {
+func TestEachFixtureCaseGivesItsResult(t *testing.T) {
 	for _, name := range runnerFixtures {
 		var file fixtureFile
 		readFixture(t, name, &file)
@@ -258,9 +256,7 @@ func TestEachFixtureCaseGivesTheResultOfEachOutcome(t *testing.T) {
 			t.Fatalf("%s holds no case, so nothing ran: UNKNOWN", name)
 		}
 		for _, c := range file.Cases {
-			for _, o := range c.Outcomes {
-				t.Run(name+"/"+c.Name+"/"+outcomeName(o.Declined), func(t *testing.T) { runOutcome(t, c, o) })
-			}
+			t.Run(name+"/"+c.Name, func(t *testing.T) { runCase(t, c) })
 		}
 	}
 }

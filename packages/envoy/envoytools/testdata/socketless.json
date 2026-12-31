@@ -1,5 +1,5 @@
 {
-  "source": "frozen spec.md R41 (line 1453) and R16 bullet 553; today's routes and results from /work/infra-3469/envoy-mcp-server/today-captures/ 01-04 and 07",
+  "source": "spec v96 spec.md R41 (lines 884 to 890) and R16 (line 420); the listener answers come from /work/infra-3469/envoy-mcp-server/today-captures/ 01-04 and 07, so that a tool that sent to the listener would get today's answer",
   "cases": [
     {
       "name": "envoy_subscribe without a socket",
@@ -50,53 +50,22 @@
           "notifications.team.capture-one"
         ]
       },
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R41 (line 1453) yes: the tool gives a tool error that names the missing local registration and sends nothing",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": [
+            "ENVOY_AGENT_SOCKET"
+          ]
         },
-        {
-          "declined": [
-            "R41"
-          ],
-          "source": "frozen spec.md R41 declined (lines 1457, 1476): the tool uses the listener's interest or role route for the session that R7 finds, with the caller's bearer, as today's tools do; capture 07-requests.json gives today's routes",
-          "result": {
-            "session_id": "${A}",
-            "machine_id": "capture-machine",
-            "dir": "/tmp/today-capture-u9apdoyi/project-dir",
-            "topics": [
-              "notifications.agent.${A}",
-              "notifications.team.capture-one"
-            ],
-            "updated_at": 1798744289840,
-            "warnings": [
-              "notifications.team.capture-one is registered, but no stream subject captures it yet, so nothing is delivered to ${A} on it until one does; to hear what agents publish, follow a notifications.team.<name> topic"
-            ]
-          },
-          "absent": [
-            "stopped"
-          ],
-          "bearer": "token-for-the-socketless-cases",
-          "requests": {
-            "listener POST /v1/interests/subscribe": 1,
-            "listener GET /v1/interests/${A}": 1,
-            "listener": 2
-          }
+        "requests": {
+          "listener": 0
         }
-      ]
+      }
     },
     {
       "name": "envoy_subscribe without a socket: the registration answers 500 on every attempt",
-      "source": "capture 01-subscribe.json [3]: a failed registration gives {added, registrationError} with the listener's error, and no updated_at; frozen spec.md R17 bullet 568",
+      "source": "capture 01-subscribe.json [3]: a failed registration gives {added, registrationError} with the listener's error, and no updated_at; spec v96 spec.md R17 line 442",
       "under": "omp",
       "env": {
         "ENVOY_TOKEN": "token-for-the-socketless-cases"
@@ -117,35 +86,18 @@
           "notifications.team.capture-five"
         ]
       },
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R41 (line 1453) yes: the tool gives a tool error that names the missing local registration and sends nothing",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": [
+            "ENVOY_AGENT_SOCKET"
+          ]
         },
-        {
-          "declined": [
-            "R41"
-          ],
-          "source": "capture 01-subscribe.json [3]; frozen spec.md R17 bullet 568",
-          "tool_result": true,
-          "absent": [
-            "updated_at"
-          ],
-          "bearer": "token-for-the-socketless-cases",
-          "requests": {
-            "listener GET /v1/interests/${A}": 0
-          }
+        "requests": {
+          "listener": 0
         }
-      ]
+      }
     },
     {
       "name": "envoy_unsubscribe of a named topic without a socket",
@@ -172,38 +124,18 @@
           "notifications.team.capture-u1"
         ]
       },
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R41 (line 1453) yes: the tool gives a tool error that names the missing local registration and sends nothing",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": [
+            "ENVOY_AGENT_SOCKET"
+          ]
         },
-        {
-          "declined": [
-            "R41"
-          ],
-          "source": "frozen spec.md R41 declined (lines 1457, 1476): the tool uses the listener's interest or role route for the session that R7 finds, with the caller's bearer, as today's tools do; capture 07-requests.json gives today's routes; capture 04-unsubscribe.json [2]",
-          "result": {
-            "removed": [
-              "notifications.team.capture-u1"
-            ],
-            "kept": []
-          },
-          "bearer": "token-for-the-socketless-cases",
-          "requests": {
-            "listener POST /v1/interests/unsubscribe": 1,
-            "listener": 1
-          }
+        "requests": {
+          "listener": 0
         }
-      ]
+      }
     },
     {
       "name": "envoy_list without a socket",
@@ -231,57 +163,18 @@
         ]
       },
       "tool": "envoy_list",
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R41 (line 1453) yes: the tool gives a tool error that names the missing local registration and sends nothing",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": [
+            "ENVOY_AGENT_SOCKET"
+          ]
         },
-        {
-          "declined": [
-            "R41"
-          ],
-          "source": "frozen spec.md R41 declined (lines 1457, 1476): the tool uses the listener's interest or role route for the session that R7 finds, with the caller's bearer, as today's tools do; capture 07-requests.json gives today's routes; capture 02-list.json [1] (the members, updated_at kept, stopped dropped)",
-          "result": {
-            "session_id": "${A}",
-            "machine_id": "capture-machine",
-            "dir": "/tmp/today-capture-6m4ewnka/project-dir",
-            "topics": [
-              "notifications.agent.${A}",
-              "notifications.team.capture-registry"
-            ],
-            "updated_at": 1798744294155,
-            "interests": [
-              {
-                "topic": "notifications.agent.${A}",
-                "source": "registry"
-              },
-              {
-                "topic": "notifications.team.capture-registry",
-                "source": "registry"
-              }
-            ]
-          },
-          "absent": [
-            "stopped",
-            "refused",
-            "registrationError"
-          ],
-          "bearer": "token-for-the-socketless-cases",
-          "requests": {
-            "listener GET /v1/interests/${A}": 1,
-            "listener": 1
-          }
+        "requests": {
+          "listener": 0
         }
-      ]
+      }
     },
     {
       "name": "envoy_role_set without a socket",
@@ -312,86 +205,39 @@
       "arguments": {
         "role": "capture-free"
       },
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R41 (line 1453) yes: the tool gives a tool error that names the missing local registration and sends nothing",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": [
+            "ENVOY_AGENT_SOCKET"
+          ]
         },
-        {
-          "declined": [
-            "R41"
-          ],
-          "source": "frozen spec.md R41 declined (lines 1457, 1476): the tool uses the listener's interest or role route for the session that R7 finds, with the caller's bearer, as today's tools do; capture 07-requests.json gives today's routes; capture 03-role-set.json [0]",
-          "result": {
-            "session_id": "${A}",
-            "machine_id": "capture-machine",
-            "dir": "/tmp/today-capture-jyin3qwx/project-dir",
-            "topics": [
-              "notifications.agent.${A}",
-              "notifications.role.capture-free"
-            ],
-            "updated_at": 1798744297430
-          },
-          "absent": [
-            "holder_epoch",
-            "role",
-            "released"
-          ],
-          "bearer": "token-for-the-socketless-cases",
-          "requests": {
-            "listener POST /v1/roles/set": 1,
-            "listener": 1
-          }
+        "requests": {
+          "listener": 0
         }
-      ]
+      }
     },
     {
       "name": "envoy_inbox without a socket",
-      "source": "frozen spec.md R41 bullet 1456: envoy_inbox refuses with no socket in both outcomes, because no listener route returns an inbox",
+      "source": "spec v96 spec.md R41 line 888: no listener route returns an inbox, so envoy_inbox has no other source",
       "under": "omp",
       "env": {
         "ENVOY_TOKEN": "token-for-the-socketless-cases"
       },
       "tool": "envoy_inbox",
-      "outcomes": [
-        {
-          "declined": [],
-          "source": "frozen spec.md R41 (line 1453) yes: the tool gives a tool error that names the missing local registration and sends nothing",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+      "want": {
+        "source": "spec v96 spec.md R41, line 884: with no socket the tool gives a tool error that names the missing local registration and sends nothing",
+        "error": {
+          "code": "NO_SOCKET",
+          "contains": [
+            "ENVOY_AGENT_SOCKET"
+          ]
         },
-        {
-          "declined": [
-            "R41"
-          ],
-          "source": "frozen spec.md R41 bullet 1456",
-          "error": {
-            "code": "NO_SOCKET",
-            "contains": [
-              "ENVOY_AGENT_SOCKET"
-            ]
-          },
-          "requests": {
-            "listener": 0
-          }
+        "requests": {
+          "listener": 0
         }
-      ]
+      }
     }
   ]
 }

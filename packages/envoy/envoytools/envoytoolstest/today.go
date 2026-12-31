@@ -33,10 +33,10 @@ type Tool struct {
 // broadcast.
 var Added = []string{"envoy_broadcast"}
 
-// Local are today's tools that act on the calling session's local registration (topic follow,
-// unfollow and list, the inbox, role claim and the caller's own session), so they need an agent
-// socket.
-var Local = []string{"envoy_subscribe", "envoy_unsubscribe", "envoy_list", "envoy_inbox", "envoy_role_set", "envoy_whoami"}
+// Local are the five tools of R41 that act on the calling session's local registration (topic
+// follow, unfollow and list, the inbox and role claim), so they need an agent socket.
+// envoy_whoami needs none: without a socket it gives the session that the environment names.
+var Local = []string{"envoy_subscribe", "envoy_unsubscribe", "envoy_list", "envoy_inbox", "envoy_role_set"}
 
 var (
 	specPattern     = regexp.MustCompile(`(?s)\n    name: "([a-z_]+)",(.*?)\n    operation: EnvoyToolOperation\.(\w+),`)

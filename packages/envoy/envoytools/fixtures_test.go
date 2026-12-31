@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -28,7 +27,7 @@ type fixtureCase struct {
 	List      bool                      `json:"list,omitempty"`
 	Tool      string                    `json:"tool,omitempty"`
 	Arguments json.RawMessage           `json:"arguments,omitempty"`
-	Outcomes  []fixtureOutcome          `json:"outcomes"`
+	Want      fixtureWant               `json:"want"`
 }
 
 type socketScript struct {
@@ -42,23 +41,20 @@ type scriptAnswer struct {
 	Drop   bool            `json:"drop,omitempty"`
 }
 
-type fixtureOutcome struct {
-	Declined   []string          `json:"declined"`
-	Source     string            `json:"source"`
-	Result     json.RawMessage   `json:"result,omitempty"`
-	Absent     []string          `json:"absent,omitempty"`
-	ToolResult bool              `json:"tool_result,omitempty"`
-	Error      *errorProperties  `json:"error,omitempty"`
-	RPCError   *rpcErrorWant     `json:"rpc_error,omitempty"`
-	Tools      []string          `json:"tools,omitempty"`
-	Requests   map[string]int    `json:"requests,omitempty"`
-	Targets    map[string]string `json:"targets,omitempty"`
-	Bearer     string            `json:"bearer,omitempty"`
+type fixtureWant struct {
+	Source   string            `json:"source"`
+	Result   json.RawMessage   `json:"result,omitempty"`
+	Absent   []string          `json:"absent,omitempty"`
+	Error    *errorProperties  `json:"error,omitempty"`
+	RPCError *rpcErrorWant     `json:"rpc_error,omitempty"`
+	Tools    []string          `json:"tools,omitempty"`
+	Requests map[string]int    `json:"requests,omitempty"`
+	Targets  map[string]string `json:"targets,omitempty"`
+	Bearer   string            `json:"bearer,omitempty"`
 }
 
 type errorProperties struct {
 	Code     string   `json:"code,omitempty"`
-	NoCode   bool     `json:"nocode,omitempty"`
 	Applied  string   `json:"applied,omitempty"`
 	Contains []string `json:"contains,omitempty"`
 	Lacks    []string `json:"lacks,omitempty"`
@@ -98,7 +94,7 @@ func fixtureFiles(t *testing.T) []string {
 	}
 	var out []string
 	for _, name := range names {
-		if base := filepath.Base(name); base != "switches.json" && base != "added-tools.json" {
+		if base := filepath.Base(name); base != "added-tools.json" {
 			out = append(out, base)
 		}
 	}
@@ -108,13 +104,7 @@ func fixtureFiles(t *testing.T) []string {
 	return out
 }
 
-func outcomeKey(declined []string) string {
-	sorted := slices.Clone(declined)
-	slices.Sort(sorted)
-	return strings.Join(sorted, "+")
-}
-
-func TestEachFixtureNamesItsSourceAndBothOutcomesOfEachSwitch(t *testing.T) {
+func TestEachFixtureCaseNamesItsSourcesAndOneResult(t *testing.T) {
 	for _, name := range fixtureFiles(t) {
 		t.Run(name, func(t *testing.T) {
 			var file fixtureFile
@@ -123,36 +113,17 @@ func TestEachFixtureNamesItsSourceAndBothOutcomesOfEachSwitch(t *testing.T) {
 				t.Fatalf("source %q and %d cases; want a source and at least one case", file.Source, len(file.Cases))
 			}
 			for _, c := range file.Cases {
-				if c.Name == "" || c.Source == "" || (c.Tool == "") == !c.List || len(c.Outcomes) == 0 {
-					t.Errorf("case %q: source %q, tool %q, list %t, %d outcomes; want a name, a source, a tool or a listing, and an outcome", c.Name, c.Source, c.Tool, c.List, len(c.Outcomes))
+				if c.Name == "" || c.Source == "" || c.Want.Source == "" || (c.Tool == "") == !c.List {
+					t.Errorf("case %q: source %q, result source %q, tool %q, list %t; want a name, both sources, and a tool or a listing", c.Name, c.Source, c.Want.Source, c.Tool, c.List)
 				}
-				keys := map[string]bool{}
-				for _, o := range c.Outcomes {
-					choicesOf(t, o.Declined...)
-					if o.Source == "" {
-						t.Errorf("case %q, declined %v: no source", c.Name, o.Declined)
-					}
-					if keys[outcomeKey(o.Declined)] {
-						t.Errorf("case %q: declined %v twice", c.Name, o.Declined)
-					}
-					keys[outcomeKey(o.Declined)] = true
-					wants := 0
-					for _, set := range []bool{o.Result != nil, o.ToolResult, o.Error != nil, o.RPCError != nil, o.Tools != nil} {
-						if set {
-							wants++
-						}
-					}
-					if wants != 1 {
-						t.Errorf("case %q, declined %v: %d kinds of result; want one", c.Name, o.Declined, wants)
+				wants := 0
+				for _, set := range []bool{c.Want.Result != nil, c.Want.Error != nil, c.Want.RPCError != nil, c.Want.Tools != nil} {
+					if set {
+						wants++
 					}
 				}
-				for _, o := range c.Outcomes {
-					for _, s := range o.Declined {
-						other := slices.DeleteFunc(slices.Clone(o.Declined), func(d string) bool { return d == s })
-						if !keys[outcomeKey(other)] {
-							t.Errorf("case %q: declined %v has no counterpart %v, so %s runs in one outcome only", c.Name, o.Declined, other, s)
-						}
-					}
+				if wants != 1 {
+					t.Errorf("case %q: %d kinds of result; want one", c.Name, wants)
 				}
 			}
 		})
