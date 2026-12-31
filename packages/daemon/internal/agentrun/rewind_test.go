@@ -376,7 +376,9 @@ func TestWhatTakesNothingBackStopsNothing(t *testing.T) {
 		if r.running() == "" || cancels(r) != 0 || len(r.got(legionacp.MethodRewind)) != 0 {
 			t.Fatalf("the turn %q runs, and the program got %d stops and %s", r.running(), cancels(r), r.got(legionacp.MethodRewind))
 		}
-		other.gets(other.takesBack("m-2"), rewound)
+		asked := other.takesBack("m-2")
+		pass(time.Second)
+		other.gets(asked, rewound)
 		writer.isTakenBack("m-3", "m-4")
 	})
 }
