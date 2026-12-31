@@ -115,7 +115,6 @@ export interface RecordRuntime {
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
   readonly saveFollows: FollowWriter["save"];
-  readonly followAgain: FollowWriter["followAgain"];
   readonly claimRemoval: FollowWriter["claim"];
   saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
@@ -386,7 +385,6 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
     },
     saveFollows: follows.save,
-    followAgain: follows.followAgain,
     claimRemoval: follows.claim,
     saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {

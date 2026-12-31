@@ -5635,21 +5635,6 @@ function installDelivery(
     if (ledger === undefined || !ledgerOpen()) return undefined;
     return await ledger.followedChanged(unfollowed, exactShortKeys);
   };
-  const followAgain = async (
-    topics: readonly string[],
-    named: readonly string[],
-    askedAt: number
-  ): Promise<boolean | undefined> => {
-    const relay = vars.relay;
-    const own = topics.filter((topic) => !isInboxOrRoleTopic(topic));
-    if (own.length === 0 || relay === undefined || !ledgerOpen()) return undefined;
-    const left = await recordsFor({ vars, session: vars.sessionID })?.followAgain(own, named);
-    const renewed = (left ?? []).filter((topic) => followed.has(topic));
-    if (renewed.length === 0 || vars.relay !== relay) return true;
-    relay.delivery.unfollow(renewed);
-    relay.delivery.adoptFollows(renewed, askedAt);
-    return true;
-  };
   const saveFollows = async (
     saves: FollowSaves,
     unfollowed?: readonly string[],
@@ -11192,8 +11177,6 @@ function installEnvoyToolExecute(
             let error: string | undefined;
             const saving = isChanged || isNewlyAsked ? saveFollows(saves) : undefined;
             saving?.catch(() => undefined);
-            const again = followAgain([...followedBefore], named, askedAt);
-            again.catch(() => undefined);
             try {
               const answer = await registrations.register({
                 send: (sent) => sendRegistration(registrationState.refreshRegistration, sent),
@@ -11206,7 +11189,6 @@ function installEnvoyToolExecute(
             if (registrations.visit() !== visit) return leftSession(error);
             const savedAgain = pendingFollows.delete(pending) ? ledgerFollowedChanged() : undefined;
             await saving;
-            await saves.settle(again);
             await saves.settle(savedAgain);
             return subscribedTopics(
               subscribeAnswer({ requested: following, followedBefore, refused, warnings, error }),
