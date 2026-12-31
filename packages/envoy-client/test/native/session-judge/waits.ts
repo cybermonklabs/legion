@@ -91,6 +91,16 @@ export const waitsAt = (waits: Facts["waits"], store: string, isPast = false): F
     })
   );
 
+/** @internal A page ends the waits that its own read has waited out, and those of other mailboxes. One that this mailbox has named since that
+ * read went out holds the next read all the same. */
+export const waitsStill = (waits: Facts["waits"], store: string, sent: Moment): Facts["waits"] =>
+  new Map(
+    [...waits].filter(
+      ([key, { isPast, nth = 0 }]) =>
+        !key.startsWith(PAGE) || (isPageOf(key, store) && isPast !== true && nth > sent.waits)
+    )
+  );
+
 /** @internal A heartbeat, or an answer `other_mailbox`, ends the wait of a page that had come before that call went out and that names
  * another mailbox. */
 export function endsWaits(facts: Facts, store: string, sent: Moment): Facts {

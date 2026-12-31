@@ -260,6 +260,17 @@ describe("the session's heartbeat", () => {
     expect(silent.state.ending).toBe("done");
   });
 
+  test("rule 14: the end that an older heartbeat asks for keeps 250 milliseconds from the last one, but on a new connection", () => {
+    const rig = new Rig().on({ kind: "up" }).wait(SECOND).on({ kind: "end" });
+    rig.since();
+    rig.wait(100).on({ kind: "answer", beat: 3, answer: { result: "ended" } });
+    rig.on({ kind: "answer", beat: 2, answer: STANDS });
+    expect(rig.wait(149).since()).toEqual([]);
+    expect(rig.wait(1).since()).toEqual(["1.25 end"]);
+    rig.wait(50).on({ kind: "down" }).on({ kind: "up" });
+    expect(rig.since()).toEqual(["1.3 end"]);
+  });
+
   test("E1: an answer to any end counts, also a late one", () => {
     for (const result of ["ended", "refused"] as const) {
       const rig = new Rig().answering(STANDS).on({ kind: "up" }).wait(SECOND).answering(undefined);
@@ -291,3 +302,37 @@ test("rule 14: a heartbeat that is refused or does not fit has its answer, so th
     expect(rig.since().filter((what) => what.startsWith("presence"))).toEqual([notice]);
   }
 });
+
+for (const first of ["stands", "unavailable"] as const) {
+  test(`rule 14: the first heartbeat answer wins, ${first} first`, () => {
+    let state = heartbeatStep(newHeartbeat(), { kind: "up" }, 0, () => 0).heartbeat;
+    if (first === "unavailable") state = { ...state, silent: true };
+    const answers = {
+      stands: { result: "stands" },
+      unavailable: { result: "unavailable", retry_after_ms: 20000 },
+    } as const;
+    state = heartbeatStep(
+      state,
+      { kind: "answer", beat: 1, answer: answers[first] },
+      10,
+      () => 0
+    ).heartbeat;
+    const second = first === "stands" ? "unavailable" : "stands";
+    const late = heartbeatStep(
+      state,
+      { kind: "answer", beat: 1, answer: answers[second] },
+      20,
+      () => 0
+    );
+    expect(late.tell).toEqual([]);
+    expect(late.heartbeat.againAt).toBe(first === "stands" ? undefined : 20010);
+    expect(late.heartbeat.since).toBe(first === "stands" ? undefined : 0);
+    expect(heartbeatStep(late.heartbeat, { kind: "time" }, 2009, () => 0).send).toBeUndefined();
+    const due = first === "stands" ? 90000 : 20010;
+    expect(heartbeatStep(late.heartbeat, { kind: "time" }, due - 1, () => 0).send).toBeUndefined();
+    expect(heartbeatStep(late.heartbeat, { kind: "time" }, due, () => 0).send).toEqual({
+      beat: 2,
+      end: false,
+    });
+  });
+}

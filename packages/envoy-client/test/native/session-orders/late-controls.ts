@@ -43,7 +43,7 @@ export const LATE_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-calls.ts",
-        '((!isHeld("receipt", mailbox.store) &&\n        (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||\n        isOut("receipt"))',
+        '((!isHeld && (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||\n        isOut("receipt"))',
         '(isOut("receipt"))',
       ],
     ],

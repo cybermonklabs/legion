@@ -14,13 +14,15 @@ This package has no `AGENTS.md`.
   The Oh My Pi, Claude Code and Codex plugins keep durable host records (`src/host/`).
   A Claude Code session keeps none where its Envoy id is not the id of its transcript, or where it runs beside a Legion bridge that is older than the plugin; there it answers a repeat from the delivery ledger.
   With records, a host adapter stores them and finds or confirms exact conversation rows, shared policy decides whether a delivery is handled, and the ledger's saved file or entries are read only to take them over.
+
+- Role mail and session mail (`src/native/`): the session's side of the role service and of its own mailbox, by which a session holds a role, follows topics, reads its mail and confirms what its host has handled.
+  `openSessionMail` (`@legion/envoy-client/session-mail`) opens all of it over one connection, and "Role mail" and "Session mail" below say how it is divided.
+  No plugin uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out; `:native_srcs` holds it for the build and the test of the exports.
+
   The running part of the records is in each plugin and not in this package: in Oh My Pi's, `packages/pi-envoy/src/record-runtime.ts` joins the shared delivery, store hold and outage line to one session's journal, waits for a message's own line, and saves the follows, the relay position and each loss that the agent was told.
   The running part of Claude Code and Codex is `packages/claude-envoy/src/claude-record-delivery.ts`.
   Each of the two plugins has its own copy of the rule for which hand-overs of an earlier process have no end yet (`earlierHandOvers` in `packages/pi-envoy/extensions/envoy.ts`, `openHandOvers` in `claude-record-delivery.ts`).
 
-- Role mail (`src/native/`): the session's side of the role service, by which a session holds a role, reads its mailbox and confirms what its host has handled.
-  "Role mail" below says how it is divided.
-  Nothing uses it yet, so `//packages/envoy-client:srcs`, which every plugin's build reads, leaves it out.
 
 - Dispatch access: the HTTP client, the `dispatch` command and its settings, bundled by `@legion/dispatch-client`.
   The source modules are here; this package holds the credentials, error types and the config file reader they use.
@@ -187,12 +189,14 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
 
 ## Role mail
 
-`RoleMail` holds one `RoleActor` for each role of the session, and the session's heartbeat.
+`NativeMail` (`native-mail.ts`) holds one `RoleActor` for each role of the session, a `SessionActor` for the session's own mail where its host takes that, and the session's one heartbeat.
+
 An actor carries out what `step` (`role.ts`) says, and `step` joins two parts: the lease (who holds the role) and the hand-over (what the host has of its mail).
 Three parts know nothing of a role, so that session mail can use them as they are.
 The row (`row.ts`) alone decides which item the host gets next and when: 16 open at most, in the order that its caller names, and again 5 seconds after a "not now".
 It can pause in two ways after a "not now", one for each kind of mail.
 A role's row gives nothing for those 5 seconds, and a session's row gives what stands before the item that was put off.
+In a session each item waits out the 5 seconds of its own "not now", and no answer to another item makes them longer.
 The loop (`actor.ts`) decides nothing: it takes one event at a time, carries out the acts in order, holds one timer and drops the requests that nobody waits for any more.
 The watch (`standstill.ts`) alone decides when a wait counts as a standstill, when the host hears of it and when the log gets its line.
 What ends a message is not shared: the hand-over keeps the pages, the order by stored number and a receipt or a refusal for each copy.
@@ -205,7 +209,7 @@ The first file has the 18 early starts, and the second has the 14 later ones and
 Their judge goes by the calls, the answers, the host's words, the clock and that service.
 Of the state of the library it sees one thing: whether the mail of the role goes on (`mail.held` and `isStaying`), which has to be so where the host last heard `held`.
 Clients that break one rule each (`broken-clients.ts` beside it) show that the judge finds what it is for.
-They end the program with the same `endTimes` and `hasEnded` as `RoleMail`.
+They end the program with the same `endTimes` and `hasEnded` as `NativeMail`.
 `LEGION_TEST_ROLE_DEPTH=3` plays the orders of three events, which take minutes.
 After each event the judge asks what the host has been promised (`checks.ts` beside it): a claim for each role that it wants, a `read` after each loss, the name of a new holder, and one word where a role stands still.
 At the end of each order it compares the role service with the host: a session holds a role only where its host last heard `held`, and where another session keeps the role or another process of this session has it, a host that asked for it last heard `lost` or `pending`.
@@ -220,10 +224,10 @@ It also plays the host's words for one role in every order, as the block `words`
 `LEGION_TEST_EVERY_CALL=1 bun test --timeout 600000 src/__tests__/native-role-mail-runs.test.ts` plays each fault at every call that goes out, and not only at those that the file names, and adds the longer orders of the words.
 The Bazel targets do not pass that variable on, since the full set takes longer than a small test may.
 The host in these runs makes one claim by force of two calls, `holder` and then `take`, so it takes nothing where the holder is its own session and process.
-The case tests (`native-role-cases*.test.ts`) use `RoleMail` and `RoleWire` alone, on the same driven clock.
+The case tests (`native-role-cases*.test.ts`) use `NativeMail` and `MailWire` alone, on the same driven clock.
 Their mailbox service extends the lease model of the orders tests, adding pages, liveness and scheduled faults rather than another set of lease rules.
-`RoleWire` is the one way out to the services.
-`RoleLinks` keeps the active NATS connection and replaces it when its sign-in changes.
+`MailWire` is the one way out to the services.
+`MailLinks` keeps the active NATS connection and replaces it when its sign-in changes.
 The replacement listens on its context's live and reply subjects before the first heartbeat and role claims.
 It reports the initial disconnected state before it dials, bounds a sign-in attempt to 20 seconds, and varies repeated pauses up to 30 seconds.
 The old connection keeps the session's heartbeat while a replacement sign-in waits, but sends no role call under ended rights.
@@ -264,7 +268,8 @@ A conclusion such as "lost" or "a `read` is due" is right only until the next ev
 | Why a `read` is due: a loss, a refusal, a heartbeat, a question of the host | For each reason, a definite answer to a `read` that went out later. The answer to a claim that counts ends the loss and the heartbeat too |
 | How long each kind of call pauses, and since when it has had no answer | Its own kind of call alone |
 | What the host heard last, and after which of its words | A word to the host |
-| The program's end, with its bounds | `close`. A second one can only shorten it. `RoleMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
+| The program's end, with its bounds | `close`. A second one can only shorten it. `NativeMail` keeps it, and every role reads it there: a role goes into its ending with the first event after it, whichever that is, and has not ended before |
+
 
 One function, `judged`, says what an answer to a claim or a `read` means.
 Four functions work out the rest: `nextCall` which call goes and when to look again, `canStillWin` whether a claim can still make the session a holder, `isGivenBack` whether the role is surely gone, and `concluded` what the host hears.
@@ -486,13 +491,14 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 - The end of a program releases no role, so that mail that waits wakes the next start.
   The end of its presence goes last, and after it nothing.
   A presence that had no answer when the end began can still be written after that end, so the end goes once more when it is answered or its time for an answer is over.
+  That end, too, goes no sooner than 250 milliseconds after the last one, but for the first on a new connection.
 
 - A message reaches the host with the envelope that the library has read, so that no host takes for mail what the library refuses.
   A host's `never` supplies no arbitrary reason: it becomes `host_refused`, or `agent_input_refused` with the instruction's refusal case.
   A message that cannot be read comes through `give` as well, with its id and no content, and is refused as `unreadable` once the host has saved its word.
   Else a program that ends in between would leave nobody who has heard of it.
   Each time a message is due for the host, also after it was put off, the library checks its payload's delivery mode against the capabilities of the last presence written.
-  The wire supplies those capabilities through the required `RoleMailOptions.capabilities` callback.
+  The wire supplies those capabilities through the required `NativeMailOptions.capabilities` callback.
   A missing capability or an unreadable delivery request ends that copy as `host_refused` and holds up no later copy.
   A copy with the mark of a possible repeat goes to the host whatever its mode: the host may have handled it already, and only its record can say so.
 
@@ -581,6 +587,9 @@ The whole list carries both words of the newest `no_list`, `last_write` and `cam
 They are kept in memory alone, since the list can have been lost once more before a restart, and they say nothing of that loss; the first list then hears `no_list` again.
 A whole list that hears `no_list` goes again with the new words, at once the first time, then after 5, 10, 20 and every 30 seconds.
 The host is asked at most once for a recovery, and again only where a later `no_list` names another stay.
+A follow that the host has named goes no more once its next naming leaves the topic out (`withWhole`), since the agent can have ended it where the session was in between.
+A waiting follow that no naming has had still goes.
+The ids of a follow that was left out are kept (`leftOut`), so that the next word on its topic answers them too, or a host that still has that follow would hand it on again at its next start.
 The remembered list names, behind its own topics, each topic whose follow still waits, if the session had it before or the follow is one that the library made (`followsOfKnownTopics`).
 The service counts the mail that such a topic can have missed from the newest whole list that named it, so a list without it would lose that mail unseen.
 A follow without the mark `wasFollowed` goes in a call of its own.
@@ -590,6 +599,7 @@ That gap goes into the same `save` as its list, or a stop in between would keep 
 While a recovery is open it has `followsSlept`: the topics of the host's record collected no mail, the host names them beside the gap, and this `save` ends the mark.
 An answer that repeats the list which the host already has brings no second warning.
 A `list` that is too long becomes several: the saved notices alone, then its ends, and then each follow alone, since the first two make room; ends that are too long together go in halves.
+A part of a call without notices takes a later notice along, so that no removal holds it up; only where that is too long too, it goes behind the notices.
 Notices that are too long together go in halves too, and each list then names no more of them than fitted.
 Only a follow that was too long alone, with no notice beside it, is dropped and told.
 A name that no list can hold is refused before it is kept, or it would hold up each wish beside it, and an end of it is only answered.
@@ -614,7 +624,8 @@ A heartbeat that names it while an open list adds the topic changes nothing, bec
 An answer to a call from before that proves nothing, because the service can have written it before the removal.
 A heartbeat counts from the `save` of the notice alone, since it can name no list that has the topic again.
 A stored answer to a try that itself added the topic does end it, whatever the log is called and whatever became of the topic, because such a try can only have gone out after the library had heard of the removal, and the service forgets the removal with it.
-A list that goes for newer notices alone goes at once after an answer that named no removal, and else after 5, 10, 20 and every 30 seconds: a service that names a removal in each answer would get one list after the other.
+A list that goes for newer notices alone goes at once after a `stored` that named no removal and added no topic, and else after 5, 10, 20 and every 30 seconds: a service that names a removal in each answer would get one list after the other.
+The same pause holds a list that calls a removal saved once more because a `stored` has left it standing, as one with an older list does.
 The `save` of the notice ends each waiting follow of the topic with the mark `wasFollowed`, also one that the host hands on in the meantime, because the mark repeats what was followed until now.
 So a follow that such a `save` will end counts as none from the notice on: for a remembered topic that the service puts off, the library makes one of its own.
 A follow without the mark is a new wish, and goes out once that `save` has succeeded.
@@ -640,6 +651,7 @@ Its `origin_subject` is handed on as it was stored, and a subject of a private p
 
 `step` (`session.ts`) joins them: an event changes what is known, and calls, saves and items for the host go out only at the next `time` event, so a second word that the host says inside a callback counts before anything is sent.
 Each kind of call has one lane with its own wait, and an answer ends only the try that it names, so an answer to an older try never frees a newer one.
+A definite answer to a list is the exception: it ends every try of that list, also where a sign-in has to take its place, so that the sign-in goes at once and not after the pause of the newest try (`lastTry`).
 That answer still shows that the service speaks, so the silence of the lane begins anew with it, also while the service has closed the lane or refuses the call.
 A `bad_request` to an older try counts for nothing, because it says nothing of the call that goes now, and it stays an older one also once the newer try has its answer.
 The same holds for a read that a page has answered, and for one from before the mailbox was left or the list was lost.
@@ -648,6 +660,7 @@ An answer to a read from before the mailbox was left or the list was lost ends n
 A read from before the host put a message off is no such one: the next read asks the same.
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
 A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+A wait that the service named holds for the service; a wait that a page named ends with that page's mailbox.
 A wait that the service named holds for the service.
 A wait that a page named is that page's mailbox's alone, also where the page itself was dropped: it ends early by a page of another mailbox, or by the answer to a heartbeat, a receipt or a refusal that went out after that page and names another one.
 No live copy ends it and no answer to an older call, since both can speak of a time before the page.
@@ -664,6 +677,8 @@ The modes of delivery that count are those of the presence last written, which t
 A message that the host puts off is judged by them once more, since a mode can go while the host has the message.
 A live copy of another log asks for a sign-in and leaves the reading of the mailbox as it is, as a heartbeat that names that log does: a new reading would have to drop the copies that the host put off.
 A place that no receipt has named yet goes out at once, also in the pause before an older place is repeated.
+A read's `no_list` asks for one sign-in, and where one was owed before it, the `stored` to that one is enough (`refusedRead`).
+A list that others overtake goes again at once after its first `changed`, and then with growing pauses; the `changed` to a question about another list number counts for nothing there, since that question does not go again.
 A receipt or a refusal that a newer one made needless is still heard for two minutes, since the newer one can have lost its answer.
 It counts for its word on another mailbox than its own call named, and for the wait that the service names for a refused message: of two such waits the longer one holds the message, also in the mailbox that comes next.
 The pause of a refused read ends where a `list` hears `no_list`, because the read of that recovery goes as soon as its sign-in is stored, or as soon as the newest read before it is answered.
@@ -689,10 +704,16 @@ A list that hears `no_list` is followed by its whole list at once, because witho
 Where ordinary lists hear it again and again, the wish waits with growing pauses, which count from the time at which the recovery is stored.
 Only lists that no mail waits for wait with it: the whole list goes at once, and so does a sign-in that becomes due meanwhile.
 A page is progress of the reads where it moves the place of any session that its read named, and not only the own one.
+The read for a message that only a dropped copy has shown stays owed over a break: the first read of the next connection names that number in `reach`, or a page from a server that is behind it would end the asking.
+A number that came while another mailbox was the present one is never named so, since it is owed only until one page of its mailbox has come.
+A message that the host has counts in `at_host` under the highest number that the pages and the taken live copies of the present mailbox have shown it under (`countAtHost`), and one that the host has put off counts until it is finished.
 A refusal keeps no number of its own: it goes under the number of its message in the present reading (`shownAt`), since the service can have given an older number to another message.
 A message that a page only hides stays in the reading at its number.
-Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill and holds up no end.
+Where the pages show another message there, or have not come so far, the refusal waits until one shows its own, and that wait is no standstill.
+An end waits for such a refusal until the first page of the connection has come, and further where that page says `more` and none of its copies waits for the host, since the next page can show the message then (`isRefusalAhead`).
 A finished receipt and refusal go out before the end of the session's presence, and nothing goes out after it.
+While the program ends, a pause of the library's own for either is cut to one second before that end (`hurry`), so that one more try can still be answered, or the next program would get the message again.
+A wait that the service has named is not cut, and neither is the pause of a try that is still out, that of a receipt which was answered with a lower place, or one that would leave less than 250 ms between two tries.
 They stay open until their answers or the bound, because the actor takes back a request that the step no longer waits for.
 An end for good waits for the answer to a sign-in that is out, because that answer can name another list, and it begins none.
 A sign-in that the last one has overtaken is still heard for that name, because the service can have stored its list last.
@@ -710,6 +731,7 @@ After `bad_request` to a first read it does wait, whichever try has heard it: th
 A list can stand under other rights than the program's own, since a second program of the session or the service can have stored it, and nobody can see which of the two rights are the newer ones.
 So the library keeps the rights of the list that it holds (`session-rights.ts`), and compares them with its own before each list that it sends, not only when an answer brings another list.
 Where they differ, a token that is asked for after that list decides: the step says `sign-in-again`, waits for `signed-in-again`, states its list alone, and then sends its own changes.
+That token is asked for at once, also while a pause still holds the list, and the list keeps its pause.
 A connection that comes back is no such sign-in, and neither are new rights alone, since nobody can tell when their token was asked for.
 Its own last list needs none: rights that change once bring one list.
 A list that waits for the host's topics keeps its rights and those that the program had when its answer came, so rights that change in the meantime cost no second token.
@@ -717,6 +739,22 @@ A list that waits for the host's topics keeps its rights and those that the prog
 A list that is owed only since one came from other rights holds back no mail, so live mail and reads go on while a token or the list has no answer (`isMailHeld` in `follows.ts`).
 New rights and the first start of a program hold both back until their own list is stored, and a later start holds back the reads alone.
 While one of them waits for the token, the host hears it as `mail-silent`.
+It hears the same where they wait for the host itself: for its whole list, or for the save before that question (`isListWithHost`).
+Its answer alone ends no such silence, since the mail comes only after the list.
+
+Calls whose answers settle nothing are bounded as a whole, whatever the answers are (`call-bound.ts`): 64 go in a row and then 24 a minute, `list`, `mail`, `receipt` and `refuse` counted together.
+The pauses above each hold for one kind of answer, and a wrong service can always find two that send the calls round between them.
+An answer settles something where a wish of the host, a message, a gap or a refusal is through for good, or where a page shows a message or a gap for the first time on this connection; each counts once for each connection.
+A follow that the library makes for itself is no wish of the host, since a service can name such topics for ever.
+An `unavailable` sets the pace itself and costs nothing, while a wait in `later` holds its own topic alone and counts as nothing settled.
+A plain number of calls would not do, since a long list that goes out in single follows needs one for each.
+The refusals that leave in one step count as one call, a new connection begins with the full 64, and once the program ends nothing waits.
+So a right service is never slowed, and the log says once for each connection that calls go slower.
+
+The host hears of two silences, each after two minutes and with a pair of words of its own (`session-watch.ts`).
+`mail-silent` says that no mail can come, and `mail-answers` ends it only once a page has come or a heartbeat has shown nothing new, since a new connection alone brings no mail.
+`receipts-silent` says that receipts or refusals have no answer while the mail goes on, and `receipts-answered` ends it.
+A stop, and rights that are gone, end both without a word.
 
 While the held list has the program's own rights, another number in a heartbeat is asked about at once.
 A list that states nothing but rights waits ten minutes after the last such list for the same two rights that was stored, and is never dropped.
@@ -753,6 +791,10 @@ Only a heartbeat with the number and the `write` of the library's own list confi
 A `stored` confirms nothing, since fan-out has not read that list yet.
 An answer with a gap confirms nothing either, since a loss that is open would then count as told.
 Nor does one that comes while a list waits for the host's topics, or a list or a loss for its `save`, since what that list left out is not saved yet.
+`nothingMissingAt` also stands still while a dropped copy has shown a number of the present mailbox that no page has gone over (`lacksDropped` in `mailbox.ts`).
+A copy whose message is open at the host counts as read once the reading has reached its number, and not before, since what lies below that number can be unread.
+A number that came while another mailbox was the present one counts until a page of its mailbox has come whose read went out after it, and only a heartbeat that went out after that page moves the time on.
+A gap entry of fan-out that came live above the library's number (`reach`) holds `nothingMissingAt` until a page has reached it, since a heartbeat from a server that is behind can name an older newest copy.
 A message that only a dropped copy has shown holds `nothingMissingAt` where it is, because the host lacks it.
 The library keeps both in memory alone: the host saves `listConfirmedAt` with what it has handled, and gives it back at a start.
 
@@ -806,6 +848,35 @@ Until then every call goes by the copy in the records.
 From then on the list goes back in with its gap, and no call is decided by it until it stands again and the log has reached the number on record for it.
 A heartbeat is also `unknown` while a topic of the list is closed and no list may go into the log, and that alone does not say that the log lacks a list.
 A receipt moves the session's place before a loss is noted, so a copy that it confirms owes no gap.
+
+### The connection of a session
+
+`openSessionMail` (`mail-open.ts`) is what the package exports of all this, with `brokerSignIn` and the types of the host.
+It joins `MailLinks`, which owns the connection, to `NativeMail`, which owns what is said on it, and neither knows the other's inside.
+`SessionActor` (`session-actor.ts`) carries out what the step says and decides nothing about mail.
+
+A call of session mail carries no NATS reply subject: the service answers the `request_id` on the inbox of the connection's context (`mail-calls.ts`).
+The first answer to a request counts, and a later one to the same request changes nothing, for a heartbeat as for every other call.
+A list with `start` carries the presence, which counts as written with it, and `path_change`, the newest move that the present token names.
+A token that names no move leaves the field out, since a 0 says that the session never moved.
+A live copy counts by the stored subject in its header, so one that another session's mailbox holds is dropped, and one that cannot be read still tells its number (`mail-live.ts`).
+
+`signInAgain` asks for a token after the call, whatever token is on its way already, and several callers in that time share one (`mail-sign-in.ts`).
+A token with the same rights leaves the connection as it is, and one with other rights replaces it before the caller hears of it.
+A connection that is lost while its replacement is being dialled brings no dial of its own.
+
+`handledBefore` can be a promise, so that a session that takes the place of another in one program opens before that one has ended.
+The session is present and claims its roles meanwhile, and its first list waits, so no message comes before the ids of those that the earlier session has handled.
+Those ids are never named as handled in a receipt of this session, and its own end passes on the ones that no answered receipt covers.
+Where the promise fails, the list goes without ids and the log says so: a message can come twice then, and none is lost.
+
+`end` counts at once, also while a stop runs, and it rejects where that stop has finished, since the list then goes on until it is too old.
+What it gives are the ids that the host has handled and no answered receipt covers.
+
+The agent's live view goes over the same connection and waits for nothing (`mail-agent-stream.ts`): an order comes at once, however many messages the host still has open.
+The session subscribes to orders once its host takes them, so that whoever asks before hears at once that nobody answers.
+An order comes with a `reply` only where its reply subject is one that the session's grant lets it publish on, since the server's refusal would be read as a word on the session's rights.
+A frame or a reply that cannot go out now is dropped and its call says so, since the client would otherwise keep it and send an old picture later.
 
 `native-session-orders.test.ts` plays the orders of a few events after each of many starts on the whole `step`, against the stand-in of the read service (`test/native/session-orders/`).
 Each pair of things that can be open at once is open in one of those starts.

@@ -11,7 +11,9 @@ export const isOwnLoss = ({ kind, session }: SessionMailPage["gaps"][number]): b
   kind === "lost" && session === SESSION;
 
 /** @internal A page of a full record brings its gaps alone. It moves no number and no place, and is no first page. One that is `isLate`
- * comes after its read has ended, and says nothing of what the reads owe. */
+ * comes after its read has ended, and says nothing of what the reads owe. The library may drop that one, and one where another log
+ * or mailbox has been named since the read went out: a later page can bring the gap once the recovery is over. This page ends each try of
+ * its read, so the library may drop the page of another try, and no read has to name its number. */
 export function fullPageFacts(
   facts: Facts,
   call: number,
@@ -30,23 +32,26 @@ export function fullPageFacts(
   const next = crossesGaps(facts, page);
   const { slept } = next;
   const isOpen = (slept.isLost || slept.from !== undefined) && call > facts.invalidatedThrough;
+  const isTaken = isOpen && !isLate && call > Math.max(facts.listResetThrough, facts.movedAt);
+  const isLeft = page.mailbox_id !== facts.store && call < facts.storeFrom;
   const words = page.gaps
     .filter((gap) => isOwnLoss(gap) && (isOpen || isAsked || slept.isLost))
     .map(gapName)
     .filter((name) => !facts.gaps.has(name) && !isToldByList(facts, name))
-    .map((name) => [name, isOpen && !facts.broughtGaps.has(name) ? "has to" : "may"] as const);
+    .map((name) => [name, isTaken && !facts.broughtGaps.has(name) ? "has to" : "may"] as const);
   return {
     ...next,
     ...namedWait(next, call, page, now),
     ...(isLate
       ? {}
       : {
+          had: { ...facts.had, since: facts.newest + 1 },
           hasGapWord: false,
           fullOn: facts.link,
           refusedReads: { ...NO_REFUSED_READS, link: facts.link },
         }),
     broughtGaps: new Set([...next.broughtGaps, ...names]),
-    fullGaps: new Set([...next.fullGaps, ...names]),
+    fullGaps: isLeft ? next.fullGaps : new Set([...next.fullGaps, ...names]),
     slept: { ...slept, gaps: new Map([...words, ...slept.gaps]) },
   };
 }

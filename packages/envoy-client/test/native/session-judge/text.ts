@@ -1,3 +1,4 @@
+import { saysAgain } from "./confirming";
 import { LONGEST_PART } from "./elsewhere";
 import { type Facts, PUT_OFF_MS, UNANSWERED_MS, UNREAD } from "./facts";
 import { isUnread } from "./mailbox";
@@ -193,6 +194,9 @@ export function textOf(
       .filter(([, { id }]) => matters(id))
       .sort(byName)
       .map(([name, { at, ...one }]) => [name, { ...one, at: newerThan(at) }]),
+    shownAway: [...facts.shownAway]
+      .filter(([, { seq, store }]) => store !== facts.store || seq > facts.confirmedPlace)
+      .sort(byName),
     passed: [...facts.passed].filter(matters).sort(),
     had: {
       store: facts.had.store,
@@ -201,6 +205,7 @@ export function textOf(
         .filter(([call]) => call >= facts.had.since && call > facts.had.last)
         .map(([, name]) => name),
     },
+    leftOut: facts.leftOut.filter(({ at }) => at + PUT_OFF_MS >= now),
     putOff: [...facts.putOff].map(([name, at]) => [name, Math.max(at, now - PUT_OFF_MS)]),
     newestRead: newerThan(facts.newestRead - 1),
     newestListCall: newerThan(facts.newestListCall),
@@ -253,9 +258,11 @@ export function textOf(
       tries: Math.min(facts.confirming.tries, 4),
       at: Math.max(facts.confirming.at, now - LONGEST_PAUSE_MS),
       link: facts.confirming.link === facts.link,
+      isForeign: facts.confirming.isForeign,
       newer: [...facts.removals.words].flatMap(([topic, { savedAt }]) =>
         savedAt > facts.confirming.through ? [topic] : []
       ),
+      again: [...facts.removals.words.keys()].filter((topic) => saysAgain(facts, [topic])).sort(),
     },
     otherNamedAt: facts.otherNamedAt === undefined ? undefined : newerThan(facts.otherNamedAt),
     lacking: {

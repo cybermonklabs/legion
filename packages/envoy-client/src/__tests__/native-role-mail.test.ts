@@ -3,9 +3,9 @@ import type { RoleMailCopy } from "@legion/contracts/envoy-native";
 import { envelopeText } from "../../test/native/envelope-text";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import type { HeartbeatAnswer } from "../native/heartbeat";
-import type { RoleGiven, RoleHost } from "../native/host";
+import type { MailHost, RoleGiven } from "../native/host";
+import { NativeMail } from "../native/native-mail";
 import type { RoleAnswer, RoleRequest } from "../native/role";
-import { RoleMail } from "../native/role-mail";
 
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
@@ -42,18 +42,18 @@ class Rig {
   readonly logged: string[] = [];
   readonly given: RoleGiven[] = [];
   readonly beats: Beat[] = [];
-  onGive: RoleHost["give"] = () => {};
+  onGive: MailHost["give"] = () => {};
   onTell: (role: string, kind: string) => void = () => {};
   onSend: (request: RoleRequest) => void = () => {};
   onBeat: () => void = () => {};
   onDrop: (verb: RoleRequest["verb"]) => void = () => {};
   onLog: () => void = () => {};
   random = () => 0;
-  readonly mail: RoleMail;
+  readonly mail: NativeMail;
 
   constructor(settleTurns = 1) {
     this.clock = new Timeline(1_800_000_000_000, settleTurns);
-    const host: RoleHost = {
+    const host: MailHost = {
       give: (given) => {
         const name = given.kind === "copy" ? given.mail.copy : given.kind;
         this.seen.push(`give ${name}`);
@@ -69,7 +69,7 @@ class Rig {
         this.onTell("session", notice.kind);
       },
     };
-    this.mail = new RoleMail({
+    this.mail = new NativeMail({
       session: "s1",
       process: "p1",
       host,
