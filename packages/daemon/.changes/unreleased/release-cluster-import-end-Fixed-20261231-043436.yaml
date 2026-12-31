@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    A task workflow import no longer waits for ever for the end of a released root architect's captured process
+    after the documented recovery of a left pod: a boot ends the release that left the pod, a person retries some of
+    its claims, and a later release in the same cluster deletes the pod. A later release's delete of the issue's
+    Sandbox now counts as that process's end where both releases ran in the same cluster and namespace; a release in
+    another cluster or namespace, or one an earlier daemon recorded, counts only where no role of the issue started
+    after the first release. Store migration `20261231015014_project_release_cluster` adds the column
+    `project_releases.cluster`, which each release fills from the UID of the cluster's Sandbox CRD and the daemon's
+    namespace; it is null for earlier releases, under the tmux runtime, and where the CRD has no UID. Rollback: with
+    every daemon of the database stopped, run the way back in the migration's header before a release before this one
+    starts; that release neither reads nor writes the column.
+time: 2026-12-31T04:34:36Z
+custom:
+    Issue: INFRA-10280
