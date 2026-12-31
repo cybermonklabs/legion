@@ -1078,7 +1078,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 			}
 			return
 		}
-		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run, progress) {
+		if lane.dispatch && c.handoffIssue(ctx, message, metadata, run, progress, handlers...) {
 			return
 		}
 		if rank == nil {
