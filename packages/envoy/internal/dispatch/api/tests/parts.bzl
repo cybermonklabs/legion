@@ -166,6 +166,11 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "board_visibility_test": _part(
+        ["board_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,
@@ -198,6 +203,14 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "dependency_kinds_test": _part(
+        ["dependency_kinds"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_tree_limit_test": _part(
+        ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
     ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
