@@ -38,9 +38,9 @@ body: |-
   commit subject GitHub wrote, on its base branch, or that deletes its head branch, leaves that
   pull request's row unread, so a lost `closed` event is read once.
   Once an hour the CI-results repair compares the repositories projects default to with the
-  repositories the App's installations cover, and logs one WARN, `dispatch: CI-results repair
+  repositories the App's installations cover, and logs one WARNING, `dispatch: CI-results repair
   skipped a repository it holds no token for`, with `repositories_without_app` and `count`, where
-  the App is missing from any. An installation whose repositories it cannot read is named at WARN,
+  the App is missing from any. An installation whose repositories it cannot read is named at WARNING,
   `dispatch: CI-results repair did not read the repositories of an App installation`, with its
   `account` and `defaults_unchecked`, the repositories projects default to on that account, and the
   check goes on with the other installations.
