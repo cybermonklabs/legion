@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -33,8 +34,8 @@ func sameEndsWithALink(t *testing.T, order string, edits []rootEdit) {
 		t.Run(history.name, func(t *testing.T) {
 			t.Parallel()
 			want := endOfHistory(t, renameOfAFreeRoot, history, order)
-			if history.ends != "" && (want.Ends != history.ends || want.Failing != "") || want.Kept != history.kept {
-				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, history.ends, history.kept)
+			if ends := history.endsIn(order); ends != "" && (want.Ends != ends || want.Failing != "") || want.Kept != history.kept {
+				t.Errorf("with %s the root ends at\n%+v\nwant it %s with %d kept failures", renameOfAFreeRoot.name, want, ends, history.kept)
 			}
 			for _, edit := range edits {
 				if got := endOfHistory(t, edit, history, order); got != want {
@@ -78,6 +79,35 @@ func TestAHistoryWithALinkReadAfterARestartEndsAsOneWithoutALink(t *testing.T) {
 func TestAHistoryWithALinkReadOnlyByListingsEndsAsOneWithoutALink(t *testing.T) {
 	t.Parallel()
 	sameEndsWithALink(t, "only by listings", linkEdits)
+}
+
+func TestATodoBringsAStoppedRootBackHoweverFarItsRecordHasRead(t *testing.T) {
+	t.Parallel()
+	for _, edit := range slices.Concat([]rootEdit{renameOfAFreeRoot}, linkEdits, taskEdits) {
+		for name, read := range map[string]func(*historyRig, []intake.IssueHint){
+			"its events arrive late":  func(h *historyRig, late []intake.IssueHint) { h.deliver(late...) },
+			"only a listing shows it": func(h *historyRig, _ []intake.IssueHint) { h.list(false) },
+		} {
+			t.Run(name+", "+edit.name, func(t *testing.T) {
+				t.Parallel()
+				h := newHistoryRig(t, edit)
+				h.deliver(h.store(parkRoot))
+				h.admit()
+				late := h.storeAll([]rootStep{todoRoot, editRoot})
+				h.exec(`update issues set last_dispatch_seq = $2, dispatch_status = 'todo', parent = nullif($3, '') where key = $1`, xpRoot, late[1].Revision, h.parent)
+				if stopped := h.issue(); stopped.StoppedBy != xpRoot || stopped.Behind(late[0].Revision) {
+					t.Fatalf("premise: %s is not stopped with its todo already read past: %+v", xpRoot, stopped)
+				}
+				read(h, late)
+				h.admit()
+				got, root := h.end(), h.issue()
+				if got.Ends != "runs" || got.Failing != "" || got.Generation != 2 || got.ReadmittedSeq != late[0].Revision || got.Cursor < late[1].Revision ||
+					intake.ParentKey(root.Parent) != h.parent {
+					t.Errorf("the root ends at\n%+v\nunder %q, want it to run once from the todo at %d under %q", got, intake.ParentKey(root.Parent), late[0].Revision, h.parent)
+				}
+			})
+		}
+	}
 }
 
 func TestTheOwedPassTakesBackAParentWhoseLastChildAPersonUnlinked(t *testing.T) {

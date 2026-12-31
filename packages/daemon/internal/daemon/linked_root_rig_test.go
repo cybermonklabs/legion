@@ -63,6 +63,15 @@ type rootHistory struct {
 	steps []rootStep
 	ends  string
 	kept  int
+
+	endsOncePassed string
+}
+
+func (h rootHistory) endsIn(order string) string {
+	if h.endsOncePassed != "" && (order == "only by listings" || order == "late, after a listing and an admission pass") {
+		return h.endsOncePassed
+	}
+	return h.ends
 }
 
 var rootHistories = []rootHistory{
@@ -79,7 +88,7 @@ var rootHistories = []rootHistory{
 	{name: "park, todo, park, edit, todo", steps: []rootStep{parkRoot, todoRoot, parkRoot, editRoot, todoRoot}, ends: "runs"},
 	{name: "known park, edit, todo", known: 1, steps: []rootStep{parkRoot, editRoot, todoRoot}, ends: "runs"},
 	{name: "known park, todo, edit", known: 1, steps: []rootStep{parkRoot, todoRoot, editRoot}, ends: "runs"},
-	{name: "park, edit, a session's todo", steps: []rootStep{parkRoot, editRoot, {status: "todo", session: "ses_other"}}, ends: "stopped"},
+	{name: "park, edit, a session's todo", steps: []rootStep{parkRoot, editRoot, {status: "todo", session: "ses_other"}}, ends: "stopped", endsOncePassed: "runs"},
 	{name: "label removed, edit", steps: []rootStep{{unlabels: true}, editRoot}, ends: "stopped"},
 	{name: "close, edit", steps: []rootStep{verifiedClose, editRoot}, ends: "stopped"},
 	{name: "close, edit, todo", steps: []rootStep{verifiedClose, editRoot, todoRoot}, ends: "runs"},
@@ -109,7 +118,7 @@ var rootHistories = []rootHistory{
 	{name: "close, a person's in_progress, edit", steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot}},
 	{name: "known close, a person's in_progress, edit, park, todo", known: 1, steps: []rootStep{verifiedClose, {status: "in_progress"}, editRoot, parkRoot, todoRoot}, ends: "runs"},
 	{name: "label removed, edit, label and todo", steps: []rootStep{{unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
-	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped"},
+	{name: "park, todo, label removed, edit, label", steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}}, ends: "stopped", endsOncePassed: "runs"},
 	{name: "park, todo, label removed, edit, label, park, todo",
 		steps: []rootStep{parkRoot, todoRoot, {unlabels: true}, editRoot, {labels: true}, parkRoot, todoRoot}, ends: "runs"},
 	{name: "close, a session's in_progress, edit, todo", steps: []rootStep{verifiedClose, begunBySome, editRoot, todoRoot}, ends: "runs"},
@@ -336,7 +345,7 @@ func (h *historyRig) end() rootEnd {
 	switch {
 	case record.InWorkflow(got) && end.Slotted && got.StoppedBy == "":
 		end.Ends = "runs"
-	case !record.InWorkflow(got) && !end.Slotted:
+	case !end.Slotted && (!record.InWorkflow(got) || got.Phase == phase.Admitted && got.StoppedBy != ""):
 		end.Ends = "stopped"
 	default:
 		end.Ends = "between"
