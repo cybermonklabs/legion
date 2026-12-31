@@ -16,9 +16,9 @@ func TestASessionsQueryReadsBackAsTheQueryItsValuesSend(t *testing.T) {
 		{},
 		{IDs: []string{}},
 		{IDs: []string{"z", "a"}, IncludeUnresponsive: true, Dir: "/work/a b", Title: "rev&iew", Machine: "box-1",
-			OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{"self", "other"}, Limit: 25, PageToken: "tok/en+="},
+			OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{"self", "other"}, Limit: 25},
 		{Limit: 1000},
-		{ExcludeIDs: []string{"self"}, PageToken: "token"},
+		{ExcludeIDs: []string{"self"}},
 	} {
 		encoded := query.Values().Encode()
 		values, err := url.ParseQuery(encoded)
@@ -52,6 +52,10 @@ func TestParseSessionsQueryReadsTheQueryClientsSendToday(t *testing.T) {
 	if !reflect.DeepEqual(parsed, want) {
 		t.Errorf("ParseSessionsQuery = %#v, want %#v", parsed, want)
 	}
+	ignored, err := ParseSessionsQuery(url.Values{"page_token": {"abc", "def"}, "cursor": {"x"}, "limit": {"2"}})
+	if err != nil || !reflect.DeepEqual(ignored, SessionsQuery{Limit: 2}) {
+		t.Errorf("ParseSessionsQuery(page_token=abc&page_token=def&cursor=x&limit=2) = %#v, %v; want only the limit, keys it does not know ignored", ignored, err)
+	}
 	absent, err := ParseSessionsQuery(url.Values{"include": {"other"}, "ids": {" , "}})
 	if err != nil || absent.IncludeUnresponsive || absent.IDs == nil || len(absent.IDs) != 0 {
 		t.Errorf("ParseSessionsQuery(include=other&ids= , ) = %#v, %v; want no unresponsive rows and an empty non-nil IDs", absent, err)
@@ -67,27 +71,24 @@ func TestParseSessionsQueryRefusesAKeyItCannotRead(t *testing.T) {
 	for _, refused := range []struct {
 		query string
 		key   string
-		code  string
 	}{
-		{"limit=0", "limit", ""},
-		{"limit=-1", "limit", ""},
-		{"limit=1001", "limit", ""},
-		{"limit=ten", "limit", ""},
-		{"limit=2.5", "limit", ""},
-		{"limit=", "limit", ""},
-		{"limit=1&limit=2", "limit", ""},
-		{"page_token=", "page_token", "page_token_invalid"},
-		{"page_token=a&page_token=b", "page_token", "page_token_invalid"},
-		{"machine=a&machine=b", "machine", ""},
-		{"subagents=no", "subagents", ""},
-		{"subagents=FALSE", "subagents", ""},
-		{"subagents=false&subagents=false", "subagents", ""},
-		{"untitled=", "untitled", ""},
-		{"untitled=true&untitled=false", "untitled", ""},
-		{"ids=a&ids=b", "ids", ""},
-		{"exclude_ids=a&exclude_ids=b", "exclude_ids", ""},
-		{"ids=" + strings.Join(ids, ","), "ids", ""},
-		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids", ""},
+		{"limit=0", "limit"},
+		{"limit=-1", "limit"},
+		{"limit=1001", "limit"},
+		{"limit=ten", "limit"},
+		{"limit=2.5", "limit"},
+		{"limit=", "limit"},
+		{"limit=1&limit=2", "limit"},
+		{"machine=a&machine=b", "machine"},
+		{"subagents=no", "subagents"},
+		{"subagents=FALSE", "subagents"},
+		{"subagents=false&subagents=false", "subagents"},
+		{"untitled=", "untitled"},
+		{"untitled=true&untitled=false", "untitled"},
+		{"ids=a&ids=b", "ids"},
+		{"exclude_ids=a&exclude_ids=b", "exclude_ids"},
+		{"ids=" + strings.Join(ids, ","), "ids"},
+		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids"},
 	} {
 		values, err := url.ParseQuery(refused.query)
 		if err != nil {
@@ -95,8 +96,8 @@ func TestParseSessionsQueryRefusesAKeyItCannotRead(t *testing.T) {
 		}
 		_, err = ParseSessionsQuery(values)
 		var refusal *SessionsQueryError
-		if !errors.As(err, &refusal) || refusal.Key != refused.key || refusal.Code != refused.code || !strings.Contains(refusal.Reason, refused.key) {
-			t.Errorf("ParseSessionsQuery(%.60s) = %#v, want a refusal of %s that names it, with code %q", refused.query, err, refused.key, refused.code)
+		if !errors.As(err, &refusal) || refusal.Key != refused.key || !strings.Contains(refusal.Reason, refused.key) {
+			t.Errorf("ParseSessionsQuery(%.60s) = %#v, want a refusal of %s that names it", refused.query, err, refused.key)
 		}
 	}
 	for _, kept := range []string{"limit=1", "limit=1000", "ids=" + strings.Join(ids[:200], ",") + ",session-0", "exclude_ids=" + strings.Join(ids[:200], ",")} {
@@ -110,71 +111,37 @@ func TestParseSessionsQueryRefusesAKeyItCannotRead(t *testing.T) {
 	}
 }
 
-func TestParseSessionsRawQueryRefusesAPagingKeyOrNewSelectorWhoseEscapeDoesNotDecode(t *testing.T) {
+func TestParseSessionsRawQueryRefusesALimitOrNewSelectorWhoseEscapeDoesNotDecode(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []struct {
-		raw  string
-		key  string
-		code string
+		raw string
+		key string
 	}{
-		{"limit=%ZZ", "limit", ""},
-		{"lim%69t=1%", "limit", ""},
-		{"limit=1;2", "limit", ""},
-		{"limit=1&page_token=%ZZ", "page_token", "page_token_invalid"},
-		{"page_token=ab%2", "page_token", "page_token_invalid"},
-		{"limit=50&machine=%ZZ", "machine", ""},
-		{"machine=box;1", "machine", ""},
-		{"subagents=fals%e", "subagents", ""},
-		{"untitled=%ZZ", "untitled", ""},
-		{"exclude_ids=a,%ZZ", "exclude_ids", ""},
+		{"limit=%ZZ", "limit"},
+		{"lim%69t=1%", "limit"},
+		{"limit=1;2", "limit"},
+		{"limit=50&machine=%ZZ", "machine"},
+		{"machine=box;1", "machine"},
+		{"subagents=fals%e", "subagents"},
+		{"untitled=%ZZ", "untitled"},
+		{"exclude_ids=a,%ZZ", "exclude_ids"},
 	} {
 		_, err := ParseSessionsRawQuery(refused.raw)
 		var refusal *SessionsQueryError
-		if !errors.As(err, &refusal) || refusal.Key != refused.key || refusal.Code != refused.code {
-			t.Errorf("ParseSessionsRawQuery(%q) = %#v, want a refusal of %s with code %q", refused.raw, err, refused.key, refused.code)
+		if !errors.As(err, &refusal) || refusal.Key != refused.key {
+			t.Errorf("ParseSessionsRawQuery(%q) = %#v, want a refusal of %s", refused.raw, err, refused.key)
 		}
 	}
 	for raw, want := range map[string]SessionsQuery{
-		"":                   {},
-		"title=%ZZ&dir=work": {Dir: "work"},
-		"%ZZ=1&limit=2":      {Limit: 2},
-		"limit=%31%30":       {Limit: 10},
+		"":                       {},
+		"title=%ZZ&dir=work":     {Dir: "work"},
+		"%ZZ=1&limit=2":          {Limit: 2},
+		"limit=%31%30":           {Limit: 10},
+		"page_token=%ZZ&limit=2": {Limit: 2},
 	} {
 		parsed, err := ParseSessionsRawQuery(raw)
 		if err != nil || !reflect.DeepEqual(parsed, want) {
 			t.Errorf("ParseSessionsRawQuery(%q) = %#v, %v; want %#v", raw, parsed, err, want)
-		}
-	}
-}
-
-func TestSessionsNextPageReadsTheOneNextLink(t *testing.T) {
-	t.Parallel()
-	const target = "/v1/sessions?limit=2&page_token=abc"
-	for _, test := range []struct {
-		links  []string
-		want   string
-		wantOK bool
-	}{
-		{links: []string{"<" + target + `>; rel="next"`}, want: target, wantOK: true},
-		{links: []string{`</api/v2/openapi.json>; rel="service-desc"`, "<" + target + ">; rel=next"}, want: target, wantOK: true},
-		{links: []string{`</v1/sessions?limit=2>; rel="first", <` + target + `>; rel="next"`}, want: target, wantOK: true},
-		{links: []string{`</v1/sessions?limit=2>; title="one, two"; rel="first", <` + target + `>; rel="next"`}, want: target, wantOK: true},
-		{links: []string{`</v1/sessions?page_token=decoy>; title="a; rel=next"`, "<" + target + `>; rel="next"`}, want: target, wantOK: true},
-		{links: nil},
-		{links: []string{`</v1/sessions?limit=2>; rel="last"`}},
-		{links: []string{"<" + target + `>; rel="next"`, `</v1/sessions?page_token=other>; rel="next"`}},
-		{links: []string{`<//other.example/v1/sessions?page_token=abc>; rel="next"`}},
-		{links: []string{`<https://other.example/v1/sessions?page_token=abc>; rel="next"`}},
-		{links: []string{`<v1/sessions?page_token=abc>; rel="next"`}},
-		{links: []string{`<>; rel="next"`}},
-	} {
-		header := http.Header{}
-		for _, link := range test.links {
-			header.Add("Link", link)
-		}
-		got, ok := SessionsNextPage(header)
-		if got != test.want || ok != test.wantOK {
-			t.Errorf("SessionsNextPage(Link: %q) = %q, %v; want %q, %v", test.links, got, ok, test.want, test.wantOK)
 		}
 	}
 }
