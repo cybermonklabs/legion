@@ -118,11 +118,12 @@ func (s *state) lastEnd() (End, bool) {
 }
 
 func (s *state) owe(kind Kind, end End, calls []Call) {
-	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped ||
+	byAPerson := end.Reason == launcherwire.EndReasonStopped && !end.Cancelled
+	if s.Owed != nil && (kind == KindWork || kind == KindProgram && end.Reason == launcherwire.EndReasonStopped || byAPerson ||
 		len(end.Saved) > 0 || end.Conversation != s.Owed.End.Conversation) {
 		s.Owed = nil
 	}
-	if kind == KindCompact && end.Reason != launcherwire.EndReasonCompleted {
+	if kind == KindCompact && end.Reason != launcherwire.EndReasonCompleted && !byAPerson {
 		return
 	}
 	first := s.Owed == nil
@@ -132,10 +133,13 @@ func (s *state) owe(kind Kind, end End, calls []Call) {
 			s.Retry = Retry{}
 		}
 	case launcherwire.EndReasonInterrupted:
-		if len(end.Saved) == 0 {
+		if len(end.Saved) == 0 && !end.Halted {
 			s.Owed = &Debt{End: end, Calls: cut(calls)}
 		}
 	case launcherwire.EndReasonFailed:
+		if end.Halted {
+			return
+		}
 		s.Retry.Failures++
 		if first || !end.NextTry.IsZero() {
 			s.Retry.Due = end.NextTry

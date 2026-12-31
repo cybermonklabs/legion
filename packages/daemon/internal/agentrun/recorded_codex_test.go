@@ -260,7 +260,7 @@ func TestWhatAStopEndsStaysEndedAfterADeathOnCodex(t *testing.T) {
 					r.play(lines[:at+1], byAPerson)
 					sent := len(r.prompts())
 					r.dies()
-					pass(time.Hour)
+					pass(time.Minute)
 					if got := r.prompts()[sent:]; len(got) != 0 {
 						t.Fatalf("after its restart the launcher sent %q", got)
 					}

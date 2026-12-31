@@ -139,9 +139,9 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 	}
 	t.Run("a subagent leaves a command running", func(t *testing.T) {
 		r.subagentLeavesACommand(t, program, "Call your tool Agent once, with the subagent_type general-purpose, with run_in_background true "+
-			"and with exactly the prompt \"Call your tool Bash once, with exactly the command `%s` and with run_in_background true. Do not "+
-			"wait for it, call no other tool, and end your turn at once with the word WAITING. When you hear later that the command ended, "+
-			"read its output, and answer with that output only.\" ")
+			"and with exactly the prompt \"Call your tool Bash once, with exactly the command `%s` and with run_in_background true. The "+
+			"tool answers at once with the ID of the command. Do not wait for the command, call no other tool, and end your turn with that "+
+			"ID only. When you hear later that the command ended, read its output, and answer with that output only.\" ")
 	})
 	t.Run("a stop before the first word takes the message that came into the turn", func(t *testing.T) { r.stopTakesWhatCameIn(t) })
 	t.Run("a stop reaches the message that began after the result of its turn", func(t *testing.T) { r.stopReachesALateMessage(t) })
@@ -150,12 +150,14 @@ func TestOwnTurnsOnClaudeCode(t *testing.T) {
 }
 
 // subagentLeavesACommand lets a subagent end its turn while a command of its own runs. Claude Code tells the agent of
-// that in one turn, wakes the subagent when the command ends, and gives the agent its result in a turn after that.
+// that in one turn, wakes the subagent when the command ends, and gives the agent its result in a turn after that. The
+// subagent's first answer is the ID of the command, which it has only from its tool: asked for a word, Haiku once said the word
+// and called no tool.
 // Codex tells the agent that the subagent ended, and the launcher gives it the result of the command.
 func (r *liveRun) subagentLeavesACommand(t *testing.T, program liveProgram, ask string) {
 	kept, file := filepath.Join(r.dir, uuid.NewString()), filepath.Join(r.settings.Directory, uuid.NewString()+".txt")
 	gap := longestGap(t, filepath.Join(r.settings.Journal, "state.json"))
-	r.liveTurn(t, fmt.Sprintf(ask+"Then end your turn at once. You can hear first that the subagent waits or ended: then do nothing with a "+
+	r.liveTurn(t, fmt.Sprintf(ask+"Then end your turn at once. You can hear first that the subagent waits or ended, or get the ID of its command: then do nothing with a "+
 		"file, and end your turn. When the output of its command reaches you later, write exactly that output into the file %s with %s, "+
 		"and then end your turn.", "sleep 60; tee "+kept+" < /proc/sys/kernel/random/uuid", file, program.writes))
 	eventually(t, 50*time.Second, "the journal does not name the command of a subagent that waits", func() bool {

@@ -249,8 +249,9 @@ const (
 // Launch is the one that the agent had when the turn ended, and is zero when it had none. Saved has
 // the keys of the reports and waits that no earlier end has. Cancelled says that the controller stopped
 // the turn and no person, and is false in an end that a launcher saved before the journal kept this.
-// Rests says that a person stopped a turn before this one, and that none since then had a prompt for the
-// agent: each was a compaction, or a turn that the program started itself.
+// Halted says that a turn before this one was stopped, and that none since then had a prompt for the agent:
+// each was a compaction, or a turn that the program started itself. Such a turn gets no new try. Rests says
+// the same of a person's stop only. The agent then waits, also for the results of its jobs.
 // Confirmed says that the daemon has confirmed the end.
 type End struct {
 	Turn         string `json:"turn"`
@@ -262,6 +263,7 @@ type End struct {
 	Launch    Launch    `json:"launch,omitzero"`
 	Saved     []string  `json:"saved,omitempty"`
 	Cancelled bool      `json:"cancelled,omitempty"`
+	Halted    bool      `json:"halted,omitempty"`
 	Rests     bool      `json:"rests,omitempty"`
 	Confirmed bool      `json:"confirmed,omitempty"`
 }
@@ -555,17 +557,7 @@ func (j *Journal) OpenTurn() (Turn, bool) {
 // BeginTurn refuses a message that has its proof with ErrStarted, also while a turn is open. While one
 // is open, it refuses each other turn with ErrTurnOpen.
 func (j *Journal) BeginTurn(kind Kind, message, actor string, blocks int, client bool) (Turn, error) {
-	return j.begin(Turn{Kind: kind, Message: message}, actor, blocks, client)
-}
-
-// BeginSettled records a new open turn of the program that was there when an earlier turn was stopped. One save has
-// both: a launcher that dies between two would start the stopped work again.
-func (j *Journal) BeginSettled() (Turn, error) {
-	return j.begin(Turn{Kind: KindProgram, Settled: true}, "", 0, false)
-}
-
-func (j *Journal) begin(begun Turn, actor string, blocks int, client bool) (Turn, error) {
-	kind, message := begun.Kind, begun.Message
+	var begun Turn
 	err := j.change(func(s *state, now time.Time) error {
 		switch {
 		case message != "" && s.Messages[message].Proof != "":
@@ -575,7 +567,7 @@ func (j *Journal) begin(begun Turn, actor string, blocks int, client bool) (Turn
 		case s.Conversation == Conversation{}:
 			return ErrNoConversation
 		}
-		begun.ID, begun.Conversation, begun.Run, begun.Started = uuid.NewString(), s.Conversation.ID, s.Run, now
+		begun = Turn{ID: uuid.NewString(), Conversation: s.Conversation.ID, Run: s.Run, Started: now, Kind: kind, Message: message}
 		s.Open = &begun
 		last, _ := s.lastEnd()
 		unread := kind == KindCompact && !last.Holds()
@@ -835,6 +827,13 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 		if ending.Reason != launcherwire.EndReasonFailed {
 			ending.Error, ending.NextTry = TurnError{}, time.Time{}
 		}
+		last, _ := s.lastEnd()
+		stopped := last.Reason == launcherwire.EndReasonStopped
+		halted := open.Kind != KindWork && (stopped || last.Halted)
+		rests := open.Kind != KindWork && (stopped && !last.Cancelled || last.Rests)
+		if halted {
+			ending.NextTry = time.Time{}
+		}
 		var saved []string
 		for _, key := range keys {
 			if !slices.Contains(s.Given, key) {
@@ -846,12 +845,10 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			ending.NextTry = time.Time{}
 			refused = ErrNoNewTry
 		}
-		last, _ := s.lastEnd()
-		rests := open.Kind != KindWork && (last.Reason == launcherwire.EndReasonStopped && !last.Cancelled || last.Rests)
 		number := s.Ended[open.Conversation] + 1
 		s.Ended[open.Conversation] = number
 		end = End{Turn: turn, Number: number, Conversation: open.Conversation, Run: open.Run, Ending: ending,
-			At: now, Launch: s.Launch, Saved: saved, Cancelled: cancelled, Rests: rests}
+			At: now, Launch: s.Launch, Saved: saved, Cancelled: cancelled, Halted: halted, Rests: rests}
 		s.Ends = append(s.Ends, end)
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:

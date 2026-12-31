@@ -236,10 +236,8 @@ func TestWhatAStopEndsStaysEnded(t *testing.T) {
 	}
 }
 
-// The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing of what
-// was stopped, but for two times, which the contract names: Claude Code said that it works, and not yet on which message;
-// and it works in a turn of its own that it began after the stop, which is new work, also when the stop cuts it off later.
-// The next message brings the word about a job that ran at the death.
+// The launcher dies after any of the recorded lines between the stop and the next message. Then it starts nothing. The next
+// message brings the word about a job that ran at the death.
 func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 	t.Parallel()
 	directory := filepath.Join("testdata", "claude-code-stops")
@@ -252,17 +250,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 		name := strings.TrimSuffix(strings.TrimPrefix(file, directory+string(filepath.Separator)), ".jsonl")
 		lines := readRecorded(t, filepath.Join("claude-code-stops", name))
 		stop := slices.IndexFunc(lines, func(l recorded) bool { return l.Launcher == "cancel" })
-		goesOn := false
 		for at := stop; at >= 0 && at < len(lines) && (at == stop || lines[at].Launcher == ""); at++ {
-			switch line := lines[at]; {
-			case line.says("running"), line.says("status") && line.Claude["user_message_uuids"] == nil:
-				goesOn = true
-			case line.says("started"), line.says("idle"):
-				goesOn = false
-			}
-			if goesOn {
-				continue
-			}
 			said, err := json.Marshal(lines[at])
 			if err != nil {
 				t.Fatal(err)
@@ -275,7 +263,7 @@ func TestWhatAStopEndsStaysEndedAfterADeath(t *testing.T) {
 					r.play(lines[:at+1], byAPerson)
 					sent := len(r.prompts())
 					r.dies()
-					pass(time.Hour)
+					pass(time.Minute) // A new try comes at once after a restart, and 5 seconds after an error.
 					if got := r.prompts()[sent:]; len(got) != 0 {
 						t.Fatalf("after its restart the launcher sent %q", got)
 					}
@@ -302,10 +290,10 @@ func TestACompactionAfterAStopStartsNothing(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
 					r := launcher(t)
 					r.play(readRecorded(t, name), byAPerson)
-					pass(time.Hour)
+					pass(time.Minute)
 					before := len(r.prompts())
 					r.compact()
-					pass(time.Hour)
+					pass(time.Minute)
 					if got := r.prompts()[before:]; len(got) != 1 || !strings.HasPrefix(got[0], "/compact") {
 						t.Fatalf("with a compaction after the stop the launcher sent %q", got)
 					}

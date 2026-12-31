@@ -315,7 +315,9 @@ func TestFailedCompactionsLeaveLaterWorkItsNewTries(t *testing.T) {
 
 func TestCompactionLeavesTheNewTryOfFailedWork(t *testing.T) {
 	t.Parallel()
-	for name, cancelled := range map[string]bool{"a compaction that fails": false, "a compaction that is cancelled": true} {
+	for name, stop := range map[string]func(*rig, string){
+		"a compaction that fails": nil, "a compaction that the controller cancels": byTheController, "a compaction that a person stops": byAPerson,
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
@@ -323,7 +325,7 @@ func TestCompactionLeavesTheNewTryOfFailedWork(t *testing.T) {
 				failed := false
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					switch {
-					case strings.HasPrefix(turn.Text(), "/compact") && cancelled:
+					case strings.HasPrefix(turn.Text(), "/compact") && stop != nil:
 						return turn.Hold()
 					case strings.HasPrefix(turn.Text(), "/compact"):
 						turn.Compaction("failed")
@@ -341,16 +343,18 @@ func TestCompactionLeavesTheNewTryOfFailedWork(t *testing.T) {
 				synctest.Wait()
 				due := r.daemon.ends()[0].NextTry
 				done := r.compact()
-				if cancelled {
-					if ok, err := r.daemon.orders().CancelTurn(t.Context(), r.opened, r.running()); !ok || err != nil {
-						t.Fatalf("got %v, %v, want the compaction cancelled", ok, err)
-					}
+				if stop != nil {
+					stop(r, r.running())
 				}
 				r.wantCompaction(done, false, "")
 				pass(time.Until(due) - time.Nanosecond)
 				wantPrompts(t, r, "Do it.", "/compact")
 				pass(time.Nanosecond)
-				wantPrompts(t, r, "Do it.", "/compact", "529 Overloaded")
+				want := []string{"Do it.", "/compact", "529 Overloaded"}
+				if name == "a compaction that a person stops" { // Nothing starts by itself then.
+					want = want[:2]
+				}
+				wantPrompts(t, r, want...)
 			})
 		})
 	}
