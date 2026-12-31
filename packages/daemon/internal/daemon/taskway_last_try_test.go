@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -167,7 +168,7 @@ func (r *lastTryRig) workerDied() []record.Notice {
 	return died
 }
 
-func TestAWorkerAtTheLastTryOfItsLauncherEndsFailedAndItsArchitectHearsOnce(t *testing.T) {
+func TestAWorkerAtTheLastTryOfItsLauncherEndsExhaustedAndItsArchitectHearsOnce(t *testing.T) {
 	t.Parallel()
 	r := newLastTryRig(t)
 	worker := r.stored()
@@ -178,9 +179,9 @@ func TestAWorkerAtTheLastTryOfItsLauncherEndsFailedAndItsArchitectHearsOnce(t *t
 	}
 
 	c := r.stored()
-	if c.State != supervise.StateFailed || c.FailureCause != supervise.CauseProviderError {
+	if c.State != supervise.StateExhausted || c.FailureCause != supervise.CauseProviderError {
 		t.Fatalf("the worker is %s with the cause %q after the last try of its launcher, want %s with %q",
-			c.State, c.FailureCause, supervise.StateFailed, supervise.CauseProviderError)
+			c.State, c.FailureCause, supervise.StateExhausted, supervise.CauseProviderError)
 	}
 	if r.stops() == 0 {
 		t.Fatal("the worker's process was not stopped when its claim ended")
@@ -189,8 +190,9 @@ func TestAWorkerAtTheLastTryOfItsLauncherEndsFailedAndItsArchitectHearsOnce(t *t
 	if len(died) != 1 {
 		t.Fatalf("the architect has %d worker-died notices for the worker, want exactly 1: %+v", len(died), died)
 	}
-	if n := died[0]; n.Role != worker.Role || n.Failure == nil || n.Failure.Cause != string(supervise.CauseProviderError) {
-		t.Fatalf("the notice = %+v, want one of the %s with the cause %q", n, worker.Role, supervise.CauseProviderError)
+	if n := died[0]; n.Role != worker.Role || n.Failure == nil || n.Failure.Cause != string(supervise.CauseProviderError) ||
+		!strings.Contains(n.Failure.Detail, "new tries after a model error ran out: API Error: 529 Overloaded") {
+		t.Fatalf("the notice = %+v, want one of the %s with the cause %q and the launcher's error", n, worker.Role, supervise.CauseProviderError)
 	}
 }
 

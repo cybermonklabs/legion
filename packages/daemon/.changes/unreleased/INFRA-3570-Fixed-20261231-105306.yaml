@@ -1,14 +1,14 @@
 kind: Fixed
 body: >-
-  A worker whose agent the launcher runs now ends when the launcher has used up its new tries after
-  a model error, and its architect is told once with a `worker-died` notice, as for a worker of the
-  old kind. The launcher marks that failed end with `lastTry` in its `launcher_turn_ended` line and
-  with `last_try` in its journal; a failed end that names a next try, a failed compaction, and a
-  failed turn that saved a report or a wait carry no such mark and end nothing. The daemon answers
-  the line only after it has ended the claim as failed with the cause `provider_error`, and a copy
-  of the same line changes nothing more. An architect at the same limit is not ended: it keeps its
-  process, and its next message starts a new try. A launcher that does not send the mark ends no
-  worker, as before.
+  A worker whose agent the launcher runs now ends `exhausted` when the launcher has used up its new
+  tries after a model error, and its architect is told once with a `worker-died` notice, as for a
+  worker of the old kind that spent its budget. The launcher marks that failed end with `lastTry` in
+  its `launcher_turn_ended` line and with `last_try` in its journal; a failed end that names a next
+  try, a failed compaction, and a failed turn that saved a report or a wait carry no such mark and
+  end nothing. The daemon answers the line only after it has ended the claim as `exhausted` with the
+  cause `provider_error` and stopped its process, and a copy of the same line changes nothing more.
+  An architect at the same limit is not ended: it keeps its process, and its next message starts a
+  new try. A launcher that does not send the mark ends no worker, as before.
 time: 2026-12-31T10:53:06Z
 custom:
     Issue: INFRA-3570

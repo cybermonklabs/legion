@@ -890,11 +890,11 @@ func fillTable(t *builder) {
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
 
-	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends failed with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
-		newTriesSpent, []ClaimState{StateFailed}, live...)
+	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
+		newTriesSpent, []ClaimState{StateExhausted}, live...)
 	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
 		StateQueued)
-	t.ignore(onNewTriesSpent, failedClaim, StateFailed)
+	t.ignore(onNewTriesSpent, failedClaim, gone...)
 
 	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)

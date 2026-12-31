@@ -22,12 +22,12 @@ type NewTriesSpent struct {
 func (NewTriesSpent) isEvent() {}
 
 // newTriesSpent ends a worker whose launcher used up its new tries after a model error the way a worker
-// whose prompt retirements ran out ends: failed, with the cause provider_error and its process stopped.
+// whose prompt retirements ran out ends: exhausted, with the cause provider_error and its process stopped.
 // The reconcile of its task then tells its architect, once for the launch. An architect does not run out
 // while its issue runs: it keeps its process and its state, and its next message gets a new try.
 func newTriesSpent(m *Machine, ctx context.Context, ev Event) error {
 	spent := ev.(NewTriesSpent)
-	if m.claim.Role == claim.RoleArchitect {
+	if !m.exhausts() {
 		m.log.Warn("supervise: the launcher used up its new tries after a model error on the architect; an architect does not end for it",
 			"generation", spent.Generation, "turn", spent.Turn, "error", spent.Detail)
 		return nil
@@ -42,10 +42,10 @@ func newTriesSpent(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	if !task {
-		return m.fail(ctx, CauseProviderError, why)
+		return m.exhaust(ctx, CauseProviderError, why)
 	}
 	if err := m.endTaskProcessForRecovery(ctx, endFailed(why)); err != nil {
 		return fmt.Errorf("end the task process of %s after its launcher's new tries ran out: %w", m.claim.Token, err)
 	}
-	return m.persistFailedClaim(ctx, CauseProviderError, why)
+	return m.persistEndedClaim(ctx, StateExhausted, CauseProviderError, why)
 }
