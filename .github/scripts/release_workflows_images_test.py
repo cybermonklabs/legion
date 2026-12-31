@@ -372,7 +372,8 @@ case "$3" in
     if [ "$4" = --format ]; then
       reads=$(( $(cat "$READS") + 1 ))
       printf '%s' "$reads" > "$READS"
-      if [ "$reads" -le "$STALE_READS" ]; then printf '%s\\n' "$STALE"; else printf '%s\\n' "$DIGEST"; fi
+      if [ "$reads" -le "$FAILED_READS" ]; then printf '%s\\n' "$DIAGNOSTIC" >&2; exit 1; fi
+      if [ "$reads" -le "$((FAILED_READS + STALE_READS))" ]; then printf '%s\\n' "$STALE"; else printf '%s\\n' "$DIGEST"; fi
       exit
     fi
     case "$HELD" in
@@ -389,14 +390,14 @@ esac
         (repo / "bin/sleep").chmod(0o755)
         writes, reads, sleeps = self.work / "tag-writes", self.work / "tag-reads", self.work / "sleeps"
         stale = "sha256:" + "7" * 64
-        def latest(candidate, held, diagnostic="", stale_reads=0):
+        def latest(candidate, held, diagnostic="", stale_reads=0, failed_reads=0):
             writes.write_text("")
             reads.write_text("0")
             sleeps.write_text("")
             env = os.environ | {"PATH": f"{docker.parent}:{os.environ['PATH']}", "IMAGE": LISTENER_IMAGE, "DIGEST": IMAGE_DIGEST,
                                 "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes),
                                 "DIAGNOSTIC": diagnostic, "READS": str(reads), "STALE_READS": str(stale_reads), "STALE": stale,
-                                "SLEEPS": str(sleeps)}
+                                "FAILED_READS": str(failed_reads), "SLEEPS": str(sleeps)}
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
         manifest = lambda sha: json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
         for candidate, held in ((world.source_sha, manifest(newer)), (newer, manifest(newer))):
@@ -428,6 +429,26 @@ esac
         self.assertEqual(result.returncode, 1)
         self.assertEqual((reads.read_text(), sleeps.read_text()), ("12", "5\n" * 11))
         self.assertIn(f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}.", result.stderr)
+        by_tag = f"ERROR: {LISTENER_IMAGE}:latest: not found"
+        manifest_url = f"https://ghcr.io/v2/{LISTENER_IMAGE.removeprefix('ghcr.io/')}/manifests/{IMAGE_DIGEST}"
+        by_url = f"ERROR: failed to copy: httpReadSeeker: failed open: content at {manifest_url} not found: not found"
+        held_stale = f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}."
+        for name, error, failed_reads, stale_reads, code, count, message in (
+            ("late tag", by_tag, 2, 0, 0, 3, ""),
+            ("late manifest", by_url, 2, 0, 0, 3, ""),
+            ("late tag, then the old digest", by_tag, 2, 2, 0, 5, ""),
+            ("late tag, then the old digest until the last read", by_tag, 6, 6, 1, 12, held_stale),
+            ("absent", by_tag, 99, 0, 1, 12, by_tag),
+            ("refused", f"ERROR: unexpected status from HEAD request to {manifest_url}: 403 Forbidden", 1, 0, 1, 1, "403 Forbidden"),
+            ("another image", f"ERROR: {LISTENER_IMAGE}-merge-window:latest: not found", 1, 0, 1, 1, "-merge-window:latest: not found"),
+            ("another digest", "", 0, 99, 1, 12, held_stale),
+        ):
+            with self.subTest(name=name):
+                result = latest(newer, "missing", error, stale_reads, failed_reads)
+                self.assertEqual((result.returncode, reads.read_text(), sleeps.read_text()), (code, str(count), "5\n" * (count - 1)), result.stderr)
+                if code:
+                    self.assertTrue(result.stderr.endswith(f"{message}\n"), result.stderr)
+                self.assertEqual(len(writes.read_text().splitlines()), 1)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
         job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
