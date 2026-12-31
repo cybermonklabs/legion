@@ -2,7 +2,7 @@ import { CLEARANCE_FOR_28 } from "@legion/design/ui";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, Ask } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName, pageDraftPillClassName } from "../../components/Pill";
 import { type PageWords, usePageWords } from "../../components/tooltips";
 import {
   pageInkText,
@@ -97,7 +97,12 @@ function StepState({
   const { document } = entry;
   if (document?.approval === undefined || document.approval.state === "draft") {
     return (
-      <span className={approvalPillClassName("draft", size, page !== null)} {...page?.pageChrome}>
+      <span
+        className={
+          page === null ? approvalPillClassName("draft", size) : pageDraftPillClassName(size)
+        }
+        {...page?.pageChrome}
+      >
         {page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
       </span>
     );

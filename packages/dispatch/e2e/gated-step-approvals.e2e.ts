@@ -464,11 +464,17 @@ test("the issue page follows a change of its project's gate", async ({ browser }
   }
 });
 
-for (const { header, key, query, requests } of [
-  { header: "today's header", key: "GATETOUCH", query: "", requests: 1 },
-  { header: "the new page's header", key: "GATETAP", query: "?issue_page=new", requests: 2 },
+for (const { header, key, query, requests, widths } of [
+  { header: "today's header", key: "GATETOUCH", query: "", requests: 1, widths: [1280] },
+  {
+    header: "the new page's header",
+    key: "GATETAP",
+    query: "?issue_page=new",
+    requests: 2,
+    widths: [820, 1024, 1280],
+  },
 ]) {
-  test(`with a touch screen at 1280 px each control of an approval in ${header} has 44 px of its own to press, also on several lines`, async ({
+  test(`with a touch screen at ${widths.join(", ")} px each control beside an approval in ${header} has 44 px of its own to press, also on several lines`, async ({
     browser,
   }) => {
     await createProject({ key, name: "Both steps by touch" });
@@ -493,8 +499,8 @@ for (const { header, key, query, requests } of [
       await expect(actions.getByRole("button", { name: /^Request changes\b/ })).toHaveCount(
         requests
       );
-      const drawn = await actions.evaluate((row) => {
-        row.style.maxWidth = "420px";
+      const read = (row: HTMLElement, held: string) => {
+        row.style.maxWidth = held;
         row.scrollIntoView({ block: "center" });
         const nameOf = (control: Element | null | undefined) =>
           control?.getAttribute("aria-label") ?? control?.textContent ?? "nothing";
@@ -518,7 +524,8 @@ for (const { header, key, query, requests } of [
         const reviews = [...row.querySelectorAll("button")].filter((button) =>
           /^(Approve|Request changes)\b/.test(nameOf(button))
         );
-        for (const control of [...chips, ...reviews]) press(control, [-21, 21]);
+        const properties = row.querySelectorAll('[role="combobox"], button[aria-labelledby]');
+        for (const control of [...chips, ...reviews, ...properties]) press(control, [-21, 21]);
         for (const control of row.querySelectorAll("button, select, a[href]")) {
           const { height } = control.getBoundingClientRect();
           if (height > 0) press(control, [1 - height / 2, height / 2 - 1]);
@@ -529,13 +536,24 @@ for (const { header, key, query, requests } of [
           chipLines: new Set(tops(chips)).size,
           coarse: matchMedia("(any-pointer: coarse)").matches,
           heights: [...chips, ...reviews].map((control) => control.getBoundingClientRect().height),
+          properties: properties.length,
           wrong: [...wrong],
         };
-      });
-      expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-      expect(drawn.chipLines, "UNKNOWN: the two approvals stand on one line").toBe(2);
-      expect(drawn.heights).toEqual(Array.from({ length: 2 + 2 * requests }, () => 28));
-      expect(drawn.wrong).toEqual([]);
+      };
+      for (const width of widths) {
+        await page.setViewportSize({ height: 900, width });
+        for (const held of ["420px", ""]) {
+          const drawn = await actions.evaluate(read, held);
+          const where = `at ${width} px${held === "" ? "" : `, the row held at ${held}`}`;
+          expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+          expect(drawn.properties, `UNKNOWN: no status, priority or assignee ${where}`).toBe(3);
+          if (held !== "") {
+            expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
+          }
+          expect(drawn.heights, where).toEqual(Array.from({ length: 2 + 2 * requests }, () => 28));
+          expect.soft(drawn.wrong, where).toEqual([]);
+        }
+      }
     } finally {
       await alice.close();
     }

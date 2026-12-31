@@ -525,12 +525,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
   "classes.ts › pageGuideLineBg": ["bg=page-line/slate-800"],
   "classes.ts › pageHairBg": ["bg=page-hair/slate-700"],
   "classes.ts › pageHairBorder": ["border=page-hair/slate-700"],
-  "classes.ts › pageHeaderControl": [
-    "bg=page-paper/slate-950",
-    "border=page-line/slate-800",
-    "focus-visible:ring=sky-600/sky-400",
-    "text=page-muted/slate-300",
-  ],
   "classes.ts › pageInkBg": ["bg=page-ink/slate-100"],
   "classes.ts › pageInkBorder": ["border=page-ink/slate-100"],
   "classes.ts › pageIssueBg": ["bg=page-issue/stone-300"],

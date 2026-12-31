@@ -3,14 +3,18 @@ import { expect, type Page, test } from "@playwright/test";
 
 import {
   pageField,
-  pageHeaderControl,
   pagePaperBg,
   pageRowHoverBg,
   pageSend,
   pageStateText,
   pageWaitingChip,
 } from "../web/src/theme/classes";
-import { pageInkText, pageQuietText } from "../web/src/theme/shell-classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../web/src/theme/shell-classes";
 
 const PARTS = ["popup", "control", "appPart", "card", "controlInCard"] as const;
 const CHOICE_BORDER = "border-choice";
@@ -37,7 +41,7 @@ async function openStylesheet(page: Page): Promise<void> {
 async function readPalettes(page: Page): Promise<Palettes> {
   const issueClasses = {
     action: `${pageRowHoverBg} ${pageInkText}`,
-    details: pageHeaderControl,
+    details: `border ${pageLineBorder} ${pagePaperBg} ${pageMutedText}`,
     failed: pageStateText.failed,
     field: `border ${pageField}`,
     frame: `${pagePaperBg} ${pageInkText}`,
