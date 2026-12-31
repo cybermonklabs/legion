@@ -7,8 +7,7 @@ export function readFollowAttribution(value: unknown): FollowAttribution | undef
   if (
     typeof row?.judge_session === "string" &&
     row.judge_session.trim() &&
-    typeof row.token_id === "string" &&
-    row.token_id.trim()
+    row.token_id === ""
   )
     return { judge_session: row.judge_session, token_id: row.token_id };
 }

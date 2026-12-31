@@ -8,7 +8,7 @@ import { LedgerConflictError, openLedger } from "../../lib/ledger.ts";
 import { requireCurrentLedger } from "../../lib/lifecycle-location.ts";
 import { appendActRunReport } from "../../lib/run-report-file.ts";
 import { registerDispatchDecisionObserver, registerOverdueWork } from "../../lib/wake-hooks.ts";
-import { checkDispatchSession } from "./identity.ts";
+import { requireDispatchSession } from "./identity.ts";
 import { inspectFollow } from "./inspect.ts";
 import type { FollowRecord } from "./records.ts";
 import { observeDispatchDecision, prepareFollowWork } from "./wake.ts";
@@ -51,11 +51,11 @@ async function followCommand(args: string[], configPath?: string) {
         },
         async reportCommitted(write) {
           reportingCommittedWrite = true;
-          if (ledgerLocation.startsWith("dispatch://")) await checkDispatchSession(session);
+          if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
           await recordDispatchCommittedUnattributed(ledger, { ...write, session });
         },
         async append(fields, ifLatest) {
-          if (ledgerLocation.startsWith("dispatch://")) await checkDispatchSession(session);
+          if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
           try {
             return await ledger.append(
               newEntry({ ...fields, session, actor: `agent:${session}` }),
@@ -78,7 +78,7 @@ async function followCommand(args: string[], configPath?: string) {
     if (entry) {
       const message = error instanceof Error ? error.message : String(error);
       try {
-        await checkDispatchSession(session);
+        await requireDispatchSession(session);
         await report(config, {
           type: "follow_failed",
           kind: entry.kind,
@@ -117,7 +117,7 @@ export async function reconcileCommittedFollowReports(
     } else {
       const location = requireCurrentLedger(config);
       const session = proxySession();
-      if (location.startsWith("dispatch://")) await checkDispatchSession(session);
+      if (location.startsWith("dispatch://")) await requireDispatchSession(session);
       await recordDispatchCommittedUnattributed(openLedger(location), { ...write, key, session });
     }
   }

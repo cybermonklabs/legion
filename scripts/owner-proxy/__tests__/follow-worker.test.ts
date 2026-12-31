@@ -412,27 +412,28 @@ test.each([
   [
     "old author without an exact comment",
     "agent-proxy",
-    "token-proxy",
+    "",
     false,
     false,
     "session:asker",
     false,
   ],
-  ["stops after recovery", "agent-proxy", "token-proxy", true, true, "session:asker", true],
-  ["different session", "agent-cover", "token-proxy", false, true, "session:asker", false],
-  ["different token", "agent-proxy", "token-cover", false, true, "session:asker", false],
+  ["stops after recovery", "agent-proxy", "", true, true, "session:asker", true],
+  ["different session", "agent-cover", "", false, true, "session:asker", false],
+  ["personal token on source", "agent-proxy", "token-cover", false, true, "session:asker", false],
+  ["legacy personal token pair", "agent-proxy", "token-proxy", false, true, "session:asker", false],
   [
     "interrupted retry of known comment",
     "agent-proxy",
-    "token-proxy",
+    "",
     false,
     true,
     "session:asker",
     true,
   ],
-  ["different recipient", "agent-proxy", "token-proxy", false, true, "session:other", false],
+  ["different recipient", "agent-proxy", "", false, true, "session:other", false],
 ] as const)(
-  "recovery permits a retry of a stopped delivery with a proven claim binding (%s)",
+  "B3 own-name recovery permits a retry only with a proven claim binding (%s)",
   async (_case, author, token, pendingOnRecovery, knownComment, claimTarget, canRetry) => {
     const target = "session:asker";
     const comment = "dispatch://EXAMPLE-1/comment/stopped";
@@ -489,7 +490,10 @@ test.each([
       action_type: "notify",
       action_target: claimTarget,
       ...(knownComment && { action_comment: comment, action_retry_of: comment }),
-      action_writer: { judge_session: "agent-proxy", token_id: "token-proxy" },
+      action_writer: {
+        judge_session: "agent-proxy",
+        token_id: _case === "legacy personal token pair" ? token : "",
+      },
     });
     await followWorker(runtime, "interrupted");
     expect(sends).toEqual([]);

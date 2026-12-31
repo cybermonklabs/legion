@@ -1,6 +1,6 @@
 import { text } from "../dispatch/shape.ts";
 import { sessionDelivery } from "./dispatch-attempt.ts";
-import { deliveryAttribution } from "./dispatch-receipt.ts";
+import { dispatchNotificationMarker } from "./dispatch-receipt.ts";
 import {
   type DispatchEvent,
   type DispatchRow,
@@ -38,7 +38,7 @@ export function dispatchNotificationText(
   const words = nextStepWords[step];
   if (!words || !/^[\w:-]+$/.test(mark))
     throw new Error("Invalid Dispatch follow-through operation");
-  return `${words.request}\n\n${item}\n\n[owner-proxy follow ${mark} for ${target}]`;
+  return `${words.request}\n\n${item}\n\n${dispatchNotificationMarker(mark, target)}`;
 }
 
 export interface StoppedComment {
@@ -69,7 +69,7 @@ export async function dispatchDelivery(
   const words = nextStepWords[due.step];
   if (!target || !words) return {};
   const after = timeOf(due.since);
-  const marker = `[owner-proxy follow ${mark} for ${target}]`;
+  const marker = dispatchNotificationMarker(mark, target);
   const addressesNextStep = (post: DispatchRow) => {
     const body = text(post.body) ?? "";
     const linksAsk = body
@@ -183,7 +183,7 @@ export async function dispatchDelivery(
           post.ask_id === scope.ask
             ? attempt.number === 1
               ? sourceAttribution(post.author)
-              : deliveryAttribution(events, post.id, target, attempt.number)
+              : sourceAttribution(attempt.requester)
             : undefined,
       });
       cause ??= failure;

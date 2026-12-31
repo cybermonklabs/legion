@@ -1,11 +1,5 @@
-import { object } from "../dispatch/shape.ts";
-import {
-  type DispatchEvent,
-  type DispatchScope,
-  type ReadPath,
-  timeline,
-  timeOf,
-} from "./dispatch-source.ts";
+import { object, text } from "../dispatch/shape.ts";
+import { type DispatchScope, type ReadPath, timeOf } from "./dispatch-source.ts";
 import { sameAttribution, sourceAttribution } from "./identity.ts";
 import type { FollowActionReceipt, FollowAttribution, FollowDue } from "./types.ts";
 
@@ -13,29 +7,20 @@ export function deliveryAttemptRef(ref: string, attempt: number): string {
   return attempt === 1 ? ref : `${ref}#delivery-attempt-${attempt}`;
 }
 
-function uniqueAttribution(values: readonly FollowAttribution[]) {
-  const first = values[0];
-  if (first && values.every((value) => sameAttribution(value, first))) return first;
+export function dispatchNotificationMarker(mark: string, target: string): string {
+  return `[owner-proxy follow ${mark} for ${target}]`;
 }
 
-export function deliveryAttribution(
-  events: readonly DispatchEvent[],
-  id: string,
-  target: string,
-  attempt: number
-): FollowAttribution | undefined {
-  const matches = events.flatMap(({ type, payload, actor }) => {
-    if (
-      type !== "comment.delivery" ||
-      payload.comment_id !== id ||
-      payload.target !== target ||
-      payload.attempt !== attempt
-    )
-      return [];
-    const attribution = sourceAttribution(actor);
-    return attribution ? [attribution] : [];
-  });
-  return uniqueAttribution(matches);
+function sourceComment(value: unknown, scope: DispatchScope) {
+  const comment = object(value);
+  if (
+    comment?.ask_id === scope.ask &&
+    comment.issue_key === (scope.issue ?? null) &&
+    (scope.issue || comment.artifact_id === scope.artifact) &&
+    comment.deleted_at == null &&
+    comment.edited_at == null
+  )
+    return comment;
 }
 
 interface CommentBinding {
@@ -50,14 +35,9 @@ function commentReceipt(
   { scope, since, target, body }: CommentBinding,
   writers: readonly FollowAttribution[]
 ): FollowActionReceipt | undefined {
-  const comment = object(value);
+  const comment = sourceComment(value, scope);
   if (
-    comment?.ask_id !== scope.ask ||
-    comment.issue_key !== (scope.issue ?? null) ||
-    (!scope.issue && comment.artifact_id !== scope.artifact) ||
-    comment.deleted_at != null ||
-    comment.edited_at != null ||
-    comment.body !== body ||
+    comment?.body !== body ||
     !Array.isArray(comment.mentions) ||
     !comment.mentions.some((mention) => object(mention)?.target === target) ||
     timeOf(comment.created_at) <= timeOf(since)
@@ -108,6 +88,7 @@ interface RetryBinding {
   target: string;
   attempt: number;
   mode: string;
+  mark: string;
 }
 
 export async function confirmFollowDelivery(
@@ -116,30 +97,48 @@ export async function confirmFollowDelivery(
   writers: readonly FollowAttribution[],
   response?: unknown
 ): Promise<FollowActionReceipt | undefined> {
-  const { scope, id, ref, target, attempt, mode } = binding;
+  const { scope, id, ref, target, attempt, mode, mark } = binding;
   const returned = object(response);
-  if (returned && (returned.comment_id !== id || returned.target !== target)) return;
-  const requested = sourceAttribution(returned?.requested_by);
-  if (
-    returned?.attempt === attempt + 1 &&
-    returned.delivery === mode &&
-    requested &&
-    writers.some((writer) => sameAttribution(writer, requested))
-  )
-    return { ref: deliveryAttemptRef(ref, attempt + 1), ...requested };
-
-  const events = await timeline(read, scope);
-  const matching = events.filter(
-    ({ type, payload }) =>
-      type === "comment.delivery" &&
-      payload.comment_id === id &&
-      payload.ask_id === scope.ask &&
-      payload.target === target &&
-      payload.attempt === attempt + 1 &&
-      payload.delivery === mode
-  );
-  const attribution = deliveryAttribution(matching, id, target, attempt + 1);
-  if (attribution && writers.some((writer) => sameAttribution(writer, attribution))) {
-    return { ref: deliveryAttemptRef(ref, attempt + 1), ...attribution };
+  const attemptNumber = (receipt: Record<string, unknown> | undefined) => {
+    const number = receipt?.attempt;
+    if (
+      receipt?.comment_id === id &&
+      receipt.target === target &&
+      receipt.delivery === mode &&
+      typeof number === "number" &&
+      Number.isSafeInteger(number) &&
+      number === attempt + 1
+    )
+      return number;
+  };
+  const returnedNumber = attemptNumber(returned);
+  if (response !== undefined && returnedNumber === undefined) return;
+  if (returnedNumber !== undefined && returned?.requested_by != null) {
+    const requester = sourceAttribution(returned.requested_by);
+    if (requester && writers.some((writer) => sameAttribution(writer, requester))) {
+      return { ref: deliveryAttemptRef(ref, returnedNumber), ...requester };
+    }
+    return;
   }
+
+  const detail = object(await read(`/api/v1/comments/${id}`));
+  const comment = sourceComment(detail?.comment, scope);
+  if (
+    comment?.id !== id ||
+    !text(comment.body)?.split(/\r?\n/).includes(dispatchNotificationMarker(mark, target)) ||
+    !Array.isArray(comment.deliveries)
+  )
+    return;
+  let match: FollowActionReceipt | undefined;
+  for (const value of comment.deliveries) {
+    const receipt = object(value);
+    const number = attemptNumber(receipt);
+    if (number === undefined || (returnedNumber !== undefined && number !== returnedNumber))
+      continue;
+    const requester = sourceAttribution(receipt?.requested_by);
+    if (!requester || !writers.some((writer) => sameAttribution(writer, requester))) continue;
+    if (match) return;
+    match = { ref: deliveryAttemptRef(ref, number), ...requester };
+  }
+  return match;
 }

@@ -19,14 +19,13 @@ const artifact = "672a6884-ab89-4c56-8b92-190040000002";
 const commentId = "672a6884-ab89-4c56-8b92-190040000003";
 const asker = { kind: "session", id: "agent-asker", proven: true };
 const cover = { kind: "session", id: "agent-cover", proven: true };
-const proxyAttribution = { judge_session: "agent-proxy", token_id: "token-agent-proxy" };
+const proxyAttribution = { judge_session: "agent-proxy", token_id: "" };
 const proxyAuthor = {
   kind: "session",
   id: "agent-proxy",
   proven: true,
   act: {
     session: proxyAttribution.judge_session,
-    token_id: proxyAttribution.token_id,
     session_proven: true,
   },
 };
@@ -243,7 +242,7 @@ function fixture(
         operations.push(["identity", session]);
         if (options.identityFailure)
           throw new Error("Dispatch says this credential belongs to the owner");
-        return { judge_session: session, token_id: `token-${session}` };
+        return { judge_session: session, token_id: "" };
       },
       post: async (path, body, key) => {
         operations.push(["post", path, body]);
@@ -614,7 +613,7 @@ test.each(["replayed", "created"] as const)(
         : {
             ...proxyAuthor,
             id: session,
-            act: { ...proxyAuthor.act, session, token_id: `token-${session}` },
+            act: { ...proxyAuthor.act, session },
           };
     const second = fixture({
       session,
@@ -627,14 +626,25 @@ test.each(["replayed", "created"] as const)(
     expect(records.findLast((entry) => entry.type === "followed")?.action_receipt).toEqual({
       ref: `${issueRef}/comment/${commentId}`,
       judge_session: author.act.session,
-      token_id: author.act.token_id,
+      token_id: "",
     });
   }
 );
 
-test.each(["joined", "other token", "other session", "other ask", "no token", "no read-back"])(
-  "round four B4 KEY_COMMITTED joins exact source and credential or reports once (%s)",
-  async (scenario) => {
+test.each([
+  ["owned broker session", proxyAuthor, askId, true],
+  ["ownerless broker session", { kind: "session", id: "agent-proxy", proven: true }, askId, true],
+  ["another session", cover, askId, false],
+  ["detached session assertion", { ...proxyAuthor, proven: false }, askId, false],
+  ["conflicting session proof", { ...proxyAuthor, act: { ...proxyAuthor.act, session: "agent-cover" } }, askId, false],
+  ["personal token", { ...proxyAuthor, act: { ...proxyAuthor.act, token_id: "personal-token" } }, askId, false],
+  ["another ask", proxyAuthor, artifact, false],
+  ["different marker", proxyAuthor, askId, false],
+  ["two matching comments", proxyAuthor, askId, false],
+  ["no read-back", undefined, askId, false],
+] as const)(
+  "B3 own-name KEY_COMMITTED joins the exact source and proved broker session (%s)",
+  async (scenario, author, sourceAsk, joined) => {
     const { make, records, reports } = workerFixture();
     const replies: unknown[] = [];
     let readsAtPost = 0;
@@ -642,29 +652,17 @@ test.each(["joined", "other token", "other session", "other ask", "no token", "n
       replies,
       onPost(_path, body) {
         const { body: text, mentions } = body;
-        if (scenario !== "no read-back") {
-          replies.push({
+        if (author) {
+          const recorded = {
             ...comment,
-            ask_id: scenario === "other ask" ? artifact : askId,
-            author: {
-              kind: "session",
-              id: "agent-proxy",
-              proven: true,
-              act: {
-                session: scenario === "other session" ? "agent-cover" : "agent-proxy",
-                session_proven: true,
-                token_id:
-                  scenario === "no token"
-                    ? undefined
-                    : scenario === "other token"
-                      ? "token-agent-cover"
-                      : "token-agent-proxy",
-              },
-            },
-            body: text,
+            ask_id: sourceAsk,
+            author,
+            body: scenario === "different marker" ? `${text}-different` : text,
             mentions,
             deliveries: [],
-          });
+          };
+          replies.push(recorded);
+          if (scenario === "two matching comments") replies.push({ ...recorded, id: artifact });
         }
         readsAtPost = source.reads.length;
         return { status: "committed_no_receipt" };
@@ -676,11 +674,11 @@ test.each(["joined", "other token", "other session", "other ask", "no token", "n
     expect(source.reads.slice(readsAtPost)).toContain(`/api/v1/asks/${askId}`);
     const claim = records.findLast((entry) => entry.state === "sending");
     const settled = records.findLast((entry) => entry.type === "followed");
-    if (scenario === "joined") {
+    if (joined) {
       expect(settled?.action_receipt).toEqual({
         ref: `${issueRef}/comment/${commentId}`,
         judge_session: "agent-proxy",
-        token_id: "token-agent-proxy",
+        token_id: "",
       });
       expect(reports).toEqual([]);
     } else {
@@ -698,7 +696,7 @@ test.each(["joined", "other token", "other session", "other ask", "no token", "n
     if (!claim) throw new Error("No sending claim");
     await followWorker(runtime, claim.id);
     expect(source.posted).toHaveLength(1);
-    expect(reports).toHaveLength(scenario === "joined" ? 0 : 1);
+    expect(reports).toHaveLength(joined ? 0 : 1);
   }
 );
 
@@ -897,6 +895,74 @@ test("a proven unsent proxy comment offers redelivery of the same mention", asyn
   });
   expect(ambiguous.operations).toEqual([]);
 });
+
+test.each([
+  ["exact pending reply", "created", 2, proxyAuthor, undefined, true],
+  ["committed read-back", "committed_no_receipt", 2, undefined, proxyAuthor, true],
+  ["pending reply without requester", "created", 2, undefined, undefined, false],
+  ["same actor on a sweep of another request", "committed_no_receipt", 2, undefined, cover, false],
+  ["direct reply skips the next attempt", "created", 3, proxyAuthor, undefined, false],
+  ["committed read-back skips the next attempt", "committed_no_receipt", 3, undefined, proxyAuthor, false],
+] as const)(
+  "B3 own-name redelivery requires the stored requester on the exact attempt (%s)",
+  async (scenario, status, attempt, replyRequester, readRequester, joined) => {
+    const target = "session:agent-asker";
+    const events: unknown[] = [];
+    const stopped = {
+      ...comment.deliveries[0],
+      delivery: "btw",
+      state: "failed",
+      stopped_at: after,
+    };
+    const sourceComment = {
+      ...comment,
+      author: proxyAuthor,
+      body: `Please post your next action on this answer.\n\n${askRef}\n\n[owner-proxy follow ${mark} for ${target}]`,
+      deliveries: [stopped as Record<string, unknown>],
+    };
+    const source = fixture({
+      replies: [sourceComment],
+      issueComment: sourceComment,
+      events,
+      onPost(path) {
+        expect(path).toBe(`/api/v1/comments/${commentId}/deliveries`);
+        const reply = {
+          comment_id: commentId,
+          target,
+          attempt,
+          delivery: "btw",
+          state: "pending",
+          ...(replyRequester && { requested_by: replyRequester }),
+        };
+        if (status === "committed_no_receipt") {
+          sourceComment.deliveries.push({
+            ...reply,
+            requested_by: readRequester,
+          });
+        }
+        if (scenario === "same actor on a sweep of another request") {
+          events.push(issueEvent(72, 12, "comment.delivery", after, {
+            ...reply,
+            ask_id: askId,
+            state: "failed",
+            error: "comment delivery expired",
+          }, proxyAuthor));
+        }
+        return status === "created" ? { status, receipt: reply } : { status };
+      },
+    });
+    const result = await source.inspect(question, mark, config);
+    expect(result.retries).toHaveLength(1);
+    expect(await result.retries?.[0]?.send(mark)).toEqual(
+      joined
+        ? { state: "confirmed", receipt: { ref: `${issueRef}/comment/${commentId}#delivery-attempt-2`, ...proxyAttribution } }
+        : { state: "committed_unattributed" }
+    );
+    expect(source.posted).toHaveLength(1);
+    if (status === "committed_no_receipt")
+      expect(source.reads).toContain(`/api/v1/comments/${commentId}`);
+  }
+);
 
 test("a Dispatch follow-through create reuses its own key and separates later delivery attempts", async () => {
   async function createKey(previousAttempt?: number) {

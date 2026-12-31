@@ -97,7 +97,7 @@ export function dispatchAction(
         return { state: "pending" };
       const response = outcome.status === "committed_no_receipt" ? undefined : outcome.receipt;
       const receipt = await (retry
-        ? confirmFollowDelivery(read, { scope, target, ...retry }, writers, response)
+        ? confirmFollowDelivery(read, { scope, target, mark, ...retry }, writers, response)
         : confirmFollowComment(
             read,
             due,
