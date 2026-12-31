@@ -2339,7 +2339,10 @@ filegroup(
         "e2e/package.json",
         "e2e/pg-url.ts",
     ],
-    visibility = ["//scripts:__pkg__"],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+        "//scripts:__pkg__",
+    ],
 )
 
 filegroup(
