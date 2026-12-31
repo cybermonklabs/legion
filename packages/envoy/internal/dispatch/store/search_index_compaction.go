@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -47,9 +48,9 @@ import (
 // enough for about 17 GB written: measure again before a step can write more.
 //
 // No limit holds for the whole step: SearchIndexStepLockTimeout holds for each lock wait and
-// SearchIndexStepIdleTimeout for each gap between two statements. A transaction_timeout would hold for
-// all of it, but would end a session inside a join too, and the pages that the join had written would
-// be lost to the index until a REINDEX (searchIndexStepSession).
+// IdleTransactionTimeout for each gap between two statements. A transaction_timeout would hold for all
+// of it, but would end a session inside a join too, and the pages that the join had written would be
+// lost to the index until a REINDEX (searchIndexStepSession).
 const SearchIndexStepTimeout = 15 * time.Minute
 
 func searchIndexStepStatementTimeout(limit time.Duration) time.Duration { return limit + limit/3 }
@@ -100,18 +101,10 @@ const (
 // can be ended: no look can see it coming when the step begins.
 const SearchIndexStepLockTimeout = 40 * time.Second
 
-// SearchIndexStepIdleTimeout is how long a step's session may sit idle inside its transaction,
-// between two of its statements, before PostgreSQL ends the session. A process that freezes there,
-// or loses its network, would otherwise keep the lease of the steps, and no process could join. It
-// covers those gaps alone: a session that joins, or waits for a lock, is not idle. A
-// transaction_timeout would end a session inside a join too, and the pages that the join had
-// written would be lost to the index until a REINDEX.
-const SearchIndexStepIdleTimeout = 30 * time.Second
-
 // SearchIndexStepApplicationName is the application_name of a step's transaction, and of nothing
-// else. pg_stat_activity shows a running step by it, and the reads that wait for each open
-// transaction that may write an event pass over a session that has it and the lease of the steps
-// (textVersionsOpenWritersQuery), since a step writes no row.
+// else. pg_stat_activity shows a running step by it, and the reads that wait for the open
+// transactions of all clients, or count them, pass over a session that has it and the lease of the
+// steps (WritingClientBackend), since a step writes no row.
 const SearchIndexStepApplicationName = "dispatch-search-index-compaction"
 
 const searchIndexCompactionLease = "search-index-compaction"
@@ -148,34 +141,43 @@ const (
 	searchIndexStepOutlivedLine = "dispatch: a step that joins segments of a search index runs on past this process's stop; a worker process that runs looks after it"
 )
 
-// SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level (nil
-// for an index that is not valid, ready and live).
+// SearchIndexLevels is one bm25 index of search_items: its name, and its segments at each level.
 type SearchIndexLevels struct {
 	Index  string
 	Levels []int32
 }
 
-const searchIndexLevelsQuery = `
-	select c.relname,
-	       case when ` + searchIndexReadable + ` then bm25_level_counts(c.oid::regclass) end
+const searchIndexNamesQuery = `
+	select c.relname
 	  from pg_index i
 	  join pg_class c on c.oid = i.indexrelid
 	  join pg_am a on a.oid = c.relam
-	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25'
+	 where i.indrelid = 'search_items'::regclass and a.amname = 'bm25' and ` + searchIndexReadable + `
 	 order by c.relname`
 
-// SearchIndexLevels reads every bm25 index of search_items, in the order of their names. It reads one
-// page of each. It needs the extension pg_textsearch (RankerBM25).
-func (s *Store) SearchIndexLevels(ctx context.Context) ([]SearchIndexLevels, error) {
-	rows, err := s.Pool.Query(ctx, searchIndexLevelsQuery)
+// SearchIndexNames reads the names of the bm25 indexes of search_items that are valid, ready and live,
+// in their order.
+func (s *Store) SearchIndexNames(ctx context.Context) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, searchIndexNamesQuery)
 	if err != nil {
 		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
 	}
-	levels, err := pgx.CollectRows(rows, pgx.RowToStructByPos[SearchIndexLevels])
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read the bm25 indexes of search_items: %w", err)
 	}
-	return levels, nil
+	return names, nil
+}
+
+// SearchIndexLevels counts the segments of the bm25 index of search_items named index. It reads one
+// page of the index. Each index has a statement of its own, so one that cannot be counted hides the
+// counts of no other.
+func (s *Store) SearchIndexLevels(ctx context.Context, index string) (SearchIndexLevels, error) {
+	read := SearchIndexLevels{Index: index}
+	if err := s.Pool.QueryRow(ctx, searchIndexLevelCountsQuery, index).Scan(&read.Levels); err != nil {
+		return read, fmt.Errorf("count the segments of %s: %w", index, err)
+	}
+	return read, nil
 }
 
 // SearchIndexOwesJoin is whether a step would join segments of the bm25 index of search_items named
@@ -235,8 +237,8 @@ const searchIndexStepQuery = `
 //
 // The message that begins the transaction sets its name (SearchIndexStepApplicationName) and its
 // limits, so no moment of it holds the lease without them. The transaction writes no row of any
-// table, which is what lets the reads that wait for open writers of events pass over it. So nothing
-// that writes a row may be added to it.
+// table, which is what lets the reads that wait for open transactions, or count them, pass over it
+// (WritingClientBackend). So nothing that writes a row may be added to it.
 //
 // While the step works, the process looks every searchIndexStepLookInterval whether it has to end.
 // Where ctx ends first, as it does when the process stops, the step runs on in PostgreSQL without
@@ -249,7 +251,6 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	ctx = poolguard.WithTransactionTracking(ctx)
 	limit := cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)
 	lockTimeout := cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	idleTimeout := cmp.Or(s.searchIndexStepIdleTimeout, SearchIndexStepIdleTimeout)
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return step, fmt.Errorf("take a connection for a compaction step of %s: %w", index, err)
@@ -258,7 +259,6 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	tx, err := pooled.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
 		"; " + searchIndexStepSession +
 		"; " + StatementTimeoutSetting(searchIndexStepStatementTimeout(limit)) +
-		"; set local " + idleTransactionSetting + " = " + strconv.FormatInt(AtLeastMilliseconds(idleTimeout), 10) +
 		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
 	if err != nil {
 		pooled.Release()
@@ -320,11 +320,7 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 		return step, ErrSearchIndexStepBesideVacuum
 	}
 	step.Ran = *answer.ran
-	if s.beforeSearchIndexStepCommit != nil {
-		if err := s.beforeSearchIndexStepCommit(ctx, tx); err != nil {
-			return step, err
-		}
-	}
+	s.beforeStepCommit(ctx, tx)
 	if err := tx.Commit(ctx); err != nil {
 		return step, fmt.Errorf("commit the compaction step of %s: %w", index, err)
 	}
@@ -430,7 +426,8 @@ var endSearchIndexStepQuery = `
 // that end are one statement, so its session waits and keeps the lease also where ctx ends or this
 // process is killed. The answer is then only that ctx has ended. It waits for the lease of the steps
 // in shared mode, because a repack of search_items queues for that lease in this mode and then keeps
-// it for its whole run: an exclusive wait behind it would last until the repack has ended.
+// it for its whole run: an exclusive wait behind it would last until the repack has ended, or until
+// the wait's own limit, and would then fail although the step has ended.
 //
 // Nobody cancels a step that is older than searchIndexStepLastCancel, since its statement_timeout
 // could be the second cancel. The time of that timeout also bounds the wait for the step's end, for a
@@ -491,7 +488,7 @@ func (s *Store) endSearchIndexStep(ctx context.Context, whoeverWaits bool) (held
 	answered := make(chan error, 1)
 	go func() {
 		answered <- tx.QueryRow(context.WithoutCancel(ctx), endSearchIndexStepQuery,
-			searchIndexStepLastCancel(limit).Seconds(), whoeverWaits, duty.LeaseNamespace, searchIndexCompactionLease).Scan(&cancelled)
+			searchIndexStepLastCancel(limit).Seconds(), whoeverWaits, advisorystore.LeaseNamespace, searchIndexCompactionLease).Scan(&cancelled)
 	}()
 	select {
 	case err := <-answered:

@@ -17,8 +17,6 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
-const PrivateNamesCheck = "private-names"
-
 type IssueResults struct {
 	Read               bool
 	DependsOnCI        bool
@@ -113,7 +111,9 @@ type Readiness struct {
 //     head passed, or stopped at its limit while ci is optional under main's rules (LeftOutCheckNotPassed
 //     with ci in Check otherwise; LeftOutFactOwnCI where the fact is unread). OwnCIReader's
 //     GitHub implementation passes over completed draft runs with only skipped jobs.
-//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
+//   - Where the bot reads a Legion pull request's design readiness, its issue must be ready: work
+//     started with any required first approval for an issue whose work runs as tasks, an open
+//     design gate for any other issue (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
 //     step also passed (LeftOutIssueAcceptanceNotPassed otherwise). Each accepted commit is
@@ -141,14 +141,15 @@ func readiness(pr mergewindow.PullRequest, admission *mergewindow.Admission, res
 	}
 	approvalRules := required
 	headChecks := mergewindow.RequiredHeadChecks(required)
-	if pr.CrossRepository {
-		return Readiness{Reason: LeftOutFromFork}
+	refusal := mergewindow.BotRefuses(pr)
+	if refusal == mergewindow.BotRefusesFork {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if pr.Draft {
 		return Readiness{Reason: LeftOutDraft}
 	}
-	if pr.ClaimIssueMissing {
-		return Readiness{Reason: LeftOutDispatchClaimUnknownIssue}
+	if refusal != "" {
+		return Readiness{Reason: LeftOutReason(refusal)}
 	}
 	if admission != nil {
 		switch admission.Kind {
@@ -218,7 +219,7 @@ func issueReadinessWithWait(results IssueResults, allowWaiting bool) Readiness {
 }
 
 func requiredChecksWhileRunning(pr mergewindow.PullRequest, s mergewindow.Snapshot) ([]mergewindow.RunningCheck, bool) {
-	if s.DefaultBranch == "" || pr.CrossRepository || pr.ClaimIssueMissing || !pr.Rank.Known {
+	if s.DefaultBranch == "" || mergewindow.BotRefuses(pr) != "" || !pr.Rank.Known {
 		return nil, false
 	}
 	return mergewindow.RunningHolder(pr, s.RequiredChecks, mergewindow.RequiredHeadChecks(s.RequiredChecks), s.Rules.CheckApps, s.ApprovalCheck)

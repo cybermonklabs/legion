@@ -12,6 +12,8 @@ timeout_hook=
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 database=host_records_$$_${RANDOM}
 sessions=${database}_sessions
 snapshot=${database}_snapshot
@@ -45,8 +47,8 @@ build() {
     go -C "$root/$module" build "$@" -o "$work/bin/$name" "$package" >"$work/logs/build-$name.log" 2>&1 || fail "build $name; see $work/logs/build-$name.log"
   fi
 }
-build natsd packages/envoy ./internal/testnats/cmd/natsd
-build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets
+build natsd packages/envoy ./internal/testnats/cmd/natsd $(nats_server_stamp "$root/packages/envoy")
+build fixturebuckets packages/envoy ./internal/testnats/cmd/fixturebuckets $(nats_server_stamp "$root/packages/envoy")
 build envoy-listener packages/envoy ./cmd/listener -ldflags '-X main.presenceIntervalBuild=2s'
 build envoy-dispatch packages/envoy ./cmd/dispatch -tags testhooks
 build dev-oidc-issuer packages/envoy ./cmd/dev-oidc-issuer

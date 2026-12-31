@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does.",
+    "description": "List the files and images of an agent's conversation, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug\u003e keeps the one at ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, as dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e names it; a conversation holds no document, so no file name is matched. limit 1 to 200 (default 50) and offset. A session Dispatch holds no file of, or whose conversation the caller may not read, answers the empty list; a session_id that is empty or holds /, ?, #, whitespace, a control character or \u003c\u003e\"'`[]| is 400 INVALID_SESSION_ID. The list that names no slug is part of the conversation, so it needs the person scope (403 OAUTH_SCOPE_REQUIRED), as GET /api/v1/agents/{session_id}/artifacts does; the read of one file by its slug needs no more than GET /api/v1/agents/{session_id}/artifacts/{slug} does.",
     "operationId": "getApiV2AgentsBySessionIdArtifacts",
     "parameters": [
       {
@@ -48,7 +48,7 @@
     ],
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -59,9 +59,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBody"
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -109,14 +109,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBody"
+                  "$ref": "#/components/schemas/Problem"
                 }
               ]
             }
@@ -165,6 +165,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
       "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
@@ -272,7 +273,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -283,9 +284,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -306,6 +307,11 @@
             "schema": {
               "$ref": "#/components/schemas/ArtifactUploadV2"
             }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
           }
         }
       },
@@ -321,14 +327,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -347,14 +353,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/EditPreconditionErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/EditPreconditionErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -378,6 +384,7 @@
       "BROKER_UNAVAILABLE": 503,
       "DELEGATION_ONLY_TOKEN": 403,
       "DEPLOYS_ONLY_TOKEN": 403,
+      "EDIT_QUEUE_FULL": 429,
       "EPOCH_INPUT": 400,
       "EPOCH_NOT_RAISED": 409,
       "FILE_STORE_UNAVAILABLE": 502,

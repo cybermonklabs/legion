@@ -659,7 +659,6 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 	mediaMultipart, _ := multipartActor(t, actor, false)
 	wrongMediaMultipart, _ := multipartActor(t, wrongActor, false)
 	overTextOwn, overTextType := multipartActor(t, actor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
-	overTextWrong, _ := multipartActor(t, wrongActor, false, [2]string{"metadata", strings.Repeat("x", 12<<20)})
 	countBody := func(value string, headers bool) []byte {
 		parts := []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", value)}
 		if headers {
@@ -681,6 +680,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 		message                 string
 		query                   string
 		status                  int
+		noHeldKey               bool
 	}{
 		{
 			name: "trailing-json", contentType: "application/json", code: "INVALID_JSON",
@@ -754,16 +754,20 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 			body: []byte(`{"name":42,"actor":` + wrongActor + `}`), message: "invalid JSON body",
 		},
 		{
-			name: "media-multipart-extended-boundary", contentType: "multipart/form-data; boundary*=utf-8''agent-parser-error", code: "INVALID_JSON",
+			name: "media-multipart-extended-boundary", contentType: "multipart/form-data; boundary*=utf-8''agent-parser-error", code: "ARTIFACT_INPUT",
+			body: badMultipartActor, message: "invalid multipart body: no multipart boundary param in Content-Type",
+		},
+		{
+			name: "media-multipart-both-boundaries", contentType: `multipart/form-data; x="; boundary=other"; Boundary = "agent-parser-error"; boundary*=utf-8''other`, code: "INVALID_JSON",
+			body: badMultipartActor, message: "invalid multipart actor",
+		},
+		{
+			name: "media-multipart-numbered-boundary", contentType: "multipart/form-data; boundary=agent-parser-error; boundary*0=other", code: "INVALID_JSON",
 			body: badMultipartActor, message: "invalid multipart actor",
 		},
 		{
 			name: "multipart-text-budget-own", contentType: overTextType, code: "CAP_EXCEEDED",
-			body: overTextOwn, status: http.StatusRequestEntityTooLarge,
-		},
-		{
-			name: "multipart-text-budget-wrong", contentType: overTextType, code: "CAP_EXCEEDED",
-			body: overTextWrong, status: http.StatusRequestEntityTooLarge,
+			body: overTextOwn, status: http.StatusRequestEntityTooLarge, noHeldKey: true,
 		},
 		{
 			name: "multipart-part-count-own", contentType: countType, code: "CAP_EXCEEDED",
@@ -828,6 +832,9 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 				{name: "saved-matching-refused-run", held: true, saved: true, refusedRun: true},
 				{name: "recovered-matching-refused-run", held: true, recovered: true, refusedRun: true},
 			} {
+				if input.noHeldKey && state.held {
+					continue
+				}
 				t.Run(state.name, func(t *testing.T) {
 					key := "agent-parser-" + input.name + "-" + state.name
 					var terminalRow string

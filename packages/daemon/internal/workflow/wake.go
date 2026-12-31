@@ -29,8 +29,9 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) rec
 }
 
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
+	unknown := intake.Result{Unspent: fact.NamesSession()}
 	if e.cfg.Pods == nil {
-		return intake.Result{}, nil
+		return unknown, nil
 	}
 	name, readNamed := fact.Role, e.cfg.Pods.ClaimByToken
 	switch fact.Kind {
@@ -45,7 +46,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
-		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
+		return unknown, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
@@ -57,6 +58,14 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) KnowsSession(ctx context.Context, tx pgx.Tx, session string) (bool, error) {
+	if e.cfg.Pods == nil {
+		return false, nil
+	}
+	_, found, err := e.cfg.Pods.ClaimBySession(ctx, tx, session)
+	return found, err
 }
 
 func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) (bool, error) {
@@ -144,23 +153,23 @@ func OpenStepsOf(issue record.Issue) []record.RunningStep {
 	return open
 }
 
-func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (run uint64, architect bool, err error) {
+func RetroWakeOf(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, token claim.Token, now time.Time) (retro *record.RunRetro, architect bool, err error) {
 	open, err := records.OpenRetrosOfIssue(ctx, tx, issue.Key)
 	if err != nil {
-		return 0, false, err
+		return nil, false, err
 	}
-	for _, retro := range open {
-		if retro.Agent == token {
-			return retro.Generation, false, nil
+	for i := range open {
+		if open[i].Agent == token {
+			return &open[i], false, nil
 		}
 	}
 	if !claim.IsTreeRoot(issue.Key, issue.Tree) {
-		return 0, false, nil
+		return nil, false, nil
 	}
 	own, err := stepClaim(issue, issue.Key, claim.RoleArchitect)
 	if err != nil || own != token {
-		return 0, false, err
+		return nil, false, err
 	}
 	architect, err = records.TreeTakesRetroWake(ctx, tx, issue.Tree, now)
-	return 0, architect, err
+	return nil, architect, err
 }

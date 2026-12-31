@@ -50,6 +50,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 				contracts.GitHubSnippetValidityMSHeader:   "Present with lines. Remaining authority in milliseconds, rounded down. Measure from request start, not response arrival.",
 			},
 		},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, core.RepositoryPathInvalidRefusal,
+			{Condition: apicode.GitHubSnippetLinkInvalid, Code: apicode.InvalidQuery},
+		},
 	}
 })

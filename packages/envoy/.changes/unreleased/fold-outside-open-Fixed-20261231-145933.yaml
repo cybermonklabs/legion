@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  An outside team whose work a fold kept can open its task again on the cancelled source after its
+  launch ends. Before, the Open was refused with `ISSUE_CLOSED` because the source is closed, so the
+  team could never give back the task and its kept work waited for ever. The Open of a task held by
+  the source's own team, and of any task on an issue that closed without a cancellation, is still
+  refused with `ISSUE_CLOSED`.
+time: 2026-12-31T14:59:33Z
+custom:
+    Issue: fold-outside-open
