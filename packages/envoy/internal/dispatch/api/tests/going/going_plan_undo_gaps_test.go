@@ -156,3 +156,76 @@ func TestABlockEditWhoseAnswerIsPastTheLimitSaysItWasMadeAndCannotBeUndone(t *te
 		}
 	})
 }
+
+type issueComponentsRead struct {
+	Components model.IssueComponents `json:"components"`
+}
+
+func readIssueComponents(t *testing.T, w testserver.CommandWitness, key string) (model.IssueComponents, bool) {
+	t.Helper()
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v2/issues/"+key, nil, "")
+	apitest.RequireCommandStatus(t, "read "+key, res, http.StatusOK)
+	var own bool
+	if err := w.Db.Pool.QueryRow(t.Context(), `select exists (select from issue_components where issue_key = $1)`, key).Scan(&own); err != nil {
+		t.Fatal(err)
+	}
+	return apitest.DecodeBody[issueComponentsRead](t, res).Components, own
+}
+
+func inheritingChild(t *testing.T, w testserver.CommandWitness) (string, string) {
+	t.Helper()
+	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+	setIssueComponents(t, w, parent, map[string]any{"mode": "none", "reason": "It changes the timetable alone."})
+	filed := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": "Winter timetable", "parent": parent}, "")
+	apitest.RequireCommandStatus(t, "file the child", filed, http.StatusCreated)
+	return parent, apitest.DecodeBody[struct{ Key string }](t, filed).Key
+}
+
+func setIssueComponents(t *testing.T, w testserver.CommandWitness, key string, components map[string]any) {
+	t.Helper()
+	apitest.RequireCommandStatus(t, "set the components of "+key, apitest.DispatchRequest(t, w.Alice, http.MethodPatch, "/api/v2/issues/"+key,
+		map[string]any{"components": components}, ""), http.StatusOK)
+}
+
+func TestUndoOfAnIssuesOwnComponentsLeavesItInheritingAgain(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	parent, child := inheritingChild(t, w)
+	before, own := readIssueComponents(t, w, child)
+	if own || before.InheritedFrom == nil || *before.InheritedFrom != parent {
+		t.Fatalf("control: the child holds the components %+v (own %t), want them inherited from %s", before, own, parent)
+	}
+	path := w.CarryOutAll(t, "give the winter timetable its own components", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child,
+		map[string]any{"components": map[string]any{"mode": "none", "reason": "It changes the winter timetable alone."}}))
+	if _, own := readIssueComponents(t, w, child); !own {
+		t.Fatal("control: the row left the child with no components of its own")
+	}
+	requireUndoField(t, undoLineOf(t, w.Undo(t, path, http.StatusOK), 0), "components", true, "reversed")
+	after, own := readIssueComponents(t, w, child)
+	if own || !goingplan.SameValue(apitest.CommandJSON(t, after), apitest.CommandJSON(t, before)) {
+		t.Fatalf("after the Undo the child holds the components %+v (own %t), want %+v inherited from %s again", after, own, before, parent)
+	}
+}
+
+func TestUndoPutsBackTheComponentsAnIssueHeldOfItsOwnThoughWhatItInheritsChangedSince(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	parent, child := inheritingChild(t, w)
+	setIssueComponents(t, w, child, map[string]any{"mode": "none", "reason": "It changes the winter timetable alone."})
+	before, own := readIssueComponents(t, w, child)
+	if !own || before.InheritedFrom != nil {
+		t.Fatalf("control: the child holds the components %+v (own %t), want its own", before, own)
+	}
+	path := w.CarryOutAll(t, "let the winter timetable inherit its components", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child,
+		map[string]any{"components": map[string]any{"mode": "inherit"}}))
+	setIssueComponents(t, w, parent, map[string]any{"mode": "none", "reason": "It changes the timetable and its signs."})
+	if inherited, own := readIssueComponents(t, w, child); own || inherited.Reason == nil || *inherited.Reason != "It changes the timetable and its signs." {
+		t.Fatalf("control: after the parent changed the child holds the components %+v (own %t), want the parent's new ones", inherited, own)
+	}
+	requireUndoField(t, undoLineOf(t, w.Undo(t, path, http.StatusOK), 0), "components", true, "reversed")
+	after, own := readIssueComponents(t, w, child)
+	if !own || !goingplan.SameValue(apitest.CommandJSON(t, after), apitest.CommandJSON(t, before)) {
+		t.Fatalf("after the Undo the child holds the components %+v (own %t), want its own %+v again", after, own, before)
+	}
+}
