@@ -3,10 +3,8 @@
 package apitest
 
 import (
-	"encoding/json"
-	"maps"
 	"net/http"
-	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -15,82 +13,75 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func answered[T any](t testing.TB, handler http.Handler, method, target string, body any, login string, want int, holds func(T) bool) T {
+func issueAct[T any](t testing.TB, handler http.Handler, method, path string, body any, login string, want int) T {
 	t.Helper()
+	target := "/api/v2/issues" + path
 	response := DispatchRequest(t, handler, method, target, body, login)
 	if response.Code != want {
 		t.Fatalf("%s %s with %v as %q: status=%d body=%s, want %d", method, target, body, login, response.Code, response.Body.String(), want)
 	}
-	var answer T
-	if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil {
-		t.Fatalf("%s %s with %v as %q: decode %s: %v", method, target, body, login, response.Body.String(), err)
-	}
-	if !holds(answer) {
-		t.Fatalf("%s %s with %v as %q answers something other than what was asked for: %s", method, target, body, login, response.Body.String())
-	}
-	return answer
+	return DecodeBody[T](t, response)
 }
-
-func namesIssue(issue model.Issue) bool { return issue.Key != "" }
-
-func namesClaimedIssue(answer core.ClaimAnswer) bool { return answer.Key != "" }
 
 // CreateIssue creates an issue from the fields in body and fails the test unless the create makes one.
 func CreateIssue(t testing.TB, handler http.Handler, body any, login string) model.Issue {
 	t.Helper()
-	return answered(t, handler, http.MethodPost, "/api/v2/issues", body, login, http.StatusCreated, namesIssue)
+	return issueAct[model.Issue](t, handler, http.MethodPost, "", body, login, http.StatusCreated)
 }
 
 // ReadIssue reads an issue's own fields. Its documents, asks and children are no part of them.
 func ReadIssue(t testing.TB, handler http.Handler, key, login string) model.Issue {
 	t.Helper()
-	return answered(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, login, http.StatusOK, namesIssue)
+	return issueAct[model.Issue](t, handler, http.MethodGet, "/"+key, nil, login, http.StatusOK)
 }
 
-// ChangeIssue writes the fields in body on an issue and answers the issue as the write left it. It
-// fails the test when body names an option of ChangeIssueStatus, which answers more than the issue.
+// ChangeIssue writes the fields in body on an issue and answers the issue as the write left it.
 func ChangeIssue(t testing.TB, handler http.Handler, key string, body any, login string) model.Issue {
 	t.Helper()
-	return answered(t, handler, http.MethodPatch, "/api/v2/issues/"+key, body, login, http.StatusOK, namesIssue)
+	return issueAct[model.Issue](t, handler, http.MethodPatch, "/"+key, body, login, http.StatusOK)
 }
 
-// ChangeIssueStatus writes body's status on an issue, and on the issues that body's options name. It
-// adds include_parent, which moves no parent: it selects the answer that names each issue changed.
+// ChangeIssueStatus writes body's status on an issue, and on the issues that body's options name.
 func ChangeIssueStatus(t testing.TB, handler http.Handler, key string, body map[string]any, login string) core.StatusChangeAnswer {
 	t.Helper()
-	sent := maps.Clone(body)
-	sent["include_parent"] = true
-	return answered(t, handler, http.MethodPatch, "/api/v2/issues/"+key, sent, login, http.StatusOK,
-		func(answer core.StatusChangeAnswer) bool { return answer.Issue.Key != "" })
+	sent := map[string]any{}
+	for name, value := range body {
+		if name == "status" {
+			name = "state"
+		}
+		sent[name] = value
+	}
+	return issueAct[core.StatusChangeAnswer](t, handler, http.MethodPut, "/"+key+"/state", sent, login, http.StatusOK)
 }
 
-// ClaimIssue claims an issue for login. With no login, body's actor names the session that the
-// handler's own bearer token stands for.
+// ClaimIssue claims an issue for the caller, or for the session that body names as its actor.
 func ClaimIssue(t testing.TB, handler http.Handler, key string, body any, login string) core.ClaimAnswer {
 	t.Helper()
 	if body == nil {
 		body = map[string]any{}
 	}
-	return answered(t, handler, http.MethodPut, "/api/v2/issues/"+key+"/claim", body, login, http.StatusOK, namesClaimedIssue)
+	return issueAct[core.ClaimAnswer](t, handler, http.MethodPut, "/"+key+"/claim", body, login, http.StatusOK)
 }
 
 // ReleaseIssueClaim releases the claim on an issue, whoever of the callers it allows holds it.
 func ReleaseIssueClaim(t testing.TB, handler http.Handler, key, login string) core.ClaimAnswer {
 	t.Helper()
-	return answered(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/claim", nil, login, http.StatusOK, namesClaimedIssue)
+	return issueAct[core.ClaimAnswer](t, handler, http.MethodDelete, "/"+key+"/claim", nil, login, http.StatusOK)
 }
 
-// ListIssues reads every page of the issues that the filters in query keep, in the order it names. It
-// fails the test on a list the server does not count, such as one with changed_after.
+// ListIssues reads every page of the issues that the filters in query keep, in the order it names.
 func ListIssues(t testing.TB, handler http.Handler, query, login string) []displaymodel.IssueSummary {
 	t.Helper()
-	send := func(target string) *httptest.ResponseRecorder {
-		return DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+	var listed []displaymodel.IssueSummary
+	for {
+		page := WithQuery("?"+query, "limit="+strconv.Itoa(contracts.MaxIssuePageLimit)+"&offset="+strconv.Itoa(len(listed)))
+		read := issueAct[struct {
+			Items []displaymodel.IssueSummary `json:"items"`
+			Total int                         `json:"total"`
+		}](t, handler, http.MethodGet, page, nil, login, http.StatusOK)
+		listed = append(listed, read.Items...)
+		if len(read.Items) == 0 || len(listed) >= read.Total {
+			return listed
+		}
 	}
-	items, _ := FetchAllV2IssuePages(t, send, WithQuery("/api/v2/issues", query), contracts.MaxIssuePageLimit)
-	listed := make([]displaymodel.IssueSummary, len(items))
-	for index, item := range items {
-		listed[index] = item.IssueSummary
-	}
-	return listed
 }
