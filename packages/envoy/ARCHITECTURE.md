@@ -1459,7 +1459,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A message whose publisher names it by its key (`publisherNamesMessage`) is the same message by that key, so a copy of it that can be read is not compared.
   Past a withdrawn forward of the same message to the same role it goes on under `<the last id>:past-withdrawn:<sequence>`, as the publish route does.
   Past any other copy it goes on under `<the first id>:past-other:<sequence>`: one that holds another message, one of this message that another role withdrew, one on another subject, one that the listener refuses (`copyrules.ReadStoredFrame`) or cannot decode, one whose source `ENVOY_LISTENER_SOURCE_CHECK` refuses (`refuseForgedCopy`), and one that the stream proves gone.
-  A keep and a send to a live holder judge the source of a copy under their own id too: the keep goes on under the next id, and the send is answered `maybe_stored`.
   So a repeat, under an ordinary key, of a message that the holder read and that somebody then deleted from the stream arrives once more: the drain never waits for a copy that cannot come back.
   The two marks differ so that no message stands where the publish route looks for another one, and the second counts from the first id so that the id does not grow with the number of messages under one key.
   A key that the host deduplicates by its minted-looking form goes past a copy under another key alone.
@@ -1476,6 +1475,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A forward past a withdrawn one takes its words from the stored holder copy, and its origin from the kept copy that the drain is walking, except that a copy on Dispatch's per-session form keeps that form as its origin.
   Two role topics do not distinguish the same message for one holder, even across projects; the comparison grants no access to either copy.
   An unreadable recorded copy leaves the message kept unless the stream independently proves that copy is gone.
+
+- With `ENVOY_LISTENER_SOURCE_CHECK` on, no copy with a forged source stands for a message that the listener keeps for a role, hands over from the role's lane or sends to a live holder, since a session's reader refuses such a copy.
+  A keep and a hand-over go on under the next id.
+  A send to a live holder goes on in the same way (`roleSend.planted`), and also past a copy on another subject and one that is refused or cannot be decoded.
+  Any other copy under its id answers the send as a repeat or refuses it, since its sender may have used the key for another message.
+  A take-over's copy, a hand-over from one session to another and Envoy's own role lane still take a duplicate for theirs without judging its source.
 
 - With `ENVOY_LISTENER_SOURCE_CHECK` on, every reader judges a message's source on the subject it was first published on, taking an origin header only where `bus.OriginHeaderTrusted` allows it; a subject a session may publish must agree with the envelope's destination, and a `role` mark never redirects it.
   Both message routes answer `400` before storing, waking or handing over a request that a reader would refuse, with no Dispatch exception; a route refusal counts none of `envoy_source_messages_refused_total`, whose readers count their own judgments.
