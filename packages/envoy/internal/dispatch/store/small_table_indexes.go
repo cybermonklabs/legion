@@ -23,6 +23,7 @@ var smallTableIndexFiles = map[string]string{
 	"merge_bot_stagings":        stagingIndexFile,
 	"merge_window_merge_groups": "20261227134618_merge_window_merge_groups_pull_request",
 
+	"delivery_runs_waiting":          "20261230220006_delivery_runs_waiting",
 	"merge_bot_stagings_commits":     "20261230220007_merge_bot_stagings_commits",
 	"merge_window_merge_groups_base": "20261227143651_merge_window_merge_groups_indexes",
 	"merge_window_merge_groups_open": "20261227143651_merge_window_merge_groups_indexes",

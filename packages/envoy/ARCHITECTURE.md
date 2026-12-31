@@ -772,6 +772,9 @@ The three share one module, which pins their dependency versions, and one image;
 - A stored row that knows only a commit, such as a deploy, a run or a CI check, counts as unread while Dispatch knows neither a pull request of the commit nor that it is on the default branch.
   A head of the commit opens such rows in its own transaction.
   A commit that reaches the default branch leaves a mark in `landed_commits`, whether a merge, a push, a comparison with GitHub or a run of that branch says so, and the worker of the item claims stamps the rows again.
+  The name of that branch is the one that `RepositoryDefaultBranch` gives, and it is proof for an hour after Dispatch read it.
+  `branch_commits.on_default_branch` keeps that a commit has landed, so a name that grows old later closes nothing, and the next read of the name marks the commits that came in between.
+  The worker decides a mark under the lock that a write of the name holds alone: neither a commit's record nor the write of the name sees the other while both are open.
   Every stamp takes a shared lock on its commit before it looks, so the worker tries the same lock first: once it gets it, each write that could not see the landing has ended.
   It holds that lock until its stamps are committed, so a write that names the commit waits for the landing and cannot come between its rows.
   Where a write is still open, or holds a row of the commit for longer than 200 ms, it gives everything back and comes again a second later.

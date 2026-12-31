@@ -1187,7 +1187,7 @@ func lockHeadWith(ctx context.Context, tx pgx.Tx, statement, repo string, number
 
 var pullRequestHeadWriteLocks = `
 	with repository_locked as materialized (
-		select pg_advisory_xact_lock_shared(` + repositoryBranchLockKey + `)
+		select pg_advisory_xact_lock_shared(` + store.RepositoryBranchLockKey + `)
 		from (values ($1::text)) named(repo)
 	)
 	select pg_advisory_xact_lock(` + refs.PullRequestHeadLockKey + `)

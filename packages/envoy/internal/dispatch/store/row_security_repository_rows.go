@@ -91,15 +91,27 @@ func ownRowOfDefaultBranch(name string) string {
 	case "ci_check_runs", "ci_check_suites":
 		return stored + "run_row.check_suite_id = t.check_suite_id and " + runOfDefaultBranch("run_row") + ")"
 	case "delivery_runs":
-		return "(" + namesDefaultBranch("t.head_branch") + " and not starts_with(coalesce(t.event, 'pull_request'), 'pull_request'))"
+		return "(" + namesDefaultBranch("t.repo", "t.head_branch") + " and " + isRunOfPush("t") + ")"
 	case "branch_commits":
-		return "(t.on_default_branch or t.on_branch and " + namesDefaultBranch("t.branch") + ")"
+		return "t.on_default_branch"
 	}
 	return "false"
 }
 
-func namesDefaultBranch(branch string) string {
-	return "exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.default_branch = " + branch + ")"
+func isRunOfPush(run string) string {
+	return "not starts_with(coalesce(" + run + ".event, 'pull_request'), 'pull_request')"
+}
+
+const defaultBranchProof = "interval '1 hour'"
+
+func defaultBranchOf(repo string) string {
+	return "(select " + RepositoryDefaultBranch + " from (values (" + repo + ")) h(repo) " +
+		strings.ReplaceAll(PullRequestDefaultBranchJoins, "left join ", "left join public.") +
+		" where greatest(r.read_at, b.read_at) > statement_timestamp() - " + defaultBranchProof + ")"
+}
+
+func namesDefaultBranch(repo, branch string) string {
+	return "coalesce(" + defaultBranchOf(repo) + " = " + branch + ", false)"
 }
 
 func joinsOfCommit(name, commit string) from {
@@ -122,8 +134,7 @@ func commitsOfStaging(staging string) string {
 func onDefaultBranch(commit string) string {
 	return `(exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = ` + commit + `
 	and ` + runOfDefaultBranch("run_row") + `)
-	or exists (select from public.branch_commits held where held.sha = ` + commit + ` and held.repo = lower(t.repo) and held.on_branch
-	and (held.on_default_branch or ` + namesDefaultBranch("held.branch") + `))
+	or exists (select from public.branch_commits held where held.sha = ` + commit + ` and held.repo = lower(t.repo) and held.on_default_branch)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(` + commit + `, '')))`
 }
 
@@ -291,7 +302,6 @@ func configureRepositoryRows(classes RowSecurityList) {
 	for name, changes := range map[string]from{
 		"ci_workflow_runs": rowsOfNamedRun(ofRun + "t.head_sha <> ''"),
 		"delivery_runs":    rowsOfNamedRun(ofRun + "coalesce(t.pr_number::text, t.head_sha) <> ''"),
-		"branch_commits":   {rowOf("merge_window_merge_groups", "p.repo = t.repo and p.base_sha = t.sha and t.branch <> '' and t.on_branch")},
 	} {
 		table := classes[name]
 		table.Changes = changes
@@ -315,6 +325,7 @@ var repositoryRowIndexes = []struct{ table, name, on string }{
 	{"delivery_runs", "delivery_runs_pull_request", "(pr_number)"},
 	{"deploys", "deploys_commit", "(commit_sha)"},
 	{"delivery_runs", "delivery_runs_run", "(run_id)"},
+	{"delivery_runs", "delivery_runs_waiting", "(lower(repo), head_branch)\n    where words_unread"},
 	{"merge_bot_merges", "merge_bot_merges_pull_requests", indexedLists(mergePullRequests)},
 	{"merge_bot_run_causes", "merge_bot_run_causes_run", "(run)"},
 	{"merge_bot_run_causes", "merge_bot_run_causes_group_sha", "(group_sha)"},

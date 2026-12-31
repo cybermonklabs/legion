@@ -95,14 +95,10 @@ func probing(source, table, on string) string {
 }
 
 func mergeGroupsOf(moved string) string {
-	landed := `(select t.* from ` + probing(retainedHeadsOf(moved), "branch_commits", headTargetOf("t.sha", "").On) + `) t`
 	return `(with recursive reached (repo, head_sha) as (
 		(select t.repo, t.head_sha from ` + probing("("+moved+") p", "merge_window_merge_groups", queueBranchPullRequest("t.head_ref")+" = p.number::text and p.repo = lower(t.repo)") + `
 		union
-		select t.repo, t.head_sha from ` + probing(retainedHeadsOf(moved), "merge_window_merge_groups", itemHeadsOf.On) + `
-		union
-		select p.repo, p.head_sha from ` + landed + ` cross join lateral (select p.* from public.merge_window_merge_groups p
-			where ` + RowSecurityClasses["branch_commits"].Changes[0].On + ` offset 0) p)
+		select t.repo, t.head_sha from ` + probing(retainedHeadsOf(moved), "merge_window_merge_groups", itemHeadsOf.On) + `)
 		union
 		select t.repo, t.head_sha from ` + probing("reached p", "merge_window_merge_groups", groupInFront().On) + `
 	) select repo, head_sha from reached)`
