@@ -8181,6 +8181,25 @@ func TestInbox_HB11_ADroppedLateCopyIsMissingUntilAPageHasGoneOverIt(t *testing.
 	}
 }
 
+func TestInbox_RD14_ANumberWithoutAnIdIsForgottenByItself(t *testing.T) {
+	t.Parallel()
+	m := newMessages()
+	m.enters(storeOne)
+	m.isTold(withoutID, storeOne, spot{Seq: 7}, 1)
+	m.enters(storeTwo)
+	for _, seq := range []uint64{3, 4, 9} {
+		m.isTold(withoutID, storeTwo, spot{Seq: seq}, 2)
+	}
+	m.forgets(5, func(string) bool { return false })
+	var kept []string
+	for _, c := range m.known[withoutID].copies {
+		kept = append(kept, fmt.Sprint(c.store, ":", c.Seq))
+	}
+	if want := []string{storeOne + ":7", storeTwo + ":9"}; !slices.Equal(kept, want) {
+		t.Fatalf("the numbers without an id that are kept are %q, want %q", kept, want)
+	}
+}
+
 func TestInbox_RD14_ANumberWithoutAnIdHoldsInItsOwnMailbox(t *testing.T) {
 	t.Parallel()
 	w := newInboxCase(t, 16)

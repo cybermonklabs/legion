@@ -242,9 +242,13 @@ func (m *messages) isHandled(id string) {
 }
 
 func (m *messages) forgets(answered uint64, isHeld func(string) bool) {
+	isSettled := func(c messageCopy) bool { return c.store == m.store && c.Seq <= answered }
 	maps.DeleteFunc(m.known, func(id string, k *message) bool {
-		if k.end != endHandled && !m.isNew(id, isHeld) ||
-			slices.ContainsFunc(k.copies, func(c messageCopy) bool { return c.store != m.store || c.Seq > answered }) {
+		if id == withoutID {
+			k.copies = slices.DeleteFunc(k.copies, isSettled)
+			return len(k.copies) == 0
+		}
+		if k.end != endHandled && !m.isNew(id, isHeld) || slices.ContainsFunc(k.copies, func(c messageCopy) bool { return !isSettled(c) }) {
 			return false
 		}
 		for _, c := range k.copies {

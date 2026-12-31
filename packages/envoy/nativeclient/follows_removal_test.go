@@ -2719,3 +2719,87 @@ func TestFollows_FO17_AWholeListAnswersNoFollowWhoseTopicHasLeftIt(t *testing.T)
 		t.Fatalf("the host hears %q, and C has gone out in no list since: want no %q, and the follow still open", told, followed)
 	}
 }
+
+func TestFollows_FO4_NotKnownSignsInWithAnEmptyListAlsoWithAMarkedFollow(t *testing.T) {
+	t.Parallel()
+	r := runsWith(t, followRecord{})
+	r.follows(topicC, true)
+	var told []string
+	r.nextList(&told)
+	r.hears(noList())
+	for range 6 {
+		due := r.f.next(r.now, false)
+		if due.news != nil {
+			r.saves()
+		}
+		if due.asksHost {
+			r.f.hostList(nil, false, r.now)
+		}
+		if due.list != nil {
+			break
+		}
+	}
+	if q := r.f.sent.request; !q.Whole || len(q.Add) != 0 {
+		t.Fatalf("after \"not known\" %+v goes, want an empty whole list", q)
+	}
+}
+
+func TestFollows_FO24_AWishThatIsRefusedForGoodLeavesNoPause(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	var told []string
+	tooLong := func() { r.isRefused(native.SessionCallRefusalListTooLarge, 0) }
+	goes := func(topics ...string) {
+		t.Helper()
+		if q := r.nextList(&told); q == nil || !slices.Equal(q.Add, topics) {
+			t.Fatalf("%+v goes, want %q at once", q, topics)
+		}
+	}
+	r.wishes(topicA, false)
+	r.wishes(topicB, false)
+	goes(topicA, topicB)
+	tooLong()
+	goes(topicA)
+	tooLong()
+	goes(topicB)
+	r.wishes(topicD, false)
+	r.hears(changedList("l1", 12, topicC))
+	goes(topicB)
+	tooLong()
+	goes(topicD)
+	r.hears(changedList("l1", 13, topicC))
+	goes(topicD)
+}
+
+func TestFollows_FO12_AJoinedSaveTellsATopicAsOnAndAListOfAnotherStayLacksIt(t *testing.T) {
+	t.Parallel()
+	const topicX, topicY = "notifications.x", "notifications.y"
+	r := signedInWith(t, topicC, topicB)
+	r.beats("l1", 11, wantsNames)
+	r.brings("list start, on l1:11")
+	r.hears(storedList("l1", 11, topicC, topicB))
+	r.brings("save l1:11 [c b]")
+	r.wishes(topicX, false)
+	r.brings("list add x, on l1:11")
+	r.hears(changedList("l1", 12, topicB))
+	r.brings("list add x, on l1:12")
+	r.hears(withoutTopic(changedList("l1", 14, topicC), topicB))
+	r.brings()
+	r.wishes(topicC, false)
+	r.now = r.now.Add(5 * time.Second)
+	r.brings("list add x c, on l1:14")
+	r.hears(withoutTopic(storedList("l1", 15, topicC, topicX), topicB))
+	r.wishes(topicY, false)
+	r.brings("list add y, on l1:15")
+	a := changedList("l1", 20, topicB, topicX)
+	a.List.CameBy = 7
+	r.hears(a)
+	r.saves()
+	var told []string
+	for range 4 {
+		r.nextList(&told)
+	}
+	if len(told) != 2 || !strings.Contains(told[0], "on c changed_elsewhere") || !strings.Contains(told[1], "off c changed_elsewhere") {
+		t.Fatalf("the host hears %q, want C as on, and then as gone, since the list of the new stay lacks it", told)
+	}
+}

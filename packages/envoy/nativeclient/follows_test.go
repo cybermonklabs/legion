@@ -2250,7 +2250,7 @@ func bringsNoRound(t *testing.T, isInTurn bool, playsFrom func(start int) bool) 
 						fault.token != "" && !strings.HasPrefix(between, "the connection") && !strings.HasPrefix(between, "the agent") && between != "" || fault.isInTurn && !strings.HasPrefix(between, "the agent") && between != "" {
 						continue
 					}
-					r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(played)))
+					r := rand.New(rand.NewPCG(*slowFollowSeed, uint64(i)<<32|uint64(played)))
 					for most, spread := range map[string]func(time.Duration) time.Duration{
 						"no":          func(d time.Duration) time.Duration { return d },
 						"the longest": func(d time.Duration) time.Duration { return d + d/4 },
