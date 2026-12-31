@@ -85,7 +85,7 @@ func TestTheSenderAgreesWithTheInboxCount(t *testing.T) {
 						core.InboxCountRowForTest
 					} `json:"ask"`
 				} `json:"items"`
-				Counts inbox.MeInboxCountsForTest `json:"counts"`
+				Counts apiMoveInbox.MeInboxCountsForTest `json:"counts"`
 			}](t, personRequest(http.MethodGet, "/api/v2/me/inbox", nil, login, http.StatusOK))
 			listed, awakeInTheDatabase := 0, 0
 			for _, item := range whole.Items {

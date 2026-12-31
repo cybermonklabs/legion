@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -203,7 +203,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 					Ask    map[string]any `json:"ask"`
 					Thread map[string]any `json:"thread"`
 				} `json:"items"`
-				Counts inbox.MeInboxCountsForTest `json:"counts"`
+				Counts apiMoveInbox.MeInboxCountsForTest `json:"counts"`
 			}
 			body := read(login, "/api/v2/me/inbox?state="+state)
 			if err := json.Unmarshal([]byte(body), &inbox); err != nil {
@@ -238,7 +238,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 				t.Errorf("%s's Inbox counts %d unread threads and lists %d", login, inbox.Counts.ThreadsUnread, unread)
 			}
 			counted := struct {
-				Counts inbox.MeInboxCountsForTest `json:"counts"`
+				Counts apiMoveInbox.MeInboxCountsForTest `json:"counts"`
 			}{}
 			if err := json.Unmarshal([]byte(read(login, "/api/v2/me/inbox?shape=counts")), &counted); err != nil {
 				t.Fatal(err)
