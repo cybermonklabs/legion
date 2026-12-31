@@ -101,8 +101,8 @@ func TestTheSubIssuesOfTheTickedIssuesAreTheirs(t *testing.T) {
 	t.Parallel()
 	children := []Issue{demo("DEMO-11", nil), demo("DEMO-12", nil)}
 	source := scripted{issues: board(demo("DEMO-1", nil)), under: map[string][]Issue{"DEMO-1": children},
-		yes:     map[string]bool{"op:status": true, "this": true, "selected": true, "children": true, "DEMO-11": true, "DEMO-12": true},
-		choices: map[string]string{"status:DEMO-11": "done", "status:DEMO-12": "done"}}
+		yes:     map[string]bool{"op:status": true, "this": true, "selected": true, "children": true, "children:DEMO-1": true, "DEMO-11": true, "DEMO-12": true},
+		choices: map[string]string{"status:" + group: "done"}}
 	got := planned(t, source, Request{Words: "close the sub-issues of these", Project: "DEMO", Selected: []string{"DEMO-1"}})
 	if want := []string{`{"issue":"DEMO-11","status":"done"}`, `{"issue":"DEMO-12","status":"done"}`}; !slices.Equal(got, want) {
 		t.Fatalf("planned %q, want %q", got, want)

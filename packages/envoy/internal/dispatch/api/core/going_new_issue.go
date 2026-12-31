@@ -25,6 +25,7 @@ const (
 	goingNewIssueNotFiled   = "NEW_ISSUE_NOT_FILED"
 	goingNewIssueDuplicate  = "NEW_ISSUE_DUPLICATE"
 	goingNewIssueSourceGone = "NEW_ISSUE_SOURCE_GONE"
+	goingNewIssueCode       = "NEW_ISSUE_"
 
 	goingNewIssueOnce = "a run of the File line plans one new issue, once, and nothing else"
 	goingFilingKept   = "new_issue"
@@ -40,6 +41,11 @@ type goingFilingFailed struct{ code string }
 func (e goingFilingFailed) Error() string {
 	reason, _ := GoingEndReason(e.code)
 	return reason
+}
+
+func goingFilingEndKnown(reason string) bool {
+	_, known := GoingEndWords[reason]
+	return known || !strings.HasPrefix(reason, goingNewIssueCode)
 }
 
 type goingKeptFiling struct {

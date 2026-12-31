@@ -563,6 +563,9 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 			return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "invalid end offer %q", offer)
 		}
 	}
+	if !goingFilingEndKnown(req.Reason) {
+		return agentwire.EndAnswer{}, goingAgentRefusal(agentwire.CodeBadRequest, "an end names a reason Dispatch writes, or none")
+	}
 	reason, known := GoingEndReason(req.Reason)
 	if !known {
 		reason = GoingEndUnknown

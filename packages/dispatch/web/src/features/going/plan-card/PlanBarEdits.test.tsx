@@ -7,6 +7,7 @@ import type { DispatchUser } from "../../../api/types";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type Bar,
+  box,
   flush,
   openBar,
   planRowElement,
@@ -95,6 +96,15 @@ async function retype(bar: Bar, at: number, field: string, words: string): Promi
   await flush();
 }
 
+async function enterFromField(bar: Bar): Promise<void> {
+  await bar.user.keyboard("{Enter}");
+  await flush();
+  expect(reviewed(bar)).toEqual([]);
+  expect(document.activeElement).toBe(box());
+  await bar.user.keyboard("{Enter}");
+  await flush();
+}
+
 test("a row opens a picker or a field for each value it proposes, each holding that value", async () => {
   const bar = openBar();
   try {
@@ -123,8 +133,7 @@ test("Enter approves with every value the person changed, as the arguments the r
     await retype(bar, 0, "Labels to add", "sextant, compass");
     expect(planRowElement(0).textContent).toContain("Needs review");
     expect(planRowElement(0).textContent).toContain("compass");
-    await bar.user.keyboard("{Enter}");
-    await flush();
+    await enterFromField(bar);
     expect(reviewed(bar)).toEqual([
       expect.objectContaining({
         rows: [
@@ -164,8 +173,7 @@ test("a components row picks where its components come from, and asks for the id
     await flush();
     expect(reviewed(bar)).toEqual([]);
     await retype(bar, 0, "Components", "web, api");
-    await bar.user.keyboard("{Enter}");
-    await flush();
+    await enterFromField(bar);
     expect(reviewed(bar)).toEqual([
       expect.objectContaining({
         rows: [
@@ -192,12 +200,10 @@ test("a value the server would refuse says what to write and holds Approve", asy
     await openEditors(bar, 0);
     await retype(bar, 0, "Parent", "the footnotes issue");
     expect(row(0).getByText("Write the parent as a key, such as DEMO-12.")).toBeTruthy();
-    await bar.user.keyboard("{Enter}");
-    await flush();
+    await enterFromField(bar);
     expect(reviewed(bar)).toEqual([]);
     await retype(bar, 0, "Parent", "DEMO-7");
-    await bar.user.keyboard("{Enter}");
-    await flush();
+    await enterFromField(bar);
     expect(reviewed(bar)).toEqual([
       expect.objectContaining({ rows: [{ row: 0, tick: true, values: { parent: "DEMO-7" } }] }),
     ]);

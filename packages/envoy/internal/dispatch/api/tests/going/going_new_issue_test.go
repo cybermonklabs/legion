@@ -521,11 +521,12 @@ func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T
 	testserver.RunChangePlanner(t, w.Server)
 	before := w.Issues(t)
 
-	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject, Block: block}))
+	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	run := w.Ends(t, path)
-	want := core.GoingNewIssueSourceGoneForTest + ": " + core.GoingEndWords[core.GoingNewIssueSourceGoneForTest]
-	if run.State != "failed" || run.StopReason == nil || *run.StopReason != want {
-		t.Fatalf("the run is %s %v, want it failed with %q", run.State, run.StopReason, want)
+	want, _ := core.GoingEndReason(core.GoingGrantSourceLostForTest)
+	if run.State != "stopped" || run.StopReason == nil || *run.StopReason != want {
+		t.Fatalf("the run is %s %v, want it stopped with %q", run.State, run.StopReason, want)
 	}
 	w.Unchanged(t, before)
 }
@@ -536,7 +537,8 @@ func TestAFilingCreatesNothingOfARecordThePersonLosesBeforeItsCreate(t *testing.
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	block, revoke := w.VaultBlock(t, "The launch code is violet-tide.\n")
 	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, `{"title":"Change the violet-tide launch code","spec":"The launch code is violet-tide."}`)
-	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject, Block: block}))
+	path := w.Ask(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	planner, claim := w.PlannerClaims(t, time.Minute)
 	work := core.NewChangeWorkForTest(core.ChangeWorkFieldsForTest{A: planner, Run: claim})
 	if state, err := core.ChangeWorkProposeFilingForTest(work, t.Context(), apitest.CommandWitnessAlice); state != "" || err != nil {
@@ -561,7 +563,8 @@ func TestAFiledIssueGetsNoSpecOfARecordThePersonLostAfterItsCreate(t *testing.T)
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
 	block, revoke := w.VaultBlock(t, "The launch code is violet-tide.\n")
 	testserver.ScriptChangeModels(t, w.Server, &apitest.ScriptedDecisions{}, `{"title":"Change the launch code","spec":"The launch code is violet-tide."}`)
-	path := w.FileByHand(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject, Block: block}))
+	path := w.FileByHand(t, fileIssueInput("file an issue about this paragraph", &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject,
+		Blocks: []string{block}, Selection: "The launch code is violet-tide."}))
 	made := w.Filed(t, "Change the launch code")
 	revoke(t.Fatalf)
 	testserver.RunChangePlanner(t, w.Server)
