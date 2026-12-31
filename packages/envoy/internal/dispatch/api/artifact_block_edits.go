@@ -1,11 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -121,26 +124,22 @@ func (s *server) editBlocks(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.PauseContentWrite(r.Context(), artifact.ID)
-	tx, err := s.Begin(r.Context())
+	eventOwner := core.OwnerForArtifact(artifact)
+	var status *string
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if status, err = s.RequireOpenOwnerStatus(ctx, tx, eventOwner); err != nil {
+			return err
+		}
+		if err := core.RefuseRetiredUnderOwnerLock(ctx, tx, artifact, artifact.Name); err != nil {
+			return err
+		}
+		return core.RefuseDeletedUnderOwnerLock(ctx, tx, artifact.ID)
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	eventOwner := core.OwnerForArtifact(artifact)
-	status, err := s.RequireOpenOwnerStatus(r.Context(), tx, eventOwner)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := core.RefuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := core.RefuseDeletedUnderOwnerLock(r.Context(), tx, artifact.ID); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	if err := s.RequirePlanDocumentWrite(r, tx, artifact, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
