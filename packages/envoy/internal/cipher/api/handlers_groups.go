@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,10 +24,45 @@ const (
 	groupsAsOfAhead = time.Minute
 )
 
-// groupsBody is PUT /v1/groups' body: when the sync read the set, and every group's members.
+// groupsBody is PUT /v1/groups' body: when the sync read the set, and every group's members. The
+// groups object is kept raw and read in body order (namedGroups), so a group the body names twice
+// is refused rather than dropped, as a decode into a map would drop all but the last.
 type groupsBody struct {
-	AsOf   time.Time           `json:"as_of"`
-	Groups map[string][]string `json:"groups"`
+	AsOf   time.Time       `json:"as_of"`
+	Groups json.RawMessage `json:"groups"`
+}
+
+// namedGroup is one group a body names, spelt as the body spells it.
+type namedGroup struct {
+	name    string
+	members []string
+}
+
+// namedGroups reads a body's groups object in body order. Each name is kept as the body gives it,
+// a repeated name included, and members are nil where the body gives null. An error is a value
+// that is no object of string arrays.
+func namedGroups(raw json.RawMessage) ([]namedGroup, error) {
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return nil, errors.New("groups is no JSON object")
+	}
+	var named []namedGroup
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, err
+		}
+		name, _ := key.(string)
+		var members []string
+		if err := decoder.Decode(&members); err != nil {
+			return nil, err
+		}
+		named = append(named, namedGroup{name: name, members: members})
+	}
+	if _, err := decoder.Token(); err != nil {
+		return nil, err
+	}
+	return named, nil
 }
 
 // groupsAnswer is PUT /v1/groups' answer.
@@ -35,6 +71,23 @@ type groupsAnswer struct {
 	Revision int64 `json:"revision"`
 	// Changed is whether this write moved the revision: false where the set equals the held one.
 	Changed bool `json:"changed"`
+}
+
+// outdatedRefusal is the 409 GROUPS_OUTDATED body.
+type outdatedRefusal struct {
+	// The refusal's code, GROUPS_OUTDATED.
+	Code string `json:"code"`
+	// Why nothing was written, with both times.
+	Error string `json:"error"`
+	// When the sync read the set the broker holds, to the microsecond the store keeps. A sync
+	// whose own as_of equals it reads the refusal as its own earlier write, already held.
+	HeldAsOf time.Time `json:"held_as_of"`
+}
+
+// writeOutdatedRefusal is writeError for a set that is not newer than the held one, whose body
+// carries held, the held set's as_of, as held_as_of (outdatedRefusal).
+func writeOutdatedRefusal(w http.ResponseWriter, status int, code, msg string, held time.Time) {
+	writeJSON(w, status, outdatedRefusal{Code: code, Error: msg, HeldAsOf: held})
 }
 
 // replaceGroups makes the body the broker's whole set of group members (groups.Directory.Replace),
@@ -47,7 +100,27 @@ func (s *server) replaceGroups(w http.ResponseWriter, r *http.Request, caller st
 	var body groupsBody
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxGroupsBodyBytes))
 	decoder.DisallowUnknownFields()
-	if decoder.Decode(&body) != nil || !errors.Is(decoder.Decode(&json.RawMessage{}), io.EOF) || body.AsOf.IsZero() || body.Groups == nil {
+	first := decoder.Decode(&body)
+	trailing := io.EOF
+	if first == nil {
+		trailing = decoder.Decode(&json.RawMessage{})
+	}
+	if tooLarge := (*http.MaxBytesError)(nil); errors.As(first, &tooLarge) || errors.As(trailing, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "REQUEST_TOO_LARGE", fmt.Sprintf("request body exceeds %d bytes", maxGroupsBodyBytes))
+		return
+	}
+	var named []namedGroup
+	err := first
+	if err == nil && !errors.Is(trailing, io.EOF) {
+		err = errors.New("the body holds more than one JSON value")
+	}
+	if err == nil && (body.AsOf.IsZero() || body.Groups == nil) {
+		err = errors.New("as_of or groups is missing")
+	}
+	if err == nil {
+		named, err = namedGroups(body.Groups)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, "GROUPS_BODY", fmt.Sprintf(
 			`the body is one JSON object of at most %d bytes: {"as_of": the RFC 3339 time the set was read, "groups": {"<group address>": ["<member address>", ...], ...}}`, maxGroupsBodyBytes))
 		return
@@ -56,34 +129,40 @@ func (s *server) replaceGroups(w http.ResponseWriter, r *http.Request, caller st
 		writeError(w, http.StatusBadRequest, "GROUPS_AS_OF_AHEAD", fmt.Sprintf("as_of is %s past the broker's clock; a set is read before it is sent", ahead.Round(time.Second)))
 		return
 	}
-	named := make(map[string]string, len(body.Groups))
-	for group, members := range body.Groups {
-		canonical := record.CanonicalLogin(group)
+	set := make(map[string][]string, len(named))
+	seen := make(map[string]string, len(named))
+	for _, g := range named {
+		canonical := record.CanonicalLogin(g.name)
 		if !policy.ValidPersonOwner(canonical) {
-			writeError(w, http.StatusBadRequest, "GROUP_ADDRESS_INVALID", fmt.Sprintf("%q is no group address", group))
+			writeError(w, http.StatusBadRequest, "GROUP_ADDRESS_INVALID", fmt.Sprintf("%q is no group address", g.name))
 			return
 		}
-		if other, ok := named[canonical]; ok {
-			writeError(w, http.StatusBadRequest, "GROUP_NAMED_TWICE", fmt.Sprintf("%q and %q name one group, %s; name it once", other, group, canonical))
+		switch other, ok := seen[canonical]; {
+		case ok && other == g.name:
+			writeError(w, http.StatusBadRequest, "GROUP_NAMED_TWICE", fmt.Sprintf("%q is named twice; name each group once", g.name))
+			return
+		case ok:
+			writeError(w, http.StatusBadRequest, "GROUP_NAMED_TWICE", fmt.Sprintf("%q and %q name one group, %s; name it once", other, g.name, canonical))
 			return
 		}
-		named[canonical] = group
-		if members == nil {
-			writeError(w, http.StatusBadRequest, "GROUP_MEMBERS_NULL", fmt.Sprintf("the members of %q are null; a group with no member is []", group))
+		seen[canonical] = g.name
+		if g.members == nil {
+			writeError(w, http.StatusBadRequest, "GROUP_MEMBERS_NULL", fmt.Sprintf("the members of %q are null; a group with no member is []", g.name))
 			return
 		}
-		for _, member := range members {
+		for _, member := range g.members {
 			if !policy.ValidPersonOwner(record.CanonicalLogin(member)) {
-				writeError(w, http.StatusBadRequest, "GROUP_ADDRESS_INVALID", fmt.Sprintf("%q, a member of %s, is no address", member, group))
+				writeError(w, http.StatusBadRequest, "GROUP_ADDRESS_INVALID", fmt.Sprintf("%q, a member of %s, is no address", member, g.name))
 				return
 			}
 		}
+		set[g.name] = g.members
 	}
-	replaced, err := s.deps.Groups.Replace(r.Context(), body.AsOf, body.Groups, caller)
+	replaced, err := s.deps.Groups.Replace(r.Context(), body.AsOf, set, caller)
 	if outdated := (groups.OutdatedError{}); errors.As(err, &outdated) {
-		writeError(w, http.StatusConflict, "GROUPS_OUTDATED", fmt.Sprintf(
+		writeOutdatedRefusal(w, http.StatusConflict, "GROUPS_OUTDATED", fmt.Sprintf(
 			"the broker holds a set read at %s, which this one, read at %s, is not newer than; nothing was written",
-			outdated.Held.UTC().Format(time.RFC3339Nano), body.AsOf.UTC().Format(time.RFC3339Nano)))
+			outdated.Held.UTC().Format(time.RFC3339Nano), body.AsOf.UTC().Format(time.RFC3339Nano)), outdated.Held.UTC())
 		return
 	}
 	if err != nil {

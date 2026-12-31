@@ -807,11 +807,12 @@ func routes() []apiRoute {
 		// them, "groups": {"<group address>": ["<member address>", …], …}}. It replaces the set
 		// the broker keeps in its store (groups.Directory) in one transaction, so a group the body
 		// leaves out is one the set does not hold from then on. A set whose as_of is not after the
-		// held one is 409 GROUPS_OUTDATED and writes nothing; one more than a minute past the
-		// broker's clock is 400 GROUPS_AS_OF_AHEAD. No admission check reads the set yet: every
-		// group a secret, a requesters entry or a roster names is still read from Google
-		// Workspace (groups.Reader). Answers {"revision", "changed"}. It is the one route
-		// setsGroups reaches.
+		// held one is 409 GROUPS_OUTDATED, whose held_as_of is the held set's as_of, and writes
+		// nothing; one more than a minute past the broker's clock is 400 GROUPS_AS_OF_AHEAD; a group
+		// the body names twice, in one spelling or two, is 400 GROUP_NAMED_TWICE; a body past 8 MiB
+		// is 413 REQUEST_TOO_LARGE. No admission check reads the set yet: every group a secret, a
+		// requesters entry or a roster names is still read from Google Workspace (groups.Reader).
+		// Answers {"revision", "changed"}. It is the one route setsGroups reaches.
 		{http.MethodPut, "/v1/groups", accountAuth(setsGroups, (*server).replaceGroups)},
 		// Make one GitHub App operation as the App BROKER_GITHUB_APP_OPERATIONS binds the caller
 		// to, and answer GitHub's answer as it came: its status, its body, and its Content-Type,
