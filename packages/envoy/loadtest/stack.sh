@@ -27,6 +27,10 @@
 #                           outbox, vacuum, install the commit-time trigger, write seed.meta.json (its
 #                           corpus field holds --corpus's value, null without one) and keep the result
 #                           as the template database dispatch_seed. --force drops an existing seed first.
+#                           A new seed is written with max_locks_per_transaction = 256, since a
+#                           trigger holds one advisory lock for each issue until the transaction ends
+#                           and the issue list's corpus is one transaction. Postgres starts again at
+#                           the default, 64, before dispatch_seed exists, so nothing is timed at 256.
 #                           --min-events N clones comment.created events until the event log holds N
 #                           rows; on an existing seed with fewer, it extends that seed in place.
 #                           --polls runs loadgen seed-polls after seed-refs and links the recorded
@@ -659,8 +663,15 @@ ports_of() {
   esac
 }
 
+postgres_locks_check() {
+  local held
+  held=$(sql postgres 'show max_locks_per_transaction') || return 1
+  [[ $held == "$1" ]] ||
+    die "the running Postgres runs with max_locks_per_transaction '$held', not $1. Run stack.sh stop, then stack.sh start."
+}
+
 start_postgres() {
-  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} preloads=pg_textsearch settings=()
+  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} locks=${2:-64} preloads=pg_textsearch settings=()
   if running postgres; then
     local running_preloads compression parameters
     running_preloads=$(sql postgres 'show shared_preload_libraries') || return 1
@@ -675,7 +686,8 @@ start_postgres() {
     parameters=$(sql postgres 'show log_parameter_max_length') || return 1
     [[ $parameters == 0 ]] ||
       die "the running Postgres runs with log_parameter_max_length '$parameters', not 0. Run stack.sh stop, then stack.sh start."
-    return 0
+    postgres_locks_check "$locks"
+    return
   fi
   if [ "$stats" = 1 ]; then
     preloads+=,pg_stat_statements
@@ -686,13 +698,22 @@ start_postgres() {
     printf 'log_parameter_max_length = 0\n' >>"$PGDATA/postgresql.conf"
   local log=$LOGS/postgres.out
   spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off "${settings[@]}"
+    -c shared_preload_libraries="$preloads" -c pg_textsearch.compress_segments=off -c max_locks_per_transaction="$locks" "${settings[@]}"
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
+  postgres_locks_check "$locks"
   check_cluster_locale
   set_pid postgres "$(pid_of postgres)"
   # shellcheck disable=SC2016 # jq reads $on from --arg.
   stack_set '.pg_stat_statements = ($on == "1")' --arg on "$stats"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
+}
+
+restart_postgres() {
+  local stats
+  stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
+  if running postgres; then sql postgres checkpoint >/dev/null; fi
+  stop_one postgres
+  start_postgres "$stats" "$@"
 }
 
 start_proxy() {
@@ -1349,10 +1370,10 @@ cmd_seed() {
   sql postgres 'drop database if exists dispatch_seed' >/dev/null
   rm -f -- "$SEED_META" "$ROOT/seed.json" "$ROOT/issue-list-corpus.json" "$ROOT/polls-seed.json" \
     "$ROOT/seed-ask-ids.json" "$ROOT/seed-readers.txt"
+  trap 'stop_one dispatch; restart_postgres' EXIT
+  restart_postgres 256
   sql postgres 'create database dispatch' >/dev/null
-  trap 'stop_one dispatch' EXIT
   seed_writes "$corpus" "$polls" "$asks_census"
-  trap - EXIT
 
   local extension=null
   if [ -n "$min_events" ]; then
@@ -1380,6 +1401,8 @@ cmd_seed() {
        seed_seconds: $seconds, postgres_version: $pg, counts: $counts, event_extension: $extension} +
       (if $polls then {polls: true} else {} end) +
       (if $asks_sha == "" then {} else {asks_census_sha256: $asks_sha} end))' >"$SEED_META"
+  trap - EXIT
+  restart_postgres
   sql postgres 'alter database dispatch rename to dispatch_seed' >/dev/null
   note "seed done in $((SECONDS - started)) s: template database dispatch_seed; $(jq -c 'del(.dispatch_build)' "$SEED_META")"
 }

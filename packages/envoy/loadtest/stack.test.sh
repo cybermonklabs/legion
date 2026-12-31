@@ -4,7 +4,7 @@ set -euo pipefail
 
 cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
   replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
-  pg-statements step-name nats-module help)
+  postgres-locks pg-statements step-name nats-module help)
 case ${1:-} in
   -h | --help)
     printf 'usage: bash loadtest/stack.test.sh [CASE], from packages/envoy\n'
@@ -729,6 +729,25 @@ case_start_dispatch() (
   expect_trace $'stop dispatch\nlaunch older-dispatch dispatch_kept'
 )
 
+case_postgres_locks() (
+  rig postgres-locks
+  local held=64
+  sql() {
+    case "$2" in
+      'show shared_preload_libraries') echo pg_textsearch ;;
+      'show pg_textsearch.compress_segments') echo off ;;
+      'show log_parameter_max_length') echo 0 ;;
+      'show max_locks_per_transaction') echo "$held" ;;
+      *) fail "unexpected SQL: $*" ;;
+    esac
+  }
+  start_postgres 0
+  held=256
+  if (start_postgres 0) 2>"$ROOT/notes"; then fail 'start took a Postgres that still ran with the lock limit of a seed'; fi
+  grep -qF "max_locks_per_transaction '256', not 64" "$ROOT/notes" || fail 'the refusal did not name both lock limits'
+  start_postgres 0 256
+)
+
 case_pg_statements() (
   rig pg-statements
   local command
@@ -757,26 +776,39 @@ case_seed_record() (
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   chmod +x -- "$PGBIN/postgres"
   running() { [ "$1" = postgres ]; }
-  stop_one() { :; }
+  stop_one() { [ "$1" != postgres ] || printf 'stop postgres\n' >>"$trace"; }
+  start_postgres() { printf 'postgres at %s locks\n' "${2:-the default}" >>"$trace"; }
   start_dispatch() { :; }
   build_commit() { echo checkout; }
   build_dirty() { echo false; }
-  loadgen() { [ "${2:-}" = -h ] || printf 'loadgen %s\n' "$1" >>"$trace"; }
+  local broken=none
+  loadgen() { [ "${2:-}" = -h ] || printf 'loadgen %s\n' "$1" >>"$trace"; [ "$1" != "$broken" ]; }
   sql() {
     case "$2" in
       'select count(*) from pg_database'*) echo 0 ;;
       'select max(version)'*) echo 2 ;;
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
-      'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
+      checkpoint | 'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
   }
   cp -- "$fixtures/build-record-migrate-step.json" "$record"
   identify_record
   cmd_seed
-  seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\nalter database dispatch rename to dispatch_seed'
+  seeded=$'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncheckpoint\nstop postgres\npostgres at 256 locks\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\nloadgen seed-finish\ncheckpoint\nstop postgres\npostgres at the default locks\nalter database dispatch rename to dispatch_seed'
   expect_trace "$seeded"
+
+  broken=seed-refs
+  : >"$trace"
+  local status
+  set +e
+  (set -e; cmd_seed) 2>"$ROOT/notes"
+  status=$?
+  set -e
+  [ "$status" -ne 0 ] || fail 'seed passed although loadgen seed-refs failed'
+  expect_trace $'drop database if exists dispatch\ndrop database if exists dispatch_seed\ncheckpoint\nstop postgres\npostgres at 256 locks\ncreate database dispatch\nloadgen seed\nloadgen seed-refs\ncheckpoint\nstop postgres\npostgres at the default locks'
+  broken=none
 
   jq '.dispatch_binary_sha256 = "0"' "$record" >"$ROOT/another-binary.json"
   printf 'unreadable\n' >"$ROOT/unreadable.json"
@@ -835,6 +867,7 @@ cp -- "${*: -1}/toc.dat" "$root/restored-corpus"
 BASH
   chmod +x -- "$PGBIN/postgres" "$PGBIN/pg_dump" "$PGBIN/pg_restore"
   running() { [ "$1" = postgres ]; }
+  start_postgres() { :; }
   stop_one() { printf 'stop %s\n' "$1" >>"$trace"; }
   start_dispatch() { :; }
   loadgen() {
@@ -856,6 +889,7 @@ BASH
       'select coalesce(json_agg'*) echo '[1,2]' ;;
       'select json_build_object('*) echo '{}' ;;
       'select count(*) from events') echo 8000 ;;
+      checkpoint) ;;
       'drop database '* | 'create database '* | 'alter database '*) printf '%s\n' "$2" >>"$trace" ;;
       *) fail "unexpected SQL: $*" ;;
     esac
