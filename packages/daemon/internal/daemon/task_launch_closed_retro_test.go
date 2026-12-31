@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -280,7 +281,7 @@ func (p *pacedLaunchRig) takeTheClose(kind closeKind) {
 	if kind == listedAlone {
 		return
 	}
-	if err := p.w.taskIssues.reconcile(p.ctx, intake.IssueHint{Issue: p.issue, Revision: revision, Event: event, Kind: "issue.closed"}); err != nil {
+	if err := p.w.taskIssues.reconcile(p.ctx, intake.IssueHint{Issue: p.issue, Revision: revision, Event: event, Kind: "issue.closed"}); err != nil && !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		p.t.Fatalf("read the issue %s: %v", kind, err)
 	}
 	testwait.Receive(p.t, "the pass that took the close to reach the launch", p.applied)

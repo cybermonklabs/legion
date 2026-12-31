@@ -168,7 +168,7 @@ func TestALaunchInTheChildsTreeKeepsThePodOfASandboxUnderTheChildsOwnKey(t *test
 		delete(g.store.closed, labelledChild)
 		g.store.mu.Unlock()
 		g.store.running[labelledChild] = runningClaim{tree: labelledChild, claim: string(childToken) + ":working"}
-		if err := launch(g); err == nil || !strings.Contains(err.Error(), "still runs roles") {
+		if err := launch(g); !errors.Is(err, runtime.ErrPreviousTreeInUse) || !strings.Contains(err.Error(), "still runs roles") {
 			t.Fatalf("a launch over the pod of a tree that still runs = %v, want it to wait for that tree's roles", err)
 		}
 		g.requireTheChildsPod(sandboxUID, podUID, labelledChild)
@@ -178,7 +178,7 @@ func TestALaunchInTheChildsTreeKeepsThePodOfASandboxUnderTheChildsOwnKey(t *test
 		g := newRig(t, nil)
 		sandboxUID, podUID := g.childUnder(labelledChild)
 		g.store.running[labelledChild] = runningClaim{tree: labelledChild, claim: string(childToken) + ":working"}
-		if err := launchIn(g, "LEGION-300"); err == nil || !strings.Contains(err.Error(), "still runs roles") {
+		if err := launchIn(g, "LEGION-300"); errors.Is(err, runtime.ErrPreviousTreeInUse) || err == nil || !strings.Contains(err.Error(), "still runs roles") {
 			t.Fatalf("a launch in a tree that the child is not in = %v, want it refused while the child's role runs", err)
 		}
 		g.requireTheChildsPod(sandboxUID, podUID, labelledChild)

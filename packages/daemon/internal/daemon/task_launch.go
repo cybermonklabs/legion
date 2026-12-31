@@ -180,6 +180,18 @@ func (w *workflowRuntime) retroLostToCleanup(ctx context.Context, issue, attempt
 	return true, nil
 }
 
+func (w *workflowRuntime) keepWaitingRetro(issue string, unpin func()) {
+	if earlier, kept := w.waitingRetros.Swap(issue, unpin); kept {
+		earlier.(func())()
+	}
+}
+
+func (w *workflowRuntime) letWaitingRetroGo(issue string) {
+	if unpin, kept := w.waitingRetros.LoadAndDelete(issue); kept {
+		unpin.(func())()
+	}
+}
+
 func taskCustodyRefusal(err error) bool {
 	var refused *dispatch.Error
 	return errors.As(err, &refused) && (refused.Status == http.StatusConflict || refused.Status == http.StatusNotFound)
@@ -340,7 +352,7 @@ func taskClaimName(agent string) string {
 	return fmt.Sprintf("task-%x", sum[:12])
 }
 
-func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
+func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {
 	sup := w.outbox.supervisor
 	role := taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
 	outsideTask := attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue
@@ -416,8 +428,16 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if err != nil {
 		return err
 	}
+	defer func() {
+		switch {
+		case unpin == nil:
+		case start != supervise.EndsWithIssue && errors.Is(err, runtime.ErrAwaitingPodRound):
+			w.keepWaitingRetro(snapshot.Issue, unpin)
+		default:
+			unpin()
+		}
+	}()
 	if exists {
-		defer unpin()
 		c := m.View().Claim
 		if !found && podPlacement != nil && (c.Locator != nil && c.ProcessEndedAt().IsZero() ||
 			c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil) {
@@ -655,7 +675,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		if err != nil || !exists {
 			return errors.Join(err, errors.New("the admitted task claim could not be loaded"))
 		}
-		defer unpin()
 	}
 	if c := m.View().Claim; c.Tree != tree && c.RunsNothing() {
 		if err := m.Retree(ctx, tree); err != nil {

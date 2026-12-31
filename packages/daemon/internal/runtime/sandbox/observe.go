@@ -69,7 +69,7 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 		return runtime.Locator{}, false, nil
 	}
 	slot, _ := token.Slot()
-	if len(lackedRoles(builtRoles(pod.Spec), []claim.Role{claim.Role(slot)})) > 0 {
+	if podLack(pod, slot, claim.Role(slot)).Any() {
 		return runtime.Locator{}, false, nil
 	}
 	state, connected := r.launchers.State(token, string(pod.UID))

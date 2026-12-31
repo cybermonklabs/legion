@@ -9,6 +9,9 @@ body: |-
   or whose team closed its plan, does not start. Neither does one whose tree the daemon has begun to
   clean up: it is lost, and the daemon logs it.
 
+  A retro whose issue's pod was built without a place for its role waits until the daemon has replaced
+  that pod, and then starts. Before, the close ended that wait, so the pod was never replaced for it.
+
   Once such a retro has reported, the daemon frees the pod of its issue. That now also holds for a
   root, and for a child whose root has closed.
 

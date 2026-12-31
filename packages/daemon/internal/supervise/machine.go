@@ -2669,7 +2669,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.credentialRetry(ctx, starting, l, err, nil)
 		}
 		if errors.Is(err, runtime.ErrPreviousTreeInUse) {
-			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the previous tree's Sandbox", err,
+			m.logFarSideError(ctx, slog.LevelWarn, "supervise: launch waits for the Sandbox that another tree holds", err,
 				"generation", m.claim.Generation, "retryAfter", m.deps.Timeouts.Probe)
 			m.relaunchAtProbe(l)
 			return m.persist(starting)

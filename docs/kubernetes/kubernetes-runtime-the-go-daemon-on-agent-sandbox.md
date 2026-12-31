@@ -128,7 +128,7 @@ a cleanup that reaches the issue first deletes its Sandbox, and the new tree's f
 A Sandbox labelled with its issue's own key while no tree of that key is live has no old tree to wait for.
 An earlier release labelled the Sandbox of a child that way when it started the child's worker for a Dispatch task.
 A launch of the tree that is the Sandbox's home then changes the label alone, and so does the orphan sweep where that tree is live, so the pod, the turns in it and its unpushed work stay.
-While a hand-over of the child is pending, the home is the child's own key: a launch of the closing root's tree waits, charging nothing, and changes neither the label nor the pod.
+While a hand-over of the child is pending, the home is the child's own key: over a Sandbox with a pod, a launch of the closing root's tree waits, charging nothing, and changes neither the label nor the pod.
 A Sandbox's home ends when its issue can no longer be admitted into that tree.
 For a tree admission has not opened, a child set to `backlog`, `icebox` or `done`, or to a status only a running tree has (`in_progress`, `testing`, `needs_review`, `retro`), leaves the waiting line and lingers like any root, so its Sandbox stays until its linger expires;
 one whose label is taken off leaves the line with no linger, so its Sandbox goes at the next sweep.

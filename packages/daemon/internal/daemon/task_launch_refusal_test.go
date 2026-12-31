@@ -278,6 +278,12 @@ func (p *pacedLaunchRig) deliverSettled() {
 
 func (p *pacedLaunchRig) nextPacedRead(asked int) {
 	p.t.Helper()
+	p.firePacedRead(asked)
+	testwait.Receive(p.t, "the paced read to reach the launch", p.applied)
+}
+
+func (p *pacedLaunchRig) firePacedRead(asked int) {
+	p.t.Helper()
 	wait := testwait.Until(p.t, "the wait before the next paced read", func() (time.Duration, bool) {
 		p.mu.Lock()
 		defer p.mu.Unlock()
@@ -297,7 +303,6 @@ func (p *pacedLaunchRig) nextPacedRead(asked int) {
 	case <-testwait.Context(p.t).Done():
 		p.t.Fatal("the loop took no due wait")
 	}
-	testwait.Receive(p.t, "the paced read to reach the launch", p.applied)
 }
 
 func (p *pacedLaunchRig) refuseBeforeTheProcess(refusal error) {

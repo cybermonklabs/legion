@@ -199,7 +199,12 @@ func (q *taskIssueQueue) reconcileEventReader() taskIssueEventRead {
 	}
 }
 
-func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) error {
+func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) (err error) {
+	defer func() {
+		if err == nil {
+			q.work.letWaitingRetroGo(hint.Issue)
+		}
+	}()
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
