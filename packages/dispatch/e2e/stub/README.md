@@ -37,9 +37,10 @@ page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), a
 write that adds an event: the server then holds the mark already, and the page sends none. A row
 about unread state, or about a page marking an issue as read, seeds no such mark.
 A recording answers only what one run sent, so a request the page sends only at
-some speeds has no recorded answer. After a row's last step, a recording run waits up to five
-seconds for the answers to the reads the page has already sent (`settleCapturedReads`,
-`e2e/stub/recording.ts`), so a read still in flight when the row ends is recorded too. The
+some speeds has no recorded answer. After a row's last step, a recording run keeps recording until
+the page has had no read in flight for one second, for at most five seconds (`settleCapturedReads`,
+`e2e/stub/recording.ts`). A replay is faster than the run that recorded it, so it can send before
+its last step a read that the recording run sent just after it, or that was still in flight. The
 replay answers two kinds of such reads from the
 `/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other
 than the recorded ones, it builds the batch from the recorded members, if they hold one answer for

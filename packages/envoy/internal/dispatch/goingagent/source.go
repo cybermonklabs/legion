@@ -16,7 +16,9 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -82,11 +84,12 @@ func (w *Work) Read(ctx context.Context, path string, query url.Values) (json.Ra
 }
 
 func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
-	return &agentwire.Error{Code: agentwire.CodeCallFailed,
+	return &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
 		Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 }
 
 func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswer, *agentwire.Error) {
+	defer w.took(&w.tool, w.a.now())
 	request := w.request(agentwire.KindRoute)
 	request.Read = path
 	answer, refusal := w.call(ctx, request)
@@ -200,7 +203,7 @@ func (w *Work) Issues(ctx context.Context, filter changeplan.Filter) ([]changepl
 		}
 		listed, err := w.read(ctx, path, asked, &got)
 		if err == nil && !listed {
-			err = &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "read " + path + ": no such list"}
+			err = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "read " + path + ": no such list"}
 		}
 		return got, err
 	}
@@ -217,7 +220,7 @@ func (w *Work) Issues(ctx context.Context, filter changeplan.Filter) ([]changepl
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					w.a.log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-					err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
+					err = &agentwire.Error{Code: apicode.AgentCallPanicked.FrameName(), Message: "a read of the project's issues panicked"}
 				}
 			}()
 			pages[at], err = pageAt(reading, at*pageLimit)
@@ -368,13 +371,16 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 	request.Decision = &agentwire.DecisionRequest{State: state, Questions: questions}
 	var fault agentloop.Fault
 	for range tries {
+		started := w.a.now()
 		answer, refusal := w.retried(ctx, request)
+		w.took(&w.model, started)
 		if refusal != nil {
 			return nil, refusal
 		}
 		if answer.Decision == nil {
-			return nil, &agentwire.Error{Code: agentwire.CodeCallFailed, Message: "the decision brought no answer"}
+			return nil, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the decision brought no answer"}
 		}
+		w.tokens.Add(int64(answer.Decision.Tokens))
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
 		}
@@ -386,28 +392,43 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 }
 
 // Write asks the agent's own model for the words a plan needs, once the server says that the
-// person's grant still holds.
+// person's grant still holds and charges the call to the run's level.
 func (w *Work) Write(ctx context.Context, system, input string) (string, error) {
 	if w.a.Writer == nil {
 		return "", errNoWriter
 	}
-	return w.checked(ctx, input, func(ctx context.Context) (string, int, error) { return w.a.Writer.Write(ctx, system, input) })
+	return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
+		return w.a.Writer.Write(ctx, bound, system, input)
+	})
 }
 
-var errNoWriter = &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
+var (
+	errNoWriter = &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
+	errNoBound  = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server charged a prose call and sent no bound"}
+)
 
-func (w *Work) checked(ctx context.Context, input string, write func(context.Context) (string, int, error)) (string, error) {
-	check := &grantCheck{w: w, request: w.request(agentwire.KindGrant)}
-	check.request.Projects = w.namedProjects(input)
-	if err := check.run(ctx); err != nil {
-		return "", err
+func (w *Work) checked(ctx context.Context, input string, write func(context.Context, going.Bound) (changeplan.Written, error)) (string, error) {
+	projects := w.namedProjects(input)
+	charge := w.request(agentwire.KindGrant)
+	charge.Prose, charge.Projects = true, projects
+	answer, refusal := w.call(ctx, charge)
+	switch {
+	case refusal != nil:
+		return "", refusal
+	case answer.Bound == nil:
+		return "", errNoBound
 	}
-	written, tokens, err := write(agentloop.WithGate(ctx, check.run))
-	w.tokens += tokens
+	check := &grantCheck{w: w, request: w.request(agentwire.KindGrant)}
+	check.request.Projects = projects
+	started := w.a.now()
+	written, err := write(agentloop.WithGate(ctx, check.run), going.Bound{OutputTokens: answer.Bound.OutputTokens, Effort: answer.Bound.Effort})
+	w.pace.Add(int64(written.Paced))
+	w.model.Add(max(int64(w.a.now().Sub(started)-written.Paced), 0))
+	w.tokens.Add(int64(written.Tokens))
 	if refusal := check.refused(); refusal != nil {
 		return "", refusal
 	}
-	return written, err
+	return written.Words, err
 }
 
 type grantCheck struct {

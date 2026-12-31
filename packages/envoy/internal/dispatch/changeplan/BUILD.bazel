@@ -45,10 +45,12 @@ go_test(
         "session_test.go",
         "turns_test.go",
         "wants_test.go",
+        "writer_test.go",
     ],
     embed = [":changeplan"],
     deps = [
         "//packages/envoy/agentloop",
+        "//packages/envoy/agentloop/protocols",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
         "//packages/envoy/internal/dispatch/goingapi",

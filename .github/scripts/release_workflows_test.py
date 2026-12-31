@@ -287,14 +287,6 @@ program=${0##*/}
 if [ -n "${DEPLOY_KEY+x}" ] && [ "$program ${1:-}" != 'release-push.sh push-pin' ]; then event exposed "$program"; exit 1; fi
 case $program in
   release-plan.sh)
-    if [ "$1" = --previous-only ]; then
-      while IFS='|' read -r prefix version previous rest; do
-        [ "$prefix" = "$2" ] || continue
-        printf '%s\n' "$previous"
-        exit 0
-      done <<< "$FIXTURE_PLANS"
-      exit 1
-    fi
     printf '%q ' "$@" >> "$EVENTS.plans"; printf '\n' >> "$EVENTS.plans"
     if [ "${REAL_PLAN:-false}" = true ] && [ "$1" = pi-envoy-v ]; then
       exec "$REAL_SCRIPTS/release-plan.sh" "$@"
@@ -306,6 +298,15 @@ case $program in
       printf 'skip=%s\nsuperseded=%s\nversion=%s\nprevious=%s\nnotes=%s\n' "$skip" "$superseded" "$version" "$previous" "$notes"
       [ -z "$version" ] || printf 'tag=%s%s\n' "$prefix" "$version"
       case " $* " in *' --npm '*) printf 'resolved_version=%s\n' "$resolved" ;; esac
+      exit 0
+    done <<< "$FIXTURE_PLANS"
+    exit 1 ;;
+  release-rollback-target.sh)
+    event rollback-target "$1" "$(<.fixture-revision)" "$(<"$2/.fixture-revision")" "${3:-}"
+    while IFS='|' read -r prefix version previous rest; do
+      [ "$prefix" = "$1" ] || continue
+      target=${3#"$1"}
+      printf 'version=%s\n' "${target:-$previous}" >> "$GITHUB_OUTPUT"
       exit 0
     done <<< "$FIXTURE_PLANS"
     exit 1 ;;
@@ -586,7 +587,7 @@ class ReleaseFixtures:
             "plan", "create", "publish-npm", "push", "build-legion", "smoke-legion", "pi-envoy-version",
             "pi-legion-version", "claude-envoy-version", "claude-envoy-check-packed", "codex-envoy-check-packed",
             "build-agent-secrets", "build-envoy-infra", "smoke-envoy-infra", "publish-index", "registry-image", "npm-package-exists", "pi-dispatch-manifest",
-            "check-daemon-rollback",
+            "check-daemon-rollback", "rollback-target",
         )] + [scripts / "repo-paths.sh", scripts / "check-loadtest-image.sh", provider / "build.sh", dist_archive] + [
             self.seed / "bin" / name for name in ("go", "docker", "skopeo", "gh", "npm", "bazel")
         ]:
@@ -759,7 +760,7 @@ class WorkflowRun:
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
                  on_before_job=None, on_after_job=None, on_before_step=None, versions=None, source_commit="",
-                 judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False):
+                 judge_failure="", unnoted=(), workflow_ref="", rollback_refused=False, rollback_target=""):
         self.name, self.world = name, world
         self.sha = sha or world.source_sha
         self.failures = set(failures)
@@ -767,7 +768,7 @@ class WorkflowRun:
         self.event, self.ref, self.cancel_after, self.cancelled = event, ref, cancel_after, False
         self.on_before_job, self.on_after_job = on_before_job or {}, on_after_job or {}
         self.on_before_step = on_before_step or {}
-        self.inputs = {"source_commit": source_commit, "request_id": ""} if event == "workflow_dispatch" else {}
+        self.inputs = {"source_commit": source_commit, "request_id": "", "rollback_target": rollback_target} if event == "workflow_dispatch" else {}
         self.root = world.root / f"run-{name}"
         self.root.mkdir()
         self.events, self.planned = self.root / "events", self.root / "events.plans"
@@ -1094,7 +1095,7 @@ class WorkflowRun:
             self.record("contract-stamp", job_id)
             return True, {"stamp": "v1:fixture"}
         elif "run" in step and (kind != "build" or re.search(
-            r"scripts/(release-(plan|build|smoke|check-daemon-rollback|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
+            r"scripts/(release-(plan|build|smoke|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|pi-dispatch-manifest\.sh)|repo-paths|check-loadtest-image)"
             r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|\bgh\b", step["run"]
         )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
@@ -1369,10 +1370,19 @@ fi
     for branch, title in (("Main", f"Test images · {sha}"), ("main", "Test images · latest")):
         assert run(source, BUILD_BRANCH=branch, BUILD_TITLE=title).returncode != 0
         assert not output.exists() and not calls.exists()
-    result = run(source, BUILD_BRANCH="main", BUILD_TITLE=f"Test images · {sha} · request")
-    assert result.returncode == 0, result
-    selected = output.read_text().strip().removeprefix("commit=")
-    assert selected == sha, selected
+    run_name = yaml.safe_load((workflows / "release.yaml").read_text())["run-name"]
+    for request, target, named in (("request", "", ""), ("", "legion-v1.2.3", "legion-v1.2.3"),
+                                   ("request", "legion-v1.2.3", "legion-v1.2.3"), ("", "legion-v1.2.3`", "")):
+        output.unlink(missing_ok=True)
+        summary.unlink(missing_ok=True)
+        title = rendered(run_name, {"github": {"event_name": "workflow_dispatch"}, "inputs": {
+            "source_commit": sha, "request_id": request, "rollback_target": target}})
+        assert request in title and target in title, title
+        result = run(source, BUILD_BRANCH="main", BUILD_TITLE=title)
+        assert result.returncode == 0, result
+        selected = output.read_text().strip().removeprefix("commit=")
+        assert selected == sha, selected
+        assert re.findall(r"rollback check ran against `([^`]+)`", summary.read_text()) == [named][:bool(named)], summary.read_text()
 
     def recipe_requirements(commit, **overrides):
         output.unlink(missing_ok=True)
@@ -1764,11 +1774,17 @@ def check_listener_smoke_source(workflows, work):
     go = commands / "go"
     go.write_text('#!/bin/sh\nprintf "%s\\n" "$GITHUB_SHA" "$*"\n')
     go.chmod(0o755)
+    source = work / "listener-source" / test["working-directory"]
+    (source / "scripts").mkdir(parents=True)
+    stamp = source / "scripts/nats-server-stamp.sh"
+    stamp.write_text("#!/bin/sh\necho -stamp-of-the-selected-tree\n")
+    stamp.chmod(0o755)
     selected, event = "7" * 40, "8" * 40
-    result = subprocess.run(["bash", "-e", "-c", test["run"]], capture_output=True, text=True, check=True,
+    result = subprocess.run(["bash", "-e", "-c", test["run"]], cwd=source, capture_output=True, text=True, check=True,
                             env=dict(os.environ, RELEASE_SHA=selected, GITHUB_SHA=event,
                                      PATH=f"{commands}:{os.environ['PATH']}"))
-    assert result.stdout.splitlines() == [selected, "test -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
+    assert result.stdout.splitlines() == [
+        selected, "test -stamp-of-the-selected-tree -tags smoke,testhooks -v -timeout 5m ./internal/smoke/"], result
 
 
 class ReleaseWorkflowTestCase(unittest.TestCase):

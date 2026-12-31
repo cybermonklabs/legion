@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 import { whoAmIQuery } from "../../../api/queries";
 import { askOpenRun } from "../open-ask";
 import { panelRun, subscribePanel } from "../panel/panel-store";
+import { usePanelCovers } from "../panel/side-panel-loader";
 import { choicesFit, type Ticks } from "../plan-card/plan-review";
 import type { ChangePlan, ChangeRun } from "../plan-card/run-api";
 import { runEnded } from "../plan-card/run-api";
@@ -43,6 +44,7 @@ export function GoingOnPage({
   const mine = login === undefined ? undefined : kept.find((run) => run.login === login);
   const id = mine?.id;
   const atSide = useSyncExternalStore(subscribePanel, panelRun);
+  const covered = usePanelCovers();
   const hidden =
     barOpen ||
     (id !== undefined && atSide !== undefined && (atSide.id === id || atSide.earlier.includes(id)));
@@ -70,7 +72,7 @@ export function GoingOnPage({
     });
   }, [drawn, inReview, named, pathname]);
   const drewThis = named !== undefined && drewHere?.named === named && drewHere.path === pathname;
-  if (hidden || id === undefined || run === undefined) return null;
+  if (hidden || covered || id === undefined || run === undefined) return null;
   if (plan !== undefined && drewThis && BAR_PHASES[live.phase] === true) {
     return (
       <PagePlanBar

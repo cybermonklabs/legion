@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -152,6 +153,13 @@ func documentsTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/asks", Status: http.StatusCreated,
 			Setup:   onProjectDocument(nil, map[string]any{"question": "Does the tour ask on a document?"}),
+			Missing: documentMissing,
+		},
+		{
+			Method: http.MethodPost, Pattern: "/artifacts/{id}/block-edits", Status: http.StatusOK,
+			Setup: onSpec(nil, func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) any {
+				return BlockEditBody(t, tour.Handler, issue.Document, "A passage the tour writes over.")
+			}),
 			Missing: documentMissing,
 		},
 		{
@@ -458,6 +466,27 @@ func (tour *RouteTour) FirstBlock(t *testing.T, document string) string {
 		t.Fatalf("the document %s holds no block", document)
 	}
 	return blocks[0].ID
+}
+
+// BlockEditBody answers the body of POST /api/v2/artifacts/{id}/block-edits that puts markdown in
+// place of the document's last paragraph, at the version the document stands at.
+func BlockEditBody(t *testing.T, handler http.Handler, document, markdown string) map[string]any {
+	t.Helper()
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, "alice")
+	apitest.RequireTaken(t, "read the version of the document to edit", read, http.StatusOK)
+	version := apitest.DecodeBody[core.ArtifactV2ForTest](t, read).LatestVersion
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/blocks", nil, "alice")
+	apitest.RequireTaken(t, "read the blocks of the document to edit", listed, http.StatusOK)
+	var paragraph string
+	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, listed) {
+		if block.Type == "paragraph" {
+			paragraph = block.ID
+		}
+	}
+	if version == nil || paragraph == "" {
+		t.Fatalf("the document %s has no version or no paragraph to edit: %s", document, listed.Body)
+	}
+	return map[string]any{"version": *version, "edits": []map[string]string{{"block": paragraph, "markdown": markdown}}}
 }
 
 func (tour *RouteTour) SubscribeToDocument(t *testing.T, document string) string {

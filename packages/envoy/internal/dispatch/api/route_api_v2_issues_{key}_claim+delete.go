@@ -22,6 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.ClaimAnswer{}, Refusals: v2ClaimRefusals},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: claimCycleRefusals(),
+		Refusals:    claimCycleRefusals(),
+		RefusalForm: core.RefusalProblem,
 	}
 })

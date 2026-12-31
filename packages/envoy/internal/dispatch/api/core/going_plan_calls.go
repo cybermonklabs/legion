@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -46,7 +47,7 @@ func goingCallRequestKey(run string, plan int, row goingplan.Row) string {
 	return fmt.Sprintf("going.%s.%d.%d.%s", run, plan, row.Number, hex.EncodeToString(digest[:8]))
 }
 
-func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, time.Duration) {
+func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, apicode.Code, time.Duration) {
 	ctx = context.WithValue(ctx, goingCallKey{}, true)
 	header := http.Header{}
 	if call.Keyed {
@@ -55,24 +56,25 @@ func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call
 	return s.sendGoingWrite(ctx, caller, call, header)
 }
 
-func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, error) {
+func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, apicode.Code, error) {
 	for {
-		answer, busy := s.ServeGoingCall(ctx, caller, call, key)
+		answer, code, busy := s.ServeGoingCall(ctx, caller, call, key)
 		if busy == 0 {
-			return answer, nil
+			return answer, code, nil
 		}
 		if err := s.Clock().Sleep(ctx, busy); err != nil {
-			return answer, err
+			return answer, code, err
 		}
 	}
 }
 
-func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, time.Duration) {
+func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, apicode.Code, time.Duration) {
 	ctx = withGoingCaller(context.WithValue(ctx, RequestViewerKey{}, nil), caller)
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.GoingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
-		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, 0
+		var none apicode.Code
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, none, 0
 	}
 	for name, values := range header {
 		r.Header[name] = values
@@ -86,11 +88,11 @@ func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
 	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
-	if answer.Status != http.StatusTooManyRequests || GoingAnswerCode(answer) != apicode.EditQueueFull.Name() {
-		return answer, 0
+	if answer.Status != http.StatusTooManyRequests || out.code != apicode.EditQueueFull {
+		return answer, out.code, 0
 	}
 	seconds, _ := strconv.Atoi(out.header.Get("Retry-After"))
-	return answer, time.Duration(max(seconds, 1)) * time.Second
+	return answer, out.code, time.Duration(max(seconds, 1)) * time.Second
 }
 
 func (a *AgentListener) carryOutCall(
@@ -103,33 +105,32 @@ func (a *AgentListener) carryOutCall(
 	call goingplan.Call,
 	lookups goingplan.Lookups,
 	busy *time.Duration,
-) (agentwire.CallAnswer, *agentwire.Error) {
+) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	landing := goingplan.Landing{Plan: plan, Row: row.Number, Step: request.Step, Call: request.Call}
 	if !call.Keyed {
 		if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.MarkSent); err != nil {
-			return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+			return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
-	answer, wait := a.S.ServeGoingCall(ctx, caller, call, goingCallRequestKey(request.Run, plan, row))
+	answer, code, wait := a.S.ServeGoingCall(ctx, caller, call, goingCallRequestKey(request.Run, plan, row))
 	if wait > 0 && !a.Plans {
 		if !call.Keyed {
 			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
-				return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 			}
 		}
 		*busy = wait
 		return none, nil
 	}
-	code := GoingAnswerCode(answer)
-	named := code != "" && code != apicode.InternalError.Name()
-	retry := func(agentCode, message string) (agentwire.CallAnswer, *agentwire.Error) {
+	named := !code.IsZero() && code != apicode.InternalError
+	retry := func(agentCode apicode.Code, message string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 		if !call.Keyed {
 			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
-				return none, goingWorkerError(agentwire.CallCall, request.Run, err)
+				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 			}
 		}
-		return none, &agentwire.Error{Code: agentCode, Message: message, Reason: code}
+		return none, apirefusal.AgentError(agentCode, message, code.Name())
 	}
 	switch {
 	case answer.Status >= 200 && answer.Status < 300:
@@ -140,44 +141,44 @@ func (a *AgentListener) carryOutCall(
 		}
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
-	case code == contracts.IdempotencyKeyCommitted || code == contracts.IdempotencyAnswerNotKept:
+	case code == apicode.KeyCommitted || code == apicode.AnswerNotKept:
 		landing.Answer = goingCallAnswer(http.StatusOK, nil)
 		return a.keepCallLanding(ctx, request, landing, "done")
-	case code == contracts.IdempotencyKeyInFlight && try.final:
+	case code == apicode.KeyInFlight && try.final:
 		return a.finishUnknownCall(ctx, request, landing)
-	case code == apicode.SigninUnavailable.Name():
-		return retry(agentwire.CodeSignInUnavailable, GoingAnswerMessage(answer))
-	case !try.final && (code == contracts.IdempotencyKeyInFlight || named && (answer.Status >= 500 || GoingPassingCodes[code])):
-		return retry(agentwire.CodeCallFailed, GoingAnswerMessage(answer))
+	case code == apicode.SigninUnavailable:
+		return retry(apicode.AgentSignInUnavailable, GoingAnswerMessage(answer))
+	case !try.final && (code == apicode.KeyInFlight || named && (answer.Status >= 500 || GoingPassingCodes[code])):
+		return retry(apicode.AgentCallFailed, GoingAnswerMessage(answer))
 	case !named && answer.Status >= 500 && !call.Keyed:
 		return a.finishUnknownCall(ctx, request, landing)
 	case !named && answer.Status >= 500 && !try.final:
-		return retry(agentwire.CodeCallFailed, "the canonical route did not record the row's outcome")
+		return retry(apicode.AgentCallFailed, "the canonical route did not record the row's outcome")
 	}
 	told := GoingAnswerMessage(answer)
-	if call.IfMatch != "" && code == apicode.PreconditionFailed.Name() {
+	if call.IfMatch != "" && code == apicode.PreconditionFailed {
 		told = goingRowMovedWords
 	}
 	if !named && answer.Status >= 500 {
-		code, told = apicode.InternalError.Name(), goingRowUnwrittenWords
-		if try.named != nil {
-			code, told = try.named.Reason, try.named.Message
-		}
+		code, told = try.refusal()
 	}
-	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: goingRowRefusal(code, told), ContentType: "application/json"}
+	if code.IsZero() {
+		code = apicode.AgentCallFailed
+	}
+	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
 	return a.keepCallLanding(ctx, request, landing, "failed")
 }
 
-func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	landing.Answer = agentwire.CallAnswer{Status: http.StatusAccepted, ContentType: "application/json",
-		Body: goingRowRefusal(agentwire.CodeCallUnknown, goingRowUnknownWords)}
+		Body: apirefusal.AgentBody(apicode.AgentCallUnknown, goingRowUnknownWords)}
 	return a.keepCallLanding(ctx, request, landing, "unknown")
 }
 
-func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *agentwire.Error) {
+func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	kept, err := a.finishGoingCall(ctx, request, landing, state)
 	if err != nil {
-		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+		return agentwire.CallAnswer{}, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	return kept, nil
 }

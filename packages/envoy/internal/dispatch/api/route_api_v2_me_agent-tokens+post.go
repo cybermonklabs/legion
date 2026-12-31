@@ -39,8 +39,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, tokenScopesInvalidRefusal, tokenProjectsRefusal, tokenProjectsMissing,
 			{Condition: apicode.AgentTokenNameBlank, Code: apicode.AgentTokenInput},
+			{Condition: apicode.TokenScopeNotHeld, Code: apicode.OAuthScopeRequired},
 			{Condition: apicode.AgentTokenExpiryOutOfBounds, Code: apicode.AgentTokenInput},
 		},
-		Going: goingapi.Declared{Own: goingapi.OwnAccess},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
+		RefusalForm: core.RefusalProblem,
 	}
 })

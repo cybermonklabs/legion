@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -551,12 +552,12 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
 	})
-	options := []githubapp.Option{githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+	options := []githubapp.Option{githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rateLedger {
 		options = append(options, githubapp.WithLimits(ratelimit.New(pool)))
 	}
 	if rateClock != nil {
-		options = append(options, githubapp.WithRateLimitClock(rateClock))
+		options = append(options, githubapptest.WithRateLimitClock(rateClock))
 	}
 	client := newAppClient(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, req *http.Request) {

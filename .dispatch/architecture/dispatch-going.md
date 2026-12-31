@@ -3,6 +3,7 @@ title: Dispatch Going answers
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-documents: build
   dispatch-graph: build
   dispatch-issues: build

@@ -574,7 +574,7 @@ func TestBacklogStopATodoClearsOnlyAStopItsWriterMayClear(t *testing.T) {
 				records: record.NewStore(), log: quietLogger()}
 			queue := &taskIssueQueue{work: work}
 			hint := intake.IssueHint{Issue: tc.key, Kind: "issue.updated", Event: 401, Revision: 15, Lifecycle: true}
-			if _, err := queue.applyLifecycle(ctx, snapshot, hint); err != nil {
+			if _, err := queue.applyLifecycle(ctx, snapshot, hint, queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			var by, actor string

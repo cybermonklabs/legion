@@ -17,16 +17,6 @@ import (
 
 const ClosureSettingsForTest = closureSettings
 
-const CodeAskHoldsStateForTest = codeAskHoldsState
-
-const CodeInvalidPointerForTest = codeInvalidPointer
-
-const CodeNotProposedForTest = codeNotProposed
-
-const CodeSettleNotPermittedForTest = codeSettleNotPermitted
-
-const CodeStateNotWritableForTest = codeStateNotWritable
-
 var CommentEndsTheCutForTest = commentEndsTheCut
 
 var DrawExcerptCommentsForTest = drawExcerptComments

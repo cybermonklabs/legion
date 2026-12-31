@@ -171,6 +171,7 @@ const RULE_TOKENS: readonly TokenRow[] = [
   ["mark-insert", "var(--color-green-500)"],
   ["mark-delete", "var(--color-red-500)"],
   ["mark-delete-ink", "var(--color-slate-500)"],
+  ["disclosure", "light-dark(var(--color-slate-600), var(--color-slate-400))"],
 ];
 
 const TINT_CONSUMERS: readonly (readonly [
@@ -239,12 +240,6 @@ const TINT_CONSUMERS: readonly (readonly [
     "margin-shadow",
     "var(--color-margin-shadow)",
     () => readFileSync(join(WEB_SRC_ROOT, "features/margin/Margin.tsx"), "utf8"),
-  ],
-  [
-    "features/issue-page/IssueActionsMenu.tsx",
-    "menu-shadow",
-    "var(--color-menu-shadow)",
-    () => readFileSync(join(WEB_SRC_ROOT, "features/issue-page/IssueActionsMenu.tsx"), "utf8"),
   ],
   [
     "features/issue-page/contents-frame.tsx",
@@ -1067,7 +1062,7 @@ describe("the colour tokens of the web app's classes", () => {
   test("every script-read, tint, prose, and CSS-rule token matches styles.css light and dark declarations", () => {
     expect(
       [SCRIPT_READ_TOKENS, TINT_TOKENS, PROSE_TOKENS, RULE_TOKENS].map(({ length }) => length)
-    ).toEqual([6, 9, 12, 18]);
+    ).toEqual([6, 9, 12, 19]);
     const problems = [
       ...SCRIPT_READ_TOKENS.flatMap(([token, light, dark]) =>
         tokenProblems(token, "@theme static", light, dark)
@@ -1119,7 +1114,7 @@ describe("the colour tokens of the web app's classes", () => {
   });
 
   test("each tint consumer draws its assigned tint token", () => {
-    expect(TINT_CONSUMERS).toHaveLength(14);
+    expect(TINT_CONSUMERS).toHaveLength(13);
     const problems: string[] = [];
     for (const [consumer, token, mark, source] of TINT_CONSUMERS) {
       const text = typeof source === "string" ? source : stripComments(source(), consumer);

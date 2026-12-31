@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
@@ -89,10 +90,10 @@ func (w questionWork) Get(ctx context.Context, label, path string) (question.Rea
 	case ctx.Err() != nil:
 		return question.Read{}, ctx.Err()
 	case answer.Status == 0 || answer.Status >= http.StatusInternalServerError && answer.Status != http.StatusServiceUnavailable:
-		return w.ended(ctx, read, &agentwire.Error{Code: agentwire.CodeCallFailed,
+		return w.ended(ctx, read, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
 			Message: fmt.Sprintf("a read of the question answered status %d", answer.Status)})
 	case answer.Cut:
-		return w.ended(ctx, read, &agentwire.Error{Code: agentwire.CodeCallFailed,
+		return w.ended(ctx, read, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(),
 			Message: fmt.Sprintf("a read of the question answered more than %d bytes", agentwire.CallBodyLimit)})
 	}
 	read.answer = answer
@@ -145,12 +146,12 @@ func (w questionWork) Release(ctx context.Context, keep bool) error {
 }
 
 var outsideUnread = map[string]bool{
-	agentwire.CodeRepositoryUnmapped: true,
-	agentwire.CodeGitHubUnavailable:  true,
-	agentwire.CodeAddressRefused:     true,
-	agentwire.CodeWebFailed:          true,
-	agentwire.CodeSearchUnavailable:  true,
-	agentwire.CodeSearchFailed:       true,
+	apicode.AgentRepositoryUnmapped.FrameName(): true,
+	apicode.AgentGitHubUnavailable.FrameName():  true,
+	apicode.AgentAddressRefused.FrameName():     true,
+	apicode.AgentWebFailed.FrameName():          true,
+	apicode.AgentSearchUnavailable.FrameName():  true,
+	apicode.AgentSearchFailed.FrameName():       true,
 }
 
 func (w questionWork) Outside(ctx context.Context, label string, read question.OutsideRead) (question.Read, error) {
@@ -167,7 +168,7 @@ func (w questionWork) Outside(ctx context.Context, label string, read question.O
 		request.Query = read.Query
 		arguments = map[string]string{"query": read.Query}
 	default:
-		return question.Read{}, &agentwire.Error{Code: agentwire.CodeBadRequest, Message: fmt.Sprintf("%q is no read outside Dispatch", read.Kind)}
+		return question.Read{}, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read outside Dispatch", read.Kind)}
 	}
 	saved, err := json.Marshal(arguments)
 	if err != nil {
@@ -221,7 +222,7 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 func readArguments(path string) (json.RawMessage, error) {
 	asked, err := url.Parse(path)
 	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" {
-		return nil, &agentwire.Error{Code: agentwire.CodeBadRequest, Message: fmt.Sprintf("%q is no read of this server", path)}
+		return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
 	}
 	values := asked.Query()
 	arguments := map[string]any{}
@@ -229,7 +230,7 @@ func readArguments(path string) (json.RawMessage, error) {
 		if value := values.Get(name); value != "" {
 			number, err := strconv.Atoi(value)
 			if err != nil {
-				return nil, &agentwire.Error{Code: agentwire.CodeBadRequest, Message: fmt.Sprintf("the %s of %q is no number", name, path)}
+				return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("the %s of %q is no number", name, path)}
 			}
 			arguments[name] = number
 			values.Del(name)
@@ -242,7 +243,10 @@ func readArguments(path string) (json.RawMessage, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, input, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
+		return w.checked(ctx, input, func(ctx context.Context, bound going.Bound) (changeplan.Written, error) {
+			prosed, err := proser.Prose(ctx, bound, system, input, onText)
+			return changeplan.Written{Words: prosed.Words, Tokens: prosed.Tokens, Paced: prosed.Paced}, err
+		})
 	}
 	return w.Work.Write(ctx, system, input)
 }
@@ -256,7 +260,7 @@ func (w questionWork) Draw(ctx context.Context, block going.RunBlock) (going.Blo
 	request.Block = spec
 	answer, refusal := w.retried(ctx, request)
 	if refusal != nil {
-		if refusal.Code == agentwire.CodeBlockRefused {
+		if refusal.Code == apicode.AgentBlockRefused.FrameName() {
 			return going.BlockData{}, question.BlockRefusal{Reason: refusal.Message}
 		}
 		return going.BlockData{}, refusal

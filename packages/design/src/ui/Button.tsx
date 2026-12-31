@@ -1,5 +1,5 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
-import { buttonLook, isStandard, type StandardButtonVariant } from "./button-look";
+import { buttonLook, isStandard, PRESSABLE, type StandardButtonVariant } from "./button-look";
 import { CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
@@ -18,14 +18,14 @@ const COMPACT_SECONDARY =
 const SMALL_SECONDARY =
   "inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1.5 rounded-[7px] border px-2.5 text-xs leading-5 font-medium md:min-h-0 md:min-w-0 md:py-px border-border bg-surface text-text-muted aria-disabled:opacity-50";
 
-const TEXT_LINK = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none items-center justify-center whitespace-nowrap text-sm font-medium not-aria-disabled:hover:underline aria-disabled:cursor-default aria-disabled:opacity-60`;
+const TEXT_LINK = `${PRESSABLE} not-aria-disabled:hover:underline`;
 
 const TEXT_NAME = `${CONTROL_TARGET} flex min-w-0 flex-1 cursor-pointer items-center text-left aria-disabled:cursor-default aria-disabled:opacity-60`;
 
 const OWN_LOOK: Readonly<Record<OwnLookVariant | TextVariant, string>> = {
   "secondary-compact": COMPACT_SECONDARY,
   "secondary-small": SMALL_SECONDARY,
-  link: `${TEXT_LINK} text-primary dark:text-accent`,
+  link: `${TEXT_LINK} text-link`,
   "link-danger": `${TEXT_LINK} text-danger`,
   text: `${TEXT_NAME} text-sm font-medium text-text`,
   "text-muted": `${TEXT_NAME} text-sm font-medium text-text-muted`,
@@ -161,16 +161,20 @@ export function PressButton(all: PressButtonProps) {
   );
 }
 
-export type ButtonProps = PressProps & {
-  readonly children: string;
-  readonly enterKey?: boolean;
-} & (
+export type ButtonProps = PressProps & { readonly enterKey?: boolean } & (
     | {
+        readonly children: string;
         readonly variant?: StandardButtonVariant;
         readonly icon?: IconName;
         readonly wrap?: boolean;
       }
-    | { readonly variant: OwnLookVariant; readonly icon?: never }
+    | { readonly children: string; readonly variant: OwnLookVariant; readonly icon?: never }
+    | {
+        readonly "aria-label": string;
+        readonly children?: never;
+        readonly variant: OwnLookVariant;
+        readonly icon: IconName;
+      }
   );
 
 const ENTER_KEY_MARK = "M12.5 3.5v4a2 2 0 0 1-2 2H4M6.5 7 4 9.5 6.5 12";

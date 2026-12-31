@@ -33,7 +33,7 @@ func Run(ctx context.Context, req Request) (Result, error) {
 	c, err := newCaller(callSpec{
 		model: req.Model, system: req.System, history: req.History, input: req.Input,
 		noCache: req.NoCache, final: req.Final, outputTokens: req.Bounds.OutputTokens, time: req.Bounds.Time,
-		cacheSystem: req.CacheSystem, session: req.Session,
+		restarts: req.Bounds.Restarts, cacheSystem: req.CacheSystem, session: req.Session,
 		streamLimit: req.StreamLimit, replyLimit: req.ReplyLimit,
 		onText: req.OnText, onPartial: req.OnPartial, onStep: req.OnStep, onWait: req.OnWait,
 		log: req.Log, clock: req.Clock, base: req.base,
@@ -55,15 +55,19 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		opts = append(opts, aisdk.WithTools(set))
 	}
 
-	runCtx, cancel := c.clock.WithTimeout(ctx, req.Bounds.Time)
+	runCtx, cancel := c.bounded(ctx, req.Bounds)
 	defer cancel()
 	c.cancel = cancel
+	what := "run"
+	if req.Bounds.Restarts {
+		what = "wait for the next piece of a reply"
+	}
 	messages := c.messages
 	for {
 		stream := r.ask(runCtx, opts, messages)
 		result := r.result()
 		r.native(result.Steps)
-		end, err := c.ended(ctx, runCtx, stream, len(result.Steps) > r.before, "run", req.Bounds.Time)
+		end, err := c.ended(ctx, runCtx, stream, len(result.Steps) > r.before, what, req.Bounds.Time)
 		result.Fault, result.Detail, result.Status, result.RetryAfter = end.fault, end.detail, end.status, end.retryAfter
 		if err != nil {
 			return result, err
@@ -71,16 +75,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		if end.fault == "" {
 			r.finish(&result, stream)
 		}
-		cutAgain, outOfForm := r.callAgain(runCtx, result), r.outOfForm(runCtx, result)
-		if cutAgain || outOfForm {
+		if r.outOfForm(runCtx, result) {
 			produced := stream.ResponseMessages()
 			messages = slices.Concat(messages, produced[:len(produced)-len(stream.Response().Messages)])
 			r.dropped()
-			if outOfForm {
-				r.bound = r.before + 1
-			} else {
-				r.cut++
-			}
+			r.bound = r.before + 1
 			continue
 		}
 		refusal, again := r.refusal(runCtx, result)
@@ -101,11 +100,6 @@ func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []pro
 	return stream
 }
 
-func (r *run) callAgain(ctx context.Context, result Result) bool {
-	return result.Fault == FaultLength && r.cut < r.req.CallAgainWhenCut &&
-		len(result.Steps) < r.bound && ctx.Err() == nil
-}
-
 func (r *run) outOfForm(ctx context.Context, result Result) bool {
 	return result.Fault == FaultMalformed && anthropicKind(r.kind) && len(r.req.Tools) > 0 &&
 		len(result.Steps) < r.bound && ctx.Err() == nil
@@ -122,9 +116,6 @@ func (r *run) askedAgain(refusal string) {
 func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
-	if len(r.steps)-r.before > 1 {
-		r.required, r.oneOf = nil, ""
-	}
 	r.before = len(r.steps)
 	r.mu.Unlock()
 }
@@ -218,6 +209,7 @@ type callSpec struct {
 	final          json.RawMessage
 	outputTokens   int
 	time           time.Duration
+	restarts       bool
 	streamLimit    int64
 	replyLimit     int
 	onText         func(delta string) error
@@ -258,6 +250,8 @@ type caller struct {
 
 	replied        int
 	replyOverLimit atomic.Bool
+	heard          atomic.Int64
+	born           time.Time
 }
 
 func newCaller(spec callSpec) (*caller, error) {
@@ -320,10 +314,14 @@ func newCaller(spec callSpec) (*caller, error) {
 	blocks := spec.blocks && anthropicKind(kind)
 	c := &caller{
 		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
-		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
+		transport: transport, model: model, messages: messages, history: len(history), clock: clk, born: clk.Now(),
 		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
+	}
+	if spec.restarts {
+		transport.end = func() time.Time { return c.quietEnd(spec.time) }
+		transport.attempted = c.heardFrom
 	}
 	if spec.onWait != nil {
 		transport.onWait = func(until time.Time) {
@@ -365,10 +363,10 @@ type run struct {
 	*caller
 	req Request
 
-	before, asked, cut, bound int
-	required                  []string
-	oneOf                     string
-	unforced                  bool
+	before, asked, bound int
+	required             []string
+	oneOf                string
+	unforced             bool
 
 	order callOrder
 
@@ -408,6 +406,7 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 		}
 	}()
 	for part := range stream.FullStream() {
+		c.heardFrom()
 		switch part := part.(type) {
 		case aisdk.StreamStartStep:
 			var call rawCall
@@ -431,6 +430,38 @@ func (c *caller) drain(stream *aisdk.StreamTextResult) {
 		}
 	}
 	<-partials
+}
+
+func (c *caller) bounded(ctx context.Context, bounds Bounds) (context.Context, context.CancelFunc) {
+	if !bounds.Restarts {
+		return c.clock.WithTimeout(ctx, bounds.Time)
+	}
+	quiet, cancel := context.WithCancelCause(ctx)
+	c.heardFrom()
+	go func() {
+		wait := bounds.Time
+		for {
+			select {
+			case <-quiet.Done():
+				return
+			case <-c.clock.After(wait):
+			}
+			wait = c.quietEnd(bounds.Time).Sub(c.clock.Now())
+			if wait <= 0 {
+				cancel(context.DeadlineExceeded)
+				return
+			}
+		}
+	}()
+	return quiet, func() { cancel(context.Canceled) }
+}
+
+func (c *caller) heardFrom() {
+	c.heard.Store(int64(c.clock.Now().Sub(c.born)))
+}
+
+func (c *caller) quietEnd(bound time.Duration) time.Time {
+	return c.born.Add(time.Duration(c.heard.Load()) + bound)
 }
 
 func (c *caller) reply(bytes int) {
@@ -512,6 +543,7 @@ func (c *caller) failure() error {
 }
 
 func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResult, error) {
+	r.heardFrom()
 	r.order.forget()
 	if r.final != nil {
 		r.final.begin(r.before + state.StepNumber)
@@ -544,9 +576,6 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		}
 		markCache(messages, len(messages)-1)
 		result.Messages = messages
-	}
-	if last && r.req.LastCall != "" {
-		result.Messages = slices.Concat(messages, []provider.Message{provider.UserText(r.req.LastCall)})
 	}
 	return result, nil
 }
@@ -638,7 +667,7 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 	case end.fault == FaultTooLarge:
 	case ctx.Err() != nil:
 		return end, fmt.Errorf("agentloop: %w", ctx.Err())
-	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
+	case errors.Is(context.Cause(callCtx), context.DeadlineExceeded):
 		end.fault, end.detail = FaultTime, fmt.Sprintf("the %s went past %s", what, bound)
 	case c.transport.contentFiltered() && (stream.Err() != nil || !replied):
 		end.fault, end.status = FaultContentFilter, c.transport.failedStatus()

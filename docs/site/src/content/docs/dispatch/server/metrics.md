@@ -20,6 +20,8 @@ The GitHub rate reading and the event log write to standard error by themselves,
 Dispatch's request, committed-event, room-sync and room-bus counters count each process's own work and restart with that process.
 For a deployment-wide counter rate, take each process's rate before summing, so a restart is handled before the values are combined.
 Room and socket gauges describe each process alone.
+`envoy_dispatch_room_bus_sends_total{kind,result}` counts messages taken off the room bus's sending queue, with `result` set to `sent` or `failed`.
+`envoy_dispatch_room_bus_drops_total{kind}` counts room messages dropped at a queue or subscription bound, and messages the room bus refuses.
 `envoy_dispatch_horizon_lag_seconds` comes from a process with the `api` or `worker` role, the roles that read the event log up to its horizon.
 Each of them observes the log every 5 seconds for it, and an observation takes one transaction id: up to 17,280 a day for each process from these observations alone.
 The observations that live readers ask for take more, and so does each write of the stored horizon, at most one a second for each process that stores it.
@@ -73,6 +75,10 @@ A delivery and an expired copy can outlast their event and count from their own 
 The delivery of a message deleted while in back-off counts until its next try.
 The process that holds the publisher hold alone serves it, and reads it every 5 s beside its sends, so a send that waits for its answer does not stop it.
 It has no sample before its first read ends, when its last read failed, or once that read is more than 30 s old.
+
+`envoy_dispatch_going_runs{state}` counts the database's command-bar runs as `working`, `queued`, and `waiting` for their person.
+Each scrape counts them in one statement of at most 2 s, and a scrape whose statement fails or does not answer in time logs a warning and has no sample.
+Every process shows the same counts, the database's, so do not add them across replicas.
 
 ### Relation-size freshness
 
@@ -139,3 +145,12 @@ It includes time waiting in the stream and the intake's work before that commit,
 A write that rolls back, a head older than the stored one, a repair's answer and a replayed message add no sample, and neither does a message with no stream timestamp.
 The stream's clock and the Dispatch process's clock must agree.
 Both histograms clamp a negative duration to zero, so clock skew can hide or inflate latency.
+
+### GitHub events that were not applied
+
+[`envoy_dispatch_delivery_unapplied_total`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go) counts the parts of GitHub's events that Dispatch did not apply as they came.
+Its label `part` names the part: `envelope`, `pull_request`, `push`, `checks`, `deploy_run`, `merge_window`, `merge_group` or `authority`.
+Its label `outcome` says what became of the part: `kept` (the database holds what the repeated work needs), `gave_up` (never applied) or `too_old` (kept until it was too old, and never applied).
+[The rule of the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) decides between `kept` and `gave_up`.
+Each `gave_up` is a lost fact, and an ERROR line `dispatch delivery: gave up a part of a GitHub event` names its event and its error.
+Each `too_old` is a lost fact too, and the ERROR line `dispatch delivery: owed envelope expired with its work still owed` names it.

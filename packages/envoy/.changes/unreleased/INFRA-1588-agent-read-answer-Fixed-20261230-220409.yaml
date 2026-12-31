@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Command bar: an answered read of the agent no longer stays in memory. An idle database connection keeps the context of its last statement, and that context reached the whole answer of the read that ran it, up to 1 MiB for each connection.'
+time: 2026-12-30T22:04:09.000000Z
+custom:
+  Issue: INFRA-1588

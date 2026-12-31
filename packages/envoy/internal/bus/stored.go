@@ -239,10 +239,13 @@ type leaderStreamInfo struct {
 	Config struct {
 		Replicas int `json:"num_replicas"`
 	} `json:"config"`
-	State struct {
-		LastSeq  uint64            `json:"last_seq"`
-		LastTime time.Time         `json:"last_ts"`
-		Subjects map[string]uint64 `json:"subjects"`
+	State *struct {
+		FirstSeq   uint64            `json:"first_seq"`
+		LastSeq    uint64            `json:"last_seq"`
+		LastTime   time.Time         `json:"last_ts"`
+		NumDeleted uint64            `json:"num_deleted"`
+		Deleted    []uint64          `json:"deleted"`
+		Subjects   map[string]uint64 `json:"subjects"`
 	} `json:"state"`
 	Cluster *jetstream.ClusterInfo `json:"cluster"`
 	Error   *nats.APIError         `json:"error"`
@@ -285,6 +288,9 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
+	if info.State == nil {
+		return leaderStreamInfo{}, fmt.Errorf("bus: %s of %s holds no state", what, Stream)
+	}
 	return info, nil
 }
 
@@ -318,8 +324,11 @@ func (c *Client) unreadableSubject(ctx context.Context, asked storedRead, newest
 		attrs = append(attrs, storedSubjectOwner(asked.subject)...)
 	}
 	attrs = append(attrs, slog.String("read", asked.read))
-	if asked.read == "next" {
+	switch asked.read {
+	case "next":
 		attrs = append(attrs, slog.Uint64("from_sequence", asked.from))
+	case "sequence":
+		attrs = append(attrs, slog.Uint64("sequence", asked.from))
 	}
 	if newest != 0 {
 		attrs = append(attrs, slog.Uint64("newest_sequence", newest))
@@ -410,15 +419,79 @@ func cutLast(subject string) (before, after string, found bool) {
 	return subject[:i], subject[i+1:], true
 }
 
+const listedDeletedMax = 100_000
+
+// StoredMessageAt reads the message at stream sequence seq by that sequence alone, so the server
+// opens the one storage block that covers it and never searches the stream for a subject. subject
+// is the one the caller expects there. It names the read in the report of an unreadable message and
+// is not compared with the answer's: the caller judges a message on another subject.
+//
+// The server gives one answer for a message it removed and for one it holds and cannot read, so a
+// miss is judged by the leader's own state. It is nats.ErrMsgNotFound where seq lies outside the
+// stream or the leader lists it among the messages removed from inside it. Every other miss is read
+// once more and then answers ErrUnreadableSubject.
+//
+// The server's removal by age passes over a message that it cannot read. That one stays the stream's
+// first, and those that leave after it count as removed from inside the stream. The server lists them
+// all, however many they are, so with more than listedDeletedMax of them this read asks for no list. It
+// then takes a seq below the first message that the server can read as removed, unless it is the
+// stream's first. That is wrong for the other damaged messages at the start of the stream, which the
+// server still holds. Any other miss then answers ErrUnreadableSubject, until the first readable
+// message passes it.
+func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
+	for reread := false; ; reread = true {
+		stored, err := c.storedMessage(ctx, struct {
+			Seq uint64 `json:"seq"`
+		}{Seq: seq}, leaderReadTry)
+		switch {
+		case err == nil && stored.Sequence != seq:
+			return StoredMessage{}, fmt.Errorf("bus: the stored-message answer from %s for sequence %d names sequence %d", Stream, seq, stored.Sequence)
+		case !errors.Is(err, nats.ErrMsgNotFound):
+			return stored, err
+		}
+		held, stateErr := c.holdsSequence(ctx, seq)
+		switch {
+		case stateErr != nil:
+			return StoredMessage{}, stateErr
+		case !held:
+			return StoredMessage{}, err
+		case reread:
+			return StoredMessage{}, fmt.Errorf("bus: read sequence %d: %w", seq, c.unreadableSubject(ctx, storedRead{subject: subject, read: "sequence", from: seq}, 0))
+		}
+	}
+}
+
+func (c *Client) holdsSequence(ctx context.Context, seq uint64) (bool, error) {
+	type stateRequest struct {
+		Deleted bool `json:"deleted_details"`
+	}
+	info, err := c.leaderStreamInfo(ctx, "state info", stateRequest{})
+	if err != nil {
+		return false, err
+	}
+	inside := func() bool { return seq >= info.State.FirstSeq && seq <= info.State.LastSeq }
+	switch {
+	case !inside() || info.State.NumDeleted == 0 || seq == info.State.FirstSeq:
+		return inside(), nil
+	case info.State.NumDeleted > listedDeletedMax:
+		first, err := c.NextStoredMessage(ctx, ">", 1)
+		return err == nil && first.Sequence <= seq, err
+	}
+	if info, err = c.leaderStreamInfo(ctx, "state info", stateRequest{Deleted: true}); err != nil {
+		return false, err
+	}
+	return inside() && !slices.Contains(info.State.Deleted, seq), nil
+}
+
 // StoredReadsAtOnce is how many reads by number a client has open on the server at once, all its callers together, with
 // SessionReadFloorInTurn's reads of resume records among them.
 // The stream's leader answers them with one worker for each of its processors, five in production. The same workers
 // answer every other JetStream request, and status requests only once no other request waits, so four leave one free.
 // One place is one request on the server: a read is sent once, since the server can still work on a request whose
 // answer nobody waits for any more, and a second one would take a second worker.
-// ReadSequencePresence takes no place. Dispatch calls it too and never calls ResumeStoredReads, so one read without an
-// answer would hold all its later ones. StoredCopyAt takes none either: a request waits for it, so a read of others
-// that got no answer must not hold it, and it asks again each second.
+// ReadSequencePresence and StoredMessageAt take no place. Dispatch calls them too and never calls ResumeStoredReads, so
+// one read without an answer would hold all its later ones. StoredCopyAt takes none either: a request waits for it, so a
+// read of others that got no answer must not hold it, and it asks again each second.
 const StoredReadsAtOnce = 4
 
 // storedReadStep is the time from the start of one read by number to the start of the next, so a client starts at most
@@ -433,10 +506,10 @@ var (
 	ErrStoredReadsHeld = errors.New("bus: reads by number are held since one got no answer")
 )
 
-// StoredMessageAt reads the message at stream sequence seq from the stream's leader, by its number alone, so the
-// server searches nothing. nats.ErrMsgNotFound proves no more than StoredMessageExists's false does, and the other
-// errors are the same.
-func (c *Client) StoredMessageAt(ctx context.Context, seq uint64) (StoredMessage, error) {
+// StoredMessageAtInTurn reads the message at stream sequence seq from the stream's leader, by its number alone and in
+// its turn (StoredReadsAtOnce), so the server searches nothing. nats.ErrMsgNotFound proves no more than
+// StoredMessageExists's false does, and the other errors are the same.
+func (c *Client) StoredMessageAtInTurn(ctx context.Context, seq uint64) (StoredMessage, error) {
 	message, err := readStoredAt[storedAnswer](ctx, c, struct {
 		Seq uint64 `json:"seq"`
 	}{Seq: seq})

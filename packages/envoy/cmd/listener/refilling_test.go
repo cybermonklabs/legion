@@ -55,7 +55,7 @@ func assertListRefilling(t *testing.T, response *http.Response) {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
-	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling"}
+	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": listenerwire.CodeRefilling}
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("body %s, want %v", body, want)
 	}

@@ -36,8 +36,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Going: goingapi.Declared{LeftOut: "PUT /api/v2/comments/{id}/body makes the same edit over the body its editor read"},
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, commentMissingRefusal, core.AnchorDocumentMissingRefusal, core.NotAuthorRefusal, core.CommentInvalidRefusal, core.ValuePastBoundRefusal,
 			core.BodyDecisionBlockRefusal, core.PostDeletedRefusal, core.DocumentPastSizeBoundRefusal,
 		),
+		RefusalForm: core.RefusalProblem,
 	}
 })

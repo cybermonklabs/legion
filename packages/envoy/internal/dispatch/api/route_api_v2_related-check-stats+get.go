@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
+var relatedCheckStatsWindowRefusal = apicode.Refusal{Condition: apicode.RelatedCheckStatsWindowInvalid, Code: apicode.InvalidQuery}
+
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/related-check-stats", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
@@ -31,8 +33,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).getRelatedCheckStatsV2,
 		Resource: "related-check-stats", Kind: core.KindReportForAPI,
 		TimeFields: []string{"created_at"}, CrossProject: true,
-		Query:    relatedCheckStatsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: relatedCheckStatsV2{}},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.QueryProjectMalformedRefusal},
+		Query:       relatedCheckStatsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: relatedCheckStatsV2{}},
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, core.QueryProjectMalformedRefusal, relatedCheckStatsWindowRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -528,7 +528,7 @@ func TestIssueStateReasonReachesOnlyReadersOfTheIssueItWasGivenOn(t *testing.T) 
 func TestIssueStateWaitsForTheDependencyLockToUnlinkCloseReopenOrPark(t *testing.T) {
 	t.Parallel()
 	const free = "FREE"
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, free)
 	closed := rig.File(t, "Closed parent", "in_progress", "")
 	reopened := rig.File(t, "Closed child", "todo", closed)

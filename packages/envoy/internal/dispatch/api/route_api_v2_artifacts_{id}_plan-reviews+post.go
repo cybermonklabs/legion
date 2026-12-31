@@ -30,6 +30,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			{Condition: apicode.NotThePlan, Code: apicode.NotPlanDocument},
 		},
-		Going: goingapi.Declared{Own: goingapi.OwnApproval},
+		Going:       goingapi.Declared{Own: goingapi.OwnApproval},
+		RefusalForm: core.RefusalProblem,
 	}
 })

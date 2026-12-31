@@ -54,6 +54,7 @@ import {
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
 import { focusIsLoose } from "../../shell/roving";
+import { treeItemOf, useAddressActed, useAddressLanding } from "../address-landing";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -105,7 +106,6 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
-import { treeItemOf, useAddressActed, useAddressLanding } from "./address-landing";
 import { holdWhereItStands } from "./hold-where-it-stands";
 import { statementWordsAt } from "./pressed-words";
 import {

@@ -48,16 +48,26 @@ Summarizing indexes such as BRIN are exempt from that indexed-column restriction
 A comment or document meaning arm would have to scan its kind's vectors because no vector index that an arm may read holds either kind.
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 
+A search of the present finds an uploaded text file of an issue or a project by the words of the first 1 MiB of its latest version, and not by its name.
+No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
+
 **Rebuilding the search table.**
 
 Keep a Dispatch server with the `worker` role running while the queue worker rebuilds the rows.
 Run the following with `psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1`.
 The recipe disables this session's statement timeout so the whole-source insert is not cut short by the server role's 30-second default.
 It queues every current source item, including an item whose `search_items` row is missing, and every existing search row so the worker also removes rows whose source is gone.
+It leaves the uploaded text files to the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files), which queues them one at a time and pauses 30 s for each MiB of text, so that they do not hold up other search writes.
 The worker reads current source rows when it drains each batch; do not truncate `search_items`.
 
 ```sql
 set statement_timeout = 0;
+
+insert into file_text_search_owed (artifact_id)
+select artifact_id from file_text where state = 'text'
+on conflict (artifact_id) do nothing;
+
+select pg_notify('dispatch_events', '');
 
 insert into search_items_queue (kind, item_id)
 select 'issue', key from issues
@@ -70,15 +80,26 @@ select 'ask', id::text from asks
 union
 select 'message', id::text from messages where issue_key is not null
 union
-select kind, id from search_items;
+select s.kind, s.id from search_items s
+ where not exists (
+   select from file_text f
+    where f.artifact_id = case when s.kind = 'document' then s.id::uuid end and f.state = 'text');
 ```
 
 The rebuild runs in the worker's ordinary batches while searches remain available.
 Search can omit an item whose row is missing until its batch finishes.
 The new text of an edit can wait behind the rows queued before it.
 Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
+For a file, wait until `file_text_search_owed` is empty too, which takes days where thousands of files are stored; the newest file comes first.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
+
+The startup announcer queues each issue whose title holds a `/` and each document whose name or slug holds one, once, in the transaction it runs when every live server process serves one build (`startup.Deps.Agreed`), so the worker writes their names as `store.SearchNameWords` splits them now; no worker of a build that kept a `/` in a name word is left to write the old names again.
+A `release_pass_receipts` row under `search-names-split-at-slash` makes each later pass read one key.
+The requeue runs in a savepoint with one 1 s bound for all its statements, inside the announcer's 3 s bound on its transaction, so a requeue that fails leaves the announcement and the delivery-rank cutover to commit, and the announcer tries it again 5 s later.
+Its queue rows send no write stamp; the announcer logs one line with their count after its commit.
+A write committed after it waits behind those rows once: about three minutes for 7,000 rows, worked out from 1,165 rows that the worker wrote in 32 s on a test database; a scratch database of 30,293 issues held 7,049 titles with a `/`, and production holds about 6,000 such rows of 1.4 million.
+For those minutes a create in a project with many queued open issues may go in with the note that no near-copy check was made (`advice.suggestions.near_copy_check`), since the check builds the search vector of each queued open issue of its project: on a loaded test database its read took a median of 0.07 s with none queued, 0.6 s with 1,250 issues of short specs and 2.0 s with 5,000, against its bound of 2 s.
 
 A `bm25` index's score is a float4, which before `pg_textsearch` 1.6.0 is computed, for a row still in the index's memtable, from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, which is exact for each length through 40 tokens:
 with an average length of 300 the two differ, for a word that the text holds once, by about 1.3% at 95 tokens and 6% at 2,500 tokens, so before 1.6.0 a spill can move a row's rank without an edit.
@@ -125,6 +146,10 @@ PostgreSQL does not inline a function with a `SET` clause, and restores the sett
 The BM25 expression indexes on `text || ''` and `name || ''` keep ordered scans of bare `text` and `name` from choosing the all-kind indexes.
 The Boolean name scan avoids walking many partial name matches to find the few names that contain every ranking word.
 Its operand bound is `searchBM25BooleanOperands`, which reflects pg_textsearch 1.5.1's Boolean-scan limit.
+A name, the stored one and the one a query types, reads each `-`, `_`, `.` and `/` as a space (`store.SearchNameWords`), since PostgreSQL's parser keeps a word written between slashes, as `legion` in `Dispatch/Legion/Envoy`, inside one token of the vector.
+The same holds for a number inside a key, which the parser reads as a signed number: the vector of `SRCH-1042 follow-up` holds `-1042`, and its name the word `1042`, so `1042` finds that title.
+A title can therefore hold every word of a name query while its item's vector holds none, so the BM25 title scans ask for no query word in the vector, and the built-in read takes such a row in a second arm, for its title list alone.
+That arm runs in each search with a word to rank by whose kinds include issues or documents, reads every row of those kinds, since no index holds the names' words, and tests the name before the vector: on a scratch database of 30,293 issues, 61,250 documents and 1.4 million items, testing the out-of-line vector first cost about 172,000 buffers and 690 ms a search, and the name first 13,000 to 65,000 buffers.
 Stored word counts can spare a long candidate the parse of its whole text when it is scored.
 Keep the ranked BM25 read at the query's top level or in a `FROM` subquery: pg_textsearch 1.5.1 does not take its ranked top-k path inside a CTE.
 The literal query and scan settings also avoid pg_textsearch plans that return nonmatches at score zero or sort on one constant score.

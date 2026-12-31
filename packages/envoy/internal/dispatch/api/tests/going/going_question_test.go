@@ -351,15 +351,15 @@ func (s *streamedDrafts) Run(context.Context, going.Request, func(going.Event) e
 	return nil
 }
 
-func (s *streamedDrafts) Prose(_ context.Context, _, _ string, onText func(string) error) (string, int, error) {
+func (s *streamedDrafts) Prose(_ context.Context, _ going.Bound, _, _ string, onText func(string) error) (going.Prosed, error) {
 	s.mu.Lock()
 	draft := s.drafts[min(s.calls, len(s.drafts)-1)]
 	s.calls++
 	s.mu.Unlock()
 	if err := onText(draft); err != nil {
-		return "", 0, err
+		return going.Prosed{}, err
 	}
-	return draft, 1, nil
+	return going.Prosed{Words: draft, Tokens: 1}, nil
 }
 
 func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {

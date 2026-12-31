@@ -49,13 +49,46 @@ var (
 	DocumentOutsideSchemaRefusal = apicode.Refusal{Condition: apicode.DocumentOutsideSchema, Code: apicode.DocSchema}
 )
 
+// SelectedPlanRefusals adds the refusals of a write or a read that reads the plan version its
+// issue's workflow selected. A caller that declares no DocumentRefusals adds
+// DocumentNewerContentRefusal and DocumentOutsideSchemaRefusal, which the same read answers.
+func SelectedPlanRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more,
+		apicode.Refusal{Condition: apicode.SelectedPlanVersionMissing, Code: apicode.NotFound},
+		apicode.Refusal{Condition: apicode.SelectedPlanMalformed, Code: apicode.InvalidMarkdown},
+	)
+}
+
 func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
 }
 
 var (
+	retiredDocumentWrittenRefusal  = apicode.Refusal{Condition: apicode.RetiredDocumentWritten, Code: apicode.DocumentRetired}
+	RetiredDecisionsWrittenRefusal = apicode.Refusal{Condition: apicode.RetiredDecisionsDocumentWritten, Code: apicode.DecisionsAreNodes}
+)
+
+func RetiredWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more, retiredDocumentWrittenRefusal, RetiredDecisionsWrittenRefusal)
+}
+
+func DocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentRefusals(RetiredWriteRefusals(more...)...)
+}
+
+func PlanDocumentWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append(more,
+		apicode.Refusal{Condition: apicode.PlanDocumentWriterNotHolder, Code: apicode.RunReportForbidden},
+		apicode.Refusal{Condition: apicode.PlanDocumentGrantStale, Code: apicode.RunReportConflict},
+		apicode.Refusal{Condition: apicode.PlanHolderIssueLocked, Code: apicode.StateStale},
+		apicode.Refusal{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope},
+	)
+}
+
+var (
 	MarkdownRefusedRefusal       = apicode.Refusal{Condition: apicode.MarkdownRefused, Code: apicode.InvalidMarkdown}
 	AskBlockRefusedRefusal       = apicode.Refusal{Condition: apicode.AskBlockRefused, Code: apicode.InvalidAskBlock}
+	AnsweredAskKeptRefusal       = apicode.Refusal{Condition: apicode.AnsweredAskBlockDropped, Code: apicode.AnsweredAskKept}
 	CiCheckRuleBrokenRefusal     = apicode.Refusal{Condition: apicode.CICheckRuleBroken, Code: apicode.InvalidCICheck}
 	CheckBranchesInvalidRefusal  = apicode.Refusal{Condition: apicode.CheckBranchesInvalid, Code: apicode.InvalidCheckBranches}
 	DocumentPastSizeBoundRefusal = apicode.Refusal{Condition: apicode.DocumentPastSizeBound, Code: apicode.CapExceededTooLarge}
@@ -72,11 +105,11 @@ func MarkdownWriteRefusals(more ...apicode.Refusal) []apicode.Refusal {
 }
 
 func DocumentContentRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return DocumentRefusals(MarkdownWriteRefusals(more...)...)
+	return DocumentRefusals(append(MarkdownWriteRefusals(more...), retiredDocumentWrittenRefusal)...)
 }
 
 func anchorRefusals(more ...apicode.Refusal) []apicode.Refusal {
-	return DocumentRefusals(append(more, TargetMissingRefusal, QuoteAmbiguousRefusal, DocumentPastSizeBoundRefusal,
+	return DocumentRefusals(append(more, retiredDocumentWrittenRefusal, TargetMissingRefusal, QuoteAmbiguousRefusal, DocumentPastSizeBoundRefusal,
 		apicode.Refusal{Condition: apicode.AnchorMarkMissing, Code: apicode.AnchorMissing}, DocumentDeletedRefusal)...)
 }
 

@@ -17,10 +17,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Stop an answer owned by the calling credential. Omit reason or use stopped for Stop. Use superseded when another question replaces it. A repeat returns the original cancellation time and keeps the first ending.",
 		Handler:     (&server{Server: s}).cancelGoingRequest,
 		Resource:    "cancellation", Kind: core.KindSingletonForAPI,
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingCancelInput{}, Optional: true},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: goingCancellation{}},
-		Scope:    core.ScopeSessionForAPI,
-		IDs:      &core.IdRoute{Reason: "a going request's id, resolved only for its author"},
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingCancelInput{}, Optional: true},
+		Shape: core.RouteShape{Status: http.StatusOK, Response: goingCancellation{}},
+		Scope: core.ScopeSessionForAPI,
+		IDs:   &core.IdRoute{Reason: "a going request's id, resolved only for its author"},
+		Refusals: []apicode.Refusal{
+			core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
+			{Condition: apicode.GoingCancelReasonInvalid, Code: apicode.InvalidBody},
+		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

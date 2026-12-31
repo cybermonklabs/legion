@@ -59,7 +59,11 @@ func runAgent(ctx context.Context, _ []string, env settingValues, _, _ io.Writer
 		slog.Error("dispatch: the agent built no catalogue of the routes a plan calls", "error", err)
 		return 1
 	}
-	agent := &goingagent.Agent{Wire: agentwire.Client{Path: socket, Secret: secret}, Writer: writer, Proser: proser, Catalogue: &catalogue}
+	var wire goingagent.Wire = agentwire.Client{Path: socket, Secret: secret}
+	if wrapAgentWireForTest != nil {
+		wire = wrapAgentWireForTest(wire)
+	}
+	agent := &goingagent.Agent{Wire: wire, Writer: writer, Proser: proser, Catalogue: &catalogue}
 	if err := agent.Run(ctx); err != nil {
 		slog.Error("dispatch: the agent stopped", "error", err)
 		return 1

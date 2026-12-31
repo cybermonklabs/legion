@@ -30,9 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&server{Server: s}).createPriorityV2,
 		Going:    goingapi.Declared{People: []string{"owner"}},
 		Resource: "priorities", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:     core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createPriorityInput{}},
-		Shape:    core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
-		Scope:    core.ScopeDeploymentForAPI,
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createPriorityInput{}},
+		Shape:       core.RouteShape{Status: http.StatusCreated, Response: displaymodel.Priority{}},
+		Scope:       core.ScopeDeploymentForAPI,
+		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, priorityInputRefusal, priorityIDHeldRefusal},
+		RefusalForm: core.RefusalProblem,
 	}
 })

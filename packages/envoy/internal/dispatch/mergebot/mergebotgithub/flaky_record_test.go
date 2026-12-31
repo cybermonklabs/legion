@@ -58,6 +58,19 @@ func TestFlakyRecordDecodesAHistoricalSHA256Repository(t *testing.T) {
 	}
 }
 
+func TestFlakyRecordRefusesAMainCommitThatIsNoWholeCommitID(t *testing.T) {
+	t.Parallel()
+	for _, commit := range []string{"", strings.Repeat("1", 39), strings.Repeat("1", 41), strings.Repeat("1", 63), strings.Repeat("1", 65),
+		strings.Repeat("A", 40), strings.Repeat("A", 64), strings.Repeat("g", 40)} {
+		data := changedRecord(t, func(m map[string]any) {
+			m["confirmed_flaky"].([]any)[0].(map[string]any)["main_commit"] = commit
+		})
+		if _, err := selectRecords([]mergebotgithub.RecordPublication{publication(10, "2026-12-09T02:00:00Z")}, map[int64][]byte{10: data}); err == nil {
+			t.Errorf("a record whose flaky target names main commit %q was admitted", commit)
+		}
+	}
+}
+
 func publication(id int64, created string) mergebotgithub.RecordPublication {
 	return mergebotgithub.RecordPublication{ID: id, CreatedAt: recordTime(created), Workflow: mergebotgithub.MainRecordWorkflow, Branch: "main", HeadRepository: repo, Conclusion: "success"}
 }

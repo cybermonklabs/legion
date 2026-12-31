@@ -161,7 +161,6 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		run.steps.log(run.ending, a.pacer)
 		run.tellUsage()
 	}()
-	deadline := started.Add(contracts.GoingRunWindow)
 	items, incomplete, err := run.search(ctx, request.Words)
 	run.steps.seedingSearch(started, time.Now())
 	if err != nil {
@@ -185,7 +184,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 	calls := contracts.GoingModelCallMax
 	prose := a.formatRefused.Load()
 	if !prose {
-		result, runErr = run.attempt(answering, call, deadline, calls, filter, true)
+		result, runErr = run.attempt(answering, call, calls, filter, true)
 		calls -= run.steps.callsMade()
 		again := a.refusedAgain(run, result, runErr)
 		structuredRefused := !again && a.refused(run, result, runErr)
@@ -221,7 +220,7 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		}
 	}
 	if prose {
-		result, runErr = run.attempt(answering, call, deadline, calls, filter, false)
+		result, runErr = run.attempt(answering, call, calls, filter, false)
 	}
 	if run.emitErr != nil {
 		return run.emitErr
@@ -311,10 +310,10 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 			cause = runErr.Error()
 		}
 		if !run.callOut.Load() {
-			slog.Warn("going: the run's window ended with no model call waiting on its reply", "cause", cause)
+			slog.Warn("going: the run's time ran out with no model call waiting on its reply", "cause", cause)
 			return contracts.GoingErrorServerBusy
 		}
-		slog.Warn("going: the run's window ended while a model call waited on its reply", "cause", cause)
+		slog.Warn("going: a model call went past its time while it waited on its reply", "cause", cause)
 		return contracts.GoingErrorAnswerDidNotArrive
 	case runErr != nil:
 		slog.Warn("going: the answer call could not be made", "error", runErr)
@@ -326,7 +325,7 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 	case agentloop.FaultProviderError:
 		switch {
 		case run.paceFailed.Load():
-			slog.Warn("going: the quota could not pace a call inside what was left of the window")
+			slog.Warn("going: the quota could not pace a call inside the call's time")
 			return contracts.GoingErrorServerBusy
 		case result.Status == http.StatusTooManyRequests:
 			slog.Warn("going: the model service answered 429, which the run could not wait out")
@@ -379,13 +378,12 @@ type answerRun struct {
 	steps   answerSteps
 }
 
-func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadline time.Time, calls int,
+func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, calls int,
 	filter *answerFilter, structured bool) (agentloop.Result, error) {
 	r.callOut.Store(false)
 	r.paceFailed.Store(false)
-	left := time.Until(deadline)
-	if left <= 0 {
-		return agentloop.Result{Fault: agentloop.FaultTime, Detail: "the run's window was spent before the call"}, nil
+	if deadline, bounded := ctx.Deadline(); bounded && !time.Now().Before(deadline) {
+		return agentloop.Result{Fault: agentloop.FaultTime, Detail: "the caller's time was spent before the call"}, nil
 	}
 	input := r.input
 	if structured {
@@ -396,7 +394,7 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	r.pace.Lock()
 	r.reservation, r.drawn = nil, 0
 	r.pace.Unlock()
-	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
+	call.Bounds = agentloop.Bounds{Time: ProseTime, Restarts: true, Calls: calls, OutputTokens: answerOutputTokens}
 	var settled atomic.Int64
 	if structured {
 		call.Final = finalSchema

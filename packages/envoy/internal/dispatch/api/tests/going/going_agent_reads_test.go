@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -179,7 +180,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 		run, token := rig.working(t, "alice", words)
 		started := time.Now()
 		_, err := rig.webRead(t, run, token, 1, web.URL+"/silent")
-		apitest.RequireAgentCode(t, err, agentwire.CodeWebFailed)
+		apitest.RequireAgentCode(t, err, apicode.AgentWebFailed.FrameName())
 		if took := time.Since(started); took < core.GoingWebReadTimeForTest || took > core.GoingWebReadTimeForTest+5*time.Second {
 			t.Fatalf("the read of an address that sends nothing was refused after %s, want at 10 s", took)
 		}
@@ -188,7 +189,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	t.Run("a redirect to a private address is refused, naming none", func(t *testing.T) {
 		run, token := rig.working(t, "alice", words)
 		_, err := rig.webRead(t, run, token, 1, web.URL+"/away")
-		apitest.RequireAgentCode(t, err, agentwire.CodeAddressRefused)
+		apitest.RequireAgentCode(t, err, apicode.AgentAddressRefused.FrameName())
 		var refusal *agentwire.Error
 		if errors.As(err, &refusal) && strings.Contains(refusal.Message, "10.0.0.1") {
 			t.Errorf("the refusal says %q, which names the address the page sent the read to", refusal.Message)
@@ -198,7 +199,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	t.Run("a page that answers no HTTP is refused in the server's words", func(t *testing.T) {
 		run, token := rig.working(t, "alice", words)
 		_, err := rig.webRead(t, run, token, 1, web.URL+"/broken")
-		apitest.RequireAgentCode(t, err, agentwire.CodeWebFailed)
+		apitest.RequireAgentCode(t, err, apicode.AgentWebFailed.FrameName())
 		var refusal *agentwire.Error
 		if errors.As(err, &refusal) && (strings.Contains(refusal.Message, "UPSTREAM-MARKER") || strings.Contains(refusal.Message, "malformed")) {
 			t.Errorf("the refusal says %q, which carries the page's words", refusal.Message)
@@ -208,7 +209,7 @@ func TestAWebReadStaysPublicWithinOneMegabyteAndTenSeconds(t *testing.T) {
 	t.Run("a name that resolves to loopback is refused by the production check", func(t *testing.T) {
 		reader := core.NewGoingWebReader()
 		_, err := core.GoingWebReaderReadForTest(reader, t.Context(), named(t, "localhost"))
-		apitest.RequireAgentCode(t, err, agentwire.CodeAddressRefused)
+		apitest.RequireAgentCode(t, err, apicode.AgentAddressRefused.FrameName())
 	})
 
 	t.Run("the public-address check", func(t *testing.T) {
@@ -351,25 +352,25 @@ func TestAGitHubReadIsOneGetUnderARepositoryDispatchMapsToAProject(t *testing.T)
 	}
 
 	_, err = read(t, "/repos/acme/unmapped/pulls/1", "")
-	apitest.RequireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	apitest.RequireAgentCode(t, err, apicode.AgentRepositoryUnmapped.FrameName())
 	_, err = read(t, "/repos/acme/sealed/pulls/1", "")
-	apitest.RequireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	apitest.RequireAgentCode(t, err, apicode.AgentRepositoryUnmapped.FrameName())
 	for path, code := range map[string]string{
-		"/user":                                 agentwire.CodeCallRefused,
-		"/orgs/acme/repos":                      agentwire.CodeCallRefused,
-		"/repositories/1":                       agentwire.CodeCallRefused,
-		"repos/acme/widgets/pulls/1":            agentwire.CodeCallRefused,
-		"/repos/acme":                           agentwire.CodeCallRefused,
-		"/repos/acme/widgets/../sealed/pulls/1": agentwire.CodeBadRequest,
-		"/repos/acme/widgets/./pulls/1":         agentwire.CodeBadRequest,
-		"https://api.github.com/repos/acme/widgets/pulls/1": agentwire.CodeBadRequest,
-		"/repos/acme/widgets/pulls?state=open":              agentwire.CodeBadRequest,
+		"/user":                                 apicode.AgentCallRefused.FrameName(),
+		"/orgs/acme/repos":                      apicode.AgentCallRefused.FrameName(),
+		"/repositories/1":                       apicode.AgentCallRefused.FrameName(),
+		"repos/acme/widgets/pulls/1":            apicode.AgentCallRefused.FrameName(),
+		"/repos/acme":                           apicode.AgentCallRefused.FrameName(),
+		"/repos/acme/widgets/../sealed/pulls/1": apicode.AgentBadRequest.FrameName(),
+		"/repos/acme/widgets/./pulls/1":         apicode.AgentBadRequest.FrameName(),
+		"https://api.github.com/repos/acme/widgets/pulls/1": apicode.AgentBadRequest.FrameName(),
+		"/repos/acme/widgets/pulls?state=open":              apicode.AgentBadRequest.FrameName(),
 	} {
 		_, err := read(t, path, "")
 		apitest.RequireAgentCode(t, err, code)
 	}
 	_, err = read(t, "/repos/acme/widgets/pulls", "%zz")
-	apitest.RequireAgentCode(t, err, agentwire.CodeBadRequest)
+	apitest.RequireAgentCode(t, err, apicode.AgentBadRequest.FrameName())
 	if got := rig.reads(); len(got) != 1 {
 		t.Errorf("the App was asked %v, want the one read of the mapped repository alone", got)
 	}
@@ -384,13 +385,13 @@ func TestAGitHubRedirectIsJudgedWhereItLeads(t *testing.T) {
 	rig := newGitHubReadsRig(t)
 	read := rig.reader(t)
 	_, err := read(t, "/repos/acme/sealed/issues/9", "")
-	apitest.RequireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	apitest.RequireAgentCode(t, err, apicode.AgentRepositoryUnmapped.FrameName())
 	_, err = read(t, "/repos/acme/widgets/redirect", "")
-	apitest.RequireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	apitest.RequireAgentCode(t, err, apicode.AgentRepositoryUnmapped.FrameName())
 	_, err = read(t, "/repos/acme/widgets/renamed", "")
-	apitest.RequireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	apitest.RequireAgentCode(t, err, apicode.AgentRepositoryUnmapped.FrameName())
 	_, err = read(t, "/repos/acme/widgets/offsite", "")
-	apitest.RequireAgentCode(t, err, agentwire.CodeRepositoryUnmapped)
+	apitest.RequireAgentCode(t, err, apicode.AgentRepositoryUnmapped.FrameName())
 	if got := rig.reads(); len(got) != 0 {
 		t.Fatalf("the App was asked %v, want nothing read where a redirect left the mapped repository", got)
 	}
@@ -412,7 +413,7 @@ func TestAGitHubRefusalCarriesNoWordOfGitHubs(t *testing.T) {
 	read := rig.reader(t)
 	for _, path := range []string{"/repos/acme/tokenless/pulls/1", "/repos/acme/widgets/broken"} {
 		_, err := read(t, path, "")
-		apitest.RequireAgentCode(t, err, agentwire.CodeGitHubUnavailable)
+		apitest.RequireAgentCode(t, err, apicode.AgentGitHubUnavailable.FrameName())
 		var refusal *agentwire.Error
 		if !errors.As(err, &refusal) {
 			t.Fatalf("the read of %s = %v, want a refusal", path, err)

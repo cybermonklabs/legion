@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -154,7 +155,7 @@ func TestAReadDescribesAKindOfDispatchRecord(t *testing.T) {
 			if _, err := read(t, 4, arguments); err == nil {
 				t.Errorf("a read of %s was taken, want it refused", arguments)
 			} else {
-				apitest.RequireAgentCode(t, err, agentwire.CodeBadRequest)
+				apitest.RequireAgentCode(t, err, apicode.AgentBadRequest.FrameName())
 			}
 		}
 	})

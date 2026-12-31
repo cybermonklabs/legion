@@ -3,6 +3,7 @@ package core
 import (
 	"net/http"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -20,4 +21,6 @@ type ServerGoingState struct {
 	GoingReaders       GoingRunReaders          `json:"-" dispatch:"private"`
 	ShortCardSlotsOnce sync.Once                `json:"-" dispatch:"private"`
 	ShortCardSlots     chan struct{}            `json:"-" dispatch:"private"`
+	GoingCallsInUse    atomic.Int64             `json:"-" dispatch:"private"`
+	AgentReading       AgentReadQueue           `json:"-" dispatch:"private"`
 }

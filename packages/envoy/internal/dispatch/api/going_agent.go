@@ -59,9 +59,11 @@ func goingReasonDispatchWrote(reason string) bool {
 	if reason == core.GoingEndUnknown || reason == goingStoppedByPerson || goingrun.DispatchReason(reason) {
 		return true
 	}
-	for _, code := range slices.Concat(core.GoingGrantEndCodes, slices.Collect(maps.Keys(core.GoingEndWords))) {
-		if words, _ := core.GoingEndReason(code); words == reason {
-			return true
+	for _, code := range slices.Concat(core.GoingGrantEndCodes, core.GoingBoundCodes, slices.Collect(maps.Keys(core.GoingEndWords))) {
+		for level := range goingrun.Levels {
+			if words, _ := core.GoingEndReason(code, level); words == reason {
+				return true
+			}
 		}
 	}
 	return false

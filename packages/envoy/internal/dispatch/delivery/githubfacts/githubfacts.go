@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,7 +76,8 @@ func (s Store) PullRequest(ctx context.Context, repository string, number int) (
 // running, a delivery the lane may have lost) is no answer, and nor is a commit named by an
 // abbreviated SHA, since the record keys a head by its full SHA.
 func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head, bool, error) {
-	if len(sha) != 40 && len(sha) != 64 {
+	sha = strings.ToLower(sha)
+	if !commitid.Valid(sha) {
 		return githubapi.Head{}, false, nil
 	}
 	serving, err := cievents.Serving(ctx, s.DB)
@@ -85,7 +87,7 @@ func (s Store) Head(ctx context.Context, repository, sha string) (githubapi.Head
 	if !serving {
 		return githubapi.Head{}, false, nil
 	}
-	record, err := cievents.Read(ctx, s.DB, repository, strings.ToLower(sha))
+	record, err := cievents.Read(ctx, s.DB, repository, sha)
 	if err != nil {
 		return githubapi.Head{}, false, err
 	}

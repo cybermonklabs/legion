@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -109,5 +110,36 @@ func (rig *PrivateProjectRig) RefusedAsMissing(t *testing.T, keys []string, stat
 	if refused.Code != absent.Code || refused.Body.String() != want {
 		t.Errorf("the write to the private project answers %d %s, and the write to a target that does not exist answers %d %s, want one answer",
 			refused.Code, refused.Body.String(), absent.Code, absent.Body.String())
+	}
+}
+
+func (rig *PrivateProjectRig) UnmarkKeptRefusals(t *testing.T, keys ...string) {
+	t.Helper()
+	unmarked, err := rig.Database.Pool.Exec(t.Context(), `
+		update request_keys set headers = headers - $2::text[]
+		where idempotency_key = any($1) and headers ?& $2::text[]
+	`, keys, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
+	if err != nil {
+		t.Fatalf("take this build's marks off the kept refusals: %v", err)
+	}
+	if unmarked.RowsAffected() != int64(len(keys)) {
+		t.Fatalf("took this build's marks off %d kept refusals, want %d", unmarked.RowsAffected(), len(keys))
+	}
+}
+
+func (rig *PrivateProjectRig) KeepFullProblemRefusals(t *testing.T, answers map[string][]byte) {
+	t.Helper()
+	for key, body := range answers {
+		updated, err := rig.Database.Pool.Exec(t.Context(), `
+			update request_keys set response = $2,
+				headers = (headers - $3::text) || '{"Content-Type":["application/problem+json"]}'::jsonb
+			where idempotency_key = $1 and headers ? $3::text
+		`, key, body, api.StoredProblemRepresentationForTest)
+		if err != nil {
+			t.Fatalf("keep the full problem refusal: %v", err)
+		}
+		if updated.RowsAffected() != 1 {
+			t.Fatalf("updated %d kept refusals, want one", updated.RowsAffected())
+		}
 	}
 }

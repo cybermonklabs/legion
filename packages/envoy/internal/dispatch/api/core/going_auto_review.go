@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -544,19 +545,16 @@ func (a *AgentListener) autoReviewAnswers(ctx context.Context, request agentwire
 	if len(candidates) == 0 || a.S.Deps.Decider == nil {
 		return nil
 	}
-	_, remaining, err := goingrun.ReserveDecision(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken)
-	if err != nil {
+	if _, err := goingrun.ReserveCall(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken); err != nil {
 		a.S.Log().Warn("dispatch: Auto-review could not reserve its decision", "run", request.Run, "error", err)
 		return nil
 	}
 	questions := goingAutoReviewQuestions(plan, candidates)
-	running, cancel := context.WithTimeout(ctx, remaining)
-	defer cancel()
 	decider := *a.S.Deps.Decider
 	if a.DecisionTime != 0 {
 		decider.Timeout = a.DecisionTime
 	}
-	result, err := decider.decide(running, questions, state, func(ctx context.Context) error {
+	result, err := decider.decide(ctx, questions, state, func(ctx context.Context) error {
 		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
 			return refusal
 		}
@@ -720,14 +718,14 @@ const (
 	goingRowApproved        = "approved"
 )
 
-func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, reason string) *agentwire.Error {
+func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.CallRequest, plan goingplan.Plan, index int, reason string) *apirefusal.AgentRefusal {
 	tx, err := a.S.Begin(ctx)
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
 	defer tx.Rollback(ctx)
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
 	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
 		return refusal
@@ -755,9 +753,9 @@ func (a *AgentListener) autoReviewWaitsAgain(ctx context.Context, req agentwire.
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
-		return goingWorkerError(agentwire.CallCall, req.Run, err)
+		return a.S.GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	return goingAgentRefusal(agentwire.CodeRowWaits, "an agent session now holds the change's item or would be told of it; review the plan")
+	return GoingAgentRefusal(apicode.AgentRowWaits, "an agent session now holds the change's item or would be told of it; review the plan")
 }
 
 func errAutoReviewWaits() error {

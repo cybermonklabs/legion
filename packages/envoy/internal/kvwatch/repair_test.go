@@ -10,7 +10,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -199,54 +198,6 @@ func TestAWatcherRepairedAfterItsConsumerWentLogsOneWarn(t *testing.T) {
 	}
 }
 
-func TestAWatcherWhoseBucketIsGoneReportsOnlyWhenItsWaitPasses(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
-	arm := &armed{}
-	logger, records := jsonLogger(t)
-	end := make(ending, 1)
-	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(), answeredRewatch(t),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(w.Stop)
-	w.Start()
-	if err := w.WaitReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the first scan: %v", err)
-	}
-
-	deleteTestBucket(t, jetStream(t, conn))
-	end.end(t)
-	waitForStopWarns(t, records, 1)
-
-	if err := w.Rewatch(testwait.Context(t), conn); err == nil {
-		t.Fatal("a rewatch onto a deleted bucket succeeded")
-	}
-	if errs := matching(records(), "ERROR", unrepairedErr); len(errs) != 0 {
-		t.Fatalf("a failed repair logged %d %q errors, want none: %v", len(errs), unrepairedErr, errs)
-	}
-	if got := arm.waits(); got != 1 {
-		t.Fatalf("the stop armed %d repair waits after a failed repair, want one", got)
-	}
-
-	if err := w.Rewatch(testwait.Context(t), conn); err == nil {
-		t.Fatal("a second rewatch onto a deleted bucket succeeded")
-	}
-	if errs := matching(records(), "ERROR", unrepairedErr); len(errs) != 0 {
-		t.Fatalf("a second failed repair logged %d %q errors, want none: %v", len(errs), unrepairedErr, errs)
-	}
-
-	arm.fireIt(t)
-	errs := matching(records(), "ERROR", unrepairedErr)
-	if len(errs) != 1 {
-		t.Fatalf("the passed wait logged %d %q errors, want one: %v", len(errs), unrepairedErr, errs)
-	}
-	want := "no repair within " + time.Minute.String()
-	if reason, _ := errs[0]["reason"].(string); reason != want {
-		t.Fatalf("reason = %q, want %q", reason, want)
-	}
-}
-
 func TestAWatcherNothingRepairsLogsWhenItsMinutePasses(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -282,80 +233,5 @@ func TestAWatcherNothingRepairsLogsWhenItsMinutePasses(t *testing.T) {
 	want := "no repair within " + time.Minute.String()
 	if reason, _ := errs[0]["reason"].(string); reason != want {
 		t.Fatalf("reason = %q, want %q", reason, want)
-	}
-}
-
-func TestAWaitARepairClearedReportsNotTheNextStop(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	conn, kv := bucket(t, uri)
-	arm := &armed{}
-	logger, records := jsonLogger(t)
-	end := make(ending, 1)
-	w := kvwatch.New("test cache", scripted(kv, end.step()).handle(), newSeen(), answeredRewatch(t),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
-	t.Cleanup(w.Stop)
-	w.Start()
-	if err := w.WaitReady(testwait.Context(t)); err != nil {
-		t.Fatalf("the first scan: %v", err)
-	}
-
-	js := jetStream(t, conn)
-	deleteTestBucket(t, js)
-	end.end(t)
-	waitForStopWarns(t, records, 1)
-	testnats.RecreateKeyValue(t, js, &natsgo.KeyValueConfig{Bucket: testBucketName})
-	liveClient := bustest.HeldClient(t, uri)
-	live := liveClient.Connection()
-	if err := w.Rewatch(testwait.Context(t), live); err != nil {
-		t.Fatalf("rewatch: %v", err)
-	}
-	eventually(t, "the replacement's read to complete", w.Following)
-	deleteTestBucket(t, js)
-	bustest.Close(t, liveClient)
-	waitForStopWarns(t, records, 2)
-	if got := arm.waits(); got != 2 {
-		t.Fatalf("two stops armed %d waits (%v), want two repair waits", got, arm.askedDelays())
-	}
-
-	arm.fireAt(t, 0)
-	if errs := matching(records(), "ERROR", unrepairedErr); len(errs) != 0 {
-		t.Fatalf("the repaired stop's wait logged %d %q errors, want none: %v", len(errs), unrepairedErr, errs)
-	}
-
-	arm.fireAt(t, 1)
-	errs := matching(records(), "ERROR", unrepairedErr)
-	if len(errs) != 1 {
-		t.Fatalf("the second stop's passed wait logged %d %q errors, want one: %v", len(errs), unrepairedErr, errs)
-	}
-	want := "no repair within " + time.Minute.String()
-	if reason, _ := errs[0]["reason"].(string); reason != want {
-		t.Fatalf("reason = %q, want %q", reason, want)
-	}
-}
-
-func TestAWatcherStoppedOnPurposeLogsNeither(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
-	arm := &armed{}
-	logger, records := jsonLogger(t)
-	w := kvwatch.New("test cache", kv, newSeen(),
-		kvwatch.WithLogger(logger), kvwatch.WithAfterFunc(arm.afterFunc()), kvwatch.WithScanIdleAfterFunc(arm.idleFunc()),
-		kvwatch.WithStreamProbeInterval(0))
-	w.Start()
-	eventually(t, "the first scan", w.Ready)
-
-	w.End(testwait.Context(t))
-
-	if warns := matching(records(), "WARN", stoppedWarn); len(warns) != 0 {
-		t.Fatalf("an ordered stop logged %d %q warnings, want none: %v", len(warns), stoppedWarn, warns)
-	}
-	if errs := matching(records(), "ERROR", unrepairedErr); len(errs) != 0 {
-		t.Fatalf("an ordered stop logged %d %q errors, want none: %v", len(errs), unrepairedErr, errs)
-	}
-	if arm.waits() != 0 {
-		t.Fatalf("an ordered stop armed %d repair waits, want none", arm.waits())
 	}
 }

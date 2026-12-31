@@ -91,8 +91,9 @@ func (target ArtifactTarget) RefPrefix() string {
 }
 
 // Owned is the condition, with owner as its $1, that an artifact is the target's. A project's also
-// says that the other two columns are null, because the planner reads artifacts_project_documents
-// only for a condition that states its predicate.
+// says that issue_key is null, because an issue's artifacts hold their project's key too, and that
+// session_id is null, because the planner reads artifacts_project_documents only for a condition
+// that states its whole predicate.
 func (target ArtifactTarget) Owned() (where, owner string) {
 	switch {
 	case target.Session != "":
@@ -592,7 +593,7 @@ func (s *Server) storeArtifact(
 	answer uploadAnswer,
 ) {
 	if target.IssueKey != nil {
-		if err := s.RefuseMissingIssueOnPool(r.Context(), *target.IssueKey); err != nil {
+		if err := s.refuseOwnerBeforeResolving(r.Context(), IssueOwner(*target.IssueKey), RefusedWhenClosed); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
@@ -2462,7 +2463,7 @@ func (s *Server) artifactForRequest(
 		return s.loadAgentArtifact(ctx, q, r, bySlug)
 	}
 	var owner documentOwnerKind
-	if route, mounted := mountedRoute(r.Context()); mounted {
+	if route, mounted := MountedRoute(r.Context()); mounted {
 		owner = route.DocumentOwner
 	}
 	return s.documentOfPath(ctx, q, r, owner, r.Pattern, bySlug, byID, onMatch)

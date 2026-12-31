@@ -171,3 +171,33 @@ test("the question is a bubble of the person's own words, its You for a screen r
     bar.restore();
   }
 });
+
+test("a table in an answer's words lets each cell wrap down to 6em, so three columns fit the docked panel", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const table =
+      "| CRDT | What it stores | One use |\n| --- | --- | --- |\n| G-Counter (grow-only counter) | A map of replica ID to count | Page views |";
+    await give(bar, "run-1", "text", { text: table });
+    await give(bar, "run-1", "reply", { items: [], text: table });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    const words = runView().querySelector("[data-plan-answer] table")?.closest("[data-plan-words]");
+    expect(words?.className.split(/\s+/u)).toContain(
+      "[&_:is(th,td)>p]:min-w-[max(1em,min(var(--proof-cell-line,0px),6em))]!"
+    );
+  } finally {
+    bar.restore();
+  }
+});
+
+test("on a phone the bar's run head gives its title the whole first line, and its buttons the line under it", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar);
+    const head = document.querySelector<HTMLElement>("[data-plan-head]");
+    expect(head?.className.split(/\s+/u)).toContain("flex-wrap");
+    expect(head?.querySelector("h2")?.className.split(/\s+/u)).toContain("max-md:basis-full");
+  } finally {
+    bar.restore();
+  }
+});

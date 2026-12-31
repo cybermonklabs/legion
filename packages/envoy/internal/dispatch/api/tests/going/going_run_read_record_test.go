@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
@@ -249,7 +250,7 @@ func TestAWorkersReadIsNotAnsweredWhenItsRecordCannotBeKept(t *testing.T) {
 	}
 	apitest.SeedExec(t, w.Db, "spoil the record of the run's reads", `update going_run_steps set body = '{"made_from":"spoiled"}' where run_id = $1::uuid and step = 0`, id)
 	answer, err := client.Call(ctx, call)
-	apitest.RequireAgentCode(t, err, agentwire.CodeCallFailed)
+	apitest.RequireAgentCode(t, err, apicode.AgentCallFailed.FrameName())
 	if answer.Status != 0 || len(answer.Body) != 0 {
 		t.Errorf("a read whose record could not be kept answers HTTP %d %s; want no answer", answer.Status, answer.Body)
 	}

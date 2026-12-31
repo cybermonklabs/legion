@@ -110,7 +110,12 @@ function harContent(body: Buffer, mimeType: string) {
     : { encoding: "base64", mimeType, size: body.length, text: body.toString("base64") };
 }
 
-const inFlight = new WeakMap<Har, Set<Promise<void>>>();
+interface ReadsInFlight {
+  readonly pending: Set<Promise<void>>;
+  sent: number;
+}
+
+const inFlight = new WeakMap<Har, ReadsInFlight>();
 
 /**
  * Records a row's answers while it runs against the real harness. A request `capturable` takes is
@@ -121,13 +126,14 @@ const inFlight = new WeakMap<Har, Set<Promise<void>>>();
  */
 export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
   const har: Har = { log: { entries: [], version: "1.2" } };
-  const pending = new Set<Promise<void>>();
-  inFlight.set(har, pending);
+  const reads: ReadsInFlight = { pending: new Set(), sent: 0 };
+  inFlight.set(har, reads);
   await page.route(REPLAYED_ROUTES, async (route) => {
     const request = route.request();
     if (!capturable(request.method(), request.url())) {
       return route.continue().catch(() => undefined);
     }
+    reads.sent += 1;
     const kept = (async () => {
       try {
         const response = await route.fetch();
@@ -154,29 +160,33 @@ export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
         await route.abort().catch(() => undefined);
       }
     })();
-    pending.add(kept);
+    reads.pending.add(kept);
     try {
       await kept;
     } finally {
-      pending.delete(kept);
+      reads.pending.delete(kept);
     }
   });
   return har;
 }
 
-export async function settleCapturedReads(har: Har, withinMs: number): Promise<number> {
-  const pending = inFlight.get(har);
-  if (pending === undefined) return 0;
+export async function settleCapturedReads(
+  har: Har,
+  { quietMs, withinMs }: { readonly quietMs: number; readonly withinMs: number }
+): Promise<number> {
+  const reads = inFlight.get(har);
+  if (reads === undefined) return 0;
   const deadline = Date.now() + withinMs;
-  while (pending.size > 0) {
-    const left = deadline - Date.now();
-    if (left <= 0) break;
-    const { promise: timedOut, resolve } = Promise.withResolvers<void>();
-    const timer = setTimeout(resolve, left);
-    await Promise.race([Promise.allSettled([...pending]), timedOut]);
+  for (let left = withinMs; left > 0; left = deadline - Date.now()) {
+    const sent = reads.sent;
+    const quiet = reads.pending.size === 0;
+    const { promise: waited, resolve } = Promise.withResolvers<void>();
+    const timer = setTimeout(resolve, quiet ? Math.min(quietMs, left) : left);
+    await Promise.race([waited, ...(quiet ? [] : [Promise.allSettled([...reads.pending])])]);
     clearTimeout(timer);
+    if (quiet && reads.sent === sent) break;
   }
-  return pending.size;
+  return reads.pending.size;
 }
 
 function withoutFields<T extends Record<string, unknown>>(

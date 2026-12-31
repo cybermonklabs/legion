@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -75,7 +76,7 @@ func TestALostCallRowIsReportedPossiblyDoneAndNotSentAgain(t *testing.T) {
 	c.LoseLanding(t, "unknown")
 	answer := c.CarryOut(t, c.Step+1)
 	var told struct{ Code, Message string }
-	if err := json.Unmarshal(answer.Body, &told); err != nil || answer.Status != http.StatusAccepted || told.Code != agentwire.CodeCallUnknown {
+	if err := json.Unmarshal(answer.Body, &told); err != nil || answer.Status != http.StatusAccepted || told.Code != apicode.AgentCallUnknown.FrameName() {
 		t.Fatalf("a row whose outcome was lost answered %d %s, want it reported as possibly done", answer.Status, answer.Body)
 	}
 	if made := c.Comments(t, words); made != 1 {

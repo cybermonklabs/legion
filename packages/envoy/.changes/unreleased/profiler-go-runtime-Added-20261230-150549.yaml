@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  `/debug/vars` on Dispatch's profiler (`DISPATCH_PPROF_PORT`) now serves `go_runtime`: the Go
+  runtime's histogram of how long goroutines waited to run, the CPU time of the collector's
+  assists, workers and pauses, its cycles, and the bytes the server allocated and keeps live.
+  Each histogram names an upper bound for each of its counts, so two readings can be differenced.
+time: 2026-12-30T15:05:49.000000000Z

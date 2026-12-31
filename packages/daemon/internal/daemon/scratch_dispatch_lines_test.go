@@ -30,7 +30,7 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 			for line := range strings.Lines(output) {
 				if strings.Contains(line, "dispatch: listening") {
 					listening = line
-				} else if strings.Contains(line, "dispatch: request") {
+				} else if request == "" && strings.Contains(line, "dispatch: request") {
 					request = line
 				}
 			}
@@ -59,9 +59,25 @@ func TestTheScratchDispatchLinesAreReadInBothForms(t *testing.T) {
 			if err := checkScratchDispatchUserAgent(line); err != nil {
 				t.Fatal(err)
 			}
+			roleSet, found := accessLogLine(output, http.MethodPut, "/api/v2/issues/ACME-1/role-holder-session-set")
+			if !found {
+				t.Fatalf("the request whose user agent quotes a path was not selected by its own:\n%s", output)
+			}
+			for name, want := range map[string]string{
+				"route":      "/api/v2/issues/{key}/role-holder-session-set",
+				"caller":     "legion-daemon:ACME",
+				"status":     "200",
+				"user_agent": "probe status=500 path=/x",
+			} {
+				if got, _ := roleSet.Field(name); got != want {
+					t.Errorf("the request's %s = %q, want %q:\n%s", name, got, want, roleSet.Raw)
+				}
+			}
 			for _, refused := range []struct {
 				name, output, method, path string
 			}{
+				{"path quoted in a user agent", output, http.MethodPut, "/x"},
+				{"another message whose user agent quotes the request's", output, http.MethodPut, "/api/v2/issues/ACME-2/role-holder-session-set"},
 				{"request suffix", strings.ReplaceAll(request, "dispatch: request", "dispatch: request closed by its client"), http.MethodGet, "/api/v1/whoami"},
 				{"request prefix", strings.ReplaceAll(request, "dispatch: request", "not dispatch: request"), http.MethodGet, "/api/v1/whoami"},
 				{"other method", output, http.MethodPost, "/api/v1/whoami"},

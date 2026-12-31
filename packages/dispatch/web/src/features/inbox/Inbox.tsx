@@ -18,7 +18,6 @@ import { flushSync } from "react-dom";
 import { askThreadQuery, inboxRowSnapshotAt, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
@@ -149,7 +148,7 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { answerChangeUnderWay, askMovedTo, changedAskOf, useAnswerChanges } from "./answer-changes";
-import { focusAnswerField } from "./answer-place";
+import { changeFormIn, focusAnswerField, focusChangeForm } from "./answer-place";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { askOrdinals } from "./ask-name";
@@ -310,11 +309,11 @@ const ROW_LEFT_WORDS: Record<InboxShow, string> = {
 };
 
 /** **Mark all read**'s glyph, drawn before its words where **More** lists it. */
-const MARK_ALL_GLYPH = textGlyph("✓");
+const MARK_ALL_GLYPH = "check";
 
 /** **New message**'s glyph, drawn before its words and alone below 640 px of the bar's width,
  *  where its words stay its name. */
-const NEW_MESSAGE_GLYPH = textGlyph("✎");
+const NEW_MESSAGE_GLYPH = "pencil";
 
 /** The size the Inbox draws its selection bar at, the comfortable one: the one value the bar
  *  takes (`SelectionBar`'s `size`) and its actions' chrome reads, so the two cannot drift apart. */
@@ -2080,8 +2079,16 @@ function InboxBody({
   /** Change answer's press, on a row of Done (R4): the ask's card opens in its change form with
    *  no page between - the row is selected and its card opens in the reading column, or below
    *  1280 px in the row's reading view. The row keeps the place it had (`keepPlace`). The form
-   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. */
+   *  takes the focus once, unless the reader has moved it elsewhere while the ask is read. Where
+   *  the form is already open, the press takes the reader into it and leaves its words. */
   const changeAnswer = (answered: AnsweredAsk, pressed: HTMLElement) => {
+    const open = answerChangeUnderWay(answered.id)
+      ? changeFormIn(regionRef.current, answered.id)
+      : null;
+    if (open !== null) {
+      focusChangeForm(open);
+      return;
+    }
     const fromRow = rowAround(pressed);
     changeWatch.start(
       true,
@@ -2103,6 +2110,10 @@ function InboxBody({
               paneRef.current
           )),
     }));
+    const { queryKey } = askThreadQuery(answered.id);
+    if (queryClient.getQueryState(queryKey)?.status === "error") {
+      void queryClient.refetchQueries({ exact: true, queryKey });
+    }
     if (pane) openRow(rowId({ answered, kind: "answered" }));
   };
   const changeOwed = useCallback((press: number) => press > changeSpent.current, []);

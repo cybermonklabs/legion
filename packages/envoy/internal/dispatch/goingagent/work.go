@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
@@ -28,6 +29,7 @@ const (
 	codeModelContentFilter = "MODEL_CONTENT_FILTER"
 	codeModelFailed        = "MODEL_FAILED"
 	codeAgentKilled        = "AGENT_KILLED"
+	codeOutputTokens       = "OUTPUT_TOKEN_BUDGET"
 
 	replyFrame = "reply"
 	callFrame  = "call"
@@ -38,17 +40,22 @@ const (
 // refuses an end that names any other reason.
 var EndCodes = []string{
 	codeModelCallTime, codeModelRefused, codeModelContentFilter, codeModelFailed, codeAgentKilled,
-	agentwire.CodeCallFailed, agentwire.CodeCallRefused, agentwire.CodeCallBudget, agentwire.CodeTimeBudget,
-	agentwire.CodeGrantEnded, agentwire.CodeWriteNotApproved,
+	apicode.AgentCallFailed.FrameName(), apicode.AgentCallRefused.FrameName(),
+	apicode.AgentCallBudget.FrameName(), codeOutputTokens,
+	apicode.AgentGrantEnded.FrameName(), apicode.AgentWriteNotApproved.FrameName(),
 	"SESSION_ENDED", "SIGN_IN_EXPIRED", "TOKEN_REVOKED", "TOKEN_EXPIRED", "MEMBERSHIP_ENDED", "SOURCE_LOST",
 }
 
-// Work is one turn of one run. NewWork builds it for a run the server handed over.
+// Work is one turn of one run. NewWork builds it for a run the server handed over. Its counters
+// are what the turn spends; the planner's reads run in parallel, so each is atomic.
 type Work struct {
 	a       *Agent
 	run     agentwire.ClaimedRun
 	step    int
-	tokens  int
+	tokens  atomic.Int64
+	model   atomic.Int64
+	pace    atomic.Int64
+	tool    atomic.Int64
 	unsaved atomic.Bool
 
 	mu      sync.Mutex
@@ -73,12 +80,10 @@ func NewWork(a *Agent, run agentwire.ClaimedRun) *Work {
 // run the server refused at a renewal ends with that refusal.
 func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	started := a.now()
-	bounded, cancel := context.WithTimeout(process, a.runTime())
-	defer cancel()
-	ctx, stop := context.WithCancelCause(bounded)
+	ctx, stop := context.WithCancelCause(process)
 	defer stop(nil)
-	a.hold(run.ID, run.LeaseToken, stop, started.Add(a.runTime()+stuckGrace))
-	defer a.forget(run.ID)
+	a.hold(run.ID, run.LeaseToken, stop)
+	defer a.forget(run.ID, run.LeaseToken)
 	w := NewWork(a, run)
 	state, err := w.do(ctx)
 	var refused *agentwire.Error
@@ -89,8 +94,7 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	if lost && err != nil {
 		err = refused
 	}
-	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state,
-		Used: agentwire.Budget{WorkingMS: a.now().Sub(started).Milliseconds(), Tokens: w.tokens}}
+	end := agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: state, Used: w.used(started)}
 	switch {
 	case errors.Is(err, errRowsUnwritten):
 		a.log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
@@ -102,11 +106,25 @@ func (a *Agent) Work(process context.Context, run agentwire.ClaimedRun) {
 	a.finish(ctx, end)
 }
 
+func (w *Work) used(started time.Time) agentwire.Budget {
+	return agentwire.Budget{
+		WorkingMS: w.a.now().Sub(started).Milliseconds(),
+		Tokens:    int(w.tokens.Load()),
+		ModelMS:   time.Duration(w.model.Load()).Milliseconds(),
+		PaceMS:    time.Duration(w.pace.Load()).Milliseconds(),
+		ToolMS:    time.Duration(w.tool.Load()).Milliseconds(),
+	}
+}
+
+func (w *Work) took(counter *atomic.Int64, started time.Time) {
+	counter.Add(int64(w.a.now().Sub(started)))
+}
+
 func (a *Agent) finish(ctx context.Context, end agentwire.EndRequest) {
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), endTime)
 	defer done()
 	if err := a.Wire.End(ending, end); err != nil {
-		if refusal := refusalOf(err); refusal.Code != agentwire.CodeStaleLease {
+		if refusal := refusalOf(err); refusal.Code != apicode.AgentStaleLease.FrameName() {
 			a.log().Error("dispatch: end a command-bar run", "run", end.Run, "error", refusal)
 		}
 	}
@@ -124,7 +142,7 @@ func (w *Work) call(ctx context.Context, request agentwire.CallRequest) (agentwi
 func (w *Work) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
 	for try := 1; ; try++ {
 		answer, refusal := w.call(ctx, request)
-		if refusal == nil || refusal.Code != agentwire.CodeCallFailed || try == tries || pauseFor(ctx, retryPause) != nil {
+		if refusal == nil || refusal.Code != apicode.AgentCallFailed.FrameName() || try == tries || pauseFor(ctx, retryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -134,7 +152,7 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			w.a.log().Error("dispatch: planning a change panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-			err = &agentwire.Error{Code: agentwire.CodeCallPanicked, Message: fmt.Sprint(recovered)}
+			err = &agentwire.Error{Code: apicode.AgentCallPanicked.FrameName(), Message: "planning the change panicked"}
 		}
 	}()
 	if len(w.run.Rows) != 0 {
@@ -165,14 +183,19 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 }
 
 func (w *Work) carryOut(ctx context.Context) (string, error) {
+	if w.run.LastClaim {
+		var stop context.CancelFunc
+		ctx, stop = context.WithTimeout(ctx, w.a.lastClaimTime())
+		defer stop()
+	}
 	first := w.step + 1
 	for i, row := range w.run.Rows {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
 		refusal := w.write(ctx, request, len(w.run.Rows)-i)
 		switch {
-		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
-		case refusal.Code == agentwire.CodeRowWaits:
+		case refusal == nil || refusal.Code == apicode.AgentRowSkipped.FrameName():
+		case refusal.Code == apicode.AgentRowWaits.FrameName():
 			return "", errWaits
 		case passing(refusal):
 			return "", fmt.Errorf("%w: change %d: %w", errRowsUnwritten, row.Row+1, refusal)
@@ -186,12 +209,9 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-// write tries one approved change. On a run's last claim, each change left gets an even share of
-// the turn: its tries take half of it, and its final call the rest, which the server keeps as
-// failed when the call fails. On an earlier claim a change is tried for the row time, and the run
-// goes back to the queue when it is not written.
 func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left int) *agentwire.Error {
 	started := w.a.now()
+	defer w.took(&w.tool, started)
 	tries, final := ctx, ctx
 	if end, bounded := ctx.Deadline(); w.run.LastClaim && bounded {
 		share := time.Until(end) / time.Duration(left)
@@ -229,7 +249,7 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left in
 }
 
 func passing(refusal *agentwire.Error) bool {
-	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
+	return refusal.Code == apicode.AgentCallFailed.FrameName() || refusal.Code == apicode.AgentSignInUnavailable.FrameName()
 }
 
 func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
@@ -271,7 +291,7 @@ func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 		}
 		w.step, w.run.Rows, w.run.RowsWait = request.Step, plan.Run, plan.RowsWait
 		return w.carryOut(ctx)
-	case refusal.Code == agentwire.CodeCallRefused:
+	case refusal.Code == apicode.AgentCallRefused.FrameName():
 		w.a.log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
 		return agentwire.StateDone, w.Reply(ctx, refusedReply)
 	default:
@@ -321,21 +341,25 @@ func ending(err error) (state, reason string) {
 	var fault changeplan.ModelFault
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return agentwire.StateFailed, codeModelCallTime
+		return agentwire.StateStopped, codeModelCallTime
+	case errors.As(err, &fault) && fault.Fault == agentloop.FaultLength:
+		return agentwire.StateStopped, codeOutputTokens
+	case errors.As(err, &fault) && fault.Fault == agentloop.FaultTime:
+		return agentwire.StateStopped, codeModelCallTime
 	case errors.As(err, &fault):
 		return agentwire.StateFailed, faultCode(fault.Fault)
 	case !errors.As(err, &refusal):
-		return agentwire.StateFailed, agentwire.CodeCallFailed
-	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "" && endKnown(refusal.Reason):
+		return agentwire.StateFailed, apicode.AgentCallFailed.FrameName()
+	case refusal.Code == apicode.AgentGrantEnded.FrameName() && refusal.Reason != "" && endKnown(refusal.Reason):
 		return agentwire.StateStopped, refusal.Reason
-	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
+	case refusal.Code == apicode.AgentCallBudget.FrameName():
 		return agentwire.StateStopped, refusal.Code
-	case refusal.Code == agentwire.CodeCallPanicked:
+	case refusal.Code == apicode.AgentCallPanicked.FrameName():
 		return agentwire.StateFailed, codeAgentKilled
 	case refusal.Code != "" && endKnown(refusal.Code):
 		return agentwire.StateFailed, refusal.Code
 	}
-	return agentwire.StateFailed, agentwire.CodeCallFailed
+	return agentwire.StateFailed, apicode.AgentCallFailed.FrameName()
 }
 
 func endKnown(code string) bool {

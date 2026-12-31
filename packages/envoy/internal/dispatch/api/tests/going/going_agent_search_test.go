@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/websearch"
@@ -87,7 +88,7 @@ func TestAServerWithNoWebSearchSaysSoAndKeepsWorking(t *testing.T) {
 			rig := newGoingReadsRigOn(t, options)
 			run, token := rig.working(t, "alice", "what does an astrolabe measure")
 			_, err := goingSearchCall(t, rig, run, token, 1, "astrolabe altitude")
-			apitest.RequireAgentCode(t, err, agentwire.CodeSearchUnavailable)
+			apitest.RequireAgentCode(t, err, apicode.AgentSearchUnavailable.FrameName())
 			var refusal *agentwire.Error
 			if errors.As(err, &refusal) && refusal.Message != "this server has no web search" {
 				t.Errorf("the refusal said %q, want that this server has no web search", refusal.Message)
@@ -108,7 +109,7 @@ func TestASearchThatFailsIsNotTheEndOfTheSearch(t *testing.T) {
 	rig := newGoingReadsRigOn(t, testserver.TestServerOptions{WebSearch: &standInSearch{err: errors.New("the search answered 503")}})
 	run, token := rig.working(t, "alice", "what does an astrolabe measure")
 	_, err := goingSearchCall(t, rig, run, token, 1, "astrolabe altitude")
-	apitest.RequireAgentCode(t, err, agentwire.CodeSearchFailed)
+	apitest.RequireAgentCode(t, err, apicode.AgentSearchFailed.FrameName())
 	var refusal *agentwire.Error
 	if errors.As(err, &refusal) && refusal.Message == "the search answered 503" {
 		t.Error("the refusal carried the service's own words, want the server's")

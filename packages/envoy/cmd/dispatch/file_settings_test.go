@@ -4,12 +4,10 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"maps"
 	"math/big"
-	"os"
 	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -150,6 +148,13 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 			outOfMode:               signInEnvironment,
 			outOfModeMissingRefusal: "DISPATCH_REWRITE_DEFINE_MODEL_KEY_FILE set, but",
 		},
+		webSearchKeyFileSetting: {
+			inMode: func(o map[string]string) map[string]string {
+				return signInEnvironment(withOverrides(map[string]string{webSearchKindSetting: "parallel"}, o))
+			},
+			outOfMode:               signInEnvironment,
+			outOfModeMissingRefusal: webSearchKindSetting + " is required when " + webSearchKeyFileSetting + " is set",
+		},
 		pushVAPIDSetting: {
 			inMode:         signInEnvironment,
 			outOfMode:      signInEnvironment,
@@ -208,7 +213,12 @@ func TestEachFileSettingRefusesABlankValueAtStart(t *testing.T) {
 		},
 	}
 
-	maps.Copy(cases, taggedFileSettingCases)
+	for name, tagged := range taggedFileSettingCases {
+		if _, found := cases[name]; found {
+			t.Fatalf("duplicate file setting case for %s", name)
+		}
+		cases[name] = tagged
+	}
 
 	var rows []setting
 	for _, row := range settings() {
@@ -396,6 +406,23 @@ func TestTheSeedFileAndTheEmbedKeyFileGetOneAnswer(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // it adds a row to the package's NATS settings (natsSettings).
+func TestASubcommandRefusesEachBlankNATSFileSettingInTheTable(t *testing.T) {
+	const added = "NATS_EXAMPLE_FILE"
+	declared := natsSettings.Settings
+	t.Cleanup(func() { natsSettings.Settings = declared })
+	natsSettings.Settings = append(slices.Clone(declared), setting{Name: added})
+	for _, name := range []string{"NATS_NKEY_SEED_FILE", "NATS_NKEY_SEED", "NATS_SERVICE_TOKEN_FILE", added} {
+		env := bootEnvironment(nil)
+		env[added] = settingValue{}
+		env[name] = settingValue{value: " ", set: true}
+		_, err := subcommandBusCredential(env)
+		if want := name + " is set but empty"; err == nil || err.Error() != want {
+			t.Errorf("%s set to white space: err = %v, want %q", name, err, want)
+		}
+	}
+}
+
 // redeliver-webhooks reads NATS_NKEY_SEED_FILE once through Dispatch's settings table and hands
 // the seed to the bus: an empty file produces Dispatch's refusal with no path in anything the
 // subcommand writes, its log lines included, and a FIFO written once and closed connects as that
@@ -437,30 +464,7 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 	})
 
 	t.Run("FIFO read once", func(t *testing.T) {
-		fifoPath := filepath.Join(t.TempDir(), "seed.fifo")
-		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
-			t.Fatalf("mkfifo: %v", err)
-		}
-		writeErr := make(chan error, 1)
-		go func() {
-			f, err := os.OpenFile(fifoPath, os.O_WRONLY, 0)
-			if err != nil {
-				writeErr <- err
-				return
-			}
-			_, err = f.WriteString(seed + "\n")
-			closeErr := f.Close()
-			if err == nil {
-				err = closeErr
-			}
-			writeErr <- err
-		}()
-		t.Cleanup(func() {
-			if r, err := os.OpenFile(fifoPath, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-				_ = r.Close()
-			}
-		})
-
+		fifoPath, written := fifoWrittenOnce(t, seed+"\n")
 		type result struct {
 			code   int
 			stdout string
@@ -473,9 +477,7 @@ func TestRedeliverWebhooksHandsTheBusTheSeedItRead(t *testing.T) {
 			done <- result{code: code, stdout: stdout.String(), stderr: stderr.String()}
 		}()
 		res := testwait.Receive(t, "redeliver-webhooks to read the FIFO once and finish the sweep", done)
-		if err := testwait.Receive(t, "FIFO writer to finish", writeErr); err != nil {
-			t.Fatalf("write seed to FIFO: %v", err)
-		}
+		written()
 		if res.code != 0 {
 			t.Fatalf("redeliver-webhooks over FIFO: exit %d, stdout %q, stderr %q; want 0", res.code, res.stdout, res.stderr)
 		}

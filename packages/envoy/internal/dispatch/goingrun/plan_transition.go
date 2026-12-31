@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,18 +11,27 @@ import (
 )
 
 // LockOwned obtains the same retained run lock used by Stop.
-func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, time.Time, error) {
+func LockOwned(ctx context.Context, tx pgx.Tx, id, login string) (string, error) {
 	var state string
-	var until time.Time
-	err := tx.QueryRow(ctx, `select r.state, statement_timestamp() + make_interval(secs =>
-		greatest(`+workingBudgetMS+` - coalesce((r.budget_used->>'working_ms')::bigint, 0), 0) / 1000.0)
-		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state, &until)
-	return state, until, err
+	err := tx.QueryRow(ctx, `select r.state
+		from going_runs r where `+visibleRun+` for no key update`, id, login, kept.Seconds()).Scan(&state)
+	return state, err
 }
 
 // LockLease holds the same lease fence as a worker step through a route's commit.
 func LockLease(ctx context.Context, tx pgx.Tx, id, token string) error {
 	return lockLease(ctx, tx, id, token)
+}
+
+// LockEnded takes the run row lock that Stop takes and reports whether the run has ended. A
+// worker whose route wrote a change before the run ended, and whose lease the end took, keeps
+// that change's landing under this lock, so the run says what was made.
+func LockEnded(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
+	var state string
+	if err := tx.QueryRow(ctx, `select state from going_runs where id = $1::uuid for no key update`, id).Scan(&state); err != nil {
+		return false, err
+	}
+	return Ended(state), nil
 }
 
 // PlanFrame announces a revision without putting reviewed values in the event stream.

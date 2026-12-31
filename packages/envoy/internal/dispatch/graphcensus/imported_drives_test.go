@@ -436,8 +436,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: newBlockCounted,
 	}, {
 		// A run of the command bar alice asks under the issue's project: its interaction node,
-		// written before its going_requests row, and its one frame, the no-model error the answer
-		// stores once the POST has answered.
+		// written before its going_requests row, and its one frame, the error the rig's model ends
+		// it with once the POST has answered.
 		Name: "api/going.go#recordGoingRequest", Database: r.database,
 		Sites:  []string{"api/going.go#recordGoingRequest", "api/going.go#appendGoingEvent"},
 		Drive:  func(t *testing.T) { r.askRun(t, "What do the writers write?") },
@@ -465,7 +465,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 		Counts: runNodeCounted,
 	}, {
-		// A run alice asked an hour and a minute ago, ended with the no-model error: a pass of the
+		// A run alice asked an hour and a minute ago, ended with an error frame: a pass of the
 		// maintenance sweep states its interaction node gone and removes its rows (goRunGone, under
 		// its node's row, which lockGoingRun takes), which appends the node's state tuple alone.
 		Name: "api/going.go#goRunGone, a run an hour old", Database: r.database,
@@ -490,7 +490,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// An issue's title written for a run alice asked: the issue's node named changed by it.
 		Name: "api/issue_patch.go#patchIssue, made for a run", Database: r.database,
 		Sites: []string{"api/issue_patch.go#prepareIssueWrite"},
-		Ready: func(t *testing.T) { run = r.askRun(t, "Retitle the issue.") },
+		Ready: func(t *testing.T) { run = r.liveRun(t, "Retitle the issue.") },
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/issues/"+r.issue,
 				map[string]any{"title": "What the writers write, run by run"}, "alice", http.StatusOK)
@@ -505,7 +505,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			reworded = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which store does a run reword?"}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Reword the ask.")
+			run = r.liveRun(t, "Reword the ask.")
 		},
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/asks/"+reworded,
@@ -519,7 +519,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			edited = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run rewords."}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Reword the remark.")
+			run = r.liveRun(t, "Reword the remark.")
 		},
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/comments/"+edited,
@@ -534,7 +534,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			correctedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run edits."}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Edit the message.")
+			run = r.liveRun(t, "Edit the message.")
 		},
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodPatch, "/api/v1/messages/"+correctedMessage,
@@ -549,7 +549,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Ready: func(t *testing.T) {
 			deletedComment = decoded[model.Comment](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/comments",
 				map[string]any{"body": "A remark a run deletes."}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Delete the remark.")
+			run = r.liveRun(t, "Delete the remark.")
 		},
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodDelete, "/api/v1/comments/"+deletedComment, nil, "alice", http.StatusOK)
@@ -558,12 +558,12 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A message of alice's on the issue deleted for a run she asked: the message's node named
 		// changed by it.
-		Name: "api/message_corrections.go#deleteMessageAs, made for a run", Database: r.database,
-		Sites: []string{"api/message_corrections.go#deleteMessageAs"},
+		Name: "api/message_corrections.go#deleteMessageAttempt, made for a run", Database: r.database,
+		Sites: []string{"api/message_corrections.go#deleteMessageAttempt"},
 		Ready: func(t *testing.T) {
 			deletedMessage = decoded[model.Message](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/messages",
 				map[string]any{"body": "A message a run deletes."}, "alice", http.StatusCreated)).ID
-			run = r.askRun(t, "Delete the message.")
+			run = r.liveRun(t, "Delete the message.")
 		},
 		Drive: func(t *testing.T) {
 			r.requestForRun(t, run, http.MethodDelete, "/api/v1/messages/"+deletedMessage, nil, "alice", http.StatusOK)
@@ -690,6 +690,8 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 			}
 		},
 		Counts: merged(newBlockCounted, map[graphcensus.StoredKind][]string{
+			{refs.BlockNodeKind, graphstore.AttributeVisibility}:     {"block"},
+			{refs.BlockNodeKind, graphstore.AttributeProject}:        {"block"},
 			{graphstore.KindComment, graphstore.AttributeVisibility}: {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeState}:      {graphstore.KindComment},
 			{graphstore.KindComment, graphstore.AttributeProject}:    {graphstore.KindComment},
@@ -701,7 +703,7 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 }
 
 // The terms that count what several drives here append: a block a version states afresh, with its
-// two base attributes, its in_document and its part_of, which the term block counts; a session's
+// state, its in_document and its part_of, which the term block counts; a session's
 // node with its two base attributes, made by the first write that records the session, which the
 // term session counts; a run's interaction node, with its base attributes, its words, ends_at and
 // source values and its authored_by, which the term interaction counts, and the one frame value of
@@ -711,11 +713,9 @@ func evalSeedDrive(t *testing.T) graphcensus.StoreDrive {
 // ask, which the term ask_follower counts.
 var (
 	newBlockCounted = map[graphcensus.StoredKind][]string{
-		{refs.BlockNodeKind, graphstore.AttributeVisibility}: {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeState}:      {"block"},
-		{refs.BlockNodeKind, graphstore.AttributeProject}:    {"block"},
-		{refs.BlockNodeKind, refs.TupleInDocument}:           {"block"},
-		{refs.BlockNodeKind, graphstore.TuplePartOf}:         {"block"},
+		{refs.BlockNodeKind, graphstore.AttributeState}: {"block"},
+		{refs.BlockNodeKind, refs.TupleInDocument}:      {"block"},
+		{refs.BlockNodeKind, graphstore.TuplePartOf}:    {"block"},
 	}
 	sessionNodeCounted = map[graphcensus.StoredKind][]string{
 		{graphstore.KindSession, graphstore.AttributeVisibility}: {graphstore.KindSession},

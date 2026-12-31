@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
@@ -40,7 +41,8 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, ids []string, withPo
 	stop()
 	if result.BindingErr != nil {
 		if !errors.Is(result.BindingErr, podview.ErrNoLocations) {
-			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings", "error", result.BindingErr)
+			s.Log().WarnContext(ctx, "dispatch: cannot read the recorded pod bindings",
+				append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(result.BindingErr)...)...)
 		}
 		return result, nil
 	}

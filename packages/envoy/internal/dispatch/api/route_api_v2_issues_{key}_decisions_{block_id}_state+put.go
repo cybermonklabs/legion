@@ -41,6 +41,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.DecisionTextMoved, Code: apicode.DecisionChanged},
 			apicode.Refusal{Condition: apicode.KeepWithoutDigest, Code: apicode.InvalidKeep},
 		),
-		Going: goingapi.Declared{Own: goingapi.OwnApproval},
+		Going:       goingapi.Declared{Own: goingapi.OwnApproval},
+		RefusalForm: core.RefusalProblem,
 	}
 })

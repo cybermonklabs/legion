@@ -63,9 +63,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []core.AuthorityRuleForAPI{askAnsweredAuthority, askDeclinedAuthority},
 		Scope:       core.ScopeProjectForAPI, ProjectOf: core.ProjectPathAskForAPI, HidesRow: missingAskV2,
 		IDs: v2AskIDs(),
-		Refusals: core.DocumentRefusals(
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.AskMissingRefusal, core.NotAuthorRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal,
-			core.ValuePastBoundRefusal, askBlockMissingRefusal,
+			core.ValuePastBoundRefusal, askBlockMissingRefusal, core.DocumentPastSizeBoundRefusal,
 			apicode.Refusal{Condition: apicode.AskAnsweredBefore, Code: apicode.AskAnswered},
 			apicode.Refusal{Condition: apicode.AnsweredFirstByAnother, Code: apicode.AskClosed},
 			apicode.Refusal{Condition: apicode.AskResolvedBefore, Code: apicode.AskResolved},
@@ -80,7 +80,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.NotTheAnswerer, Code: apicode.NotAnswerer},
 			core.ReasonMissingRefusal,
 			core.SpecFormBrokenRefusal,
-		),
+			apicode.Refusal{Condition: apicode.ApprovalAnswerWithoutApproveScope, Code: apicode.OAuthScopeRequired},
+		)...),
+		RefusalForm: core.RefusalProblem,
 		Going: goingapi.Declared{Arms: []goingapi.Arm{
 			{Value: "answered", Own: goingapi.OwnAnswer}, {Value: "declined", Own: goingapi.OwnAnswer},
 		}},

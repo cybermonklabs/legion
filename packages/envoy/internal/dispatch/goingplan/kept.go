@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
@@ -27,6 +28,27 @@ var keptMembers = map[string]string{
 	"needs": "blocked_by", "blocked_by": "blocked_by", "needs_add": "blocked_by", "needs_remove": "blocked_by",
 }
 
+var keptMadeMembers = []string{"title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date"}
+
+func keptUnshown(operation goingapi.Operation, call goingapi.Call) error {
+	var unshown []string
+	for member := range call.Body {
+		_, field := keptMembers[member]
+		switch {
+		case operation.Kept == goingapi.KeptFields && field:
+		case operation.Kept == goingapi.KeptMade && (slices.Contains(keptMadeMembers, member) || member == "project" || member == "unassigned"):
+		case operation.Kept == goingapi.KeptClaim && call.Method == http.MethodPut && member == "force":
+		default:
+			unshown = append(unshown, member)
+		}
+	}
+	if len(unshown) == 0 {
+		return nil
+	}
+	slices.Sort(unshown)
+	return refusal("the body holds %s, which the person would not see on the change: leave %s out", strings.Join(unshown, ", "), strings.Join(unshown, ", "))
+}
+
 func keptCall(lookups Lookups, row Row) (goingapi.Call, goingapi.Operation, map[string]string, bool) {
 	call, err := parseCall(row.Arguments)
 	if err != nil {
@@ -37,6 +59,9 @@ func keptCall(lookups Lookups, row Row) (goingapi.Call, goingapi.Operation, map[
 }
 
 func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, operation goingapi.Operation, values map[string]string) (Observation, error) {
+	if err := keptUnshown(operation, call); err != nil {
+		return Observation{}, err
+	}
 	shown := Observation{Undoable: true, Keeps: keptClasses[operation.Kept]}
 	showValues(&shown, lookups, operation, call, values)
 	var before, after any
@@ -46,8 +71,8 @@ func observeKept(ctx context.Context, lookups Lookups, call goingapi.Call, opera
 			return Observation{}, err
 		}
 		shown.Item, shown.Fields = project, []string{"issue"}
-		made := pickFields(call.Body, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date")
-		if made["assignee"] == nil {
+		made := pickFields(call.Body, keptMadeMembers...)
+		if unassigned, _ := call.Body["unassigned"].(bool); made["assignee"] == nil && !unassigned {
 			made["assignee"] = lookups.Person.ID
 		}
 		after = made
@@ -130,6 +155,9 @@ func keptProject(ctx context.Context, lookups Lookups, call goingapi.Call) (stri
 }
 
 func keptVisible(ctx context.Context, lookups Lookups, row Row, call goingapi.Call, operation goingapi.Operation, values map[string]string) error {
+	if err := keptUnshown(operation, call); err != nil {
+		return err
+	}
 	item, issue := "", ""
 	if operation.Kept == goingapi.KeptMade {
 		project, err := keptProject(ctx, lookups, call)

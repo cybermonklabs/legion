@@ -39,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dismissal: only a person whose list holds it may dismiss it, " +
 			"and a caller Dispatch calls a restricted member dismisses only their own machine logins; a request " +
 			"already dismissed is answered the dismissal the broker holds, and nothing is written. A caller the " +
-			"broker does not let decide or dismiss a request is 403 NOT_APPROVER, saying why; a request that can " +
+			"broker does not let decide or dismiss a request is 403 NOT_APPROVER, with Dispatch's own message for that code; a request that can " +
 			"still be decided is 409 RECORD_PENDING to a dismissal, and one that was decided, or cancelled before " +
 			"its deadline, is 409 RECORD_TERMINAL to a decision and a dismissal alike; and while the broker cannot " +
 			"ask Dispatch what kind of member the caller is, and did not keep the caller as a full member within the " +
@@ -76,5 +76,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope:                   core.ScopeDeploymentForAPI,
 		IDs:                     &core.IdRoute{Reason: "a credential request id"},
 		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
+		RefusalForm:             core.RefusalProblem,
 	}
 })

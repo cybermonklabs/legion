@@ -271,21 +271,21 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
-	return startsWaitingForPod(ctx, tx, project, "", project)
+	return startsWaitingForPod(ctx, tx, "", project)
 }
 
 // StartsOfIssueWaitingForPod reads of one issue what StartsWaitingForPodSince reads of its project.
 func (s *Postgres) StartsOfIssueWaitingForPod(ctx context.Context, tx pgx.Tx, project, issue string) (map[string][]WaitingStart, error) {
-	return startsWaitingForPod(ctx, tx, project, " and issue = $2", project, issue)
+	return startsWaitingForPod(ctx, tx, " and issue = $2", project, issue)
 }
 
-func startsWaitingForPod(ctx context.Context, tx pgx.Tx, project, of string, args ...any) (map[string][]WaitingStart, error) {
+func startsWaitingForPod(ctx context.Context, tx pgx.Tx, of, project string, more ...any) (map[string][]WaitingStart, error) {
 	token, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
 	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), awaits_pod_since from outbox
-		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+of+` order by id`, args...)
+		where project = $1 and `+pods.StartWaitsForPodSQL("outbox")+of+` order by id`, append([]any{project}, more...)...)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}

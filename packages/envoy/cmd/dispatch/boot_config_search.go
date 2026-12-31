@@ -14,7 +14,7 @@ import (
 type searchBootConfig struct {
 	SearchHedgeAfter         time.Duration
 	SearchAddedIssues        bool
-	MeaningVectorsFillPacing api.MeaningVectorsPacing
+	MeaningVectorsFillPacing api.FillPacing
 	SearchCoverageWindow     embedqueue.CoverageWindow
 }
 
@@ -46,11 +46,11 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	return value, nil
 }
 
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.MeaningVectorsPacing {
+func meaningVectorsFillPacing(env settingValues, problems *settingProblems) api.FillPacing {
 	pacing := api.DefaultMeaningVectorsPacing
 	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
 		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= api.MeaningVectorsMinDuty && duty <= 1) {
+		if err != nil || !(duty >= api.FillMinDuty && duty <= 1) {
 			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
 		} else {
 			pacing.Duty = duty

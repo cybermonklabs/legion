@@ -65,7 +65,14 @@ type Context struct {
 	Session string `json:"session,omitempty"`
 }
 
-// Used is the run's budget consumption and its queue, model, pacer and tool timings.
+// Used is the whole of what a run has spent: the sum over every period of work on it, served as
+// the run's `used` and held in going_runs.budget_used. A period adds its figures when it ends
+// the run AND when it parks the run to wait for its person, so WorkingMS counts the planning of
+// a run that waits for approval. ModelMS is time inside model calls, typed decisions and prose
+// both; PaceMS is time waiting for the model pacer before such a call, which only prose waits
+// on today; ToolMS is time in reads and writes of Dispatch's routes; QueuedMS is the wait
+// before the run was first claimed. A run has no bound on WorkingMS: what a level bounds is
+// Calls.
 type Used struct {
 	Calls     int   `json:"calls"`
 	WorkingMS int64 `json:"working_ms"`

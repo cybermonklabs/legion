@@ -84,6 +84,7 @@ func TestAPersonsPodTradesForItsPersonsToken(t *testing.T) {
 	answer := f.introspected(t, f.exchanged(t, f.adasPodForm(t, "pod-uid-ada", agentSession), key))
 	want := oauthwire.Introspection{Active: true, ClientID: oauthwire.ExchangeClientID, Thumbprint: thumbprint(t, key), Session: agentSession,
 		Person: person, PersonPod: true, ProjectScope: oauthwire.ProjectScopePerson, ExpiresAt: answer.ExpiresAt, ValidFor: answer.ValidFor}
+	want.SessionUse = recordedUse(t, f.pool, want)
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("Introspect = %+v, want %+v", answer, want)
 	}

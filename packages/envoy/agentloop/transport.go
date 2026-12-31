@@ -44,7 +44,8 @@ type modelTransport struct {
 	final       json.RawMessage
 	log         *slog.Logger
 	clock       Clock
-	end         time.Time
+	end         func() time.Time
+	attempted   func()
 	onWait      func(until time.Time)
 	tools       toolRewrite
 	prompt      *wirePrompt
@@ -87,7 +88,7 @@ func (t *modelTransport) contentFilterWords() string {
 func newModelTransport(endpoint Endpoint, final json.RawMessage, log *slog.Logger, c Clock, end time.Time) *modelTransport {
 	return &modelTransport{
 		base: http.DefaultTransport, kind: endpoint.Kind, token: endpoint.Token, query: endpoint.Query,
-		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()), clock: c, end: end,
+		endpoint: endpoint.BaseURL, final: final, log: cmp.Or(log, slog.Default()), clock: c, end: func() time.Time { return end },
 	}
 }
 
@@ -219,6 +220,9 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			r.URL.RawQuery = q.Encode()
 		}
+		if t.attempted != nil {
+			t.attempted()
+		}
 		resp, err := t.base.RoundTrip(r)
 		if attempt == 0 && err == nil && resp.StatusCode == http.StatusUnauthorized {
 			_, _ = io.Copy(io.Discard, resp.Body)
@@ -230,7 +234,7 @@ func (t *modelTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			t.status.Store(int32(resp.StatusCode))
 		}
 		wait, retry := retryable(resp, err, t.clock)
-		retry = retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end)
+		retry = retry && attempt == 0 && waitable(ctx, wait, t.clock, t.end())
 		limited := err == nil && resp.StatusCode == http.StatusTooManyRequests
 		if limited {
 			t.rateLimited(attempt, wait, retry)

@@ -5,10 +5,13 @@ package testserver
 import (
 	"context"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
@@ -63,23 +66,24 @@ func AgentOf(s *api.ServerForTest, ctx context.Context) (*goingagent.Agent, *cor
 // writer after it made the agent.
 type depsWriter struct{ s *api.ServerForTest }
 
-func (d depsWriter) Write(ctx context.Context, system, input string) (string, int, error) {
+func (d depsWriter) Write(ctx context.Context, bound changeplan.Bound, system, input string) (changeplan.Written, error) {
 	writer := api.ServerDepsForTest(d.s).ChangeWriter
 	if writer == nil {
-		return "", 0, &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
+		return changeplan.Written{}, &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
 	}
-	return writer.Write(ctx, system, input)
+	return writer.Write(ctx, bound, system, input)
 }
 
 // depsProser streams an answer with the server's answerer as it is at the call, and writes it with
 // the server's writer where the answerer does not stream.
 type depsProser struct{ s *api.ServerForTest }
 
-func (d depsProser) Prose(ctx context.Context, system, input string, onText func(string) error) (string, int, error) {
+func (d depsProser) Prose(ctx context.Context, bound going.Bound, system, input string, onText func(string) error) (going.Prosed, error) {
 	if proser, streams := api.ServerDepsForTest(d.s).Answerer.(goingagent.Proser); streams {
-		return proser.Prose(ctx, system, input, onText)
+		return proser.Prose(ctx, bound, system, input, onText)
 	}
-	return depsWriter(d).Write(ctx, system, input)
+	written, err := depsWriter(d).Write(ctx, bound, system, input)
+	return going.Prosed{Words: written.Words, Tokens: written.Tokens, Paced: written.Paced}, err
 }
 
 func stopInTest(a *core.AgentListener) {

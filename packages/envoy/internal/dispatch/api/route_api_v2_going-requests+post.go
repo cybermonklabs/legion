@@ -17,8 +17,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Going: goingapi.Declared{LeftOut: "it is the command bar's own route"},
 		Sight: core.SightFilteredForAPI,
 		Description: fmt.Sprintf("Ask a question of what Dispatch holds: records the question and "+
-			"answers 201 with its run - whose ends_at is the %s "+
-			"the run has to answer in - and answers it behind that, each frame of the answer stored for GET "+
+			"answers 201 with its run - whose ends_at is the end of the run's lease, which the server answering "+
+			"it renews while the run works, so a run has no time limit - and answers it behind that, each frame of the answer stored for GET "+
 			"/api/v2/going-requests/{id}/stream to carry. A caller that sent Dispatch-Trees: 1 is also given "+
 			"words_tree, the words as the tree a reader is shown. words is required (400 GOING_INPUT when it is blank) and at "+
 			"most %d characters (400 CAP_EXCEEDED); project is the project key the question is asked of, empty "+
@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"compares its reader with, so a credential that names nobody - the deployment's shared token - is "+
 			"refused 403 %s and records nothing. Each search the run makes finds only items of the projects that "+
 			"credential may read when the search runs. With no model configured the run is recorded all the same and its "+
-			"stream carries the error frame %s.", contracts.GoingRunWindow, contracts.GoingWordsMax,
+			"stream carries the error frame %s.", contracts.GoingWordsMax,
 			apicode.GoingAskerNamesNobody.Name(), contracts.GoingErrorNoModelConfigured),
 		Handler:  (&server{Server: s}).createGoingRequestV2,
 		Resource: "going-requests", Kind: core.KindCollectionForAPI, Key: "{id}",
@@ -38,5 +38,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingAskerNamesNobodyRefusal, goingWordsBlankRefusal,
 			core.ValuePastBoundRefusal, bodyProjectMalformedRefusal,
 			apicode.Refusal{Condition: apicode.GoingProjectOutOfReach, Code: apicode.ProjectNotFound}},
+		RefusalForm: core.RefusalProblem,
 	}
 })
