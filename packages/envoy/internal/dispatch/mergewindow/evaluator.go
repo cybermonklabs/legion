@@ -815,6 +815,9 @@ func (e *Evaluator) ask(ctx context.Context, repo, token string, by time.Time, w
 		}
 	}
 	if len(needed) == 0 && reusable == len(hits) {
+		if len(hits) != len(memo.answers) {
+			clear(memo.answers)
+		}
 		memo.answers, memo.complete = answers, groups
 		cost.answered, cost.failed = reusable, 0
 		e.servedFromMemo(repo, groups)
