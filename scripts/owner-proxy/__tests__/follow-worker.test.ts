@@ -95,6 +95,48 @@ test("an already delivered message is retained as evidence and never sent again"
   expect(records.at(-1)).toMatchObject({ type: "next_due", due: "2026-03-03T00:01:00.000Z" });
 });
 
+test.each(["initial inspection", "last read"])(
+  "follow worker reports a failed %s and keeps its confirmed delivery",
+  async (cut) => {
+    const delivery = "https://github.com/example/deploy/pull/9#issuecomment-8";
+    const error = new Error("fixture workflow steps unreadable");
+    const observed = { delivered: delivery, readFailure: { error } };
+    const sends: string[] = [];
+    const { runtime, records } = fixture(
+      cut === "initial inspection"
+        ? [observed]
+        : [
+            {
+              action: {
+                type: "notify",
+                target: "author",
+                async send(mark, beforeWrite) {
+                  if (await beforeWrite?.()) {
+                    sends.push(mark);
+                    return delivery;
+                  }
+                },
+              },
+            },
+            observed,
+          ]
+    );
+    const failures: unknown[] = [];
+    const reportingRuntime = {
+      ...runtime,
+      async reportReadFailure(pending: { decision: FollowDecision }, reason: unknown) {
+        failures.push({ receipt: pending.decision.receipt, reason });
+      },
+    };
+    await expect(followWorker(reportingRuntime, "pending")).resolves.toMatchObject({
+      state: "stalled",
+    });
+    expect(sends).toEqual([]);
+    expect(records.find((entry) => entry.type === "followed")?.delivery).toBe(delivery);
+    expect(failures).toEqual([{ receipt: decision.receipt, reason: error }]);
+  }
+);
+
 test("a durable delivery receipt prevents another notification when the current read omits it", async () => {
   const sends: string[] = [];
   const delivery = "https://github.com/example/deploy/pull/9#issuecomment-9";
@@ -409,28 +451,12 @@ test("a recovery worker reads back a possibly sent action after stop without sen
 });
 
 test.each([
-  [
-    "old author without an exact comment",
-    "agent-proxy",
-    "",
-    false,
-    false,
-    "session:asker",
-    false,
-  ],
+  ["old author without an exact comment", "agent-proxy", "", false, false, "session:asker", false],
   ["stops after recovery", "agent-proxy", "", true, true, "session:asker", true],
   ["different session", "agent-cover", "", false, true, "session:asker", false],
   ["personal token on source", "agent-proxy", "token-cover", false, true, "session:asker", false],
   ["legacy personal token pair", "agent-proxy", "token-proxy", false, true, "session:asker", false],
-  [
-    "interrupted retry of known comment",
-    "agent-proxy",
-    "",
-    false,
-    true,
-    "session:asker",
-    true,
-  ],
+  ["interrupted retry of known comment", "agent-proxy", "", false, true, "session:asker", true],
   ["different recipient", "agent-proxy", "", false, true, "session:other", false],
 ] as const)(
   "B3 own-name recovery permits a retry only with a proven claim binding (%s)",

@@ -34,6 +34,7 @@ export interface FollowRuntime {
     ifLatest?: string
   ): Promise<FollowRecord | undefined>;
   reportCommitted?(fields: FollowWrite): Promise<void>;
+  reportReadFailure?(pending: FollowDue, error: unknown): Promise<void>;
 }
 
 export function activeEntry(snapshot: FollowSnapshot, id: string, pending: FollowDue) {

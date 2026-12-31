@@ -33,6 +33,7 @@ async function actOnClaim(
   if (!activeEntry(current, claim.id, pending)) return { state: "inactive" };
   let observed = await runtime.inspect(pending, mark);
   if (observed.outOfScope) return { state: "inactive" };
+  if (observed.readFailure) await runtime.reportReadFailure?.(pending, observed.readFailure.error);
   current = await runtime.read();
   const active = activeEntry(current, claim.id, pending);
   if (!active) return { state: "inactive" };
@@ -43,6 +44,7 @@ async function actOnClaim(
   let actionError: string | undefined;
   if (
     !observed.progress &&
+    !observed.readFailure &&
     !observed.delivered &&
     action &&
     (action.type !== "notify" || !recordedDelivery)
@@ -74,6 +76,8 @@ async function actOnClaim(
       const latest = await runtime.read();
       if (!activeEntry(latest, leaving.id, pending)) return false;
       observed = await runtime.inspect(pending, mark);
+      if (observed.readFailure)
+        await runtime.reportReadFailure?.(pending, observed.readFailure.error);
       if (observed.outOfScope || observed.progress || observed.delivered || observed.readFailure)
         return false;
       const eligible = selectFollowAction(latest.records, pending, observed, leaving.id, replay);

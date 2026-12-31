@@ -85,13 +85,17 @@ export async function unreadable(
   identity: string,
   error: unknown
 ) {
-  await state.report({
+  await state.report(followReadFailure(kind, item, identity, error));
+}
+
+export function followReadFailure(kind: string, item: string, identity: string, error: unknown) {
+  return {
     type: "source_unreadable",
     key: `follow-read:${identity}`,
     kind,
     item,
     message: `Could not verify progress on ${item}: ${error instanceof Error ? error.message : String(error)}`,
-  });
+  };
 }
 
 export async function observeGitHubDecisions(

@@ -13,6 +13,7 @@ import { inspectFollow } from "./inspect.ts";
 import type { FollowRecord } from "./records.ts";
 import type { FollowWrite } from "./types.ts";
 import { observeDispatchDecision, prepareFollowWork } from "./wake.ts";
+import { followReadFailure } from "./wake-discovery.ts";
 import { followWorker } from "./worker.ts";
 import { readFollowWrite } from "./write-record.ts";
 
@@ -54,6 +55,19 @@ async function followCommand(args: string[], configPath?: string) {
           reportingCommittedWrite = true;
           if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
           await recordDispatchCommittedUnattributed(ledger, { ...write, session });
+        },
+        async reportReadFailure({ decision, step }, error) {
+          const { current, records } = await readCurrent();
+          const failure = followReadFailure(
+            decision.kind,
+            decision.item,
+            JSON.stringify([decision.receipt, step]),
+            error
+          );
+          if (records.some((row) => row.type === "report" && row.failure_key === failure.key))
+            return;
+          if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
+          await report(current, { ...failure, at: new Date().toISOString(), session });
         },
         async append(fields, ifLatest) {
           if (ledgerLocation.startsWith("dispatch://")) await requireDispatchSession(session);
