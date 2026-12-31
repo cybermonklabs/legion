@@ -33,7 +33,7 @@ export type Picked =
   | { milestone: Milestone | null; promises: PromisedDate[] };
 
 /** Whether any row has an agent session's writes or claims: else the page draws no lane for them. */
-const hasSessions = (history: History) =>
+export const hasSessions = (history: History) =>
   [history.all, ...history.rows].some((row) => row.presence.length > 0 || row.claims.length > 0);
 
 /** The words for a part of the agent sessions lane, with the sessions on it that claimed no issue. */
@@ -446,13 +446,14 @@ export function HistoryChart({
 
 /**
  * The colours. The upper lane shows one wait at a time, so a total per wait would hide the waits
- * under it: the legend gives no total for them. The lower lane adds up, so it gives its totals.
+ * under it: the legend gives no total for them. The work lane adds up, so it gives its totals.
  */
 export function Legend({ history }: { history: History }) {
   // Every row's waits: the whole tree's row shows one at a time, so some show only on a row.
   const shown = new Set(
     [history.all, ...history.rows].flatMap((row) => row.spans.map((span) => span.state))
   );
+  const sessions = hasSessions(history);
   const totals = new Map<string, number>();
   for (const span of history.all.work)
     totals.set(
@@ -473,7 +474,7 @@ export function Legend({ history }: { history: History }) {
             {stateWord(state)}
           </li>
         ))}
-      <li className="history-quiet">Lower lane:</li>
+      <li className="history-quiet">{sessions ? "Middle lane:" : "Lower lane:"}</li>
       {(["work", "idle"] as const)
         .filter((state) => (totals.get(state) ?? 0) > 0)
         .map((state) => (
@@ -483,10 +484,11 @@ export function Legend({ history }: { history: History }) {
             <span className="history-quiet">{lengthWords(totals.get(state) ?? 0)}</span>
           </li>
         ))}
-      {hasSessions(history) && (
+      {sessions && (
         <>
           <li className="history-quiet">
-            Agent sessions lane: <span className="history-swatch history-presence" /> sessions wrote{" "}
+            Lower lane, agent sessions: <span className="history-swatch history-presence" />{" "}
+            sessions wrote{" "}
             {history.rows.some((row) => row.unattributed.length > 0) && (
               <>
                 <span className="history-swatch history-presence history-presence-unattributed" />{" "}
@@ -496,9 +498,9 @@ export function Legend({ history }: { history: History }) {
             <span className="history-swatch history-claim-key" /> a session held the issue
           </li>
           <li className="history-quiet history-presence-rule">
-            An agent session shows on the row of the first issue it claimed, with all its writes;
-            sessions that claimed none of these issues show on {history.issue.key} as not
-            attributed.
+            An agent session's writes show on the row of the first issue it claimed, all of them;
+            its claims show on the row of each issue it held. Sessions that claimed none of these
+            issues show on {history.issue.key} as not attributed.
           </li>
         </>
       )}

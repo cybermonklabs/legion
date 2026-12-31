@@ -656,11 +656,11 @@ export function assembleHistory({
     }
   }
 
-  // Agent sessions: a claim is the one record that ties a session to an issue, so a session shows
-  // on the row of the issue it claimed first. A session that claimed no issue of the tree is not
-  // attributed: it shows on the issue's own row, which lists it as such. A row shows when its
-  // sessions wrote, each event counting for `workHours`, within the row's open times; the whole
-  // tree's row shows every session.
+  // Agent sessions: a claim is the one record that ties a session to an issue, so a session's
+  // writes show on the row of the issue it claimed first, and each row shows every claim on its
+  // issue. A session that claimed no issue of the tree is not attributed: its writes show on the
+  // issue's own row, which lists it as such. A row shows when its sessions wrote, each event
+  // counting for `workHours`, within the row's open times; the whole tree's row shows every session.
   const homeOf = new Map<string, string>();
   const claimsInTree = order
     .flatMap((item) => item.record.claims.map((claim) => ({ ...claim, key: item.record.key })))
@@ -710,7 +710,7 @@ export function assembleHistory({
   countFact("sessions", "agent sessions wrote to it or the issues under it", timesOf.size, []);
   countFact(
     "sessionsUnattributed",
-    "agent sessions that claimed none of these issues, so they are not attributed to an issue",
+    `agent sessions that claimed none of these issues: they show on ${top.key} as not attributed to an issue`,
     unattributed.length,
     []
   );
@@ -835,14 +835,8 @@ export function assembleHistory({
                 "Not read: no measurement of agent hours was read with these records, and Dispatch and GitHub do not record them.",
             },
           ]),
-      ...(unattributed.length > 0
-        ? [
-            {
-              what: "Agent sessions without a claim",
-              reason: `${unattributed.length} of the ${timesOf.size} agent sessions that wrote to these issues claimed none of them, so the records tie them to no issue.`,
-            },
-          ]
-        : []),
+      // Sessions that claimed none of the issues are drawn on the issue's own row, so they are
+      // not among what the page does not show.
       ...unknowns,
       ...order
         .filter((item) => item.record.unread !== undefined)

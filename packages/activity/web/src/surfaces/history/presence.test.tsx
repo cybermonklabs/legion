@@ -212,15 +212,50 @@ describe("agent sessions on the issue history chart", () => {
 
   test("the rule line is on the page with the root key, and only when the records show agent sessions", () => {
     const rule =
-      "An agent session shows on the row of the first issue it claimed, with all its writes; sessions that claimed none of these issues show on DEMO-1 as not attributed.";
+      "An agent session's writes show on the row of the first issue it claimed, all of them; its claims show on the row of each issue it held. Sessions that claimed none of these issues show on DEMO-1 as not attributed.";
     const shown = render(<HistoryView history={fixture()} />);
     const legend = within(shown.container).getByRole("list", { name: /^What the colours mean/ });
     expect([...legend.querySelectorAll("li")].map(text)).toContain(rule);
     shown.unmount();
 
     const without = render(<HistoryView history={fixture({ sessions: false })} />);
-    expect(text(without.container)).not.toContain("An agent session shows");
+    expect(text(without.container)).not.toContain("An agent session's writes");
     expect(without.container.querySelector(".history-track-sessions")).toBeNull();
+  });
+
+  test("with agent sessions the page names three lanes, the lower one for the sessions, and Not shown does not list them; without, two lanes", () => {
+    const lanes = (container: HTMLElement) =>
+      text(
+        within(container)
+          .getByRole("region", { name: "What the records show" })
+          .querySelector("p.history-quiet")
+      );
+    const legend = (container: HTMLElement) =>
+      [
+        ...within(container)
+          .getByRole("list", { name: /^What the colours mean/ })
+          .querySelectorAll("li.history-quiet"),
+      ].map(text);
+    const shown = render(<HistoryView history={fixture()} />);
+    expect(lanes(shown.container)).toContain(
+      "Each bar below has three lanes at the same moments: the upper one shows what it waited on"
+    );
+    expect(lanes(shown.container)).toContain(
+      "the middle one shows when work was recorded; the lower one shows when agent sessions wrote, each on the row of the first issue it claimed, and outlines each time a session held the issue."
+    );
+    expect(legend(shown.container)).toContain("Middle lane:");
+    expect(
+      legend(shown.container).some((line) => line.startsWith("Lower lane, agent sessions:"))
+    ).toBe(true);
+    expect(text(shown.container.querySelector(".history-unknowns"))).not.toContain(
+      "Agent sessions"
+    );
+    shown.unmount();
+
+    const without = render(<HistoryView history={fixture({ sessions: false })} />);
+    expect(lanes(without.container)).toContain("Each bar below has two lanes");
+    expect(lanes(without.container)).toContain("the lower one shows when work was recorded.");
+    expect(legend(without.container)).toContain("Lower lane:");
   });
 
   test("bars stop at now for an open claim, also when the axis runs on past now", () => {

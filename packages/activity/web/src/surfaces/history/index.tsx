@@ -4,7 +4,7 @@ import { type History, historySchema } from "../../../../shared/history";
 import { readActivityResponse, untilWarm } from "../../api";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 import { Causes } from "./causes";
-import { Detail, HistoryChart, Legend, type Picked } from "./chart";
+import { Detail, HistoryChart, hasSessions, Legend, type Picked } from "./chart";
 import { lengthWords, shortened, timeLabel, unreadPullWords, waitingWords } from "./present";
 import { Scope } from "./scope";
 import "./history.css";
@@ -81,6 +81,7 @@ function AgentHours({ history }: { history: History }) {
 
 export function HistoryView({ history }: { history: History }) {
   const [picked, setPicked] = useState<Picked | null>(null);
+  const sessions = hasSessions(history);
   return (
     <article className="history-page">
       <header>
@@ -108,11 +109,13 @@ export function HistoryView({ history }: { history: History }) {
         <p className="history-quiet">
           {history.rows.length > 1 &&
             `${history.issue.key} has ${history.rows.length - 1} ${history.rows.length === 2 ? "issue" : "issues"} under it. `}
-          Each bar below has two lanes at the same moments: the upper one shows what it waited on,
-          the first that held in this order: an open question, not known, the merge queue, approved
-          and not merged, review, checks running, a failed check waiting for a fix, a draft; the
-          lower one shows when work was recorded. Click a part of the upper lane to see every wait
-          of that time.
+          Each bar below has {sessions ? "three" : "two"} lanes at the same moments: the upper one
+          shows what it waited on, the first that held in this order: an open question, not known,
+          the merge queue, approved and not merged, review, checks running, a failed check waiting
+          for a fix, a draft;{" "}
+          {sessions
+            ? "the middle one shows when work was recorded; the lower one shows when agent sessions wrote, each on the row of the first issue it claimed, and outlines each time a session held the issue. Click a part of the upper lane to see every wait of that time, or a part of the lower lane to see its sessions."
+            : "the lower one shows when work was recorded. Click a part of the upper lane to see every wait of that time."}
         </p>
         <p className="history-limits">
           These records cannot tell whether an open question or pull request alone held the work up.

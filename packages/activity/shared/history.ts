@@ -1,10 +1,11 @@
 import { z } from "zod";
 
 /**
- * What a span of a bar shows. A row has two lanes: the wait lane (`spans`), where the first wait
- * of this order that holds at a moment colours it (an open question, unknown, the merge queue,
- * approved and not merged, review, CI running, a failed check, a draft), and the work lane (`work`): work
- * recorded or nothing recorded, at the same moments as the waits.
+ * What a span of a bar shows. A row has two lanes of spans: the wait lane (`spans`), where the
+ * first wait of this order that holds at a moment colours it (an open question, unknown, the merge
+ * queue, approved and not merged, review, CI running, a failed check, a draft), and the work lane
+ * (`work`): work recorded or nothing recorded, at the same moments as the waits. A third lane,
+ * the agent sessions lane, shows the row's `presence` and `claims`.
  */
 export const historyStates = [
   "person",

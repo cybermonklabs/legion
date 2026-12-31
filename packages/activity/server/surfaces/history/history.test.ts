@@ -565,7 +565,7 @@ describe("assembleHistory", () => {
     expect(facts["cause:release"]?.exact).toBe(10 * hour);
   });
 
-  test("each agent session shows on one row: the issue it claimed first; one that claimed none shows on the issue's own row, not attributed", () => {
+  test("each agent session's writes show on one row: the issue it claimed first; one that claimed none shows on the issue's own row, not attributed; each row shows every claim on its issue", () => {
     const issues = new Map<string, IssueRecord>([
       [
         "DEMO-1",
@@ -591,7 +591,11 @@ describe("assembleHistory", () => {
             { id: "s-3", times: [h(31), h(32)] },
             { id: "s-4", times: [h(50)] },
           ],
-          claims: [{ session: "s-4", from: h(50), to: null, ref: ref("DEMO-2") }],
+          // s-3 claimed DEMO-1 first: its claim shows here, its writes on DEMO-1.
+          claims: [
+            { session: "s-3", from: h(35), to: h(38), ref: ref("DEMO-2") },
+            { session: "s-4", from: h(50), to: null, ref: ref("DEMO-2") },
+          ],
         }),
       ],
     ]);
@@ -632,14 +636,18 @@ describe("assembleHistory", () => {
     expect(row("DEMO-1")?.claims.map((claim) => [claim.session, claim.to])).toEqual([
       ["s-3", null],
     ]);
+    expect(row("DEMO-2")?.claims.map((claim) => [claim.session, claim.to])).toEqual([
+      ["s-3", new Date(h(38)).toISOString()],
+      ["s-4", null],
+    ]);
     const facts = Object.fromEntries(history.facts.map((fact) => [fact.id, fact]));
     expect([facts.sessions?.value, facts.sessionsUnattributed?.value]).toEqual([4, 2]);
-    expect(history.unknowns.find((item) => item.what === "Agent sessions without a claim")).toEqual(
-      {
-        what: "Agent sessions without a claim",
-        reason:
-          "2 of the 4 agent sessions that wrote to these issues claimed none of them, so the records tie them to no issue.",
-      }
+    expect(facts.sessionsUnattributed?.text).toBe(
+      "agent sessions that claimed none of these issues: they show on DEMO-1 as not attributed to an issue"
+    );
+    // They are drawn, so Not shown does not list them.
+    expect(history.unknowns.map((item) => item.what)).not.toContain(
+      "Agent sessions without a claim"
     );
   });
 
