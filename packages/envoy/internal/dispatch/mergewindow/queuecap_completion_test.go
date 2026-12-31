@@ -523,6 +523,132 @@ func TestADraftAtTheHeadOfAPullRequestOnItsWayIntoTheQueueMayTakeAPlaceFirst(t *
 	}
 }
 
+type queuePlaceRow struct {
+	name    string
+	queue   func(*mergewindow.PullRequest)
+	entries []mergewindow.QueueEntry
+	want    mergewindow.VerdictKind
+}
+
+func queuePlaceRows(out, in []mergewindow.QueueEntry, whenOut, whenIn mergewindow.VerdictKind) []queuePlaceRow {
+	return []queuePlaceRow{
+		{"#2's queue place unread", func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }, out, mergewindow.NotJudged},
+		{"control: #2 read as out of the queue", func(*mergewindow.PullRequest) {}, out, whenOut},
+		{"control: #2 read in the queue", func(p *mergewindow.PullRequest) { p.Queued, p.QueueHead = true, p.Head }, in, whenIn},
+	}
+}
+
+func requireQueuePlace(t *testing.T, rows []queuePlaceRow, edges []edge, build func(queue func(*mergewindow.PullRequest), entries []mergewindow.QueueEntry) mergewindow.Snapshot) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, v := verdictOf(t, capEvaluate(build(row.queue, row.entries), edges, make(mergewindow.Answers)).Heads, 1)
+			if v.Kind != row.want || row.want == mergewindow.NotJudged && !slices.Contains(v.Unread, "the queue of #2") {
+				t.Fatalf("#1 = kind %d on %q; want kind %d, on the queue of #2 where Not judged", v.Kind, v.Unread, row.want)
+			}
+		})
+	}
+}
+
+// A head in the queue takes a place under the cap for each pull request at it, so the unread queue
+// place of a pull request that the window judges at another head may decide how many places that
+// head takes (the INFRA-10019 reviewer's review of 4ae08fb7). Window: cap 3; #90 is in the queue;
+// #2 at rank 20 and #3 at rank 30, both ready, share head h2, which conflicts with #90; #1 at rank
+// 40 is ready and conflicts with nothing. Where #2 is in the queue, h2 takes a place for #2 and one
+// for #3 beside #90's, and #1 waits for the cap; where #2 is on its way in, it takes a place first,
+// but #90 holds #3, which takes none, and #1 takes the last place. So #1 is Not judged on #2's queue
+// place. Without the fix the replay for #1 tries the queue places only of pull requests that the
+// window does not judge, so #1 is Free.
+func TestTheReplayTriesTheUnreadQueuePlaceOfAPullRequestAtAnotherHead(t *testing.T) {
+	t.Parallel()
+	requireQueuePlace(t, queuePlaceRows(inQueue(90), inQueue(90, 2), mergewindow.Free, mergewindow.WaitsForCap), conflictEdges("h2", "h90"),
+		func(queue func(*mergewindow.PullRequest), entries []mergewindow.QueueEntry) mergewindow.Snapshot {
+			return capped(3, entries, pull(90, issueAt("ACME", 37), queued), pull(1, issueAt("ACME", 40)),
+				pull(2, issueAt("ACME", 20), queue), pull(3, issueAt("ACME", 30), atHead(headOf(2))))
+		})
+}
+
+// The replay of another head tries a judged pull request on its way into the queue on its way in
+// against in the queue, and a conflict question about that pull request tries its queue place
+// outside the queue against in it. Where both apply, the replay tries the queue place once, outside
+// against in, which covers both: two facts on one queue place would double the outcomes. Window:
+// cap 1; #10 at rank 25 and #11 at rank 20, on its way into the queue, both ready at heads of their
+// own; the places may run out.
+func TestTheReplayTriesTheQueuePlaceOfAPullRequestOnItsWayInOnce(t *testing.T) {
+	t.Parallel()
+	onItsWay := func(p *mergewindow.PullRequest) { p.Unread = append(p.Unread, mergewindow.UnreadQueue) }
+	for _, row := range []struct {
+		name  string
+		edges []edge
+	}{
+		{"no conflict", nil},
+		{"#11's change conflicts with #10's", conflictEdges("h10", "h11")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := capped(1, nil, pull(10, issueAt("ACME", 25)), pull(11, issueAt("ACME", 20), onItsWay))
+			if got, want := mergewindow.ReplayedFacts(s, answer(s, row.edges...), 10), []string{"the queue of #11"}; !slices.Equal(got, want) {
+				t.Fatalf("the replay for #10 tries %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// A pull request on its way into the queue gives a first place to each pull request at its head,
+// also where the window does not judge it, so the count that decides whether the places may run
+// out counts such a pull request at its head that is not viable. Window: cap 2 and an empty queue;
+// #1 at rank 19 is ready; #2 at rank 48 has no approval; #12 at rank 47, approved, shares #2's head
+// and stands in stack 5 on #11, which has no approval. Where #2 is in the queue, it takes a place
+// and h2 takes one for #12, and #1 waits for the cap; where it is not, #12 waits for #11 and #1 takes
+// a place. So #1 is Not judged on #2's queue place. Without the fix #12 gets a first place only from
+// a pull request that the window judges, the count finds no more than two places, and #1 is Free.
+func TestAPullRequestOnItsWayIntoTheQueueGivesAFirstPlaceAtItsHead(t *testing.T) {
+	t.Parallel()
+	unapproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
+	requireQueuePlace(t, queuePlaceRows(nil, inQueue(2), mergewindow.Free, mergewindow.WaitsForCap), nil,
+		func(queue func(*mergewindow.PullRequest), entries []mergewindow.QueueEntry) mergewindow.Snapshot {
+			return capped(2, entries, pull(1, issueAt("ACME", 19)), pull(2, issueAt("ACME", 48), unapproved, queue),
+				pull(11, issueAt("ACME", 60), unapproved, layerOf(5, "main")), pull(12, issueAt("ACME", 47), atHead(headOf(2)), layerOf(5, "b11")))
+		})
+}
+
+// The count that decides whether the places may run out counts each unread queue place that no
+// other count holds, here that of a pull request whose trunk is unread. Window: cap 1 and an empty
+// queue; #1 at rank 40 is ready; #9, with no approval, is based on main, and #2, with no approval,
+// is based on #9's branch and its stack is unread. Where #2 is in the queue, it takes the place and
+// #1 waits for the cap; where it is not, #1 takes the place. So #1 is Not judged on #2's queue place.
+// Without the fix the count finds one place, the replay tries no queue place, and #1 is Free.
+func TestTheQueueCapCountsTheUnreadQueuePlaceOfAPullRequestWhoseTrunkIsUnread(t *testing.T) {
+	t.Parallel()
+	unapproved := func(p *mergewindow.PullRequest) { p.Approvals = nil }
+	requireQueuePlace(t, queuePlaceRows(nil, inQueue(2), mergewindow.Free, mergewindow.WaitsForCap), nil,
+		func(queue func(*mergewindow.PullRequest), entries []mergewindow.QueueEntry) mergewindow.Snapshot {
+			return capped(1, entries, pull(1, issueAt("ACME", 40)), pull(9, issueAt("ACME", 60), unapproved),
+				pull(2, issueAt("ACME", 20), unapproved, func(p *mergewindow.PullRequest) {
+					p.BaseRef, p.Stack, p.Unread = "b9", nil, append(p.Unread, mergewindow.UnreadStack)
+				}, queue))
+		})
+}
+
+// An uncapped replay judges only the pull requests at the head it replays, so it charges the
+// pass's replay budget (replayBudget) for those alone (the INFRA-10019 reviewer's review of
+// 4ae08fb7). Window: no queue cap, 100 pull requests at ranks 10 to 109, every conflict answer
+// clean, and #1, whose Dispatch issue is unread. The replay for #1 tries its rank and judges #1
+// alone in each of its outcomes, so the replays judge 1 to 64 pull requests. Without the fix each
+// outcome charges all 101 pull requests of the window.
+func TestAnUncappedReplayChargesTheBudgetForThePullRequestsItJudges(t *testing.T) {
+	t.Parallel()
+	prs := []mergewindow.PullRequest{pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"})}
+	for n := 10; n < 110; n++ {
+		prs = append(prs, pull(n, issueAt("ACME", n)))
+	}
+	s := window(prs...)
+	if replayed := mergewindow.ReplayedPullRequests(s, answer(s)); replayed == 0 || replayed > 64 {
+		t.Fatalf("the replays judged %d pull requests, want 1 to 64: the replay for #1 judges #1 alone in each outcome", replayed)
+	}
+}
+
 func capCompletionSnapshots(c *capChoices, scenario string) (mergewindow.Snapshot, []mergewindow.Snapshot) {
 	owners := capOwnersUnread.apply
 	low := func() bool { return c.intN(2) == 0 }
@@ -780,6 +906,8 @@ func TestReplayCostAtTwoHundredHeads(t *testing.T) {
 // #6 at rank 20 with #4. The outcomes of each replay depend on the pull requests it reads only by
 // the stacks it tries, so a replay of the same facts for another head reuses them: the replays judge
 // at most 30000 pull requests (20000 and 21200 in the rows; 40000 and 34000 without that reuse).
+//
+//nolint:paralleltest // Evaluate's time against each row's limit
 func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 	const count = 200
 	stackUnread := func(p *mergewindow.PullRequest) {
@@ -837,6 +965,9 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 			if best >= limit {
 				t.Errorf("evaluating %d heads exceeds %s", count, limit)
 			}
+			if replayed == 0 {
+				t.Errorf("UNKNOWN: the replays judged no pull request, so the row measures no replay")
+			}
 			if replayed > 30_000 {
 				t.Errorf("the replays judged %d pull requests, want at most 30000: a replay of the facts of another head reuses its outcomes", replayed)
 			}
@@ -860,6 +991,8 @@ func TestReplayCostWithTwoUnreadStacksUnderACap(t *testing.T) {
 // head whatever it has spent, or where a replay reuses no outcomes of another head; and by time
 // where the order under the cap compares every pair of candidates in each outcome: the 900 row then
 // takes minutes.
+//
+//nolint:paralleltest // Evaluate's time against each row's limit
 func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 	for _, row := range []struct {
 		name     string
@@ -922,6 +1055,9 @@ func TestReplayCostWithTwoUnreadStacksInLargeWindowsUnderACap(t *testing.T) {
 			t.Logf("%d pull requests: Evaluate took %s (limit %s), judged %d heads, replays judged %d pull requests", row.count, best, row.limit, len(e.Heads), replayed)
 			if best >= row.limit {
 				t.Errorf("evaluating %d pull requests exceeds %s", row.count, row.limit)
+			}
+			if replayed == 0 {
+				t.Errorf("UNKNOWN: the replays judged no pull request, so the row measures no replay")
 			}
 			if replayed > row.replayed {
 				t.Errorf("the replays judged %d pull requests, want at most %d", replayed, row.replayed)

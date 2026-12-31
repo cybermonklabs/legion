@@ -1010,6 +1010,12 @@ func (r *unreadStackRig) judged() int {
 	return r.count
 }
 
+func (r *unreadStackRig) reviewAgain(n int, reviewer string) {
+	var head string
+	r.h.GitHub.Edit(n, func(p *mergewindowtest.Pull) { head = p.Head })
+	r.h.ApproveAs(n, reviewer, head)
+}
+
 func (r *unreadStackRig) require(t *testing.T, step string, n int, kind mergewindow.VerdictKind, unread string) {
 	t.Helper()
 	r.mu.Lock()
@@ -1063,16 +1069,18 @@ func TestAStackUnreadAtEveryJudgementForTheReadBoundHoldsOnlyWhatAnOutcomeOfItHo
 // The times stacks have been unread from stand in the repository's pass row
 // (merge_window_passes.unread_stacks), with the input of the judgement that wrote them, in the
 // statement that makes that input the pending one. A read-only judgement writes them too, since the
-// end of a wait changes the verdicts its decision journal records. A pass that cannot read them, or
-// cannot write them, judges nothing and has the repository judged again within a minute, and a stack
-// then counts from the next judgement. A pass that cannot mint the Checks token judges nothing and
-// writes no times, so a stack counts from the first judgement. A judgement by a build that writes no
+// end of a wait changes the verdicts its decision journal records. A pass that cannot read them,
+// here because the column holds a value of another shape, or cannot write them, judges nothing and
+// has the repository judged again within a minute, and a stack then counts from the next
+// judgement. A pass that cannot mint the Checks token judges nothing and starts no time, so a stack
+// counts from the first judgement; it keeps each time that already runs, so a refused mint on a
+// replica with no token does not start a running wait again. A judgement by a build that writes no
 // times leaves them as they were, though it may have read the stack, so the next judgement starts
 // each wait again.
 //
 // Fails where a read-only judgement writes no time, where a pass judges without reading or writing
-// the times, where a wait counts from a pass that judged nothing, or where times outlast a judgement
-// that wrote none.
+// the times, where a wait counts from a pass that judged nothing, where a refused mint ends a wait
+// that runs, or where times outlast a judgement that wrote none.
 func TestTheTimesStacksAreUnreadFromStandInThePassRow(t *testing.T) {
 	t.Parallel()
 	const fact = "the stack of #2"
@@ -1096,18 +1104,25 @@ func TestTheTimesStacksAreUnreadFromStandInThePassRow(t *testing.T) {
 	t.Run("a pass that cannot read them judges nothing and runs again in a minute", func(t *testing.T) {
 		t.Parallel()
 		r := newUnreadStackRig(t)
-		r.h.Exec(`alter table merge_window_passes rename column unread_stacks to unread_stacks_away`)
+		r.judge()
+		judged := r.judged()
+		r.h.Exec(`update merge_window_passes set unread_stacks = '{"input": 5}' where repo = $1`, mergewindowtest.Repo)
+		r.reviewAgain(4, "carol")
+		r.h.Clock.Advance(time.Minute)
 		now := r.h.Clock.Now()
 		due := r.judge()
-		if judged := r.judged(); judged != 0 {
-			t.Fatalf("the pass that cannot read the times judged the repository %d time(s), want none", judged)
+		if got := r.judged(); got != judged {
+			t.Fatalf("the pass that cannot read the times judged the repository %d more time(s), want none", got-judged)
 		}
 		if due.IsZero() || due.After(now.Add(time.Minute)) {
 			t.Fatalf("the pass that cannot read the times asks to run again at %s, want no later than %s", due, now.Add(time.Minute))
 		}
-		r.h.Exec(`alter table merge_window_passes rename column unread_stacks_away to unread_stacks`)
+		r.h.Exec(`update merge_window_passes set unread_stacks = null where repo = $1`, mergewindowtest.Repo)
 		r.h.Clock.Advance(time.Minute)
 		r.judge()
+		if r.judged() == judged {
+			t.Fatalf("the pass that reads the times again judged nothing")
+		}
 		r.require(t, "with the times again", 3, mergewindow.NotJudged, fact)
 	})
 	t.Run("a pass that cannot write them judges nothing and runs again in a minute", func(t *testing.T) {
@@ -1151,6 +1166,39 @@ func TestTheTimesStacksAreUnreadFromStandInThePassRow(t *testing.T) {
 		r.require(t, "a bound after the pass whose mint GitHub refused", 3, mergewindow.NotJudged, fact)
 		r.h.Clock.Advance(time.Minute)
 		r.judge()
+		r.require(t, "a bound after the first judgement", 3, mergewindow.Free, "")
+	})
+	t.Run("a pass that cannot mint the Checks token keeps the waits that run", func(t *testing.T) {
+		t.Parallel()
+		r := newUnreadStackRig(t)
+		start := r.h.Clock.Now()
+		r.judge()
+		r.require(t, "the first judgement", 3, mergewindow.NotJudged, fact)
+		fresh := replica(r.h.Evaluator)
+		fresh.QueueCaps, fresh.OnEvaluation = r.h.Evaluator.QueueCaps, r.h.Evaluator.OnEvaluation
+		r.h.Evaluator = fresh
+		r.reviewAgain(4, "carol")
+		r.h.Clock.Advance(time.Minute)
+		r.h.GitHub.RefuseCheckMints(mergewindowtest.Repo, http.StatusBadGateway, 1)
+		judged := r.judged()
+		r.judge()
+		if got := r.judged(); got != judged {
+			t.Fatalf("the pass whose mint GitHub refused judged the repository %d more time(s), want none", got-judged)
+		}
+		r.h.Clock.Advance(time.Minute)
+		r.judge()
+		if r.judged() == judged {
+			t.Fatalf("the replica judged nothing after the refused mint")
+		}
+		r.require(t, "the judgement after the refused mint", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(mergewindow.GitHubReadBound - 2*time.Minute - time.Second)
+		r.judge()
+		r.require(t, "a second before a bound after the first judgement", 3, mergewindow.NotJudged, fact)
+		r.h.Clock.Advance(time.Second)
+		r.judge()
+		if now := r.h.Clock.Now(); !now.Equal(start.Add(mergewindow.GitHubReadBound)) {
+			t.Fatalf("UNKNOWN: the clock reads %s, want a bound after the first judgement, %s", now, start.Add(mergewindow.GitHubReadBound))
+		}
 		r.require(t, "a bound after the first judgement", 3, mergewindow.Free, "")
 	})
 	t.Run("a judgement that writes no times starts each wait again", func(t *testing.T) {
