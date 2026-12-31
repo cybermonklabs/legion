@@ -24,7 +24,7 @@ func (c *CIIntake) readCopyFetchEpoch(ctx context.Context) (int64, error) {
 	}
 	bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
 	defer cancel()
-	epoch, err := bus.StreamEpochFromLeader(bounded, conn, c.stream)
+	epoch, _, err := bus.StreamEpochFromLeader(bounded, conn, c.stream)
 	if err == nil && epoch == 0 {
 		err = fmt.Errorf("the broker has no CI copy stream epoch")
 	}
