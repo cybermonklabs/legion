@@ -35,7 +35,8 @@ _CATALOG_VALIDATION_READS = _CATALOG_READS + [
     "//packages/envoy/modelreplay/roleepoch:go_import_files",
 ]
 
-# A group holds at most four faults: ci's runner has four processors, and a fifth would need a second round.
+# A group holds at most four faults: with the scripts on the model itself, they take two rounds on the four processors of
+# ci's runner.
 _SUSPENDED_MARKS_LEGS = {
     "suspended-marks/checks": ["cpu:2"],
     "suspended-marks/answer-faults": ["cpu:4"],
@@ -142,6 +143,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ],
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
+        env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
         tags = [
             "block-network",
             "exclusive-if-local",
@@ -173,6 +175,7 @@ agentsession_targets(_CATALOG_VALIDATION_READS)  # keep
         ],
         data = _CATALOG_VALIDATION_READS + ["matrix-leg.sh"],
         deadline = 59,
+        env = {"MODELS_JOB_LIMIT": tags[0].removeprefix("cpu:")},
         tags = [
             "block-network",
             "exclusive-if-local",
