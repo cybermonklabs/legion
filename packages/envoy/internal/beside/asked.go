@@ -210,19 +210,17 @@ func (l *link) leave(ctx context.Context) error {
 	return l.change(func(a *asked) { a.Leaving = without(a.Leaving, was.Leaving) })
 }
 
-// unfollowed ends subscriptions that a person took from the agent in Dispatch. What it answers tells Dispatch so
-// once the change is on the disk: until then the agent still has them.
+// unfollowed ends subscriptions that a person took from the agent in Dispatch. That holds at once, so what the
+// agent asks for later builds on it. What it answers tells Dispatch so once it is on the disk: until then a
+// program that starts again has them.
 func (l *link) unfollowed(request string, topics []string) (told func() bool) {
-	unfollow := func() error {
-		defer l.again()
-		return l.change(func(a *asked) {
-			a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, topics) })
-			a.Leaving = append(a.Leaving, topics...)
-		})
-	}
-	err := unfollow()
+	l.mu.Lock()
+	l.asked.Topics = slices.DeleteFunc(slices.Clone(l.asked.Topics), func(topic string) bool { return listedAs(topic, topics) })
+	l.asked.Leaving = slices.Concat(l.asked.Leaving, topics)
+	l.mu.Unlock()
+	l.again()
 	return func() bool {
-		for ; err != nil; err = unfollow() {
+		for err := l.change(func(*asked) {}); err != nil; err = l.change(func(*asked) {}) {
 			l.Log.Error("a removed subscription is not on the disk", "topics", topics, "error", err)
 			select {
 			case <-l.last.Done():

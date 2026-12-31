@@ -607,26 +607,49 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 func TestARemovedSubscriptionThatIsNotSavedIsNotReported(t *testing.T) {
 	t.Parallel()
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
-	reported := make(chan []string, 1)
-	var l *link
-	l, _ = startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
-		if strings.HasSuffix(path, "/unsubscribe-requests/dispatch-1/report") {
-			reported <- l.wants().Topics
-		}
-		return http.StatusOK, registeredAnswer()
-	})
-	l.DispatchURL, l.last = l.ListenerURL, t.Context()
-	require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
-	file := l.askedFile()
-	require.NoError(t, os.Remove(file))
-	require.NoError(t, os.MkdirAll(filepath.Join(file, "in the way"), 0o700))
-	told := l.unfollowed("dispatch-1", []string{issue})
-	done := make(chan bool, 1)
-	go func() { done <- told() }()
-	testwait.Quiet(t, "Dispatch to hear that the subscription ended", reported, 200*time.Millisecond, "it would hear at once, and nothing says that it does not")
-	require.NoError(t, os.RemoveAll(file))
-	require.Equal(t, []string{team}, testwait.Receive(t, "Dispatch to hear that the subscription ended", reported))
-	require.True(t, testwait.Receive(t, "the report to end", done))
+	for _, row := range []struct {
+		name  string
+		again bool // the agent subscribes to it again before the program tries to save again
+		want  asked
+	}{
+		{"the removal stays", false, asked{Topics: []string{team}, Leaving: []string{issue}}},
+		{"the agent subscribes again", true, asked{Topics: []string{team, issue}, Leaving: []string{}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			reported := make(chan bool, 1)
+			l, _ := startLink(t, t.TempDir(), func(path string, _ map[string]any) (int, any) {
+				if strings.HasSuffix(path, "/unsubscribe-requests/dispatch-1/report") {
+					reported <- true
+				}
+				return http.StatusOK, registeredAnswer()
+			})
+			l.DispatchURL, l.last = l.ListenerURL, t.Context()
+			require.NoError(t, l.change(func(a *asked) { a.Topics = []string{team, issue} }))
+			file := l.askedFile()
+			require.NoError(t, os.Remove(file))
+			require.NoError(t, os.MkdirAll(filepath.Join(file, "in the way"), 0o700))
+			told := l.unfollowed("dispatch-1", []string{issue})
+			require.Equal(t, []string{team}, l.wants().Topics)
+			done := make(chan bool, 1)
+			go func() { done <- told() }()
+			testwait.Quiet(t, "Dispatch to hear that the subscription ended", reported, 200*time.Millisecond, "it would hear at once, and nothing says that it does not")
+			require.NoError(t, os.RemoveAll(file))
+			if row.again {
+				require.NoError(t, l.change(func(a *asked) {
+					a.Topics, a.Leaving = append(a.Topics, issue), without(a.Leaving, []string{issue})
+				}))
+			}
+			testwait.Receive(t, "Dispatch to hear that the subscription ended", reported)
+			require.True(t, testwait.Receive(t, "the report to end", done))
+			saved, err := readAsked(file)
+			require.NoError(t, err)
+			for _, each := range []asked{l.wants(), saved} {
+				require.Equal(t, row.want.Topics, each.Topics)
+				require.ElementsMatch(t, row.want.Leaving, each.Leaving)
+			}
+		})
+	}
 }
 
 func TestBeforeTheAgentHasAConversation(t *testing.T) {
