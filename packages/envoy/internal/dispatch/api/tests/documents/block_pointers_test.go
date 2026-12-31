@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -547,24 +546,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 	apitest.ExpectRefusal(t, "the reader introduces no qualified need", insertNeed(root, rootNeeds),
 		http.StatusBadRequest, "INVALID_OP", "cannot introduce")
 
-	var shipped pmdoc.BlockSchema
-	if err := json.Unmarshal(pmdoc.SchemaJSON(), &shipped); err != nil {
-		t.Fatal(err)
-	}
-	creates := 0
-	for _, typ := range shipped.Types {
-		if needs, declared := typ.Attributes.Lookup("needs"); typ.Name == "plan_task" && declared {
-			creates = needs.IssueTreeCreatableSince
-		}
-	}
-	if creates <= pmdoc.BuiltSchemaVersion() {
-		t.Fatalf("plan_task.needs creates issue-tree needs from %d, want a version above this build's %d", creates, pmdoc.BuiltSchemaVersion())
-	}
-	var writer pmdoc.BlockSchema
-	if err := json.Unmarshal(apitest.ManifestAsOf(t, creates), &writer); err != nil {
-		t.Fatal(err)
-	}
-	restore, err := pmdoc.SetBlockSchemaForTest(writer)
+	restore, err := pmdoc.SetBlockSchemaForTest(apitest.IssueTreeNeedsSchema(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -580,7 +562,7 @@ func TestTaskNeedDocumentWritePreservesChildAndParentRefs(t *testing.T) {
 		update artifact_deletions set deleted_at = null, deleted_by = null
 		where artifact_id = (select id from artifacts where ref_key = $1)
 	`, sibling.Key+"/plan-md")
-	deletes[sibling.Key] = 1 // The restore retains the deletion count.
+	deletes[sibling.Key] = 1
 	childVersion := writeNeed(child, childNeeds)
 	apitest.ExpectRefusal(t, "a need into a separate tree", insertNeed(sibling, taskRef(other, "build")), http.StatusBadRequest, "INVALID_OP", "this issue tree")
 	apitest.ExpectRefusal(t, "a need into a requirement", insertNeed(sibling, taskRef(child, "rule")), http.StatusBadRequest, "INVALID_OP", `"requirement"`)
@@ -629,11 +611,16 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 			"name": name, "precondition": apitest.UploadBaseNamed(t, handler, path, name), "content": markdown,
 		}, author)
 	}
+	restoreSeeding := pmdoc.CreateStagedForTest()
+	t.Cleanup(restoreSeeding)
 	targetPlan := ":::plan_task{#build role=\"implementer\"}\nBuild it.\n:::\n\n" +
 		":::requirement{#rule}\nThe build works.\n:::\n"
 	for _, issue := range []model.Issue{target, private} {
 		apitest.WantStatus(t, "publish the target plan", publish(issue, "plan.md", targetPlan, "alice"), http.StatusCreated)
 	}
+	apitest.WantStatus(t, "publish the plan that the current reader edits",
+		publish(source, "reader.md", ":::plan_task{#work role=\"implementer\"}\nUse the dependency.\n:::\n", "bob"), http.StatusCreated)
+	restoreSeeding()
 	apitest.SeedExec(t, database, "make the hidden project private", `update projects set owner = 'alice', visibility = 'private' where key = 'HIDE'`)
 
 	task := func(role, attribute, value string) string {
@@ -646,7 +633,7 @@ func TestRolePlanPublishesQualifiedNeedsThroughTheDocumentWriter(t *testing.T) {
 	for _, need := range []string{block, whole, defaultTask} {
 		t.Run("reader refuses "+need, func(t *testing.T) {
 			apitest.ExpectRefusal(t, "the current reader cannot introduce a qualified need",
-				publish(source, "plan.md", task(authored, "needs", need), "bob"),
+				publish(source, "reader.md", task(authored, "needs", need), "bob"),
 				http.StatusBadRequest, "INVALID_MARKDOWN", "cannot introduce")
 		})
 	}

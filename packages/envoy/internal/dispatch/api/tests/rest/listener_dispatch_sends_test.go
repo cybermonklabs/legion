@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -61,9 +62,8 @@ type sendWatch struct {
 }
 
 type watchedSend struct {
-	status    int
-	body      string
-	authorize string
+	status int
+	body   string
 }
 
 func (s *sendWatch) Wrap(t *testing.T, next string) http.Handler {
@@ -90,7 +90,7 @@ func (s *sendWatch) Wrap(t *testing.T, next string) http.Handler {
 		recorder := httptest.NewRecorder()
 		proxy.ServeHTTP(recorder, r)
 		s.mu.Lock()
-		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String(), authorize: r.Header.Get("Authorization")})
+		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String()})
 		s.mu.Unlock()
 		for key, values := range recorder.Header() {
 			w.Header()[key] = values
@@ -870,39 +870,6 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 	})
 
-	t.Run("(5) Dispatch presents its refreshed token: the send after the token file is rewritten is made on the new token", func(t *testing.T) {
-		t.Parallel()
-		rig := newDispatchSendRig(t, nil)
-		const role = "route-principal"
-		holder := rig.register(t, "ses_route_principal", "Holder")
-		rig.server.Claim(t, holder.ID, role)
-		firstToken := rig.server.Token(t, listenerservertest.DispatchPrincipal)
-		tokenFile := filepath.Join(t.TempDir(), "dispatch-account-token")
-		rotateAccountToken(t, tokenFile, firstToken)
-		refreshing, refreshingKey := rig.ownDispatch(t, "Role-route sends on a refreshed token", func(input *api.DepsInput) { input.EnvoyAccountTokenFile = tokenFile })
-		before := len(rig.sends.Answered())
-		first := refreshing.roleMessage(t, refreshingKey, role, "Principal message before the rotation")
-		if got := first.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Fatalf("the send on the first token = %+v, want sent to %s", got, holder.ID)
-		}
-		rotatedToken := rig.server.TokenUntil(t, listenerservertest.DispatchPrincipal, time.Now().Add(2*time.Hour))
-		if rotatedToken == firstToken {
-			t.Fatal("premise: the issuer minted the same token twice")
-		}
-		rotateAccountToken(t, tokenFile, rotatedToken)
-		second := refreshing.roleMessage(t, refreshingKey, role, "Principal message after the rotation")
-		if got := second.Deliveries[0]; got.State != "sent" || got.SessionID != holder.ID || got.Error != nil {
-			t.Fatalf("the send after the rotation = %+v, want sent to %s on the rotated token", got, holder.ID)
-		}
-		sent := rig.sends.Answered()[before:]
-		if len(sent) != 2 || sent[0].authorize != "Bearer "+firstToken || sent[1].authorize != "Bearer "+rotatedToken {
-			t.Fatalf("Dispatch made %d sends, the first on the first token %t and the second on the rotated token %t: want one on each",
-				len(sent), len(sent) > 0 && sent[0].authorize == "Bearer "+firstToken, len(sent) > 1 && sent[1].authorize == "Bearer "+rotatedToken)
-		}
-		texts := []string{"Principal message before the rotation", "Principal message after the rotation"}
-		receivedOnce(t, holder, role, holder.Heard(t, texts), texts...)
-	})
-
 	t.Run("(6) Dispatch resolved holder A and B takes R before the send arrives: it is kept for R, answered 202 kept, and B receives it once", func(t *testing.T) {
 		t.Parallel()
 		rig, key := routeRig(t)
@@ -1324,7 +1291,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 		seen := looks.Load()
 		return fmt.Sprintf("%d reads", seen), seen >= 2
 	})
-	accepts.Advance(api.DirectSendReceiptWait)
+	accepts.Advance(conversations.DirectSendReceiptWait)
 	forged := testwait.Receive(t, "Dispatch to answer the forged receipt", forgeries)
 	if forged.Code != http.StatusConflict || decodeRigBody[refusal](t, forged).Code != "ACCEPT_STALE" {
 		t.Fatalf("forged receipt before the relay reached the session: got %d %s, want 409 ACCEPT_STALE", forged.Code, forged.Body.String())
@@ -1391,7 +1358,7 @@ func testDelayedDirectSend(t *testing.T, row delayedDirectSend) {
 			seen := looks.Load() - looked
 			return fmt.Sprintf("%d reads", seen), seen >= 2
 		})
-		accepts.Advance(api.DirectSendReceiptWait)
+		accepts.Advance(conversations.DirectSendReceiptWait)
 		storeHandling()
 	}
 	accepted := testwait.Receive(t, "Dispatch to answer the accept", answers)

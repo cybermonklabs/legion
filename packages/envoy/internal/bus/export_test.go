@@ -58,10 +58,6 @@ func MovedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
 	return movedAtTheGiveUp(t, fake)
 }
 
-func WithReconnectWaitTick(tick func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
-}
-
 func (c *Client) ReconnectWorkDone() bool {
 	c.reconnectQueueMu.Lock()
 	defer c.reconnectQueueMu.Unlock()
@@ -78,36 +74,8 @@ const UnreadableSubjectLine = unreadableSubjectLine
 
 const ListedDeletedMax = listedDeletedMax
 
-func WithBeforeRequestFlush(before func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeRequestFlush = before })
-}
-
-func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeRequestWait = before })
-}
-
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
-}
-
-func WithBeforeCoreSendFlush(before func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.beforeCoreSendFlush = before })
-}
-
-func WithAfterCoreSendFlush(after func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.afterCoreSendFlush = after })
-}
-
-func WithSignalledRecordRead(read func(found error)) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.signalledRecordRead = read })
-}
-
-func WithRequestExpiry(expiry func(deadline time.Time) (expired <-chan time.Time, flushSettled func())) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.requestExpiry = expiry })
-}
-
-func WithClosedHook(hook func()) ConnectOption {
-	return clientOption(func(o *connectOpts) { o.closedHook = hook })
 }
 
 func WithCloseSettleBound(bound time.Duration) ConnectOption {
@@ -124,4 +92,19 @@ func HookCoverage(c *Client) (events, covered uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.connEvents, c.hookedEvents
+}
+
+// AwaitClientTimers waits until the client's connection-life timer is part of the fake clock's idle snapshot.
+func AwaitClientTimers(t testing.TB, client *Client, fake *clocktest.Fake) {
+	t.Helper()
+	lifeOf(client.Connection())
+	fake.AwaitArmedAt(t, "the connection's life check", fake.Now().Add(lifeCheckEvery))
+}
+func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
+	return rooms.seal.seal(subject, data, time.Now())
+}
+
+func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
+	opened, _, ok := rooms.seal.open(subject, data, time.Now())
+	return opened, ok
 }

@@ -4,6 +4,7 @@ package main
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,12 +16,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -279,7 +281,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_ENVOY_CALL_DEADLINE": func(t *testing.T) {
-		t.Parallel()
 		if boot := resolveWith(t, map[string]string{}); !boot.EnvoyCallDeadline.IsZero() {
 			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE unset: EnvoyCallDeadline = %q, want the zero value (each call's window)", boot.EnvoyCallDeadline)
 		}
@@ -311,11 +312,15 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
 			return response
 		}
+		var logged logtest.Buffer
+		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
-		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable ||
-			!strings.Contains(response.Body.String(), "the end "+past.String()) || reads.Load() != 0 {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 naming the call's end and no read",
+		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable || reads.Load() != 0 {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 and no read",
 				past, response.Code, response.Body.String(), reads.Load())
+		}
+		if line, want := logged.Lines("dispatch: the Envoy listener did not answer"), fmt.Sprintf("call_window=%q", "the end "+past.String()); !strings.Contains(line, want) {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal's log line is %q, want it to hold %s", past, line, want)
 		}
 		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
 			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
@@ -613,13 +618,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_TEST_INDEX_BUILD_RETRY": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", api.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_RETRY", platform.OwedIndexBuildRetry, func(boot bootConfig) time.Duration { return boot.IndexBuildRetry })
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", api.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE", platform.IndexBuildOverdueAfter, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdue })
 	},
 	"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": func(t *testing.T) {
-		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", api.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
+		requireBoundedTestDuration(t, "DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY", platform.IndexBuildOverdueEvery, func(boot bootConfig) time.Duration { return boot.IndexBuildOverdueEvery })
 	},
 	"DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET": func(t *testing.T) {
 		const name = "DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET"

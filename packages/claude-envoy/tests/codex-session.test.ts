@@ -73,7 +73,7 @@ import {
   createCodexUserTurnRouter,
 } from "../src/codex/codex-user-turns"
 import { hostFileSteps } from "../src/host-file-records"
-import { takeWithdrawn } from "../src/user-turn-router"
+import { takeWithdrawn } from "../src/recorded-user-turns"
 import { FakeNats, waitFor } from "./channel-session-harness"
 import { personPostFrame, personSendFrame } from "./dispatch-frames"
 import { collected } from "./row-deadline"

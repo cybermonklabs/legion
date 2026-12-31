@@ -280,9 +280,7 @@ func TestARunnerThatLostItsKeySendsNoFurtherStatement(t *testing.T) {
 // finished from since on, after it writes its query log out.
 func versionInserts(t *testing.T, store *telemetrytest.Store, since string) int {
 	t.Helper()
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND has(tables, 'events.legion_schema_versions') AND event_time_microseconds >= toDateTime64('"+since+"', 6)")
 }
 
@@ -397,30 +395,44 @@ var sampleValues = map[string]string{"String": "'NONE-%'", "DateTime64(3, 'UTC')
 	"DateTime64(9, 'UTC')": "'2026-01-01 00:00:00'", "DateTime('UTC')": "'2026-01-01 00:00:00'", "Array(String)": "['ci-ok']",
 	"Array(Tuple(String, String))": "[('NONE', 'NONE-%')]"}
 
-// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
-// with a sample value (sampleValues) for each parameter system.tables lists for it
-// (parameterized_view_parameters); a table that takes none is not in the map. A view with a
-// parameter of a type no sample stands for is a problem, and is not in the map, so a test that
-// reads every table reports it rather than leave it unread.
-func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
+// viewParameter is a parameter of a parameterized view of the store, as system.tables lists it
+// (parameterized_view_parameters): the view, the parameter's name and its type.
+type viewParameter struct{ view, name, kind string }
+
+// viewParameters lists the parameters of the store's parameterized views, the views by name and
+// each view's parameters in the order system.tables gives them.
+func viewParameters(t *testing.T, store *telemetrytest.Store) []viewParameter {
 	t.Helper()
 	answer := store.Query(t, telemetrytest.Admin, "SELECT name, p.1, p.2 FROM system.tables ARRAY JOIN parameterized_view_parameters AS p WHERE database = 'events' ORDER BY name")
 	unescape := strings.NewReplacer(`\\`, `\`, `\'`, `'`)
-	parameters, unread := map[string][]string{}, map[string]bool{}
-	var problems []string
+	var parameters []viewParameter
 	for line := range strings.Lines(answer) {
 		fields := strings.Split(strings.TrimSuffix(line, "\n"), "\t")
 		if len(fields) != 3 {
 			continue
 		}
-		kind := unescape.Replace(fields[2])
-		value, ok := sampleValues[kind]
+		parameters = append(parameters, viewParameter{fields[0], fields[1], unescape.Replace(fields[2])})
+	}
+	return parameters
+}
+
+// sampleArguments gives each parameterized view of the store the argument list a read of it takes,
+// with a sample value (sampleValues) for each parameter system.tables lists for it
+// (viewParameters); a table that takes none is not in the map. A view with a parameter of a type
+// no sample stands for is a problem, and is not in the map, so a test that reads every table
+// reports it rather than leave it unread.
+func sampleArguments(t *testing.T, store *telemetrytest.Store) (map[string]string, []string) {
+	t.Helper()
+	parameters, unread := map[string][]string{}, map[string]bool{}
+	var problems []string
+	for _, parameter := range viewParameters(t, store) {
+		value, ok := sampleValues[parameter.kind]
 		if !ok {
-			problems = append(problems, fmt.Sprintf("events.%s takes %s of type %s, for which no sample value stands, so no test reads it", fields[0], fields[1], kind))
-			unread[fields[0]] = true
+			problems = append(problems, fmt.Sprintf("events.%s takes %s of type %s, for which no sample value stands, so no test reads it", parameter.view, parameter.name, parameter.kind))
+			unread[parameter.view] = true
 			continue
 		}
-		parameters[fields[0]] = append(parameters[fields[0]], fields[1]+" = "+value)
+		parameters[parameter.view] = append(parameters[parameter.view], parameter.name+" = "+value)
 	}
 	arguments := map[string]string{}
 	for view, list := range parameters {
@@ -864,10 +876,13 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 	options.KeepSchema = true
 	store := sharedStore.Start(t, options)
 	ctx := t.Context()
-	stored := telemetry.Run(ctx, telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked,
-		func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, clock.Real(), time.Hour)
-	if stored == nil {
-		t.Fatal("empty boot Run returned no snapshot")
+	cfg := telemetry.Config{URL: store.URL, Schema: telemetrytest.Schema}
+	if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+		t.Fatal("the boot did not end its migrations")
+	}
+	stored := telemetry.NewSnapshot(cfg)
+	if projects, err := stored.Update(ctx, func(context.Context) ([]telemetry.Visibility, error) { return nil, nil }, true); err != nil || projects != 0 {
+		t.Fatalf("the pass of an empty boot stored %d projects, %v; want none", projects, err)
 	}
 	store.StartReader(t)
 	store.GrantReaders(t)
@@ -905,7 +920,7 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 	read := func(context.Context) ([]telemetry.Visibility, error) {
 		return []telemetry.Visibility{{Project: "FS", Visibility: model.ProjectPublic, EventID: 1}}, nil
 	}
-	if changed, err := stored.Update(ctx, read); err != nil || changed != 1 {
+	if changed, err := stored.Update(ctx, read, true); err != nil || changed != 1 {
 		t.Fatalf("first refresh after project.created stored %d projects, %v; want 1", changed, err)
 	}
 	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1 AND event_id = 1"); snapshots != 1 {
@@ -915,7 +930,7 @@ func TestAnEmptyBootStoresTheFirstSnapshotAfterAStreamRow(t *testing.T) {
 		t.Errorf("after the first snapshot, events.github_deliveries_public shows %s, want ['loose-pr']", got)
 	}
 
-	if changed, err := stored.Update(ctx, read); err != nil || changed != 0 {
+	if changed, err := stored.Update(ctx, read, true); err != nil || changed != 0 {
 		t.Errorf("second unchanged refresh stored %d projects, %v; want 0", changed, err)
 	}
 	if snapshots := count(t, store, "SELECT count() FROM events.project_visibility WHERE project_key = 'FS' AND is_snapshot = 1"); snapshots != 1 {
@@ -1147,7 +1162,7 @@ func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
 			}
 
 			read := func(context.Context) ([]telemetry.Visibility, error) { return database, nil }
-			stored, err := snapshot.Update(ctx, read)
+			stored, err := snapshot.Update(ctx, read, true)
 			if err != nil {
 				t.Fatalf("the first Update: %v", err)
 			}
@@ -1168,7 +1183,7 @@ func TestTheNextPassCorrectsSnapshotRowsOfOneInstant(t *testing.T) {
 					}
 				}
 			}
-			if stored, err := snapshot.Update(ctx, read); err != nil || stored != 0 {
+			if stored, err := snapshot.Update(ctx, read, true); err != nil || stored != 0 {
 				t.Errorf("the second Update stored %d rows, %v; want none", stored, err)
 			}
 		})
