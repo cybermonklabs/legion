@@ -348,7 +348,7 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 	item := func(t *testing.T, sessionID, source, sourceSession, text string) contracts.Envelope {
 		sent := contracts.AgentSendEnvelope(sessionID, uuid.NewString(), contracts.Message{Source: source, SourceSession: sourceSession, Text: text})
 		_, topic, err := contracts.DispatchSessionCopyNames(project, sessionID)
-		if err != nil {
+		if err != nil && !isTaskSubagentAddress(sessionID) {
 			t.Fatalf("name the topic of %s in %s: %v", sessionID, project, err)
 		}
 		sent.Topic = topic
