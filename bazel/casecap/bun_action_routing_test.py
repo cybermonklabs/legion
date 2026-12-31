@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import posixpath
 import subprocess
 import sys
 from collections import defaultdict
@@ -15,7 +16,7 @@ from uuid import uuid4
 
 from bazel_patterns import RuleGraph
 from casecap.bun_action_timeouts import (
-    UNKNOWN_FAILS_PACKAGES, enforced_package, graph_commands, route_findings, unknown_fails_packages,
+    UNKNOWN_FAILS_PACKAGES, enforced_package, graph_commands, launch_inputs, route_findings, unknown_fails_packages,
 )
 from casecap.bun_action_timeouts import main as action_main
 from casecap.bun_timeouts import tracked_files
@@ -45,7 +46,7 @@ class BunActionRoutingTest(TestCase):
             else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
         )
 
-    def action_main_runs(self, runs, *, files=None, inputs=None):
+    def action_main_runs(self, runs, *, files=None, inputs=None, directories=None):
         """Run the action check's command once per run, in one repository, and return its status, output lines,
         findings and step summary.
 
@@ -53,9 +54,15 @@ class BunActionRoutingTest(TestCase):
         and the entry's source and receipt rows at both revisions:
         {"lists": (base, head), "targets": {label: (entry, {"base": (text, rows), "head": (text, rows)})}}.
         Every run names the same targets. `files` are committed before the first run. `inputs` maps a target
-        to its other rule inputs."""
+        to its other rule inputs. `directories` maps a target to its Bun directory, by default its entry's."""
         compiler = self.compiler().resolve()
         targets = {label: entry for label, (entry, _) in runs[0]["targets"].items()}
+
+        def launch_of(target, entry):
+            """The target's Bun directory and the argument that names its entry from there."""
+            directory = (directories or {}).get(target, entry.rpartition("/")[0])
+            return directory, f"./{posixpath.relpath(entry, directory or '.')}"
+
         recorder = {"bazel/bun/registration-mode.sh": "#!/usr/bin/env bash\n",
                     "bazel/bun/registrations.ts": "export {};\n"}
         recorder_digest = hashlib.sha256(b"\0".join(text.encode() for text in recorder.values())).hexdigest()
@@ -80,8 +87,8 @@ class BunActionRoutingTest(TestCase):
             selected, events = {}, {}
             for target, (entry, sides) in run["targets"].items():
                 label_digest = hashlib.sha256(target.encode()).hexdigest()
-                directory, _, name = entry.rpartition("/")
-                launch = {"target": target, "bun": "1.4.4", "directory": directory, "arguments": [f"./{name}"],
+                directory, argument = launch_of(target, entry)
+                launch = {"target": target, "bun": "1.4.4", "directory": directory, "arguments": [argument],
                           "entries": [entry]}
                 content = json.dumps({**launch, "format": 2, "scopes": [], "rows": sides[side][1],
                                       "defaults": [{"entry": entry, "worker": False, "setters": []}]}).encode()
@@ -109,8 +116,8 @@ class BunActionRoutingTest(TestCase):
                 "ruleInput": [f"//{entry.rpartition('/')[0]}:{entry.rpartition('/')[2]}",
                               *(inputs or {}).get(target, ())],
                 "attribute": [{"name": "args", "stringListValue": [
-                    "$(rlocationpath @bun//:bun)", "members", entry.rpartition("/")[0] or ".", "--junit", "--",
-                    "bun", "test", f"./{entry.rpartition('/')[2]}",
+                    "$(rlocationpath @bun//:bun)", "members", launch_of(target, entry)[0] or ".", "--junit", "--",
+                    "bun", "test", launch_of(target, entry)[1],
                 ]}],
             }}) + "\n" for target, entry in targets.items()))
             with contextlib.chdir(root):
@@ -152,17 +159,52 @@ class BunActionRoutingTest(TestCase):
         return results
 
     def test_an_unknown_fails_where_its_target_runs_a_listed_package(self):
-        """A target outside the list whose Bun directory and entry file are in a listed package fails on an
-        UNKNOWN about it. Routing reads the target's Bun directory and entry files as well as its label."""
+        """A target outside the list fails on an UNKNOWN about it when its Bun directory or one of its entry files
+        is in a listed package. Routing reads both, as well as the target's label: of the three targets here, one
+        has both in the listed package, one only its entry file and one only its Bun directory."""
         listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
-        target, entry = "//packages/elsewhere:test", "packages/activity/elsewhere-runs.test.ts"
-        [(status, lines, findings, summary)] = self.action_main_runs([
-            {"lists": (listed, listed), "targets": {target: changed_callback(entry, 0)}}])
-        self.assertEqual(len(findings), 1, lines)
-        self.assertTrue(findings[0].startswith(f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}"),
-                        findings)
+        targets = {
+            "//packages/elsewhere:test": ("packages/activity/elsewhere-runs.test.ts", None),
+            "//packages/entry_only:test": ("packages/activity/entry-only.test.ts", "packages"),
+            "//packages/directory_only:test": ("packages/other/directory-only.test.ts", "packages/activity"),
+        }
+        [(status, lines, findings, summary)] = self.action_main_runs([{"lists": (listed, listed), "targets": {
+            target: changed_callback(entry, number) for number, (target, (entry, _)) in enumerate(targets.items())}}],
+            directories={target: directory for target, (_, directory) in targets.items() if directory})
+        self.assertEqual(len(findings), len(targets), lines)
+        for target, (entry, _) in targets.items():
+            with self.subTest(target=target):
+                prefix = f"UNKNOWN: {target}: indistinguishable Bun callbacks in {entry}"
+                self.assertEqual(len([finding for finding in findings if finding.startswith(prefix)]), 1, findings)
         self.assertTrue(status)
         self.assertEqual(([line for line in lines if line.startswith("::notice::")], summary), ([], ""))
+
+    def test_a_target_whose_base_default_cannot_be_read_is_not_compared(self):
+        """Without the target's default at the base the check has no sound threshold, so it reports that UNKNOWN and
+        compares nothing else in the target, not even a rise. Outside the list the UNKNOWN prints as a notice."""
+        listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
+        package, target = "packages/other", "//packages/other:test"
+        entry, helper = f"{package}/phase.test.ts", f"{package}/helper.ts"
+        head = ('import { setDefaultTimeout } from "bun:test";\nimport { slow } from "./helper";\n'
+                'slow("planted", 30000);\n')
+        base = (head.replace(", 30000", "")
+                + 'if (process.env.NEVER_SET_IN_CI === "1") setDefaultTimeout(5000);\n')
+
+        def rows(budget):
+            return [planted_row(entry, budget, site=[helper, 3, 3], caller=[entry, 3, 1])]
+
+        [(status, lines, findings, _)] = self.action_main_runs(
+            [{"lists": (listed, listed), "targets": {
+                target: (entry, {"base": (base, rows(10000)), "head": (head, rows(30000))})}}],
+            files={helper: ('import { test } from "bun:test";\n'
+                            "export function slow(name: string, budget = 10000) {\n"
+                            "  test(name, async () => {}, budget);\n}\n")},
+            inputs={target: [f"//{package}:helper.ts"]})
+        unknown = f"UNKNOWN: base {target}: {entry}:4: unsupported dynamic Bun default"
+        self.assertEqual(findings, [], lines)
+        self.assertFalse(status)
+        self.assertEqual([line for line in lines if line.startswith("::notice::")],
+                         [f"::notice::Bun action budget (not enforced in {package}): {unknown}"])
 
     def test_unresolved_callbacks_fail_only_in_the_listed_packages(self):
         listed = "# Packages where an UNKNOWN fails.\npackages/activity\n"
@@ -391,10 +433,16 @@ class BunActionRoutingTest(TestCase):
 
     def test_a_bun_test_run_outside_bun_test_is_an_unknown_where_it_runs(self):
         """A test rule whose Bun runner runs `bun test` without JUnit, as a bun_script_test can, records no receipts.
-        The check reports an UNKNOWN about it, which routes by the rule's Bun directory. A rule whose command runs
-        no `bun test` is no finding."""
+        The check reports an UNKNOWN about it, which routes by the rule's Bun directory. It follows the package
+        scripts the command names, through other scripts and their pre and post scripts, past Bun's options. A rule
+        whose command runs no `bun test`, also one whose script only names it, is no finding."""
         manifest = {"packages/activity/package.json": json.dumps({"scripts": {
-            "unit": "bun test ./phase.test.ts", "both": "biome check . && bun test", "lint": "biome check ."}})}
+            "unit": "bun test ./phase.test.ts", "both": "biome check . && bun test", "lint": "biome check .",
+            "ci": "bun run unit", "deep": "bun run --silent ci", "short": "bun unit", "env": "CI=1 env -i bun test",
+            "piped": "bun --bun test 2>&1 | tee out.txt", "precheck": "bun test", "check": "biome check .",
+            "postpack": "cd web; bun test", "pack": "true", "broken": "bun test 'unclosed",
+            "mention": 'echo "use bun test later"', "loop": "bun run loop", "files": "bun run perf/preview.ts",
+            "tool": "bun x tsgo && bun test-results.ts", "comment": "biome check . # bun test later"}})}
 
         def rule(name, command):
             return json.dumps({"type": "RULE", "rule": {"name": name, "ruleClass": "sh_test", "attribute": [
@@ -402,8 +450,22 @@ class BunActionRoutingTest(TestCase):
                     "$(rlocationpath @bun//:bun)", "members", "packages/activity", "--", *command]}]}})
 
         runs = {"//packages/other:direct": ["bun", "test", "./phase.test.ts"],
-                "//packages/other:unit": ["bun", "run", "unit"], "//packages/other:both": ["bun", "run", "both"]}
-        quiet = {"//packages/other:lint": ["bun", "run", "lint"], "//packages/other:types": ["bun", "x", "tsgo"]}
+                "//packages/other:unit": ["bun", "run", "unit"], "//packages/other:both": ["bun", "run", "both"],
+                "//packages/other:bun_option": ["bun", "--bun", "test"],
+                "//packages/other:run_option": ["bun", "run", "--silent", "unit"],
+                "//packages/other:script_word": ["bun", "unit"], "//packages/other:chain": ["bun", "run", "ci"],
+                "//packages/other:deep_chain": ["bun", "run", "deep"],
+                "//packages/other:short": ["bun", "run", "short"],
+                "//packages/other:assignments": ["bun", "run", "env"],
+                "//packages/other:piped": ["bun", "run", "piped"],
+                "//packages/other:pre": ["bun", "run", "check"], "//packages/other:post": ["bun", "run", "pack"],
+                "//packages/other:unreadable": ["bun", "run", "broken"]}
+        quiet = {"//packages/other:lint": ["bun", "run", "lint"], "//packages/other:types": ["bun", "x", "tsgo"],
+                 "//packages/other:mention": ["bun", "run", "mention"], "//packages/other:loop": ["bun", "run", "loop"],
+                 "//packages/other:file": ["bun", "run", "files"], "//packages/other:tool": ["bun", "run", "tool"],
+                 "//packages/other:comment": ["bun", "run", "comment"],
+                 "//packages/other:no_script": ["bun", "run", "test"],
+                 "//packages/other:missing": ["bun", "run", "absent"]}
         graph = RuleGraph([rule(name, command) for name, command in (runs | quiet).items()])
         problems, places = [], defaultdict(set)
         self.assertEqual(list(graph_commands(graph, manifest, problems, side="head ", places=places)), [])
@@ -418,6 +480,22 @@ class BunActionRoutingTest(TestCase):
                 route_findings(problems, enforced, routed, notices, places)
                 self.assertEqual(routed, failing)
                 self.assertEqual(len(routed) + len(notices), len(runs))
+
+        # Only the head graph reports such a rule, once: the base's copy adds nothing, and a change that removes the
+        # rule must not fail for it.
+        junit = json.dumps({"type": "RULE", "rule": {"name": "//packages/other:junit", "ruleClass": "sh_test",
+                                                     "attribute": [{"name": "args", "stringListValue": [
+                                                         "$(rlocationpath @bun//:bun)", "members", "packages/other",
+                                                         "--junit", "--", "bun", "test"]}]}})
+        both = RuleGraph([junit, rule("//packages/other:direct", runs["//packages/other:direct"])])
+        for side, expected in (("base", []), ("head", ["//packages/other:direct"])):
+            with self.subTest(side=side):
+                problems, places = [], defaultdict(set)
+                commands, unknown = launch_inputs(both, manifest, problems, side, places)
+                self.assertEqual((list(commands), unknown), (["//packages/other:junit"], set()))
+                self.assertEqual([target for problem in problems for target in problem.targets], expected, problems)
+                self.assertEqual(places, {"//packages/other:junit": {"packages/other"},
+                                          **{name: {"packages/activity"} for name in expected}})
 
 
 if __name__ == "__main__":

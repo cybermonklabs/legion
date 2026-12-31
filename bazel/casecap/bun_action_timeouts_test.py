@@ -167,6 +167,8 @@ class BunActionTimeoutTest(TestCase):
                 self.assertEqual(len(findings), 1, findings)
                 self.assertIn(unknown, findings[0])
                 self.assertIn("Give the cases distinct titles.", findings[0])
+                self.assertIs(type(findings[0]), Unknown)
+                self.assertEqual(findings[0].targets, {target})
 
         for shape, before, after, titles, limits in (
             ("equal budgets", cases(slow, fast, limits=(20000, 20000)),

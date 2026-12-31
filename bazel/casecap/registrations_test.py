@@ -9,7 +9,7 @@ from unittest import TestCase
 from uuid import uuid4
 
 from casecap.capture_bun_registrations_test import write_build_events
-from casecap.registrations import base_case_budgets, compare_target, read_bundle, source_positions
+from casecap.registrations import Unknown, base_case_budgets, compare_target, read_bundle, source_positions
 
 
 TARGET = "//pkg:test"
@@ -449,10 +449,14 @@ class ActionBudgetTest(TestCase):
         for limit in (18000, 25000):
             with self.subTest(remaining_timeout=limit):
                 head = receipt([row(15000, name=name), row(limit, name=name)])
-                self.assertEqual(compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY}), [
+                findings = compare_target(prior, head, 5000, case_caps=caps, unchanged_sources={ENTRY})
+                self.assertEqual(findings, [
                     f"UNKNOWN: {TARGET}: Bun case exception for {name!r} in {ENTRY} could match multiple "
                     "registrations. Give the duplicate tests distinct titles or keep the cap at its original registration.",
                 ])
+                # An UNKNOWN about the target, which routes by the target's packages, not a definite finding.
+                self.assertIs(type(findings[0]), Unknown)
+                self.assertEqual(findings[0].targets, {TARGET})
 
     def test_equal_eligible_case_deadlines_give_the_same_verdict_in_either_order(self):
         name = "shared title"

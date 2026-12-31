@@ -6,6 +6,7 @@ import json
 import os
 import posixpath
 import re
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -180,25 +181,110 @@ def runner_command(graph, runner, files):
 
 
 _BUN_TEST = re.compile(r"(?<![\w-])bun[ \t]+test(?![\w-])")
+# Bun's own options that take the next word as their value, before or after `run`.
+_BUN_VALUE_OPTIONS = frozenset((
+    "--cwd", "--env-file", "--preload", "-r", "--require", "--import", "--config", "-c", "--tsconfig-override",
+    "--define", "-d", "--drop", "--loader", "-l", "--main-fields", "--conditions", "--filter", "-F", "--shell",
+    "--port", "--elide-lines", "--extension-order", "--jsx-factory", "--jsx-fragment", "--jsx-import-source",
+    "--jsx-runtime", "--console-depth", "--user-agent", "--fetch-preconnect", "--unhandled-rejections",
+))
+# Bun's built-in commands other than `test` and `run`. Any other first word names a package script or a file.
+_BUN_COMMANDS = frozenset((
+    "a", "add", "audit", "build", "c", "create", "exec", "i", "info", "init", "install", "link", "outdated", "patch",
+    "patch-commit", "pm", "publish", "remove", "repl", "rm", "unlink", "update", "upgrade", "why", "x",
+))
+# Words that run the rest of their simple command as another command.
+_COMMAND_PREFIXES = frozenset(("command", "env", "exec", "nice", "nohup", "time"))
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+_REDIRECTION = re.compile(r"[0-9]*(?:<|<<|>|>>|>&|<&|&>|&>>|>\|)")
+
+
+def script_commands(script):
+    """The simple commands of a package script, as lists of words, split at the shell's list and pipe operators.
+    A line the shell tokenizer cannot read yields None."""
+    for line in script.splitlines():
+        lexer = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        words, redirected = [], False
+        try:
+            for token in lexer:
+                if redirected:
+                    redirected = False
+                elif _REDIRECTION.fullmatch(token):
+                    redirected = True
+                elif token and set(token) <= set(";&|()"):
+                    yield words
+                    words = []
+                else:
+                    words.append(token)
+        except ValueError:
+            yield None
+            continue
+        yield words
+
+
+def _after_options(words, index):
+    """The index of the first word at or after `index` that is not a Bun option or an option's value."""
+    while index < len(words) and words[index].startswith("-") and words[index] != "--":
+        option = words[index]
+        index += 2 if option in _BUN_VALUE_OPTIONS and "=" not in option else 1
+    return index
+
+
+def _command_runs_bun_test(words, scripts, seen):
+    words = list(words)
+    while words and (_ASSIGNMENT.fullmatch(words[0]) or words[0] in _COMMAND_PREFIXES):
+        prefix = words.pop(0)
+        while prefix == "env" and words and words[0].startswith("-"):
+            words.pop(0)
+    if not words or words[0] != "bun":
+        return False
+    index = _after_options(words, 1)
+    if index >= len(words) or words[index] in _BUN_COMMANDS:
+        return False
+    if words[index] == "test":
+        return True
+    if words[index] == "run":
+        index = _after_options(words, index + 1)
+        if index >= len(words) or words[index] == "test" and "test" not in scripts:
+            return False
+    name = words[index]
+    # `bun run unit` and `bun unit` run the script `unit`, with its `preunit` and `postunit` scripts.
+    return any(_script_runs_bun_test(script, scripts, seen) for script in (f"pre{name}", name, f"post{name}"))
+
+
+def _script_runs_bun_test(name, scripts, seen):
+    script = scripts.get(name)
+    if name in seen or not isinstance(script, str):
+        return False
+    for words in script_commands(script):
+        # When the tokenizer cannot read a line, the script counts if it names `bun test` anywhere: it fails safe.
+        if words is None:
+            if _BUN_TEST.search(script):
+                return True
+        elif _command_runs_bun_test(words, scripts, seen | {name}):
+            return True
+    return False
 
 
 def runs_bun_test(command, manifest):
-    """Whether a Bun runner's command runs `bun test`, as itself or in the package script that `bun run` names."""
-    if command[:2] == ["bun", "test"]:
-        return True
-    if len(command) < 3 or command[:2] != ["bun", "run"]:
-        return False
-    script = (manifest_of("a manifest", manifest)[0] or {}).get("scripts", {}).get(command[2])
-    return isinstance(script, str) and bool(_BUN_TEST.search(script))
+    """Whether a Bun runner's command runs `bun test`: as itself, or in the package script it names with
+    `bun run <script>` or `bun <script>`, following the scripts that script runs. Bun's options before and after
+    `run` are passed over. A script runs each simple command of its lines, so `biome check . && bun test` counts
+    and `echo "bun test"` does not."""
+    scripts = (manifest_of("a manifest", manifest)[0] or {}).get("scripts", {})
+    return _command_runs_bun_test(command, scripts if isinstance(scripts, dict) else {}, frozenset())
 
 
-def graph_commands(graph, files, problems, *, unresolved=None, side="", places=None):
+def graph_commands(graph, files, problems, *, unresolved=None, side="", places=None, bare_runs=True):
     """Yield the label, Bun directory and `bun test` words of each JUnit Bun test. A test whose Bun runner runs
-    `bun test` without JUnit records no receipts, so it is an UNKNOWN. With `places`, record each Bun directory."""
+    `bun test` without JUnit records no receipts, so with `bare_runs` it is an UNKNOWN. With `places`, record each
+    Bun directory."""
     for rule in graph.tests():
         args = graph.values(rule, "args")
         if "--junit" not in args and "bun-case-cap" not in graph.values(rule, "tags"):
-            if _BUN_RUNFILE not in args:
+            if not bare_runs or _BUN_RUNFILE not in args:
                 continue
             try:
                 directory, command, _ = runner_argv(graph, rule)
@@ -784,11 +870,14 @@ def enforced_package(package, enforced):
 
 
 def launch_inputs(graph, files, problems, side, places=None):
+    """The `bun test` words of each JUnit Bun test of one graph, and the targets whose words it cannot read. A
+    `bun test` run without JUnit is reported for the head graph only: the base's copy says nothing new, and a change
+    that removes such a rule must not fail for it."""
     unknown = set()
     commands = {
         target: (directory, words)
         for target, directory, words in graph_commands(graph, files, problems, unresolved=unknown, side=f"{side} ",
-                                                       places=places)
+                                                       places=places, bare_runs=side == "head")
     }
     if not commands and not unknown:
         raise ValueError(f"no Bun commands in the {side} graph")
