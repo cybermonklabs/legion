@@ -186,6 +186,32 @@ test("a cancelled hedge does not replace the consumed answer or its server timin
   expect(logicalReadProblems(captured, selected, 60_000)).toEqual([]);
 });
 
+test("the page of checks the command consumed is judged as the answer the command prints", () => {
+  const document = { issue: "K-1", verification_artifact_id: "artifact-9" };
+  const items = [{ block_id: "h-selectors", pass_stands: { answer: "no" } }];
+  const page = JSON.stringify({ ...document, items, limit: 200, offset: 0, total: 1 });
+  const bytes = Buffer.byteLength(page);
+  const sha256 = createHash("sha256").update(page).digest("hex");
+  const selectedAs = (form: string) =>
+    consumedResponseOf(
+      {
+        ...capturedRead(),
+        access: [{ ...completeAccess, bytes }],
+        answers: [{ ...completeAttempt, bytes }],
+        consumed: [{ ...receipt, bytes, sha256 }],
+        form,
+      },
+      new Map([[1, page]]),
+      JSON.stringify({ checks: items, ...document }, null, 2)
+    );
+
+  expect(selectedAs("json")).toMatchObject({
+    answer: { ...document, checks: items },
+    problems: [],
+  });
+  expect(selectedAs("v2")).toMatchObject({ answer: JSON.parse(page), problems: [] });
+});
+
 test("duplicate work remains a failure when the response is selected successfully", () => {
   const captured = capturedRead();
   expect(consumedResponseOf(captured, bodies).problems).toEqual([]);

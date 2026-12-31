@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
-  type Agent,
   type ArtifactBlock,
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
@@ -8,6 +7,7 @@ import {
   DISPATCH_INVALID_AS_OF,
   type PostHistoryRead,
 } from "@legion/contracts";
+import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { runDispatchCli } from "../dispatch-cli";
@@ -20,15 +20,17 @@ import {
   artifactBody,
   askBody,
   askReadBody,
+  checksPage,
   commentBody,
   coverageBody,
   ISSUE,
   issueBody,
   issueResultsBody,
   messageBody,
+  pageOf,
   versionBody,
 } from "./dispatch-command-surface-responses";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const makeDirectory = temporaryDirectories("dispatch-as-of-calls");
@@ -167,14 +169,12 @@ function issueRead() {
   };
 }
 
-const HOLDER_AGENT: Agent = {
+const HOLDER_AGENT: AgentStateRow = {
   capabilities: [],
   dir: "/workspace",
   host: "omp",
-  last_activity: null,
-  last_seen: Date.parse(AT),
+  last_seen: null,
   machine_id: "machine-1",
-  open_asks: 0,
   roles: ["implementer"],
   session_id: HOLDER,
   state: "live",
@@ -273,7 +273,7 @@ const OPEN_ASKS = {
   asks: [],
 };
 
-type Kind = "answers" | "no history" | "caller now";
+type Kind = "answers" | "present only" | "no history" | "caller now";
 
 interface TableRow {
   readonly routes: readonly string[];
@@ -499,17 +499,33 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/issues/{key}/results"],
     kind: "answers",
-    calledBy: ["results: an issue named owner/repo#n"],
+    calledAtACutBy: ["results: an issue named owner/repo#n"],
+  },
+  {
+    routes: ["GET /api/v2/issues/{key}/checks"],
+    kind: "present only",
+    calledAtThePresentBy: ["results: an issue named owner/repo#n"],
   },
   {
     routes: ["GET /api/v1/search", "GET /api/v1/search/results"],
     kind: "answers",
     calledBy: ["search: a query"],
+    calledAtACutBy: ["search: --kind"],
+  },
+  {
+    routes: ["GET /api/v2/search-results"],
+    kind: "present only",
+    calledAtThePresentBy: ["search: --kind"],
   },
   {
     routes: ["GET /api/v1/agents/{session_id}/answers"],
     kind: "answers",
-    calledBy: ["answers: this session's answers"],
+    calledAtACutBy: ["answers: this session's answers"],
+  },
+  {
+    routes: ["GET /api/v2/agents/{session_id}/answers"],
+    kind: "present only",
+    calledAtThePresentBy: ["answers: this session's answers"],
   },
   {
     routes: ["GET /api/v1/asks/open"],
@@ -526,7 +542,11 @@ const TABLE: readonly TableRow[] = [
   },
   { routes: ["GET /api/v1/issues/{key}/references"], kind: "no history" },
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
-  { routes: ["GET /api/v1/agents"], kind: "no history" },
+  {
+    routes: ["GET /api/v2/agents/states"],
+    kind: "no history",
+    calledAtThePresentBy: ["read: an issue a session claims and routes"],
+  },
   { routes: ["GET /api/v1/credential-requests"], kind: "no history" },
   { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
 ];
@@ -660,6 +680,7 @@ const ROWS: readonly Row[] = [
     argv: ["doc-read", "--project", PROJECT, "--artifact", "runbook.md"],
   },
   { form: "search: a query", argv: ["search", "--query", "astrolabe"] },
+  { form: "search: --kind", argv: ["search", "--query", "astrolabe", "--kind", "issue"] },
   { form: "answers: this session's answers", argv: ["answers"] },
   { form: "open-asks: this session's asks", argv: ["open-asks"] },
   { form: "open-asks: --project", argv: ["open-asks", "--project", PROJECT] },
@@ -854,11 +875,17 @@ function answerFor(
       return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
+    case "GET /api/v2/issues/{key}/checks":
+      return Response.json(checksPage(issueResultsBody()));
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
+    case "GET /api/v2/search-results":
+      return Response.json(fakeSearchPage([]));
     case "GET /api/v1/agents/{session_id}/answers":
       return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
+    case "GET /api/v2/agents/{session_id}/answers":
+      return Response.json({ session_id: params.session_id, from: AT, to: null, ...pageOf([]) });
     case "GET /api/v1/asks/open":
       return Response.json(OPEN_ASKS);
     case "GET /api/v2/me/inbox":
@@ -876,8 +903,8 @@ function answerFor(
       return Response.json({ members: [], truncated: false });
     case "GET /api/v1/issues/{key}/coverage":
       return Response.json(coverageBody());
-    case "GET /api/v1/agents":
-      return Response.json([HOLDER_AGENT]);
+    case "GET /api/v2/agents/states":
+      return Response.json(pageOf(query.getAll("id").includes(HOLDER) ? [HOLDER_AGENT] : []));
     case "GET /api/v1/credential-requests":
       return Response.json({ pending: [] });
   }
@@ -1000,7 +1027,9 @@ function callProblem(call: Call): string | undefined {
   if (call.kind === undefined) {
     return `${call.text}: the plan's table names no such route, so it holds no history, and it was called`;
   }
-  if (call.kind === "no history") return `${call.text}: a route of kind "no history" was called`;
+  if (call.kind === "no history" || call.kind === "present only") {
+    return `${call.text}: a route of kind "${call.kind}" was called`;
+  }
   if (call.kind === "caller now") {
     return call.asOf.length === 0
       ? undefined

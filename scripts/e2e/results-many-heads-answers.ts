@@ -70,6 +70,12 @@ export interface SelectedResponse {
   readonly problems: readonly string[];
 }
 
+function printedAnswer(consumed: JsonValue): JsonValue {
+  if (!isObject(consumed) || consumed.items === undefined) return consumed;
+  const { items, limit: _limit, offset: _offset, total: _total, ...document } = consumed;
+  return { ...document, checks: items };
+}
+
 export function consumedResponseOf(
   read: CapturedRead,
   bodies: ReadonlyMap<number, string>,
@@ -129,7 +135,8 @@ export function consumedResponseOf(
   let answer: JsonValue | undefined;
   if (body !== undefined) {
     try {
-      answer = parsedJson(body);
+      const consumed = parsedJson(body);
+      answer = read.form === "v2" ? consumed : printedAnswer(consumed);
     } catch {
       problems.push(`consumed exchange ${receipt.exchange} holds no whole JSON answer`);
     }

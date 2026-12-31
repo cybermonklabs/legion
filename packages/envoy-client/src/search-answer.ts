@@ -111,7 +111,7 @@ function searchResultLine(
 }
 
 export type SearchAnswerRead =
-  | SearchResponse
+  | Omit<SearchResponse, "filters">
   | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
       SearchResultsPageAbsentAs<undefined>);
 

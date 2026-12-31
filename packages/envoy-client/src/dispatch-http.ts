@@ -5,7 +5,6 @@ import type {
   Actor,
   ActorInput,
   Advised,
-  Agent,
   AnswerAskInput,
   ApprovalRequestResponse,
   ArchitectureSource,
@@ -67,7 +66,6 @@ import type {
   Handoff,
   HandoffSummary,
   Issue,
-  IssueCheckResults,
   IssueConstraints,
   IssueCoverage,
   IssueDetails,
@@ -110,6 +108,7 @@ import type {
   RiskWritten,
   SearchResponse,
   SearchResultKind,
+  SessionAnswer,
   SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
@@ -151,6 +150,7 @@ import {
   IDEMPOTENCY_RUN_LIMIT_MS,
   type IdempotencyLandedCode,
   jitteredDelay,
+  KNOWN_SESSIONS_MAX,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
@@ -164,15 +164,21 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
+  type AgentStateRow,
   type ArtifactV2,
+  type CheckV2,
+  type IssueChecksV2,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type NodeOperationsInput,
   type NodeOperationsWritten,
+  type PageOfAgentStateRow,
   type PageOfArtifactV2,
   type PageOfHandoffV2,
+  type SearchResultsV2,
+  type SessionAnswersV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -597,6 +603,16 @@ const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
 
+interface ListPage<T> {
+  readonly items: readonly T[] | null;
+  readonly total: number;
+}
+
+interface WholeList<T, P extends ListPage<T>> {
+  readonly first: P;
+  readonly rows: T[];
+}
+
 function listMoved(path: readonly string[]): Error {
   return new Error(
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
@@ -664,6 +680,10 @@ export interface DocumentRead extends AsOfRead {
 }
 
 export type CutlessRead = Omit<AsOfRead, "asOf"> & { readonly asOf?: never };
+
+export type IssueChecks = Pick<IssueChecksV2, "issue" | "verification_artifact_id"> & {
+  readonly checks: readonly CheckV2[] | null;
+};
 
 export interface ArtifactListOptions {
   readonly includeDeleted?: boolean;
@@ -1845,12 +1865,20 @@ export class DispatchClient {
     query: string,
     options: SearchOptions = {},
     read: AsOfRead = {}
-  ): Promise<SearchResponse> {
+  ): Promise<Omit<SearchResponse, "filters">> {
     const request = { q: query, ...options };
-    const path = everyBuildReadsSearch({ ...request, as_of: read.asOf })
-      ? ["api", "v1", "search"]
-      : ["api", "v1", "search", "results"];
-    return this.#read(path, request, read);
+    if (read.asOf !== undefined) {
+      return this.#read(["api", "v1", "search", "results"], request, read);
+    }
+    if (everyBuildReadsSearch(request)) {
+      return this.#read(["api", "v1", "search"], request, read);
+    }
+    const { items, ...answer } = await this.#read<SearchResultsV2>(
+      ["api", "v2", "search-results"],
+      request,
+      read
+    );
+    return { ...answer, results: items };
   }
 
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
@@ -2050,8 +2078,27 @@ export class DispatchClient {
     );
   }
 
-  async listAgents(): Promise<Agent[]> {
-    return this.#json("GET", ["api", "v1", "agents"]);
+  async allSessionAnswers(
+    sessionID: string
+  ): Promise<Pick<SessionAnswersResponse, "since" | "total" | "items">> {
+    const { first, rows } = await this.#wholeList<SessionAnswer, SessionAnswersV2>(
+      ["api", "v2", "agents", sessionID, "answers"],
+      ({ kind, id }) => `${kind}/${id}`,
+      { command_outcomes: "true" }
+    );
+    return { since: first.from, total: first.total, items: rows };
+  }
+
+  async agentStates(sessions: readonly string[]): Promise<AgentStateRow[]> {
+    const pages: Promise<PageOfAgentStateRow>[] = [];
+    for (let from = 0; from < sessions.length; from += KNOWN_SESSIONS_MAX) {
+      pages.push(
+        this.#json("GET", ["api", "v2", "agents", "states"], undefined, {
+          id: sessions.slice(from, from + KNOWN_SESSIONS_MAX),
+        })
+      );
+    }
+    return (await Promise.all(pages)).flatMap(({ items }) => items ?? []);
   }
 
   async whoami(): Promise<WhoamiResponse> {
@@ -2277,12 +2324,19 @@ export class DispatchClient {
     return this.#writingNothing(path, WRITE_ROWS.dryRunCarryResult, input);
   }
 
-  async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
-    return this.#read(
-      ["api", "v1", "issues", await this.#resolveIssue(issue, read), "results"],
-      at === undefined ? undefined : { at },
-      read
+  async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueChecks> {
+    const key = await this.#resolveIssue(issue, read);
+    const query: Readonly<Record<string, string>> = at === undefined ? {} : { at };
+    if (read.asOf !== undefined) {
+      return this.#read(["api", "v1", "issues", key, "results"], query, read);
+    }
+    const { first, rows } = await this.#wholeList<CheckV2, IssueChecksV2>(
+      ["api", "v2", "issues", key, "checks"],
+      ({ block_id }) => block_id,
+      query
     );
+    const { issue: named, verification_artifact_id } = first;
+    return { checks: rows, issue: named, verification_artifact_id };
   }
 
   async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<DeployResponse>> {
@@ -3476,9 +3530,17 @@ export class DispatchClient {
     keyOf: (row: T) => string,
     query: Readonly<Record<string, string>> = {}
   ): Promise<T[]> {
+    return (await this.#wholeList<T, ListPage<T>>(path, keyOf, query)).rows;
+  }
+
+  async #wholeList<T, P extends ListPage<T>>(
+    path: readonly string[],
+    keyOf: (row: T) => string,
+    query: Readonly<Record<string, string>>
+  ): Promise<WholeList<T, P>> {
     for (let reading = 1; reading <= LIST_READINGS; reading++) {
-      const rows = await this.#readRows(path, keyOf, query);
-      if (rows !== undefined) return rows;
+      const list = await this.#readList<T, P>(path, keyOf, query);
+      if (list !== undefined) return list;
     }
     throw listMoved(path);
   }
@@ -3488,7 +3550,7 @@ export class DispatchClient {
     let listed: number | undefined;
     for (let reading = 1; reading <= LIST_READINGS; reading++) {
       for (let offset = 0; offset === 0 || offset < (listed ?? 0); offset += LIST_PAGE) {
-        const { items, total } = await this.#listPage<Subscriber>(path, {}, offset);
+        const { items, total } = await this.#listPage<ListPage<Subscriber>>(path, {}, offset);
         if (total !== listed || found.size > total) found.clear();
         listed = total;
         for (const row of items ?? []) found.set(row.session_id, row);
@@ -3503,35 +3565,33 @@ export class DispatchClient {
     throw listMoved(path);
   }
 
-  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<{ readonly items: readonly T[] | null; readonly total: number }>(
-      "GET",
-      path,
-      undefined,
-      { ...query, limit: LIST_PAGE, offset }
-    );
+  #listPage<P>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
+    return this.#json<P>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
   }
 
-  async #readRows<T>(
+  async #readList<T, P extends ListPage<T>>(
     path: readonly string[],
     keyOf: (row: T) => string,
     query: Readonly<Record<string, string>>
-  ): Promise<T[] | undefined> {
+  ): Promise<WholeList<T, P> | undefined> {
     const rows: T[] = [];
-    let listed: number | undefined;
+    let first: P | undefined;
     for (;;) {
       const last = rows.at(-1);
       const offset = last === undefined ? 0 : rows.length - 1;
-      const { items, total } = await this.#listPage<T>(path, query, offset);
-      listed ??= total;
-      if (total !== listed) return undefined;
-      const page = items ?? [];
+      const answer = await this.#listPage<P>(path, query, offset);
+      first ??= answer;
+      const { total } = first;
+      if (answer.total !== total) return undefined;
+      const page = answer.items ?? [];
       if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
         return undefined;
       }
       rows.push(...(last === undefined ? page : page.slice(1)));
       if (page.length < LIST_PAGE) {
-        return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
+        return rows.length === total && new Set(rows.map(keyOf)).size === total
+          ? { first, rows }
+          : undefined;
       }
     }
   }

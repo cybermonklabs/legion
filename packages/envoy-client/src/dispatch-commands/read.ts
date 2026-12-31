@@ -64,14 +64,13 @@ import {
 } from "./render-graph";
 import {
   childrenSummary,
-  holdsSession,
   issueSummary,
   liveAgents,
   logSummary,
   olderServerWarnings,
   readIssueReferences,
-  routeHeldBySession,
   STRUCTURAL_EDGES_IN,
+  sessionsNamed,
 } from "./render-issue";
 import {
   askSummary,
@@ -457,7 +456,7 @@ export async function readCommand(
     referencesPromise,
     graphReferences(client, { to: issueRef, kind: STRUCTURAL_EDGES_IN }, cut),
     graphReferences(client, { from: issueRef }, cut),
-    liveAgents(client, holdsSession(read.issue.claim) || routeHeldBySession(read.issue), cut),
+    liveAgents(client, sessionsNamed(read.issue), cut),
     picturesOf([
       ...(read.issue.open_asks ?? []).flatMap((ask) => {
         const question: string | undefined = ask.question;

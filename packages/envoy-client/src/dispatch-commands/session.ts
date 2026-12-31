@@ -27,16 +27,18 @@ export async function answersCommand(
   const { configUrl, hostSession: sessionId, newClient: dispatchClient, reading } = context;
   if (!sessionId) throw new Error("host session id is required for dispatch answers");
   const cut = reading.cut;
-  const response = await dispatchClient()
-    .sessionAnswers(sessionId, { commandOutcomes: true }, cut)
-    .catch((error: unknown) => {
-      if (isNoAnswersRoute(error)) {
-        throw new Error(
-          `This Dispatch (${configUrl}) has no answers route yet: its build is older than the answers route.`
-        );
-      }
-      throw error;
-    });
+  const client = dispatchClient();
+  const response = await (cut === undefined
+    ? client.allSessionAnswers(sessionId)
+    : client.sessionAnswers(sessionId, { commandOutcomes: true }, cut)
+  ).catch((error: unknown) => {
+    if (isNoAnswersRoute(error)) {
+      throw new Error(
+        `This Dispatch (${configUrl}) has no answers route yet: its build is older than the answers route.`
+      );
+    }
+    throw error;
+  });
   if (cut !== undefined && sessionAnswersWereLeftOut(response, cut)) {
     return {
       text: `People's answers for this session were ${leftOutWords(cut.asOf)}.`,

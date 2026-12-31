@@ -7,6 +7,7 @@ import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { commandFlags } from "../dispatch-command";
 import { resetAdviceMemory } from "../dispatch-execute";
+import { pageOf } from "./dispatch-command-surface-responses";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -183,6 +184,18 @@ const server = Bun.serve({
     if (pathname === "/api/v1/priorities" && request.method === "GET") {
       searchParams.getAll("project");
       return Response.json(priorities);
+    }
+    if (pathname === "/api/v2/agents/states") {
+      return Response.json(
+        pageOf(
+          searchParams.getAll("id").map((id) => ({
+            session_id: id,
+            title: `Title of ${id}`,
+            state: "live",
+            last_seen: null,
+          }))
+        )
+      );
     }
     if (pathname === "/api/v1/issues" && request.method === "POST") {
       const advances = (body.advances ?? []) as string[];
@@ -448,6 +461,43 @@ describe("dispatch priorities", () => {
       ].join("\n")
     );
     expect(stdout.split("\n").filter((line) => /(?<![sS])p[a]rk/i.test(line))).toEqual([]);
+  });
+
+  test("names each session that claims or moved an issue by its title now, and asks for no session where none claims", async () => {
+    const session = (id: string) => ({ kind: "session", id });
+    const claimed = (actor: string) => ({ actor: session(actor), at: "2026-11-10T07:00:00Z" });
+    const [unplaced] = recorded.work_under_no_priority.issues ?? [];
+    const [parked, other] = recorded.priority_work_parked.issues ?? [];
+    if (unplaced === undefined || parked === undefined || other === undefined) {
+      throw new Error("the recorded priorities hold no issue");
+    }
+    const withIssues = (claims: boolean): Priorities => ({
+      ...recorded,
+      work_under_no_priority: {
+        ...recorded.work_under_no_priority,
+        issues: [{ ...unplaced, claim: claims ? claimed("ses-a") : null }],
+      },
+      priority_work_parked: {
+        ...recorded.priority_work_parked,
+        issues: [
+          { ...parked, claim: claims ? claimed("ses-a") : null },
+          { ...other, moved_by: session("ses-b") },
+        ],
+      },
+    });
+    priorities = withIssues(true);
+
+    const { stdout } = await run(["priorities"]);
+
+    expect(sent("GET", "/api/v2/agents/states").search).toBe("?id=ses-a&id=ses-b");
+    expect(stdout).toContain(" · claimed by Title of ses-a since 2026-11-10T07:00:00Z · ");
+    expect(stdout).toContain(" · moved to icebox 2026-10-03T00:00:00Z by Title of ses-b · ");
+
+    requests.length = 0;
+    priorities = withIssues(false);
+
+    expect((await run(["priorities"])).stdout).toContain(" by session:ses-b… · ");
+    expect(requests.map((request) => request.path)).toEqual(["/api/v1/priorities"]);
   });
 
   test("--project is repeated on the query, once per key", async () => {

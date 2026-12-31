@@ -3,9 +3,11 @@ import { type AddressInfo, createServer, type Socket } from "node:net";
 import {
   type ArchitectureSource,
   CHECK_STATES_UNSETTLED,
+  DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type IssueSummary,
   type ItemBlocks,
+  type SearchResult,
   type Sleep,
   sleep,
   TRANSACTION_OUTCOME_UNKNOWN,
@@ -37,7 +39,7 @@ import {
   type SearchOptions,
   writeOutcomeUnknown,
 } from "../dispatch-http";
-import { fakeSearchResponse } from "./fake-search-response";
+import { fakeSearchPage, fakeSearchResponse } from "./fake-search-response";
 
 interface RecordedRequest {
   readonly url: string;
@@ -443,27 +445,61 @@ describe("DispatchClient", () => {
     expect(new URL(requests[0]?.url ?? "").pathname).toBe("/api/v1/search");
   });
 
-  test("a search carrying a member everyBuildReadsSearch drops asks for /api/v1/search/results", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
+  test("a search carrying a member everyBuildReadsSearch drops asks for /api/v2/search-results, and answers its items as results", async () => {
+    const hit: SearchResult = {
+      kind: "issue",
+      id: "issue-1",
+      href: "/issues/LEGION-1",
+      owner: { kind: "issue", key: "LEGION-1" },
+      rank: 1,
+      snippet: "astrolabe",
+    };
+    const page = { total: 41, reachable: 40, limit: 1, offset: 3, took_ms: 7 };
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchPage([hit], page))]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await client.search("astrolabe", {
+    const answer = await client.search("astrolabe", {
       project: "LEGION",
-      status: "in_progress",
-    } as SearchOptions);
+      kind: ["issue", "document"],
+      limit: 1,
+      offset: 3,
+    });
 
     const url = new URL(requests[0]?.url ?? "");
     expect(url.pathname + url.search).toBe(
-      "/api/v1/search/results?q=astrolabe&project=LEGION&status=in_progress"
+      "/api/v2/search-results?q=astrolabe&project=LEGION&kind=issue&kind=document&limit=1&offset=3"
     );
+    expect(answer).toMatchObject({ results: [hit], ...page });
+    expect(answer).not.toHaveProperty("items");
+  });
+
+  test.each([
+    ["q alone", {}],
+    ["a kind", { kind: ["issue"] } as const],
+  ])("a search of %s at a past time asks for /api/v1/search/results", async (_, options) => {
+    const past = "2026-11-10T12:00:00Z";
+    const { fetchImpl, requests } = fakeFetch([
+      Response.json(fakeSearchResponse([]), { headers: { [DISPATCH_AS_OF_HEADER]: past } }),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+
+    await client.search("astrolabe", options, { asOf: past });
+
+    const url = new URL(requests[0]?.url ?? "");
+    expect(url.pathname).toBe("/api/v1/search/results");
+    expect(url.searchParams.getAll("as_of")).toEqual([past]);
   });
 
   test("a boolean member reaches the URL, so the flag the path was picked for is sent", async () => {
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchResponse([]))]);
+    const { fetchImpl, requests } = fakeFetch([jsonResponse(fakeSearchPage([]))]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
@@ -473,7 +509,7 @@ describe("DispatchClient", () => {
     await client.search("astrolabe", { keywords_only: true } as SearchOptions);
 
     const url = new URL(requests[0]?.url ?? "");
-    expect(url.pathname + url.search).toBe("/api/v1/search/results?q=astrolabe&keywords_only=true");
+    expect(url.pathname + url.search).toBe("/api/v2/search-results?q=astrolabe&keywords_only=true");
   });
 
   test("lists this session's open asks with an optional server baseline", async () => {
@@ -534,7 +570,7 @@ describe("DispatchClient", () => {
     });
   });
 
-  test("reads a session's answers with optional command outcomes, since, max_chars and an abort signal", async () => {
+  test("the plugins' read of a session's answers, the one with targeted_comments, asks the v1 route, with an abort signal", async () => {
     const body = { session_id: "session-1", since: "2026-10-24T00:00:00Z", total: 0, items: [] };
     const { fetchImpl, requests } = fakeFetch([jsonResponse(body), jsonResponse(body)]);
     const client = new DispatchClient(
@@ -549,6 +585,7 @@ describe("DispatchClient", () => {
         since: "2026-10-24T00:00:00Z",
         maxChars: 8000,
         commandOutcomes: true,
+        targetedComments: true,
         signal: controller.signal,
       })
     ).resolves.toEqual(body);
@@ -557,7 +594,7 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/agents/session-1/answers?since=2026-10-24T00%3A00%3A00Z&max_chars=8000&command_outcomes=true",
+      "/api/v1/agents/session-1/answers?since=2026-10-24T00%3A00%3A00Z&max_chars=8000&command_outcomes=true&targeted_comments=true",
       "/api/v1/agents/session-1/answers",
     ]);
     const signal = requests[0]?.init.signal;
@@ -2263,6 +2300,85 @@ test("reads an issue's handoffs and subscribers and a repository's deploys to th
       ["/api/v2/issues/DSP-1/subscribers ", [0, 200, 400]],
       ["/api/v2/deploys Acme/Widgets", [0, 199, 398]],
     ].flatMap(([read, offsets]) => (offsets as number[]).map((offset) => `${read} 200 ${offset}`))
+  );
+});
+
+function pagedList(path: string, rows: readonly object[], envelope: object = {}) {
+  const asked: string[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const { pathname, searchParams, search } = new URL(String(input));
+    if (pathname !== path) throw new Error(`unexpected request: ${pathname}`);
+    const offset = Number(searchParams.get("offset"));
+    asked.push(search);
+    return jsonResponse({
+      ...envelope,
+      items: rows.slice(offset, offset + 200),
+      total: rows.length,
+      limit: 200,
+      offset,
+    });
+  }) as typeof fetch;
+  return {
+    asked,
+    client: new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl),
+  };
+}
+
+test("reads every page of an issue's checks, at the commit named, and answers them as results", async () => {
+  const checks = Array.from({ length: 201 }, (_, index) => ({ block_id: `k${index}` }));
+  const document = { issue: "DSP-1", verification_artifact_id: "artifact-9" };
+  const { asked, client } = pagedList("/api/v2/issues/DSP-1/checks", checks, document);
+
+  expect((await client.issueResults("DSP-1", "abc1234")) as unknown).toEqual({
+    ...document,
+    checks,
+  });
+  expect(asked).toEqual(["?at=abc1234&limit=200&offset=0", "?at=abc1234&limit=200&offset=199"]);
+});
+
+test("reads every page of what people wrote to a session, an answer and a decline of one ask as two", async () => {
+  const items = Array.from({ length: 201 }, (_, index) => ({
+    kind: index % 2 === 0 ? "answer" : "message",
+    id: `row-${index >> 1}`,
+  }));
+  const from = "2026-10-24T00:00:00Z";
+  const { asked, client } = pagedList("/api/v2/agents/session-1/answers", items, {
+    session_id: "session-1",
+    from,
+    to: null,
+  });
+
+  expect((await client.allSessionAnswers("session-1")) as unknown).toEqual({
+    since: from,
+    total: 201,
+    items,
+  });
+  expect(asked).toEqual([
+    "?command_outcomes=true&limit=200&offset=0",
+    "?command_outcomes=true&limit=200&offset=199",
+  ]);
+});
+
+test("asks for the states of more than 100 sessions in requests of at most 100, and leaves out a session Envoy does not list", async () => {
+  const sessions = Array.from({ length: 101 }, (_, index) => `session-${index}`);
+  const asked: string[][] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const { pathname, searchParams } = new URL(String(input));
+    expect(pathname).toBe("/api/v2/agents/states");
+    const ids = searchParams.getAll("id");
+    asked.push(ids);
+    const items = ids
+      .filter((id) => id !== "session-3")
+      .map((session_id) => ({ session_id, title: `Title of ${session_id}` }));
+    return jsonResponse({ items, total: items.length, limit: 100, offset: 0 });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  const states = await client.agentStates(sessions);
+
+  expect(asked).toEqual([sessions.slice(0, 100), sessions.slice(100)]);
+  expect(states.map((state) => state.session_id)).toEqual(
+    sessions.filter((session) => session !== "session-3")
   );
 });
 

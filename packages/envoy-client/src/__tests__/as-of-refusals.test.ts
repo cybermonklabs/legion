@@ -119,7 +119,7 @@ test("issue results print JSON for a named commit", async () => {
   const run = await standIn.run(["results", "--issue", ISSUE, "--at", "abc1234", "--json"]);
   expect(run.code, output(run)).toBe(0);
   expect(run.calls.map((call) => call.text)).toContain(
-    `GET /api/v1/issues/${ISSUE}/results?at=abc1234`
+    `GET /api/v2/issues/${ISSUE}/checks?at=abc1234&limit=200&offset=0`
   );
   expect(JSON.parse(run.stdout)).toMatchObject({
     issue: ISSUE,
