@@ -223,6 +223,8 @@ type follows struct {
 	endsBy       time.Time
 	endPause     time.Duration
 
+	settled uint64
+
 	ending, closing, ended bool
 }
 
@@ -688,8 +690,13 @@ func (f *follows) isRefused(r native.SessionCallRefusal, isNewest bool, now time
 }
 
 func (f *follows) answersChange(n *followNews, c *followChange, no *native.SessionTopicRefusal) {
+	isHosts := false
 	for _, old := range append(slices.Clone(c.before), *c) {
 		n.answered = append(n.answered, followAnswer{topic: old.topic, ends: old.ends, number: old.number, refused: no})
+		isHosts = isHosts || old.number < madeHere
+	}
+	if isHosts {
+		f.settled++
 	}
 }
 

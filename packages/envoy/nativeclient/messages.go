@@ -13,6 +13,7 @@ type messageEnd int
 
 const (
 	endNone messageEnd = iota
+	endRefusing
 	endRefused
 	endHandled
 )
@@ -41,6 +42,7 @@ type messages struct {
 	log     string
 	known   map[string]*message
 	places  []spot
+	began   uint64
 	handled *native.SessionHandled
 	hostHad uint64
 }
@@ -91,10 +93,10 @@ func (m *messages) shows(id string, at spot, read uint64) {
 
 func (m *messages) isHad(id string) { m.known[id].isHad = true }
 
-func (m *messages) isNoLongerHad(id string) {
+func (m *messages) isRefusing(id string) {
 	k := m.known[id]
 	m.hostHad = max(m.hostHad, m.atHostAs(k))
-	k.isHad = false
+	k.isHad, k.end = false, endRefusing
 }
 
 func (m *messages) atHost() uint64 {
@@ -131,21 +133,46 @@ func (m *messages) isShownHere(id string) bool {
 
 func (m *messages) numberOf(id string) uint64 { return m.known[id].numberIn(m.store) }
 
-func (k *message) numberIn(store string) (lowest uint64) {
+func (k *message) lowest(counts func(messageCopy) bool) (lowest uint64) {
 	for _, c := range k.copies {
-		if c.store == store && !c.isPassed && (lowest == 0 || c.Seq < lowest) {
+		if (lowest == 0 || c.Seq < lowest) && counts(c) {
 			lowest = c.Seq
 		}
 	}
 	return lowest
 }
 
+func (k *message) numberIn(store string) uint64 {
+	return k.lowest(func(c messageCopy) bool { return c.store == store && !c.isPassed })
+}
+
+func (m *messages) isNamedNow(c messageCopy) bool {
+	return c.store == m.store && c.heardWith >= m.began
+}
+
+func (m *messages) refusalNumber(id string, reached uint64) uint64 {
+	return m.known[id].lowest(func(c messageCopy) bool { return m.isNamedNow(c) && c.Seq <= reached && !m.isOthers(id, c.Seq) })
+}
+
+func (m *messages) isOthers(id string, seq uint64) bool {
+	for other, k := range m.known {
+		if other != id && slices.ContainsFunc(k.copies, func(c messageCopy) bool { return m.isNamedNow(c) && c.Seq == seq }) {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *messages) hold() (lowest uint64) {
 	for _, k := range m.known {
-		if k.end != endNone {
-			continue
+		seq := uint64(0)
+		switch k.end {
+		case endNone:
+			seq = k.numberIn(m.store)
+		case endRefusing:
+			seq = k.lowest(m.isNamedNow)
 		}
-		if seq := k.numberIn(m.store); seq != 0 && (lowest == 0 || seq < lowest) {
+		if seq != 0 && (lowest == 0 || seq < lowest) {
 			lowest = seq
 		}
 	}
@@ -191,7 +218,7 @@ func (m *messages) placeWithin(number spot) spot {
 }
 
 func (m *messages) isPlace(k *message, c messageCopy) bool {
-	return c.store == m.store && k.end != endNone && c.isShown
+	return c.store == m.store && k.end >= endRefused && c.isShown
 }
 
 func (m *messages) placeBelow(seq uint64) (at spot) {
