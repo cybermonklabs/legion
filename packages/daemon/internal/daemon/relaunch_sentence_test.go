@@ -399,11 +399,11 @@ func (r *readyWorkerRig) offer(number uint64) error {
 	r.t.Helper()
 	ctx := context.Background()
 	attempt := r.current()
-	if !slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number }) {
+	if !slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return uint64(l.Number) == number }) {
 		for i := range attempt.Launches {
-			attempt.Launches[i].Retired = attempt.Launches[i].Number < number
+			attempt.Launches[i].Retired = uint64(attempt.Launches[i].Number) < number
 		}
-		attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
+		attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: int64(number), Placement: &r.client.placement})
 	}
 	if err := r.tasks.settleTaskDeliveries(ctx, r.snapshot); err != nil {
 		r.t.Fatalf("settle the task deliveries: %v", err)

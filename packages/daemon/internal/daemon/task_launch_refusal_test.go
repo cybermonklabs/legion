@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -89,10 +90,10 @@ func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: sent.Repository, PullRequest: sent.PullRequest, Revision: sent.Revision}
 	launches := slices.Clone(d.snapshot.Attempts[at].Launches)
-	row := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == number })
+	row := slices.IndexFunc(launches, func(l dispatch.WorkflowLaunch) bool { return uint64(l.Number) == number })
 	if row < 0 {
 		row = len(launches)
-		launches = append(launches, dispatch.WorkflowLaunch{Number: number, BindingID: sent.BindingID, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute})
+		launches = append(launches, dispatch.WorkflowLaunch{Number: int64(number), BindingID: sent.BindingID, Placement: &placement, ReportWriteRoute: report.DurableWriteRoute})
 	}
 	if launches[row].BindingID != sent.BindingID || *launches[row].Placement != placement {
 		return report.Confirmation{}, staleLaunch
@@ -107,7 +108,7 @@ func (d *pacedLaunchDispatch) TaskLaunchEligible(_ context.Context, launch claim
 	defer d.mu.Unlock()
 	return session != "" && slices.ContainsFunc(d.snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
 		return a.ID == launch.Attempt && a.Current && a.TeamRun == proof.TeamRun && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-			return l.Number == launch.Launch && l.BindingID == proof.BindingID && l.Session == session && !l.Retired
+			return uint64(l.Number) == launch.Launch && l.BindingID == proof.BindingID && l.Session == session && !l.Retired
 		})
 	}), nil
 }
@@ -154,7 +155,7 @@ func newPacedLaunchRig(t *testing.T, task dispatch.WorkflowTask, change func(*di
 		t.Fatal(err)
 	}
 	snapshot := &dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true, Revision: pacedLaunchRevision,
-		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task.ID, TeamRun: take.TeamRun, Definition: task, Current: true}},
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task.ID, TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(task), Current: true}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: task.ID, Key: task.ID, Role: task.Role, TeamRun: take.TeamRun, Attempt: custodyTestAttempt,
 			LaunchReady: true, ReadinessRevision: pacedLaunchRevision}}}
 	if change != nil {
@@ -367,7 +368,7 @@ func TestACheckOfAHiddenReportStartsAtItsCommitOnceTheReportCanBeRead(t *testing
 	p := newPacedLaunchRig(t, dispatch.WorkflowTask{ID: "check", Role: "tester", Repository: pacedLaunchRepo}, func(s *dispatch.WorkflowSnapshot) {
 		s.Attempts[0].Inputs = []dispatch.WorkflowInput{{Attempt: pacedLaunchInput, Attests: true}}
 		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{ID: pacedLaunchInput, TaskKey: "build", TeamRun: s.Attempts[0].TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}, Report: &hidden})
+			Definition: report.AttemptPlanTask{ID: "build", Role: "implementer"}, Report: &hidden})
 	})
 	p.dispatch.change(func() {
 		p.dispatch.refuse = func(sent report.Binding) error {

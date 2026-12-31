@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -55,6 +56,13 @@ func taskBlock(id, steps string) dispatch.DocumentBlock {
 	return dispatch.DocumentBlock{ID: id, Type: plan.TaskBlockType, Attributes: attributes, Text: "Do the change."}
 }
 
+func needsOf(stated *[]string) []string {
+	if stated == nil {
+		return nil
+	}
+	return *stated
+}
+
 func planHarness(t *testing.T, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h, facts, statuses := newArchitectHarnessGating(t, nil, nil, nil, adjust...)
@@ -85,7 +93,7 @@ func (r *statusRecorder) WorkflowSnapshot(ctx context.Context, issue string) (di
 	return r.dispatchTaskPlans().WorkflowSnapshot(ctx, issue)
 }
 
-func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (r *statusRecorder) PutTaskPlan(ctx context.Context, issue, id string, write report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	return r.dispatchTaskPlans().PutTaskPlan(ctx, issue, id, write)
 }
 
@@ -112,7 +120,7 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	case reads:
 		answer = dispatch.WorkflowSnapshot{Issue: issue, Project: claim.ProjectOfKey(issue), Status: shown.Status, Plan: d.recorder.taskPlans[issue]}
 	default:
-		var write dispatch.TaskPlanWrite
+		var write report.PlanWrite
 		defer r.Body.Close()
 		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
 			return nil, err
@@ -134,16 +142,14 @@ func (d taskPlanRoutes) RoundTrip(r *http.Request) (*http.Response, error) {
 	return response.Result(), nil
 }
 
-func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch.TaskPlanWrite) (*dispatch.WorkflowPlan, error) {
+func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write report.PlanWrite) (*dispatch.WorkflowPlan, error) {
 	if err := taskPlanInput(write.Tasks); err != nil {
 		return nil, err
 	}
-	selected := &dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	selected := &dispatch.WorkflowPlan{ID: id, Generation: *write.Generation, Source: *write.Source, PlanGroup: write.PlanGroup,
+		ArtifactID: write.ArtifactID, Version: write.Version, Tasks: dispatchtest.SelectedTasks(write.Tasks)}
 	if write.ProductionCheckRole != nil {
 		selected.ProductionCheckRole = *write.ProductionCheckRole
-	}
-	if document := write.PlanDocument; document != nil {
-		selected.ArtifactID, selected.Version = &document.ArtifactID, &document.Version
 	}
 	if held := r.taskPlans[issue]; held != nil && write.PreviousVersion != nil {
 		selected.Tasks, selected.TextEditBaseVersion = held.Tasks, write.PreviousVersion
@@ -155,11 +161,11 @@ func (r *statusRecorder) selectDispatchTaskPlan(issue, id string, write dispatch
 	return selected, nil
 }
 
-func taskPlanInput(tasks []dispatch.WorkflowTask) error {
+func taskPlanInput(tasks []report.PlanTaskInput) error {
 	refused := func(format string, args ...any) error {
 		return &dispatch.Error{Status: http.StatusBadRequest, Code: "PLAN_INPUT", Message: fmt.Sprintf(format, args...)}
 	}
-	byID := make(map[string]dispatch.WorkflowTask, len(tasks))
+	byID := make(map[string]report.PlanTaskInput, len(tasks))
 	keys := make(map[string]bool, len(tasks))
 	for _, task := range tasks {
 		key := task.BlockID
@@ -175,8 +181,8 @@ func taskPlanInput(tasks []dispatch.WorkflowTask) error {
 		byID[task.ID], keys[key] = task, true
 	}
 	visiting, visited := make(map[string]bool), make(map[string]bool)
-	var visit func(dispatch.WorkflowTask) error
-	visit = func(task dispatch.WorkflowTask) error {
+	var visit func(report.PlanTaskInput) error
+	visit = func(task report.PlanTaskInput) error {
 		if visiting[task.ID] {
 			return refused("task %s is in a cycle of dependencies", task.ID)
 		}
@@ -184,7 +190,7 @@ func taskPlanInput(tasks []dispatch.WorkflowTask) error {
 			return nil
 		}
 		visiting[task.ID] = true
-		for _, name := range slices.Concat(task.Needs, task.Attests) {
+		for _, name := range slices.Concat(needsOf(task.Needs), task.Attests) {
 			if other, local := byID[name]; local {
 				if err := visit(other); err != nil {
 					return err
@@ -219,17 +225,17 @@ func (d *taskRegistrationDispatch) WorkflowSnapshot(context.Context, string) (di
 	return d.snapshot, nil
 }
 
-func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (d *taskRegistrationDispatch) PutTaskPlan(_ context.Context, issue, id string, write report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	if issue != d.snapshot.Issue {
 		return dispatch.WorkflowPlan{}, fmt.Errorf("unexpected issue %s", issue)
 	}
-	if write.PlanDocument == nil {
+	if write.ArtifactID == nil || write.Version == nil {
 		return dispatch.WorkflowPlan{}, errors.New("registration omitted the plan document")
 	}
 	d.writes++
 	selected := dispatch.WorkflowPlan{
-		ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
-		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
+		ID: id, Generation: *write.Generation, Source: *write.Source, PlanGroup: write.PlanGroup,
+		ArtifactID: write.ArtifactID, Version: write.Version, Tasks: dispatchtest.SelectedTasks(write.Tasks),
 	}
 	d.snapshot.Plan = &selected
 	return selected, nil
@@ -278,8 +284,8 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 	}
 	selected := client.snapshot.Plan
 	wantTasks := []dispatch.WorkflowTask{
-		{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Role: "implementer", Type: "implementation", Needs: []string{}},
-		{ID: "check", BlockID: "LEGION-208/plan-md#check@1", Role: "tester", Type: "testing", Needs: []string{"build"}, Attests: []string{"build"}},
+		{ID: "build", BlockID: "LEGION-208/plan-md#build@1", Role: "implementer", Type: "implementation", Needs: &[]string{}},
+		{ID: "check", BlockID: "LEGION-208/plan-md#check@1", Role: "tester", Type: "testing", Needs: &[]string{"build"}, Attests: []string{"build"}},
 	}
 	if client.writes != 1 || selected == nil || selected.Generation != 1 || selected.Source != "owner" ||
 		selected.ArtifactID == nil || *selected.ArtifactID != planDoc || selected.Version == nil || *selected.Version != 1 ||
@@ -295,7 +301,7 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 	}
 	for i, task := range got.Plan.Tasks {
 		if task.ID != wantTasks[i].ID || task.Role != wantTasks[i].Role || task.Steps == nil || len(task.Steps) != 0 ||
-			task.Needs == nil || !slices.Equal(*task.Needs, wantTasks[i].Needs) {
+			task.Needs == nil || !slices.Equal(*task.Needs, *wantTasks[i].Needs) {
 			t.Errorf("registered task %d = %+v, want %s with role %s, steps: [] and needs %v. Response %s",
 				i, task, wantTasks[i].ID, wantTasks[i].Role, wantTasks[i].Needs, body)
 		}
@@ -322,11 +328,11 @@ func TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork(t *te
 
 	artifact, version := planDoc, 1
 	imported := dispatch.WorkflowPlan{
-		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", PlanGroup: "owner",
 		ArtifactID: &artifact, Version: &version,
 		Tasks: []dispatch.WorkflowTask{
 			{ID: "change", Role: "implementer", Type: "implementation"},
-			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: &[]string{"change"}},
 		},
 	}
 	client.snapshot.Plan = &imported
@@ -406,11 +412,11 @@ func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
 
 	artifact, version := planDoc, 1
 	imported := dispatch.WorkflowPlan{
-		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", PlanGroup: "owner",
 		ArtifactID: &artifact, Version: &version,
 		Tasks: []dispatch.WorkflowTask{
 			{ID: "change", Role: "implementer", Type: "implementation"},
-			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: &[]string{"change"}},
 		},
 	}
 	client.snapshot.Plan = &imported
@@ -444,7 +450,7 @@ func authoredPlanBlock(id, role string) dispatch.DocumentBlock {
 
 type planSelection struct {
 	issue, id string
-	write     dispatch.TaskPlanWrite
+	write     report.PlanWrite
 }
 
 type authoredPlanDispatch struct {
@@ -462,7 +468,7 @@ func (d *authoredPlanDispatch) WorkflowSnapshot(ctx context.Context, issue strin
 	return d.TaskPlanClient.WorkflowSnapshot(ctx, issue)
 }
 
-func (d *authoredPlanDispatch) PutTaskPlan(ctx context.Context, issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (d *authoredPlanDispatch) PutTaskPlan(ctx context.Context, issue, id string, write report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	return d.TaskPlanClient.PutTaskPlan(ctx, issue, id, write)
 }
 
@@ -484,7 +490,7 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 		answer = snapshot
 		err = d.snapshotErr
 	case r.Method == http.MethodPut && strings.HasPrefix(operation, "plans/"):
-		var write dispatch.TaskPlanWrite
+		var write report.PlanWrite
 		defer r.Body.Close()
 		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
 			return nil, err
@@ -513,8 +519,8 @@ func (d *authoredPlanDispatch) RoundTrip(r *http.Request) (*http.Response, error
 	return response.Result(), nil
 }
 
-func (d *authoredPlanDispatch) selectTaskPlan(issue, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
-	if write.PlanDocument == nil {
+func (d *authoredPlanDispatch) selectTaskPlan(issue, id string, write report.PlanWrite) (dispatch.WorkflowPlan, error) {
+	if write.ArtifactID == nil || write.Version == nil {
 		return dispatch.WorkflowPlan{}, errors.New("missing plan document")
 	}
 	request := planSelection{issue: issue, id: id, write: write}
@@ -536,8 +542,8 @@ func (d *authoredPlanDispatch) selectTaskPlan(issue, id string, write dispatch.T
 func selectedAuthoredPlan(request planSelection) *dispatch.WorkflowPlan {
 	write := request.write
 	return &dispatch.WorkflowPlan{
-		ID: request.id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group,
-		ArtifactID: &write.PlanDocument.ArtifactID, Version: &write.PlanDocument.Version, Tasks: write.Tasks,
+		ID: request.id, Generation: *write.Generation, Source: *write.Source, PlanGroup: write.PlanGroup,
+		ArtifactID: write.ArtifactID, Version: write.Version, Tasks: dispatchtest.SelectedTasks(write.Tasks),
 	}
 }
 
@@ -651,13 +657,13 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 	}
 	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 1), 1, "a", "b")
 	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 1)
-	if len(selected.Tasks) != 2 || selected.Tasks[0].ID != "a" || selected.Tasks[1].ID != "b" || len(selected.Tasks[0].Needs) != 0 || len(selected.Tasks[1].Needs) != 0 {
+	if len(selected.Tasks) != 2 || selected.Tasks[0].ID != "a" || selected.Tasks[1].ID != "b" || len(needsOf(selected.Tasks[0].Needs)) != 0 || len(needsOf(selected.Tasks[1].Needs)) != 0 {
 		t.Fatalf("independent plan = %+v, want two tasks neither of which depends on the other", selected.Tasks)
 	}
 	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 1), 1)
 	requireRegisteredPlan(t, registerPlan(h, architect, typedPlanIssue, planDoc, 3), 3)
 	selected = requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
-	if len(selected.Tasks) != 2 || !slices.Equal(selected.Tasks[1].Needs, []string{"a"}) {
+	if len(selected.Tasks) != 2 || !slices.Equal(needsOf(selected.Tasks[1].Needs), []string{"a"}) {
 		t.Fatalf("dependent plan = %+v, want b to need a", selected.Tasks)
 	}
 	assertNoPositionalRegistration(t, h, facts, typedPlanIssue)
@@ -1014,7 +1020,7 @@ func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
 	d.documents[artifact] = issue
 	d.approvals[artifact] = dispatch.Approval{State: "none", LatestVersion: 2, Slug: "plan-md"}
 	d.plans[planVersion(artifact, 1)] = document
-	imported := &dispatch.WorkflowPlan{ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+	imported := &dispatch.WorkflowPlan{ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", PlanGroup: "owner",
 		ArtifactID: new(artifact), Version: new(1), Tasks: []dispatch.WorkflowTask{{ID: "default", Role: "implementer", Type: "implementation"}}}
 	d.snapshots[issue] = imported
 	got := requireRegisteredPlan(t, registerPlan(h, grant, issue, artifact, 1), 1)
@@ -1038,7 +1044,7 @@ type importedPlanReadClient struct {
 func importedHTTPPlan(client *dispatch.HTTPClient, issue, artifact string) *importedPlanReadClient {
 	return &importedPlanReadClient{HTTPClient: client, snapshot: dispatch.WorkflowSnapshot{
 		Issue: issue, Project: claim.ProjectOfKey(issue), Plan: &dispatch.WorkflowPlan{
-			ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+			ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", PlanGroup: "owner",
 			ArtifactID: new(artifact), Version: new(1), Tasks: []dispatch.WorkflowTask{{ID: "default", Role: "implementer", Type: "implementation"}},
 		},
 	}}
@@ -1398,7 +1404,7 @@ func TestARegisteredPlanStoresItsNeedsAsTaskIds(t *testing.T) {
 		registered, stored := got.Tasks[i], selected.Tasks[i]
 		id := string(rune('a' + i))
 		if registered.ID != id || stored.ID != id || stored.BlockID != child+"/plan-md#"+id+"@1" ||
-			registered.Needs == nil || !slices.Equal(*registered.Needs, want) || !slices.Equal(stored.Needs, want) {
+			registered.Needs == nil || !slices.Equal(*registered.Needs, want) || !slices.Equal(needsOf(stored.Needs), want) {
 			t.Errorf("task %s: answer %+v, selected %+v, want stable block and needs %v", id, registered, stored, want)
 		}
 	}
@@ -1424,7 +1430,7 @@ func TestRegisterPlanRequiresPreparationBeforeADependentReviewer(t *testing.T) {
 	d.giveAuthoredPlan(planDoc, 3, build, require("build"))
 	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 3), 3, "inspect")
 	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
-	if len(selected.Tasks) != 2 || selected.Tasks[1].Role != "reviewer" || !slices.Equal(selected.Tasks[1].Needs, []string{"build"}) ||
+	if len(selected.Tasks) != 2 || selected.Tasks[1].Role != "reviewer" || !slices.Equal(needsOf(selected.Tasks[1].Needs), []string{"build"}) ||
 		!slices.Equal(selected.Tasks[1].Attests, []string{"build"}) || len(d.requests) != 2 {
 		t.Fatalf("selected %+v, want the review to depend on and attest the separate build", selected.Tasks)
 	}
@@ -1478,7 +1484,7 @@ func TestRegisterPlanCanAddAndRetextAnImplementerWithoutAReader(t *testing.T) {
 	requireRegisteredPlan(t, registerPlan(h, grant, typedPlanIssue, planDoc, 3), 3)
 	selected := requireSelectedVersion(t, d, typedPlanIssue, planDoc, 3)
 	if len(selected.Tasks) != 2 || selected.Tasks[1].ID != "x" || selected.Tasks[1].Role != "implementer" ||
-		len(selected.Tasks[1].Attests) != 0 || !slices.Equal(selected.Tasks[1].Needs, []string{"a"}) ||
+		len(selected.Tasks[1].Attests) != 0 || !slices.Equal(needsOf(selected.Tasks[1].Needs), []string{"a"}) ||
 		!reflect.DeepEqual(d.requests[1].write.Tasks, d.requests[2].write.Tasks) {
 		t.Fatalf("selected %+v, want the same unattested graph after a document text edit", selected.Tasks)
 	}
@@ -1497,7 +1503,7 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 	d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
 		tasks := request.write.Tasks
 		if len(tasks) != 2 || tasks[0].ID != "a" || tasks[1].ID != "b" ||
-			!slices.Equal(tasks[0].Needs, []string{"b"}) || !slices.Equal(tasks[1].Needs, []string{"a"}) {
+			!slices.Equal(needsOf(tasks[0].Needs), []string{"b"}) || !slices.Equal(needsOf(tasks[1].Needs), []string{"a"}) {
 			t.Fatalf("Dispatch received %+v, want the two cyclic edges", tasks)
 		}
 		return nil, &dispatch.Error{Status: http.StatusBadRequest, Message: cycle}
@@ -1641,7 +1647,7 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 			edited.Attributes["workspace"] = "invalid"
 			d.giveAuthoredPlan(planDoc, 2, edited)
 			d.selectPlan = func(request planSelection, _ *dispatch.WorkflowPlan) (*dispatch.WorkflowPlan, error) {
-				if request.write.PlanDocument.Version != 2 || request.id != held.ID {
+				if *request.write.Version != 2 || request.id != held.ID {
 					t.Fatalf("unexpected plan selection request: %+v", request)
 				}
 				return nil, &dispatch.Error{Status: tc.status, Message: tc.reason}
@@ -1765,7 +1771,7 @@ func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	}
 
 	requireSelectedVersion(t, statuses, "LEGION-209", childDoc, 3)
-	if len(statuses.requests) != 2 || statuses.requests[0].write.PlanDocument.Version != 1 || statuses.requests[1].write.PlanDocument.Version != 3 {
+	if len(statuses.requests) != 2 || *statuses.requests[0].write.Version != 1 || *statuses.requests[1].write.Version != 3 {
 		t.Fatalf("unexpected plan selections: %+v", statuses.requests)
 	}
 	assertNoPositionalRegistration(t, h, facts, "LEGION-209")

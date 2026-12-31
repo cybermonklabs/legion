@@ -755,7 +755,7 @@ func TestAnExactReviewLaunchUsesItsAssignedBase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			launch := taskLaunchSpec{
-				Definition:          dispatch.WorkflowTask{Role: string(claim.RoleReviewer)},
+				Definition:          report.AttemptPlanTask{Role: string(claim.RoleReviewer)},
 				Placement:           report.Placement{Repository: repo, Revision: head, PullRequest: 17},
 				ConfirmedReviewBase: tc.confirmed,
 				ReviewComparison:    tc.comparison,

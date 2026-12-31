@@ -21,7 +21,7 @@ import (
 type taskLaunchSpecKey struct{}
 
 type taskLaunchSpec struct {
-	Definition          dispatch.WorkflowTask
+	Definition          report.AttemptPlanTask
 	Placement           report.Placement
 	ImportedWorktree    string
 	ConfirmedReviewBase *string

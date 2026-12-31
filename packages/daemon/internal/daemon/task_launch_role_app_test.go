@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -15,7 +17,7 @@ func TestTaskLaunchCredentialsUseTheAuthoredRoleForTheExactIssue(t *testing.T) {
 	const role claim.Role = "generator"
 	ctx := withTaskLaunch(t.Context(), taskLaunchSpec{
 		Snapshot:   dispatch.WorkflowSnapshot{Issue: "LEGION-209"},
-		Definition: dispatch.WorkflowTask{Role: string(role), Type: "implementation", RolePrompt: &prompt},
+		Definition: report.AttemptPlanTask{Role: string(role), Type: "implementation", RolePrompt: &prompt},
 	})
 	apps := roleApps(nil)
 	if app, err := apps.Of(ctx, "LEGION-209", role); err != nil || app != appauth.Implement {

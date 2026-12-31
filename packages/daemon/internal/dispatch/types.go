@@ -71,11 +71,6 @@ type RoleHolder struct {
 	WorksStep bool   `json:"works_step,omitempty"`
 }
 
-type PlanDocument struct {
-	ArtifactID string `json:"artifact_id"`
-	Version    int    `json:"version"`
-}
-
 type AttestationKey struct {
 	Generation     uint64
 	Task, Attester string

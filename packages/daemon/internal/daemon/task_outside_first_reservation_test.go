@@ -77,7 +77,7 @@ func assertOutsideBeforeReservation(t *testing.T, st *store.Store, take store.Sa
 func outsideBeforeReservationSnapshot(take store.SavedTaskTake, held bool) dispatch.WorkflowSnapshot {
 	task := dispatch.WorkflowTask{ID: "build", Role: "implementer"}
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task.ID, TaskKey: take.Task,
-		TeamIssue: custodyTestIssue, TeamProject: "LEGION", TeamRun: take.TeamRun, Current: held, Definition: task}
+		TeamIssue: custodyTestIssue, TeamProject: "LEGION", TeamRun: take.TeamRun, Current: held, Definition: dispatchtest.AttemptTask(task)}
 	slot := dispatch.WorkflowTaskSlot{ID: task.ID, Key: take.Task, Role: task.Role, ReadinessRevision: take.ReadinessRevision}
 	if held {
 		slot.TeamRun, slot.Attempt, slot.LaunchReady = take.TeamRun, attempt.ID, true
@@ -533,7 +533,7 @@ func checkOutsideTaskResumeAfterOpen(t *testing.T, lost bool) {
 				Attempt: other.attempt, TeamRun: take.TeamRun, ReadinessRevision: second.ReadinessRevision, LaunchReady: true})
 			snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: 1}}
 			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: other.attempt, Task: check.ID, TaskKey: other.key,
-				Definition: check, TeamIssue: custodyTestIssue, TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true})
+				Definition: dispatchtest.AttemptTask(check), TeamIssue: custodyTestIssue, TeamProject: "LEGION", TeamRun: take.TeamRun, Current: true})
 			for i, g := range grants {
 				slot, attempt := &snapshot.Tasks[i], &snapshot.Attempts[i]
 				if g.opened.Load() {
@@ -789,8 +789,8 @@ func TestOutsideParkLeavesRetiredPredecessorToExactScopeSettlement(t *testing.T)
 			}
 			closes.Add(1)
 			writeOutsideTaskTestJSON(t, w, dispatch.TaskRelease{Task: take.Task, ReleaseID: input.ReleaseID, ClosedAt: &at,
-				Launches:          []dispatch.TaskLaunchEnd{{Attempt: parked.Attempt, Number: parked.Launch}},
-				RetiredWithoutEnd: []dispatch.TaskLaunchEnd{{Attempt: predecessor, Number: prior.Launch}}, ScopeEndCensus: true})
+				Launches:          []dispatch.TaskLaunchEnd{{Attempt: parked.Attempt, Number: int64(parked.Launch)}},
+				RetiredWithoutEnd: []dispatch.TaskLaunchEnd{{Attempt: predecessor, Number: int64(prior.Launch)}}, ScopeEndCensus: true})
 		default:
 			t.Errorf("the pre-bind path sent %s %s before exact scope settlement", r.Method, r.URL.Path)
 			http.NotFound(w, r)

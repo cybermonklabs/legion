@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -658,23 +659,20 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 	input := imported.input
 	view := joinedWorkflowRead{WorkflowSnapshot: dispatch.WorkflowSnapshot{
 		Issue: issue, Project: project, Open: true, Labeled: true, Status: "in_progress", Revision: 2,
-		Repository: new(startedAgainRepo), Plan: new(input.Plan.WorkflowPlan),
+		Repository: new(startedAgainRepo), Plan: new(input.Plan.PlanRecord),
 	}}
 	if c.conflictingSnapshot {
 		view.PullRequests = []dispatch.WorkflowPull{
 			{Repository: startedAgainRepo, Number: 47, Head: closedPullHead, State: "open", Base: "main"},
 		}
 	}
-	for _, task := range input.Plan.Tasks {
-		definition := task.WorkflowTask
-		definition.Text = task.Text
-		view.Plan.Tasks = append(view.Plan.Tasks, definition)
+	for _, definition := range input.Plan.Tasks {
 		if definition.ID != "d" {
 			continue
 		}
 		slot := dispatch.WorkflowTaskSlot{ID: definition.ID, Key: joinedNativeTaskKey, Role: definition.Role, ReadinessRevision: 2}
 		attempt := dispatch.WorkflowAttempt{
-			Task: definition.ID, TaskKey: slot.Key, PlanID: view.Plan.ID, Definition: definition, TeamProject: project, Current: true,
+			Task: definition.ID, TaskKey: slot.Key, PlanID: view.Plan.ID, Definition: dispatchtest.AttemptTask(definition), TeamProject: project, Current: true,
 			ID: joinedNativeAttempt, TeamRun: team,
 		}
 		var prepared *report.Placement
@@ -684,7 +682,7 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 				attempt.Inputs = saved.Inputs
 				attempt.LegacyReviewID = saved.LegacyReviewID
 				for _, launch := range saved.Launches {
-					attempt.Launches = append(attempt.Launches, launch.WorkflowLaunch)
+					attempt.Launches = append(attempt.Launches, importedLaunch(launch))
 				}
 				prepared = imported.attempts[i].PreparedPlacement
 				if c.strippedReadback {
@@ -728,7 +726,7 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 				if key == "" {
 					key = "default/" + definition.ID
 				}
-				read.Definition, read.TaskKey, read.TeamProject = definition, key, project
+				read.Definition, read.TaskKey, read.TeamProject = dispatchtest.AttemptTask(definition), key, project
 				view.Tasks = append(view.Tasks, dispatch.WorkflowTaskSlot{
 					ID: saved.Task, Key: key, Role: definition.Role, ReadinessRevision: view.Revision,
 					Attempt: saved.ID, TeamRun: saved.TeamRun,
@@ -736,7 +734,7 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 			}
 		}
 		for _, launch := range saved.Launches {
-			read.Launches = append(read.Launches, launch.WorkflowLaunch)
+			read.Launches = append(read.Launches, importedLaunch(launch))
 		}
 		view.Attempts = append(view.Attempts, joinedAttemptRead{WorkflowAttempt: read})
 	}
@@ -1886,7 +1884,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 		restartWithFrozenImport()
 	}
 	imported := observed.input
-	taskIndex := slices.IndexFunc(imported.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == "d" })
+	taskIndex := slices.IndexFunc(imported.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "d" })
 	if imported.Plan.Generation != 1 || taskIndex < 0 || slices.Contains(imported.Stopped, "d") {
 		t.Fatalf("imported plan = %+v, stopped tasks = %v, want the equivalent active task d at generation 1", imported.Plan, imported.Stopped)
 	}

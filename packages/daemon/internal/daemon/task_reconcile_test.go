@@ -781,9 +781,9 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 			values ($1, $2, $3, 'LEGION', 'Retained work', 'testing', 1, 'in_progress', 'A', 1)`,
 			issue, root, child.parent)
 		exec(`insert into slots (issue, index, admitted_at) values ($1, $2, now())`, issue, i)
-		plan, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
-			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{
-				{ID: task, Role: "tester", Type: "testing", Agent: "tester", Needs: []string{}, Merges: new(false)},
+		plan, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), report.PlanWrite{
+			Generation: new(int64(1)), Source: new("default"), PlanGroup: "owner", Tasks: []report.PlanTaskInput{
+				{ID: task, Role: "tester", Type: "testing", Agent: "tester", Needs: &[]string{}, Merges: new(false)},
 			},
 		})
 		if err != nil || len(plan.Tasks) != 1 {

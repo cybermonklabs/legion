@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -110,7 +111,7 @@ func (w *pauseTaskWork) give(issue string, role claim.Role) {
 		Repository: new(liveRepo), Admission: dispatch.WorkflowAdmission{Eligible: true},
 		Plan:  &dispatch.WorkflowPlan{ID: "selected-" + issue, Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{definition}},
 		Tasks: []dispatch.WorkflowTaskSlot{{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: attempt, ReadinessRevision: pauseTaskWorkRevision, LaunchReady: true}},
-		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: definition,
+		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: dispatchtest.AttemptTask(definition),
 			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected-" + issue, Current: true}},
 	})
 	w.mu.Lock()

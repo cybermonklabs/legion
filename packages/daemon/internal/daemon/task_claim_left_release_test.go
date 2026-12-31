@@ -92,7 +92,7 @@ func (r *leftRig) taskLeftWorker(session string) claim.Token {
 		r.t.Fatalf("the team run of %s's task custody = %q (%v), want the run Dispatch granted, %q", leftRoot, team, err, client.team)
 	}
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: taskLeftAttempt, TaskKey: taskLeftKey, TeamRun: team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: taskLeftKey, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
+		Definition: report.AttemptPlanTask{ID: taskLeftKey, Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
 			Repository: taskLeftRepo}}}
 	slot := dispatch.WorkflowTaskSlot{Key: taskLeftKey, TeamRun: team, Attempt: taskLeftAttempt, LaunchReady: true, ReadinessRevision: 2}
 	reconcile("start the implementer's first launch", slot)

@@ -402,7 +402,7 @@ func assertImportedWriterPlacement(t *testing.T, snapshot dispatch.WorkflowSnaps
 		t.Fatalf("Dispatch did not retain the original attempt %s", run)
 	}
 	if !slices.ContainsFunc(attempt.Launches, func(launch dispatch.WorkflowLaunch) bool {
-		return launch.Number == original.Claim.Generation && launch.Session == original.Session &&
+		return uint64(launch.Number) == original.Claim.Generation && launch.Session == original.Session &&
 			launch.Placement != nil && *launch.Placement == want
 	}) {
 		t.Fatalf("Dispatch launches of the original attempt %s = %+v, want launch %d, session %s, and placement %+v",

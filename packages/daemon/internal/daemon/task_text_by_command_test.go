@@ -25,7 +25,7 @@ func taskTextOf(role string) taskTextCase {
 	job, log := "retry-matrix (linux)", "https://github.com/acme/widgets/actions/runs/304/job/519"
 	prompt := "Preserve caller-visible outcomes."
 	attempt := dispatch.WorkflowAttempt{ID: "attempt-7", TaskKey: "LEGION-209/plan-md#work@1",
-		Definition: dispatch.WorkflowTask{ID: "work", BlockID: "LEGION-209/plan-md#work@1", Role: role, RolePrompt: &prompt,
+		Definition: report.AttemptPlanTask{ID: "work", BlockID: "LEGION-209/plan-md#work@1", Role: role, RolePrompt: &prompt,
 			Text: "Repair the retry loop.", Guidance: dispatch.WorkflowTaskGuidance{Skills: "skill://test-driven-development", Docs: "docs/retry.md"}},
 		Inputs: []dispatch.WorkflowInput{{Attempt: "input", Attests: true}}, Findings: []string{"input-report"}}
 	return taskTextCase{

@@ -81,7 +81,7 @@ func TestImportedWorkerStartWaitsForTheCurrentTaskRead(t *testing.T) {
 	w := &workflowRuntime{pool: r.pool, bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: native.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: reconcileRoot, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Current: true,
-			Definition: dispatch.WorkflowTask{ID: task, Role: "tester", Type: "testing"}}}}
+			Definition: report.AttemptPlanTask{ID: task, Role: "tester", Type: "testing"}}}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	var reads int
 	readUnavailable := errors.New("the current task snapshot is unavailable")

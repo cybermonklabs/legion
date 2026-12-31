@@ -31,7 +31,7 @@ func planOf(generation int64, ids ...string) dispatch.WorkflowSnapshot {
 
 func attemptOf(id, task string) dispatch.WorkflowAttempt {
 	return dispatch.WorkflowAttempt{ID: id, Task: task, TaskKey: "default/" + task, PlanID: "plan",
-		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}}
+		Definition: report.AttemptPlanTask{ID: task, Role: "implementer"}}
 }
 
 var issuePlacement = report.Placement{Workspace: "issue", PlaceKey: issue, Repository: "acme/widgets"}

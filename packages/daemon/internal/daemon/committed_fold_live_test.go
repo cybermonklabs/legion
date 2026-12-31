@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -197,7 +198,7 @@ func (r *heldMergeCloseLive) foldWorkflow(key string, child *heldMergeChild) (di
 		snapshot.Tasks = []dispatch.WorkflowTaskSlot{slot}
 		snapshot.Attempts = []dispatch.WorkflowAttempt{{
 			ID: slot.Attempt, Task: slot.ID, TaskKey: slot.Key, TeamRun: slot.TeamRun,
-			TeamProject: r.cfg.Project, TeamIssue: key, PlanID: plan.ID, Definition: task, Current: slot.ClosedAt == nil,
+			TeamProject: r.cfg.Project, TeamIssue: key, PlanID: plan.ID, Definition: dispatchtest.AttemptTask(task), Current: slot.ClosedAt == nil,
 			Launches: launches,
 		}}
 		if snapshot.Open && slot.ClosedAt == nil {
@@ -254,7 +255,7 @@ func (r *heldMergeCloseLive) closeFoldGrant(t *testing.T, w http.ResponseWriter,
 	if grant.worker != nil {
 		launch := grant.worker.launch
 		receipt.Launches = append(receipt.Launches, dispatch.TaskLaunchEnd{
-			Attempt: launch.Attempt, Number: launch.Launch, BindingID: launch.BindingID,
+			Attempt: launch.Attempt, Number: int64(launch.Launch), BindingID: launch.BindingID,
 		})
 	}
 	r.board.mu.Unlock()

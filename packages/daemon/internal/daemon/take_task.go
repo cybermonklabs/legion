@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -129,7 +131,9 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 			branch = read.DefaultBranch
 		}
 		worker := supervise.Claim{Issue: issue, Role: role}
-		resolved, err := launch.resolveTaskRole(ctx, worker, taskLaunchSpec{Definition: task}, repo, branch)
+		resolved, err := launch.resolveTaskRole(ctx, worker, taskLaunchSpec{Definition: report.AttemptPlanTask{
+			ID: task.ID, BlockID: task.BlockID, Role: task.Role, Type: task.Type, Model: task.Model, RolePrompt: task.RolePrompt,
+		}}, repo, branch)
 		if err != nil {
 			return err
 		}

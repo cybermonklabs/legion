@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -34,7 +36,7 @@ func TestTheBootGivesNoSlotToARootItCatchesUpBeforeItsCatchUpEnds(t *testing.T) 
 
 	type listingEnd struct {
 		slotted, reserved bool
-		plans             []dispatch.TaskPlanWrite
+		plans             []report.PlanWrite
 		err               error
 	}
 	ended := make(chan listingEnd, 1)
@@ -57,7 +59,7 @@ func TestTheBootGivesNoSlotToARootItCatchesUpBeforeItsCatchUpEnds(t *testing.T) 
 	}
 
 	testwait.Eventually(t, "the daemon's selection of the caught-up root's default task plan", func() bool {
-		return slices.ContainsFunc(r.board.taskPlansOf(key), func(plan dispatch.TaskPlanWrite) bool { return plan.Source == "default" })
+		return slices.ContainsFunc(r.board.taskPlansOf(key), func(plan report.PlanWrite) bool { return *plan.Source == "default" })
 	})
 	if completions := r.catchUpCompletions(key); len(completions) == 0 {
 		t.Fatalf("processed_events holds no catch-up completion of %s, want the boot's catch-up to have finished the root before its admission", key)

@@ -142,7 +142,7 @@ func newSecondDeathRepair(t *testing.T) *secondDeathRepair {
 	}
 	f.team = team
 	f.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
+		Definition: report.AttemptPlanTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
 			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
 	f.slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 

@@ -2086,12 +2086,12 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 		return err
 	})
 	call("PutTaskPlan", false, func() error {
-		_, err := client.PutTaskPlan(ctx, refs.issue, refs.plan, dispatch.TaskPlanWrite{
-			Generation: 1, Source: "default", Group: "owner",
-			Tasks: []dispatch.WorkflowTask{
-				{ID: "wait", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
-				{ID: "mismatch", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
-				{ID: "release", Role: "tester", Type: "testing", Needs: []string{}, Merges: new(false)},
+		_, err := client.PutTaskPlan(ctx, refs.issue, refs.plan, report.PlanWrite{
+			Generation: new(int64(1)), Source: new("default"), PlanGroup: "owner",
+			Tasks: []report.PlanTaskInput{
+				{ID: "wait", Role: "tester", Type: "testing", Needs: &[]string{}, Merges: new(false)},
+				{ID: "mismatch", Role: "tester", Type: "testing", Needs: &[]string{}, Merges: new(false)},
+				{ID: "release", Role: "tester", Type: "testing", Needs: &[]string{}, Merges: new(false)},
 			},
 		})
 		return err

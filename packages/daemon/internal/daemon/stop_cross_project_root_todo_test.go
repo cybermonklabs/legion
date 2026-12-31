@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -110,7 +112,7 @@ func newXPRig(t *testing.T, shape xpShape) *xpRig {
 			TeamRun: team, ReleaseID: "0b7c1e7e-5c1a-4f0e-8d55-7e2b8f9a3c02", ClosedAt: &closed}}
 		if shape.launchUnended {
 			board.attempts = []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: "local", TeamRun: team, Current: true,
-				Definition: dispatch.WorkflowTask{ID: "local", Role: "implementer"}, Launches: []dispatch.WorkflowLaunch{{Number: 1}}}}
+				Definition: report.AttemptPlanTask{ID: "local", Role: "implementer"}, Launches: []dispatch.WorkflowLaunch{{Number: 1}}}}
 		}
 	}
 

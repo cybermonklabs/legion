@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -454,7 +455,7 @@ func newPhaseTaskFixture(t *testing.T, st *store.Store, runner *outbox, issue st
 	}
 	board.attempt, board.team = granted[0], team
 	r.snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: granted[0], TaskKey: definition.ID,
-		TeamRun: team, Current: true, Definition: definition}}
+		TeamRun: team, Current: true, Definition: dispatchtest.AttemptTask(definition)}}
 	r.slot = dispatch.WorkflowTaskSlot{ID: definition.ID, Key: definition.ID, TeamRun: team, Attempt: granted[0], LaunchReady: true, ReadinessRevision: 6}
 	r.reconcile()
 	m, unpin, found, err := sup.MachineOf(t.Context(), r.token)
@@ -502,7 +503,7 @@ func (r *phaseTaskFixture) give(number uint64, session string) store.SavedTaskLa
 		r.t.Fatalf("the board never confirmed launch %d", number)
 	}
 	attempt := &r.snapshot.Attempts[0]
-	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.board.placement})
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: int64(number), Placement: &r.board.placement})
 	r.reconcile()
 	l := r.latest(number)
 	c := r.machine.Claim()

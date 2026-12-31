@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -58,7 +59,7 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 	definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RolePlanner), Agent: agent, Model: stepRecordsModel, Repository: liveRepo}
 	previous := definition
 	previous.ID = "previous"
-	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: previous, Placement: placement})
+	initial := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatchtest.AttemptTask(previous), Placement: placement})
 	if err := machine.Handle(initial, supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestAPlannerTaskWaitsForDispatchToConfirmDurableReportBinding(t *testing.T)
 		Attempt: attempt, ReadinessRevision: 6, LaunchReady: true}
 	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Repository: new(liveRepo), Open: true, PlanTask: &slot,
 		Attempts: []dispatch.WorkflowAttempt{
-			{ID: attempt, Task: task, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true},
+			{ID: attempt, Task: task, TaskKey: task, TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(definition), Current: true},
 			recordReadyTaskLaunch(t, st, machine.Claim(), previous, &placement),
 		}}
 	var advertiseDurable, acceptMarkedBind, confirmDurable atomic.Bool

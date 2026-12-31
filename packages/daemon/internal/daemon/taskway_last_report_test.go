@@ -65,7 +65,7 @@ func TestTheLastReportOfAProgramThatDiedCountsBeforeItsLaunchIsRetired(t *testin
 
 	reconcile("take the selected task")
 	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: secondDeathTask, TeamRun: board.team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
+		Definition: report.AttemptPlanTask{ID: secondDeathTask, Role: "implementer", Workspace: &workspace,
 			Repository: secondDeathRepo, PullRequest: secondDeathPull}}}
 	slot = dispatch.WorkflowTaskSlot{Key: secondDeathTask, TeamRun: board.team, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	reconcile("start the task's process")

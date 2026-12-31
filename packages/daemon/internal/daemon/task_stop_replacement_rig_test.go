@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -47,13 +48,13 @@ func (c *stopReplacementClient) ConfirmTaskLaunch(ctx context.Context, issue, at
 func stopReplacementSnapshot(team string, replaced bool) dispatch.WorkflowSnapshot {
 	task := dispatch.WorkflowTask{ID: "build", Role: "implementer"}
 	s := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress",
-		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Definition: task,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: team, Definition: dispatchtest.AttemptTask(task),
 			Current: !replaced, Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &stopReplacementPlacement}}}}}
 	current := custodyTestAttempt
 	if replaced {
 		current = stopReplacementAttempt
 		s.Attempts = append(s.Attempts, dispatch.WorkflowAttempt{ID: stopReplacementAttempt, TaskKey: "build", TeamRun: team,
-			Definition: task, Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &stopReplacementPlacement}}})
+			Definition: dispatchtest.AttemptTask(task), Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Placement: &stopReplacementPlacement}}})
 	}
 	s.Tasks = []dispatch.WorkflowTaskSlot{{Key: "build", TeamRun: team, Attempt: current, LaunchReady: true, ReadinessRevision: 6}}
 	return s

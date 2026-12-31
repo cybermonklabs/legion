@@ -175,7 +175,7 @@ func TestFrozenApprovedVersionLostBoundConfirmationCannotDeliverChangedScopeLive
 		if snapshot.Plan == nil || snapshot.Plan.ID != planID || snapshot.Plan.Version == nil || *snapshot.Plan.Version != version {
 			t.Fatalf("selected plan group read has the wrong plan or version: %+v", snapshot.Plan)
 		}
-		return snapshot.Plan.Group
+		return snapshot.Plan.PlanGroup
 	}
 	group := readGroup("selected-v2-group", 1)
 	newPlan := composedPlanBody("owner", plan, 2, composedOutsideTask("work"))

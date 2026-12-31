@@ -61,7 +61,7 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 	client := &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: revision}}
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: rig.project, outbox: &outbox{supervisor: rig.sup}}
 	attempt := dispatch.WorkflowAttempt{ID: attemptID, TaskKey: task, TeamRun: take.TeamRun, Current: true,
-		Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: "retro", Repository: repository, PullRequest: 5}}
+		Definition: report.AttemptPlanTask{ID: task, BlockID: task, Role: "retro", Repository: repository, PullRequest: 5}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{attempt}, PullRequests: []dispatch.WorkflowPull{{Repository: repository, Number: 5, Head: head}}}
 	slot := dispatch.WorkflowTaskSlot{Key: task, Role: "retro", TeamRun: take.TeamRun, Attempt: attemptID, LaunchReady: true, ReadinessRevision: revision}
@@ -128,7 +128,7 @@ func TestGeneratedRetroLaunchDeliversItsExactTaskToItsAuthenticatedWorker(t *tes
 	if client.placement == nil {
 		t.Fatal("the authenticated retro launch produced no confirmed placement")
 	}
-	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: launch.Launch, Placement: client.placement}}
+	snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: int64(launch.Launch), Placement: client.placement}}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatalf("bind the registered retro session: %v", err)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -120,27 +121,27 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 	d.givePlan(planDoc, 4, a)
 
 	build := dispatch.WorkflowTask{ID: "a", BlockID: buildKey, Role: "implementer", Type: "implementation",
-		Agent: "deep", Model: "provider/model", Needs: []string{}, Merges: new(false), Text: oldText}
+		Agent: "deep", Model: "provider/model", Needs: &[]string{}, Merges: new(false), Text: oldText}
 	reader := dispatch.WorkflowTask{ID: "b", BlockID: reviewKey, Role: "reviewer", Type: "review",
-		Needs: []string{"a"}, Attests: []string{"a"}, Merges: new(false), Text: b.Text}
-	check := dispatch.WorkflowTask{ID: "c", BlockID: waitKey, Role: "tester", Type: "testing", Text: c.Text, Needs: []string{}}
+		Needs: &[]string{"a"}, Attests: []string{"a"}, Merges: new(false), Text: b.Text}
+	check := dispatch.WorkflowTask{ID: "c", BlockID: waitKey, Role: "tester", Type: "testing", Text: c.Text, Needs: &[]string{}}
 	imported := &dispatch.WorkflowPlan{
-		ID: planID, Generation: 1, Source: "owner", Group: "owner",
+		ID: planID, Generation: 1, Source: "owner", PlanGroup: "owner",
 		ArtifactID: new(planDoc), Version: new(1), Tasks: []dispatch.WorkflowTask{build, reader, check},
 	}
 	running := dispatch.WorkflowAttempt{
 		ID: buildID, Task: "a", TaskKey: buildKey, TeamRun: teamRun, TeamProject: testDispatchProject, TeamIssue: issue,
-		PlanID: planID, PlanVersion: 1, Definition: build, Current: true,
+		PlanID: planID, PlanVersion: 1, Definition: dispatchtest.AttemptTask(build), Current: true,
 		Launches: []dispatch.WorkflowLaunch{{Number: 2, Session: "retained-implementer", Agent: "deep"}},
 	}
 	completed := dispatch.WorkflowAttempt{
 		ID: reviewID, Task: "b", TaskKey: reviewKey, TeamRun: teamRun, TeamProject: testDispatchProject, TeamIssue: issue,
-		PlanID: planID, PlanVersion: 1, Definition: reader, Current: true, PassStands: true,
+		PlanID: planID, PlanVersion: 1, Definition: dispatchtest.AttemptTask(reader), Current: true, PassStands: true,
 		Decision: "pass", Inputs: []dispatch.WorkflowInput{{Attempt: buildID, Attests: true}},
 	}
 	waiting := dispatch.WorkflowAttempt{
 		ID: waitID, Task: "c", TaskKey: waitKey, TeamRun: teamRun, TeamProject: testDispatchProject, TeamIssue: issue,
-		PlanID: planID, PlanVersion: 1, Definition: check, Current: true,
+		PlanID: planID, PlanVersion: 1, Definition: dispatchtest.AttemptTask(check), Current: true,
 		Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: "retained-tester"}},
 	}
 	d.snapshots[issue] = imported
@@ -170,7 +171,7 @@ func TestALaterPlanKeepsACompletedLegacyPullRequestReader(t *testing.T) {
 		if request.write.PlanAttempt != d.workflow.PlanTask.Attempt || request.write.ArchitectSession != holderSession {
 			return nil, &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT", Message: "only the current plan holder may select a version"}
 		}
-		if *held.Version == request.write.Version {
+		if *held.Version == *request.write.Version {
 			return held, nil
 		}
 		selected := selectedAuthoredPlan(request)

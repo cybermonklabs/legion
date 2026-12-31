@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
@@ -172,7 +173,7 @@ func (d *readyWorkerDispatch) RetireReportLaunch(ctx context.Context, issue, att
 
 func readyWorkerAttemptOf(id, team, text string) dispatch.WorkflowAttempt {
 	return dispatch.WorkflowAttempt{ID: id, TaskKey: readyWorkerTask, TeamRun: team, Current: true,
-		Definition: dispatch.WorkflowTask{ID: readyWorkerTask, Role: string(claim.RoleTester), Agent: string(claim.RoleTester),
+		Definition: report.AttemptPlanTask{ID: readyWorkerTask, Role: string(claim.RoleTester), Agent: string(claim.RoleTester),
 			Repository: "acme/widgets", Text: text}}
 }
 
@@ -267,9 +268,9 @@ func (r *readyWorkerRig) given(number uint64) *supervise.Delivery {
 	r.t.Helper()
 	attempt := r.current()
 	for i := range attempt.Launches {
-		attempt.Launches[i].Retired = attempt.Launches[i].Number < number
+		attempt.Launches[i].Retired = uint64(attempt.Launches[i].Number) < number
 	}
-	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: number, Placement: &r.client.placement})
+	attempt.Launches = append(attempt.Launches, dispatch.WorkflowLaunch{Number: int64(number), Placement: &r.client.placement})
 	r.reconcile(fmt.Sprintf("bind launch %d to the tester's ready process", number))
 	var held supervise.Claim
 	testwait.Eventually(r.t, fmt.Sprintf("the task of launch %d to be acknowledged", number), func() bool {
@@ -710,7 +711,7 @@ func TestAPlanEditOfTheRunningTaskStartsNoSecondProcess(t *testing.T) {
 	edited := readyWorkerAttemptOf(readyWorkerRevisedAttempt, rig.slot.TeamRun, editedTask)
 	changed := edited.Definition
 	changed.BlockID = readyWorkerTask
-	rig.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{changed}}
+	rig.snapshot.Plan = &dispatch.WorkflowPlan{ID: "selected", Generation: 1, Source: "owner", Tasks: []dispatch.WorkflowTask{dispatchtest.PlannedTask(changed)}}
 	rig.slot.ReadinessRevision++
 	working, prompts, starts := rig.latest(), len(rig.conn.Prompts()), rig.starts()
 

@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -66,7 +68,7 @@ func (b *closedReholdBoard) WorkflowSnapshot(_ context.Context, issue string) (d
 	return snapshot, nil
 }
 
-func (b *closedReholdBoard) PutTaskPlan(context.Context, string, string, dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+func (b *closedReholdBoard) PutTaskPlan(context.Context, string, string, report.PlanWrite) (dispatch.WorkflowPlan, error) {
 	return dispatch.WorkflowPlan{}, errors.New("the board takes no task plan")
 }
 

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -83,7 +84,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			r.conns.Register(worker, conn)
 			issuePlace := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 			priorTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: firstModel, Repository: repo}
-			spawn := withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask, Placement: issuePlace})
+			spawn := withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatchtest.AttemptTask(priorTask), Placement: issuePlace})
 			if err := prior.Handle(spawn, supervise.RequestSpawn{Claim: worker}); err != nil {
 				t.Fatal(err)
 			}
@@ -126,11 +127,11 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 				definition.Workspace = &workspace
 				placement.Workspace, placement.PlaceKey = workspace, custodyTestIssue+"/"+task
 			}
-			resolved, err := (specs{models: []string{firstModel, changedModel}}).resolveTaskRole(ctx, held, taskLaunchSpec{Definition: definition}, *held.WorkingRepository, "")
+			resolved, err := (specs{models: []string{firstModel, changedModel}}).resolveTaskRole(ctx, held, taskLaunchSpec{Definition: dispatchtest.AttemptTask(definition)}, *held.WorkingRepository, "")
 			if err != nil || resolved.def.Model != tc.model {
 				t.Fatalf("new task resolves to model %q, want %q: %v", resolved.def.Model, tc.model, err)
 			}
-			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
+			attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(definition), Current: true}
 			if tc.confirmed {
 				attempt.Launches = []dispatch.WorkflowLaunch{{Number: 1, Session: held.Session, Placement: &placement}}
 			}
@@ -240,7 +241,7 @@ func TestTypedTaskLaunchDoesNotBindAnIncompatibleReadyWorker(t *testing.T) {
 			if err := prior.Handle(ctx, supervise.RequestReady{Claim: worker, Generation: bound.ProcessGeneration, Session: freshSession}); err != nil {
 				t.Fatalf("ready the replacement: %v", err)
 			}
-			snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: bound.Launch, Agent: agent, Placement: &client.placement}}
+			snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: int64(bound.Launch), Agent: agent, Placement: &client.placement}}
 			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 				t.Fatal(err)
 			}
@@ -283,7 +284,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 	}
 	placement := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 	priorTask := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
-	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: priorTask, Placement: placement}), supervise.RequestSpawn{Claim: worker}); err != nil {
+	if err := m.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatchtest.AttemptTask(priorTask), Placement: placement}), supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	generation, hash := m.Claim().Generation, sha256.Sum256([]byte(secret))
@@ -306,7 +307,7 @@ func TestTheAskOfAKeyedAgentIsAnsweredItsNextTasksDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo, Text: brief}
-	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
+	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(definition), Current: true}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next, previous}}
 	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 	client := &retroLaunchAuthority{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
@@ -384,8 +385,8 @@ func recordReadyTaskLaunch(t *testing.T, st *store.Store, worker supervise.Claim
 		t.Fatal(err)
 	}
 	return dispatch.WorkflowAttempt{
-		ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true, Definition: definition,
-		Launches: []dispatch.WorkflowLaunch{{Number: launch.Launch, Session: worker.Session, Agent: definition.Agent, Placement: placement}},
+		ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true, Definition: dispatchtest.AttemptTask(definition),
+		Launches: []dispatch.WorkflowLaunch{{Number: int64(launch.Launch), Session: worker.Session, Agent: definition.Agent, Placement: placement}},
 		Report: &report.Receipt{ID: "previous-workspace-receipt", Issue: launch.Issue, Run: launch.Attempt, Launch: launch.Launch,
 			Session: worker.Session, Status: report.Accepted},
 	}
@@ -402,7 +403,7 @@ func TestTaskSessionReuseKeepsTheActualRepositoryRoleType(t *testing.T) {
 		},
 	}
 	launch := taskLaunchSpec{
-		Definition: dispatch.WorkflowTask{Role: string(role)},
+		Definition: report.AttemptPlanTask{Role: string(role)},
 		Placement:  report.Placement{Repository: "acme/widgets"},
 	}
 	for _, recorded := range []string{"testing", "implementation", ""} {

@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -56,7 +57,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
 	// The supervisor's own start, while the claim holds no task launch; the context only names the
 	// model and repository the rig's spawn spec reads.
-	if err := sibling.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: definition, Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
+	if err := sibling.Handle(withTaskLaunch(ctx, taskLaunchSpec{Definition: dispatchtest.AttemptTask(definition), Placement: place}), supervise.RequestSpawn{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
 	r.sayReady(worker, sibling)
@@ -79,7 +80,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
 		t.Fatal(err)
 	}
-	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: definition, Current: true}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun, Definition: dispatchtest.AttemptTask(definition), Current: true}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
 	client := &holdReuseConfirmation{team: take.TeamRun, placement: place, entered: make(chan report.Binding, 1), proceed: make(chan struct{})}
@@ -149,7 +150,7 @@ func TestANeverPlacedSessionMatchesOnlyItsIssueWorkspace(t *testing.T) {
 		{name: "a session no launch placed matches its issue workspace", match: true},
 		{name: "this launch's own binding of the session matches", match: true,
 			edit: func(_ *supervise.Claim, s *dispatch.WorkflowSnapshot, a *dispatch.WorkflowAttempt) {
-				a.Launches = []dispatch.WorkflowLaunch{{Number: identity.Launch, Session: session, Placement: issuePlace}}
+				a.Launches = []dispatch.WorkflowLaunch{{Number: int64(identity.Launch), Session: session, Placement: issuePlace}}
 				s.Attempts = []dispatch.WorkflowAttempt{*a}
 			}},
 		{name: "a task bound to another workspace does not match",

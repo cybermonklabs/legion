@@ -33,7 +33,7 @@ func TestTaskLaunchDoesNotSpawnAfterItsIssueStopsDuringConfirmation(t *testing.T
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: r.sup}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
 		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun,
-			Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer"}, Current: true}}}
+			Definition: report.AttemptPlanTask{ID: "build", Role: "implementer"}, Current: true}}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil && !errors.Is(err, runtime.ErrProjectReleased) {
 		t.Fatal(err)

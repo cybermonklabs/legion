@@ -201,7 +201,7 @@ func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.Workflow
 		slot.LaunchReady == sent.LaunchReady && slot.ClosedAt == nil && !slot.Cancelled &&
 		attempt.Current && attempt.TeamRun == launch.TeamRun && attempt.Report == nil &&
 		!slices.ContainsFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool {
-			return l.Number > launch.Launch || l.Number == launch.Launch && (l.Retired || l.EndedAt != nil)
+			return uint64(l.Number) > launch.Launch || uint64(l.Number) == launch.Launch && (l.Retired || l.EndedAt != nil)
 		})
 }
 
@@ -278,7 +278,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		for _, input := range attempt.Inputs {
 			a, found := taskAttemptOf(snapshot, input.Attempt)
 			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
+				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == uint64(l.Number)
 			}) {
 				key = ""
 				break
@@ -576,7 +576,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			if !last.Retired {
 				return nil
 			}
-			number = last.Number + 1
+			number = uint64(last.Number) + 1
 		}
 		launch, err = w.bootStore.ReserveTaskLaunch(ctx, claim.TaskLaunch{
 			Issue: snapshot.Issue, Task: slot.Key, Attempt: attempt.ID, Launch: number,
@@ -737,7 +737,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	heldSession := launch.Session
 	confirmedReportRoute := false
 	for _, prior := range attempt.Launches {
-		if prior.Number != launch.Launch || prior.Retired {
+		if uint64(prior.Number) != launch.Launch || prior.Retired {
 			continue
 		}
 		confirmedReportRoute = prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
@@ -1154,7 +1154,7 @@ func (w *workflowRuntime) verifyTaskDeliveryPlacement(ctx context.Context, clien
 		return store.ErrTaskCustodyChanged
 	}
 	current := attempt.Launches[len(attempt.Launches)-1]
-	if current.Number != key.Launch || current.Session != worker.Session || current.Retired ||
+	if uint64(current.Number) != key.Launch || current.Session != worker.Session || current.Retired ||
 		current.ScopeEndedAt != nil || current.Placement == nil ||
 		current.BindingID != "" && current.BindingID != proof.BindingID {
 		return store.ErrTaskCustodyChanged
@@ -1195,7 +1195,7 @@ func (w *workflowRuntime) selectedTaskLaunchSpec(ctx context.Context, snapshot d
 	}
 	launch.ImportedWorktree = name
 	if launch.Outside && w.defaultBranches != nil {
-		repo, err := outsideTaskRepository(snapshot, attempt.Definition)
+		repo, err := outsideTaskRepository(snapshot, attempt.Definition.Repository)
 		if err != nil {
 			return taskLaunchSpec{}, err
 		}
@@ -1261,7 +1261,7 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 		return false, nil
 	}
 	for _, prior := range slices.Backward(attempt.Launches) {
-		if prior.Number > launch.Launch {
+		if uint64(prior.Number) > launch.Launch {
 			continue
 		}
 		p := prior.Placement
@@ -1270,9 +1270,9 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 			return false, nil
 		}
 		saved := launch
-		if prior.Number != launch.Launch {
+		if uint64(prior.Number) != launch.Launch {
 			previous := launch.TaskLaunch
-			previous.Launch = prior.Number
+			previous.Launch = uint64(prior.Number)
 			var err error
 			saved, err = w.bootStore.ReadTaskLaunch(ctx, previous, launch.TeamRun)
 			if errors.Is(err, store.ErrTaskCustodyChanged) {
@@ -1353,7 +1353,7 @@ func taskLaunchBinding(snapshot dispatch.WorkflowSnapshot, attempt dispatch.Work
 	opening := openingPullForDefaultCheck(snapshot, attempt)
 	for _, confirmed := range attempt.Launches {
 		p := confirmed.Placement
-		if confirmed.Number != saved.Launch || confirmed.Retired || p == nil {
+		if uint64(confirmed.Number) != saved.Launch || confirmed.Retired || p == nil {
 			continue
 		}
 		b.AgentKey = cmp.Or(confirmed.Agent, agent)
@@ -1466,7 +1466,7 @@ func taskSessionPlacementMatches(snapshot dispatch.WorkflowSnapshot, c supervise
 		live := taskBindingPlace(snapshot, previous.TaskLaunch)
 		if live == nil && previous.TaskLaunch == launch.TaskLaunch {
 			if slices.ContainsFunc(attempt.Launches, func(row dispatch.WorkflowLaunch) bool {
-				return row.Number == launch.Launch
+				return uint64(row.Number) == launch.Launch
 			}) {
 				return false
 			}
@@ -1495,7 +1495,7 @@ func issueSessionNeverPlaced(snapshot dispatch.WorkflowSnapshot, c supervise.Cla
 	}
 	for _, attempt := range snapshot.Attempts {
 		for _, row := range attempt.Launches {
-			if row.Session == c.Session && (attempt.ID != launch.Attempt || row.Number != launch.Launch) {
+			if row.Session == c.Session && (attempt.ID != launch.Attempt || uint64(row.Number) != launch.Launch) {
 				return false
 			}
 		}
@@ -1509,7 +1509,7 @@ func taskBindingPlace(snapshot dispatch.WorkflowSnapshot, launch claim.TaskLaunc
 		return nil
 	}
 	for _, binding := range attempt.Launches {
-		if binding.Number == launch.Launch {
+		if uint64(binding.Number) == launch.Launch {
 			return binding.Placement
 		}
 	}
@@ -1657,7 +1657,7 @@ func (w *workflowRuntime) closedTaskGrantEnded(ctx context.Context, snapshot dis
 				continue
 			}
 			if !slices.ContainsFunc(local, func(l store.SavedTaskLaunch) bool {
-				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == launch.Number && l.BindingID != "" &&
+				return l.TeamRun == slot.TeamRun && l.Attempt == attempt.ID && l.Launch == uint64(launch.Number) && l.BindingID != "" &&
 					l.EndedAt != nil && (!isOutsideTaskLaunch(l) || l.ScopeEnd != nil)
 			}) {
 				return false, nil
@@ -1682,7 +1682,7 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 	proof := make([]dispatch.TaskLaunchEnd, 0, len(closed.Launches))
 	for i, ended := range slices.Concat(closed.Launches, closed.RetiredWithoutEnd) {
 		saved, err := w.bootStore.ReadTaskLaunch(ctx, claim.TaskLaunch{
-			Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: ended.Number,
+			Issue: issue, Task: closed.Task, Attempt: ended.Attempt, Launch: uint64(ended.Number),
 		}, team)
 		if err != nil {
 			return fmt.Errorf("read local process proof for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
@@ -1707,7 +1707,7 @@ func (w *workflowRuntime) openEndedTaskGrant(ctx context.Context, client dispatc
 			if !ok {
 				return errors.New("Dispatch client cannot write task launch execution")
 			}
-			if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, ended.Number, report.LaunchExecution{
+			if err := execution.PutTaskLaunchExecution(ctx, issue, ended.Attempt, uint64(ended.Number), report.LaunchExecution{
 				TeamRun: team, BindingID: saved.BindingID, ScopeEnd: saved.ScopeEnd,
 			}); err != nil {
 				return fmt.Errorf("record execution end for release %s attempt %s launch %d: %w", closed.ReleaseID, ended.Attempt, ended.Number, err)
@@ -1740,7 +1740,7 @@ func outsideScopeEndedInSnapshot(snapshot dispatch.WorkflowSnapshot, saved store
 		return false
 	}
 	return slices.ContainsFunc(prior.Launches, func(remote dispatch.WorkflowLaunch) bool {
-		return remote.Number == saved.Launch && remote.Retired && remote.BindingID == saved.BindingID &&
+		return uint64(remote.Number) == saved.Launch && remote.Retired && remote.BindingID == saved.BindingID &&
 			remote.ScopeEndedAt != nil && (saved.Session == "" || saved.Session == remote.Session)
 	})
 }
@@ -1793,7 +1793,7 @@ func (w *workflowRuntime) settleOutsideTaskPredecessors(ctx context.Context, sna
 	}
 	for _, prior := range predecessors {
 		for _, remote := range prior.Launches {
-			key := claim.TaskLaunch{Issue: snapshot.Issue, Task: current.TaskKey, Attempt: prior.ID, Launch: remote.Number}
+			key := claim.TaskLaunch{Issue: snapshot.Issue, Task: current.TaskKey, Attempt: prior.ID, Launch: uint64(remote.Number)}
 			launch, found := local[key]
 			if found && remote.BindingID != "" && launch.BindingID != remote.BindingID {
 				return fmt.Errorf("outside replacement of %s task %s has a different binding for launch %s/%d", key.Issue, key.Task, key.Attempt, key.Launch)
@@ -1848,7 +1848,7 @@ func (w *workflowRuntime) settleRetiredOutsideTaskProcess(ctx context.Context, m
 		prior, found := taskAttemptOf(snapshot, launch.Attempt)
 		if !found || prior.Current || prior.TaskKey != task || prior.TeamIssue != c.Issue || prior.TeamRun != launch.TeamRun ||
 			!slices.ContainsFunc(prior.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return l.Number == launch.Launch && l.Retired && l.Session == launch.Session
+				return uint64(l.Number) == launch.Launch && l.Retired && l.Session == launch.Session
 			}) {
 			continue
 		}
