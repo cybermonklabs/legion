@@ -558,7 +558,8 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return err
 	}
 	fmt.Printf("stage third=%s\n", third)
-	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third); err != nil {
+	// Git refuses this port at once. An address that does not answer is tried again for 110 seconds.
+	if err := generation("reviewer", "agent-reviewer3", s.located.Dir, third, workspace.GitBaseURLVariable+"=https://127.0.0.1:65536"); err != nil {
 		return err
 	}
 	for _, role := range []string{"tester", "implementer"} {

@@ -11,6 +11,7 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   "page-muted": ["#57534e", "#cad5e2"],
   accent: ["oklch(68.5% .169 237.323)", "oklch(74.6% .16 232.661)"],
   focus: ["oklch(58.8% .158 241.966)", "oklch(74.6% .16 232.661)"],
+  link: ["oklch(50% .134 242.749)", "oklch(74.6% .16 232.661)"],
   primary: ["oklch(50% .134 242.749)", "oklch(50% .134 242.749)"],
   "primary-hover": ["oklch(44.3% .11 240.79)", "oklch(44.3% .11 240.79)"],
   "on-primary": ["#fff", "#fff"],
