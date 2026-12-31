@@ -7,8 +7,7 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+package, which they share: each says plain = True.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -144,7 +143,7 @@ _NO_DATABASE = {
 }
 
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
-# other package the part ends at 60 s.
+# other package the part ends at 60 s. The caller_reads groups hold tests of about the same total time.
 _PARTS = {
     group + "_test": _part(
         [group],
@@ -282,6 +281,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -317,6 +324,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -469,6 +480,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_test": _part(
+        ["edit_time"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -542,6 +558,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],
@@ -614,6 +631,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",
@@ -662,7 +680,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         name = name,
         size = limit.size,
         timeout = limit.timeout,
-        of = plain or _go_test_name(),
+        of = (part.plain and plain) or _go_test_name(),
         args = [
             "-test.run",
             pattern,

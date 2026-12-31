@@ -4,7 +4,7 @@ title: Keyed writes
 ## Keyed writes
 
 A keyed write takes an optional `Idempotency-Key` header that names the intent behind the write, the same on every retry of it until Dispatch stores a refusal, which only a new key gets past, and new for every new one.
-On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already, except the `DELETE` of a subscriber: each call of it stores an unsubscribe request of its own, so a caller that repeats one uses `/api/v2` and a key.
+On `/api/v1` a `PUT` and a `DELETE` take no key, being idempotent already.
 A repeat that is answered from a stored answer does not run the handler again.
 A refusal that the route's caller gate gives comes before the key is claimed, so Dispatch keeps nothing for it and judges a repeat under the same key again.
 
@@ -78,6 +78,7 @@ A replayed issue or status change leaves out a parent or a priority source that 
 
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
+A replay of a stored issue create asks again whether the caller may create in the issue's project, and answers 404 `NOT_FOUND` where it may not, for the same reason.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see and each issue below one of those, as a first request by that caller does, because a token for fewer projects can repeat the write of its person.
 A replayed refusal of a write that answers an issue keeps its code.
 Where it names an issue that the present caller may not see, `PARENT_STATUS_CONFLICT` and `FOREIGN_CHILD_OPEN` list the other issues, `POSSIBLE_DUPLICATE` lists the other candidates, and each other code comes with no reason: the same request under a new key gives the reason that this caller may read.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -190,8 +191,8 @@ func TestAMoveGivesAnItemItsNewProjectInEachSearchTable(t *testing.T) {
 	require("as written", "LABL", "LABL", "LABL in meaning_vectors_p_labl")
 
 	changeRow(t, db, `update artifacts set project_key = 'MVTO' where id = $1`, document)
-	changeRow(t, db, `update comments set issue_key = 'MVTO-1' where id = $1`, comment)
-	changeRow(t, db, `update asks set issue_key = 'MVTO-1' where id = $1`, ask)
+	facts.ExecItems(t, db.Pool, `update comments set issue_key = 'MVTO-1' where id = $1`, comment)
+	facts.ExecItems(t, db.Pool, `update asks set issue_key = 'MVTO-1' where id = $1`, ask)
 	changeRow(t, db, `update messages set issue_key = 'MVTO-1' where id = $1`, message)
 	changeRow(t, db, version, file, 2, daveOfMVTO)
 	require("after the moves", "MVTO", "LABL", "LABL in meaning_vectors_p_labl, hidden")

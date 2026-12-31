@@ -158,6 +158,7 @@ class Site:
                 "client": headers.get("User-Agent"), "shape": shape, "fallback_reason": fallback, "steps": steps,
                 "embedder": EMBEDDER, "pipeline_version": self.pipeline}))
         body["items"] = [hit(key) for key in self.results(text, keywords, arms)]
+        body["total"] = len(body["items"])
         if self.search_ids:
             body["search_id"] = search_id
         if self.after_search is not None:
@@ -386,6 +387,20 @@ class PairedRunTest(SidesTest):
                     for line in read_saved_run(self.root / "unavailable.gz").lines]
         self.assertEqual(statuses.count([503, 503]), 1)
         self.assertEqual(statuses.count([200]), len(self.ids) - 1)
+
+    def test_a_search_through_dispatch_proxy_that_says_the_program_is_wrong_ends_the_run_at_its_first_answer(self):
+        environment = self.proxy()
+        for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
+            with self.subTest(code=code):
+                self.site.arrivals.clear()
+                self.site.proxy_fault = lambda path, _query: (
+                    (status, problem(status, code)) if path == RESULTS else None)
+                out = self.root / f"{code}.gz"
+                with environment:
+                    _, err = self.run_command(out=out, bearer=False, status=1)
+                self.assertRegex(err, r"^search row 1 query \S+: invalid response\n$")
+                self.assertEqual([path for _, path, _ in self.site.arrivals].count(RESULTS), 1)
+                self.assertFalse(out.exists())
 
     def test_a_run_without_a_bearer_file_goes_through_dispatch_proxy_and_reads_healthz_from_the_server(self):
         with self.proxy():
@@ -1009,6 +1024,56 @@ class GoneTest(unittest.TestCase):
         with self.assertRaises(DispatchRefused):
             items.gone(keys[5])
         self.assertEqual(len(client.reads), 7)
+
+    def test_prefetch_reads_one_item_at_a_time_when_the_client_has_a_pace(self):
+        class Client:
+            base = "https://example.invalid"
+
+            def __init__(self, pace):
+                self.pace, self.reads, self.active, self.most = pace, [], 0, 0
+                self.lock = threading.Lock()
+
+            def get(self, path):
+                with self.lock:
+                    self.reads.append(path)
+                    self.active += 1
+                    self.most = max(self.most, self.active)
+                threading.Event().wait(0.05)
+                with self.lock:
+                    self.active -= 1
+                return {"key": path.rsplit("/", 1)[1], "created_at": "2026-11-01T00:00:00Z"}
+
+        keys = [f"issue:ACME-{n}" for n in range(1, 7)]
+        for pace in (3.0, 0.0):
+            with self.subTest(pace=pace):
+                client = Client(pace)
+                ItemReads(client, Path(self.enterContext(tempfile.TemporaryDirectory()))).prefetch(keys)
+                if pace:
+                    self.assertEqual(client.most, 1)
+                    self.assertEqual(client.reads, [f"/api/v2/issues/{key.split(':')[1]}" for key in keys])
+                else:
+                    self.assertGreater(client.most, 1)
+
+
+class ReadPaceTest(unittest.TestCase):
+    def test_read_pace_reaches_the_client_of_gate_and_outcome(self):
+        made = []
+
+        def client(**options):
+            made.append(options.get("pace"))
+            raise RuntimeError("no Dispatch in this test")
+
+        paths = [str(Path(self.enterContext(tempfile.TemporaryDirectory())) / name) for name in "abcd"]
+        commands = (["outcome", "--later-full", paths[0], "--later-keywords", paths[1], "--model-under-test", "none"],
+                    ["gate", "--dry-run", "--issue", CHANGE, "--record-issue", DRY_ISSUE, "--commit", "a" * 40,
+                     "--aim", "short", "--main-full", paths[0], "--main-keywords", paths[1], "--change-full", paths[2],
+                     "--change-keywords", paths[3], "--no-mark", "a test", "--model-under-test", "none"])
+        with patch("score_set.ReadOnlyDispatch", client), redirect_stderr(io.StringIO()):
+            for command in commands:
+                with self.subTest(command=command[0]):
+                    made.clear()
+                    self.assertEqual(main([*command, "--read-pace", "3"]), 1)
+                    self.assertEqual(made[:1], [3.0])
 
 
 if __name__ == "__main__":

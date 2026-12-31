@@ -33,10 +33,6 @@ export class Answer {
     readonly storedText?: StoredText,
     readonly dispatchRefusal?: DispatchCodeRefusal
   ) {}
-
-  withBody(body: unknown): Answer {
-    return Object.assign(Object.create(Answer.prototype), this, { body });
-  }
 }
 
 export class Refused extends Error {

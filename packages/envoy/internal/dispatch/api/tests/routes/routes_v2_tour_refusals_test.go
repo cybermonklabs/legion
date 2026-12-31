@@ -440,12 +440,7 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 }
 
 func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.ApiRouteForTest) {
-	first := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
-		if _, seen := first[step.Route()]; !seen {
-			first[step.Route()] = step
-		}
-	}
+	first := firstStepOfEachRoute(testserver.TourSteps())
 	inTourWalkGroups(t, func(t *testing.T, group int, steps []testserver.TourStep) {
 		tour := testserver.NewRouteTourServing(t, apptest.RegisterModules).Walking(table)
 		contract := testserver.NewTourContract(t)
@@ -484,10 +479,9 @@ func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, table []core.Ap
 }
 
 func refusalGroup(refusals map[string][]testserver.TourRefusal, group, groups int) map[string][]testserver.TourRefusal {
-	routes := slices.Sorted(maps.Keys(refusals))
 	walk := map[string][]testserver.TourRefusal{}
-	for index := group; index < len(routes); index += groups {
-		walk[routes[index]] = refusals[routes[index]]
+	for _, route := range dealt(slices.Sorted(maps.Keys(refusals)), group, groups) {
+		walk[route] = refusals[route]
 	}
 	return walk
 }

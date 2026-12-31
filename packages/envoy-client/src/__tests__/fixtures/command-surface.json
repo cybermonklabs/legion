@@ -2865,7 +2865,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/priorities",
+          "path": "/api/v2/priorities?include=fault_issues&limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -4185,7 +4185,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/steps",
+          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

@@ -327,14 +327,14 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		require.False(t, in.Secret, "routeAuthorization.%s is no secret", name)
 	}
 
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
 		slices.Collect(maps.Keys(hub.Properties)))
 	for name, out := range hub.Properties {
 		require.False(t, out.Secret, "%s is no secret", name)
 	}
 	require.Equal(t, "object", hub.Properties["podSelector"].Type)
 	require.Equal(t, "string", hub.Properties["tailnetNatsUrl"].Type)
-	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl"},
+	require.ElementsMatch(t, []string{"serviceUrl", "podSelector", "statefulSetName", "tailnetNatsUrl", "tailnetEnvoyUrl", "accounts", "fileConfigMapName"},
 		hub.Required)
 }
 
@@ -500,6 +500,11 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, outsideTake.Plain)
 	require.False(t, outsideTake.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "requireOutsideTaskArchitectSession")
+	manualResults := dispatch.InputProperties["forwardMergeManualResults"]
+	require.Equal(t, "boolean", manualResults.Type)
+	require.True(t, manualResults.Plain)
+	require.False(t, manualResults.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "forwardMergeManualResults")
 	require.Equal(t, "array", dispatch.InputProperties["signingKeys"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchSigningKey", dispatch.InputProperties["signingKeys"].Items.Ref)
 	require.NotContains(t, dispatch.RequiredInputs, "signingKeys")
@@ -585,7 +590,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)

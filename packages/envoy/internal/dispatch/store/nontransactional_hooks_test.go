@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -133,5 +134,34 @@ func TestMigrateFreesTheMigrationKeyBeforeItReturns(t *testing.T) {
 				t.Errorf("migrate = %v, want a *pgmigrate.LockTimeoutError from the build that gave up", err)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the ERROR the runner logs about the key.
+func TestAnUnlockThatFailsAfterARecordedBuildKeepsTheVersion(t *testing.T) {
+	ctx := t.Context()
+	store, _ := migratedToOne(t)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	var built int32
+	store.afterNonTransactionalStatement = func(ctx context.Context, conn *pgx.Conn) error {
+		var freed bool
+		return conn.QueryRow(ctx, "select pg_backend_pid(), pg_advisory_unlock($1)", migrationLockKey).Scan(&built, &freed)
+	}
+	set := fstest.MapFS{
+		"migrations/0001_things.up.sql": thingsBase["migrations/0001_things.up.sql"],
+		"migrations/0002_things_kind.up.sql": {Data: []byte(
+			"-- pgmigrate:non-transactional\ncreate index concurrently if not exists things_kind on things (kind);")},
+		"migrations/0003_note.up.sql": {Data: []byte("alter table things add column note text")},
+	}
+	if err := store.migrate(ctx, set); err != nil {
+		t.Fatalf("migrate = %v, want the run to go on past the recorded build", err)
+	}
+	if keyErrors := migrationKeyErrorMessages(records.Records()); len(keyErrors) != 1 || !strings.Contains(keyErrors[0], "was not released") {
+		t.Errorf("the records about the key at ERROR are %v; want the one saying the key was not released", keyErrors)
+	}
+	waitForGoneBackend(t, store, built, "the connection whose unlock answered false went back to the pool")
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
+		t.Errorf("versions %v are recorded, want 1, 2 and 3", got)
 	}
 }

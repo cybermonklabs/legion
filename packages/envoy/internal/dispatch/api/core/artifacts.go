@@ -49,7 +49,8 @@ import (
 const (
 	maxArtifactBlobSize      = files.MaxObjectSize
 	MaxDocumentMarkdownBytes = pmdoc.MaxDocumentBytes // A Markdown document, and what a write may grow one to (docs' refuseGrowth); maxJSONRequestBytes bounds an issue's spec and every edit the same way (LEGION-465).
-	MaxNewArtifactKeyBytes   = 2692
+	MaxNewArtifactKeyBytes   = 512
+	MaxNewArtifactNameBytes  = 2692
 )
 
 func IncludeDeletedQuery(w http.ResponseWriter, r *http.Request) (includeDeleted, ok bool) {
@@ -418,7 +419,6 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 	}
 	header = files[0]
 	contentType := uploadContentType(header.Header.Get("Content-Type"), name)
-	sources := r.MultipartForm.Value[contracts.DispatchUploadSourceField]
 	return artifactUploadInput{
 		name:         name,
 		precondition: precondition,
@@ -427,8 +427,12 @@ func multipartArtifactUploadInput(r *http.Request, queryErr error) (input artifa
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		Supplied:     input.Supplied,
 		file:         true,
-		filePicker:   slices.Equal(sources, []string{contracts.DispatchFilePickerUploadSource}),
+		filePicker:   MarksFilePicker(r.MultipartForm),
 	}, header, true, nil
+}
+
+func MarksFilePicker(form *multipart.Form) bool {
+	return slices.Equal(form.Value[contracts.DispatchUploadSourceField], []string{contracts.DispatchFilePickerUploadSource})
 }
 
 func uploadContentType(declared, name string) string {
@@ -1130,7 +1134,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		for index, artifactID := range artifactIDs {
 			text, err := s.documentText(ctx, artifactID, places[index], withBlocks, kept)
 			if err != nil {
-				return nil, err
+				return nil, unreadDocument(artifactID, err)
 			}
 			texts[index] = text
 		}
@@ -1147,7 +1151,7 @@ func (s *Server) documentTexts(ctx context.Context, artifactIDs, places []string
 		return nil, err
 	}
 	if askErr != nil {
-		return nil, askErr
+		return nil, unreadDocument(artifactIDs[len(asked)], askErr)
 	}
 	return texts, nil
 }
@@ -1180,7 +1184,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 			return err
 		})
 	}
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -1209,6 +1213,21 @@ func (s *Server) documentDeleteCount(ctx context.Context, artifactID string) (*i
 		return nil, fmt.Errorf("read the document's count of deletes: %w", err)
 	}
 	return &deletes, nil
+}
+
+func (s *Server) documentDeleteCounts(ctx context.Context, artifactIDs []string) ([]int64, error) {
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select coalesce(d.delete_count, 0) from unnest($1::uuid[]) with ordinality as asked(id, place)
+		left join artifact_deletions d on d.artifact_id = asked.id order by asked.place
+	`, artifactIDs)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	counts, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, fmt.Errorf("read the documents' counts of deletes: %w", err)
+	}
+	return counts, nil
 }
 
 func (s *Server) GetArtifactBlocks(w http.ResponseWriter, r *http.Request) {
@@ -1378,7 +1397,7 @@ func (s *Server) ServeArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var q Queryer = pool
 	if artifact.Kind == "doc" && options.Blocks && options.TaskIdentities && !options.Download && number > 1 {
 		var err error
-		snapshot, err = pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		snapshot, err = pool.Snapshot(ctx)
 		if err != nil {
 			refuse(err)
 			return
@@ -1686,6 +1705,30 @@ type EditArtifactResponse struct {
 	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
 }
 
+// EditArtifactResponseV2 is the answer to an edit on /api/v2. The document's token lets its reader remove
+// any text of the document, so only a sender that proved a read of the document gets it.
+type EditArtifactResponseV2 struct {
+	Applied         int                           `json:"applied"`
+	Changed         bool                          `json:"changed"`
+	LostOps         []int                         `json:"lost_ops"`
+	Token           string                        `json:"token,omitempty" description:"The document's token after the edit. Absent unless the edit carried the document's token in precondition.document."`
+	UnchangedOps    []int                         `json:"unchanged_ops"`
+	Version         *model.Version                `json:"version"`
+	Written         string                        `json:"written"`
+	UnguardedBlocks []model.EditBlockPrecondition `json:"unguarded_blocks,omitempty"`
+}
+
+func editAnswer(removal model.RemovalRule, sent *model.EditPrecondition, edit EditArtifactResponse) any {
+	if removal == model.RemovalNeedsNoToken {
+		return edit
+	}
+	answer := EditArtifactResponseV2(edit)
+	if sent == nil || sent.Document == "" {
+		answer.Token = ""
+	}
+	return answer
+}
+
 func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 	var input EditArtifactInput
 	body, err := DecodeJSONBody(r, &input)
@@ -1693,10 +1736,10 @@ func (s *Server) EditArtifact(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.ApplyEdits(w, r, input, body)
+	s.ApplyEdits(w, r, input, body, model.RemovalNeedsNoToken)
 }
 
-func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte) {
+func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditArtifactInput, body []byte, removal model.RemovalRule) {
 	if err := replaceFieldsRefusal(input.Ops, body); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1765,7 +1808,8 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, DocumentPrecondition(input.Precondition, input.DeleteCount))
+	precondition := DocumentPrecondition(input.Precondition, input.DeleteCount).WithRemoval(removal)
+	edit, err := s.Deps.Docs.ApplyOps(documentCtx, artifact.ID, input.Ops, actor, precondition)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -1852,7 +1896,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 			return
 		}
 		keep = func(ctx context.Context, tx pgx.Tx) error {
-			mutation.answerBody = GoingValue(responsePayload)
+			mutation.answerBody = GoingValue(editAnswer(removal, input.Precondition, responsePayload))
 			return mutation.Keep(ctx, tx, nil, http.StatusOK)
 		}
 	}
@@ -1866,6 +1910,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	}
 	s.Publish(r.Context(), AppendedEvents(published...)...)
 	responsePayload.LostOps = lostOps(ledger, artifact.ID)
+	answer := editAnswer(removal, input.Precondition, responsePayload)
 	blocks := &displaymodel.EditBlocks{
 		DecisionBlocksAdded: len(edit.AddedAskBlocks),
 		DecisionBlockChecks: s.DecisionBlockChecks(r.Context(), artifact, edit.AddedAskBlocks, actor, committed,
@@ -1873,7 +1918,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		AnsweredAsksReverting: reverting,
 	}
 	if artifact.IssueKey == nil || advice == nil {
-		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(responsePayload, DocumentWriteAdvice{
+		WriteJSON(w, http.StatusOK, displaymodel.WithRawAdvice(answer, DocumentWriteAdvice{
 			EditBlocks: blocks, SupersededApproval: superseded, MovedApprovalRequest: moved,
 		}))
 		return
@@ -1881,7 +1926,7 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 	advice.EditBlocks = blocks
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
-	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(responsePayload, advice))
+	WriteJSON(w, http.StatusOK, displaymodel.WithAdvice(answer, advice))
 }
 
 func tokenlessPreconditionRefusal(precondition *model.EditPrecondition) error {
@@ -2818,12 +2863,12 @@ func fileUnderRoleNameRefusal(target ArtifactTarget, kind, name string, found *m
 }
 
 func NewArtifactNameRefusal(name string) error {
-	if len(name) <= MaxNewArtifactKeyBytes {
+	if len(name) <= MaxNewArtifactNameBytes {
 		return nil
 	}
 	return Errorf(apicode.InvalidArtifact,
 		"artifact name is %d bytes, past the %d bytes a new artifact's name may hold; give it a shorter name",
-		len(name), MaxNewArtifactKeyBytes)
+		len(name), MaxNewArtifactNameBytes)
 }
 
 func newArtifactKeyRefusal(target ArtifactTarget, slug string) error {

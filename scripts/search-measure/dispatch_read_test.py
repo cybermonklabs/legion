@@ -116,6 +116,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                     ReadOnlyDispatch().get(ISSUE_PATH)
                 self.assertEqual(refusal.exception.status, status)
                 self.assertEqual(refusal.exception.body, '{"error": "no"}')
+                self.assertTrue(refusal.exception.__cause__.closed)
                 self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH])
         self.sleep.assert_not_called()
 
@@ -129,7 +130,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                     ReadOnlyDispatch().get(ISSUE_PATH)
                 self.assertNotIn(code, refusal.exception.body)
                 self.assertEqual((refusal.exception.code, program_wrong(refusal.exception)), (code, wrong))
-        for body in (b"", b"<html>404</html>", b"[404]", b'{"code": 404}'):
+        for body in (b"", b"<html>404</html>", b"[404]", b'{"code": 404}', b"[" * 100_000):
             with self.subTest(body=body):
                 self.proxy.answers = [(404, body)]
                 with self.environment(), self.assertRaises(DispatchRefused) as refusal:
@@ -183,6 +184,17 @@ class ReadOnlyDispatchTest(unittest.TestCase):
             self.assertEqual(ReadOnlyDispatch().get(ISSUE_PATH), ISSUE)
         self.assertEqual([path for path, _ in self.proxy.requests], [ISSUE_PATH, ISSUE_PATH])
         self.assertEqual(self.sleep.call_args_list, [call(1.0)])
+
+    def test_a_paced_client_starts_each_try_at_least_the_pace_after_the_one_before(self):
+        now = [100.0]
+        self.sleep.side_effect = lambda seconds: now.__setitem__(0, now[0] + seconds)
+        self.proxy.answers = [(200, ISSUE_BODY), (503, b"busy"), (200, ISSUE_BODY)]
+        with self.environment(), patch("dispatch_read.time.monotonic", lambda: now[0]):
+            client = ReadOnlyDispatch(pace=3.0)
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+            self.assertEqual(client.get(ISSUE_PATH), ISSUE)
+        self.assertEqual(len(self.proxy.requests), 3)
+        self.assertEqual(self.sleep.call_args_list, [call(3.0), call(1.0), call(2.0)])
 
     def test_five_5xx_answers_leave_the_read_unanswered(self):
         self.proxy.answers = [(503, b"busy")] * 5
