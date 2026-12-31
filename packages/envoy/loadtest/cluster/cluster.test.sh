@@ -8701,9 +8701,9 @@ grep -q 'copy -check-target -target cloudsql' "$fake/guard-runs" || fail "start 
 # shellcheck disable=SC2016 # The recorded command retains its positional parameter literally.
 grep -qE -- '-public-projects /work/public-projects.json -private-projects "\$2" -copy-id "\$1" sh copy-20261201T040000Z-m10 none$' "$fake/reuse-checks" || fail "start --reuse-copy did not check the file's copy-id and its projects against --public-projects: $(cat "$fake/reuse-checks" 2>/dev/null)"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "start --reuse-copy did not scale the copy's Dispatch to 1"
-guard_at=$(grep -n 'copy -check-target' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+guard_at=$(line_of 'copy -check-target')
+check_at=$(line_of 'copy -check-complete')
+scale_at=$(line_of 'scale deployment dispatch --replicas 1')
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$guard_at" ] && [ -n "$check_at" ] && [ -n "$scale_at" ] && ((guard_at < check_at && check_at < scale_at)) ||
   fail "start --reuse-copy's order is not guard, completeness check, scale (lines $guard_at, $check_at, $scale_at)"
@@ -8712,8 +8712,8 @@ listener_up_before_dispatch 0 ||
 grep -q '^reuse-seed-finish sh -c' "$fake/runner-starts" || fail "start --reuse-copy started no runner job reuse-seed-finish: $(grep -oE '^[a-z-]+ sh -c' "$fake/runner-starts")"
 grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
   fail "start --reuse-copy's reuse-seed-finish is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
-healthz_at=$(grep -n 'http://127.0.0.1:8766/healthz' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-finish_at=$(grep -n 'sh reuse-seed-finish sh -c' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+healthz_at=$(line_of 'http://127.0.0.1:8766/healthz')
+finish_at=$(line_of 'sh reuse-seed-finish sh -c')
 waited_at=$(grep -n 'cat /work/logs/reuse-seed-finish.rc' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$healthz_at" ] && [ -n "$finish_at" ] && [ -n "$waited_at" ] && ((scale_at < healthz_at && healthz_at < finish_at && finish_at < waited_at)) ||
@@ -9209,9 +9209,9 @@ scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")
   fail "tenfold without a schedule shaped its run: $scheduled_start"
 grep -q ':/work/steps/tf/db-cpu.json' "$fake/kubectl.log" || fail "tenfold's replay-mix wrote no db-cpu.json into the runner"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down (the lock is still there)"
-restore_at=$(grep -n 'exec -i restore-q8x4m -c restore' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-mult_at=$(grep -n 'copy-multiply' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+restore_at=$(line_of 'exec -i restore-q8x4m -c restore')
+mult_at=$(line_of 'copy-multiply')
+run_at=$(line_of 'run -source mix')
 down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$restore_at" ] && [ -n "$mult_at" ] && [ -n "$run_at" ] && [ -n "$down_at" ] && ((restore_at < mult_at && mult_at < run_at && run_at < down_at)) ||
@@ -9563,9 +9563,9 @@ grep -q '^replay-mix-tfr ' "$fake/runner-starts" || fail "tenfold --reuse-copy d
 in_order "reuse=$(kline 'copy -check-complete')" "private=$(kline '/work/loadgen copy -probe-visibility private ')" "check=$(kline '/work/loadgen copy -check-visibility private ')" "replay=$(kline 'run -source mix')"
 grep -q 'run -source mix' "$fake/kubectl.log" || fail "tenfold --reuse-copy's replay-mix did not run the mix"
 [ ! -f "$fake/lock.json" ] || fail "tenfold --reuse-copy did not run down (the lock is still there)"
-check_at=$(grep -n 'copy -check-complete' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
-run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+check_at=$(line_of 'copy -check-complete')
+scale_at=$(line_of 'scale deployment dispatch --replicas 1')
+run_at=$(line_of 'run -source mix')
 down_at=$(grep -n -- 'delete ' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)
 # shellcheck disable=SC2015 # the || fail is the intended else when the ordering check is false
 [ -n "$check_at" ] && [ -n "$scale_at" ] && [ -n "$run_at" ] && [ -n "$down_at" ] &&
