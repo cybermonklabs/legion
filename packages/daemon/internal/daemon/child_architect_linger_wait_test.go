@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"testing"
@@ -33,6 +34,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		called := len(rig.rt.Calls())
 		reopenTheRoot(rig, token)
 		resumeTheChild(rig)
+		registerTheRootsGateAgain(rig)
 		wantAdmittedChild(rig)
 		wantSlot(rig, doorChild, true)
 		wantTheWaitingStartToAct(rig, token, called)
@@ -58,6 +60,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		called := len(rig.rt.Calls())
 		reopenTheRoot(rig, token)
 		resumeTheChild(rig)
+		registerTheRootsGateAgain(rig)
 		wantAdmittedChild(rig)
 		wantSlot(rig, doorChild, true)
 		wantTheWaitingStartToAct(rig, token, called)
@@ -92,7 +95,8 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 
 		resumeTheChild(rig)
 		wantSlot(rig, doorChild, false)
-		rig.drain()
+		registerTheRootsGateAgain(rig)
+		waitForTheHeldStartsNextTry(rig)
 		if starts := childArchitectStartsIn(rig, readIssue(t, rig.pool, doorChild).Generation); len(starts) != 0 {
 			t.Fatalf("the slotless child has current architect starts %+v, want none until admission grants the child a slot", starts)
 		}
@@ -103,7 +107,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		closeRigRoot(rig, others[1], others[1], "X")
 		wantAdmittedChild(rig)
 		wantSlot(rig, doorChild, true)
-		wantQueuedReadmittedChildArchitect(rig)
+		wantOneStartOfTheChildsRun(rig)
 		wantTheWaitingStartToAct(rig, token, called)
 	})
 }
@@ -264,26 +268,7 @@ func reopenTheRoot(rig *childArchitectRig, architect claim.Token) {
 	}
 }
 
-// resumeTheChild has a person move the child to todo, which ends the root's stop of it (R36). The
-// child comes back as a fresh admission at a new generation once the root has registered its
-// approved spec and the child has its own slot (R48, R58).
-func resumeTheChild(rig *childArchitectRig) {
-	rig.t.Helper()
-	stopped := readIssue(rig.t, rig.pool, doorChild)
-	if status := rig.board.statusOf(doorChild); status != "in_progress" {
-		rig.t.Fatalf("Dispatch shows the stopped child at %q, want in_progress so the person's todo changes its status", status)
-	}
-	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
-		Type: "issue.updated", Status: "todo", StatusChanged: true, HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V",
-		PersonActor: "a-person"})
-	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != "" || got.Generation != stopped.Generation+1 || got.Status != "todo" {
-		rig.t.Fatalf("the child before the reopened root registers its gate = %+v, want todo at generation %d without a stop", got, stopped.Generation+1)
-	}
-	wantSlot(rig, doorChild, false)
-	wantSlot(rig, doorRoot, true)
-	registerReopenedRootGate(rig)
-}
-
+// registerReopenedRootGate opens the gate in the historical close fixture while capacity is full.
 func registerReopenedRootGate(rig *childArchitectRig) {
 	rig.t.Helper()
 	root := readIssue(rig.t, rig.pool, doorRoot)
@@ -314,17 +299,6 @@ func fillSlotsWithOtherTrees(rig *childArchitectRig) []string {
 	return others
 }
 
-func wantQueuedReadmittedChildArchitect(rig *childArchitectRig) {
-	rig.t.Helper()
-	child := readIssue(rig.t, rig.pool, doorChild)
-	starts := childArchitectStartsIn(rig, child.Generation)
-	if len(starts) != 1 || starts[0].Readmission == nil ||
-		starts[0].Readmission.Issue != doorChild || starts[0].Readmission.Seq != child.ReadmittedSeq {
-		rig.t.Fatalf("the child's architect starts after readmission = %+v, want one for generation %d at Dispatch revision %d",
-			starts, child.Generation, child.ReadmittedSeq)
-	}
-}
-
 func childArchitectStartsIn(rig *childArchitectRig, generation uint64) []record.SuperviseRequest {
 	rig.t.Helper()
 	var starts []record.SuperviseRequest
@@ -336,11 +310,108 @@ func childArchitectStartsIn(rig *childArchitectRig, generation uint64) []record.
 	return starts
 }
 
+// resumeTheChild ends the root's stop when a person moves the child to todo (R36). The
+// child comes back at a new generation. Dispatch's admission rule and a free
+// slot decide when it runs (R48, R58).
+func resumeTheChild(rig *childArchitectRig) {
+	rig.t.Helper()
+	stopped := readIssue(rig.t, rig.pool, doorChild)
+	if status := rig.board.statusOf(doorChild); status != "in_progress" {
+		rig.t.Fatalf("Dispatch shows the stopped child at %q, want in_progress so the person's todo changes its status", status)
+	}
+	rig.apply("child-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: rig.board.revision(doorChild) + 1,
+		Type: "issue.updated", Status: "todo", StatusChanged: true, HandedOver: true, Title: doorChild, Parent: doorRoot, Rank: "V",
+		PersonActor: "a-person"})
+	rig.drain()
+	if got := readIssue(rig.t, rig.pool, doorChild); got.StoppedBy != "" || got.Generation <= stopped.Generation {
+		rig.t.Fatalf("the child after a person's todo = %+v, want the root's stop ended at a generation past %d", got, stopped.Generation)
+	}
+}
+
+// registerTheRootsGateAgain does what the re-admitted root's architect is asked to do, and what a
+// person then does: re-admission cleared the root's design gate with its old generation, so its
+// architect registers the spec again and a person approves it. Until that gate opens the resumed
+// child stands in todo without a slot; its first phase starts only once the gate is open again.
+func registerTheRootsGateAgain(rig *childArchitectRig) {
+	rig.t.Helper()
+	if gate := rootSpecGate(rig); gate != nil {
+		rig.t.Fatalf("the root's design gate after its re-admission = %+v, want it cleared with the old generation", *gate)
+	}
+	if child := readIssue(rig.t, rig.pool, doorChild); child.Status == "in_progress" {
+		rig.t.Fatalf("the child stands in %s at %s before the root's design gate opens again, want it held until then", child.Status, child.Phase)
+	}
+	wantSlot(rig, doorChild, false)
+	rig.apply("root-gate-again", intake.GateRegistered{Issue: doorRoot, Step: record.DesignStepSpec, ArtifactID: "artifact-1",
+		Version: 1, DispatchVersion: 1})
+	rig.apply("root-gate-approved-again", intake.DispatchArtifact{Key: doorRoot, ArtifactID: "artifact-1",
+		Kind: intake.DispatchArtifactApproved, Version: 1, Actor: dispatch.Actor{Kind: "user", ID: "a-person"}})
+	if gate := rootSpecGate(rig); gate == nil || !record.GateOpen(*gate) {
+		rig.t.Fatalf("the root's design gate after its registration and approval = %+v, want it open", gate)
+	}
+}
+
+func rootSpecGate(rig *childArchitectRig) *record.DesignGate {
+	rig.t.Helper()
+	var gate *record.DesignGate
+	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		gates, err := rig.records.GatesOf(ctx, tx, doorRoot)
+		gate = record.SpecGate(gates)
+		return err
+	}); err != nil {
+		rig.t.Fatalf("read the design gate of %s: %v", doorRoot, err)
+	}
+	return gate
+}
+
+// waitForTheHeldStartsNextTry drains until the start of the child's architect held from before the
+// root's stop is tried again, so that a launch check after it covers a try of that start.
+func waitForTheHeldStartsNextTry(rig *childArchitectRig) {
+	rig.t.Helper()
+	var id int64
+	var attempts int
+	if err := rig.pool.QueryRow(rig.ctx, `select id, attempts from outbox where issue = $1 and kind = 'supervise'
+		and payload->>'op' = 'start' and payload->>'role' = 'architect'`, doorChild).Scan(&id, &attempts); err != nil {
+		rig.t.Fatalf("read the held start of %s's architect, want one start waiting: %v", doorChild, err)
+	}
+	testwait.Eventually(rig.t, "another try of the held start of the child's architect while the child waits for a slot", func() bool {
+		rig.drain()
+		var now int
+		err := rig.pool.QueryRow(rig.ctx, `select attempts from outbox where id = $1`, id).Scan(&now)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			rig.t.Fatalf("read the held start %d of %s's architect: %v", id, doorChild, err)
+		}
+		return err != nil || now > attempts
+	})
+}
+
+// wantOneStartOfTheChildsRun wants the child's architect start queued exactly once for the child's
+// current run. The start held from the child's earlier run does not carry over its re-admission.
+func wantOneStartOfTheChildsRun(rig *childArchitectRig) {
+	rig.t.Helper()
+	child := readIssue(rig.t, rig.pool, doorChild)
+	starts := childArchitectStartsIn(rig, child.Generation)
+	if len(starts) != 1 || starts[0].Readmission == nil ||
+		starts[0].Readmission.Issue != doorChild || starts[0].Readmission.Seq != child.ReadmittedSeq {
+		rig.t.Fatalf("the child's architect starts after readmission = %+v, want one for generation %d at Dispatch revision %d",
+			starts, child.Generation, child.ReadmittedSeq)
+	}
+}
+
 func wantAdmittedChild(rig *childArchitectRig) {
 	rig.t.Helper()
 	if got := readIssue(rig.t, rig.pool, doorChild); got == nil || got.Phase != phase.Admitted || got.Status != "in_progress" ||
 		got.Tree != doorRoot || got.StoppedBy != "" {
-		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop", got, doorRoot)
+		root := readIssue(rig.t, rig.pool, doorRoot)
+		var slots []string
+		var lifecycles, gates string
+		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(issue order by issue), '{}'),
+			(select coalesce(json_agg(l)::text, '[]') from tree_lifecycles l where l::text like '%' || $1::text || '%'),
+			(select coalesce(json_agg(g)::text, '[]') from design_gates g where g.issue = $1::text) from slots`, doorRoot).Scan(&slots, &lifecycles, &gates); err != nil {
+			rig.t.Fatalf("read the slots: %v", err)
+		}
+		view, err := rig.board.WorkflowSnapshot(rig.ctx, doorChild)
+		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop (the root stands %s/%s at generation %d, lingers until %v, stopped by %q, members owed %t; slots %v; lifecycles %s; gates %s; Dispatch's workflow of the child %+v, %v)",
+			got, doorRoot, root.Phase, root.Status, root.Generation, root.LingerUntil, root.StoppedBy, root.MembersOwed, slots, lifecycles, gates, view.Admission, err)
 	}
 }
 
