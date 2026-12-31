@@ -214,8 +214,6 @@ func TestASearchOfAnAgentWaitsForItsProject(t *testing.T) {
 			requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from search_records t where id = $1`, late), `{"maker_key":"session:never recorded", "maker_project_key":"*"}`)
 			changeRow(t, database, `delete from search_records where id = $1`, late)
 
-			changeRow(t, database, `create function public.dispatch_projects_cover_all(projects text[]) returns boolean language sql stable
-				as $$ select not exists (select p.key from public.projects p except select unnest($1)) $$`)
 			for _, reader := range []struct{ name, projects, session, want string }{
 				{"a full member outside BETA", "{ALPHA}", "null::text", "unplaced"},
 				{"a full member who sees every project", "{ALPHA,BETA}", "null::text", "placed unknown unplaced"},
