@@ -90,8 +90,8 @@ func TestPodUpdateWaitsForTheReportsThatOnlyTheDiskHolds(t *testing.T) {
 				if calls := round.replaced(rig); len(calls) != 0 {
 					t.Fatalf("past the bound the pod was replaced %d times, and its disk held reports without an answer", len(calls))
 				}
-				if notices := rig.notices(); len(notices) != 1 || !strings.Contains(notices[0].Reason, tc.says) {
-					t.Errorf("past the bound the controller heard %+v, want one notice that says %q", notices, tc.says)
+				if notices := rig.stallNotices(); len(notices) != 1 || !strings.Contains(notices[0], tc.says) {
+					t.Errorf("past the bound the architect heard %q, want one notice that says %q", notices, tc.says)
 				}
 				pods.held = runtime.UnsentReports{}
 				rig.sweepsSettled(1)

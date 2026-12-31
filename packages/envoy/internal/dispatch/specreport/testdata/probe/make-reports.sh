@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Makes again the three go test -json reports of ../ that this package's tests, and
 # cmd/ci-report's, read, from the packages of cases/, in a scratch module example.com/acme/probe,
-# with Go 1.27.3, the Go that packages/envoy/go.mod names:
+# with Go 1.27.5, the Go that packages/envoy/go.mod names:
 #   - ../report.jsonl: `go test -json -count=1 -trimpath -timeout 5s ./...`, which exits 1. In
 #     claims one test passes, one fails and one skips; in slow TestTheQuickReadEnds passes and
 #     TestTheSlowReadEnds sleeps for 30 s, so go test stops it at the 5 s limit; broken's test file
@@ -16,7 +16,7 @@
 # ran it reaches a report; the script refuses, and writes nothing, when a report names the
 # scratch module, GOROOT or HOME all the same.
 set -euo pipefail
-version=go1.27.3
+version=go1.27.5
 here=$(cd "$(dirname "$0")" && pwd)
 out=$(cd "$here/.." && pwd)
 module=$(mktemp -d)

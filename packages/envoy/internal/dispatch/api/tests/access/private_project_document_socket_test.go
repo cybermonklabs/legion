@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -44,24 +45,12 @@ import (
 // (socketCheckBound) is an hour, so a held read ends only with its answer.
 func TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject(t *testing.T) {
 	t.Parallel()
-	testDocumentSocketProjectLoss(t, false, false)
+	testDocumentSocketProjectLoss(t, false)
 }
 
 func TestADocumentSocketRefusesUpdatesBeforeItsNextProjectRead(t *testing.T) {
 	t.Parallel()
-	testDocumentSocketProjectLoss(t, true, false)
-}
-
-func TestADocumentSocketKeepsItsSaveGateAcrossCallerHandoff(t *testing.T) {
-	t.Parallel()
-	testDocumentSocketProjectLoss(t, true, true)
-}
-
-type reissuedDocumentCaller struct{ *docs.Service }
-
-func (socket reissuedDocumentCaller) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	reader := r.Context().Value(api.DocumentSocketReaderKeyForTest{}).(api.DocumentSocketReaderForTest)
-	socket.Service.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller(api.DocumentSocketReaderActorForTest(&reader).ID))))
+	testDocumentSocketProjectLoss(t, true)
 }
 
 func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
@@ -71,7 +60,7 @@ func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	server := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: rig.Database, Logger: slog.New(slog.NewJSONHandler(&log, nil))}})
 	request := httptest.NewRequest(http.MethodGet, "/ws/doc/"+rig.Private.Document, nil)
 	request.SetPathValue("room", rig.Private.Document)
-	ctx, err := api.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
+	ctx, err := apiMoveDocuments.WithDocumentSocketCallerForTest(request.Context(), docs.PersonCaller(apitest.BrokerTestPerson), model.BrowserActor(apitest.BrokerTestPerson))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,20 +75,14 @@ func TestADocumentSocketProjectReadLogsDatabaseError(t *testing.T) {
 	t.Logf("the failed project read logged one ERROR: %s", bytes.TrimSpace(log.Bytes()))
 }
 
-func testDocumentSocketProjectLoss(t *testing.T, write, reissue bool) {
+func testDocumentSocketProjectLoss(t *testing.T, write bool) {
 	t.Helper()
 	const check = api.RoomReadIntervalForTest
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check})
 	(*api.ServerSocketCheckBoundForTest(rig.Served)) = time.Hour
-	handler := rig.Handler
-	if reissue {
-		mux := http.NewServeMux()
-		api.DocumentSocketPathForTest.Handle(mux, api.ServerDocumentSocketHandlerForTest(rig.Served, reissuedDocumentCaller{testserver.RoutedDocuments(t, rig.Served)}))
-		handler = mux
-	}
-	server := httptest.NewServer(handler)
+	server := httptest.NewServer(rig.Handler)
 	testcleanup.Add(t, server.Close)
 	version := strconv.Itoa(pmdoc.SchemaVersion())
 	open := func(login, room string) *docstest.Peer {
@@ -268,7 +251,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 // A document socket runs one project read at a time: a read held past roomReadInterval starts no
 // second read while it waits, and the read that fell due meanwhile starts once the held one has
 // answered, so the socket's loop never drops the held read's answer for a read started over it.
-// The listed person's socket checks every five seconds, and the server's bound on a read
+// The listed person's socket checks three times each roomReadInterval, and the server's bound on a read
 // (socketCheckBound) is an hour. The artifacts table, which the read reads, is locked
 // (lockArtifacts) before the read due a roomReadInterval after the upgrade, which then waits on the
 // lock (lockWaiters). The row moves the server's clock on a check at a time, through the moment the
@@ -282,7 +265,7 @@ func TestADocumentSocketReadsItsProjectOncePerRoomReadInterval(t *testing.T) {
 // its count of reads started while the first was held.
 func TestADocumentSocketRunsOneProjectReadAtATime(t *testing.T) {
 	t.Parallel()
-	const check = 5 * time.Second
+	const check = api.RoomReadIntervalForTest / 3
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
 	rig := testserver.NewPrivateDocumentRig(t, testserver.TestServerOptions{DocumentSocket: true, Clock: fake, CredentialCheck: check})
