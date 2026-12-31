@@ -122,8 +122,8 @@ func (s *Store) clearMeaningGraphFirstTries(ctx context.Context) error {
 
 var settleMeaningGraphQueueSQL = `with queue as materialized (
 		select ` + meaningGraphTaskBuilds + ` and ` + meaningVectorPartitionAwaitsGraph + `
-			and not ` + meaningVectorPartitionAwaitsGraphWhere(`exists (select from public.index_build_declarations d
-				where d.version = 0 and d.schema = 'public' and d.index_name = c.relname || s.suffix)`) + ` as waits
+			and not exists (select from public.index_build_declarations d
+				where d.version = 0 and starts_with(d.table_name, 'meaning_vectors_')) as waits
 	), moved as (
 		delete from public.index_build_declarations where version = 0 and schema = 'public'
 			and index_name = '` + meaningGraphQueueIndex + `' and not (select waits from queue)

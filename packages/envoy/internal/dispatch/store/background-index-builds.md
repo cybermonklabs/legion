@@ -113,8 +113,8 @@ Graphs can wait while none of them has a row, since no worker process runs or si
 The hourly check of every process then writes a row with the index `meaning_vectors_*_hnsw` and the table `meaning_vectors`, which name no graph.
 The transaction that writes a graph's row deletes it, and so does the check once no graph waits; a pass that ends before a turn leaves it, with its time.
 So an overdue line that names `public.meaning_vectors_*_hnsw` says that for six hours graphs have waited and none has had a turn: look for a running worker process, and for the INFO or ERROR line with which each of its passes ends.
-A release before cybermonklabs/legion#17620 does not know this row, never deletes it and writes the overdue line for it each hour.
-So after a rollback to such a release, delete it by hand:
+A release that does not know this row never deletes it, and writes the overdue line for it each hour.
+So where that line goes on after a rollback, delete the row by hand:
 
 ```sql
 delete from public.index_build_declarations where version = 0 and schema = 'public' and index_name = 'meaning_vectors_*_hnsw';

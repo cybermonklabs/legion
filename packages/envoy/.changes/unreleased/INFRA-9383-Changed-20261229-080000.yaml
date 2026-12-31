@@ -8,6 +8,14 @@ body: |-
   starts no more graphs until its next round, a minute later. Every index build's session now has the
   application name `dispatch-index-build`, and a BM25 scan's `dispatch-search-bm25-build`, in place of
   `dispatch-maintenance:index-build`.
+  A meaning graph build that legion-envoy-v72 sent keeps the old name and can outlive its process by
+  hours. This release does not count it as a transaction that may write, but its migrations cannot
+  cancel it. Where a migration uses up its tries behind such a build, either wait for the build's end
+  or stop it: run `update meaning_vectors_fill set paused = true;`, cancel the backend that has the
+  old name and builds the index (`select pg_cancel_backend(<pid>);`), start the release again, and set
+  `paused = false` once it serves. After a rollback to legion-envoy-v72, a graph build that this
+  release sent counts there as a transaction that may write until it ends, so searches at a recent
+  past time can be refused.
   A BM25 scan uses its own application name and is never cancelled by the watch. Every migration
   run holds a shared advisory key on a dedicated connection through its retry pauses, so no next
   BM25 build starts while it tries. The session renews every 20 seconds and expires after 60 idle

@@ -282,11 +282,13 @@ func TestTheActivationWaitsForClientTransactionsAlone(t *testing.T) {
 	clients := []pgx.Tx{
 		open("a client"),
 		open(store.IndexBuildApplication),
+		open(store.EarlierGraphBuildApplication),
 		open("a client with the graph builds' key", graphBuildsKey),
 		open(store.SearchIndexStepApplicationName),
 	}
 	autovacuum := open("an autovacuum worker")
 	open(store.IndexBuildApplication, graphBuildsKey)
+	open(store.EarlierGraphBuildApplication, graphBuildsKey)
 	open(store.SearchIndexStepApplicationName, stepLease)
 	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, application_name,
 			case when pid = %d then 'autovacuum worker' else backend_type end as backend_type
