@@ -106,15 +106,23 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 	})
 	t.Run("the first boot's listing", func(t *testing.T) {
+		const typed = "CAPTURE-5"
 		pool := isolatedOutboxPool(t)
-		w := copyRuntime(t, pool, &copyBoard{listing: []map[string]any{
+		// The waiter reads Dispatch from before typed admission, so admission keeps its blockers.
+		// Dispatch gives typed admission for the typed root, which clears the copy's blockers.
+		w := copyRuntime(t, pool, &copyBoard{noWorkflowRoute: true, listing: []map[string]any{
 			boardSummary(waiter, "todo", 4, []string{"legion"}, "A", blocker),
+			boardSummary(typed, "todo", 3, []string{"legion"}, "D", blocker),
 			boardSummary(blocker, "in_progress", 6, []string{}, "B"),
 			boardSummary(other, "done", 5, []string{}, "C", "OTHER-1"),
-		}}, 1)
+		}, workflows: map[string]map[string]any{typed: {
+			"issue": typed, "project": "CAPTURE", "revision": 3, "open": true, "labeled": true, "status": "todo",
+			"admission": map[string]any{"eligible": false, "blocked_by": []string{blocker}},
+		}}}, 1)
 		w.consumers = bootClaimConsumers(t, pool)
 		w.taskIssues = &taskIssueQueue{work: w}
 		seedWaitingRoot(t, pool, waiter, "A")
+		seedWaitingRoot(t, pool, typed, "D")
 		if _, err := pool.Exec(context.Background(), `insert into dispatch_issue_refills (project) values ($1)`, "CAPTURE"); err != nil {
 			t.Fatalf("mark CAPTURE for the refill: %v", err)
 		}
@@ -128,6 +136,10 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 		}
 		if got := copied(t, pool, blocker); got.status != "in_progress" || got.statusSeq != 6 {
 			t.Fatalf("the copy holds %s %q at %d, want in_progress at the listed 6", blocker, got.status, got.statusSeq)
+		}
+		if got := copied(t, pool, typed); len(got.blockers) != 0 || got.blockersSeq != 0 {
+			t.Fatalf("the copy holds %s waiting on %q at %d, want no blockers: the boot asked Dispatch, which gives typed admission",
+				typed, got.blockers, got.blockersSeq)
 		}
 		if got := copied(t, pool, other); got.status != "done" || !slices.Equal(got.blockers, []string{"OTHER-1"}) || got.blockersSeq != 5 {
 			t.Fatalf("the copy holds %s %q waiting on %q at %d, want done waiting on OTHER-1 at the listed 5: the boot asked Dispatch nothing of it, so the refill keeps the listing's blockers",
@@ -300,6 +312,7 @@ func copyRuntime(t *testing.T, pool *store.Pool, board *copyBoard, slots int) *w
 type copyBoard struct {
 	listing         []map[string]any
 	issues          map[string]map[string]any
+	workflows       map[string]map[string]any
 	noWorkflowRoute bool
 }
 
@@ -319,12 +332,8 @@ func (b *copyBoard) serve(t *testing.T) http.HandlerFunc {
 		case r.Method == http.MethodGet && !v2 && strings.HasSuffix(key, "/events") &&
 			slices.ContainsFunc(b.listing, func(row map[string]any) bool { return row["key"] == strings.TrimSuffix(key, "/events") }):
 			body = []json.RawMessage{}
-		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow"):
-			// A Dispatch from before typed admission has no workflow route: admission keeps the
-			// copy's blockers (admit.Admission.UsesTypedAdmission).
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusNotFound)
-			body = map[string]string{"code": "NO_ROUTE", "error": "no route for GET " + r.URL.Path}
+		case r.Method == http.MethodGet && v2 && strings.HasSuffix(key, "/workflow") && b.workflows[strings.TrimSuffix(key, "/workflow")] != nil:
+			body = b.workflows[strings.TrimSuffix(key, "/workflow")]
 		case r.Method == http.MethodGet && v2 && r.URL.RawQuery == "exclude=artifacts" && issue != nil:
 			body = issue
 		case r.Method == http.MethodGet && v2 && b.noWorkflowRoute && strings.HasSuffix(key, "/workflow"):

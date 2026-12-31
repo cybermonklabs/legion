@@ -237,7 +237,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		mirrored, reconcile := summaries, w.admission.Recover
+		mirrored := summaries
 		if boot {
 			refilled, err := w.takeDispatchRefill(ctx, tx, listed)
 			if err != nil {
@@ -246,10 +246,6 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			if refilled {
 				mirrored = listed
 			}
-			if err := w.holdForCatchUp(ctx, tx); err != nil {
-				return err
-			}
-			reconcile = w.admission.Reconcile
 		}
 		// UsesTypedAdmission reads an issue this pass did not ask Dispatch about as native, which is
 		// right for admission. A refill also writes such issues, a closed one for example: each keeps
@@ -263,6 +259,15 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		}
 		if err := w.recordListedPriorities(ctx, tx, standing); err != nil {
 			return err
+		}
+		// The catch-up hold comes after the priorities: their WriteIssue derives the phase that
+		// record.CatchesUp reads (workflow.derivedStanding).
+		reconcile := w.admission.Recover
+		if boot {
+			if err := w.holdForCatchUp(ctx, tx); err != nil {
+				return err
+			}
+			reconcile = w.admission.Reconcile
 		}
 		if _, err := reconcile(ctx, tx, candidates, intake.NoBarrier(), intake.DispatchConsumerPosition{}); err != nil {
 			return err
