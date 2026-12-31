@@ -1,21 +1,5 @@
-import {
-  hashKey,
-  type Query,
-  type QueryClient,
-  type QueryState,
-  useInfiniteQuery,
-  useQueries,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import {
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useSyncExternalStore,
-} from "react";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
+import { type RefObject, useLayoutEffect, useMemo, useRef } from "react";
 
 import {
   dismissedThreadsQuery,
@@ -24,6 +8,7 @@ import {
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import type { MyAgreementRow, MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
@@ -42,15 +27,25 @@ export interface DoneMarks {
 
 const NO_MARKS: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
 
-const NO_RETRY: ReadRetry = { onRetry: () => Promise.resolve(), retrying: false };
+interface RetriedRead {
+  readonly fetchStatus: string;
+  readonly refetch: () => Promise<unknown>;
+}
+
+function retryOf(reads: readonly RetriedRead[]): ReadRetry {
+  return {
+    onRetry: () => Promise.all(reads.map((read) => read.refetch())),
+    retrying: reads.some((read) => read.fetchStatus !== "idle"),
+  };
+}
+
+const NO_RETRY = retryOf([]);
 
 function marksByAnswer(
-  results: readonly {
+  results: readonly (RetriedRead & {
     readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
     readonly error: Error | null;
-    readonly fetchStatus: string;
-    readonly refetch: () => Promise<unknown>;
-  }[]
+  })[]
 ): { readonly marks: DoneMarks; readonly marksRetry: ReadRetry } {
   if (results.length === 0) return { marks: NO_MARKS, marksRetry: NO_RETRY };
   const byEvent = new Map<number, MyAgreementRow>();
@@ -65,13 +60,9 @@ function marksByAnswer(
       known = false;
     }
   }
-  const failed = results.filter((result) => result.error !== null);
   return {
     marks: { byEvent, error, known },
-    marksRetry: {
-      onRetry: () => Promise.all(failed.map((result) => result.refetch())),
-      retrying: failed.some((result) => result.fetchStatus === "fetching"),
-    },
+    marksRetry: retryOf(results.filter((result) => result.error !== null)),
   };
 }
 
@@ -121,68 +112,6 @@ interface ThreadOutcome {
   readonly refused: boolean;
 }
 
-const THREADS_HASH = hashKey(inboxThreadsQuery().queryKey);
-const DISMISSED_HASH = hashKey(dismissedThreadsQuery().queryKey);
-const THREAD_READS: readonly string[] = [THREADS_HASH, DISMISSED_HASH];
-
-interface ThreadRefusals {
-  readonly listeners: Set<() => void>;
-  readonly refused: WeakSet<Query>;
-}
-
-const threadRefusals = new WeakMap<QueryClient, ThreadRefusals>();
-
-function holdsRefusal({ data, dataUpdateCount, errorUpdateCount, status }: QueryState): boolean {
-  return errorUpdateCount + dataUpdateCount > 0 && (status === "error" || data === undefined);
-}
-
-function threadRefusalsOf(client: QueryClient): ThreadRefusals {
-  const existing = threadRefusals.get(client);
-  if (existing !== undefined) return existing;
-  const kept: ThreadRefusals = { listeners: new Set(), refused: new WeakSet() };
-  threadRefusals.set(client, kept);
-  const cache = client.getQueryCache();
-  for (const hash of THREAD_READS) {
-    const read = cache.get(hash);
-    if (read !== undefined && holdsRefusal(read.state)) kept.refused.add(read);
-  }
-  cache.subscribe((event) => {
-    if (event.type !== "updated" || !THREAD_READS.includes(event.query.queryHash)) return;
-    const { action, query } = event;
-    if (action.type === "error") {
-      if (kept.refused.has(query)) return;
-      kept.refused.add(query);
-    } else if (action.type === "success" && action.manual !== true) {
-      if (!kept.refused.delete(query)) return;
-    } else {
-      return;
-    }
-    for (const listener of kept.listeners) listener();
-  });
-  return kept;
-}
-
-function useFetchRefusal(hash: string): boolean {
-  const client = useQueryClient();
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      const { listeners } = threadRefusalsOf(client);
-      listeners.add(onChange);
-      return () => {
-        listeners.delete(onChange);
-      };
-    },
-    [client]
-  );
-  const refused = () => {
-    const read = client.getQueryCache().get(hash);
-    if (read === undefined) return false;
-    const kept = threadRefusals.get(client);
-    return kept === undefined ? holdsRefusal(read.state) : kept.refused.has(read);
-  };
-  return useSyncExternalStore(subscribe, refused);
-}
-
 export function useInboxThreadRows({
   asksOnly,
   keptAt,
@@ -194,8 +123,9 @@ export function useInboxThreadRows({
   listRef: RefObject<HTMLElement | null>;
   show: InboxShow;
 }): InboxThreadRows {
-  const threadsRefused = useFetchRefusal(THREADS_HASH);
-  const dismissedRefused = useFetchRefusal(DISMISSED_HASH);
+  const threadsError = useFailedRead(inboxThreadsQuery().queryKey)?.error;
+  const dismissedError = useFailedRead(dismissedThreadsQuery().queryKey)?.error;
+  const answersError = useFailedRead(myAnswersQuery().queryKey)?.error;
   const principal = useQuery(whoAmIQuery()).data;
   const human = isHuman(principal);
   const threads = useQuery({
@@ -221,8 +151,8 @@ export function useInboxThreadRows({
   const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
   const doneRead = useMemo(() => {
     if (!done) return undefined;
-    if (paged === undefined && !dismissed.isError) return undefined;
-    if (answered === undefined && !answers.isError) return undefined;
+    if (paged === undefined && dismissedError === undefined) return undefined;
+    if (answered === undefined && answersError === undefined) return undefined;
     if (paged === undefined && answered === undefined) return undefined;
     return doneRows({
       answers: answered ?? [],
@@ -233,9 +163,9 @@ export function useInboxThreadRows({
   }, [
     answered,
     answers.hasNextPage,
-    answers.isError,
+    answersError,
     dismissed.hasNextPage,
-    dismissed.isError,
+    dismissedError,
     done,
     keptAt,
     paged,
@@ -252,7 +182,7 @@ export function useInboxThreadRows({
   const read = done ? doneRead?.rows : inboxRows;
   const adoptedRows = useMotionHold(read, listRef, { of: show });
   const reads = human && !asksOnly;
-  const readRefused = reads && (done ? dismissedRefused : threadsRefused);
+  const readRefused = reads && (done ? dismissedError : threadsError) !== undefined;
   const fetched = done
     ? (dismissed.isFetched || dismissed.isError) && (answers.isFetched || answers.isError)
     : threads.isFetched;
@@ -278,17 +208,17 @@ export function useInboxThreadRows({
   const more = behind === "answers" ? answers : dismissed;
   const ready = !reads || shownOutcome?.ready === true;
   const rowsRead: RowsRead = {
-    failed: readRefused || (reads && done && (answers.isError || dismissed.isError)),
+    failed: readRefused || (reads && done && answersError !== undefined),
     more: reads && shownOutcome?.more === true,
     reading: !ready,
   };
   return {
     adopting: read !== adoptedRows || outcome !== shownOutcome,
     answered: asksOnly || (principal !== undefined && !human) || shownOutcome?.rows !== undefined,
-    answersError: done && answers.isError ? answers.error : undefined,
-    answersRetry: { onRetry: () => answers.refetch(), retrying: answers.isFetching },
-    dismissedError: done && dismissed.isError ? dismissed.error : undefined,
-    dismissedRetry: { onRetry: () => dismissed.refetch(), retrying: dismissed.isFetching },
+    answersError: done ? answersError : undefined,
+    answersRetry: retryOf([answers]),
+    dismissedError: done ? dismissedError : undefined,
+    dismissedRetry: retryOf([dismissed]),
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
     marks,
     marksRetry,
