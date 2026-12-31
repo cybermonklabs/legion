@@ -1,114 +1,156 @@
 package core
 
 import (
-	"encoding/json"
 	"log/slog"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
+const hubReadRetry = time.Second
+
+type hubInbox struct {
+	mu       sync.Mutex
+	heard    hubHeard
+	filled   chan struct{}
+	retrying map[string]struct{}
+}
+
+type hubHeard struct {
+	connected, events, changes, freshnessRow bool
+	errorFreeRow                             *deliveryFreshnessRow
+	projects, issues                         map[string]struct{}
+}
+
+func (b *hubInbox) put(add func(*hubHeard)) {
+	b.mu.Lock()
+	add(&b.heard)
+	b.mu.Unlock()
+	Signal(b.filled)
+}
+
+func (b *hubInbox) retry(clock HubClock, source string, add func(*hubHeard)) bool {
+	if !b.firstToRetry(source) {
+		return false
+	}
+	clock.At(clock.Now().Add(hubReadRetry), func() {
+		b.put(func(heard *hubHeard) {
+			delete(b.retrying, source)
+			add(heard)
+		})
+	})
+	return true
+}
+
+func (b *hubInbox) firstToRetry(source string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if _, waits := b.retrying[source]; waits {
+		return false
+	}
+	if b.retrying == nil {
+		b.retrying = map[string]struct{}{}
+	}
+	b.retrying[source] = struct{}{}
+	return true
+}
+
+func (b *hubInbox) take() hubHeard {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	heard := b.heard
+	b.heard = hubHeard{}
+	return heard
+}
+
+func (h *DeliveryHub) Listen(notices *pglisten.Hub) {
+	tell := func(add func(*hubHeard)) {
+		if inbox := h.inbox.Load(); inbox != nil {
+			inbox.put(add)
+		}
+	}
+	named := func(names *map[string]struct{}, name string) {
+		if *names == nil {
+			*names = map[string]struct{}{}
+		}
+		(*names)[name] = struct{}{}
+	}
+	notices.Handle(events.EventsChannel, func(string) { tell(func(heard *hubHeard) { heard.events = true }) })
+	notices.Handle(delivery.ChangesChannel, func(string) { tell(func(heard *hubHeard) { heard.changes = true }) })
+	notices.Handle(deliveryFreshnessChannel, func(row string) { tell(func(heard *hubHeard) { heard.hearFreshness(row) }) })
+	notices.Handle(legion.StateChannel, func(project string) { tell(func(heard *hubHeard) { named(&heard.projects, project) }) })
+	notices.Handle(workflowstore.RunsChannel, func(issue string) { tell(func(heard *hubHeard) { named(&heard.issues, issue) }) })
+	notices.OnConnected(func() { tell(func(heard *hubHeard) { heard.connected = true }) })
+}
+
+func (h *DeliveryHub) hear(g *hubGeneration, heard hubHeard) {
+	for project := range heard.projects {
+		h.dirtyLegionProject(g, project)
+		h.note(deliveryHubNote{what: "notified", channel: legion.StateChannel, payload: project})
+	}
+	for issue := range heard.issues {
+		h.dirtyLegionIssue(g, issue)
+		h.note(deliveryHubNote{what: "notified", channel: workflowstore.RunsChannel, payload: issue})
+	}
+	if heard.connected {
+		h.dirtyLegionViews(g)
+	}
+	if heard.errorFreeRow != nil {
+		h.applyFreshness(g, *heard.errorFreeRow)
+	}
+	if heard.freshnessRow || heard.connected {
+		h.readFreshness(g)
+	}
+	if heard.events || heard.connected {
+		h.readEvents(g)
+	}
+	if heard.changes || heard.connected {
+		h.catchUp(g)
+	}
+	if heard.connected {
+		h.note(deliveryHubNote{what: "connected"})
+	}
+}
+
+func (h *DeliveryHub) retryRead(g *hubGeneration, failed string, err error, again func(*hubHeard)) {
+	if g.ctx.Err() == nil && g.inbox.retry(h.Clock, failed, again) {
+		slog.Warn(failed, "error", err)
+	}
+}
+
 func (h *DeliveryHub) intake(g *hubGeneration) {
-	var feed events.RelaySubscription
-	var held, open bool
-	defer func() {
-		if held {
-			feed.Cancel()
-		}
-	}()
-	polls := h.Server.PollClock()
-	for attempt := 1; !h.readChangeCursor(g); attempt++ {
-		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
-			return
-		}
+	if !h.untilRead(g, h.readChangeCursor) || !h.untilRead(g, h.seedEvents) {
+		return
 	}
 	close(g.ready)
 	for {
-		var events <-chan events.RelayedEvent
-		if open {
-			events = feed.Events
-		}
 		select {
 		case <-g.ctx.Done():
 			return
-		case taken := <-g.feeds:
-			if held {
-				feed.Cancel()
-			}
-			feed, held, open = taken.feed, true, true
-			h.applyFeed(g, taken)
-		case <-g.wakeChanges:
-			h.catchUp(g)
-		case <-g.connected:
-			h.catchUp(g)
-			h.dirtyLegionViews(g)
-			h.readFreshness(g)
-			h.note(deliveryHubNote{what: "connected"})
-		case <-g.wakeFreshness:
-			h.readFreshness(g)
+		case <-g.inbox.filled:
+			h.hear(g, g.inbox.take())
 		case done := <-g.barrier:
 			h.catchUp(g)
 			close(done)
-		case relayed, more := <-events:
-			if !more {
-				open = false
-				h.note(deliveryHubNote{what: "feed closed"})
-				h.seedEvents(g)
-				continue
-			}
-			h.receive(g, relayed.Event)
 		}
 	}
 }
 
-type hubEventFeed struct {
-	feed events.RelaySubscription
-	p0   map[string]struct{}
-}
-
-func (h *DeliveryHub) seedEvents(g *hubGeneration) {
-	h.Running.Go(func() {
-		polls := h.Server.PollClock()
-		for attempt := 1; ; attempt++ {
-			feed, err := h.Server.EventRelay.Subscribe(g.readContext(), deliveryHubFeedBuffer)
-			var p0 map[string]struct{}
-			if err == nil {
-				if p0, err = delivery.OpenP0Keys(g.readContext(), h.Server.Deps.Store.Pool); err != nil {
-					feed.Cancel()
-				}
-			}
-			if err == nil {
-				h.note(deliveryHubNote{what: "feed ready", eventID: feed.Head})
-				select {
-				case g.feeds <- hubEventFeed{feed: feed, p0: p0}:
-				case <-g.ctx.Done():
-					feed.Cancel()
-				}
-				return
-			}
-			if g.ctx.Err() != nil {
-				return
-			}
-			slog.Warn("dispatch: delivery live hub could not take the live event stream's feed; retrying", "error", err)
-			if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
-				return
-			}
+func (h *DeliveryHub) untilRead(g *hubGeneration, read func(*hubGeneration) bool) bool {
+	polls := h.Server.PollClock()
+	for attempt := 1; !read(g); attempt++ {
+		if polls.Sleep(g.ctx, pglisten.RedialBackoff(attempt)) != nil {
+			return false
 		}
-	})
-}
-
-func (h *DeliveryHub) applyFeed(g *hubGeneration, taken hubEventFeed) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	g.p0, g.p0Heard = taken.p0, nil
-	h.dirtyAllLocked(g, now, deliveryMarkFeed)
-	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "events seeded", eventID: taken.feed.Head})
+	}
+	return true
 }
 
 func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
@@ -128,17 +170,24 @@ func (h *DeliveryHub) readChangeCursor(g *hubGeneration) bool {
 }
 
 func (h *DeliveryHub) catchUp(g *hubGeneration) {
-	if err := h.catchUpChanges(g); err != nil && g.ctx.Err() == nil {
-		slog.Warn("dispatch: delivery live hub could not read the delivery changes; retrying", "error", err)
-		time.AfterFunc(events.EventRelayRetry, func() { Signal(g.wakeChanges) })
+	if err := h.catchUpChanges(g); err != nil {
+		h.retryRead(g, "dispatch: delivery live hub could not read the delivery changes; retrying", err, func(heard *hubHeard) { heard.changes = true })
 	}
 }
 
 func (h *DeliveryHub) catchUpChanges(g *hubGeneration) error {
 	ctx, pool := g.readContext(), h.Server.Deps.Store.Pool
-	if _, err := delivery.DrainPending(ctx, pool); err != nil {
+	_, refused, err := h.Server.DeliveryChanges.Move(ctx)
+	if err != nil {
 		return err
 	}
+	var waiting []delivery.WaitingChange
+	if refused {
+		if waiting, err = delivery.WaitingChanges(ctx, pool); err != nil {
+			return err
+		}
+	}
+	h.markWaiting(g, waiting)
 	for {
 		h.mu.Lock()
 		cursor := g.change
@@ -177,165 +226,6 @@ func (h *DeliveryHub) catchUpChanges(g *hubGeneration) error {
 	}
 }
 
-func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
-	now := h.Clock.Now()
-	h.mu.Lock()
-	h.applyEventLocked(g, event, now)
-	h.mu.Unlock()
-	h.note(deliveryHubNote{what: "event", eventID: event.ID})
-}
-
-func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
-	var issueKey string
-	if event.IssueKey != nil {
-		issueKey = *event.IssueKey
-	}
-	switch event.Type {
-	case "issue.created", "issue.updated", "issue.closed":
-		stored, _ := event.Payload.(json.RawMessage)
-		key, after, decided := issueEventP0(event.Type, stored)
-		if key == "" {
-			key = issueKey
-		}
-		_, before := g.p0[key]
-		if !decided {
-			after = before
-		}
-		if after {
-			g.p0[key] = struct{}{}
-		} else {
-			delete(g.p0, key)
-		}
-		if decided && g.p0Heard != nil {
-			g.p0Heard[key] = after
-		}
-		h.dirtyIssueLocked(g, key, before || after, now)
-	case "issue.claimed", "issue.released":
-		_, p0 := g.p0[issueKey]
-		h.dirtyIssueLocked(g, issueKey, p0, now)
-	case "architecture.synced":
-		h.dirtyAllLocked(g, now, deliveryMarkEvent)
-	case "project.access_changed":
-		var access model.ProjectAccessEventPayload
-		payload, _ := event.Payload.(json.RawMessage)
-		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
-			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
-			h.dirtyBoardsShowingLocked(g, access.Project, now)
-		}
-	}
-	if event.Actor.Kind == "session" && event.Actor.ID != "" {
-		origin := event.Actor.Origin
-		if origin == nil || origin.SessionTitle == "" {
-			return
-		}
-		title := origin.SessionTitle
-		for _, view := range g.views {
-			if view.showsSessionRetitled(event.Actor.ID, title) {
-				h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-			}
-			if view.reading {
-				if view.heardSessions == nil {
-					view.heardSessions = map[string]string{}
-				}
-				view.heardSessions[event.Actor.ID] = title
-			}
-		}
-	}
-}
-
-func issueEventP0(eventType string, stored json.RawMessage) (key string, p0, decided bool) {
-	payload, err := model.DecodeEventPayload(eventType, stored)
-	if err != nil {
-		return "", false, false
-	}
-	issue, ok := model.DecodedEventPayload(model.Event{Payload: payload}).(model.IssueEventPayload)
-	if !ok {
-		return "", false, false
-	}
-	switch {
-	case issue.Status == "done":
-		return issue.Key, false, true
-	case !issue.NoResolvedPriority:
-		return issue.Key, isPriorityZero(issue.ResolvedPriority), true
-	case issue.Priority != nil:
-		return issue.Key, *issue.Priority == 0, true
-	default:
-		return issue.Key, false, false
-	}
-}
-
-func (g *hubGeneration) installP0Locked(open map[string]struct{}) {
-	if g.p0Heard == nil {
-		return
-	}
-	for key, p0 := range g.p0Heard {
-		if p0 {
-			open[key] = struct{}{}
-		} else {
-			delete(open, key)
-		}
-	}
-	g.p0 = open
-}
-
-func (h *DeliveryHub) dirtyIssueLocked(g *hubGeneration, key string, p0 bool, now time.Time) {
-	for _, view := range g.views {
-		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-		}
-		if view.reading {
-			if view.heardIssues == nil {
-				view.heardIssues = map[string]bool{}
-			}
-			view.heardIssues[key] = view.heardIssues[key] || p0
-		}
-	}
-}
-
-func (h *DeliveryHub) dirtyBoardsShowingLocked(g *hubGeneration, project string, now time.Time) {
-	for _, view := range g.views {
-		if view.spec.kind == LegionBoardView && view.spec.project != project && (view.reading || view.showsProject(project)) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-		}
-	}
-}
-
-func (h *DeliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
-	for key, p0 := range view.heardIssues {
-		if view.showsIssue(key, p0) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-			break
-		}
-	}
-	for session, title := range view.heardSessions {
-		if view.showsSessionRetitled(session, title) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-			break
-		}
-	}
-	view.reading, view.heardIssues, view.heardSessions = false, nil, nil
-}
-
-func (view *deliveryView) showsIssue(key string, p0 bool) bool {
-	_, named := view.issues[key]
-	_, ancestor := view.ancestors[key]
-	return named || ancestor || (p0 && view.spec.classes().unownedP0)
-}
-
-func (view *deliveryView) showsProject(project string) bool {
-	for key := range view.issues {
-		if LegionProjectOf(key) == project {
-			return true
-		}
-	}
-	return false
-}
-
-func (view *deliveryView) showsSessionRetitled(session, title string) bool {
-	shown, ok := view.sessions[session]
-	return ok && shown != title
-}
-
 func (h *DeliveryHub) dirtyAllLocked(g *hubGeneration, now time.Time, mark string) {
 	for _, view := range g.views {
 		h.markDirtyLocked(g, view, now, mark)
@@ -350,6 +240,25 @@ func (h *DeliveryHub) markChangesLocked(g *hubGeneration, changes []delivery.Cha
 			}
 		}
 	}
+}
+
+func (h *DeliveryHub) markWaiting(g *hubGeneration, waiting []delivery.WaitingChange) {
+	now := h.Clock.Now()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	marked := make(map[int64]struct{}, len(waiting))
+	for _, change := range waiting {
+		marked[change.ID] = struct{}{}
+		if _, done := g.waiting[change.ID]; done {
+			continue
+		}
+		for _, view := range g.views {
+			if view.touchedBy(change.Change, now) {
+				h.markDirtyLocked(g, view, now, change.Kind)
+			}
+		}
+	}
+	g.waiting = marked
 }
 
 func (h *DeliveryHub) markDirtyLocked(g *hubGeneration, view *deliveryView, now time.Time, mark string) {
