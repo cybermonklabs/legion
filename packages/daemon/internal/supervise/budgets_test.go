@@ -419,7 +419,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 
 	limit := h.deps.Limits.LaunchFailures
 	for n := 1; n <= limit; n++ {
-		if err := h.m.StartTaskProcess(h.ctx, "", nil); err != nil {
+		if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err != nil {
 			t.Fatalf("start task for checkout failure %d: %v", n, err)
 		}
 		loc := h.locator()
@@ -434,7 +434,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 	}
 	h.wantState(StateFailed)
 	h.wantCalls("Spawn", limit)
-	if err := h.m.StartTaskProcess(h.ctx, "", nil); err == nil {
+	if err := h.m.StartTaskProcess(h.ctx, "", false, nil); err == nil {
 		t.Fatal("task start was accepted after the checkout failure budget was exhausted")
 	}
 	h.wantCalls("Spawn", limit)

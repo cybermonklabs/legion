@@ -668,7 +668,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			c.Pending.TaskLaunch != nil || launch.Launch <= 1 || launch.EndedAt != nil {
 			if !noDelivery && c.Pending.TaskLaunch == nil && !c.Pending.Relaunch() &&
 				(c.Locator == nil || !c.ProcessEndedAt().IsZero()) && w.agentProgramRole != nil && w.agentProgramRole(c.Role) {
-				return m.StartTaskProcess(ctx, "", nil)
+				return m.StartTaskProcess(ctx, "", false, nil)
 			}
 			if noDelivery {
 				m.TaskMessageBlocked("the held message is not the recovery notice of this unbound launch")

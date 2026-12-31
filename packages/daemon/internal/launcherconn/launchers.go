@@ -430,7 +430,7 @@ func (e StartRefusal) Unwrap() error {
 
 func (d *Launchers) Start(ctx context.Context, token claim.Token, session *Session, command shimwire.LauncherStart) error {
 	if err := d.recordAgentRun(ctx, token, session, command); err != nil {
-		return err
+		return RequestNotWritten{err}
 	}
 	answer, _, err := d.RequestSession(ctx, session, command, command.ID)
 	if err != nil {
