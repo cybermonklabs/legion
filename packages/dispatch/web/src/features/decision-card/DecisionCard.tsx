@@ -416,11 +416,15 @@ function CardButton({
   return (
     // biome-ignore lint/plugin/native-control: the shared Button has no issue page colours
     <button
+      aria-busy={pending || undefined}
       aria-disabled={pending || undefined}
       aria-expanded={expanded}
       className={PAGE_BUTTONS[look]}
       disabled={!pending && refused !== undefined}
       onClick={pending ? undefined : onClick}
+      onKeyDown={(event) => {
+        if (event.repeat && event.key === "Enter") event.preventDefault();
+      }}
       type={type}
       {...marks?.pageChrome}
     >

@@ -142,11 +142,19 @@ test("Show fields and Expand thread stay inside their turns in a narrow window w
             button.evaluate((drawn) => {
               const turn = drawn.closest("[data-turn]");
               if (turn === null) throw new Error("the button stands in no turn");
-              const own = drawn.getBoundingClientRect();
+              const words = document.createRange();
+              words.selectNodeContents(drawn);
               const around = turn.getBoundingClientRect();
-              return Math.round(Math.max(around.left - own.left, own.right - around.right));
+              return Math.round(
+                Math.max(
+                  ...[drawn.getBoundingClientRect(), ...words.getClientRects()].flatMap((own) => [
+                    around.left - own.left,
+                    own.right - around.right,
+                  ])
+                )
+              );
             }),
-          { message: `how far ${name} leaves its turn, in px` }
+          { message: `how far ${name} or its words leave its turn, in px` }
         )
         .toBeLessThanOrEqual(0);
     }

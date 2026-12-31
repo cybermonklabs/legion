@@ -832,7 +832,7 @@ export function CommentTurn({
       )}
       <div className="flex flex-wrap justify-end gap-1 any-pointer-coarse:min-h-11">
         {forceExpanded ? null : (
-          <div className="flex items-center any-pointer-coarse:min-h-11">
+          <div className="flex min-h-9 self-center md:min-h-7 any-pointer-coarse:min-h-11">
             <Button
               aria-expanded={currentExpanded}
               onClick={toggleThread}

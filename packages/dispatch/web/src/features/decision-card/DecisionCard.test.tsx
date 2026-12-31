@@ -333,7 +333,7 @@ test("Keep and Change call the acts the caller hands", async () => {
   }
 });
 
-async function decisionPressHeld(kind: "keep" | "change") {
+async function decisionPressHeld(kind: "keep" | "change", palette: CardPalette) {
   const user = userEvent.setup();
   const answer = Promise.withResolvers<void>();
   const send = mock(() => answer.promise);
@@ -357,6 +357,7 @@ async function decisionPressHeld(kind: "keep" | "change") {
         decision={WHOLE}
         heading={{ node: WHOLE.heading, words: WHOLE.heading }}
         keep={kind === "keep" ? { ...KEEP, keep: () => start(), pending } : undefined}
+        palette={palette}
         paths={PATHS}
         renderText={renderText}
       />
@@ -378,15 +379,41 @@ async function decisionPressHeld(kind: "keep" | "change") {
     expect(button).toHaveAccessibleName(
       kind === "keep" ? DECISION_ACT_WORDS.keeping : DECISION_ACT_WORDS.sending_change
     );
+    expect(button).toHaveAttribute("aria-busy", "true");
   } finally {
     await act(async () => answer.resolve());
     view.unmount();
   }
 }
 
-test("Keep keeps the focus while the keep runs", () => decisionPressHeld("keep"));
+const PALETTES: CardPalette[] = ["main", "page"];
 
-test("Send change keeps the focus while the change is sent", () => decisionPressHeld("change"));
+test.each(PALETTES)(
+  "Keep keeps the focus and says it is busy while the keep runs, in the %s palette",
+  (palette) => decisionPressHeld("keep", palette)
+);
+
+test.each(PALETTES)(
+  "Send change keeps the focus and says it is busy while the change is sent, in the %s palette",
+  (palette) => decisionPressHeld("change", palette)
+);
+
+test.each(PALETTES)("a held Enter on Change is one press, in the %s palette", async (palette) => {
+  const user = userEvent.setup();
+  const { card, view } = drawCard(WHOLE, { change: CHANGE, palette });
+  try {
+    const button = within(card).getByRole("button", { name: DECISION_ACT_WORDS.change });
+    expect(button).not.toHaveAttribute("aria-busy");
+    act(() => button.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    act(() => button.focus());
+    await user.keyboard("{Enter>4/}");
+    expect(button).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    view.unmount();
+  }
+});
 
 test("Send change is refused with its reason while the box is blank: Tab passes it, and a press sends nothing", async () => {
   const user = userEvent.setup();
@@ -422,7 +449,7 @@ test("Send change is refused with its reason while the box is blank: Tab passes 
   }
 });
 
-test.each(["main", "page"] as const)(
+test.each(PALETTES)(
   "a kept Change's Discard is held, not disabled, while the change is sent again, in the %s palette",
   async (palette) => {
     const user = userEvent.setup();
@@ -446,6 +473,7 @@ test.each(["main", "page"] as const)(
     try {
       const button = within(card).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
       expect(heldNotDisabled(button, DISCARD_LABEL)).toBe(true);
+      expect(button).toHaveAttribute("aria-busy", "true");
       await user.click(button);
       expect(discard).not.toHaveBeenCalled();
       expect(button).toHaveFocus();
