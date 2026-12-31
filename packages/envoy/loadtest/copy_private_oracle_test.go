@@ -585,9 +585,9 @@ func seedCopyRecursiveOwnership(t *testing.T, ctx context.Context, database *sto
 				'ask.answered', jsonb_build_object('kind', 'user', 'id', a.answer->>'user'), jsonb_build_object('id', a.id::text, 'answer', a.answer), false from asks a`,
 		`update graph_nodes n set source_event = e.id from events e
 			where n.kind = 'ask' and n.id = e.payload->>'id' and e.type = 'ask.answered'`,
-		`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version) values
-			('40000000-0000-4000-8000-000000000001', now(), '/api/v1/search', 'user', 'ternsearch', 'gullsearchshared', 'Private words', false, '{"projects":["RPRIV"]}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1'),
-			('40000000-0000-4000-8000-000000000002', now(), '/api/v1/search', 'user', 'gullsearch', 'gullsearchshared', 'Public words', false, '{"projects":["RPUB"]}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1')`,
+		`insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only, page_limit, page_offset, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version, acting_session) values
+			('40000000-0000-4000-8000-000000000001', now(), '/api/v1/search', 'user', 'ternsearch', 'gullsearchshared', 'Private words', false, '{"projects":["RPRIV"]}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1', 'ternacting'),
+			('40000000-0000-4000-8000-000000000002', now(), '/api/v1/search', 'user', 'gullsearch', 'gullsearchshared', 'Public words', false, '{"projects":["RPUB"]}', true, 20, 0, false, 'keyword', '{}', '{}', '[]', 100, 'ok', 200, '1', 'gullacting')`,
 		`insert into search_opened_hits (search_id, rank, kind, item_id) values
 			('40000000-0000-4000-8000-000000000001', 1, 'issue', 'ternhit'),
 			('40000000-0000-4000-8000-000000000002', 1, 'issue', 'gullhit')`,

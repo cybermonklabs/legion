@@ -123,6 +123,8 @@ func TestCopyRecursivePrivateOwnership(t *testing.T) {
 		{"custom root", `select caller_id from search_records where id = '40000000-0000-4000-8000-000000000001'`, "ternsearch", false},
 		{"public custom root", `select caller_id from search_records where id = '40000000-0000-4000-8000-000000000002'`, "gullsearch", true},
 		{"shared custom root word", `select client from search_records where id = '40000000-0000-4000-8000-000000000001'`, "gullsearchshared", true},
+		{"custom root session", `select acting_session from search_records where id = '40000000-0000-4000-8000-000000000001'`, "ternacting", false},
+		{"public custom root session", `select acting_session from search_records where id = '40000000-0000-4000-8000-000000000002'`, "gullacting", true},
 		{"custom root child", `select item_id from search_opened_hits where search_id = '40000000-0000-4000-8000-000000000001'`, "ternhit", false},
 		{"public custom root child", `select item_id from search_opened_hits where search_id = '40000000-0000-4000-8000-000000000002'`, "gullhit", true},
 		{"author reference", `select to_id from refs where from_id = '10000000-0000-4000-8000-000000000001'`, "wrenref", false},

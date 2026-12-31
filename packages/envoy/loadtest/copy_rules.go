@@ -1153,7 +1153,7 @@ var copyRules = map[string]copyTableRule{
 	"search_records": {
 		Table:        copyRuleGlobal,
 		MetaTextCols: []string{"source", "caller_kind", "client", "filters", "shape", "result_kinds", "fallback_reason", "embedder", "steps", "status", "pipeline_version", "degraded", "degraded_cause"},
-		IDCols:       []string{"caller_id", "result_ids"},
+		IDCols:       []string{"acting_session", "caller_id", "result_ids"},
 		TextCols:     []string{"words"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
