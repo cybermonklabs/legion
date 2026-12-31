@@ -892,7 +892,7 @@ func (w *TaskWorkflow) readImportedAttempts(ctx context.Context, q store.Queryer
 		from workflow_task_attempts a
 		where a.issue_key = $1 and (exists (
 			select 1 from workflow_task_imports i
-			cross join lateral jsonb_array_elements(i.contents->'attempts') imported(attempt)
+			cross join lateral jsonb_array_elements(nullif(i.contents->'attempts', 'null'::jsonb)) imported(attempt)
 			where i.issue_key = a.issue_key and i.plan_id::text = a.plan_id
 			  and imported.attempt->>'id' = a.id::text and imported.attempt->>'task' = a.task_id
 			  and imported.attempt->>'team_run' = a.team_run::text
