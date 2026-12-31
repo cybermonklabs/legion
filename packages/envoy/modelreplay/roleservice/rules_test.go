@@ -164,7 +164,7 @@ func (r *replay) end(was, is step) {
 	if slices.Contains(is.Picks.A.Todo, noteGap) {
 		reason = rolelease.EndExpired
 	}
-	o := rolelease.EndOutcome(recorded(was.Now.Mail[m].Outcome), mailbox, reason)
+	o := rolelease.EndOutcome(recorded(was.Now.Mail[m].Outcome), "", mailbox, reason)
 	again := sending(was.Now.facts(false, false), m)
 	again.Recorded = &o
 	answer := rolelease.Send(again).Answer

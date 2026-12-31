@@ -51,8 +51,8 @@ func newFixture() *fixture {
 
 func (f *fixture) put(t *testing.T, to rolemailbox.Name, id rolemailbox.ID, body string) rolemailbox.Ref {
 	t.Helper()
-	if err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body)); err != nil {
-		t.Fatalf("put %s: %v", id, err)
+	if there, err := f.Put(t.Context(), to, id, map[string]string{"record": string(id)}, []byte(body)); err != nil || there != nil {
+		t.Fatalf("put %s: %+v, %v", id, there, err)
 	}
 	c, err := f.store.Read(t.Context(), string(to)+"."+string(id))
 	if err != nil {
@@ -595,14 +595,17 @@ func TestPutAndFind(t *testing.T) {
 	f := newFixture()
 	f.PageBytes = 4
 	f.put(t, inbox, "a", "four")
-	if err := f.Put(t.Context(), inbox, "b", nil, []byte("fives")); !errors.Is(err, rolemailbox.ErrTooLarge) {
+	if _, err := f.Put(t.Context(), inbox, "b", nil, []byte("fives")); !errors.Is(err, rolemailbox.ErrTooLarge) {
 		t.Errorf("one byte more than a page takes: %v", err)
 	}
 	for _, id := range []rolemailbox.ID{"", "*", "b.c", "b c"} {
 		_, err := f.Find(t.Context(), inbox, id)
-		if put := f.Put(t.Context(), inbox, id, nil, nil); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
+		if _, put := f.Put(t.Context(), inbox, id, nil, nil); !errors.Is(put, rolemailbox.ErrInvalid) || !errors.Is(err, rolemailbox.ErrInvalid) {
 			t.Errorf("the id %q: put %v, find %v", id, put, err)
 		}
+	}
+	if there, err := f.Put(t.Context(), inbox, "a", nil, []byte("more")); err != nil || there == nil || string(there.Body) != "four" {
+		t.Errorf("a put under an id that is taken gives back %+v, %v, want the copy that is there", there, err)
 	}
 	if left := f.ids(t); left != "a" {
 		t.Errorf("the mailbox holds %q", left)

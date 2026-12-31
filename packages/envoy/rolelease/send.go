@@ -22,8 +22,9 @@ const (
 	SendEnded       = "ended"
 )
 
-// The reasons of a refused send.
+// The reasons of a refused send. No outcome holds SendKeyTaken.
 const (
+	SendKeyTaken        = "key_taken"
 	SendUnclaimed       = "unclaimed"
 	SendHolderLapsed    = "holder_lapsed"
 	SendSessionStopped  = "session_stopped"
@@ -34,7 +35,8 @@ const (
 )
 
 // SendInput is a send with what the stores say about it and its role. Found says that the copy is in the
-// mailbox already, which has to be looked for before a refusal counts.
+// mailbox already, which has to be looked for before a refusal counts. Words is WordsOf the message, and There
+// that of the copy that was found, or empty where it is the message itself or nobody can read it.
 type SendInput struct {
 	Facts
 	By       Caller
@@ -43,6 +45,8 @@ type SendInput struct {
 	Delivery Delivery
 	TooLarge bool
 	Found    bool
+	Words    string
+	There    string
 	Recorded *Outcome
 	Mailbox  string
 	Public   Public
@@ -82,21 +86,28 @@ type SendDecision struct {
 // Send decides one send. It is delivered if a running agent holds the role and sees the message as far as its
 // lease says. A repeat gets the answer of its outcome, as long as the mailbox is the one that the outcome was
 // written for. A message that is in the mailbox already is never refused, also not when another try of it was.
+//
+// A message with other words than the first one under its id is another message, and is refused with SendKeyTaken
+// where its sender sees the project. It leaves no outcome, since the one that is there tells of the first message.
+// A copy that is there decides before an outcome, which another try can have left. Dispatch takes a taken key for a
+// message that is stored, so it hears of the first one.
 func Send(in SendInput) SendDecision {
 	var answer SendAnswer
 	recorded := in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox && (in.Recorded.Answer.Result != SendRefused || !in.Found)
-	switch in.By.Sees(in.Lease.Role.Project, in.Public) {
-	case Unknown:
+	sees, other := in.By.Sees(in.Lease.Role.Project, in.Public), in.otherWords()
+	switch {
+	case sees == Unknown:
 		return SendDecision{Answer: sendLater()}
-	case No:
+	case sees == No:
 		answer = refuseSend(SendNotInProject, nil)
+	case other:
+		answer = refuseSend(SendKeyTaken, nil)
+	case recorded:
+		return SendDecision{Answer: in.Recorded.repeat()}
 	default:
-		if recorded {
-			return SendDecision{Answer: in.Recorded.repeat()}
-		}
 		answer = in.choose()
 	}
-	if answer.Result == SendUnavailable {
+	if other || answer.Result == SendUnavailable {
 		return SendDecision{Answer: answer}
 	}
 	if answer.Result == SendRefused && in.Found {
@@ -104,9 +115,22 @@ func Send(in SendInput) SendDecision {
 	}
 	d := SendDecision{Answer: answer, Store: answer.Result != SendRefused && !in.Found}
 	if !recorded {
-		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox}
+		d.Record = &Outcome{Answer: answer, Mailbox: in.Mailbox, Words: in.Words}
 	}
 	return d
+}
+
+func (in SendInput) otherWords() bool {
+	first := ""
+	switch {
+	case in.By.Kind == CallerDispatch:
+		return false
+	case in.Found:
+		first = in.There
+	case in.Recorded != nil && in.Recorded.Mailbox == in.Mailbox:
+		first = in.Recorded.Words
+	}
+	return first != "" && first != in.Words
 }
 
 func (in SendInput) choose() SendAnswer {
