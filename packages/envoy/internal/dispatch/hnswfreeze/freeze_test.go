@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,7 +41,7 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close(context.Background())
-	if _, err = conn.Exec(ctx, `select pg_advisory_lock($1,0)`, WorkNamespace); err != nil {
+	if _, err = conn.Exec(ctx, `select pg_advisory_lock($1,0)`, advisorystore.HNSWFreezeWorkNamespace); err != nil {
 		t.Fatal(err)
 	}
 	var output logtest.Buffer
@@ -49,7 +50,7 @@ func TestAnOrphanVacuumBackendExcludesTheNextPass(t *testing.T) {
 	if !strings.Contains(output.String(), "HNSW freeze work lock held; skipping pass") || strings.Contains(output.String(), "outcome=") || w.inventoried {
 		t.Fatalf("orphan work lock was not a nonblocking skip: %s", output.String())
 	}
-	if _, err = conn.Exec(ctx, `select pg_advisory_unlock($1,0)`, WorkNamespace); err != nil {
+	if _, err = conn.Exec(ctx, `select pg_advisory_unlock($1,0)`, advisorystore.HNSWFreezeWorkNamespace); err != nil {
 		t.Fatal(err)
 	}
 	w.Pass(ctx)

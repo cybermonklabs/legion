@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -249,7 +250,7 @@ func TestEachReadNamesAnIssuesVerificationAndPlan(t *testing.T) {
 				return api.ServerVerificationDocumentForTest(served, ctx, database.Pool, key, "")
 			},
 			"the check states' read": func() (model.Artifact, bool, error) {
-				return api.VerificationOfForTest(ctx, database.Pool, key)
+				return delivery.VerificationOfForTest(ctx, database.Pool, key)
 			},
 		} {
 			if artifact, held, err := read(); err != nil || held != (want[index].verification != "") || artifact.ID != want[index].verification {

@@ -225,6 +225,9 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 		Request: request.GetID(), Credential: claims.CredentialID, SignIn: claims.PersonSignInID,
 		Registration: claims.Registration, Binding: claims.BindingID,
 	}
+	if authority, err := oauthwire.Authority(claims, request.GetGrantedScopes()); err == nil {
+		answer.Authority = authority
+	}
 	person := answer.Person
 	if person == "" {
 		person = claims.Operator
