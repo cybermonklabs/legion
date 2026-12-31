@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"golang.org/x/sync/semaphore"
+
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -44,6 +46,8 @@ type Keeper interface {
 
 type keeping struct {
 	keeper           Keeper
+	unstored         *semaphore.Weighted
+	turns            *semaphore.Weighted
 	log              *slog.Logger
 	kindUnchecked    *metrics.Counter
 	projectUnchecked *metrics.Counter
@@ -75,6 +79,8 @@ func (c *Client) Keep(keeper Keeper, log *slog.Logger, registry *metrics.Registr
 	}
 	kept := &keeping{
 		keeper:         keeper,
+		unstored:       semaphore.NewWeighted(maxCached),
+		turns:          semaphore.NewWeighted(writesAtOnce),
 		log:            log,
 		unkept:         map[string]unkeptKind{},
 		unkeptLast:     map[string]unkeptKind{},
@@ -202,18 +208,84 @@ func keptLabel(kind string) string {
 	return keptUnreadable
 }
 
+const writesAtOnce = 2
+
 func (c *Client) keepPerson(ctx context.Context, person string, answer cachedPerson) {
 	if c.kept == nil || answer.asOf.IsZero() {
 		return
 	}
-	if err := c.writePerson(ctx, person, answer); err != nil {
+	if !c.takesNothingAway(answer) || !c.kept.unstored.TryAcquire(1) {
+		c.storePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
+		return
+	}
+	go func() {
+		defer c.kept.unstored.Release(1)
+		c.storePerson(ctx, person, answer, c.kept.keepInTurn)
+	}()
+}
+
+func (c *Client) takesNothingAway(answer cachedPerson) bool {
+	if answer.kind != MemberFull || answer.held == nil || *answer.held {
+		return false
+	}
+	return c.NotHeldDeadline(answer.until, answer.asOf) == DeadlineStands
+}
+
+// DeadlineState is what NotHeldDeadline says of an answer's deadline.
+type DeadlineState int
+
+// The states of a deadline: DeadlineStands allows the answer's use, the others refuse it.
+const (
+	DeadlineStands DeadlineState = iota
+	DeadlineMissing
+	DeadlinePassed
+)
+
+// NotHeldDeadline says whether the deadline of an answer that a person is not held allows its use.
+// The hold gate refuses a person by it, and this client stores an answer that it refuses before handing it out:
+// an answer that takes a person's access away must reach the other copies of the broker first.
+func (c *Client) NotHeldDeadline(until, asOf time.Time) DeadlineState {
+	switch {
+	case until.IsZero() && c.RequireDeadline:
+		return DeadlineMissing
+	case !until.IsZero() && (until.Equal(asOf) || !until.After(c.now())):
+		return DeadlinePassed
+	}
+	return DeadlineStands
+}
+
+type personWrite func(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error
+
+func (k *keeping) keepInTurn(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time) error {
+	if err := k.turns.Acquire(ctx, 1); err != nil {
+		return err
+	}
+	defer k.turns.Release(1)
+	return k.keeper.KeepPersonAnswer(ctx, person, memberKind, held, asOf, notHeldUntil)
+}
+
+// AwaitKept returns when each answer that was handed out before its write is stored or its write has failed.
+// The process's stop needs it before the store closes: a write that still waits for its turn would be lost.
+func (c *Client) AwaitKept(ctx context.Context) error {
+	if c == nil || c.kept == nil {
+		return nil
+	}
+	if err := c.kept.unstored.Acquire(ctx, maxCached); err != nil {
+		return err
+	}
+	c.kept.unstored.Release(maxCached)
+	return nil
+}
+
+func (c *Client) storePerson(ctx context.Context, person string, answer cachedPerson, write personWrite) {
+	if err := c.writePerson(ctx, person, answer, write); err != nil {
 		c.kept.log.Warn(keepFailedMessage, "person", person, "member_kind", answer.kind, "as_of", answer.asOf.UTC().Format(time.RFC3339Nano), "error", err)
 	}
 }
 
-func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson) error {
+func (c *Client) writePerson(ctx context.Context, person string, answer cachedPerson, write personWrite) error {
 	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), keepTimeout)
-	err := c.kept.keeper.KeepPersonAnswer(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
+	err := write(writeCtx, person, answer.kind, answer.held, answer.asOf, deadline(answer))
 	cancel()
 	c.mu.Lock()
 	c.kept.settleLocked(person, answer, err)
@@ -262,7 +334,7 @@ func (c *Client) keepHeldAgain(ctx context.Context, person string) error {
 	if !remembered {
 		return nil
 	}
-	return c.writePerson(ctx, person, answer)
+	return c.writePerson(ctx, person, answer, c.kept.keeper.KeepPersonAnswer)
 }
 
 type KeptStanding struct {

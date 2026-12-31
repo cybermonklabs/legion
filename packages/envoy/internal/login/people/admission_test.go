@@ -3,6 +3,7 @@ package people_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,6 +205,30 @@ func TestAServiceWithoutAProjectNeedsNoList(t *testing.T) {
 	apply(t, a, 10, accessList(t, true))
 	if id, _, err := s.hold(t.Context(), state, nil, nil); id != "" || !errors.As(err, new(*people.Changed)) {
 		t.Fatalf("a list that no list has judged = %q, %v after the first one is applied; want it judged again", id, err)
+	}
+}
+
+func TestASignInReadsTheAppliedListByItsKey(t *testing.T) {
+	t.Parallel()
+	a := applyFixture(t, false)
+	tx, err := a.store.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(t.Context(), `explain `+people.SelectReading(a.store.Schema, `''`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := strings.Join(plan, "\n"); !strings.Contains(text, "Index Cond") {
+		t.Fatalf("the statement finds the row by no key:\n%s", text)
 	}
 }
 

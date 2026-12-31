@@ -3,12 +3,12 @@
 # must fail: TestASignInWaitsForNoLockOfTheAppliedList
 --- a/packages/envoy/internal/login/people/access.go
 +++ b/packages/envoy/internal/login/people/access.go
-@@ -43,7 +43,7 @@
+@@ -50,7 +50,7 @@
  			signed_record, case when ` + other + ` then body end as body,
  			lost, contact_at, begun_contact_at, contact_at + ` + contactLasts + ` - clock_timestamp() as contact_left,
  			begun_contact_at + ` + contactLasts + ` - clock_timestamp() as begun_contact_left
--		from ` + Store{Schema: schema}.table()
-+		from ` + Store{Schema: schema}.table() + ` for share`
+-		from ` + Store{Schema: schema}.table() + ` where one`
++		from ` + Store{Schema: schema}.table() + ` where one for share`
  }
  
  // Reading begins the reading of one statement.

@@ -41,14 +41,16 @@ const countedHash = `case when fresh_after is null then coalesce(hash, '') else 
 
 // SelectReading is the select of a Reading, for a statement to read beside its own rows. known is the
 // statement's parameter for Reading.Known. It locks nothing, so no sign-in waits for Apply. It has no row
-// where the state has none, so the statement has to join it to a row of its own.
+// where the state has none, so the statement has to join it to a row of its own. It names the row's key,
+// since the login's pools refuse table scans: PostgreSQL before 18 counts one as so costly that it compiles
+// the statement at every sign-in.
 func SelectReading(schema, known string) string {
 	other := `nullif(` + countedHash + `, '') <> ` + known + `::text`
 	return `select epoch, ` + countedHash + ` as hash,
 			signed_record, case when ` + other + ` then body end as body,
 			lost, contact_at, begun_contact_at, contact_at + ` + contactLasts + ` - clock_timestamp() as contact_left,
 			begun_contact_at + ` + contactLasts + ` - clock_timestamp() as begun_contact_left
-		from ` + Store{Schema: schema}.table()
+		from ` + Store{Schema: schema}.table() + ` where one`
 }
 
 // Reading begins the reading of one statement.

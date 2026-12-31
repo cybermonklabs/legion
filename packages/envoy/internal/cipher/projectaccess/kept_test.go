@@ -102,6 +102,7 @@ func (r *keptRig) kindOf(t *testing.T, person, kind, when string) {
 	if got, err := r.client.MemberKind(t.Context(), person); err != nil || got != kind {
 		t.Fatalf("MemberKind(%s) %s = %q, %v; want %s", person, when, got, err, kind)
 	}
+	r.awaitKept(t)
 }
 
 func (r *keptRig) refused(t *testing.T, person, when string) {
@@ -549,7 +550,9 @@ func (c toldDeadline) Deadline() (time.Time, bool) { return c.at, true }
 
 func (r *keptRig) atTheHub(t *testing.T, person string) (string, error) {
 	t.Helper()
-	return r.client.MemberKindOrKept(toldDeadline{t.Context(), time.Now().Add(300 * time.Millisecond)}, person)
+	kind, err := r.client.MemberKindOrKept(toldDeadline{t.Context(), time.Now().Add(300 * time.Millisecond)}, person)
+	r.awaitKept(t)
+	return kind, err
 }
 
 type unansweringTransport struct{ over <-chan struct{} }

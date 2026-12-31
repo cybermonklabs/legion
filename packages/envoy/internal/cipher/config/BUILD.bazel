@@ -106,6 +106,7 @@ go_test(
         "//packages/envoy/internal/cipher/oauthstore",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/proxyrules",
+        "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/secretstore",
         "//packages/envoy/internal/cipher/secretstore/aws",
         "//packages/envoy/internal/cipher/secretstore/backends",

@@ -1084,6 +1084,9 @@ func TestAListenerHearsTheKeptKindOfAnAnswerThatGotOldAtTheGate(t *testing.T) {
 			if got, err := dispatch.access.MemberKind(t.Context(), person); err != nil || got != kind {
 				t.Fatalf("Dispatch answers the kind %q, %v; want %s", got, err, kind)
 			}
+			if err := dispatch.access.AwaitKept(t.Context()); err != nil {
+				t.Fatal(err)
+			}
 			dispatch.standIn.SetStall(time.Minute)
 			served := storedPaths{stands: sessionpath.Standing{Path: "legacy", Place: new(int64(0))}}
 			f := newExchangeFixture(t, func(c *oauth.Config) {

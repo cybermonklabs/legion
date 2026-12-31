@@ -147,8 +147,9 @@ type lastAnswerStand struct {
 
 type hubProcess struct {
 	*lastAnswerStand
-	paths sessionPaths
-	gate  *hold.Gate
+	paths  sessionPaths
+	gate   *hold.Gate
+	client *projectaccess.Client
 }
 
 func newLastAnswerStand(t *testing.T) *lastAnswerStand {
@@ -180,7 +181,7 @@ func (s *lastAnswerStand) process(t *testing.T, dispatch string, account project
 func (s *lastAnswerStand) composed(client *projectaccess.Client, keys *accesswire.Keys, gate *hold.Gate) *hubProcess {
 	cfg := config.Config{NATS: config.NATSCallout{AccessKeys: keys}}
 	cfg.SignIn.Domain = "example.com"
-	p := &hubProcess{lastAnswerStand: s, gate: gate, paths: newSessionPaths(s.store.Pool, s.schema,
+	p := &hubProcess{lastAnswerStand: s, gate: gate, client: client, paths: newSessionPaths(s.store.Pool, s.schema,
 		config.NATSSessionPaths{Rules: sessionpath.Rules{Offer: sessionpath.Offered, NewSessions: sessionpath.Native}}, false, nil)}
 	p.paths.withDispatch(cfg, client)
 	return p
@@ -409,6 +410,9 @@ func TestTheHubJudgesByDispatchsLastAnswerWhileDispatchIsAway(t *testing.T) {
 		if row.who != neverAsked {
 			first.gate.Decide(t.Context(), row.who)
 		}
+	}
+	if err := first.client.AwaitKept(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 	slow := projectaccesstest.NewServer(t, nil, kinds)
 	slow.SetStall(300 * time.Millisecond)

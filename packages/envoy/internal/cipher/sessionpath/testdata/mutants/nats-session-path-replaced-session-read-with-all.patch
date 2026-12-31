@@ -1,0 +1,18 @@
+# nats-session-path-replaced-session-read-with-all: a token request of a session that replaces others reads every stored path.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_0_rows
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_1_rows
+# must fail: TestASignInFindsItsRowsByTheirKeysAfterTheTablesFilled/plans_kept_from_20_rows
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -153,8 +153,8 @@
+ 		select p.session is not null, ` + pathColumns + `,
+ 			coalesce(c.place, 0), coalesce(c.link, ''), coalesce(c.to_path, ''),
+ 			case when p.session is null then (select stored.path from unnest($3::text[]) with ordinality as replaced (session, place)
+-				cross join lateral (select p.path from ` + s.table("session_paths") + ` p where p.session = replaced.session and p.holder = $2
+-					and ` + countsAtTheStart + ` limit 1) stored
++				join ` + s.table("session_paths") + ` stored on stored.session = replaced.session and stored.holder = $2
++					and (stored.path <> 'legacy' or stored.used_at > now() - interval '33 days')
+ 				order by replaced.place limit 1) end, access.*
+ 		from (select $1::text as session) asked
+ 		left join ` + s.table("session_paths") + ` p on p.session = asked.session and ` + countsAtTheStart + `
