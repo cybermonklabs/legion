@@ -386,6 +386,7 @@ function outlineRefusalMessage(
     const { after, before } = answers.stopped.unconfirmed;
     return `${before}${KEY_HOURS}${after}`;
   }
+  if (isCapExceeded(refusal)) return answers.refused.CAP_EXCEEDED;
   if (refusal instanceof ApiError && isOutlineRefusalCode(refusal.code)) {
     return answers.refused[refusal.code];
   }
