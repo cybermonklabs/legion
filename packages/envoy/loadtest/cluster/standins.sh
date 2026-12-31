@@ -359,6 +359,19 @@ every_event_commit_check() {
   note "$1: each of the $events events since the trigger's first has its commit time"
 }
 
+PUBLISHED_CONTROLLERS_SQL="select count(*) from project_controllers where publication_revision is not null"
+
+# A project whose controller has published gets controller.feed events, each unsent until a session holds the controller's role.
+published_controllers_check() {
+  local published
+  [ "$(state '.every_event_commit // false')" = true ] || return 0
+  published=$(psql_at dispatch "$PUBLISHED_CONTROLLERS_SQL") || published=
+  [[ $published =~ ^[0-9]+$ ]] || die "$1: reading the published controllers failed; no load was started"
+  ((published == 0)) ||
+    die "$1: $published projects have a published controller, so events of type controller.feed would wait unsent for a session that holds its role; no load was started"
+  note "$1: no project has a published controller (0 rows of project_controllers with a publication_revision)"
+}
+
 OUTBOX_NO_FAST_BATCH_LINE='dispatch outbox: the stream takes no fast batch, so each lane sends one publish at a time'
 
 # Without ENVOY_MACHINE_ID, or on a stream that takes no batch, Dispatch serves as well and sends one publish at a time.

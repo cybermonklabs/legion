@@ -2475,6 +2475,7 @@ case $verb in
       *"update issues set repo = null"*) [ -z "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_GIVEN-LGA-1}" ;;
       # Whether the version pass owes nothing, and how many documents it owes.
       *"from artifact_version_pass_owed"*) echo "${FAKE_VERSION_PASS-t|0}" ;;
+      *"from project_controllers where publication_revision is not null"*) echo "${FAKE_PUBLISHED_CONTROLLERS-0}" ;;
       # How many events the copy holds since its trigger, with their row and with its commit time.
       *"count(pg_xact_commit_timestamp(c.xmin)) from events e"*) echo "${FAKE_EVENT_COMMITS-40 40 40}" ;;
       *"with recursive subjects as (select key from issues)"*) [ -z "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ] || echo "${FAKE_ATTRIBUTION_STAGED-LGA-1}" ;;
@@ -4191,7 +4192,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_SCRATCH_FLAGS FAKE_MAX_WAL_SIZE FAKE_WAL_COMPRESSION FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
-  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_VERSION_PASS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
+  FAKE_HEALTHZ_COMMIT FAKE_HEALTHZ_OUTBOX FAKE_ATTRIBUTION_GIVEN FAKE_ATTRIBUTION_STAGED FAKE_EVENT_COMMITS FAKE_VERSION_PASS FAKE_PUBLISHED_CONTROLLERS FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS FAKE_ROUND_TRIP_LOST \
   FAKE_NO_PROBE_PROJECTS FAKE_PRIVATE_PROJECT FAKE_REAL_LOADGEN FAKE_REAL_PLAN FAKE_STALL_LINES FAKE_HANDOVER_FAIL FAKE_COPY_VECTORS_FAIL \
   FAKE_SCRUB_PROJECTS FAKE_SCRUB_RULES_CHANGED FAKE_COPY_PROJECTS FAKE_LEDGER_LATER
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -10373,7 +10374,9 @@ for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull reque
   "unwritten|FAKE_EVENT_COMMITS=0 0 0|of 0 events since the trigger's first" \
   "inbox|FAKE_HEALTHZ_OUTBOX=\"outbox_inbox\":\"_INBOX\",\"outbox_one_at_a_time\":true,|has outbox_inbox _INBOX; dispatch-5d9c sends one at a time" \
   "silent|FAKE_HEALTHZ_OUTBOX=|no pod runs an outbox that sends batches" \
-  "packing|FAKE_VERSION_PASS=f~7|the version pass still owes 7 documents after 1s"; do
+  "packing|FAKE_VERSION_PASS=f~7|the version pass still owes 7 documents after 1s" \
+  "feed|FAKE_PUBLISHED_CONTROLLERS=2|2 projects have a published controller" \
+  "unread|FAKE_PUBLISHED_CONTROLLERS=|reading the published controllers failed"; do
   IFS='|' read -r held_name held_env held_words <<<"$held_case"
   export "${held_env//\~/|}"
   LOADTEST_VERSION_PASS_SECONDS=1 run_cluster replay-mix "$held_name" "${held_args[@]}"
@@ -10381,7 +10384,7 @@ for held_case in "other|FAKE_ATTRIBUTION_STAGED=LGA-7|would stage its pull reque
   { ((RC != 0)) && grep -qF -- "$held_words" "$tmp/out" && ! grep -q '^replay-mix-[a-z0-9]* ' "$fake/runner-starts"; } ||
     fail "a step on the held copy in case $held_name was not stopped before the load naming it (exit $RC): $(tail -n 5 "$tmp/out")"
 done
-pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, has an outbox that sends no batches, or still owes the version pass a document, stops before the load"
+pass "a step on a seed's copy that would stage the attribution pass for another issue than the copy gave, lacks an event's row or commit time, has an outbox that sends no batches, still owes the version pass a document, or holds a published controller, stops before the load"
 run_cluster replay-mix ts2 "${held_args[@]}"
 { ((RC == 0)) && grep -q '^replay-mix-ts2 ' "$fake/runner-starts" && ! grep -q '^replay-mix-ts ' "$fake/runner-starts"; } ||
   fail "a second step did not run on the held copy (exit $RC): $(tail -n 5 "$tmp/out")"

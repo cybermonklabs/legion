@@ -9839,6 +9839,7 @@ replay_mix_run() {
   [ -z "${OPT[background-multiple]:-}" ] || step_parts+=,phase
   [ -z "${OPT[webhook-rates]:-}" ] || step_parts+=,webhooks
   every_event_commit_check "replay-mix $name"
+  published_controllers_check "replay-mix $name"
   if [ "$copy_source" = seed ]; then
     step_parts+=,attribution
     attribution_issue_check "replay-mix $name"
