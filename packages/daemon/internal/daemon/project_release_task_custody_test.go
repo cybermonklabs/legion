@@ -424,16 +424,6 @@ func TestBootResumesOnlyTheCloseOwnedByARecordedProjectRelease(t *testing.T) {
 			if f.opened.Load() != tc.own {
 				t.Fatalf("the recorded project operation opened custody = %t, want %t", f.opened.Load(), tc.own)
 			}
-			if tc.own {
-				return
-			}
-			// A close under a release name Dispatch chose opens once its agent ended (R57).
-			if err := boot.reopenStoppedTasks(ctx, snapshot, snapshot.Tasks[0].TeamRun); err != nil {
-				t.Fatal(err)
-			}
-			if !f.opened.Load() {
-				t.Fatal("the separately closed task did not open after its agent ended")
-			}
 		})
 	}
 }

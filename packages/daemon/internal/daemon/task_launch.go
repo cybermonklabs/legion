@@ -1691,7 +1691,7 @@ func (w *workflowRuntime) closedByTheIssuesStop(ctx context.Context, snapshot di
 }
 
 func (w *workflowRuntime) importStoppedTask(ctx context.Context, issue string, slot dispatch.WorkflowTaskSlot) (bool, error) {
-	stage, err := store.ReadTaskWorkflowImport(ctx, w.pool, issue)
+	stage, err := store.ReadTaskWorkflowImport(ctx, w.bootStore.Pool(), issue)
 	if err != nil || !stage.Imported || len(stage.Payload) == 0 {
 		return false, err
 	}
