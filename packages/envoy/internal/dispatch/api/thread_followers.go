@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -237,7 +236,7 @@ func readCommentThreadFollowers(ctx context.Context, q core.Queryer, root string
 	for index, follower := range followers {
 		sessions[index] = follower.SessionID
 	}
-	titles, err := delivery.ResolveSessionTitles(ctx, q, sessions)
+	titles, err := seenSessionTitles(ctx, q, sessions)
 	if err != nil {
 		return nil, fmt.Errorf("read the titles of the followers of the thread of comment %s: %w", root, err)
 	}

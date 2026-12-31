@@ -1,6 +1,7 @@
 package contracts
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -197,6 +198,50 @@ func TestAnAgentWhoseIDStandsAloneIsNamedOnlyToThoseWhoSeeIt(t *testing.T) {
 			if err != nil || changed || string(again) != row.want {
 				t.Errorf("%s: second pass changed=%t, %v: %s", row.name, changed, err, again)
 			}
+		}
+	}
+}
+
+func TestAHiddenAgentKeepsItsIDAndLosesItsOrigin(t *testing.T) {
+	t.Parallel()
+	const (
+		hidden = `{"kind":"session","id":"private-writer","owner":"alice","origin":{"cwd":"/private","session_title":"Private title"},"project":"PRIV","proven":true}`
+		bare   = `{"kind":"session","id":"private-writer","owner":"alice","proven":true}`
+		shown  = `{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"project":"PUB"}`
+	)
+	const daemon = LegionDaemonSessionPrefix + "PRIV"
+	hides := func(actor DispatchWorkflowActor) bool {
+		return actor.ID == "private-writer" || slices.Contains(actor.Projects(), "PRIV")
+	}
+	for _, row := range []struct{ name, stored, want string }{
+		{"every actor of an answer", `{"author":` + hidden + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + hidden + `,` + shown + `]}`,
+			`{"author":` + bare + `, "body":"Read \"me\"","resolved_by":` + shown + `,"seen":[` + bare + `,` + shown + `]}`},
+		{"a project alone", `{"kind":"session","id":"private-writer","project":"PRIV"}`, `{"kind":"session","id":"private-writer"}`},
+		{"an actor that holds another", `{"kind":"session","id":"private-writer","origin":{"cwd":"/private"},"for":` + hidden + `}`,
+			`{"kind":"session","id":"private-writer","for":` + bare + `}`},
+		{"a hidden actor in a visible one", `{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"for":` + hidden + `}`,
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"for":` + bare + `}`},
+		{"an object that does not decode", `[{"kind":"session","id":7,"origin":{"cwd":"/private"}}]`, `[{"kind":"session","id":7}]`},
+		{"an escaped name", `{"kind":"session","id":"private-writer","\u006frigin":{"cwd":"/private"}}`, `{"kind":"session","id":"private-writer"}`},
+		{"a person through an agent",
+			`{"act":{"session":"private-writer","session_proven":true,"title":"Private title"},"origin":{"cwd":"/private"},"kind":"user","id":"alice"}`,
+			`{"act":{"session":"private-writer","session_proven":true},"kind":"user","id":"alice"}`},
+		{"a visible agent through a hidden one",
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer","title":"Private title"}}`,
+			`{"kind":"session","id":"public-writer","origin":{"cwd":"/public"},"act":{"session":"private-writer"}}`},
+		{"nothing hidden", `{"author":` + shown + `}`, `{"author":` + shown + `}`},
+		{"a hidden agent without an origin", `{"author":` + bare + `,"act":null}`, `{"author":` + bare + `,"act":null}`},
+		{"the daemon of a hidden project", `{"author":{"kind":"session","id":"` + daemon + `","proven":true},"resolved_by":` + hidden + `}`,
+			`{"author":` + dispatchHiddenActorJSON + `,"resolved_by":` + bare + `}`},
+		{"a person through the daemon of a hidden project", `{"kind":"user","id":"alice","act":{"session":"` + daemon + `","token_name":"ci"}}`,
+			`{"kind":"user","id":"alice","act":{"session":"dispatch","token_name":"ci"}}`},
+	} {
+		agents, err := FindDispatchAgents([]byte(row.stored))
+		if err != nil {
+			t.Fatalf("%s: %v", row.name, err)
+		}
+		if got, err := agents.HideOrigins(hides); err != nil || string(got) != row.want {
+			t.Errorf("%s: %v\n got %s\nwant %s", row.name, err, got, row.want)
 		}
 	}
 }
