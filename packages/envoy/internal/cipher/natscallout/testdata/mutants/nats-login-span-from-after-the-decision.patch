@@ -6,12 +6,11 @@
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_operator
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -419,7 +419,8 @@
+@@ -421,6 +421,7 @@
  	default:
  		decision, refused = settle(req)
  	}
 +	req.Received = a.deps.now()
- 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now())
- 	if refused != nil && a.refusalWork != nil {
- 		a.refusalWork()
- 	}
+ 	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())
+ 	if refused == nil && decision.Drawn && decision.Expires.Sub(req.Received) < 2*time.Minute {
+ 		a.shortTokens.add("short_service_tokens", func() string { return decision.Name })
