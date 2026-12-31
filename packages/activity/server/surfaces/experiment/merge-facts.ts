@@ -2,7 +2,7 @@ import type { Database } from "bun:sqlite";
 import { z } from "zod";
 import type { Migration, RefreshStep, WriteGeneration } from "../../model";
 import type { StoreReader } from "../../sources/store";
-import { experimentIdOf, mergeFactsSurface } from "./merges";
+import { experimentIdOf, generationMembers, mergeFactsSurface } from "./merges";
 import {
   classifyDeclarations,
   type DeclarationVerdict,
@@ -639,13 +639,14 @@ export function mergeFactsWriter(db: Database) {
 export function mergeFactsRefresh(store: StoreReader, project: string): RefreshStep {
   return {
     surface: mergeFactsSurface(project),
-    async prepare(cut, signal, { db }): Promise<WriteGeneration> {
+    async prepare(cut, signal, { db, generation }): Promise<WriteGeneration> {
+      const members = generationMembers(generation);
       const ids = db
         .query<{ id: string }, []>(
-          "SELECT DISTINCT experiment_id AS id FROM experiment_memberships ORDER BY id"
+          `SELECT DISTINCT experiment_id AS id FROM (${members}) ORDER BY id`
         )
         .all()
-        .flatMap(({ id }) => experimentIdOf(db, id).experimentId ?? []);
+        .flatMap(({ id }) => experimentIdOf(db, id, members).experimentId ?? []);
       const pieces = [...scopedHourPieces(cut.from, cut.to)];
       const reads = ids.flatMap((experimentId) =>
         pieces.map((piece) => ({ experimentId, ...piece }))

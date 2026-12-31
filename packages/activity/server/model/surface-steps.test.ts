@@ -1,8 +1,14 @@
 import type { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { writerSetup, writerStores } from "../index";
+import type { StoreReader } from "../sources/store";
 import { refreshRetryDelaysMs, StoreResponseError, surfaceRetryDelaysMs } from "../sources/store";
 import type { Sources } from "../sources/types";
+import { loadSurfaceModules } from "../surface-modules";
+import { gradesSurfaceOf } from "../surfaces/experiment/grades";
+import { mergeFactsSurface } from "../surfaces/experiment/merges";
+import { recordSurface } from "../surfaces/experiment/record";
+import { withSettings } from "../surfaces/experiment/settings.fixture";
 import {
   type Generation,
   openModel,
@@ -11,6 +17,7 @@ import {
   surfaceStepBudgetMs,
   type TimeRange,
 } from "./index";
+import { prepareSurfaces, surfaceGenerationRead } from "./surface-steps";
 
 const day = 86_400_000;
 const signal = () => new AbortController().signal;
@@ -227,6 +234,78 @@ test("surfaces prepare at the same time, read only, with their own last preparat
     errors.mockRestore();
     model.close();
   }
+});
+
+// Fails if a surface that needs no store replica starts again from an empty checkpoint when the
+// replica check cannot vouch for its stored read, or if one such step, first or last, spares its
+// whole surface.
+test("only a surface whose every step needs no store replica keeps its checkpoint when its stored read is unverified", async () => {
+  const model = openModel(":memory:", migrations);
+  const errors = quiet();
+  try {
+    // No replica check ran here, so no stored read below is verified on the replica.
+    const first = await model.refresh(source(), cut(1), signal(), [
+      step("a"),
+      step("b"),
+      step("c"),
+      step("d"),
+    ]);
+    const seen: Record<string, { last: string | null; reset: boolean | undefined }[]> = {};
+    const watch = (surface: string, needsStoreReplica?: false): RefreshStep => ({
+      surface,
+      ...(needsStoreReplica === false && { needsStoreReplica }),
+      async prepare(_cut, _signal, { last, resetCheckpoint }) {
+        seen[surface] = [
+          ...(seen[surface] ?? []),
+          { last: last?.generation ?? null, reset: resetCheckpoint },
+        ];
+        return () => undefined;
+      },
+    });
+    await prepareSurfaces(
+      model.db,
+      surfaceGenerationRead(model.db, "experiment_memberships"),
+      [watch("a", false), watch("b"), watch("c", false), watch("c"), watch("d"), watch("d", false)],
+      { ...cut(2), previous: null },
+      signal(),
+      5_000,
+      new Set()
+    );
+    expect(seen).toEqual({
+      a: [{ last: first.id, reset: false }],
+      b: [{ last: null, reset: true }],
+      c: [
+        { last: null, reset: true },
+        { last: null, reset: true },
+      ],
+      d: [
+        { last: null, reset: true },
+        { last: null, reset: true },
+      ],
+    });
+  } finally {
+    errors.mockRestore();
+    model.close();
+  }
+});
+
+// No program can tell whether a surface's data comes from neither the store nor the core's store
+// data, so this pins the reviewed answer: a surface that opts out of the replica rules changes it.
+test("of every registered surface, only the Experiment record opts out of the store's replica rules", async () => {
+  const store: StoreReader = async function* <T>(): AsyncIterable<T> {};
+  const project = "fixture-project";
+  // Building the steps reads only these settings: the change-effect surface's path, where no file
+  // is opened, and the project that the merge-fact and grade steps are built for.
+  const modules = await loadSurfaceModules();
+  const steps = withSettings(
+    { ACTIVITY_DB_PATH: "fixture-data/activity.sqlite", ACTIVITY_EXPERIMENT_PROJECT: project },
+    () => modules.flatMap((surface) => surface.refresh?.(store) ?? [])
+  );
+  expect(steps.map(({ surface }) => surface)).toEqual(
+    expect.arrayContaining([mergeFactsSurface(project), gradesSurfaceOf(project)])
+  );
+  const optedOut = steps.filter((step) => step.needsStoreReplica === false);
+  expect(optedOut.map(({ surface }) => surface)).toEqual([recordSurface]);
 });
 
 test("a step that needs three refreshes fills three days in order, and a failure in the second keeps the first", async () => {

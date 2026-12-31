@@ -1,0 +1,1261 @@
+{
+  "about": "Synthetic MLflow answers and expected experiment records shared by Activity and Dispatch.",
+  "answers": {
+    "experiment": "Return an active MLflow experiment for the lookup by name.",
+    "search": "Use the case search answer or HTTP status for runs/search.",
+    "history": "For each metric, serve the listed pages in order through next_page_token. An unlisted metric returns an empty answer."
+  },
+  "expected": {
+    "record": "Match the record members and readings. A reason of * means a nonempty reason.",
+    "version": "Match the newest reading time in the window, or null if the record is unknown.",
+    "numbers": "Compare values as numbers, and reading times and versions as UTC instants."
+  },
+  "experiment": "larkspur-sweep",
+  "label": "experiment:larkspur-sweep",
+  "from": "2032-04-17T08:12:19.047Z",
+  "to": "2032-04-17T09:53:41.634Z",
+  "cases": [
+    {
+      "name": "readings-in-window",
+      "says": "Keep the reading at from and omit the one at to. Equal duplicate points collapse and absent values stay absent.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965800630522,
+                "step": 14
+              },
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965802339047,
+                "step": 23
+              },
+              {
+                "key": "checked.points",
+                "value": 15,
+                "timestamp": 1965803916281,
+                "step": 51
+              },
+              {
+                "key": "checked.points",
+                "value": 36,
+                "timestamp": 1965806824916,
+                "step": 87
+              },
+              {
+                "key": "checked.points",
+                "value": 41,
+                "timestamp": 1965808421634,
+                "step": 103
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 53,
+                "timestamp": 1965800630522,
+                "step": 14
+              },
+              {
+                "key": "total.points",
+                "value": 53,
+                "timestamp": 1965802339047,
+                "step": 23
+              },
+              {
+                "key": "total.points",
+                "value": 53,
+                "timestamp": 1965803916281,
+                "step": 51
+              },
+              {
+                "key": "total.points",
+                "value": 53,
+                "timestamp": 1965803916281,
+                "step": 51
+              },
+              {
+                "key": "total.points",
+                "value": 53,
+                "timestamp": 1965806824916,
+                "step": 87
+              },
+              {
+                "key": "total.points",
+                "value": 53,
+                "timestamp": 1965808421634,
+                "step": 103
+              }
+            ]
+          }
+        ],
+        "checked.built.functions": [
+          {
+            "metrics": [
+              {
+                "key": "checked.built.functions",
+                "value": 19,
+                "timestamp": 1965800630522,
+                "step": 14
+              },
+              {
+                "key": "checked.built.functions",
+                "value": 76,
+                "timestamp": 1965803916281,
+                "step": 51
+              }
+            ]
+          }
+        ],
+        "checked.built.proofs": [
+          {
+            "metrics": [
+              {
+                "key": "checked.built.proofs",
+                "value": 11,
+                "timestamp": 1965800630522,
+                "step": 14
+              },
+              {
+                "key": "checked.built.proofs",
+                "value": 63,
+                "timestamp": 1965803916281,
+                "step": 51
+              },
+              {
+                "key": "checked.built.proofs",
+                "value": 94,
+                "timestamp": 1965806824916,
+                "step": 87
+              }
+            ]
+          }
+        ],
+        "checked.built.links": [
+          {
+            "metrics": [
+              {
+                "key": "checked.built.links",
+                "value": 17,
+                "timestamp": 1965800630522,
+                "step": 14
+              },
+              {
+                "key": "checked.built.links",
+                "value": 71,
+                "timestamp": 1965803916281,
+                "step": 51
+              }
+            ]
+          }
+        ],
+        "total.functions": [
+          {
+            "metrics": [
+              {
+                "key": "total.functions",
+                "value": 293,
+                "timestamp": 1965800630522,
+                "step": 14
+              },
+              {
+                "key": "total.functions",
+                "value": 307,
+                "timestamp": 1965803916281,
+                "step": 51
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [
+          {
+            "at": "2032-04-17T08:12:19.047Z",
+            "step": 23,
+            "values": {
+              "checked.points": 0,
+              "total.points": 53
+            }
+          },
+          {
+            "at": "2032-04-17T08:38:36.281Z",
+            "step": 51,
+            "values": {
+              "checked.points": 15,
+              "total.points": 53,
+              "checked.built.functions": 76,
+              "checked.built.proofs": 63,
+              "checked.built.links": 71,
+              "total.functions": 307
+            }
+          },
+          {
+            "at": "2032-04-17T09:27:04.916Z",
+            "step": 87,
+            "values": {
+              "checked.points": 36,
+              "total.points": 53,
+              "checked.built.proofs": 94
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:27:04.916Z"
+    },
+    {
+      "name": "two-steps-at-one-time",
+      "says": "Two steps at the same instant remain separate and sort by step.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 26,
+                "timestamp": 1965804848154,
+                "step": 45
+              },
+              {
+                "key": "checked.points",
+                "value": 13,
+                "timestamp": 1965804848154,
+                "step": 32
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 57,
+                "timestamp": 1965804848154,
+                "step": 45
+              },
+              {
+                "key": "total.points",
+                "value": 49,
+                "timestamp": 1965804848154,
+                "step": 32
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [
+          {
+            "at": "2032-04-17T08:54:08.154Z",
+            "step": 32,
+            "values": {
+              "checked.points": 13,
+              "total.points": 49
+            }
+          },
+          {
+            "at": "2032-04-17T08:54:08.154Z",
+            "step": 45,
+            "values": {
+              "checked.points": 26,
+              "total.points": 57
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T08:54:08.154Z"
+    },
+    {
+      "name": "paged-history",
+      "says": "Read the continuation token and join both pages with the other metric history.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 67,
+                "timestamp": 1965803279702,
+                "step": 28
+              },
+              {
+                "key": "total.points",
+                "value": 79,
+                "timestamp": 1965805511363,
+                "step": 62
+              }
+            ]
+          }
+        ],
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 21,
+                "timestamp": 1965803279702,
+                "step": 28
+              }
+            ],
+            "next_page_token": "larkspur-more"
+          },
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 44,
+                "timestamp": 1965805511363,
+                "step": 62
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [
+          {
+            "at": "2032-04-17T08:27:59.702Z",
+            "step": 28,
+            "values": {
+              "checked.points": 21,
+              "total.points": 67
+            }
+          },
+          {
+            "at": "2032-04-17T09:05:11.363Z",
+            "step": 62,
+            "values": {
+              "checked.points": 44,
+              "total.points": 79
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:05:11.363Z"
+    },
+    {
+      "name": "no-run",
+      "says": "An empty search leaves the run and version unknown.",
+      "search": {
+        "answer": {}
+      },
+      "history": {},
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": null,
+        "run_name": null,
+        "repository": null,
+        "readings": [],
+        "reason": "*"
+      },
+      "version": null
+    },
+    {
+      "name": "two-runs",
+      "says": "An ambiguous search leaves the run unknown even when readings are available.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            },
+            {
+              "info": {
+                "run_id": "f1c49d7eb82341569734ab052ac8dbe6",
+                "run_name": "Larkspur comparison",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965798699846,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965803916281,
+                "step": 58
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 83,
+                "timestamp": 1965803916281,
+                "step": 58
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": null,
+        "run_name": null,
+        "repository": null,
+        "readings": [],
+        "reason": "*"
+      },
+      "version": null
+    },
+    {
+      "name": "no-reading-in-window",
+      "says": "An earlier reading leaves the window unknown while the record names the run.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965800630522,
+                "step": 16
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 91,
+                "timestamp": 1965800630522,
+                "step": 16
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [],
+        "reason": "*"
+      },
+      "version": null
+    },
+    {
+      "name": "conflict-outside-window",
+      "says": "Different values of one point before the window invalidate the record even with a good reading inside.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965800630522,
+                "step": 24
+              },
+              {
+                "key": "checked.points",
+                "value": 12,
+                "timestamp": 1965800630522,
+                "step": 24
+              },
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965803916281,
+                "step": 69
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 89,
+                "timestamp": 1965803916281,
+                "step": 69
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [],
+        "reason": "*"
+      },
+      "version": null
+    },
+    {
+      "name": "refused",
+      "says": "A refused search returns a reason and no run.",
+      "search": {
+        "status": 403
+      },
+      "history": {},
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": null,
+        "run_name": null,
+        "repository": null,
+        "readings": [],
+        "reason": "*"
+      },
+      "version": null
+    },
+    {
+      "name": "repository-with-git-suffix",
+      "says": "Trim the Git suffix from the repository tag.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab.git"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965807470287,
+                "step": 73
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 97,
+                "timestamp": 1965807470287,
+                "step": 73
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [
+          {
+            "at": "2032-04-17T09:37:50.287Z",
+            "step": 73,
+            "values": {
+              "checked.points": 0,
+              "total.points": 97
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:37:50.287Z"
+    },
+    {
+      "name": "repository-with-slash",
+      "says": "Trim the trailing slash from the repository tag.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab/"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965807470287,
+                "step": 78
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 109,
+                "timestamp": 1965807470287,
+                "step": 78
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [
+          {
+            "at": "2032-04-17T09:37:50.287Z",
+            "step": 78,
+            "values": {
+              "checked.points": 0,
+              "total.points": 109
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:37:50.287Z"
+    },
+    {
+      "name": "repository-not-https",
+      "says": "Keep the readings and leave the repository unknown for a non-HTTPS tag.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "http://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965807470287,
+                "step": 82
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 113,
+                "timestamp": 1965807470287,
+                "step": 82
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": null,
+        "readings": [
+          {
+            "at": "2032-04-17T09:37:50.287Z",
+            "step": 82,
+            "values": {
+              "checked.points": 0,
+              "total.points": 113
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:37:50.287Z"
+    },
+    {
+      "name": "no-repository-tag",
+      "says": "Keep the readings when the run has no repository tag.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": 0,
+                "timestamp": 1965807470287,
+                "step": 91
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 127,
+                "timestamp": 1965807470287,
+                "step": 91
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": null,
+        "readings": [
+          {
+            "at": "2032-04-17T09:37:50.287Z",
+            "step": 91,
+            "values": {
+              "checked.points": 0,
+              "total.points": 127
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:37:50.287Z"
+    },
+    {
+      "name": "nonfinite-outside-window",
+      "says": "A nonfinite point before the window makes the whole record unknown.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur baseline",
+                "experiment_id": "68241",
+                "status": "FINISHED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "checked.points": [
+          {
+            "metrics": [
+              {
+                "key": "checked.points",
+                "value": "NaN",
+                "timestamp": 1965800630522,
+                "step": 31
+              },
+              {
+                "key": "checked.points",
+                "value": 34,
+                "timestamp": 1965806824916,
+                "step": 84
+              }
+            ]
+          }
+        ],
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 135,
+                "timestamp": 1965806824916,
+                "step": 84
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur baseline",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [],
+        "reason": "*"
+      },
+      "version": null
+    },
+    {
+      "name": "failed-run-with-ungraded-readings",
+      "says": "A failed run in active search keeps its measured totals and has no invented grades.",
+      "search": {
+        "answer": {
+          "runs": [
+            {
+              "info": {
+                "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+                "run_name": "Larkspur interrupted",
+                "experiment_id": "68241",
+                "status": "FAILED",
+                "start_time": 1965796268294,
+                "lifecycle_stage": "active"
+              },
+              "data": {
+                "tags": [
+                  {
+                    "key": "experiment.id",
+                    "value": "larkspur-sweep"
+                  },
+                  {
+                    "key": "experiment.repo",
+                    "value": "https://github.com/fixture-seabirds/counter-lab"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      "history": {
+        "total.points": [
+          {
+            "metrics": [
+              {
+                "key": "total.points",
+                "value": 117,
+                "timestamp": 1965805333556,
+                "step": 64
+              }
+            ]
+          }
+        ],
+        "total.functions": [
+          {
+            "metrics": [
+              {
+                "key": "total.functions",
+                "value": 239,
+                "timestamp": 1965805333556,
+                "step": 64
+              }
+            ]
+          }
+        ]
+      },
+      "record": {
+        "metrics": [
+          "checked.points",
+          "total.points",
+          "checked.built.functions",
+          "checked.built.proofs",
+          "checked.built.links",
+          "total.functions"
+        ],
+        "run_id": "7631a5b249af4cbf8d01840957ce6f21",
+        "run_name": "Larkspur interrupted",
+        "repository": "fixture-seabirds/counter-lab",
+        "readings": [
+          {
+            "at": "2032-04-17T09:02:13.556Z",
+            "step": 64,
+            "values": {
+              "total.points": 117,
+              "total.functions": 239
+            }
+          }
+        ],
+        "reason": null
+      },
+      "version": "2032-04-17T09:02:13.556Z"
+    }
+  ]
+}
