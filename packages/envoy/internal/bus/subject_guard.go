@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -164,15 +165,33 @@ func listedValue(ctx context.Context, api JetStreamAPI, stream, subject, writer 
 	}
 	reads := &subjectReads{api: api, stream: stream, subject: subject, left: leaderRequests}
 	stored, err := reads.once(ctx)
-	if !errors.Is(err, jetstream.ErrMsgNotFound) {
+	if !LeaderReturnedNoMessage(err) {
 		return stored, err
 	}
 	stored, err = reads.once(ctx)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	if LeaderReturnedNoMessage(err) {
 		api.Unreadable.Inc(unreadableLabels(stream, writer)...)
 		return StreamValue{}, &UnreadableSubjectError{Stream: stream, Subject: subject}
 	}
 	return stored, err
+}
+
+const streamReadFailed = 10051
+
+// LeaderReturnedNoMessage reports whether err is how a stream's leader answers the read of a message
+// that it does not hold or cannot read: "no message found", nats.ErrKeyNotFound where the read was of
+// a bucket's key, or its store's error (500 with err_code 10051). Whether it holds the message is for
+// its list or its state to say.
+func LeaderReturnedNoMessage(err error) bool {
+	if errors.Is(err, nats.ErrMsgNotFound) || errors.Is(err, jetstream.ErrMsgNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
+		return true
+	}
+	var stored *nats.APIError
+	if errors.As(err, &stored) {
+		return stored.Code == http.StatusInternalServerError && stored.ErrorCode == streamReadFailed
+	}
+	var value *jetstream.APIError
+	return errors.As(err, &value) && value.Code == http.StatusInternalServerError && value.ErrorCode == streamReadFailed
 }
 
 const leaderRequests = 4

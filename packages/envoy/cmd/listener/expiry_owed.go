@@ -22,33 +22,34 @@ import (
 )
 
 func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	if frame.Refusal() != "" {
-		return true
-	}
-	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || m.expiryNeverTold(stored, frame, maxAge)
+	return copyrules.LaneMessageRefusal(frame.Subject(), stored.HeaderBlock) != "" || expiryNeverTold(stored, frame, maxAge) ||
+		judgeSource(m.cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason != ""
 }
 
-// expiryNeverTold reports whether no session is told when stored expires unread: a message on the listener's own lane,
-// a session's list, one whose sender gave it a shorter life than the stream does, and a CI copy that only refers to another
-// message.
-func (m *sessionRelays) expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	if frame.Refusal() != "" {
-		return true
-	}
-	if bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge) {
-		return true
-	}
-	canonical := m.cfg.repositoryRenames.CanonicalTopic(stored.Subject)
+// expiryNeverTold reports whether no session is told when stored expires unread: a message that the listener does not
+// admit, one on the listener's own lane, a session's list, and one whose sender gave it a shorter life than the stream
+// does.
+func expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
+	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge)
+}
+
+// expiryReceiptSubject is the subject of the receipt behind frame where frame is the reference of a CI copy, and empty
+// for any other message. The reference is also stored under a repository's former name, and the receipt under its current
+// name alone.
+func (m *sessionRelays) expiryReceiptSubject(frame copyrules.StoredFrame) string {
+	canonical := m.cfg.repositoryRenames.CanonicalTopic(frame.Subject())
 	if contracts.GitHubCICopyReferenceStreamSubject(canonical) == "" {
-		return false
+		return ""
 	}
 	envelope, err := roleframe.DecodeEnvelope(frame.Data())
 	if err != nil || envelope.Topic != frame.Subject() {
-		return false
+		return ""
 	}
 	envelope.Topic = canonical
-	_, reference := contracts.DecodeGitHubCICopyReference(canonical, envelope)
-	return reference
+	if _, reference := contracts.DecodeGitHubCICopyReference(canonical, envelope); !reference {
+		return ""
+	}
+	return contracts.GitHubCICopyReceiptSubject(canonical)
 }
 
 func (m *sessionRelays) expiryCandidate(sessionID, streamID string, stored bus.StoredMessage, frame copyrules.StoredFrame) session.ExpiryCandidate {
@@ -76,6 +77,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if m.expiryCheckedSkips(c.next, frame, c.stream.MaxAge) {
 		return true, nil
 	}
+	receipt := m.expiryReceiptSubject(frame)
 	recipients, err := m.expiryRecipients(c.walk.StreamID, c.next, frame)
 	if err != nil {
 		return false, err
@@ -84,7 +86,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 		return m.expiry.floors[recipient.record.SessionID].floor >= c.next.Sequence
 	}
 	reaches := func(recipient expiryRecipient) bool {
-		return expiryReachOf(recipient.record).takes(c.walk.StreamID, c.next)
+		return expiryReachOf(recipient.record).owes(c.walk.StreamID, c.next, receipt)
 	}
 	owe := func(owed []expiryRecipient) (bool, error) {
 		for i, recipient := range owed {
@@ -256,14 +258,31 @@ func (r expiryReach) takes(streamID string, stored bus.StoredMessage) bool {
 	return slices.ContainsFunc(filters, func(filter string) bool { return bus.SubjectContains(filter, stored.Subject) })
 }
 
+// owes is takes, except for the reference of a CI copy whose receipt, on the subject receipt, stands for it.
+func (r expiryReach) owes(streamID string, stored bus.StoredMessage, receipt string) bool {
+	return r.takes(streamID, stored) && !r.receiptStands(streamID, receipt, stored.Sequence)
+}
+
+// receiptStands reports whether the session takes the receipt, on the subject receipt, that the stream holds right behind
+// the CI copy's reference at sequence. A follow of the receipt that is newer than the reference does not count, since the
+// walk would not owe the session that receipt.
+func (r expiryReach) receiptStands(streamID, receipt string, sequence uint64) bool {
+	return receipt != "" && r.takes(streamID, bus.StoredMessage{Subject: receipt, Sequence: sequence})
+}
+
 func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next session.ExpiryCandidate) error {
-	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
+	err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
 		if record.Expiry == nil {
 			record.Expiry = &session.KnownExpiry{StreamID: next.StreamID}
 		}
 		record.Expiry.Pass(next)
 		return nil
-	}); err != nil {
+	})
+	if bus.LeaderReturnedNoMessage(err) {
+		m.logSkippedRecord(sessionID, err)
+		return nil
+	}
+	if err != nil {
 		return fmt.Errorf("record that %s is owed the message at %d: %w", sessionID, next.Sequence, err)
 	}
 	return nil
@@ -272,11 +291,15 @@ func (m *sessionRelays) recordOwed(ctx context.Context, sessionID string, next s
 func (m *sessionRelays) updateExpiry(ctx context.Context, sessionID string, change func(record *session.KnownSession, revision uint64) error) error {
 	err := m.cfg.known.UpdateExpiry(ctx, sessionID, change)
 	if errors.Is(err, kvchunk.ErrDamaged) {
-		m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
-			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		m.logSkippedRecord(sessionID, err)
 		return nil
 	}
 	return err
+}
+
+func (m *sessionRelays) logSkippedRecord(sessionID string, err error) {
+	m.logger.Warn("the expiry walk skipped a known-session record it cannot read",
+		slog.String("session_id", sessionID), slog.String("error", err.Error()))
 }
 
 func (m *sessionRelays) reconcileRunning(ctx context.Context, streamID string, term expiryTerm) error {

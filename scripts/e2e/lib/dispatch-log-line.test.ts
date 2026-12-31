@@ -107,19 +107,10 @@ describe("dispatchLogLine, for a reader of another build's lines too", () => {
       expect(dispatchLogLine(line), line).toBeUndefined();
     }
   });
-});
-
-describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
-  test("reads every line of each form as dispatchLogLine reads it", () => {
-    for (const line of [...text, ...slogJson, ...cloud]) {
-      expect(dispatchJsonLogLine(line), line).toBeDefined();
-      expect(dispatchJsonLogLine(line), line).toEqual(dispatchLogLine(line));
-    }
-  });
 
   test("reads one line alike in each form, slog's WARN as WARNING", () => {
-    const [results, , signIn] = slogJson.map(dispatchJsonLogLine);
-    const textResults = dispatchJsonLogLine(
+    const [results, , signIn] = slogJson.map(dispatchLogLine);
+    const textResults = dispatchLogLine(
       text.find((line) => line.includes("route=/api/v1/issues/{key}/results")) ?? ""
     );
     expect(results).toEqual({
@@ -139,16 +130,34 @@ describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
     expect(textResults?.fields).toMatchObject({ bytes: "47", status: "404" });
     const cloudSignIn = cloud.find((line) => line.includes("dev sign-in"));
     expect(signIn?.severity).toBe("WARNING");
-    expect(signIn).toEqual(dispatchJsonLogLine(cloudSignIn ?? ""));
+    expect(signIn).toEqual(dispatchLogLine(cloudSignIn ?? ""));
+  });
+});
+
+describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
+  test("reads each line of the Cloud form as dispatchLogLine reads it", () => {
+    for (const line of cloud) {
+      expect(dispatchJsonLogLine(line), line).toBeDefined();
+      expect(dispatchJsonLogLine(line), line).toEqual(dispatchLogLine(line));
+    }
   });
 
-  test("reads the stop line of each form as dispatch-live-stop's routeStopLines and logLines read it", () => {
-    const stops = [...cloud, stopText].filter(
+  test("reads no line of slog's text or of slog's JSON", () => {
+    for (const line of [...text, stopText, ...slogJson]) {
+      expect(dispatchJsonLogLine(line), line).toBeUndefined();
+    }
+  });
+
+  test("reads the stop line as dispatch-live-stop's routeStopLines and logLines read it, and dispatchLogLine an older build's", () => {
+    const stops = cloud.filter(
       (line) => dispatchJsonLogLine(line)?.message === "dispatch: agent stop"
     );
-    expect(stops).toHaveLength(2);
-    for (const line of stops) {
-      const stop = dispatchJsonLogLine(line);
+    expect(stops).toHaveLength(1);
+    for (const [line, read] of [
+      [stops[0] ?? "", dispatchJsonLogLine],
+      [stopText, dispatchLogLine],
+    ] as const) {
+      const stop = read(line);
       expect(stop?.severity, line).toBe("INFO");
       expect(stop?.fields, line).toMatchObject({
         acting_session: "",
@@ -166,7 +175,7 @@ describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
       ).toEqual([0, 0, 1]);
       expect(stop?.fields.record_error, line).toBeUndefined();
     }
-    expect(dispatchJsonLogLine(stopText)?.fields.withdrawn_recorded).toBe("0");
+    expect(dispatchLogLine(stopText)?.fields.withdrawn_recorded).toBe("0");
   });
 });
 
@@ -216,12 +225,15 @@ describe("packages/dispatch's copy of the reader", () => {
       expect(logFields(line), line).toEqual(asFields(dispatchLogLine(line)));
       expect(jsonLogFields(line), line).toEqual(asFields(dispatchJsonLogLine(line)));
     }
-    expect(jsonLogFields(quoted)).toEqual({
+    expect(logFields(quoted)).toEqual({
       message: 'a "quoted" word msg=other path=/inside',
       path: "/x path=/nested msg=ignored",
       severity: "WARNING",
       time: "2026-12-18T17:51:17Z",
     });
+    for (const line of [...text, ...slogJson, quoted]) {
+      expect(jsonLogFields(line), line).toBeUndefined();
+    }
     for (const line of nearMisses) {
       expect(dispatchLogLine(line), line).toBeUndefined();
       expect(dispatchJsonLogLine(line), line).toBeUndefined();
@@ -319,6 +331,12 @@ describe("dispatchLogLineRefusal", () => {
     '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","status":404',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":500,"err":"broken',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":409',
+    ':39.834Z","severity":"ERROR","message":"dispatch: stream write failed","err":"broken pipe"}',
+    ':39.834Z","severity":"WARNING","message":"dispatch: agent disconnected","session":"s1"}',
+    '","message":"dispatch: request","route":"/api/v1/issues","status":503}',
+    '  ✓  1 [chromium] › e2e/doc-li{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR","message":"dispatch: stream write failed"}',
+    '{"time":"2026-12-18T23:58:39.834Z","severity":"INtime=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed"',
+    'level=ERROR msg="x{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":200}',
   ];
 
   const nonLogAndBenignMalformed = [
@@ -339,7 +357,10 @@ describe("dispatchLogLineRefusal", () => {
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: listening',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: dev sign-in',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":302',
+    '{"severity":"INFO","message":"dispatch: request","user_agent":"probe status=500 level=ERROR","status":200',
     '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"saw \\"severity\\":\\"ERROR\\" \\"status\\":500',
+    ':39.834Z","severity":"INFO","message":"dispatch: request","route":"/healthz","status":200}',
+    'pane wrote {\\"severity\\":\\"ERROR\\",\\"message\\":\\"dispatch: stream write failed\\",\\"status\\":500}',
   ];
 
   test("flags valid refusal lines and accepts valid non-refusal lines in all three forms", () => {

@@ -21,7 +21,7 @@ A wrong value ends the start and names the setting.
 | Setting | Default | Rule |
 | --- | --- | --- |
 | `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs. One that holds a credential is refused, since the NATS client would sign both logins in with it. |
-| `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least a minute before it ends. |
+| `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least four minutes before it ends. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
 
 ## The two logins
@@ -42,7 +42,8 @@ So bring the auth service to the new release first, and then add the entries.
 To go back, stop the read service and take both entries out before the auth service goes back.
 
 The hub ends each login after at most 10 minutes, and earlier where the token ends.
-So the replica renews both together, at a random moment 4 to 6 minutes before that end:
+The auth service draws the length anew for each login, down to 70 percent of that, and does not tell the replica: the hub can end a login after 7 minutes.
+So the replica renews both together, at a random moment 6 to 8 minutes before the latest end, which is before the earliest one too:
 
 1. Two new connections sign in with the token that the file holds then, and the server confirms the new subscription.
 2. From then on the new pair counts. The old one takes heartbeats for 1 more second, since the other servers of a cluster hear of the new subscription a moment later.
@@ -51,6 +52,9 @@ So the replica renews both together, at a random moment 4 to 6 minutes before th
 So no heartbeat is lost.
 While the token in the file would not outlast the login that stands, the replica looks again every 5 seconds.
 A renewal that does not get in within 10 seconds is tried again after 5, and the log says so once, with the reason.
+Where the token had 10 minutes or more left at the sign-in, at least 3 minutes are left for further tries, however short the login was drawn.
+With less left, the renewal waits for the next token. If that one comes at least four minutes before the old one ends, at least 1 minute is left.
+The end that the log names is the latest one.
 If none gets in before the end, the hub cuts the old login and it signs in again by itself, with a gap of usually less than a second.
 
 ## Who takes a heartbeat

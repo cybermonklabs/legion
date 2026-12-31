@@ -13,7 +13,7 @@ The [access log page](/legion/dispatch/server/access-log/#access-writer) says wh
 Its fixed outcome series start at zero and restart with the process.
 It includes GitHub receipt records, so a lost diagnostic can also make a native-cost interval incomplete.
 A search coverage report enters its queue in one write, so all its lines count as one.
-The GitHub rate reading and the event log write to standard error by themselves, so neither count holds their lines.
+The event log writes to standard error by itself, so neither count holds its lines.
 
 ### Combining replicas
 
