@@ -2372,70 +2372,81 @@ or nothing; any other value refuses the start.
 
 The broker leaves ordinary Linux grade admission and reads unavailable by default.
 Set `BROKER_ORDINARY_GRADE_CONFIG_FILE` to a private JSON file on each broker replica.
-The file names these deployment values.
+The file names these deployment values, and no other field: the broker refuses a file with any other field.
 
 | Field | Value |
 | --- | --- |
 | `writer` | The read workload's exact `service`, `issuer` URL and `subject`. Register the service and Kubernetes account in `BROKER_SERVICES`. |
-| `github_installation_id`, `github_owner` | The positive numerical GitHub App installation ID and its lowercase repository owner. |
-| `github_app_secret` | The broker-private stored secret name without `BROKER_SECRETS_PREFIX`. Set its type to `github-app` or `github-app-kms` and leave its `owner` and `tier` tags absent. For Cloud Key Management Service signing, bind the same name in `BROKER_KMS_APP_SECRETS`. |
+| `github_installation_id`, `github_owner` | The positive numerical ID of the broker's own GitHub App installation and its lowercase repository owner. |
+| `github_app_secret` | The agent secret name of that App, as a session asks for a secret: uppercase, such as `LINUX_ORDINARY_GRADE_APP`, or dotted. The store holds it under `BROKER_SECRETS_PREFIX` and the name's slug (`linux-ordinary-grade-app`). Set its type to `github-app` or `github-app-kms` and leave its `owner` and `tier` tags absent. For Cloud Key Management Service signing, bind the same name in `BROKER_KMS_APP_SECRETS`. |
 | `protected_workflow`, `protected_workflow_ref` | The approved `owner/repository/.github/workflows/file.yml` and its full `refs/tags/…` ref. |
-| `maker_repository_id`, `maker_workflow_id` | The positive GitHub IDs of the dedicated repository maker's repository and workflow. |
-| `evidence_bucket`, `clearance_bucket` | The names of two distinct private Google Cloud Storage buckets. |
-| `clearance_issuers`, `download_hosts` | Lists of approved clearance issuer names and exact GitHub Actions storage hostnames. Each list has 1 to 32 distinct entries. |
+| `publication_bucket` | The Cloud Storage bucket of the protected publication's retained results, which every roster row names. |
 
-Give the broker's Google Application Default Credentials permission to read the objects in these buckets.
-Give only the deployment's independent, trusted producers permission to write evidence.
-The clearance bucket's trusted writers attest the approved issuer in the object's `issuer` metadata.
-They create each clearance once under its operation key and give installers and the read workload no access to write it.
-The broker reads the generation and metageneration with the issuer metadata and requires both to match when it reads the body's `Issuer`.
+For example:
+
+```json
+{
+  "writer": {"service": "linux-grade-writer", "issuer": "https://issuer.example", "subject": "system:serviceaccount:example:grade-writer"},
+  "github_installation_id": 171974194,
+  "github_owner": "theorem-labs",
+  "github_app_secret": "LINUX_ORDINARY_GRADE_APP",
+  "protected_workflow": "theorem-labs/grader/.github/workflows/grade.yml",
+  "protected_workflow_ref": "refs/tags/reviewed",
+  "publication_bucket": "example-grade-copies"
+}
+```
+
 Keep the App secret under administrator write control and grant its installation Actions, Contents and Metadata read.
-The broker mints for one numerical repository at a time.
-When the first scheduled observation needs a quota window, the broker reads GitHub's authenticated core rate limit and seeds its PostgreSQL allowance.
+The broker reads every fact it needs from GitHub through that installation, with a token it mints for one numerical repository at a time, or from its own PostgreSQL records and this file.
+It reads no Cloud Storage object and needs no Google credential for ordinary grades.
+Its App secret is the broker's own credential, which the policy never serves to a session.
+`broker_unservable_secrets` leaves it out, so its missing `owner` tag does not page.
+The policy load still logs `agent secret policy refused` for it once at start.
 
-The broker reads the following exact keys from the evidence bucket.
-`base64url` here uses the URL-safe alphabet with no padding.
-The JSON records use the field names of the broker's typed evidence structures.
+**Admission.** `POST /v1/linux/ordinary/installs` takes the installer's authenticated request.
+The request is the authority for the operation: no clearance, lock, maker or launch record is read.
+The broker checks the installer's scope (any caller but the writer, for a repository of `github_owner`) and then reads, per admission:
 
-| Key | Record |
-| --- | --- |
-| `scopes/v1/<run UUID>.json` | `identity`, up to 32 `producers` (each with `Kind`, `Issuer`, `Subject` and `SessionID`), `expires_at`, and `excluded`. The broker reads the current scope before admitting an install or serving its evidence. |
-| `maker-runs/v1/<repository ID>/<workflow ID>/<run ID>.json` | `InstallMakerRun` from the protected maker and its completed result. |
-| `launches/v1/<maker request ID>.json` | The current `InstallLaunch` as `record` and its `expires_at`. |
-| `migration-locks/v1/<mode>/<run UUID>/<operation ID>.json` | The current `InstallMigrationLock` as `record` and its `expires_at`, including the owner authorization for an owner migration. |
-| `events/v1/<repository ID>/<activity ID>.json` | `InstallEvent` from independently verified GitHub activity, including the authenticated actor or maker deploy key. |
-| `callers/v1/<repository ID>/<base64url ref>/<revision>/<base64url path>.json` | `InstallCaller` from the exact revision and its independently resolved release, grader and image pins. |
-| `observations/v1/<admission ID>.json` | `admission_id`, the exact admitted `install`, `cutoff`, base64 `inventory`, and `caller_blobs` keyed by revision. A retained-publication observation also supplies `publication_bucket` and `publication_layout`. |
-| `runs/v1/<admission ID>/<base64url start>/<base64url end>.json` | `admission_id`, `start`, `end`, `hints`, and an optional `missing_activity_id` for exact GitHub discovery. |
+- the ref's activity, `GET /repos/{owner}/{repo}/activity?ref=…&per_page=100`, at most three pages through the answer's next link, for the request's activity ID with the same `before`, `after` and `timestamp`, of type `branch_creation` for a dedicated launch and `push` for a migration;
+- the caller file at the pushed commit, `GET /repos/{owner}/{repo}/contents/{caller path}?ref={after}`, whose path and blob must be the request's;
+- the caller workflow's ID, `GET /repos/{owner}/{repo}/actions/workflows/{file}`, at the same path.
 
-The authenticated roster returns `publication_bucket` and `publication_layout` when the observation configures a retained result.
-Grant the writer `storage.objects.get` on the exact result prefixes.
-The writer can use a retained copy after the live archive expires when its journal already records the copy's verified generation and digest.
+That is three to five GitHub requests per admission. They take no lease of the durable budget below, as the rate reading does not, and the budget takes them into account at the next rate reading a forward returns.
+The store admits at most one operation of a run at a time: it locks the run's binding row, answers an exact replay of a stored operation with the stored admission, refuses the same operation with other facts, and admits a new operation only when its push is strictly later than every stored admission of the run.
+An equal or earlier push is `403 install_unverified`.
 
-For scheduled imports, include the most recent eligible completed grading job in `pending_grade`.
-It carries the numeric `run_id`, `job_id`, and `producer_attempt`, the `push` commit, and the `completed_at` timestamp in UTC.
-Use a push whose verified caller blob matches the admission and a completion time between the admitted push and the observation cutoff.
-Set `pending_grade_checked` to `true` when the trusted source checked the observation and found no pending job.
-The broker selects the oldest pending jobs that fit the roster limits and reports the oldest deferred job when a limit excludes it.
-The roster flags unreadable or expired scope, a missing or invalid observation (including invalid retained-copy settings), an observation that neither names a pending job nor sets `pending_grade_checked`, and a ticket the forwarding check denies.
-It keeps the other verified admissions eligible.
-Set `excluded` in a scope to retire its admission without an unavailable-evidence signal.
-An admission of another installation, or a scope for another install identity, one that does not list the producer, or one with more than 32 producers, also skips the admission without the signal.
-The writer acknowledges the exact producer after it commits the journal decision and tracking publication, with activation where required.
-An acknowledgement removes that job from the import queue.
-The admission stays eligible for ordinary observations of newer activity.
+**Roster.** `GET /v1/linux/ordinary/installs` lists each current admission in scope with an observation ticket.
+An admission is current while it is the latest of its run and not retired.
+A store read with no current admission is a verified empty population: `200` with `"rows": []` and `pending_evidence_unavailable` false.
+The broker answers `503 population_unknown` only when it cannot read its own store.
+Every row of one roster has the same `cutoff`: the broker's clock at the start of the roster, in whole seconds.
+`caller_blobs` holds the installation push, the pending producer's commit, and the ref's current revision when the caller file exists there.
+The broker reads that tip for each listed row, `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, and the caller file at the tip when the tip is a revision it has not verified: one or two GitHub requests per row, each under a lease of the durable budget, as a forward is.
+When the budget refuses that lease, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
+`publication_bucket` is the configured bucket, and `publication_layout` is `shared-v1` for `theorem-labs/linux-manual` and `ordinary-v1` for any other repository.
 
-For the run object key, encode each timestamp in UTC using Go's `time.RFC3339Nano` format before applying `base64url`.
-Use the `Z` suffix and omit trailing zeros in a fractional second.
-Omit the fractional part when it is zero.
+`pending_grade` is the newest grading producer a broker observation verified for the admission and that has no import receipt.
+An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.
+A fresh admission has no `pending_grade` and is not an unavailable-evidence case.
+The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, its producer or scope failed the check, or the forwarding check denied its ticket.
+It keeps the other admissions eligible.
+The broker selects the oldest pending producers first, up to 1,000 rows, and reports the oldest deferred one when the limit excludes it.
+If the broker cannot establish a forwarding budget, it reports any known pending producer without an observation ticket and reads nothing from GitHub.
+If there is no known pending producer to report, it returns `503 install_unverified`.
 
-Use `clearance/v1/<run UUID>/<operation ID>.json` in the clearance bucket for `InstallClearance`.
-The installer and the read workload have separate authenticated identities.
-The broker verifies dedicated launches, pod migrations and owner migrations through these records.
-If the broker finds no verified scheduled installation, it returns `503 population_unknown`.
-A verified empty import queue can still return observation tickets.
-If the broker cannot establish a forwarding budget, it reports any known pending job without an observation ticket.
-If there is no known pending job to report, it returns `503 install_unverified`.
+**Runs.** The runs route has no feed besides GitHub: for an observation with a target activity, it records an empty feed and the activity as missing, so the observation discovers that activity's runs from GitHub itself.
+
+**Downloads.** A forwarded artifact or log read follows GitHub's redirect only to `https://productionresultssa<N>.blob.core.windows.net/actions-results/…` with a query, no port and no user, where `<N>` is one to three digits, GitHub's results storage accounts.
+
+**Import.** `POST …/observations/{observation}/import` records the writer's receipt after it commits the journal decision and tracking publication.
+The same receipt again is `204`.
+A receipt with another journal sequence, generation or digest for a producer that already has one is `409 import_conflict` and changes nothing.
+
+**Retirement.** `POST /v1/linux/ordinary/installs/{admission}/retire`, with no query and no body, retires a stored admission once its run has ended.
+Only the writer may call it.
+It answers `204` for a stored admission, also when it is already retired, and `403 install_unverified` for an unknown one.
+A retired admission is recorded in `ordinary_grade_install_retirements` and is never current again: it gets no roster row, ticket, resume, import or read.
+A newer admission of the same run is current and listed.
 
 ## Approval sign-in
 

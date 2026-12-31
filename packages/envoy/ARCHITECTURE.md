@@ -28,12 +28,12 @@ The three share one module, which pins their dependency versions, and one image;
   The measurement's query files, which read those lines, are in `docs/queries/`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
-  The ordinary Linux grade reader takes verified installation and cutoff evidence from scoped sources and keeps the upstream credential on the broker side.
-  It reserves each forwarded GitHub read and artifact download before sending it.
+  The ordinary Linux grade reader admits an installation from the installer's authenticated request and the exact GitHub facts it reads through the broker's own App installation, and keeps that App's credential on the broker side.
+  Its other evidence is its own PostgreSQL records: admissions, retirements, observations, the producers they verified, and the writer's import receipts.
+  It reserves each forwarded GitHub read, each roster tip read and each artifact download before sending it.
   It binds each read and continuation to the current installation and the durable observation.
   The broker mints the scoped credential before it reserves a forward.
   The initial quota check supplies the rate window before the broker can reserve a read.
-  Migration activation reads the exact recorded clearance again at the point of use.
 
 - `envoy-admin` reports session mail and asks the read service to give handled mail again.
   It reaches no store and changes no rights: the read service answers, and the hub's grant for the operator bounds what it may ask.
