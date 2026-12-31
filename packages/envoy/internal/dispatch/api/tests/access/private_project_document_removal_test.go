@@ -1,6 +1,5 @@
 //go:build testhooks
 
-// document to (withinSeenDocument): a caller who does not read a private project is answered for
 package access_test
 
 import (
@@ -8,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -48,17 +49,6 @@ func (c hiddenDocumentCase) Name() string {
 
 func shortDocumentID(id string) string {
 	return id[:32]
-}
-
-func tableRoute(t *testing.T, name string) core.ApiRouteForTest {
-	t.Helper()
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
-		if route.Method+" "+route.Pattern == name {
-			return route
-		}
-	}
-	t.Fatalf("the table holds no route %s", name)
-	return core.ApiRouteForTest{}
 }
 
 func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne(t *testing.T) {
@@ -163,7 +153,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 
 	compared := 0
 	for _, c := range cases {
-		route := tableRoute(t, c.route)
+		route := testserver.TableRoute(t, c.route)
 		for index, caller := range callers {
 			hiddenKey := keyOf(caller, route, "hidden-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
 			missingKey := keyOf(caller, route, "absent-"+strconv.Itoa(compared)+"-"+strconv.Itoa(index))
@@ -189,7 +179,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 		"GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/text", "DELETE /api/v1/artifacts/{id}", "DELETE /api/v2/artifacts/{id}",
 		"POST /api/v1/artifacts/{id}/restores", "POST /api/v2/artifacts/{id}/restores",
 	} {
-		route := tableRoute(t, name)
+		route := testserver.TableRoute(t, name)
 		for index, caller := range callers {
 			if caller.Anonymous {
 				continue
@@ -217,7 +207,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 			if differences := apitest.AnswerDifferences(short, answer, as); len(differences) > 0 {
 				t.Errorf("%s: %s; want the twin's own answer", named, strings.Join(differences, "; "))
 			}
-			if trace := privateTrace(short, rig.Private.Document); trace != "" {
+			if trace := privateTrace(short, rig.Private.Document, callerOf(t, rig, caller)); trace != "" {
 				t.Errorf("%s: the answer names the private project's document: %s", named, trace)
 			}
 		}
@@ -232,7 +222,7 @@ func TestARemovalRestoreOrTextReadOfAPrivateProjectsDocumentAnswersAsAMissingOne
 	}
 
 	for index, c := range cases {
-		route := tableRoute(t, c.route)
+		route := testserver.TableRoute(t, c.route)
 		answer := rig.Answer(owner, route.Method, c.Path(c.document), "", keyOf(owner, route, "owner-"+strconv.Itoa(index)))
 		if c.code.IsZero() {
 			if answer.Code != c.status {
@@ -259,19 +249,31 @@ func refusalFault(t *testing.T, route core.ApiRouteForTest, answer *httptest.Res
 	return ""
 }
 
-func privateTrace(answer *httptest.ResponseRecorder, hidden string) string {
+func privateTrace(answer *httptest.ResponseRecorder, hidden, own string) string {
 	var traces []string
 	for _, mark := range []string{hidden, apitest.PrivateTestProject} {
 		if strings.Contains(answer.Body.String(), mark) {
 			traces = append(traces, "the body holds "+mark)
 		}
 		for key, values := range answer.Header() {
+			if key == callerheadertest.Header && mark == apitest.PrivateTestProject && own != "" && slices.Equal(values, []string{own}) {
+				continue
+			}
 			if strings.Contains(strings.Join(values, ", "), mark) {
 				traces = append(traces, "the header "+key+" holds "+mark)
 			}
 		}
 	}
 	return strings.Join(traces, "; ")
+}
+
+func callerOf(t *testing.T, rig *testserver.PrivateDocumentRig, caller apitest.DocumentCaller) string {
+	t.Helper()
+	answer := rig.Answer(caller, http.MethodGet, "/api/v2/me", "", "")
+	if answer.Code != http.StatusOK {
+		return ""
+	}
+	return api.CallerHeaderValueForTest(apitest.DecodeBody[api.MeV2ForTest](t, answer))
 }
 
 func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *testing.T) {
@@ -309,7 +311,8 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 				t.Errorf("%s: the short id %s only a private %s carries %s; want the answer of a short id nothing carries",
 					named, kind.one, kind.name, strings.Join(differences, "; "))
 			}
-			if trace := privateTrace(short, alone); trace != "" {
+			own := callerOf(t, rig, caller)
+			if trace := privateTrace(short, alone, own); trace != "" {
 				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.one, kind.name, trace)
 			}
 			short = read(caller, kind.route+kind.two)
@@ -317,7 +320,7 @@ func TestAShortIDOfAPrivateProjectsItemNamesNothingToACallerWhoDoesNotReadIt(t *
 				t.Errorf("%s: the short id %s a private %s shares with a public one %s; want the public one's own answer",
 					named, kind.two, kind.name, strings.Join(differences, "; "))
 			}
-			if trace := privateTrace(short, shared); trace != "" {
+			if trace := privateTrace(short, shared, own); trace != "" {
 				t.Errorf("%s: the answer to the short id %s names the private project's %s: %s", named, kind.two, kind.name, trace)
 			}
 		}

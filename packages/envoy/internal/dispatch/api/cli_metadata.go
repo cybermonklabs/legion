@@ -176,7 +176,7 @@ func (inputs cliOperationInputs) bodyType(body core.RequestBodyForAPI, fixed []c
 	for _, value := range fixed {
 		if value.CLIInput == inputs.discriminator {
 			if name, ok := value.Value.(string); ok {
-				return reflect.TypeOf(body.Arms[name])
+				return body.Arms[name]
 			}
 			return nil
 		}

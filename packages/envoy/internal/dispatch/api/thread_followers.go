@@ -29,32 +29,26 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 	if !core.RequireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	sessionID, ok := core.FollowerPathSession(w, r, follow)
-	if !ok {
-		return
-	}
-	actor, ok := s.FollowerActor(w, r, sessionID)
+	sessionID, actor, ok := s.askRoutes().Follower(w, r, follow)
 	if !ok {
 		return
 	}
 
 	ctx := r.Context()
-	tx, err := s.Begin(ctx)
+	var comment model.Comment
+	var own core.Owner
+	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		if comment, err = s.LoadComment(ctx, tx, r.PathValue("id")); err != nil {
+			return err
+		}
+		own = core.OwnerOf(comment.IssueKey, comment.ArtifactID)
+		return s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil))
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(ctx)
-	comment, err := s.LoadComment(ctx, tx, r.PathValue("id"))
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	own := core.OwnerOf(comment.IssueKey, comment.ArtifactID)
-	if err := s.Deps.Events.LockOwners(ctx, tx, own.Event("", actor, nil)); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	root, askID, err := threadRootOf(ctx, tx, comment.ID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -83,11 +77,11 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, fo
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	eventType := "thread.follower_removed"
+	kind := model.ThreadFollowerRemoved
 	if follow {
-		eventType = "thread.follower_added"
+		kind = model.ThreadFollowerAdded
 	}
-	event, err := s.AppendEvent(ctx, tx, own.Event(eventType, actor, model.ThreadFollowerEventPayload{
+	event, err := s.AppendEvent(ctx, tx, kind.New(own.Event("", actor, nil), actor, model.ThreadFollowerEventPayload{
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err != nil {

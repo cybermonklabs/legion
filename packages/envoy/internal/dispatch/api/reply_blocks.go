@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -17,7 +18,7 @@ import (
 )
 
 func deferredRefusal(err error) (refusal, failure error) {
-	var refused *core.ApiError
+	var refused *apicode.Refused
 	if errors.As(err, &refused) {
 		return err, nil
 	}
@@ -39,13 +40,4 @@ func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
 		core.QueueReplyParentMessageLock(b, id)
 		return nil
 	})
-}
-
-func deleteEventReplyBlock(block *model.ReplyBlock) *model.ReplyBlock {
-	if block == nil {
-		return nil
-	}
-	carried := *block
-	carried.Text, carried.Quote, carried.Occurrence = "", nil, nil
-	return &carried
 }

@@ -151,7 +151,7 @@ func (r *legionAgentRegistry) reconnect(ctx context.Context, conn *nats.Conn) er
 func (r *legionAgentRegistry) serving(w http.ResponseWriter) (*legionagents.Store, bool) {
 	state := r.state.Load()
 	if state.store == nil {
-		writeJSONError(w, http.StatusServiceUnavailable, state.unavailable)
+		writeOutage(w, listenerwire.CodeLegionRegistryUnavailable, state.unavailable)
 		return nil, false
 	}
 	return state.store, true
@@ -246,6 +246,12 @@ func writeLegionAgentError(w http.ResponseWriter, err error) {
 	case status == http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", "1")
 		message = "envoy: the legion agent registry did not answer: " + message
+		code = listenerwire.CodeBusUnanswered
+		if bus.IsCASConflict(err) {
+			// The bucket answered: the record changed under each of the write's claims, and the
+			// write gave up after its last one (legionagents' claimAttempts).
+			code = listenerwire.CodeStoreConflict
+		}
 	}
 	var partial *legionagents.PartialWriteError
 	if errors.As(err, &partial) {

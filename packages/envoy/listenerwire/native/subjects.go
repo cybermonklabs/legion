@@ -11,6 +11,12 @@ import (
 
 const legionTokenAlphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
 
+// The subjects of an operator's two calls to the catch-up service.
+const (
+	CatchupOperatorReportSubject    = CatchupPrefix + "report.operator"
+	CatchupOperatorGiveAgainSubject = CatchupPrefix + "give_again.operator"
+)
+
 func ValidSubjectToken(token string) bool {
 	return token != "" && utf8.ValidString(token) && !strings.ContainsFunc(token, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
@@ -85,6 +91,10 @@ func underRole(prefix, project, role string) (string, error) {
 	return bounded(prefix + project + "." + role)
 }
 
+// RoleMailboxStream is the stream that holds the unread messages of every role, and MailboxStream
+// those of every session.
+const RoleMailboxStream = "ENVOY_ROLE_MAILBOXES"
+
 func RoleMailboxSubject(project, role string) (string, error) {
 	return underRole(RoleMailboxPrefix, project, role)
 }
@@ -152,7 +162,8 @@ func RoleCallSubject(verb, sid, ctx string) (string, error) {
 	return underContext(RoleServicePrefix+verb+".session.", sid, ctx)
 }
 
-// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads every held role.
+// RoleHoldersSubject is the subject on which Dispatch, signed in as identity, reads the held roles that
+// the service serves.
 func RoleHoldersSubject(identity string) (string, error) {
 	if !ValidSubjectToken(identity) {
 		return "", fmt.Errorf("native: identity %q is not one subject token", identity)

@@ -33,6 +33,7 @@ type AuthTime struct {
 	spent      time.Duration
 	credential authCredential
 	observed   bool
+	idle       chan struct{}
 }
 
 type AuthTimeKey struct{}
@@ -42,16 +43,33 @@ func AuthTimeOf(ctx context.Context) *AuthTime {
 	return timed
 }
 
+func WithoutAuthTime(ctx context.Context) context.Context {
+	return context.WithValue(ctx, AuthTimeKey{}, (*AuthTime)(nil))
+}
+
+func ObserveAndClearAuthTime(r *http.Request) *http.Request {
+	AuthTimeOf(r.Context()).Observe()
+	return r.WithContext(WithoutAuthTime(r.Context()))
+}
+
+func (t *AuthTime) Span() (stop func()) {
+	t.Start()
+	return t.Stop
+}
+
 func (t *AuthTime) Start() {
 	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.observed {
+		return
+	}
 	if t.open == 0 {
 		t.opened = time.Now()
 	}
 	t.open++
-	t.mu.Unlock()
 }
 
 func (t *AuthTime) Stop() {
@@ -59,10 +77,32 @@ func (t *AuthTime) Stop() {
 		return
 	}
 	t.mu.Lock()
-	if t.open--; t.open == 0 {
-		t.spent += time.Since(t.opened)
+	defer t.mu.Unlock()
+	if t.observed {
+		return
 	}
-	t.mu.Unlock()
+	if t.open--; t.open > 0 {
+		return
+	}
+	t.spent += time.Since(t.opened)
+	if t.idle != nil {
+		close(t.idle)
+		t.idle = nil
+	}
+}
+
+func (t *AuthTime) Join() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for !t.observed && t.open > 0 {
+		if t.idle == nil {
+			t.idle = make(chan struct{})
+		}
+		idle := t.idle
+		t.mu.Unlock()
+		<-idle
+		t.mu.Lock()
+	}
 }
 
 func (t *AuthTime) Name(presented credentialKind, signIn identity.Identity, r *http.Request) {
@@ -84,6 +124,10 @@ func (t *AuthTime) Observe() {
 	if t.observed || t.credential == "" {
 		t.mu.Unlock()
 		return
+	}
+	if t.open > 0 {
+		t.spent += time.Since(t.opened)
+		t.open = 0
 	}
 	t.observed = true
 	spent, credential := t.spent, t.credential
@@ -126,4 +170,11 @@ func presentedAs(presented bool, credential authCredential) authCredential {
 		return authNone
 	}
 	return credential
+}
+
+// TimePrincipal reads whether the browser sign-in of r still stands for email, and the account it
+// names, on r's timer.
+func TimePrincipal(principals identity.PrincipalIdentity, r *http.Request, email string) (auth.Principal, bool, error) {
+	defer AuthTimeOf(r.Context()).Span()()
+	return principals.Principal(r, email)
 }

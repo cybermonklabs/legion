@@ -19,7 +19,9 @@ import {
   type RefetchOptions,
   type RefetchQueryFilters,
   type Updater,
+  useQueryClient,
 } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
@@ -144,6 +146,7 @@ export class DispatchQueryClient extends QueryClient {
   constructor(config?: QueryClientConfig) {
     super(config);
     this.getQueryCache().subscribe((event) => {
+      noteRead(event);
       if (event.type !== "updated" || event.action.type !== "success") return;
       if (!isAskListKey(event.query.queryKey)) return;
       if (event.action.manual === true) return;
@@ -356,6 +359,40 @@ export class DispatchQueryClient extends QueryClient {
   }
 }
 
+interface FailedRead {
+  readonly error: Error;
+  readonly nextPage: boolean;
+}
+
+const failedReads = new WeakMap<Query, FailedRead>();
+
+function noteRead(event: QueryCacheNotifyEvent): void {
+  if (event.type !== "updated" || !answersAFetch(event)) return;
+  const { action, query } = event;
+  const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
+  if (nextPage && failedReads.get(query)?.nextPage === false) return;
+  if (action.type === "error") failedReads.set(query, { error: action.error, nextPage });
+  else failedReads.delete(query);
+}
+
+function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {
+  const query = client.getQueryCache().find({ exact: true, queryKey });
+  return query === undefined ? undefined : failedReads.get(query);
+}
+
+export function useFailedRead(queryKey: QueryKey): FailedRead | undefined {
+  const client = useQueryClient();
+  const queryHash = hashKey(queryKey);
+  const subscribe = useCallback(
+    (onChange: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash === queryHash && answersAFetch(event)) onChange();
+      }),
+    [client, queryHash]
+  );
+  return useSyncExternalStore(subscribe, () => failedRead(client, queryKey));
+}
+
 const waitingForPaused = new WeakSet<QueryClient>();
 
 export function waitingForPausedReads<T>(client: QueryClient, read: () => T): T {
@@ -427,6 +464,18 @@ export async function askSignInAgain(client: QueryClient): Promise<void> {
     if (out === undefined) return;
     await out.catch(() => undefined);
   }
+}
+
+const readerReadRemovers = new Set<(client: QueryClient) => void>();
+
+/** Adds a step removeReaderReads takes after it removes the reader's queries, for read state a module keeps beside the query cache. */
+export function onRemoveReaderReads(remove: (client: QueryClient) => void): void {
+  readerReadRemovers.add(remove);
+}
+
+export function removeReaderReads(client: QueryClient): void {
+  client.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
+  for (const remove of readerReadRemovers) remove(client);
 }
 
 export function replaceQueryData<T>(

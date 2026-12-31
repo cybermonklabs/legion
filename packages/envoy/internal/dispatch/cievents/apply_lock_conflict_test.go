@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -20,10 +21,10 @@ import (
 )
 
 var lockConflicts = []struct{ name, code string }{
-	{"deadlock_detected", "40P01"},
-	{"serialization_failure", "40001"},
-	{"lock_not_available", "55P03"},
-	{"query_canceled by a statement timeout", "57014"},
+	{"deadlock_detected", pgerrcode.DeadlockDetected},
+	{"serialization_failure", pgerrcode.SerializationFailure},
+	{"lock_not_available", pgerrcode.LockNotAvailable},
+	{"query_canceled by a statement timeout", pgerrcode.QueryCanceled},
 }
 
 func raising(code string) func(context.Context, pgx.Tx) error {
@@ -187,9 +188,9 @@ func TestAMessageAppliedAloneIsParkedPoisonForAnyErrorButALockConflict(t *testin
 		{"a handler's ErrPoison", "the injected poison", func(context.Context, pgx.Tx) error {
 			return fmt.Errorf("%w: the injected poison", ErrPoison)
 		}},
-		{"data_exception", "22P02", raising("22P02")},
-		{"integrity_constraint_violation", "23505", raising("23505")},
-		{"raise_exception", "P0001", raising("P0001")},
+		{"data_exception", pgerrcode.InvalidTextRepresentation, raising(pgerrcode.InvalidTextRepresentation)},
+		{"integrity_constraint_violation", pgerrcode.UniqueViolation, raising(pgerrcode.UniqueViolation)},
+		{"raise_exception", pgerrcode.RaiseException, raising(pgerrcode.RaiseException)},
 		{"an error of the handler's own", "the injected failure", func(context.Context, pgx.Tx) error {
 			return errors.New("the injected failure")
 		}},
@@ -282,9 +283,9 @@ func TestAWriteBehindAHeldRowIsHandedBackWhenItsWaitEnds(t *testing.T) {
 			switch {
 			case c.cancel && (got.err == nil || got.result.Parked != ""):
 				t.Errorf("the apply alone whose caller left = %+v, %v; want an error and nothing parked", got.result, got.err)
-			case !c.cancel && (len(writes) != 1 || !store.ReadSQLState(writes[0]).Is("57014") || !errors.Is(got.err, writes[0]) || got.result.Parked != ""):
-				t.Errorf("the apply alone whose write behind the held row answered %v = %+v, %v; want that write's SQLSTATE 57014 returned, so the intake hands the message back, and nothing parked",
-					writes, got.result, got.err)
+			case !c.cancel && (len(writes) != 1 || !store.ReadSQLState(writes[0]).Is(pgerrcode.QueryCanceled) || !errors.Is(got.err, writes[0]) || got.result.Parked != ""):
+				t.Errorf("the apply alone whose write behind the held row answered %v = %+v, %v; want that write's SQLSTATE %s returned, so the intake hands the message back, and nothing parked",
+					writes, got.result, got.err, pgerrcode.QueryCanceled)
 			}
 			if got.err == nil {
 				if err := tx.Commit(ctx); err != nil {
@@ -323,7 +324,7 @@ func TestAQueryCanceledOnceTheCallerLeftIsNoLockConflict(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	applyCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	canceled := &pgconn.PgError{Severity: "ERROR", Code: "57014", Message: "canceling statement due to user request"}
+	canceled := &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.QueryCanceled, Message: "canceling statement due to user request"}
 	registry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_canceled", Version: 1,
 		Apply: func(context.Context, pgx.Tx, Message) (Applied, error) {
 			cancel()
@@ -336,12 +337,12 @@ func TestAQueryCanceledOnceTheCallerLeftIsNoLockConflict(t *testing.T) {
 	defer func() { _ = tx.Rollback(t.Context()) }()
 	result, err := ApplyAlone(applyCtx, tx, registry, deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-canceled", `{}`))
 	if !errors.Is(err, context.Canceled) || errors.Is(err, canceled) || result.Parked != "" {
-		t.Errorf("the apply alone that answered 57014 once its caller left = %+v, %v; want the context's end returned, not the 57014, and nothing parked",
-			result, err)
+		t.Errorf("the apply alone that answered %s once its caller left = %+v, %v; want the context's end returned, not the %s, and nothing parked", pgerrcode.QueryCanceled,
+			result, err, pgerrcode.QueryCanceled)
 	}
 	_ = tx.Rollback(t.Context())
 	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
-		t.Errorf("the message whose apply answered 57014 once its caller left is parked: %+v", row)
+		t.Errorf("the message whose apply answered %s once its caller left is parked: %+v", pgerrcode.QueryCanceled, row)
 	}
 }
 
@@ -365,12 +366,12 @@ func TestALockConflictInARetryLaterNeverParksARowAtTheAttemptCap(t *testing.T) {
 	before, _ := readParked(t, pool, applyEpoch, 1)
 	replayer := NewReplayer(NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_waiting", Version: 1,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-			return Applied{}, fmt.Errorf("%w: %w", RetryLater, raising("40P01")(ctx, tx))
+			return Applied{}, fmt.Errorf("%w: %w", RetryLater, raising(pgerrcode.DeadlockDetected)(ctx, tx))
 		}}), nil)
 	outcome, err := replayer.Batch(ctx, pool, time.Now())
-	if !store.ReadSQLState(err).Is("40P01") || outcome.Poisoned != 0 {
-		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in RetryLater = %+v, %v; want SQLSTATE 40P01 returned and nothing poisoned",
-			outcome, err)
+	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || outcome.Poisoned != 0 {
+		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in RetryLater = %+v, %v; want SQLSTATE %s returned and nothing poisoned",
+			outcome, err, pgerrcode.DeadlockDetected)
 	}
 	after, ok := readParked(t, pool, applyEpoch, 1)
 	if !ok || after != before {
@@ -393,15 +394,15 @@ func TestALockConflictInAHeldAnswerIsHandedBack(t *testing.T) {
 			seq := uint64(20 + i)
 			registry := NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_held_conflict", Version: 1,
 				Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-					return Applied{}, fmt.Errorf("%w: %w", Held, raising("40P01")(ctx, tx))
+					return Applied{}, fmt.Errorf("%w: %w", Held, raising(pgerrcode.DeadlockDetected)(ctx, tx))
 				}})
 			raw := deliveryRaw(t, fakeKind, applyEpoch, seq, fmt.Sprintf("delivery-held-%d", seq), `{}`)
 			if !c.canHold {
 				raw.CanHold, raw.Hold = nil, nil
 			}
 			result, err := applyAlone(t, pool, registry, raw)
-			if !store.ReadSQLState(err).Is("40P01") || result.Parked != "" {
-				t.Errorf("the apply alone whose handler answered a deadlock in Held = %+v, %v; want SQLSTATE 40P01 returned and nothing parked", result, err)
+			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || result.Parked != "" {
+				t.Errorf("the apply alone whose handler answered a deadlock in Held = %+v, %v; want SQLSTATE %s returned and nothing parked", result, err, pgerrcode.DeadlockDetected)
 			}
 			if row, ok := readParked(t, pool, applyEpoch, seq); ok {
 				t.Errorf("the message whose handler answered a deadlock in Held is parked: %+v", row)
@@ -421,22 +422,22 @@ func TestALockConflictJoinedBehindAnotherErrorIsHandedBack(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	ctx := t.Context()
-	aborted := &pgconn.PgError{Severity: "ERROR", Code: "25P02",
+	aborted := &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.InFailedSQLTransaction,
 		Message: "current transaction is aborted, commands ignored until end of transaction block"}
 	joining := func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(aborted, fmt.Errorf("%w: %w", ErrPoison, raising("40P01")(ctx, tx)))
+		return errors.Join(aborted, fmt.Errorf("%w: %w", ErrPoison, raising(pgerrcode.DeadlockDetected)(ctx, tx)))
 	}
 
 	t.Run("ApplyAlone", func(t *testing.T) {
 		raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-joined-alone", `{}`)
 		registry := NewRegistry(failingFirst("ci_fake_joined", &handlerCalls{}, joining))
 		result, err := applyAlone(t, pool, registry, raw)
-		if !store.ReadSQLState(err).Is("25P02") || result.Parked != "" {
-			t.Errorf("the apply alone whose handler joined a 25P02 in front of a deadlock = %+v, %v; want the error returned, its first SQLSTATE 25P02, and nothing parked",
-				result, err)
+		if !store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) || result.Parked != "" {
+			t.Errorf("the apply alone whose handler joined a %s in front of a deadlock = %+v, %v; want the error returned, its first SQLSTATE %s, and nothing parked", pgerrcode.InFailedSQLTransaction,
+				result, err, pgerrcode.InFailedSQLTransaction)
 		}
 		if row, ok := readParked(t, pool, applyEpoch, 1); ok {
-			t.Errorf("the message whose handler joined a 25P02 in front of a deadlock is parked: %+v", row)
+			t.Errorf("the message whose handler joined a %s in front of a deadlock is parked: %+v", pgerrcode.InFailedSQLTransaction, row)
 		}
 		if n := claimsOf(t, pool, "delivery-joined-alone"); n != 0 {
 			t.Errorf("the message handed back holds %d claims, want none", n)
@@ -455,8 +456,8 @@ func TestALockConflictJoinedBehindAnotherErrorIsHandedBack(t *testing.T) {
 		before, _ := readParked(t, pool, applyEpoch, 2)
 		replayer := NewReplayer(NewRegistry(failingFirst("ci_fake_joined_replay", &handlerCalls{}, joining)), nil)
 		outcome, err := replayer.Batch(ctx, pool, time.Now())
-		if !store.ReadSQLState(err).Is("25P02") || outcome.Poisoned != 0 {
-			t.Errorf("the replay whose handler joined a 25P02 in front of a deadlock = %+v, %v; want the error returned and nothing poisoned", outcome, err)
+		if !store.ReadSQLState(err).Is(pgerrcode.InFailedSQLTransaction) || outcome.Poisoned != 0 {
+			t.Errorf("the replay whose handler joined a %s in front of a deadlock = %+v, %v; want the error returned and nothing poisoned", pgerrcode.InFailedSQLTransaction, outcome, err)
 		}
 		after, ok := readParked(t, pool, applyEpoch, 2)
 		if !ok || after != before {
@@ -486,15 +487,15 @@ func TestALockConflictInANeedsMessageNeverRepublishesARowAtTheAttemptCap(t *test
 	var published []contracts.Envelope
 	replayer := NewReplayer(NewRegistry(Handler{Kind: fakeKind, Effect: "ci_fake_needing", Version: 1,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising("40P01")(ctx, tx))
+			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising(pgerrcode.DeadlockDetected)(ctx, tx))
 		}}), func(_ context.Context, item contracts.Envelope) error {
 		published = append(published, item)
 		return nil
 	})
 	outcome, err := replayer.Batch(ctx, pool, time.Now())
-	if !store.ReadSQLState(err).Is("40P01") || outcome.Poisoned != 0 || outcome.Republished != 0 || len(published) != 0 {
-		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in NeedsMessage = %+v, %v, %d published; want SQLSTATE 40P01 returned, nothing poisoned and nothing published",
-			outcome, err, len(published))
+	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || outcome.Poisoned != 0 || outcome.Republished != 0 || len(published) != 0 {
+		t.Errorf("the replay of the row at the attempt cap whose handler answered a deadlock in NeedsMessage = %+v, %v, %d published; want SQLSTATE %s returned, nothing poisoned and nothing published",
+			outcome, err, len(published), pgerrcode.DeadlockDetected)
 	}
 	after, ok := readParked(t, pool, applyEpoch, 1)
 	if !ok || after != before {
@@ -518,12 +519,12 @@ func TestAStatementACancelRequestEndsIsHandedBack(t *testing.T) {
 		return err
 	}))
 	result, err := applyAlone(t, pool, registry, raw)
-	if len(ended) != 1 || !store.ReadSQLState(ended[0]).Is("57014") {
-		t.Fatalf("the handler's own cancel request ended its statement with %v; want one 57014", ended)
+	if len(ended) != 1 || !store.ReadSQLState(ended[0]).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the handler's own cancel request ended its statement with %v; want one %s", ended, pgerrcode.QueryCanceled)
 	}
-	if !store.ReadSQLState(err).Is("57014") || result.Parked != "" {
-		t.Errorf("the apply alone a cancel request ended = %+v, %v; want SQLSTATE 57014 returned, so the intake hands the message back, and nothing parked",
-			result, err)
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) || result.Parked != "" {
+		t.Errorf("the apply alone a cancel request ended = %+v, %v; want SQLSTATE %s returned, so the intake hands the message back, and nothing parked",
+			result, err, pgerrcode.QueryCanceled)
 	}
 	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
 		t.Errorf("the message a cancel request ended is parked: %+v", row)
@@ -542,17 +543,17 @@ func TestAStatementACancelRequestEndsIsHandedBack(t *testing.T) {
 func TestACurrentIntegrityErrorBesideARecoveredConflictIsParkedPoison(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	recovered := &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "an earlier deadlock the handler recovered from"}
+	recovered := &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.DeadlockDetected, Message: "an earlier deadlock the handler recovered from"}
 	registry := NewRegistry(failingFirst("ci_fake_integrity", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(raising("23505")(ctx, tx), fmt.Errorf("recovered earlier: %w", recovered))
+		return errors.Join(raising(pgerrcode.UniqueViolation)(ctx, tx), fmt.Errorf("recovered earlier: %w", recovered))
 	}))
 	result, err := applyAlone(t, pool, registry, deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-integrity", `{}`))
 	if err != nil || result.Parked != ParkedPoison || result.Outcome != Acknowledge {
-		t.Errorf("the apply alone whose current error is a 23505, with a recovered deadlock = %+v, %v; want it parked poison and acknowledged",
+		t.Errorf("the apply alone whose current error is a %s, with a recovered deadlock = %+v, %v; want it parked poison and acknowledged", pgerrcode.UniqueViolation,
 			result, err)
 	}
-	if row, ok := readParked(t, pool, applyEpoch, 1); !ok || row.reason != ParkedPoison || !strings.Contains(row.errText, "23505") {
-		t.Errorf("the parked row = %+v (held %t), want poison with the 23505 in its error", row, ok)
+	if row, ok := readParked(t, pool, applyEpoch, 1); !ok || row.reason != ParkedPoison || !strings.Contains(row.errText, pgerrcode.UniqueViolation) {
+		t.Errorf("the parked row = %+v (held %t), want poison with the %s in its error", row, ok, pgerrcode.UniqueViolation)
 	}
 }
 
@@ -563,15 +564,15 @@ func TestACurrentIntegrityErrorBesideARecoveredConflictIsParkedPoison(t *testing
 func TestACurrentConflictBesideARecoveredIntegrityErrorIsHandedBack(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	recovered := &pgconn.PgError{Severity: "ERROR", Code: "23505", Message: "an earlier unique violation the handler recovered from"}
+	recovered := &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.UniqueViolation, Message: "an earlier unique violation the handler recovered from"}
 	registry := NewRegistry(failingFirst("ci_fake_current_conflict", &handlerCalls{}, func(ctx context.Context, tx pgx.Tx) error {
-		return errors.Join(raising("40P01")(ctx, tx), fmt.Errorf("recovered earlier: %w", recovered))
+		return errors.Join(raising(pgerrcode.DeadlockDetected)(ctx, tx), fmt.Errorf("recovered earlier: %w", recovered))
 	}))
 	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-current-conflict", `{}`)
 	result, err := applyAlone(t, pool, registry, raw)
-	if !store.ReadSQLState(err).Is("40P01") || result.Parked != "" {
-		t.Errorf("the apply alone whose current error is a deadlock, with a recovered 23505 = %+v, %v; want SQLSTATE 40P01 returned and nothing parked",
-			result, err)
+	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || result.Parked != "" {
+		t.Errorf("the apply alone whose current error is a deadlock, with a recovered %s = %+v, %v; want SQLSTATE %s returned and nothing parked", pgerrcode.UniqueViolation,
+			result, err, pgerrcode.DeadlockDetected)
 	}
 	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
 		t.Errorf("the message whose current error is a deadlock is parked: %+v", row)
@@ -601,15 +602,15 @@ func (e asPgError) As(target any) bool {
 func TestALockConflictAnAsMethodAnswersIsHandedBack(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool
-	conflict := asPgError{err: &pgconn.PgError{Severity: "ERROR", Code: "40P01", Message: "deadlock detected"}}
+	conflict := asPgError{err: &pgconn.PgError{Severity: "ERROR", Code: pgerrcode.DeadlockDetected, Message: "deadlock detected"}}
 	registry := NewRegistry(failingFirst("ci_fake_as", &handlerCalls{}, func(context.Context, pgx.Tx) error {
 		return fmt.Errorf("%w: %w", ErrPoison, conflict)
 	}))
 	raw := deliveryRaw(t, fakeKind, applyEpoch, 1, "delivery-as", `{}`)
 	result, err := applyAlone(t, pool, registry, raw)
-	if !store.ReadSQLState(err).Is("40P01") || result.Parked != "" {
-		t.Errorf("the apply alone whose handler answered a deadlock through an As method = %+v, %v; want SQLSTATE 40P01 returned and nothing parked",
-			result, err)
+	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || result.Parked != "" {
+		t.Errorf("the apply alone whose handler answered a deadlock through an As method = %+v, %v; want SQLSTATE %s returned and nothing parked",
+			result, err, pgerrcode.DeadlockDetected)
 	}
 	if row, ok := readParked(t, pool, applyEpoch, 1); ok {
 		t.Errorf("the message whose handler answered a deadlock through an As method is parked: %+v", row)
@@ -645,15 +646,15 @@ func TestALockConflictInARepairAnswersNeedsMessageLeavesTheRowAtTheAttemptCap(t 
 	var published []contracts.Envelope
 	replayer := NewReplayer(NewRegistry(Handler{Kind: contracts.GithubCheckRun, Effect: "ci_fake_repair_needing", Version: 1,
 		Apply: func(ctx context.Context, tx pgx.Tx, _ Message) (Applied, error) {
-			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising("40P01")(ctx, tx))
+			return Applied{}, fmt.Errorf("%w: %w", NeedsMessage, raising(pgerrcode.DeadlockDetected)(ctx, tx))
 		}}), func(_ context.Context, item contracts.Envelope) error {
 		published = append(published, item)
 		return nil
 	})
 	outcome, err := replayer.Batch(ctx, pool, time.Now())
-	if !store.ReadSQLState(err).Is("40P01") || outcome.Poisoned != 0 || len(published) != 0 {
-		t.Errorf("the replay of the parked repair answer at the attempt cap = %+v, %v, %d published; want SQLSTATE 40P01 returned, nothing poisoned and nothing published",
-			outcome, err, len(published))
+	if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) || outcome.Poisoned != 0 || len(published) != 0 {
+		t.Errorf("the replay of the parked repair answer at the attempt cap = %+v, %v, %d published; want SQLSTATE %s returned, nothing poisoned and nothing published",
+			outcome, err, len(published), pgerrcode.DeadlockDetected)
 	}
 	after, ok := readParked(t, pool, testEpoch, 1)
 	if !ok || after != before {

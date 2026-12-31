@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 )
 
@@ -73,6 +74,8 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(visibility.bindingErr, podview.ErrNoLocations) {
 			message = "this Dispatch reads no pods: DISPATCH_POD_VIEW_LOCATIONS names no cluster/namespace pair"
 		}
+		s.Log().WarnContext(r.Context(), "dispatch: cannot read the pod bindings for the pods' series",
+			core.RefusalConversionFields(r, visibility.bindingErr, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
 		core.WriteError(w, r, apicode.PodViewUnavailable, message)
 		return
 	}
@@ -89,7 +92,8 @@ func (s *server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(sessions, func(left, right podview.Session) int { return strings.Compare(left.ID, right.ID) })
 	readings, err := s.Deps.PodView.Read(r.Context(), sessions)
 	if err != nil {
-		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series", "error", err)
+		s.Log().WarnContext(r.Context(), "dispatch: cannot read the bound pods' series",
+			core.RefusalConversionFields(r, err, apicode.PodViewUnavailable.Name(), apicode.PodViewUnavailable.Status())...)
 		core.WriteError(w, r, apicode.PodViewUnavailable, podSeriesUnavailable)
 		return
 	}
@@ -108,7 +112,7 @@ func agentPodRowOf(reading podview.Reading) agentPodRow {
 		CPUCores: reading.CPUCores, CPULimitCores: reading.CPULimitCores,
 		MemoryBytes: reading.MemoryBytes, MemoryLimitBytes: reading.MemoryLimit,
 		DiskBytes: reading.DiskBytes, DiskLimitBytes: reading.DiskLimit,
-		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: core.TimestampPtr(reading.LastTurnAt),
+		MeasuredAt: podReadTime(reading.MeasuredAt), LastTurnAt: apiform.TimestampPtr(reading.LastTurnAt),
 		TurnsReadAt: podReadTime(reading.TurnsReadAt), SpendReadAt: podReadTime(reading.SpendReadAt),
 	}
 	if !reading.SpendReadAt.IsZero() {
@@ -124,7 +128,7 @@ func podReadTime(at time.Time) *string {
 	if at.IsZero() {
 		return nil
 	}
-	return core.TimestampPtr(&at)
+	return apiform.TimestampPtr(&at)
 }
 
 var agentPodsDescription = "The pod of each named session that runs in one, for the Agents page: each session whose id an id " +

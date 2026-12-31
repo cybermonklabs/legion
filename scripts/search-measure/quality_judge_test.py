@@ -1027,14 +1027,9 @@ class JudgmentBoundaryTest(unittest.TestCase):
         self.assertCountEqual([(row["item"], row["grade"]) for row in rows], [(key, None), (ITEM, 2)])
         self.assertEqual(result.refused, {(self.second.model, "A003", key): reason})
         with redirect_stdout(output := io.StringIO()):
-            result.report(query_set, structured_tuning=True)
+            result.report(query_set)
         report = output.getvalue()
         self.assertIn(f"refused tuning pair A003|issue:ACME-3 ({self.second.model})", report)
-        prefix = "Tuning judgment: "
-        self.assertEqual([json.loads(line.removeprefix(prefix)) for line in report.splitlines()
-                          if line.startswith(prefix)], [
-            {"result": "refused", "judge": self.second.model, "query_id": "A003", "item_key": "issue:ACME-3"},
-        ])
         self.assertNotIn(reason, report)
         self.assertNotIn(key, report)
 

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-var update = flag.Bool("update", false, "write packages/contracts/fixtures/relay-too-large-notice.json from this tree instead of comparing with it")
+var update = flag.Bool("update", false, "write the fixture of the test -run names instead of comparing with it: testdata/send-maybe-stored-answers.json, testdata/stalled-session-read-answer.json or packages/contracts/fixtures/relay-too-large-notice.json, at this tree")
 
 const tooLargeNoticeFixture = "../../../contracts/fixtures/relay-too-large-notice.json"
 

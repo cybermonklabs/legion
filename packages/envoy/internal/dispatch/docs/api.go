@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -13,15 +14,13 @@ import (
 )
 
 type API interface {
+	hookAPI
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor, precondition *model.EditPrecondition) (RebuildReport, VersionResult, error)
-	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
-	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
-	InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error
-	SeedStoredVersionForTest(ctx context.Context, artifactID, markdown string, tree []byte, progress SeedTaskProgress) (model.Version, error)
 	Text(ctx context.Context, artifactID string) (string, error)
+	ChangedSinceVersion(ctx context.Context, artifactID, markdown string) (bool, error)
 	TextWithToken(ctx context.Context, artifactID string) (string, string, error)
 	TextWithSchemaVersion(ctx context.Context, artifactID string) (versions.Stored, error)
 	Blocks(ctx context.Context, artifactID string) ([]model.ArtifactBlock, error)
@@ -32,17 +31,17 @@ type API interface {
 	SettleVersion(ctx context.Context, artifactID string, actor model.Actor) (VersionResult, error)
 	SetFormGate(gate FormGate)
 	SettleIssueDocuments(ctx context.Context, issueKey string) error
-	WriteIssueAskStates(ctx context.Context, issueKey string, asks []model.Ask, actor model.Actor, markUnindexed bool) ([]BlockRef, error)
-	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string) error
+	PrepareIssueClose(ctx context.Context, issueKey string, deferred []CloseSnapshot) error
+	WriteIssueAskStates(ctx context.Context, issueKey string, asks []asks.Ask, actor model.Actor, stripUnindexed bool) error
+	MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error
 	ClosedIssueVersions(ctx context.Context, issueKey string) ([]ClosedIssueVersion, error)
 	FollowClosedIssueVersions(ctx context.Context, issueKey string, versions []ClosedIssueVersion) error
-	AcquireConditionalEdit(ctx context.Context, artifactID string) (func(), error)
+	LoadBeforeLock(ctx context.Context, artifactID string, conditional bool) (context.Context, func(), error)
 	ApplyOps(ctx context.Context, artifactID string, ops []model.EditOp, actor model.Actor, precondition *model.EditPrecondition) (EditOutcome, error)
 	PreviewEdit(ctx context.Context, artifactID string, ops []model.EditOp, base model.EditPrecondition) (before, after, token string, err error)
 	PreviewSuggestion(ctx context.Context, artifactID, quote, replacement string, occurrence *int) (before, after, token string, err error)
-	// kept for one release: roll-window-attributes
 	// kept for one release: stored-ask-state
-	KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor model.Actor) error
+	KeepAskBlockInStep(ctx context.Context, ask asks.Ask, actor model.Actor) error
 	SetAskBlockText(ctx context.Context, artifactID, blockID string, edit AskBlockEdit, actor model.Actor, precondition *model.EditPrecondition) (AskBlockText, error)
 	TextWithAsks(ctx context.Context, artifactID string, withBlocks bool) (AskedText, error)
 	TextsWithAsks(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
@@ -54,22 +53,20 @@ type API interface {
 	KeptTexts(ctx context.Context, artifactIDs []string, withBlocks bool) ([]AskedText, error)
 	VersionAskedText(ctx context.Context, artifactID string, stored versions.Stored, withBlocks, kept bool) (AskedText, error)
 	ScheduleSettlement(artifactID string)
-	SettleCopiesOf(ctx context.Context, ask model.Ask) error
+	SettleCopiesOf(ctx context.Context, ask asks.Ask) error
 	MarkQuote(ctx context.Context, artifactID string, mark MarkSpec, quote string, occurrence *int) (Anchored, error)
 	VerifyMark(ctx context.Context, artifactID string, kind MarkKind, id string) (Anchored, error)
-	BlockForQuote(ctx context.Context, artifactID, quote string) (string, error)
 	SuggestionKind(ctx context.Context, artifactID, id string) (string, error)
-	AcceptSuggestion(ctx context.Context, artifactID, id, replaceWith string, actor model.Actor) error
-	RejectSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) error
-	RejectDeletedCommentSuggestion(ctx context.Context, artifactID, id string, actor model.Actor) (string, error)
+	AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error
+	RejectSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) error
+	RejectDeletedCommentSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) (string, error)
 	ProjectMark(ctx context.Context, artifactID, markID string, record MarkRecord, actor model.Actor) error
 	Join(ctx context.Context, tx pgx.Tx) (context.Context, *Ledger)
 	JoinWrite(ctx context.Context, artifactID string) error
 	NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error)
 	Evict(ctx context.Context, artifactID string) error
-	CountRoomSyncSends(sent RoomSyncSends)
+	PublishRoomSignals(sent RoomSignals)
 	CloseDeletedRoom(ctx context.Context, artifactID string) error
-	Quiesce(ctx context.Context) error
 }
 
 type Stored struct {

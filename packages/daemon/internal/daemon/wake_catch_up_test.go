@@ -709,7 +709,11 @@ func TestHeldCatchUpsRejoinInIDOrderAndADeletedRowGivesUpItsPlace(t *testing.T) 
 		t.Fatal(err)
 	}
 	waiting, err := store.ReadOnly(t.Context(), pool, "read the catch-ups the pacing holds", func(ctx context.Context, tx pgx.Tx) ([]api.WakeWaiting, error) {
-		return pacedCatchUps(ctx, tx, records, "legion", "LEGION", clock.Now(), pacing)
+		notices, err := records.WaitingNotices(ctx, tx, "LEGION", clock.Now())
+		if err != nil {
+			return nil, err
+		}
+		return pacedCatchUps(notices, "legion", clock.Now(), pacing)
 	})
 	if err != nil || len(waiting) != len(keys) {
 		t.Fatalf("the state names %+v, %v; want the three held catch-ups", waiting, err)

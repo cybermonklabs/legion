@@ -35,7 +35,7 @@ func (rig GoingRoutesRig) RecordAnswer(t *testing.T, frames ...going.Event) stri
 	return run.ID
 }
 
-func (rig GoingRoutesRig) AnswerFrames(t *testing.T, target, lastEventID string, trees bool) []model.GraphFrame {
+func (rig GoingRoutesRig) Answer(t *testing.T, target, lastEventID string, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	request := httptest.NewRequest(http.MethodGet, target, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
@@ -50,8 +50,14 @@ func (rig GoingRoutesRig) AnswerFrames(t *testing.T, target, lastEventID string,
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s with trees=%t: %d %s", target, trees, response.Code, response.Body.String())
 	}
+	return response
+}
+
+func (rig GoingRoutesRig) AnswerFrames(t *testing.T, target, lastEventID string, trees bool) []model.GraphFrame {
+	t.Helper()
+	answer := rig.Answer(t, target, lastEventID, trees)
 	if strings.HasSuffix(target, "/stream") {
-		return apitest.StreamedFrames(t, response.Body.String())
+		return apitest.StreamedFrames(t, answer.Body.String())
 	}
-	return apitest.DecodeBody[model.GraphReferences](t, response).Node.Frames
+	return apitest.DecodeBody[model.GraphReferences](t, answer).Node.Frames
 }

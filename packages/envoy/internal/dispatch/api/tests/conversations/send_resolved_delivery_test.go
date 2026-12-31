@@ -407,3 +407,73 @@ func TestASendTheListenerAnsweredWithAnOutageIsTriedAgain(t *testing.T) {
 		})
 	}
 }
+
+func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload(t *testing.T) {
+	t.Parallel()
+	session := "s1"
+	frame := []byte(`{"event":{"id":7,"issue_key":"PRIV-1","project":"PRIV","type":"message.created","payload":{"id":"m1","body":"` +
+		strings.Repeat("a", 2*model.StandInFieldBytes) + `"}},"delivery":{"attempt":1,"mode":"steer"}}`)
+	for _, tc := range []struct {
+		name, path string
+		send       func(*api.ServerForTest) (failure string)
+		wantKey    string
+	}{
+		{name: "a post for a session", path: "/v1/messages/send", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
+			d := testserver.TestDelivery(api.ResolvedMention{Target: "session:s1", Delivery: "steer", SessionID: &session}, "session:s1")
+			(*api.ResolvedDeliveryFrameForTest(api.PreparedDeliveryResolvedForTest(&d))) = frame
+			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
+			return api.SendOutcomeFailureForTest(&outcome)
+		}},
+		{name: "a post for a role that no session holds", path: "/v1/messages/publish", wantKey: "m1:steer", send: func(s *api.ServerForTest) string {
+			d := testserver.TestDelivery(keptForPlanner(), "role:planner")
+			(*api.ResolvedDeliveryFrameForTest(api.PreparedDeliveryResolvedForTest(&d))) = frame
+			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), d)
+			return api.SendOutcomeFailureForTest(&outcome)
+		}},
+		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "q1:btw", send: func(s *api.ServerForTest) string {
+			err := api.ServerSendSystemFrameForTest(s, context.Background(), api.NewSystemFrameForTest(api.SystemFrameFieldsForTest{
+				ID: "q1", Body: strings.Repeat("a", 2*model.StandInFieldBytes), Writer: "s1", Key: "q1:btw", Mode: "btw",
+			}))
+			if err != nil {
+				return err.Error()
+			}
+			return ""
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			posts := make(chan listenerwire.MessageBody, 3)
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body listenerwire.MessageBody
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil || r.URL.Path != tc.path {
+					t.Errorf("the listener was posted %s (%v), want a message on %s", r.URL.Path, err, tc.path)
+				}
+				posts <- body
+				if len(posts) == 1 {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					_, _ = w.Write([]byte(`{"error":"the message is too large"}`))
+					return
+				}
+				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+			}))
+			testcleanup.Add(t, listener.Close)
+			s := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(apitest.PastTheRun), envoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))}})
+			if failure := tc.send(s); failure != "" {
+				t.Fatalf("the send failed: %s", failure)
+			}
+			if len(posts) != 2 {
+				t.Fatalf("the listener took %d posts, want the whole copy and the small one", len(posts))
+			}
+			whole, small := <-posts, <-posts
+			if whole.Payload == nil || small.Payload == nil {
+				t.Fatalf("the listener took the payloads %v and %v, want two frames", whole.Payload, small.Payload)
+			}
+			if whole.IdempotencyKey != tc.wantKey || small.IdempotencyKey != tc.wantKey {
+				t.Errorf("the copies went out under the keys %q and %q, want %q for both", whole.IdempotencyKey, small.IdempotencyKey, tc.wantKey)
+			}
+			if *small.Payload != model.StandInFrame(*whole.Payload) || *small.Payload == *whole.Payload {
+				t.Errorf("the second copy carries %s, want the first with its payload left out", *small.Payload)
+			}
+		})
+	}
+}

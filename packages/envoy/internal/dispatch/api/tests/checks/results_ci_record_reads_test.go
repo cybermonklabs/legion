@@ -5,6 +5,7 @@ package checks_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type gitHubCallKinds struct {
@@ -91,10 +93,16 @@ func TestEachGitHubCallOfAResultsReadCountsUnderTheResultsKind(t *testing.T) {
 	}
 }
 
+var errNoCIEvidence = errors.New("the database did not answer")
+
 type failingCIEvidence struct{}
 
 func (failingCIEvidence) Read(context.Context, string, string) (cievents.Head, error) {
-	return cievents.Head{}, errors.New("the database did not answer")
+	return cievents.Head{}, errNoCIEvidence
+}
+
+func (failingCIEvidence) ReadHeads(context.Context, []cievents.HeadRef) ([]cievents.Head, error) {
+	return nil, errNoCIEvidence
 }
 
 // TestAFailedReadOfTheRecordReadsUnreadInBothRoutes: a read Dispatch could not make is no verdict.
@@ -127,6 +135,37 @@ func TestAFailedReadOfTheRecordReadsUnreadInBothRoutes(t *testing.T) {
 		}
 	}
 	apitest.RequireNoCIReadOfGitHub(t, github, "the reads of a record that cannot be read")
+}
+
+// An issue can have many open pull requests, so a read of its results takes the record of all their heads in one call.
+func TestAResultsReadTakesTheRecordOfEveryHeadInOneCall(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	options.Store = storetest.Open(t)
+	evidence := &countedEvidence{inner: cievents.StoreReader{Queryer: options.Store.Pool}, reads: map[string]int{}}
+	options.CiEvidence = evidence
+	handler, database, _, _ := testserver.NewRegisteredTestServer(t, options)
+	issue := testserver.IssueInRepository(t, handler, "RESCO", repo, "Many open heads")
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
+	heads := map[string]int{}
+	for number := 70; number < 76; number++ {
+		apitest.WriteHead(t, database, repo, number, apitest.CiRecordSHA(number), "open", issue.Key)
+		heads[repo+"@"+apitest.CiRecordSHA(number)] = 1
+	}
+	for _, route := range testserver.CiReadsRoutes {
+		evidence.mu.Lock()
+		evidence.calls, evidence.reads = 0, map[string]int{}
+		evidence.mu.Unlock()
+		route.Checks(t, handler, issue.Key)
+		evidence.mu.Lock()
+		calls, reads := evidence.calls, evidence.reads
+		evidence.mu.Unlock()
+		if calls != 1 || !maps.Equal(reads, heads) {
+			t.Errorf("%s: %d calls read %v; want one call that reads each of %v once", route.Name, calls, reads, heads)
+		}
+	}
 }
 
 // TestAResultsReadLogsTheCIHeadsItRead: c1, a check CI proves, is read at three open heads: #70 at
@@ -259,7 +298,7 @@ func TestTheApprovalChecksOwnRunIsNoCIEvidence(t *testing.T) {
 			issue := testserver.IssueInRepository(t, handler, "RESAP", "acme/widgets", "The approval check's own run")
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 				apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciApprovalCheck.Name+`"`))
-			apitest.StoreCIChecksMap(t, database, "acme/widgets", ciMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
+			apitest.StoreCIChecksMap(t, database, "acme/widgets", apitest.CiMapCommit, nil, map[string]int64{ciApprovalCheck.Name: ciApprovalCheck.AppID}, nil)
 			apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
 			run := apitest.CompletedRun(81, ciApprovalCheck.Name, "success")
 			run["app"] = map[string]any{"id": ciApprovalCheck.AppID, "slug": "legion-verification"}

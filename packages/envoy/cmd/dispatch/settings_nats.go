@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 )
 
-var _ = declareSettingGroup(settingGroup{
+var natsSettings = declareSettingGroup(settingGroup{
 	Order: 40,
 	Settings: []setting{
 		{Name: "NATS_URLS", Default: "`envoy.natsUrls` from `envoy.json`", Required: "no",
@@ -21,30 +21,41 @@ var _ = declareSettingGroup(settingGroup{
 				" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
 				"rejects the credential, Dispatch still serves. Its NATS clients connect in the background and keep " +
 				"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", natsconn.ReconnectErrorInterval.Minutes()) +
-				"Dispatch refuses an empty " +
-				"path, a file it cannot read, and a file that contains no valid user seed. For a read error it " +
-				"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +
-				"the path. Dispatch reads the variable itself only when the seed file variable is unset."},
+				"Dispatch refuses either variable set to nothing but whitespace, a file it cannot read or that " +
+				"holds nothing but whitespace, and a seed that is no valid user seed, naming the variable and the " +
+				"reason, never the path. It reads the seed once at start and hands it to the publisher, the outbox, the agent " +
+				"conversation relay, the document rooms and each intake, so a file rewritten after start changes nothing for the " +
+				"running process. When `redeliver-webhooks`, `ci-backfill` or `ci-lane` connects to NATS, it reads the seed once for that run. Dispatch reads the variable itself only when the seed file " +
+				"variable is unset."},
 		{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
-			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
+			Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a token of an issuer the auth service trusts, such as a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect." +
 				" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
-				"The NATS user expires with the token. " +
-				fmt.Sprintf("Dispatch starts trying to reconnect with a later token %g minutes before expiry. ", natscred.ServiceRenewBefore.Minutes()) +
-				"Dispatch refuses any other NATS credential variable set with this file and names both variables."},
+				fmt.Sprintf("The hub ends each NATS login at most %g minutes after it began, and no later than the token's expiry; a hub that draws the length of each login can end one as soon as %g minutes after it began, or sooner on a token with less than %g minutes left. ",
+					natscred.LoginLife.Minutes(), natscred.ShortestCalloutLife(natscred.LoginLife).Minutes(), natscred.LoginLife.Minutes()) +
+				fmt.Sprintf("Dispatch starts to log in again at a moment that it draws for each login, %g minutes before that shortest end at the latest. From then it rereads the file until the file holds a token that the hub admits and that expires no sooner than the token it logged in with; a read that begins %g minutes or less before that token expires takes only a later token. Dispatch then reconnects, and the reconnect reads the file again. ",
+					natscred.ServiceLoginRenewBefore.Minutes(), natscred.ServiceRenewBefore.Minutes()) +
+				"Dispatch refuses any other NATS credential variable set with this file and names both variables; this variable or a seed variable set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
-			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both."},
+			Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both; a seed variable or `NATS_SERVICE_TOKEN_FILE` set to nothing but whitespace refuses startup naming only itself (`<NAME> is set but empty`)."},
 		{Name: "ENVOY_NATS_SOCKS5_PROXY", Required: "no",
 			Description: "SOCKS5 proxy, as `host:port`, that every NATS connection Dispatch makes goes through, each server's host name handed to the proxy unresolved; unset, Dispatch dials NATS directly. A set proxy needs `ENVOY_ALLOW_REMOTE_NATS=1`, since the proxy chooses the server. A deployment that reaches NATS through a tailnet sidecar's SOCKS5 server (tailscaled's `TS_SOCKS5_SERVER`) sets it." +
 				" At startup, Dispatch rejects a malformed proxy address or an address that contains an nkey seed. " +
 				"The error gives the setting name, not its value."},
 		{Name: "ENVOY_NATS_REPLICAS", Default: "`1`", Required: "no",
+			Integer:     natsReplicasRule,
 			Description: "The replica count of the webhook redelivery bucket, a whole number from 1 to 5. Unless `ENVOY_STREAMS_OPERATOR_MADE=1`, a redelivery sweep creates its bucket at this count or raises one it finds with fewer copies when it opens the bucket. More than 1 needs a clustered NATS. `redeliver-webhooks` reads it too. Any other value refuses startup."},
 		{Name: "ENVOY_STREAMS_OPERATOR_MADE", Required: "no",
 			Description: "Set to `1` and Dispatch makes no stream or bucket: it opens the webhook redelivery bucket as the topology Job (`envoy-infra topology apply`) made it from its table, without creating it or raising its replicas. A missing bucket fails the sweep's open, naming the bucket and the topology Job; the next sweep tries again. `0` or unset lets the sweep create or raise the bucket. In either mode the writer of the private-projects bucket only opens the bucket the topology Job made; a missing one waits for it, and with `1` the wait names the bucket and the topology Job, at least once a minute. Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper in either mode. In either mode, startup waits up to five seconds to connect and then up to five seconds to read the notification stream: a confirmed missing stream refuses startup before any port binds, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream; an unavailable connection or read is logged and Dispatch serves. Any other value refuses startup."},
 		{Name: "DISPATCH_NATS_DISABLED", Required: "no",
 			Description: "Set to `1` to run without NATS: no event is published, and the agent conversation relay, webhook redelivery and the writer of the private-projects bucket are off." +
 				" The database and live-socket paths still serve without a NATS connection." +
+				" The processes of a deployment coordinate their document rooms over NATS, so with it set run one Dispatch process on a database." +
 				" GitHub deliveries reach Dispatch only through NATS, so with it set Dispatch finds no new merges or deploy runs."},
+		{Name: "DISPATCH_SESSION_COPY_FORM", Required: "no", Default: "off",
+			Description: "Set to `on` to store each message for one session on `notifications.dispatch.agent.<project>.<session>`, with `_` for an event of no project." +
+				" Unset or empty, each goes to the session's inbox, `notifications.agent.<session>`. Any other value refuses startup." +
+				" Set it only once every listener of the stack reads the project addresses when it hands a session's messages on, and applies the rule for a session with no record." +
+				" Every reader, and the build you would roll back to, must read the new subject too."},
 		{Name: machineIDSetting, Required: "no",
 			Description: "The machine id that keys Dispatch's NATS grant: the id of the secrets broker's `BROKER_NATS_SERVICES` entry `dispatch/<machine id>` or of the hub's static Dispatch user. The outbox's own NATS connection takes its inbox under `_INBOX_envoy.dispatch.<machine id>.outbox`, which that grant alone admits, so the id must be the grant's: under another, the server refuses the outbox's subscriptions and Dispatch reports itself not ready and sends no event." +
 				" Unset, the outbox's connection takes its answers under `_INBOX.`, which Dispatch's grant admits too and where a session can publish, so the outbox sends one publish at a time and no fast batch, whatever `" + outboxLaneWindowSetting + "` says; Dispatch logs one Warn line at startup, and `/healthz` reports `outbox_one_at_a_time` true." +

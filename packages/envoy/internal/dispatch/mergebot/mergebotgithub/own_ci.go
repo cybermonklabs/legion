@@ -133,7 +133,7 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 func (r Reads) readOwnCIRun(ctx context.Context, repo, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) mergebot.OwnCIAttemptFact {
 	switch {
 	case run.Status != "completed":
-		return mergebot.OwnCIAttemptFact{OwnCI: ownCIFact(mergebot.OwnCINotPassed, run.RunID, "unfinished")}
+		return mergebot.OwnCIAttemptFact{OwnCI: ownCIFact(mergebot.OwnCINotPassed, run.RunID, mergebot.OwnCIUnfinished)}
 	case run.RunAttempt == nil || *run.RunAttempt < 1:
 		return mergebot.OwnCIAttemptFact{OwnCI: ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")}
 	case run.Conclusion == nil || !cievidence.Conclusion(*run.Conclusion).Ended():

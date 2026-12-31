@@ -9,14 +9,18 @@ import type {
   AgentStreamCommand,
   MessageDeliveryMode,
 } from "@legion/contracts";
+import { completedShellOutput, shellCommandFrom } from "@legion/contracts/agent-stream";
 import {
-  completedShellOutput,
-  MOVED_ACCEPTED_SEND_REPLY,
-  SHELL_COMMAND_REPORT_SEPARATOR,
-  shellCommandFrom,
-} from "@legion/contracts/agent-stream";
-import { type ReactNode, type Ref, useCallback, useLayoutEffect, useMemo, useRef } from "react";
+  type ReactNode,
+  type Ref,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
+import { dispatchNow, subscribeDispatchClock } from "../../api/dispatch-clock";
 import type { Message } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
@@ -31,6 +35,7 @@ import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
 import { AgentThread, type SendAgainControl, type StopPresentation } from "./AgentThread";
+import type { PictureReadReports } from "./agent-images-part";
 import {
   type AgentConversation,
   type DispatchTurn,
@@ -49,7 +54,10 @@ import {
 } from "./dispatch-marks";
 import { useFirstScreen } from "./first-screen";
 import { type LivePlace, useLiveViews } from "./live-views";
+import { queuedLineEnd, sendStatusMarks } from "./send-status";
 import { type SendTake, sendTakes } from "./send-takes";
+import { acceptWindowEnd } from "./send-window";
+import { shellCommandContent } from "./shell-output-part";
 import { storedMessages } from "./stored-messages";
 import type { LineHold } from "./use-live-follow";
 import {
@@ -84,32 +92,7 @@ function localSendContent(
 ): KeyedMessage["content"] {
   if (report === undefined && !exact) return content;
   const original = { text: body, type: "text" as const };
-  return report === undefined ? [original] : [original, { text: report, type: "text" }];
-}
-
-function closedBeforeTurn(
-  source: Message,
-  storedById: ReconciledRows["storedById"],
-  sessionId: string
-): boolean {
-  return (
-    source.deliveries?.some((attempt) => {
-      if (
-        attempt.session_id !== sessionId ||
-        attempt.accepted_as !== "user_turn" ||
-        attempt.reply_id === null
-      ) {
-        return false;
-      }
-      const reply = storedById.get(attempt.reply_id);
-      return (
-        reply?.author.kind === "session" &&
-        reply.author.id === sessionId &&
-        reply.in_reply_to === source.id &&
-        reply.body === MOVED_ACCEPTED_SEND_REPLY
-      );
-    }) === true
-  );
+  return report === undefined ? [original] : shellCommandContent(body, [report], content);
 }
 
 function sendRow(
@@ -123,7 +106,7 @@ function sendRow(
   const held = slot.kind === "held" || (slot.kind === "bound" && slot.held);
   const bound = slot.kind === "bound" && !slot.held;
   return {
-    awaitsTurn: stream === undefined && (bound || !noTurn) && takesTurn(slot) ? true : undefined,
+    awaitsTurn: stream === undefined && !noTurn && takesTurn(slot) ? true : undefined,
     bound: bound ? true : undefined,
     message: {
       ...message,
@@ -144,36 +127,6 @@ interface StoredShellReport {
 interface StoredShellReports {
   readonly byCommand: ReadonlyMap<string, StoredShellReport>;
   readonly replies: ReadonlySet<string>;
-}
-
-function shellContent(
-  body: string,
-  outputs: Iterable<string>,
-  previous: KeyedMessage["content"] | undefined
-): KeyedMessage["content"] {
-  const content = [{ text: body, type: "text" as const }];
-  for (const text of outputs) content.push({ text, type: "text" });
-  if (previous === undefined || typeof previous === "string") return content;
-  const priorReport = previous[0];
-  const output = content.length === 2 ? content[1]?.text : undefined;
-  if (previous.length === 1 && priorReport?.type === "text" && output !== undefined) {
-    const outputAt = body.length + SHELL_COMMAND_REPORT_SEPARATOR.length;
-    if (
-      priorReport.text.length === outputAt + output.length &&
-      priorReport.text.startsWith(body) &&
-      priorReport.text.startsWith(SHELL_COMMAND_REPORT_SEPARATOR, body.length) &&
-      priorReport.text.startsWith(output, outputAt)
-    ) {
-      return previous;
-    }
-  }
-  let unchanged = previous.length === content.length;
-  for (const [index, part] of content.entries()) {
-    const before = previous[index];
-    if (before?.type === "text" && before.text === part.text) content[index] = before;
-    else unchanged = false;
-  }
-  return unchanged ? previous : content;
 }
 
 interface ShellEcho {
@@ -277,7 +230,10 @@ function mergeTranscript(
   shellReports: StoredShellReports,
   rows: ReconciledRows,
   sessionId: string,
-  viewer: string | undefined
+  viewer: string | undefined,
+  windowClock: number | undefined,
+  sessionListed: boolean | undefined,
+  rowsSince: number | undefined
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -287,6 +243,9 @@ function mergeTranscript(
   const priorRows = indexDrawnRows(previous);
   const holders = new Map<string, string>();
   const observedTakes = new Map<string, StreamPosition>();
+  const carried = new Set<string>();
+  let staleAt: number | undefined;
+  const now = dispatchNow() ?? Date.now();
 
   let streamIds: Set<string> | undefined;
   function hasStreamRow(id: string): boolean {
@@ -304,12 +263,32 @@ function mergeTranscript(
 
   function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
-    const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
+    const shown = !withdrawn && message.stream === undefined && !carried.has(source.id);
+    const status = shown
+      ? sendStatusMarks(source, {
+          listed: sessionListed,
+          now,
+          rowsSince,
+          sessionId,
+          storedById,
+          watched: slot !== undefined,
+        })
+      : {};
+    const queuedEnd = shown ? queuedLineEnd(source, sessionId) : undefined;
+    if (queuedEnd !== undefined && queuedEnd > now)
+      staleAt = Math.min(staleAt ?? queuedEnd, queuedEnd);
+    const sourceMarks = withdrawn
+      ? { ...marks, withdrawnBody: source.body }
+      : { ...marks, ...status };
     if (slot === undefined) {
       timeline.push({ ...message, metadata: dispatchMetadata(sourceMarks) });
       return;
     }
+    const end =
+      message.stream === undefined && takesTurn(slot) ? acceptWindowEnd(source) : undefined;
+    const passed = end !== undefined && windowClock !== undefined && windowClock > end;
+    if (end !== undefined && !passed) staleAt = Math.min(staleAt ?? end, end);
     local.set(
       slot.rowKey,
       sendRow(
@@ -318,7 +297,7 @@ function mergeTranscript(
         { ...sourceMarks, dispatchTurn: dispatchId(source.id), turn: undefined },
         source.created_at,
         message.stream,
-        withdrawn || closedBeforeTurn(source, storedById, sessionId)
+        passed
       )
     );
   }
@@ -368,7 +347,7 @@ function mergeTranscript(
     const content =
       outputs === undefined && echo === undefined
         ? [{ text: message.body, type: "text" as const }]
-        : shellContent(
+        : shellCommandContent(
             message.body,
             outputs ?? (echo?.output === undefined ? [] : [echo.output]),
             first?.content
@@ -410,6 +389,7 @@ function mergeTranscript(
       timeline.push(message);
       continue;
     }
+    carried.add(turn.dispatchMessageId);
     const slot = byMessage.get(turn.dispatchMessageId);
     const source =
       storedById.get(turn.dispatchMessageId) ??
@@ -512,7 +492,7 @@ function mergeTranscript(
     }
     if (row !== undefined) sends.set(row.message.id, row);
   }
-  return { holders, observedTakes, sends, timeline };
+  return { holders, observedTakes, sends, staleAt, timeline };
 }
 
 export function keepMessage(message: ThreadMessageLike): ThreadMessageLike {
@@ -528,6 +508,7 @@ export function AgentRuntimeThread({
   front,
   history,
   lineHold,
+  pictureReports,
   modes,
   notice,
   onPickMode,
@@ -538,9 +519,11 @@ export function AgentRuntimeThread({
   replayCount,
   replayedIds,
   resetKey,
+  rowsSince,
   sendAgain,
   sendDisabled,
   sessionId,
+  sessionListed,
   stop,
   stored,
   storedPending,
@@ -555,6 +538,7 @@ export function AgentRuntimeThread({
   front: boolean;
   history: AgentHistoryView;
   lineHold: Ref<LineHold>;
+  pictureReports: PictureReadReports;
   modes: readonly MessageDeliveryMode[];
   notice: string | undefined;
   onPickMode: (mode: MessageDeliveryMode) => void;
@@ -565,9 +549,11 @@ export function AgentRuntimeThread({
   replayCount: number;
   replayedIds: ReadonlySet<string>;
   resetKey: string;
+  rowsSince: number | undefined;
   sendAgain: SendAgainControl;
   sendDisabled: boolean;
   sessionId: string;
+  sessionListed: boolean | undefined;
   stop: StopPresentation;
   stored: readonly AgentConversationRead[] | undefined;
   storedPending: boolean;
@@ -588,6 +574,7 @@ export function AgentRuntimeThread({
     [rows.storedById, sessionId, storedRows]
   );
   const takes = useMemo(() => sendTakes(sessionId, viewer), [sessionId, viewer]);
+  const [windowClock, setWindowClock] = useState(dispatchNow);
   const merged = useMemo(
     () =>
       mergeTranscript(
@@ -599,10 +586,43 @@ export function AgentRuntimeThread({
         shellReports,
         rows,
         sessionId,
-        viewer
+        viewer,
+        windowClock,
+        sessionListed,
+        rowsSince
       ),
-    [rows, sessionId, shellReports, storedRows, stream, takes, turns, viewer]
+    [
+      rows,
+      rowsSince,
+      sessionId,
+      sessionListed,
+      shellReports,
+      storedRows,
+      stream,
+      takes,
+      turns,
+      viewer,
+      windowClock,
+    ]
   );
+  const { staleAt } = merged;
+  useLayoutEffect(() => {
+    if (staleAt === undefined) return;
+    let timer: number | undefined;
+    const arm = () => {
+      window.clearTimeout(timer);
+      const now = dispatchNow();
+      if (now === undefined) return;
+      if (now > staleAt) setWindowClock(now);
+      else timer = window.setTimeout(arm, staleAt - now + 1);
+    };
+    arm();
+    const stopArming = subscribeDispatchClock(arm);
+    return () => {
+      stopArming();
+      window.clearTimeout(timer);
+    };
+  }, [staleAt]);
   const initialReady = stored !== undefined && (replayCount > 0 || streamStatus === "unavailable");
   const transcript = useMemo(
     () =>
@@ -737,6 +757,7 @@ export function AgentRuntimeThread({
         resetKey={resetKey}
         sendAgain={sendAgain}
         sends={sends}
+        pictureReports={pictureReports}
         sessionId={sessionId}
         showRest={showRest}
         stop={stop}

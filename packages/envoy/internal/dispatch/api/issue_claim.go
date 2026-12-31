@@ -19,24 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type issueClaimedError struct {
-	Claim *model.IssueClaim `json:"claim"`
-	Code  string            `json:"code"`
-	Error string            `json:"error"`
+func takeRule(force bool) core.PersonRule {
+	return core.PersonRule{Override: force, Forcible: true}
 }
 
-func (s *server) writeClaimError(w http.ResponseWriter, r *http.Request, err error) {
-	var conflict *core.ClaimConflict
-	if errors.As(err, &conflict) {
-		code, status := core.RefusalPair(r, apicode.IssueClaimed)
-		core.WriteJSON(w, status, issueClaimedError{
-			Claim: &conflict.Claim,
-			Code:  code,
-			Error: conflict.Error(),
-		})
-		return
-	}
-	s.WriteHandlerError(w, r, err)
+func releaseRule(holdsPerson bool) core.PersonRule {
+	return core.PersonRule{Override: holdsPerson}
 }
 
 func issueClaimSession(claim *model.IssueClaim) string {
@@ -89,11 +77,11 @@ func queueIssueClaim(b *store.WriteBatch, key string, holder *model.Actor, at ti
 }
 
 type claimChange struct {
-	holder    *model.Actor
-	eventType string
-	previous  *model.IssueClaim
-	reason    string
-	changed   bool
+	holder   *model.Actor
+	kind     model.EventPayload[model.IssueClaimEventPayload]
+	previous *model.IssueClaim
+	reason   string
+	changed  bool
 }
 
 type claimApplied struct {
@@ -175,7 +163,7 @@ func (s *server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := core.ClaimEvent(change.eventType, key, actor, after, change.previous, change.reason, ancestors)
+		event := core.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
@@ -221,7 +209,7 @@ func (s *server) claimCycle(
 		return
 	}
 	if err != nil {
-		s.writeClaimError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if applied.event.ID != 0 {
@@ -254,13 +242,10 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 		return
 	}
 	key := r.PathValue("key")
-	rule := core.PersonRule{Override: input.Force, Forcible: true}
+	rule := takeRule(input.Force)
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged core.Judgement) (claimChange, error) {
-		if before.ClosedAt != nil {
-			return claimChange{}, core.Errorf(apicode.IssueClosed, "issue is closed")
-		}
-		if blocked := core.ClaimBlockedBy(before.Claim, actor, rule, judged, time.Now()); blocked != nil {
-			return claimChange{}, blocked
+		if err := claimTakeRefusal(before, actor, rule, judged, time.Now()); err != nil {
+			return claimChange{}, err
 		}
 		if before.Claim != nil && before.Claim.Actor.SameAs(actor) {
 			return claimChange{}, nil
@@ -274,13 +259,20 @@ func (s *server) claimIssueAs(w http.ResponseWriter, r *http.Request, input clai
 			}
 		}
 		return claimChange{
-			holder:    &actor,
-			eventType: "issue.claimed",
-			previous:  previous,
-			reason:    reason,
-			changed:   true,
+			holder:   &actor,
+			kind:     model.IssueClaimed,
+			previous: previous,
+			reason:   reason,
+			changed:  true,
 		}, nil
 	})
+}
+
+func claimTakeRefusal(before model.Issue, actor model.Actor, rule core.PersonRule, judged core.Judgement, now time.Time) error {
+	if before.ClosedAt != nil {
+		return core.Errorf(apicode.IssueClosed, "issue is closed")
+	}
+	return core.ClaimBlockedBy(before.Claim, actor, rule, judged, now)
 }
 
 func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, key string) {
@@ -294,11 +286,12 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 		message = core.ClaimHolder(current.Actor, "") + " holds the claim on " + key +
 			" as of this read; it changed twice while this request ran, so nothing was applied — read the issue and try again"
 	}
-	code, status := core.RefusalPair(r, apicode.ClaimContended)
-	core.WriteJSON(w, status, issueClaimedError{
-		Claim: current,
-		Code:  code,
-		Error: message,
+	core.WriteBody(w, r, apicode.ClaimContended, 0, func(name string) any {
+		return core.IssueClaimedError{
+			Claim: current,
+			Code:  name,
+			Error: message,
+		}
 	})
 }
 
@@ -324,7 +317,7 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	key := r.PathValue("key")
-	rule := core.PersonRule{Override: s.CallerHoldsScope(r, model.ScopePerson)}
+	rule := releaseRule(s.CallerHoldsScope(r, model.ScopePerson))
 	s.claimCycle(w, r, key, actor, rule, func(before model.Issue, judged core.Judgement) (claimChange, error) {
 		if before.Claim == nil {
 			return claimChange{}, nil
@@ -333,10 +326,10 @@ func (s *server) releaseIssueClaimAs(w http.ResponseWriter, r *http.Request, act
 			return claimChange{}, blocked
 		}
 		return claimChange{
-			eventType: "issue.released",
-			previous:  before.Claim,
-			reason:    "released",
-			changed:   true,
+			kind:     model.IssueReleased,
+			previous: before.Claim,
+			reason:   "released",
+			changed:  true,
 		}, nil
 	})
 }

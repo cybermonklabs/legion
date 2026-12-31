@@ -69,7 +69,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 
 	start := rig.Mark()
 	titled := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
-		model.Actor{Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"}}, map[string]any{}))
+		model.Actor{Kind: "session", ID: named, Origin: &model.ActorOrigin{SessionTitle: "Release sender"}}, model.UserStateEventPayload{}))
 	rig.WaitForEvent(t, start, "the titled write on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == titled.ID
 	})
@@ -116,7 +116,7 @@ func writeWithoutATitle(t *testing.T, rig *testserver.HubRig, session string) {
 	t.Helper()
 	start := rig.Mark()
 	written := testserver.AppendHubEvent(t, rig, core.OwnerEventForTest(core.ProjectOwnerForTest("HUB"), "user_state.updated",
-		model.Actor{Kind: "session", ID: session}, map[string]any{}))
+		model.Actor{Kind: "session", ID: session}, model.UserStateEventPayload{}))
 	rig.WaitForEvent(t, start, "the write carrying no origin on the hub's feed", func(note core.DeliveryHubNoteForTest) bool {
 		return core.DeliveryHubNoteWhatForTest(&note) == "event" && core.DeliveryHubNoteEventIDForTest(&note) == written.ID
 	})

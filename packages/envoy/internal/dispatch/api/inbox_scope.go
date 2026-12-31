@@ -6,15 +6,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var inboxReadPriorityLevels = map[string]int32{"P0": 0, "P1": 1, "P2": 2, "P3": 3}
 
-const inboxReadNone = "none"
-
 type inboxScopeFilters struct {
 	Priority []string `json:"priority"`
-	Urgency  []string `json:"urgency"`
+	Urgency  []string `json:"urgency" closedset:"urgency_filter"`
 	Project  []string `json:"project"`
 	Issue    string   `json:"issue"`
 	Artifact string   `json:"artifact"`
@@ -115,14 +114,14 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 		scope.priorities, scope.priorityNone = []int32{}, false
 		for _, value := range input.Priority {
 			name := strings.TrimSpace(value)
-			if name == inboxReadNone {
+			if name == core.QueryNone {
 				scope.priorityNone = true
 				continue
 			}
 			level, known := inboxReadPriorityLevels[name]
 			if !known {
 				return scope, core.Errorf(apicode.InvalidQuery,
-					"priority takes P0, P1, P2, P3 and %s", inboxReadNone)
+					"priority takes P0, P1, P2, P3 and %s", core.QueryNone)
 			}
 			scope.priorities = append(scope.priorities, level)
 		}
@@ -131,13 +130,13 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 		scope.urgencyNone = false
 		for _, value := range input.Urgency {
 			name := strings.TrimSpace(value)
-			if name == inboxReadNone {
+			if name == core.QueryNone {
 				scope.urgencyNone = true
 				continue
 			}
-			if !core.ValidUrgency(name) {
+			if !slices.Contains(pmdoc.AskUrgencyChoices, name) {
 				return scope, core.Errorf(apicode.InvalidQuery,
-					"urgency takes low, med, high, blocking and %s", inboxReadNone)
+					"urgency takes low, med, high, blocking and %s", core.QueryNone)
 			}
 		}
 	}
@@ -145,7 +144,7 @@ func parseInboxScopeFilters(input inboxScopeFilters) (inboxReadScope, error) {
 		scope.projects, scope.projectNone = []string{}, false
 		for _, value := range input.Project {
 			key := strings.TrimSpace(value)
-			if key == inboxReadNone {
+			if key == core.QueryNone {
 				scope.projectNone = true
 				continue
 			}

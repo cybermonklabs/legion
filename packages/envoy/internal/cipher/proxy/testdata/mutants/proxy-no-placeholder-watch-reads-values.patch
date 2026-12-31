@@ -1,0 +1,31 @@
+# proxy-no-placeholder-watch-reads-values: the watch counts an open call that carries no placeholder
+# among the calls that carry the grant's values, so it asks GitHub for a token for it.
+# must fail: TestAnOpenCallWithNoPlaceholderOutlivesTheRefusedToken
+# must fail: TestAValuesReadForAnotherCallEndsNoCallWithNoPlaceholder
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -159,9 +159,8 @@
+ 	if info.handledBy != "" {
+ 		call.handled = s.joinLocked(now, info.grant.GrantID, info.handledBy, info.grant.Operator, call)
+ 	}
+-	if info.unswapped == "" {
+-		call.handled.carrying++
+-	}
++	// MUTANT: every call counts as one that carries the grant's values.
++	call.handled.carrying++
+ 	w.open++
+ 	w.settleLocked()
+ 	return call
+@@ -219,9 +218,7 @@
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+ 	call.left = true
+-	if call.info.unswapped == "" {
+-		call.handled.carrying--
+-	}
++	call.handled.carrying--
+ 	w.leaveLocked(call.presented, call)
+ 	if call.handled != call.presented {
+ 		w.leaveLocked(call.handled, call)

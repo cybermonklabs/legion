@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"strconv"
-	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/procchildren"
 )
 
 const prSetChildSubreaper = 36
@@ -84,32 +84,9 @@ func descendantsOf(pid int) ([]int, error) {
 }
 
 func childrenOf(pid int) ([]int, error) {
-	tasks, err := os.ReadDir(fmt.Sprintf("/proc/%d/task", pid))
+	children, err := procchildren.Of(pid)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	var children []int
-	for _, task := range tasks {
-		list, err := os.ReadFile(fmt.Sprintf("/proc/%d/task/%s/children", pid, task.Name()))
-		if errors.Is(err, fs.ErrNotExist) {
-			if _, gone := os.Stat(fmt.Sprintf("/proc/%d/task/%s", pid, task.Name())); errors.Is(gone, fs.ErrNotExist) {
-				continue
-			}
-			return nil, fmt.Errorf("this kernel lists no children of a process (/proc/<pid>/task/<tid>/children): %w", err)
-		}
-		if err != nil {
-			return nil, err
-		}
-		for _, field := range strings.Fields(string(list)) {
-			child, err := strconv.Atoi(field)
-			if err != nil {
-				return nil, fmt.Errorf("read /proc/%d/task/%s/children: %q is not a pid", pid, task.Name(), field)
-			}
-			children = append(children, child)
-		}
-	}
-	return children, nil
+	return children, err
 }

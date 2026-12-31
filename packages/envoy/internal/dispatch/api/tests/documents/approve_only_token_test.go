@@ -148,18 +148,25 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
 	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
-	api := rig.Send(t, rig.ApproveOnly, http.MethodGet, room, nil)
-	if !refusedAsApproveOnly(api) || apitest.GateRefusalOf(api).Error == "" {
-		t.Fatalf("the API refuses the approve-only token %d %s; want 403 %s with its explanation", api.Code, api.Body.String(), contracts.DispatchApproveOnlyToken)
-	}
+	const readOnly = "a-read-only-token"
+	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
 	deps := rig.Deps
 	deps.ProcessRoles = roles.Of(roles.Rooms)
 	mux := http.NewServeMux()
-	dispatchapi.RegisterForTest(mux, t.Context(), deps)
-	answer := httptest.NewRecorder()
-	mux.ServeHTTP(answer, rig.Caller.Presenting(t, http.MethodGet, room, rig.ApproveOnly, nil))
-	if !refusedAsApproveOnly(answer) || apitest.GateRefusalOf(answer) != apitest.GateRefusalOf(api) {
-		t.Fatalf("a rooms process refuses the approve-only token %d %s; want the API's %s", answer.Code, answer.Body.String(), api.Body.String())
+	rooms := dispatchapi.RegisterForTest(mux, t.Context(), deps)
+	for token, code := range map[string]string{rig.ApproveOnly: contracts.DispatchApproveOnlyToken, readOnly: contracts.DispatchReadOnlyToken} {
+		api := rig.Send(t, token, http.MethodGet, room, nil)
+		if refusal := apitest.GateRefusalOf(api); api.Code != http.StatusForbidden || refusal.Code != code || refusal.Error == "" {
+			t.Fatalf("the API refuses %s %d %s; want 403 %s with its explanation", token, api.Code, api.Body.String(), code)
+		}
+		answer := httptest.NewRecorder()
+		mux.ServeHTTP(answer, rig.Caller.Presenting(t, http.MethodGet, room, token, nil))
+		if answer.Code != http.StatusForbidden || apitest.GateRefusalOf(answer) != apitest.GateRefusalOf(api) {
+			t.Errorf("a rooms process refuses %s %d %s; want the API's %s", token, answer.Code, answer.Body.String(), api.Body.String())
+		}
+	}
+	if got, want := dispatchapi.ServerLimitedTokenMessagesForTest(rooms), dispatchapi.ServerLimitedTokenMessagesForTest(rig.Served); got != want {
+		t.Errorf("a rooms process refuses limited tokens in the words %+v; want the API's %+v", got, want)
 	}
 }
 

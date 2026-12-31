@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 )
 
 type group string
@@ -59,14 +61,30 @@ type IssueWriter struct {
 }
 
 func (s *Server) RequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, error) {
-	caller, human, ok := AdmittedCallerOf(r)
-	if !ok {
-		return IssueWriter{}, ErrNoAdmittedCaller
-	}
-	actor, err := s.RecordedActor(r, caller, human, supplied)
+	writer, noted, err := s.ResolveRequestWriter(r, supplied)
 	if err != nil {
 		return IssueWriter{}, err
 	}
+	if err := s.writeAsSession(r, writer.Caller, noted, supplied); err != nil {
+		return IssueWriter{}, err
+	}
+	return writer, nil
+}
+
+func (s *Server) ResolveRequestWriter(r *http.Request, supplied *model.Actor) (IssueWriter, string, error) {
+	caller, human, ok := AdmittedCallerOf(r)
+	if !ok {
+		return IssueWriter{}, "", ErrNoAdmittedCaller
+	}
+	actor, noted, err := s.ResolveRecordedActor(r, caller, human, supplied)
+	if err != nil {
+		return IssueWriter{}, "", err
+	}
+	writer, err := s.issueWriterAs(r, caller, actor)
+	return writer, noted, err
+}
+
+func (s *Server) issueWriterAs(r *http.Request, caller, actor model.Actor) (IssueWriter, error) {
 	callerProject, _, err := s.CallerProject(r)
 	if err != nil {
 		return IssueWriter{}, err
@@ -99,11 +117,21 @@ func (step IssueWriteStep) ChangesStatus() bool {
 	return step.StatusAfter != nil && *step.StatusAfter != step.StatusBefore
 }
 
-func (step IssueWriteStep) changesParent() bool {
+func (step IssueWriteStep) ChangesParent() bool {
 	return step.Reparent && !StringPointersEqual(step.ParentBefore, step.ParentAfter)
 }
 
-func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bool, parent *string) IssueWritePlan {
+func (step IssueWriteStep) reaches(holds func(string) bool) (closes, moves bool) {
+	closes = step.ChangesStatus() && *step.StatusAfter == "done" && holds(step.Project)
+	moves = step.ChangesParent() && step.ParentAfter != nil
+	return closes, moves
+}
+
+func issueWritePlanOfPatch(call IssueWriteCall, read issueWriteRead, before model.Issue) IssueWritePlan {
+	var status *string
+	if call.Fields.Status != nil {
+		status = &read.status
+	}
 	return IssueWritePlan{Steps: []IssueWriteStep{{
 		Key:          before.Key,
 		Title:        before.Title,
@@ -111,8 +139,9 @@ func issueWritePlanOfPatch(before model.Issue, status *string, parentProvided bo
 		StatusBefore: before.Status,
 		StatusAfter:  status,
 		ParentBefore: before.Parent,
-		Reparent:     parentProvided,
-		ParentAfter:  parent,
+		Reparent:     read.parentProvided,
+		ParentAfter:  read.parent,
+		fold:         read.fold != nil,
 	}}}
 }
 
@@ -124,15 +153,17 @@ type ruleIssue struct {
 }
 
 type issueWriteRow struct {
-	Key, Title, status, Project string  `json:"-" dispatch:"private"`
+	Key, Title, Status, Project string  `json:"-" dispatch:"private"`
 	Parent                      *string `json:"-" dispatch:"private"`
 	LastSeq                     int     `json:"-" dispatch:"private"`
 	Private, ProvenSessions     bool    `json:"-" dispatch:"private"`
+	Closed                      bool    `json:"-" dispatch:"private"`
 }
 
 func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[string]issueWriteRow, error) {
 	rows, err := q.Query(ctx, `
-		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions
+		select i.key, i.title, i.status, i.project_key, i.parent_key, i.last_seq, p.visibility = 'private', p.proven_sessions,
+		       i.closed_at is not null
 		from issues i
 		join projects p on p.key = i.project_key
 		where i.key = any($1)
@@ -142,7 +173,7 @@ func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[stri
 	}
 	collected, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueWriteRow, error) {
 		var read issueWriteRow
-		err := row.Scan(&read.Key, &read.Title, &read.status, &read.Project, &read.Parent, &read.LastSeq, &read.Private, &read.ProvenSessions)
+		err := row.Scan(&read.Key, &read.Title, &read.Status, &read.Project, &read.Parent, &read.LastSeq, &read.Private, &read.ProvenSessions, &read.Closed)
 		return read, err
 	})
 	if err != nil {
@@ -157,7 +188,7 @@ func ReadIssueWriteRows(ctx context.Context, q Queryer, keys []string) (map[stri
 
 func (call *IssueWriteCall) UnlinkFrom(parent string) {
 	call.Fields.Parent = json.RawMessage("null")
-	call.Step.Leaves = func(_ context.Context, _ pgx.Tx, before model.Issue) (bool, error) {
+	call.Step.Leaves = func(_ context.Context, _ Queryer, before model.Issue) (bool, error) {
 		return before.Status == "done" || before.Parent == nil || *before.Parent != parent, nil
 	}
 }
@@ -223,8 +254,8 @@ func readRuleChain(ctx context.Context, q Queryer, key string) ([]issueWriteRow,
 }
 
 func closedUnderTheRule(chain []issueWriteRow, holds func(string) bool) bool {
-	return len(chain) != 0 && chain[0].status == "done" && slices.ContainsFunc(chain, func(issue issueWriteRow) bool {
-		return issue.status == "done" && holds(issue.Project)
+	return len(chain) != 0 && chain[0].Status == "done" && slices.ContainsFunc(chain, func(issue issueWriteRow) bool {
+		return issue.Status == "done" && holds(issue.Project)
 	})
 }
 
@@ -266,16 +297,17 @@ func OpenBelow(key string, children map[string][]*plannedIssue) []parentStatusCo
 	return found
 }
 
-func ParentStatusConflictOf(ctx context.Context, q pgx.Tx, plan IssueWritePlan, holds func(string) bool, caller string) (*ParentStatusConflict, error) {
+func ParentStatusConflictOf(ctx context.Context, q Queryer, plan IssueWritePlan, holds func(string) bool, caller string) (*ParentStatusConflict, error) {
 	if holds == nil {
 		return nil, nil
 	}
 	var closes, moves []IssueWriteStep
 	for _, step := range plan.Steps {
-		if step.ChangesStatus() && *step.StatusAfter == "done" && holds(step.Project) {
+		closing, moving := step.reaches(holds)
+		if closing {
 			closes = append(closes, step)
 		}
-		if step.changesParent() && step.ParentAfter != nil {
+		if moving {
 			moves = append(moves, step)
 		}
 	}
@@ -326,7 +358,7 @@ func ParentStatusConflictOf(ctx context.Context, q pgx.Tx, plan IssueWritePlan, 
 		}
 		for i, above := range chain {
 			if planned, ok := issues[above.Key]; ok {
-				chain[i].status = planned.status
+				chain[i].Status = planned.status
 			}
 		}
 		if !closedUnderTheRule(chain, holds) {
@@ -334,7 +366,7 @@ func ParentStatusConflictOf(ctx context.Context, q pgx.Tx, plan IssueWritePlan, 
 		}
 		parent := chain[0]
 		conflict.issues = append(conflict.issues, parentStatusConflictIssue{
-			Key: parent.Key, Title: parent.Title, Status: parent.status, Relation: relationParent, of: step.Key, reason: "is done",
+			Key: parent.Key, Title: parent.Title, Status: parent.Status, Relation: relationParent, of: step.Key, reason: "is done",
 			project: parent.Project, private: parent.Private,
 		})
 	}
@@ -389,7 +421,7 @@ func createParentConflict(chain []issueWriteRow, rule ParentStatusRule) *ParentS
 	}
 	parent := chain[0]
 	return &ParentStatusConflict{issues: []parentStatusConflictIssue{{
-		Key: parent.Key, Title: parent.Title, Status: parent.status, Relation: relationParent, reason: "is done",
+		Key: parent.Key, Title: parent.Title, Status: parent.Status, Relation: relationParent, reason: "is done",
 		project: parent.Project, private: parent.Private,
 	}}}
 }
@@ -407,7 +439,7 @@ type ParentStatusConflict struct {
 type parentStatusConflictIssue struct {
 	Key      string `json:"key"`
 	Title    string `json:"title"`
-	Status   string `json:"status"`
+	Status   string `json:"status" closedset:"issue_status"`
 	Relation string `json:"relation"`
 	of       string
 	reason   string
@@ -444,9 +476,9 @@ func (conflict *ParentStatusConflict) Error() string {
 	return text.String()
 }
 
-func (conflict *ParentStatusConflict) Body(code string) ParentStatusConflictBody {
+func (conflict *ParentStatusConflict) Body(name string) ParentStatusConflictBody {
 	return ParentStatusConflictBody{
-		Code:   code,
+		Code:   name,
 		Error:  conflict.Error(),
 		Issues: conflict.issues,
 	}
@@ -460,8 +492,8 @@ type reopenAbove struct {
 type reopenMove struct {
 	before   model.Issue
 	private  bool
-	restore  restoration
 	restored []*model.Event
+	comment  *PreparedIssueComment
 }
 
 type reopenedIssue struct {
@@ -489,7 +521,7 @@ func (moved reopenedIssues) AppendEntries(ctx context.Context, entries []StatusC
 func (rule ParentStatusRule) AncestorsToReopen(chain []string, rows map[string]issueWriteRow) iter.Seq[issueWriteRow] {
 	return func(yield func(issueWriteRow) bool) {
 		for _, key := range chain {
-			if row, found := rows[key]; found && row.status == "done" && rule.Holds(row.Project) && !yield(row) {
+			if row, found := rows[key]; found && row.Status == "done" && rule.Holds(row.Project) && !yield(row) {
 				return
 			}
 		}
@@ -513,17 +545,31 @@ func (s *Server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restore, err := s.PrepareRestoration(documentCtx, tx, key, ParentStatusRuleActor)
+		restored, err := s.restoreAsks(documentCtx, tx, ledger, key, ParentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.RecordRestoredAsksTx(documentCtx, tx, ledger, key, restore, ParentStatusRuleActor)
-		if err != nil {
-			return reopenAbove{}, err
-		}
-		above.moves = append(above.moves, reopenMove{before: before, private: row.Private, restore: restore, restored: restored})
+		above.moves = append(above.moves, reopenMove{before: before, private: row.Private, restored: restored.Events})
 	}
 	return above, nil
+}
+
+func reopenAboveComment(before model.Issue, cause string) string {
+	return fmt.Sprintf(
+		"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
+		before.Status, IssueBelowForComment(before.Project, cause), StatusChangeRuleSentence)
+}
+
+func (s *Server) prepareReopenAboveComments(ctx context.Context, tx pgx.Tx, above *reopenAbove) error {
+	for index := range above.moves {
+		move := &above.moves[index]
+		comment, err := s.PrepareIssueComment(ctx, tx, IssueOwner(move.before.Key), ParentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		if err != nil {
+			return err
+		}
+		move.comment = comment
+	}
+	return nil
 }
 
 func (above reopenAbove) keys() []string {
@@ -551,7 +597,7 @@ func (above reopenAbove) restoredEvents() []*model.Event {
 }
 
 func (s *Server) queueReopenAboveEvents(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove,
+	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, above reopenAbove, scope issueWriteScope,
 ) (reopenedIssues, []*model.Event, map[string]string, error) {
 	var appended []*model.Event
 	moved := make(reopenedIssues, 0, len(above.moves))
@@ -566,7 +612,8 @@ func (s *Server) queueReopenAboveEvents(
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		updated, err := s.queueIssueChangeEvent(ledger, "issue.updated", ParentStatusRuleActor, payload, events.IssueLoginsOf(key))
+		scope.explain(&payload)
+		updated, err := s.queueIssueChangeEvent(ledger, model.IssueUpdated, ParentStatusRuleActor, payload, events.IssueLoginsOf(askrows.RowOpenAsksUnchecked, key))
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -578,9 +625,13 @@ func (s *Server) queueReopenAboveEvents(
 			}
 			appended = append(appended, child)
 		}
-		commented, stored, err := s.QueueIssueComment(ctx, tx, ledger, IssueOwner(key), ParentStatusRuleActor, fmt.Sprintf(
-			"Dispatch moved this issue from `%s` to `in_progress` in the write that reopened %s below it. %s",
-			move.before.Status, IssueBelowForComment(move.before.Project, above.cause), StatusChangeRuleSentence))
+		var commented *model.Event
+		var stored string
+		if move.comment != nil {
+			commented, stored, err = s.QueuePreparedIssueComment(ctx, tx, ledger, move.comment)
+		} else {
+			commented, stored, err = s.QueueIssueComment(ctx, tx, ledger, IssueOwner(key), ParentStatusRuleActor, reopenAboveComment(move.before, above.cause))
+		}
 		if err != nil {
 			return nil, nil, nil, err
 		}

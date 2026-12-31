@@ -42,33 +42,35 @@ const bootReadsBaseAhead = 20 * time.Minute
 
 var bootReadsActivationReasons = []string{cievents.GapBeforeActivation, cievents.GapHeadBeforeActivation, cievents.GapLaneNotActive, cievents.GapLaneSuspended}
 
-const bootReadsGapLine = "dispatch ci intake: messages left the stream before Dispatch read them"
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
-const bootReadsWindowPassLine = `msg="dispatch: merge window reconcile pass"`
-const bootReadsDeliveryPassLine = `msg="dispatch delivery: delivery is not configured`
+
+var (
+	bootReadsGapLine          = logLine("dispatch ci intake: messages left the stream before Dispatch read them")
+	bootReadsWindowPassLine   = logLine("dispatch: merge window reconcile pass")
+	bootReadsDeliveryPassLine = logLineStarting("dispatch delivery: delivery is not configured")
+)
 
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +
 	"The unit tests pass at the head.\n:::\n"
 
 type bootReadsLoop struct {
 	name          string
-	line          string
+	line          lineWant
 	firstBootOnly bool
 }
 
 var bootReadsLoops = []bootReadsLoop{
 	{"the delivery reconcile", bootReadsDeliveryPassLine, false},
-	{"the CI-results repair", `msg="dispatch: CI-results repair pass"`, false},
-	{"the webhook redelivery sweep", `msg="webhook redelivery sweep"`, false},
-	{"the GitHub rate reading", `"msg":"github_rate_reading"`, false},
-	{"the merge-group cancel, which writes its start and no pass", `msg="dispatch: merge group cancel on"`, false},
+	{"the CI-results repair", logLine("dispatch: CI-results repair pass"), false},
+	{"the webhook redelivery sweep", logLine("webhook redelivery sweep"), false},
+	{"the GitHub rate reading", logLine("github_rate_reading"), false},
+	{"the merge-group cancel, which writes its start and no pass", logLine("dispatch: merge group cancel on"), false},
 	{"the merge window reconcile", bootReadsWindowPassLine, true},
-	{"the merge window evaluator", `msg="dispatch: merge window pass"`, true},
+	{"the merge window evaluator", logLine("dispatch: merge window pass"), true},
 }
 
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
-	settings["DISPATCH_TEST_HOOKS"] = "1"
 	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -234,7 +236,7 @@ func (s *bootReadsServer) seed() {
 func (s *bootReadsServer) start(label string) *dispatchProcess {
 	s.t.Helper()
 	process := startDispatchProcessWith(s.t, s.databaseURL, dispatchOptions{NATSURL: s.natsURL, SkipProvision: true, Env: s.env,
-		Binary: s.binary, Without: []string{"DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
+		Binary: s.binary, Without: []string{"DISPATCH_TEST_HOOKS", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY", "DISPATCH_TEST_POOL_BUDGET"}})
 	if process.budget > 0 {
 		s.t.Fatalf("this Postgres cannot serve production's pool sizes (the harness's budget is %d); run it on a full-size server", process.budget)
 	}
@@ -250,11 +252,10 @@ func (s *bootReadsServer) awaitLoops(process *dispatchProcess, firstBoot bool) {
 		if loop.firstBootOnly && !firstBoot {
 			continue
 		}
-		bootReadsAwait(s.t, loop.name+"'s line "+loop.line, func() (string, bool) {
-			return "no such line yet", process.Output.Lines(loop.line) != ""
+		bootReadsAwait(s.t, loop.name+"'s line "+loop.line.String(), func() (string, bool) {
+			return "no such line yet", process.loggedLine(loop.line)
 		})
-		first, _, _ := strings.Cut(process.Output.Lines(loop.line), "\n")
-		s.t.Logf("%s: %s", loop.name, first)
+		s.t.Logf("%s: %s", loop.name, process.linesMatching(loop.line)[0].Raw)
 	}
 }
 
@@ -326,12 +327,11 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 	}
 	s.restartSeq, s.lostRun, s.lostRunEpoch = raw, receipt, epoch
 	second := s.start("the boot after the purge")
-	filterMatch := `level=ERROR msg="` + bootReadsGapLine + `"`
+	recordedOutside := bootReadsGapLine.at("ERROR").with("reason", "recorded_outside_the_intake")
 	bootReadsAwait(t, "the second boot's ERROR line of the row ci-purge wrote, as the alert's log filter matches it", func() (string, bool) {
-		lines := second.Output.Lines(`msg="` + bootReadsGapLine + `"`)
-		return lines, strings.Contains(lines, "reason=recorded_outside_the_intake") && strings.Contains(lines, filterMatch)
+		return rawLines(second.linesMatching(bootReadsGapLine)), second.loggedLine(recordedOutside)
 	})
-	t.Logf("the gap's ERROR line, which the alert's filter %q matches: %s", filterMatch, strings.TrimSpace(second.Output.Lines(`msg="`+bootReadsGapLine+`"`)))
+	t.Logf("the gap's ERROR line, %s: %s", recordedOutside, rawLines(second.linesMatching(bootReadsGapLine)))
 	bootReadsAwait(t, bootReadsGapCounter+" up by 1 and the row counted", func() (string, bool) {
 		after, _ := bootReadsSample(bootReadsMetrics(t, second), bootReadsGapCounter)
 		rows := s.gapRows()
@@ -484,9 +484,9 @@ func (s *bootReadsServer) sendRun(run map[string]any) {
 
 func (s *bootReadsServer) awaitDeliveryPass() {
 	s.t.Helper()
-	passes := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
+	passes := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 	bootReadsAwait(s.t, "a delivery reconcile pass after intake applied the fixture", func() (string, bool) {
-		now := strings.Count(s.process.Output.String(), bootReadsDeliveryPassLine)
+		now := len(s.process.linesMatching(bootReadsDeliveryPassLine))
 		return fmt.Sprintf("%d passes, %d at the barrier", now, passes), now >= passes+2
 	})
 }
@@ -565,9 +565,9 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	for _, path := range []string{"/api/v1/issues/" + key + "/results", "/api/v2/issues/" + key + "/checks"} {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
 	}
-	passes := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
+	passes := len(s.process.linesMatching(bootReadsWindowPassLine))
 	bootReadsAwaitFor(t, delivery.WindowReconcileInterval+bootReadsWait, "one more merge window reconcile pass", func() (string, bool) {
-		now := strings.Count(s.process.Output.String(), bootReadsWindowPassLine)
+		now := len(s.process.linesMatching(bootReadsWindowPassLine))
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
 	s.readsAfterWindow = s.repairReads()
@@ -578,7 +578,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	requests := s.github.counter.Requests()
 	t.Logf("the fake's requests by kind and caller: %s", s.github.counter.Summary())
 
-	t.Run("the server runs the hooks and the five test settings, and no other", func(t *testing.T) {
+	t.Run("the server runs the five test settings, and no other", func(t *testing.T) {
 		want := bootReadsTestSettings()
 		var unwanted []string
 		for _, entry := range s.process.Cmd.Env {

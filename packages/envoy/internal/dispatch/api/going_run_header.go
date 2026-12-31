@@ -13,6 +13,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+func authorizeKeyedBeforeRun(authorize func(http.ResponseWriter, *http.Request) bool, handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if _, present, _ := core.RequestKeyHeader(r); present && !authorize(w, r) {
+			return
+		}
+		handler(w, r)
+	}
+}
+
 func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		named := r.Header.Values(contracts.GoingRunHeader)
@@ -36,7 +45,22 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				return
 			}
 			login := requestKeyLogin(actor, human)
-			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, key)
+			invocation, err := parseInvocation(r)
+			if err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			storageKey, found, err := s.resolveInvocationKey(ctx, login, invocation, key.Logical)
+			if err != nil {
+				key.Echo(w)
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			if !found {
+				writeGoingRequestNotFound(w, r)
+				return
+			}
+			answers, failed := s.lookUpRequestKeyAnswers(ctx, w, r, login, storageKey, key)
 			if failed {
 				return
 			}
@@ -44,7 +68,7 @@ func (s *server) withinGoingRun(handler http.HandlerFunc, keyed bool) http.Handl
 				writeGoingRequestNotFound(w, r)
 				return
 			}
-			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: key})))
+			handler(w, r.WithContext(context.WithValue(ctx, goingRunRefusedKey{}, goingRunRefused{login: login, key: storageKey})))
 		}
 		run, ok := goingRunNamed(named)
 		if !ok {

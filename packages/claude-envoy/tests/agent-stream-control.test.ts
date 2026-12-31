@@ -677,6 +677,7 @@ test.each([
   (_label, content, summary) => {
     expect(readClaudeTranscriptEvent(taskNotificationRow(content), "task", 1_000)).toEqual({
       content: summary,
+      eventKind: "notice",
       id: "task",
       origin: "Claude Code task notification",
       role: "event",
@@ -687,6 +688,7 @@ test.each([
 )
 
 const wordlessTask = {
+  eventKind: "notice",
   id: "task",
   origin: "Claude Code task notification",
   role: "event",
@@ -894,8 +896,75 @@ test("Claude renders native context and one compaction summary in live and repla
         ["The next answer."],
       ].map((parts) => parts.map((text) => ({ text, type: "text" }))),
     )
+    expect(replay.map((message): string | null => message.eventKind ?? null)).toEqual([
+      ...Array.from({ length: 13 }, () => "notice"),
+      "compaction",
+      "notice",
+      null,
+    ])
     const wire = JSON.stringify(live.frames(SESSION))
     for (const text of Object.values(excluded)) expect(wire).not.toContain(text)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("a Claude Code teammate's message shows live under the teammate's name with its words, as a card, and the same after a replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  await writeFile(path, "")
+  const live = running(undefined, SESSION, {
+    now: () => 1_001,
+    transcript: { configDir, sessionId: SESSION },
+  })
+  const shown = [
+    { text: "Claude Code teammate researcher:", type: "text" as const },
+    { text: "The survey is done.", type: "text" as const },
+  ]
+  const drawn = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).findLast((message) => message.id === "e:mailbox")
+  try {
+    live.mod.push({
+      at: 1_000,
+      door: "delivery",
+      kind: "append",
+      message: {
+        content: [
+          {
+            text: '<teammate-message teammate_id="researcher">The survey is done.',
+            type: "text",
+          },
+        ],
+        name: "teammate_mailbox",
+        type: "attachment",
+      },
+      origin: { kind: "engine" },
+      uuid: "mailbox",
+    })
+    await watchThenWrite(
+      live,
+      path,
+      journalLine(SESSION, "mailbox", 1_000, {
+        attachment: {
+          messages: [{ from: "researcher", text: "The survey is done." }],
+          type: "teammate_mailbox",
+        },
+        type: "attachment",
+      }),
+      "e:mailbox",
+    )
+    await waitFor(
+      async () => JSON.stringify(drawn(live.frames(SESSION))?.parts) === JSON.stringify(shown),
+      "the teammate's name and words",
+    )
+    expect(drawn(live.frames(SESSION))).not.toHaveProperty("eventKind")
+    await live.control(SESSION, replayRequest, "_INBOX.teammate")
+    await waitFor(async () => live.answered("_INBOX.teammate") !== undefined, "the replay")
+    const replayed = drawn(live.answered("_INBOX.teammate")?.frames ?? [])
+    expect(replayed?.parts).toEqual(shown)
+    expect(replayed).not.toHaveProperty("eventKind")
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -2442,12 +2511,13 @@ test("a message that is let go as its session moves goes out under the statement
   await mkdir(dirname(path), { recursive: true })
   await writeFile(path, "")
   let sources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
+  let heldSources: TranscriptSources = UNKNOWN_TRANSCRIPT_SOURCES
   const live = running(undefined, SESSION, {
     followsSessionId: false,
     now: () => 90_000,
     transcript: { configDir, sessionId: SESSION },
     transcriptSources: (_session: string, runtime?: string) =>
-      runtime === SESSION ? UNKNOWN_TRANSCRIPT_SOURCES : sources,
+      runtime === SESSION ? heldSources : sources,
   })
   const at = () =>
     live
@@ -2459,14 +2529,15 @@ test("a message that is let go as its session moves goes out under the statement
     await settle()
     expect(at()).toBe(-1)
     sources = { kind: "none" }
+    heldSources = { kind: "incomplete", sessions: ["late-held-source"] }
     live.mod.moveSession(CLEARED)
     await waitFor(async () => at() >= 0, "the message that the move lets go")
-    expect(
-      live
-        .frames(SESSION)
-        .slice(0, at())
-        .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : [])),
-    ).not.toContainEqual({ kind: "none" })
+    const stated = live
+      .frames(SESSION)
+      .slice(0, at())
+      .flatMap((frame) => ("transcriptSources" in frame ? [frame.transcriptSources] : []))
+    expect(stated.at(-1)).toEqual(heldSources)
+    expect(stated).not.toContainEqual({ kind: "none" })
   } finally {
     live.runner.stop()
     live.mod.close()
@@ -2865,11 +2936,19 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
     const frames = live.frames(SESSION).filter(isAgentStreamTurnFrame)
     expect(frames).toMatchObject([
       { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
-      { running: false, stoppable: true },
+      { running: false, idle: true, stoppable: true },
       { running: true, stoppable: true, turnId: TURN },
       { running: false, stoppable: false, reason: expect.stringContaining("bridge") },
       { running: true, stoppable: true, turnId: TURN },
-      { running: false, stoppable: true },
+      { running: false, idle: true, stoppable: true },
+    ])
+    expect(frames.map((frame) => frame.idle)).toEqual([
+      undefined,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      true,
     ])
     expect(frames.map((frame) => frame.seq)).toEqual(
       [...new Set(frames.map((frame) => frame.seq))].sort((a, b) => a - b),
@@ -2878,6 +2957,72 @@ test("turn frames report bridge watch loss and reconnect, and lead the replay ta
     live.runner.stop()
   }
 })
+
+test("a session with no stop path says that it is idle once its turn ends", async () => {
+  const live = running(undefined, SESSION)
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push({ kind: "turn-start", turnId: TURN })
+    live.mod.push({ kind: "turn-complete", stopReason: "answer", turnId: TURN })
+    await settle()
+    const frames = live.frames(SESSION).filter(isAgentStreamTurnFrame)
+    expect(frames.map(({ idle, running, stoppable }) => ({ idle, running, stoppable }))).toEqual([
+      { idle: undefined, running: false, stoppable: false },
+      { idle: undefined, running: true, stoppable: false },
+      { idle: true, running: false, stoppable: false },
+    ])
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test("a turn that a session change resets is not said to be idle", async () => {
+  const live = running(undefined, SESSION, { followsSessionId: false })
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push({ kind: "turn-start", turnId: TURN })
+    await settle()
+    live.mod.push({ kind: "session-id", sessionId: SESSION })
+    await settle()
+    const states = live
+      .frames(SESSION)
+      .filter(isAgentStreamTurnFrame)
+      .map(({ idle, running }) => ({ idle, running }))
+    expect(states.slice(-2)).toEqual([
+      { idle: undefined, running: true },
+      { idle: undefined, running: false },
+    ])
+  } finally {
+    live.runner.stop()
+  }
+})
+
+test.each([true, false])(
+  "a session that another one replaces after its turn ended (stream follows the session: %p) does not make the new one idle",
+  async (followsSessionId) => {
+    const live = running(undefined, SESSION, { followsSessionId })
+    const states = (session: string) =>
+      live
+        .frames(session)
+        .filter(isAgentStreamTurnFrame)
+        .map(({ idle, running }) => ({ idle, running }))
+    try {
+      await live.control(SESSION, watchRequest)
+      live.mod.push({ kind: "turn-start", turnId: TURN })
+      live.mod.push({ kind: "turn-complete", stopReason: "answer", turnId: TURN })
+      await settle()
+      expect(states(SESSION).at(-1)).toEqual({ idle: true, running: false })
+      live.mod.moveSession(CLEARED)
+      await settle()
+      const replacement = followsSessionId ? CLEARED : SESSION
+      await live.control(replacement, watchRequest)
+      await settle()
+      expect(states(replacement).at(-1)).toEqual({ idle: undefined, running: false })
+    } finally {
+      live.runner.stop()
+    }
+  },
+)
 
 test("the tmux stream clears a lost mod's turn and waits for verified state on reconnect", async () => {
   const stop = stopController(async () => ({ outcome: "nothing" }), "tmux")
@@ -2891,10 +3036,9 @@ test("the tmux stream clears a lost mod's turn and waits for verified state on r
     })
     live.mod.setConnected(false)
     await live.control(SESSION, watchRequest)
-    expect(live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)).toMatchObject({
-      running: false,
-      stoppable: false,
-    })
+    const lost = live.frames(SESSION).filter(isAgentStreamTurnFrame).at(-1)
+    expect(lost).toMatchObject({ running: false, stoppable: false })
+    expect(lost?.idle).toBeUndefined()
     live.mod.setConnected(true)
     await live.control(SESSION, interruptRequest("main-loop-id"), "_INBOX.unverified")
     expect(wireAnswer(live.nats, "_INBOX.unverified")?.outcome).toBe("cannot_stop")

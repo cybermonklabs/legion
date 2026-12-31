@@ -50,6 +50,7 @@ func TestRankAcrossProjects(t *testing.T) {
 		testCrossRankEqualVersusDependencyWrite(t, "priority")
 	})
 	run("a move naming one neighbour holds the issue on its other side", testCrossRankLoneNeighbourVersusEqualRun)
+	run("equal move naming an issue created after its first read", testCrossRankNamesIssueCreatedMeanwhile)
 }
 
 func testCrossRankConcurrentGap(t *testing.T) {

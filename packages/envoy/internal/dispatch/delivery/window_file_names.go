@@ -96,15 +96,14 @@ func windowFilesUnlisted(changed int) string {
 	return fmt.Sprintf("GitHub lists %d of its %d files, the most it lists", PullRequestFilesMost, changed)
 }
 
-func windowPullsQuery(repo windowRepo, numbers []int, selection func(i int) string) (string, map[string]any) {
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+func windowPullsQuery(repo windowRepo, numbers []int, selection func(i int) string) (string, windowPullVariables) {
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection(i))
-		vars["n"+strconv.Itoa(i)] = number
 	}
-	return `query($owner:String!,$name:String!` + declared.String() + `){repository(owner:$owner,name:$name){nameWithOwner` + fields.String() + `}rateLimit{cost}}`, vars
+	return `query($owner:String!,$name:String!` + declared.String() + `){repository(owner:$owner,name:$name){nameWithOwner` + fields.String() + `}rateLimit{cost}}`,
+		windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 }
 
 func (n *windowFileNames) take(head PullRequestHead, pull *windowGitHubPull, offset int) {
@@ -262,7 +261,7 @@ func (r *WindowReconcile) queryDirect(ctx context.Context, repo windowRepo, numb
 	return r.query(ctx, repo, query, vars, data, cost)
 }
 
-func (r *WindowReconcile) queryFileNames(outer context.Context, repo windowRepo, query string, vars map[string]any, data *windowDirectRead, cost *windowPassCost) (time.Time, error) {
+func (r *WindowReconcile) queryFileNames(outer context.Context, repo windowRepo, query string, vars windowPullVariables, data *windowDirectRead, cost *windowPassCost) (time.Time, error) {
 	ctx, cancel := r.clock.WithTimeout(outer, windowFileNamesTimeout)
 	defer cancel()
 	started, err := r.send(ctx, repo, query, vars, data, cost, false)

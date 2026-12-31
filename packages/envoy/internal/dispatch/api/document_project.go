@@ -6,13 +6,13 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func documentRowOf(route core.ApiRoute) core.ProjectPathForAPI {
@@ -83,7 +83,7 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 			core.WriteError(w, r, apicode.DocSocketCredentialRefused, core.DocSocketCredentialRefusal)
 			return
 		}
-		if canonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
+		if apiform.CanonicalUUID(r.PathValue("room")) && !s.roomReadBy(r, reader.actor) {
 			if !s.refusedBySocketCheck(w, r) {
 				socket.RefuseHiddenDocument(w)
 			}
@@ -112,40 +112,28 @@ func (s *server) seenDocumentSocket(socket documentSocket) http.HandlerFunc {
 		if s.refusedBySocketCheck(w, r) {
 			return
 		}
-		reader.handOff.at = s.Clock().Now()
-		close(reader.handOff.done)
-		socket.ServeHTTP(w, r.WithContext(ctx))
+		r = core.ObserveAndClearAuthTime(r.WithContext(ctx))
+		reader.handOff <- s.Clock().Now()
+		socket.ServeHTTP(w, r)
 	}
-}
-
-func (s *server) refusedBySocketCheck(w http.ResponseWriter, r *http.Request) bool {
-	ended := socketCheckEndOf(r)
-	if ended == nil {
-		return false
-	}
-	s.WriteAuthenticationError(w, r, socketCheckRefusal(ended))
-	return true
 }
 
 func (s *server) roomReadBy(r *http.Request, reader model.Actor) bool {
 	room := r.PathValue("room")
-	project, _, err := artifactProject(r.Context(), s.Deps.Store.Pool, room)
-	if err == nil && project == "" {
-		return true
+	reads, err := s.callerReadsRoom(r.Context(), reader, room)
+	if err != nil {
+		s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
 	}
-	if err == nil {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), reader, project); err == nil {
-			return reads
-		}
-	}
-	s.Log().Error("dispatch: read the project of a document socket's room", "room", room, "error", err)
-	return false
+	return reads
 }
 
-func canonicalUUID(value string) bool {
-	id, err := uuid.Parse(value)
-	return err == nil && id.String() == value
+func (s *server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
+	project, _, err := artifactProject(ctx, s.Deps.Store.Pool, room)
+	if err != nil || project == "" {
+		return err == nil, err
+	}
+	return s.callerReads(ctx, caller, project)
 }
 
 func (s *server) callerReads(ctx context.Context, caller model.Actor, project string) (bool, error) {
@@ -153,15 +141,7 @@ func (s *server) callerReads(ctx context.Context, caller model.Actor, project st
 	if err != nil {
 		return false, err
 	}
-	return core.ViewerReads(viewer, project), nil
-}
-
-func (s *server) callerReadsIssue(ctx context.Context, caller model.Actor, key string) (bool, error) {
-	project, _, err := core.IssueProject(asof.WithoutCut(ctx), s.Deps.Store.Pool, key)
-	if err != nil || project == "" {
-		return err == nil, err
-	}
-	return s.callerReads(ctx, caller, project)
+	return viewer.Reads(project), nil
 }
 
 const documentProjectsByID = `select id::text, project_key from public.artifacts where id = any($1::uuid[]) and project_key is not null`
@@ -170,6 +150,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	if len(documents) == 0 {
 		return nil, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	ctx = asof.WithoutCut(ctx)
 	rows, err := s.Deps.Store.Pool.Query(ctx, documentProjectsByID, documents)
 	if err != nil {
@@ -185,7 +166,7 @@ func (s *server) hiddenDocuments(ctx context.Context, documents []string) (map[s
 	}
 	hidden := map[string]bool{}
 	for _, object := range projects {
-		if !core.ViewerReads(reads, object.Project) {
+		if !reads.Reads(object.Project) {
 			hidden[object.Key] = true
 		}
 	}

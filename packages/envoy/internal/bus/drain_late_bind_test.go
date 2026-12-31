@@ -191,7 +191,7 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 				run  func() error
 			}{
 				{"Subscribe", func() error {
-					_, err := client.Subscribe(subject, Stream, durable, func(*nats.Msg) {})
+					_, err := client.Subscribe(PushConsumer{Stream: Stream, Name: durable, FilterSubject: subject}, func(*nats.Msg) {})
 					return err
 				}},
 				{"SubscribeCore", func() error {

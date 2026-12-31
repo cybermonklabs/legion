@@ -101,12 +101,9 @@ func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Durati
 func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReadsIt(t *testing.T) {
 	logged := apitest.CaptureLog(t)
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
-	apitest.RegisterTwoBuilds(t, database)
 	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Approved newer content", "Context\n\n"+regionAsk)
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"region": "Which region goes first?"})
-	testserver.AwaitVersionText(t, handler, issue.PrimaryArtifactID, "the block written in step with its open ask",
-		apitest.Contains(`:::ask{#region urgency="low" multiple="false" state="open"}`))
 	testserver.AwaitSettled(t, database, issue.PrimaryArtifactID)
 	approved := apitest.LatestVersion(t, database, issue.PrimaryArtifactID).Number
 	apitest.ApproveVersion(t, handler, issue.PrimaryArtifactID, "alice", approved)
@@ -145,7 +142,7 @@ func TestAVersionWhoseApprovedVersionHoldsNewerContentIsWrittenByABuildThatReads
 	}
 	useNewerAskManifest(t)
 	newer, service := newerBuildDocuments(t, database, apitest.PastTheRun)
-	setLiveBlockAttributes(t, service, issue.PrimaryArtifactID, "region", map[string]any{newerAskAttribute: "first"})
+	apitest.SetLiveBlockAttributes(t, service, issue.PrimaryArtifactID, "region", map[string]any{newerAskAttribute: "first"})
 	apitest.SettledVersion(t, newer, service, issue.PrimaryArtifactID, approved+1)
 	apitest.RequireReviewCarriedWith(t, newer, issue.PrimaryArtifactID, approved+1, approved, apitest.AttributeRemovalSentence(approved), nil)
 }

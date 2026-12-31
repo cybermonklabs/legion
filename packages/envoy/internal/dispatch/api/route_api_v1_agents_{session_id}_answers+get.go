@@ -29,9 +29,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).listSessionAnswers(arg0, arg1)
 	},
-	AnswersLatency: true,
-	Successor:      core.SuccessorIs(http.MethodGet, "/agents/{session_id}/answers"),
-	Read:           core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfAnswersForAPI, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If an event for an item the caller may read names the session's topic but has no such publication time, the answer leaves out both items and total. The answer carries no cursor, and an after read answers no change and the cursor it was given."},
+	Successor: core.SuccessorIs(http.MethodGet, "/agents/{session_id}/answers"),
+	Read:      core.Read{Writes: core.ReadWritesNothing, AsOf: core.AsOfAnswers, AtACut: "At a cut the window counts from the cut: since defaults to 72 hours before the cut, a since more than 7 days before the cut is 400 INVALID_QUERY, and a since after the cut answers no items. Each item has its words at the cut. An event in the window counts as outbox delivery to the session only if published_at is at or before the cut. If an event for an item the caller may read names the session's topic but has no such publication time, the answer leaves out both items and total. The answer carries no cursor, and an after read answers no change and the cursor it was given."},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: displaymodel.SessionAnswersResponse{}, Params: sessionAnswersQuery{},
 		Also: []core.RouteAnswer{{Status: http.StatusOK, Body: displaymodel.SessionAnswersChanges{}}},

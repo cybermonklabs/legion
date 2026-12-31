@@ -22,7 +22,7 @@ import (
 // holds it by its own walk (daemon/internal/workflow TestAManagingParentsParkHoldsTheOpenIssuesBeneathTheChild).
 func TestAManagingParentsParkNotifiesTheOpenIssuesBeneathTheChildInOtherProjects(t *testing.T) {
 	t.Parallel()
-	rig := provenSessionsRigOn(t, testserver.TestServerOptions{})
+	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
 	testserver.SeedProject(t, rig.BrokerTokenRig, apitest.LegionOtherProject, "Other")
 	parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))

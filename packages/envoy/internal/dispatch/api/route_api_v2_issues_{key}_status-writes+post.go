@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -45,16 +46,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource:    "status-writes", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueStatusWriteInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: model.Issue{}, Advice: core.WriteAdvice{},
+			Status: http.StatusOK, Response: model.Issue{}, Advice: displaymodel.WriteAdvice{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 				{Status: http.StatusServiceUnavailable, Body: core.ErrorBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Refusals: core.DocumentRefusals(
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, core.IssueStatusInvalidRefusal,
-			parentStatusConflictRefusal,
+			core.ParentStatusConflictRefusal, graphMovedRefusal,
 			apicode.Refusal{Condition: apicode.IssueChecksUnpassed, Code: apicode.IssueChecksNotPassing},
 			apicode.Refusal{Condition: apicode.IssueChecksUnread, Code: apicode.IssueChecksUnreadable},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged},
@@ -65,12 +66,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
 			apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
-		),
+			core.DocumentPastSizeBoundRefusal,
+		)...),
+		RefusalForm: core.RefusalProblem,
 	}
 })
 
 type issueStatusWriteInput struct {
-	Status      *string      `json:"status" required:"true"`
+	Status      *string      `json:"status" closedset:"issue_status" required:"true"`
 	ExpectedSeq *int64       `json:"expected_sequence" required:"true"`
 	WriteID     string       `json:"write_id" required:"true"`
 	Actor       *model.Actor `json:"actor"`

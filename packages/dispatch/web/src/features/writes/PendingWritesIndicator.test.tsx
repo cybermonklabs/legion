@@ -990,6 +990,32 @@ test("a resumed Advances refusal reads as a conflict, with no Retry and nothing 
   }
 });
 
+test("an Agree refused because its answer was replaced says so, with Discard and no Retry", async () => {
+  const user = userEvent.setup();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  try {
+    resumedRefusal(
+      writes,
+      { detail: null, kind: plainWrite.name, label: "Answer agreed" },
+      { code: "ANSWER_NOT_CURRENT", message: "the answer was replaced", status: 409 }
+    );
+    await settle();
+    const indicator = await screen.findByTestId("pending-writes");
+    expect(
+      within(indicator).getByText(
+        "Not saved because a newer answer replaced the one it was for: Answer agreed"
+      )
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("button", { name: "Retry" })).toBeNull();
+    await user.click(within(indicator).getByRole("button", { name: "Discard" }));
+    await settle();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
 test("a new priority whose id is taken reads why, with its title to copy and no Retry", async () => {
   const { client, unmount } = mountIndicator();
   const writes = writesOf(client);

@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legiontest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
-        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/cipheroauth",
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/store",
@@ -28,7 +28,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/store/storetest",
-        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/dispatch/versions",
     ],

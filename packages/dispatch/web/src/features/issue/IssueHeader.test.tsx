@@ -16,8 +16,8 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { COMPOSITION_MARKS } from "../../__tests__/composition-marks";
 import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { graphNode } from "../../__tests__/graph-fixture";
-import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
+import { focusedName, pressHeld, tabComesBackTo } from "../../__tests__/held-press";
 import { pressAsInputMethod, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { ALICE_DETAILS_KEY, openIssueDetails } from "../../__tests__/issue-details";
 import { pickIn } from "../../__tests__/issue-picks";
@@ -32,7 +32,6 @@ import { issueQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   GraphEdge,
-  GraphReferences,
   Issue,
   IssueDetails,
   StatusChangeAnswer,
@@ -45,6 +44,7 @@ import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { patchAnswer, sessionClaim } from "../issue-page/issue-fixtures";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import type { ReferencedByPage } from "../refs/referenced-by-pages";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { writesOf } from "../writes/write-store";
 import { ApprovalSteps } from "./ApprovalSteps";
@@ -364,6 +364,39 @@ test("Edit title is a button named Edit title and described by the title", async
     expect(edit).toHaveAccessibleDescription(base.title);
     expect(edit).toHaveAttribute("type", "button");
     expect(screen.getByRole("heading", { level: 1 })).toHaveAccessibleName(base.title);
+  } finally {
+    unmount();
+  }
+});
+
+test("a title pasted on two lines at the end of the old one is saved as one line", async () => {
+  const { patches, unmount, user } = header();
+  try {
+    await user.click(await editTitleButton());
+    const editor = await screen.findByRole("textbox", { name: "Issue title" });
+    await user.paste(", part one\nand part two");
+    const whole = `${base.title}, part one and part two`;
+    expect(editor).toHaveValue(whole);
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(patches).toHaveBeenCalledWith("CORE-1", { title: whole }, keyedAttempt)
+    );
+  } finally {
+    unmount();
+  }
+});
+
+test("a title pasted on two lines into the middle of the old one leaves the caret after it", async () => {
+  const { unmount, user } = header();
+  try {
+    await user.click(await editTitleButton());
+    const editor = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Issue title" });
+    const [start, rest] = [base.title.slice(0, 3), base.title.slice(3)];
+    editor.setSelectionRange(3, 3);
+    await user.paste("A\n  B");
+    expect(editor).toHaveValue(`${start}A   B${rest}`);
+    await user.keyboard("X");
+    expect(editor).toHaveValue(`${start}A   BX${rest}`);
   } finally {
     unmount();
   }
@@ -1298,6 +1331,8 @@ test("Save route is held while the rule refuses the route, says why, and saves i
     expect(save).not.toHaveAttribute("aria-disabled");
     await view.user.type(box, "nobody{Enter}");
     expectRefused(save, routeRule);
+    await view.user.tab();
+    expect(view.q.getByRole("button", { name: "Cancel" })).toHaveFocus();
     await view.user.click(save);
     expect(document.activeElement === save).toBe(true);
     await view.user.keyboard("{Enter}");
@@ -1308,6 +1343,8 @@ test("Save route is held while the rule refuses the route, says why, and saves i
     await view.user.type(box, "role:a");
     expect(save).not.toHaveAttribute("aria-disabled");
     expect(save).not.toHaveAttribute("title");
+    await view.user.tab();
+    expect(save).toHaveFocus();
   } finally {
     await view.finish();
   }
@@ -1328,9 +1365,75 @@ test.each([
       expect(save).not.toHaveAttribute("aria-disabled");
       view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
       expectRefused(save, reason);
+      expect(await tabComesBackTo(view.user, save)).toBe(false);
       await view.user.click(save);
       expect(save).toBeInTheDocument();
       expect(view.patch).not.toHaveBeenCalled();
+    } finally {
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Message route", "Messages default to no route", "role:a"],
+  ["Parent", "None, set parent issue", "CORE-2"],
+])(
+  "%s, open while the issue closes, is held read-only and keeps the focus",
+  async (field, opener, value) => {
+    const view = renderHeldPatch();
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      const box = view.q.getByRole("textbox", { name: field });
+      await view.user.type(box, value);
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      await afterFrameAndTasks();
+      expect(box).toHaveFocus();
+      expect(box).toHaveAttribute("aria-disabled", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
+      await view.user.keyboard("9{Enter}");
+      expect(box).toHaveValue(value);
+      expect(view.patch).not.toHaveBeenCalled();
+      await view.user.keyboard("{Escape}");
+      expect(box).not.toBeInTheDocument();
+    } finally {
+      stopFocusFixup();
+      await view.finish();
+    }
+  }
+);
+
+test.each([
+  ["Message route", "Messages default to no route", "role:a", "Save route"],
+  ["Parent", "None, set parent issue", "CORE-2", "Save parent"],
+])(
+  "Tab passes %s, open while the issue is closed, and stops at it while the issue is open",
+  async (field, opener, value, saveName) => {
+    const view = renderHeldPatch();
+    try {
+      await openIssueDetails(view.user);
+      await view.user.click(view.q.getByRole("button", { name: opener }));
+      const box = view.q.getByRole("textbox", { name: field });
+      await view.user.type(box, value);
+      const save = view.q.getByRole("button", { name: saveName });
+      await view.user.tab();
+      expect(save).toHaveFocus();
+      await view.user.tab({ shift: true });
+      expect(box).toHaveFocus();
+
+      await view.user.tab();
+      view.rerender(<Header shown={closedIssue} state={unpinnedState} />);
+      expect(save).toHaveFocus();
+      await view.user.tab({ shift: true });
+      const passedTo = document.activeElement;
+      expect(passedTo === box).toBe(false);
+      expect(
+        box.compareDocumentPosition(passedTo as Node) & Node.DOCUMENT_POSITION_PRECEDING
+      ).toBeGreaterThan(0);
+      await view.user.tab();
+      expect(view.q.getByRole("button", { name: "Cancel" })).toHaveFocus();
     } finally {
       await view.finish();
     }
@@ -1355,6 +1458,7 @@ test.each([
       const save = view.q.getByRole("button", { name });
       expect(save).toHaveAttribute("aria-disabled", "true");
       expect(save).toHaveAttribute("aria-busy", "true");
+      expect(await tabComesBackTo(view.user, save)).toBe(true);
       await view.user.click(save);
       expect(save).toBeInTheDocument();
       await view.user.type(view.q.getByRole("textbox", { name: field }), "1{Enter}");
@@ -1382,6 +1486,9 @@ test.each([
       await view.user.keyboard("{Enter}");
       await view.user.click(opener);
       expect(view.q.queryByRole("textbox", { name: "Parent" })).toBeNull();
+      expect(await tabComesBackTo(view.user, opener)).toBe(false);
+      view.rerender(<Header shown={{ ...issue, parent }} state={unpinnedState} />);
+      expect(await tabComesBackTo(view.user, opener)).toBe(true);
     } finally {
       await view.finish();
     }
@@ -1665,23 +1772,32 @@ function citation(number: number): GraphEdge {
   };
 }
 
-const unknownCitation = { ...citation(99), kind: "cited_by_a_newer_build" } as unknown as GraphEdge;
-
 test.each([
   ["the rows of a list longer than the new page draws at once", 21],
   ["none for a list with nothing in it", 0],
 ] as const)(
   "Referenced by names no number until its list is read, and then counts %s",
   async (_name, count) => {
-    const answer = Promise.withResolvers<GraphReferences>();
-    const getReferences = spyOn(api, "getReferences").mockReturnValue(answer.promise);
+    const node = graphNode({ id: base.key, issue_key: base.key, kind: "issue" });
+    const edges = Array.from({ length: count }, (_, index) => citation(index + 1));
+    const first = Promise.withResolvers<ReferencedByPage>();
+    const counted = Promise.withResolvers<{ count: number }>();
+    const getReferencedByPage = spyOn(api, "getReferencedByPage").mockImplementation((query) =>
+      (query.offset ?? 0) === 0
+        ? first.promise
+        : Promise.resolve(referencedByPageAt(node, edges, query.offset))
+    );
+    const getReferencedByCount = spyOn(api, "getReferencedByCount").mockReturnValue(
+      counted.promise
+    );
     const { unmount, user } = header();
     try {
       const row = within(await openIssueDetails(user)).getByTestId("issue-details-referenced-by");
       const control = within(row).getByRole("button", { name: "Referenced by" });
       expect(control.textContent).toBe("Referenced by");
       expect(control).toHaveAttribute("aria-expanded", "false");
-      expect(getReferences, "the closed list was read").not.toHaveBeenCalled();
+      expect(getReferencedByPage, "the closed list was read").not.toHaveBeenCalled();
+      expect(getReferencedByCount, "the closed list was counted").not.toHaveBeenCalled();
 
       await user.click(control);
       const list = await screen.findByRole("region", { name: "Referenced by" });
@@ -1689,21 +1805,24 @@ test.each([
       expect(control, "the list still loads").toHaveAccessibleName("Referenced by");
       expect(control.textContent).toBe("Referenced by");
 
-      await act(async () =>
-        answer.resolve({
-          edges: [
-            ...Array.from({ length: count }, (_, index) => citation(index + 1)),
-            unknownCitation,
-          ],
-          node: graphNode({ id: base.key, issue_key: base.key, kind: "issue" }),
-        })
+      await act(async () => first.resolve(referencedByPageAt(node, edges, 0)));
+      await waitFor(() => expect(getReferencedByCount).toHaveBeenCalledTimes(1));
+      expect(getReferencedByCount.mock.calls[0]?.[0].surface).toBe("header");
+      if (count > 20) {
+        await user.click(await within(list).findByRole("button", { name: "Show more" }));
+      }
+      await waitFor(() =>
+        expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count)
       );
+      expect(control, "the count read is out").toHaveAccessibleName("Referenced by");
+
+      await act(async () => counted.resolve({ count }));
       await waitFor(() => expect(control).toHaveAccessibleName(`Referenced by (${count})`));
       expect(control.textContent).toBe(`Referenced by (${count})`);
-      expect(within(list).queryAllByText(/^Citing comment \d+\.$/)).toHaveLength(count);
     } finally {
       unmount();
-      getReferences.mockRestore();
+      getReferencedByPage.mockRestore();
+      getReferencedByCount.mockRestore();
     }
   }
 );

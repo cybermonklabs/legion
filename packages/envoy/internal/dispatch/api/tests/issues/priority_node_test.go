@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 )
 
@@ -272,6 +273,7 @@ func TestPriorityWriteAppendsOneQuietOwnerlessEvent(t *testing.T) {
 
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": "ship-the-daemon", "title": "Ship the daemon"}, "alice")
 	once("a create", model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityCreated})
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"priority.updated-writer.json", map[string]any{"id": "ship-the-daemon"})
 	apitest.CreateTestPriority(t, handler, map[string]any{"id": "fix-the-rail", "title": "Fix the rail"}, "alice")
 	once("a second create", model.PriorityEventPayload{ID: "fix-the-rail", Change: model.PriorityCreated})
 

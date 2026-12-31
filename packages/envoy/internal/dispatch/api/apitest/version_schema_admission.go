@@ -49,6 +49,33 @@ func StoreDeclaredVersion(t *testing.T, database *store.Store, artifactID string
 	return stored
 }
 
+func InsertDeclaredVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown string, v DeclaredVariant) {
+	t.Helper()
+	AddVersionFormTable(t, database)
+	if v.Unknown {
+		markdown += DeclaredNewerElement
+	}
+	var declared *int
+	if v.Declares > 0 {
+		declared = &v.Declares
+	}
+	var written int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		with version as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, renderer_version, doc_update_version)
+			select artifact_id, $2, $3, authors, renderer_version, doc_update_version
+			from artifact_versions where artifact_id = $1::uuid and number = $2 - 1
+			returning id
+		), form as (
+			insert into artifact_version_forms (version_id, schema_version)
+			select id, $4::integer from version
+		)
+		select count(*) from version
+	`, artifactID, number, markdown, declared).Scan(&written); err != nil || written != 1 {
+		t.Fatalf("insert version %d of %s as %s: %v (%d rows)", number, artifactID, v.Name, err, written)
+	}
+}
+
 func DeclaredIssue(t *testing.T, handler http.Handler, project, spec string) model.Issue {
 	t.Helper()
 	response := CreateIssueRequest(t, handler, map[string]any{"project": project, "title": "A declared version", "spec": spec, "force": true})

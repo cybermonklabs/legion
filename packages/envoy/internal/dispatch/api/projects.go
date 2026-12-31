@@ -13,32 +13,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-const projectListQuery = `
+var projectListSelect = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions,
 			p.created_at, ` + store.ProjectRankRevisionColumn + ` as rank_revision
-		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin + `
+		from projects p` + projectOpenAsksJoin + store.ProjectRankRevisionJoin
+
+const projectListOrder = `
 		order by p.key
 	`
 
-const projectOpenAsksJoin = `
+var projectListQuery = projectListSelect + `
+		where ` + access.ProjectClause("p.key", "$1") + projectListOrder
+
+var projectOpenAsksJoin = `
 		left join (
-			select coalesce(i.project_key, ar.project_key) as project_key, count(*) as total
-			from asks a
-			left join issues i on i.key = a.issue_key
-			left join artifacts ar on ar.id = a.artifact_id
-			left join artifact_deletions ar_deletion on ar_deletion.artifact_id = ar.id
-			where a.state = 'open'
-			  and (i.key is null or i.closed_at is null)
-			  and (ar.id is null or ar_deletion.deleted_at is null)
-			group by coalesce(i.project_key, ar.project_key)
+			select a.project_key, count(*) as total
+			from ` + askrows.Unchecked(askrows.ArtifactID, askrows.ProjectKey, askrows.RowOpen, askrows.IssueOpen) + ` a
+			left join artifact_deletions deletion on deletion.artifact_id = a.artifact_id
+			where a.row_open and a.issue_open and deletion.deleted_at is null
+			group by a.project_key
 		) open_asks on open_asks.project_key = p.key`
 
-const projectRowQuery = `select * from (` + projectListQuery + `) listed where listed.key = $1`
+var projectRowQuery = `select * from (` + projectListSelect + projectListOrder + `) listed where listed.key = $1`
 
 func scanListedProject(row pgx.Row) (model.Project, error) {
 	var project model.Project
@@ -52,7 +55,12 @@ func scanListedProject(row pgx.Row) (model.Project, error) {
 }
 
 func (s *server) listProjects(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListQuery)
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListQuery, access.VisibilityArgument(viewer))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -81,6 +89,12 @@ type createProjectInput struct {
 	Actor           *model.Actor `json:"actor"`
 }
 
+func (input createProjectInput) trimmed() createProjectInput {
+	input.Key = strings.TrimSpace(input.Key)
+	input.Name = strings.TrimSpace(input.Name)
+	return input
+}
+
 type createdProject struct {
 	model.Project
 	DefaultAssignee string `json:"default_assignee"`
@@ -107,10 +121,9 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	if !ok {
 		return createdProject{}, false
 	}
-	input.Key = strings.TrimSpace(input.Key)
-	input.Name = strings.TrimSpace(input.Name)
-	if !core.ProjectKeyPattern.MatchString(input.Key) {
-		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("key", input.Key))
+	input = input.trimmed()
+	if err := projectKeyRefusal(input.Key); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return createdProject{}, false
 	}
 	if err := projectNameRefusal(input.Name); err != nil {
@@ -130,19 +143,8 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	defer tx.Rollback(r.Context())
 	created, event, err := access.CreateProject(r.Context(), tx, s.Deps.Events,
 		access.NewProject{Key: input.Key, Name: input.Name, DefaultAssignee: candidate}, actor)
-	switch {
-	case errors.Is(err, access.ErrProjectExists):
-		core.WriteError(w, r, apicode.ProjectExists, projectKeyHeldText)
-		return createdProject{}, false
-	case errors.Is(err, access.ErrRankOrderHeld):
-		core.WriteError(w, r, apicode.ProjectExists, rankSettingHeldText)
-		return createdProject{}, false
-	case errors.Is(err, access.ErrOwnerNotAllowed):
-		core.WriteError(w, r, apicode.AssigneeNotAllowed,
-			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
-		return createdProject{}, false
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
+	if err != nil {
+		s.WriteHandlerError(w, r, projectCreateRefusal(err))
 		return createdProject{}, false
 	}
 	if err := tx.Commit(r.Context()); err != nil {
@@ -153,12 +155,19 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 	return createdProject{Project: created.Project, DefaultAssignee: created.DefaultAssignee}, true
 }
 
+func projectKeyRefusal(key string) error {
+	if !core.ProjectKeyPattern.MatchString(key) {
+		return core.InputErrorf("key", apicode.InvalidProject, "%s", core.ProjectKeyProblem("key", key))
+	}
+	return nil
+}
+
 func projectNameRefusal(name string) error {
 	if name == "" {
 		return core.Errorf(apicode.InvalidProject, "project name is required")
 	}
 	if length := text.Units16(name); length > contracts.ProjectNameMax {
-		return core.CapExceededError("name", length, contracts.ProjectNameMax)
+		return apiform.CapExceeded("name", length, contracts.ProjectNameMax)
 	}
 	if problem := projectNameProblem(name); problem != "" {
 		return core.Errorf(apicode.InvalidProject, "%s", problem)
@@ -173,9 +182,22 @@ func projectDefaultAssigneeCandidate(actor model.Actor, named string) (string, e
 	if person, acts := core.ActorPerson(actor); acts && person != "" {
 		return person, nil
 	}
-	return "", core.Errorf(apicode.InvalidProject,
+	return "", core.InputErrorf("default_assignee", apicode.InvalidProject,
 		"default_assignee is required: this credential acts for no person, so the call must name "+
 			"the person a project's unowned work lands on")
+}
+
+func projectCreateRefusal(err error) error {
+	switch {
+	case errors.Is(err, access.ErrProjectExists):
+		return core.Errorf(apicode.ProjectExists, "%s", projectKeyHeldText)
+	case errors.Is(err, access.ErrRankOrderHeld):
+		return core.Errorf(apicode.ProjectExists, "%s", rankSettingHeldText)
+	case errors.Is(err, access.ErrOwnerNotAllowed):
+		return core.Errorf(apicode.AssigneeNotAllowed,
+			"the default assignee must be a full member who has signed in to Dispatch, since a project's default assignee becomes its owner")
+	}
+	return err
 }
 
 func projectNameProblem(name string) string {

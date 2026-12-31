@@ -13,8 +13,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func CrossProjectInput(project string) core.RelatedInputForTest {
+	return *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: apitest.CrossProjectQuestion, Title: apitest.CrossProjectQuestion, Question: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
+}
+
+func CrossProjectCheckOnTheSide(ctx context.Context, srv *api.ServerForTest, project string) <-chan *displaymodel.Suggestions {
+	answered := make(chan *displaymodel.Suggestions, 1)
+	go func() {
+		answered <- api.ServerRelatedCheckForTest(srv, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), CrossProjectInput(project))
+	}()
+	return answered
+}
+
+func CrossProjectCheckHeld(t *testing.T, deps core.Deps, project string) *displaymodel.Suggestions {
+	t.Helper()
+	return testwait.Receive(t, "the related-item check of "+project+" to answer",
+		CrossProjectCheckOnTheSide(context.Background(), DirectServer(deps), project))
+}
 
 func CrossProjectAsker(
 	t *testing.T, handler http.Handler, database *store.Store, embedder *apitest.CrossProjectEmbedder, project string,
@@ -38,7 +57,7 @@ func SeedAnsweredQuestion(
 	issueKey, question, answer string, similarity float64, axis int,
 ) string {
 	t.Helper()
-	creationQuestion, legacy := text.HeadUnits16(question, core.MaxAskInputUnitsForTest)
+	creationQuestion, legacy := text.HeadUnits16(question, asking.MaxQuestionUnits)
 	id := apitest.CreateSearchAsk(t, handler, issueKey, creationQuestion, "Yes", "No")
 	if legacy {
 		apitest.SeedExec(t, database, "an earlier build's ask question",
@@ -47,22 +66,4 @@ func SeedAnsweredQuestion(
 	apitest.AnswerSearchAsk(t, handler, id, map[string]any{"text": answer})
 	apitest.EmbedWindowsAs(t, database, embedder.FakeEmbedder, "ask_part", "ask/"+id, apitest.AngledVector(similarity, axis))
 	return id
-}
-
-func CrossProjectInput(project string) core.RelatedInputForTest {
-	return *core.NewRelatedInputForTest(core.RelatedInputFieldsForTest{Project: project, Text: apitest.CrossProjectQuestion, Title: apitest.CrossProjectQuestion, Question: true, Viewer: api.FixedRelatedViewerForTest(apitest.EveryProjectViewer)})
-}
-
-func CrossProjectCheckOnTheSide(ctx context.Context, srv *api.ServerForTest, project string) <-chan *displaymodel.Suggestions {
-	answered := make(chan *displaymodel.Suggestions, 1)
-	go func() {
-		answered <- api.ServerRelatedCheckForTest(srv, core.WithHeldViewerForTest(ctx, apitest.EveryProjectViewer), CrossProjectInput(project))
-	}()
-	return answered
-}
-
-func CrossProjectCheckHeld(t *testing.T, deps core.Deps, project string) *displaymodel.Suggestions {
-	t.Helper()
-	return testwait.Receive(t, "the related-item check of "+project+" to answer",
-		CrossProjectCheckOnTheSide(context.Background(), DirectServer(deps), project))
 }

@@ -177,6 +177,29 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Conversation tree
+
+These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
+`Enter`, the digits, `a`, `e` and `r` act on the selected row.
+
+| Keys | Action |
+| --- | --- |
+| `j` or `↓` | Next row |
+| `k` or `↑` | Row above |
+| `Home` / `End` | First row / last row |
+| `←` | Fold the row, or go to the row above it |
+| `→` | Unfold the row, or go to the first row under it |
+| `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
+| `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
+| `.` / `,` | Zoom into the row / zoom back out one level |
+| `n` / `q` | Next proposal that waits for you / next open question |
+| `1` – `9`, `0` | Pick a numbered option of the question |
+| `a` | Accept the proposal |
+| `e` | Edit the proposal's words in place |
+| `r` | Reject the proposal; a requirement's own checks go with it |
+| `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
+| `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
+
 ## Document
 
 These work in an issue's documents and in a project's documents.
@@ -258,11 +281,13 @@ The `@` of an email address and the `#` of `issue#5` open nothing.
 | `Enter` at the end of a list item that holds only its marker | End the list: the marker, its box and its indent go, so the line is left blank, or holds only its quote marks, and the cursor goes to a new line below it that starts with the same quote marks. Words typed there start a paragraph after the list. |
 | `Ctrl+K` | In a new comment on an issue, open the reference picker to insert a `dispatch://` link |
 | `Tab` / `Shift+Tab` in a list item | Indent or outdent one level, with descendants. An item that cannot move keeps the focus. |
-| `Control+M`, then `Tab` / `Shift+Tab` | Leave a list using the next key. On a Mac, use Control, not Command. |
+| `Control+M`, then `Tab` / `Shift+Tab` | Leave the text of a document, or a list in a writing box, using the next key. On a Mac, use Control, not Command. |
 
 The `Tab` and `Shift+Tab` list keys work in documents, priority descriptions, issue-page row editors and all writing boxes.
 The two `Enter` rows for a list item are those of the message boxes, where the newline key reads only the cursor's line, as GitHub's and Slack's comment boxes do.
 A new numbered sublist starts at 1.
 One undo takes back one list key, and the cursor or selection goes back where it was before the key.
-Outside a list, `Tab` and `Shift+Tab` move focus as before, and a new line has no marker.
+In a document's text, `Tab` and `Shift+Tab` never move the focus: in a table they go to the next or the previous cell, and where they can move nothing, a line names the way out.
+In a document that you can only read, and outside a list in a writing box, they move the focus.
+Outside a list, a new line has no marker.
 Another key, or leaving the box, cancels a pending `Control+M` exit.

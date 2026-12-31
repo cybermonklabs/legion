@@ -69,6 +69,10 @@
       "types": "./src/agent-stream-children.ts",
       "bun": "./src/agent-stream-children.ts"
     },
+    "./agent-stream-tools": {
+      "types": "./src/agent-stream-tools.ts",
+      "bun": "./src/agent-stream-tools.ts"
+    },
     "./loop-slice": {
       "types": "./src/loop-slice.ts",
       "bun": "./src/loop-slice.ts"

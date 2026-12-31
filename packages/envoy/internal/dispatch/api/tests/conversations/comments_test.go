@@ -193,25 +193,6 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}
 }
 
-func commentEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list events: status=%d body=%s", response.Code, response.Body.String())
-	}
-	var events []struct {
-		Type string `json:"type"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	types := make([]string, 0, len(events))
-	for _, event := range events {
-		types = append(types, event.Type)
-	}
-	return types
-}
-
 func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -291,7 +272,7 @@ func TestReplyToResolvedRootReopensIt(t *testing.T) {
 	if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
 		t.Fatalf("root after reply = %#v, want unresolved without resolution metadata", stored)
 	}
-	types := strings.Join(commentEventTypes(t, handler, issue.Key), ",")
+	types := strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ",")
 	if !strings.Contains(types, "comment.created") || !strings.Contains(types, "comment.reopened") {
 		t.Fatalf("reply event log = %s, want comment.created and comment.reopened", types)
 	}
@@ -326,7 +307,7 @@ func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 			if stored.Suggestion == nil || stored.Suggestion.Accepted == nil || *stored.Suggestion.Accepted != (action == "accept") {
 				t.Fatalf("root's suggestion after the reply = %#v, want the %s kept", stored.Suggestion, action)
 			}
-			if types := strings.Join(commentEventTypes(t, handler, issue.Key), ","); strings.Contains(types, "comment.reopened") {
+			if types := strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","); strings.Contains(types, "comment.reopened") {
 				t.Fatalf("event log after the reply = %s, want no comment.reopened", types)
 			}
 		})
@@ -399,17 +380,6 @@ func TestReplyToAskClarificationContinuesAskThread(t *testing.T) {
 	}
 }
 
-func resolveAskAs(kind string) func(t *testing.T, handler http.Handler, issueKey, askID string) {
-	return func(t *testing.T, handler http.Handler, _, askID string) {
-		t.Helper()
-		if response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/resolve", map[string]any{
-			"kind": kind, "reason": "Settled elsewhere.", "actor": apitest.SessionActor(),
-		}); response.Code != http.StatusOK {
-			t.Fatalf("resolve the ask as %s: status=%d body=%s", kind, response.Code, response.Body.String())
-		}
-	}
-}
-
 func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -430,8 +400,8 @@ func TestAReplyUnderAClosedAskJoinsItsThreadAndRecordsNoTurn(t *testing.T) {
 			},
 			state: "answered",
 		},
-		{name: "resolved", close: resolveAskAs("resolved"), state: "resolved", kind: "resolved"},
-		{name: "retracted", close: resolveAskAs("retracted"), state: "resolved", kind: "retracted"},
+		{name: "resolved", close: apitest.ResolveAskAs("resolved"), state: "resolved", kind: "resolved"},
+		{name: "retracted", close: apitest.ResolveAskAs("retracted"), state: "resolved", kind: "retracted"},
 		{
 			name: "declined",
 			close: func(t *testing.T, handler http.Handler, _, askID string) {
@@ -548,6 +518,7 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 		t.Fatalf("create foreign ask: status=%d body=%s", foreignAskResponse.Code, foreignAskResponse.Body.String())
 	}
 	foreignAsk := apitest.DecodeBody[model.Ask](t, foreignAskResponse)
+	own := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "own"}, "alice")
 
 	cases := []struct {
 		name    string
@@ -560,6 +531,18 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 			input:   map[string]any{"body": "reply", "reply_to": "aabbccdd"},
 			code:    "INVALID_COMMENT",
 			message: "reply_to must be a full comment id",
+		},
+		{
+			name:    "reply_to as a URN",
+			input:   map[string]any{"body": "reply", "reply_to": "urn:uuid:" + own.ID},
+			code:    "INVALID_COMMENT",
+			message: "reply_to must be a full comment id",
+		},
+		{
+			name:    "ask_id in quotes",
+			input:   map[string]any{"body": "reply", "ask_id": `"` + foreignAsk.ID + `"`},
+			code:    "ASK_ID_INPUT",
+			message: "ask IDs are UUIDs; use the full ask ID; this issue's open asks: none",
 		},
 		{
 			name:    "wrong-owner reply_to",
@@ -588,8 +571,8 @@ func TestCreateCommentSeparatesMalformedAndWrongOwnerThreadIDs(t *testing.T) {
 			}
 		})
 	}
-	if rows := apitest.CountCommentRows(t, handler, issue.Key); rows != 0 {
-		t.Fatalf("comments after rejected thread ids = %d, want 0", rows)
+	if rows := apitest.CountCommentRows(t, handler, issue.Key); rows != 1 {
+		t.Fatalf("comments after rejected thread ids = %d, want the one posted before them", rows)
 	}
 }
 
@@ -683,7 +666,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	if projection := apitest.LoadMarkProjection(t, database, issue.PrimaryArtifactID, comment.ID); projection["text"] != "after edit" {
 		t.Fatalf("edited mark projection = %#v, want updated text", projection)
 	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.edited") {
+	if !strings.Contains(strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","), "comment.edited") {
 		t.Fatalf("event log is missing comment.edited")
 	}
 

@@ -71,8 +71,12 @@ func mustBuildSettings() buildOptions {
 	return build
 }
 
+const outsideTurnLine = "dispatch: a transaction waited for an owner's lock outside its turn"
+
 func main() {
+	setDefaultLogger(os.Stderr)
 	build := mustBuildSettings()
+	logOutsideTurns()
 	if len(os.Args) > 1 {
 		os.Exit(subcommandMain(os.Args[1:], build.marks))
 	} else {
@@ -85,13 +89,9 @@ func serveDispatch(build buildOptions) {
 	startup.startEventLines()
 	defer startup.lines.StopLog()
 	runDispatch(startup)
-	if startup.holdLines {
-		slog.Info(stopEndedLine)
-	}
 }
 
 func subcommandMain(args []string, marks []eventline.Option) int {
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, nil)))
 	if sub, ok := subcommandNamed(args[0]); ok && sub.writesLines {
 		startLines(marks)
 		defer eventline.Stop()
@@ -108,6 +108,11 @@ func startLines(marks []eventline.Option) {
 }
 
 func (state *startupState) exit(code int) {
+	state.lines.Begin()
+	if receipts := state.gitHubCalls.ReceiptStream(); receipts != nil {
+		receipts.Close()
+	}
+	state.closeLogLines()
 	state.lines.StopLog()
 	os.Exit(code)
 }
@@ -120,6 +125,8 @@ func (state *startupState) killAfter(arrived time.Time) time.Time {
 }
 
 func runDispatch(startup *startupState) {
+	defer startup.startLogLines()()
+	defer startup.reportStopEnded()
 	defer startup.stopSignals()
 	defer startup.cancel()
 	defer startup.startAccessLines()()
@@ -144,7 +151,7 @@ func runDispatch(startup *startupState) {
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()
-	defer closePrivateProjects()
+	defer closeTogether(closePrivateProjects, startup.closeRooms)
 	stopGitHubLoops := startup.startGitHubLoops()
 	defer func() {
 		startup.cancel()

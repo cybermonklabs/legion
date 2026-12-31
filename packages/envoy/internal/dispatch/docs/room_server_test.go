@@ -62,12 +62,14 @@ func TestARepairRefusesRatherThanWaitsForACloseUnderWay(t *testing.T) {
 	generation := owedStamp(t, service, artifactID)
 
 	closing := service.srv.acquireGate(artifactID)
-	closing.Lock()
+	if err := closing.acquire(testwait.Context(t)); err != nil {
+		t.Fatalf("hold the room's close gate: %v", err)
+	}
 	released := false
 	release := func() {
 		if !released {
 			released = true
-			closing.Unlock()
+			closing.Release(wholeCloseGate)
 			service.srv.releaseGate(artifactID, closing)
 		}
 	}
@@ -125,6 +127,60 @@ func TestEvictWithACancelledContextLeavesTheRoomResident(t *testing.T) {
 	}
 	if service.srv.GetDoc(artifactID) == nil {
 		t.Fatal("evict with a cancelled context closed the resident room")
+	}
+}
+
+func TestACloseThatWaitsForItsGateEndsWithItsContext(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, "before")
+	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
+		t.Fatalf("load document room: %v", err)
+	}
+	doc := service.srv.GetDoc(artifactID)
+	release, open := service.srv.holdOpen(artifactID, doc)
+	if !open {
+		t.Fatal("the resident room could not be held open")
+	}
+	release = sync.OnceFunc(release)
+	testcleanup.Add(t, release)
+	gate := service.srv.acquireGate(artifactID)
+	defer service.srv.releaseGate(artifactID, gate)
+	refusesReaders := func() bool {
+		if !gate.TryAcquire(1) {
+			return true
+		}
+		gate.Release(1)
+		return false
+	}
+
+	for name, end := range map[string]func(ctx context.Context) error{
+		"by name": func(ctx context.Context) error { return service.srv.closeRoom(ctx, artifactID, true) },
+		"of an instance": func(ctx context.Context) error {
+			_, err := service.srv.closeInstance(ctx, artifactID, doc)
+			return err
+		},
+		"of a retired instance": func(ctx context.Context) error {
+			_, err := service.srv.retireInstance(ctx, artifactID, doc, func() bool { return true })
+			return err
+		},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		ended := make(chan error, 1)
+		go func() { ended <- end(ctx) }()
+		testwait.Eventually(t, "the close "+name+" to wait for the room's gate", refusesReaders)
+		cancel()
+		if err := testwait.Receive(t, "the close "+name+" to end with its context", ended); !errors.Is(err, context.Canceled) {
+			t.Errorf("the close %s = %v, want %v", name, err, context.Canceled)
+		}
+		if refusesReaders() {
+			t.Errorf("the close %s left its claim on the gate", name)
+		}
+	}
+	if service.srv.GetDoc(artifactID) != doc {
+		t.Fatal("a close whose context ended closed the resident room")
 	}
 }
 

@@ -161,7 +161,6 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 		"a message targeted at the session":    knownConversation,
 		"a message delivery to the session":    knownDelivery,
 		"a comment delivery to the session":    knownMention,
-		"a pending mention of the session":     knownPendingMention,
 		"a file of the session's conversation": knownFile,
 		"an ask the session follows":           knownFollower,
 	} {
@@ -178,6 +177,7 @@ func TestKnownSessionsCountsEachKindOfRecordOnItsOwn(t *testing.T) {
 	for what, id := range map[string]string{
 		"an id no agent ever held":                 knownNever,
 		"a person's login that reads as a session": knownPersonOnly,
+		"a mention still on its way":               knownPendingMention,
 		"a mention given up with no answer":        knownGivenUp,
 	} {
 		t.Run(what, func(t *testing.T) {

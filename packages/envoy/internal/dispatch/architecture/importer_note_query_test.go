@@ -161,7 +161,7 @@ func TestANoteThatTheQueryDoesNotProveIsReadByREST(t *testing.T) {
 			importer := countedImporter(t, database, github, lastingToken, githubapp.WithLimits(limits))
 			firstImport(t, importer, github)
 			if row.held {
-				if _, err := limits.Record(t.Context(), githubapp.GraphQLInstallationScope(fake.installationID), time.Hour, githubrate.CausePrimaryLimit); err != nil {
+				if _, err := limits.Record(t.Context(), "graphql:"+githubapp.InstallationScope(fake.installationID), time.Hour, githubrate.CausePrimaryLimit); err != nil {
 					t.Fatalf("record the installation's GraphQL limit: %v", err)
 				}
 			}

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -14,26 +13,46 @@ type closedIssueFields uint8
 const (
 	closedStatus closedIssueFields = 1 << iota
 	closedSidecar
+	closedLabelRemoval
 	closedOther
 )
 
-func fieldsOnClosedIssue(call IssueWriteCall, before model.Issue, componentsProvided, updatesOther bool) closedIssueFields {
+func fieldsOnClosedIssue(call IssueWriteCall, before model.Issue, read issueWriteRead) closedIssueFields {
 	input := call.Fields
 	var fields closedIssueFields
 	if input.Status != nil {
 		fields |= closedStatus
 	}
-	if input.Rank != nil || componentsProvided || input.ExternalLinks != nil || call.Gates != nil {
+	if input.Rank != nil || read.componentsProvided || input.ExternalLinks != nil || call.Gates != nil {
 		fields |= closedSidecar
 	}
-	if updatesOther || input.Title != nil || input.Labels != nil || input.LabelsAdd != nil || input.Route != nil ||
-		input.Advances != nil || input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks) {
+	if read.priorityProvided || read.assigneeProvided || read.parentProvided || read.waits.Provided ||
+		read.changesBlockers || read.repoProvided || read.dueDateProvided ||
+		input.Title != nil || input.LabelsAdd != nil || input.Route != nil || input.Advances != nil ||
+		input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks) {
 		fields |= closedOther
+	}
+	if input.Labels != nil {
+		if before.Status == "done" && !input.CheckAdmission && input.AdvancesRevision == nil &&
+			call.Comment == nil && removesOnlyLabels(before.Labels, read.labels) {
+			fields |= closedLabelRemoval
+		} else {
+			fields |= closedOther
+		}
 	}
 	return fields
 }
 
+func removesOnlyLabels(current, replacement []string) bool {
+	return len(replacement) < len(current) && !slices.ContainsFunc(replacement, func(label string) bool {
+		return !slices.Contains(current, label)
+	})
+}
+
 func (fields closedIssueFields) permits(reopening bool) bool {
+	if fields&closedLabelRemoval != 0 {
+		return fields == closedLabelRemoval
+	}
 	return fields != 0 && fields&closedOther == 0 && (fields&closedStatus == 0 || reopening)
 }
 
@@ -45,9 +64,9 @@ const (
 	reopenUndoKept
 )
 
-func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, call IssueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
+func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, q Queryer, call IssueWriteCall, before model.Issue, chain []string, fields closedIssueFields) (patchReopenDecision, error) {
 	if before.Parent != nil && before.CancelledCloseSeq > 0 && !personOrStatusRepair(call.Writer) {
-		matches, err := projectStatusControllerMatches(ctx, tx, call.Writer, before.Project)
+		matches, err := projectStatusControllerMatches(ctx, q, call.Writer, before.Project)
 		if err != nil {
 			return reopenNoCheck, err
 		}
@@ -60,7 +79,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 		return reopenNoCheck, nil
 	}
 	if fields == closedStatus && call.Step == nil && call.WriteID == "" && call.Fields.ExpectedSeq != nil && call.Writer.ProvesProjectDaemon(before.Project) {
-		undo, kept, err := call.canUndoAcceptanceClose(ctx, tx, before, chain)
+		undo, kept, err := call.canUndoAcceptanceClose(ctx, q, before, chain)
 		switch {
 		case err != nil:
 			return reopenNoCheck, err
@@ -70,14 +89,7 @@ func (rule ParentStatusRule) decidePatchReopen(ctx context.Context, tx pgx.Tx, c
 			return reopenNoCheck, nil
 		}
 	}
-	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, tx, call.Writer, before.Project))
-}
-
-func (decision patchReopenDecision) recheck(ctx context.Context, tx pgx.Tx, writer IssueWriter, project string) error {
-	if decision != reopenAsController {
-		return nil
-	}
-	return requireChildReopenController(lockProjectStatusControllerMatch(ctx, tx, writer, project))
+	return reopenAsController, requireChildReopenController(projectStatusControllerMatches(ctx, q, call.Writer, before.Project))
 }
 
 func (call IssueWriteCall) acceptancePreviousStatus(before, after model.Issue, closing bool) string {
@@ -128,6 +140,7 @@ func (rule ParentStatusRule) RequireChildReopenAuthority(ctx context.Context, q 
 	}
 	return requireChildReopenController(projectStatusControllerMatches(ctx, q, writer, issue.Project))
 }
+
 func requireChildReopenController(matches bool, err error) error {
 	if err != nil {
 		return err

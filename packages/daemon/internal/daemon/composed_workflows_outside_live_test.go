@@ -144,7 +144,7 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 	return newComposedOutsideOn(t, name, handle, true)
 }
 
-func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool) *composedOutside {
+func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, dispatchEnv ...string) *composedOutside {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
@@ -163,6 +163,7 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 	otherGit.Identify(82)
 	sourceAccess := &composedSourceApp{}
 	pullObservations := &sync.Map{}
+	reviewWindow := slices.Contains(dispatchEnv, "DISPATCH_MERGE_WINDOW_REPOS="+composedSourceRepo)
 	readPermissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if handle != nil && handle(w, req) {
@@ -203,6 +204,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			_ = json.NewEncoder(w).Encode(map[string]string{"sha": head})
 		case req.Method == http.MethodGet && req.URL.Path == "/app":
 			_, _ = io.WriteString(w, `{"id":1,"slug":"composed-workflow-app"}`)
+		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"full_name":"`+composedSourceRepo+`"},{"full_name":"example-org/contributor"}]}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/hook/deliveries":
 			_, _ = io.WriteString(w, `[]`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":
@@ -219,6 +222,14 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
 		case req.Method == http.MethodGet && slices.Contains([]string{
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml",
+			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results-push.yaml",
+		}, req.URL.Path):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{"path": strings.SplitAfterN(req.URL.Path, "/actions/workflows/", 2)[1], "state": "active"})
+		case req.Method == http.MethodGet && slices.Contains([]string{
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results.yaml/runs",
 			"/repos/" + composedSourceRepo + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
 			"/repos/example-org/contributor/actions/workflows/.github/workflows/ci-results.yaml/runs",
@@ -226,6 +237,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		}, req.URL.Path):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
+		case reviewWindow && (req.URL.Path == "/graphql" || req.URL.Path == "/repos/"+composedSourceRepo+"/rules/branches/main"):
+			composedReviewGitHub(t, w, req, name, homeGit, pullObservations)
 		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
 			rigGitHub(w, req)
 		case req.Method == http.MethodPost && req.URL.Path == "/graphql":
@@ -242,14 +255,13 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		root: root, natsURL: nats, github: github,
 		log: evidenceFile(t, filepath.Join(composedEvidence(t), name+"-dispatch.log")),
-		env: []string{
+		env: append([]string{
 			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
 			"DISPATCH_PROOF_ORIGINS=" + front.URL,
-			"DISPATCH_TEST_HOOKS=1",
 			"DISPATCH_TEST_CREATE_STAGED=1",
 			"ENVOY_URL=" + listener.URL,
-		},
+		}, dispatchEnv...),
 	})
 	if activate {
 		activateFreshComposedDispatch(t, board)

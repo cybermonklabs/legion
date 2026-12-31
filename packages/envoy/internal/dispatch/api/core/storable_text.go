@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"io"
 	"maps"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/nuljson"
 )
 
-func UnstorableText(field, value string) *ApiError {
+func UnstorableText(field, value string) *apicode.Refused {
 	if text.Storable(value) {
 		return nil
 	}
@@ -24,9 +25,15 @@ func UnstorableText(field, value string) *ApiError {
 func UnstorableTextReader(field string, value interface {
 	io.RuneScanner
 	io.ByteReader
-}) (*ApiError, error) {
+}) (*apicode.Refused, error) {
 	units := 0
+	buffered, _ := value.(*bufio.Reader)
 	for {
+		if buffered != nil {
+			if err := unstorableBufferedRunes(buffered, &units); err != nil {
+				return nil, err
+			}
+		}
 		char, width, err := value.ReadRune()
 		if err == io.EOF {
 			return nil, nil
@@ -53,7 +60,31 @@ func UnstorableTextReader(field string, value interface {
 	}
 }
 
-func UnstorableJSON(prefix string, data []byte) *ApiError {
+func unstorableBufferedRunes(value *bufio.Reader, units *int) error {
+	if value.Buffered() == 0 {
+		return nil
+	}
+	held, err := value.Peek(value.Buffered())
+	if err != nil {
+		return err
+	}
+	read := 0
+	for {
+		char, width := rune(held[read]), 1
+		if char >= utf8.RuneSelf {
+			char, width = utf8.DecodeRune(held[read:])
+		}
+		if char == 0 || char == utf8.RuneError && width == 1 || read+width == len(held) {
+			break
+		}
+		*units += text.RuneUnits16(char)
+		read += width
+	}
+	_, err = value.Discard(read)
+	return err
+}
+
+func UnstorableJSON(prefix string, data []byte) *apicode.Refused {
 	place, value, found := nuljson.NulInJSON(prefix, data)
 	if !found {
 		return nil
@@ -61,7 +92,7 @@ func UnstorableJSON(prefix string, data []byte) *ApiError {
 	return UnstorableText(place, value)
 }
 
-func UnstorableForm(values map[string][]string) *ApiError {
+func UnstorableForm(values map[string][]string) *apicode.Refused {
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		for _, value := range values[name] {
 			if refusal := UnstorableText(nuljson.NulEscaped(name), value); refusal != nil {

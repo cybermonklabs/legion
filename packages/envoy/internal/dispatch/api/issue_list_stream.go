@@ -57,17 +57,25 @@ func (s *server) issueStreamBound() time.Duration {
 	return cmp.Or(s.Deps.IssueStreamBound, DefaultIssueStreamBound)
 }
 
+func setListStreamDeadline(controller *http.ResponseController, line accesslog.Stream, deadline time.Time) {
+	line.Deadline(deadline)
+	if err := controller.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's read deadline", "error", err)
+	}
+	if err := controller.SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		slog.Warn("dispatch: set a listing stream's write deadline", "error", err)
+	}
+}
+
 func (s *server) streamIssues(w http.ResponseWriter, r *http.Request, deadline time.Time, listing string, arguments []any, moved bool, roster *core.RouteRoster) {
 	line := accesslog.StartStream(r.Context())
-	if err := http.NewResponseController(w).SetWriteDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
-		slog.Warn("dispatch: a streamed issue listing could not set its connection's write deadline", "error", err)
-	}
-	line.Deadline(deadline)
+	setListStreamDeadline(http.NewResponseController(w), line, deadline)
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 
 	if roster == nil {
-		current := s.RouteRosterOrUnknown(ctx)
+		current, err := s.ReadRouteRoster(ctx)
+		current = core.RouteRosterOrUnknown(ctx, current, err)
 		roster = &current
 	}
 	stream := &issueStream{

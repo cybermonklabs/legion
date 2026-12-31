@@ -175,14 +175,18 @@ type cutBlock struct {
 func compareVersions(before, after versions.Stored, reads func(bytes int)) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
 	if before.Text != after.Text {
-		earlier, err := readCutVersion(before, reads)
+		read, _, err := pmdoc.UnderOneSchema(func(pmdoc.Schema) ([2]cutVersion, error) {
+			earlier, err := readCutVersion(before, reads)
+			if err != nil {
+				return [2]cutVersion{}, err
+			}
+			later, err := readCutVersion(after, reads)
+			return [2]cutVersion{earlier, later}, err
+		})
 		if err != nil {
 			return artifactChanges{}, err
 		}
-		later, err := readCutVersion(after, reads)
-		if err != nil {
-			return artifactChanges{}, err
-		}
+		earlier, later := read[0], read[1]
 		if earlier.text == later.text {
 			changes.DecisionOnly = true
 		} else {

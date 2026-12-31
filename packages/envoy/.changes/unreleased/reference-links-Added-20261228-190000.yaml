@@ -7,10 +7,9 @@ body: |-
   write is still refused where a line that opens with a quotation mark or an opening parenthesis is
   read between two definitions of one paragraph, where a definition's address is not on the line that
   the definition opens on and the next line opens with a quoted phrase or a phrase in parentheses and
-  goes on, where the only link to use a definition has no text, where a heading or a table cell uses
-  a definition whose title holds a line break, and where a paragraph of more than 1024 lines opens
-  with definitions. Links whose addresses and titles together add more than a document may hold are
-  refused as too large. A comment draws the link as it did.
+  goes on, where the only link to use a definition has no text, and where a paragraph of more than
+  1024 lines opens with definitions. Links whose addresses and titles together add more than a
+  document may hold are refused as too large. A comment draws the link as it did.
 time: 2026-12-28T19:00:00Z
 custom:
     Issue: INFRA-7437

@@ -3,6 +3,7 @@ title: Contracts
 parent: legion
 depends_on:
   daemon: runtime
+  daemon-api: runtime
   dispatch-web: runtime
   envoy: build
   envoy-ci-evidence: build

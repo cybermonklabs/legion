@@ -26,3 +26,25 @@ func TestARelayBeginsAtItsConsumersOwnPosition(t *testing.T) {
 		}
 	}
 }
+
+func TestALookMovesOnlyAPositionAfterTheSameDelivery(t *testing.T) {
+	t.Parallel()
+	held := SessionPosition{StreamID: "s", Stream: 9, Consumer: 4, Floor: 7, FloorConsumer: 3}
+	for _, row := range []struct {
+		name string
+		look SessionLook
+		want uint64
+	}{
+		{"none", SessionLook{}, 9},
+		{"after the same delivery", SessionLook{Stream: 15, Consumer: 4}, 15},
+		{"after the same delivery, and less far", SessionLook{Stream: 8, Consumer: 4}, 9},
+		{"before the last delivery", SessionLook{Stream: 15, Consumer: 3}, 9},
+		{"after a later delivery", SessionLook{Stream: 15, Consumer: 5}, 9},
+	} {
+		want := held
+		want.Stream = row.want
+		if got := held.After(row.look); got != want {
+			t.Errorf("%s: the position after the look is %+v, want %+v", row.name, got, want)
+		}
+	}
+}

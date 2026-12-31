@@ -46,9 +46,15 @@ type relayTooLargePayload struct {
 	Cut            []string `json:"cut,omitempty"`
 }
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
-	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
-	message := newTooLargeMessage(msg, streamID, refusal.Size, refusal.MaxPayload, contracts.NowMillis())
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError) error {
+	frameSize := refusal.Size
+	if judgedBy != "" {
+		unnamed := bus.MessageBytes(frame)
+		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
+		frameSize += int64(bus.MessageBytes(frame) - unnamed)
+	}
+	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))
+	message := newTooLargeMessage(msg, streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())
 	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
 		message = message.beforeHolderEpoch()
 	}
@@ -104,8 +110,7 @@ type tooLargeMessage struct {
 }
 
 func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
-	var original contracts.Envelope
-	_ = json.Unmarshal(msg.Data, &original)
+	original, _ := roleframe.DecodeEnvelope(msg.Data)
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  id.Keyed(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),

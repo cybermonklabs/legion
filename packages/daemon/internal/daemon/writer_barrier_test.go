@@ -154,7 +154,7 @@ func duplicateThroughTheConsumer(t *testing.T) (*store.Pool, func(context.Contex
 		handled := make(chan struct{})
 		go func() {
 			if testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
-				position, err := consumers.DispatchPosition(ctx, 0)
+				position, err := consumers.DispatchPosition(ctx, intake.NoBarrier())
 				return err == nil && position.AckFloorStream >= int64(ack.Sequence)
 			}) {
 				close(handled)
@@ -199,19 +199,6 @@ func resumeThroughTheService(t *testing.T) (*store.Pool, func(context.Context) e
 	return r.pool, func(ctx context.Context) error {
 		_, _, err := service.Resume(ctx, pauseOperator)
 		return err
-	}
-}
-
-// relistPastADispatchConsumerGap is the read a gap in the Dispatch consumer owes: the daemon lists the
-// project again and applies what the listing shows past its records.
-func relistPastADispatchConsumerGap(t *testing.T) (*store.Pool, func(context.Context) error) {
-	t.Helper()
-	rig := newIssueReconcileRig(t)
-	rig.client.move(t, reconcileWaiting, "title", func(summary *dispatch.IssueSummary) { summary.Title = "renamed during the gap" })
-	return rig.w.pool, func(ctx context.Context) error {
-		rig.w.wakeIssueRelist()
-		rig.w.reconcileOwed(ctx)
-		return nil
 	}
 }
 
@@ -340,7 +327,6 @@ var writerRows = []writerRow{
 	onBarrierRig("boot: RetireObsoleteWorkAtBoot", nil, func(ctx context.Context, rig *barrierRig) error {
 		return rig.st.RetireObsoleteWorkAtBoot(ctx, testpg.Project)
 	}),
-	{name: "issue reconcile: the relist owed after a Dispatch consumer gap (reconcileOwed)", prepare: relistPastADispatchConsumerGap},
 	onBarrierRig("boot: the starts that a project release held (expediteReleaseHeldStarts)", nil, func(ctx context.Context, rig *barrierRig) error {
 		rig.runner.expediteReleaseHeldStarts(ctx)
 		return nil

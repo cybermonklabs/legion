@@ -21,13 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -115,6 +115,10 @@ func TestApprovalRequestFollowsDocumentVersions(t *testing.T) {
 	}
 	if counts := apitest.AskEventCounts(t, handler, issue.Key, askID); counts["ask.opened"] != 1 || counts["ask.edited"] != 2 || counts["ask.handed_back"] != 1 || counts["ask.resolved"] != 0 {
 		t.Fatalf("ask events after hand-back = %#v, want one open, two rewordings, one hand-back, and no resolution", counts)
+	}
+	stated := requestedVersions(t, handler, issue.Key, askID)
+	if want := []string{"ask.opened 1 [1]", "ask.edited 1 [1]", "ask.edited 2 [2]", "ask.handed_back 2 [2]"}; !slices.Equal(stated, want) {
+		t.Fatalf("the request's events ask about %q, want %q", stated, want)
 	}
 
 	repeat := request(returnedSummary)
@@ -767,7 +771,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 			if len(version.Authors) != write.authors {
 				t.Fatalf("version 2 authors = %#v, want %d", version.Authors, write.authors)
 			}
-			moved := apitest.DecodeBody[askRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
+			moved := apitest.DecodeBody[askroutes.AskRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
 			if moved.State != "open" || moved.Approval.Version != 2 || moved.Approval.RequestedVersion != 1 {
 				t.Fatalf("the ask after %s = %#v, want the same open request at version 2 waiting for its agent", write.name, moved)
 			}
@@ -819,7 +823,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if unchanged.Code != http.StatusOK || !strings.Contains(unchanged.Body.String(), `"changed":false`) {
 			t.Fatalf("an edit that changes nothing: status=%d body=%s", unchanged.Code, unchanged.Body.String())
 		}
-		if still := apitest.DecodeBody[askRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask; still.State != "open" {
+		if still := apitest.DecodeBody[askroutes.AskRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask; still.State != "open" {
 			t.Fatalf("the ask at the latest version after an edit that versions nothing = %#v, want open", still)
 		}
 		if got := apitest.ReadApproval(t, doc.handler, doc.artifactID); got.Approval.State != "awaiting" || got.Approval.WaitingOn != "human" || got.Approval.LatestVersion != 1 || got.Approval.AskID == nil || *got.Approval.AskID != doc.askID {
@@ -838,7 +842,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		joined, ledger := doc.documentService.Join(ctx, tx)
 		defer ledger.Discard()
 		edits := apitest.AskEventCount(t, doc.database, doc.askID, "ask.edited")
-		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true, text.Origins{}); err != nil {
+		if err := docs.MoveApprovalAsk(joined, tx, events.NewBroker(), doc.artifactID, model.Version{Number: 2}, "A spec, as a settlement wrote it.\n", docs.SettlementActor, true); err != nil {
 			t.Fatalf("move with no known writer: %v", err)
 		}
 		if err := ledger.Commit(ctx); err != nil {
@@ -850,7 +854,7 @@ func TestANewVersionMovesTheOpenApprovalAsk(t *testing.T) {
 		if actor := apitest.LatestAskEventActor(t, doc.database, doc.askID, "ask.edited"); !actor.SameAs(docs.SettlementActor) {
 			t.Fatalf("the moved ask.edited actor = %#v, want %#v", actor, docs.SettlementActor)
 		}
-		ask := apitest.DecodeBody[askRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
+		ask := apitest.DecodeBody[askroutes.AskRead](t, apitest.DispatchRequest(t, doc.handler, http.MethodGet, "/api/v1/asks/"+doc.askID, nil, "alice")).Ask
 		if ask.State != "open" || ask.Approval.Version != 2 || ask.Approval.RequestedVersion != 1 {
 			t.Fatalf("the ask after a version no writer is credited with = %#v, want an open moved ask", ask)
 		}

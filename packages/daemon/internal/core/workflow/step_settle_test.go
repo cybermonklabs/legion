@@ -55,6 +55,7 @@ func settleSequences() []sequence {
 	}
 	standings := with(reviewing, func(s *State) {
 		s.Tasks[0].Wait = WaitAttestation
+		s.Tasks[0].Needs = []string{"b"}
 		s.Tasks = append(s.Tasks,
 			Task{ID: "b", Line: stepOf("LEG-7/impl-b"), At: 1, State: TaskAwaitingChildren},
 			Task{ID: "h", Line: stepOf("LEG-7/impl-h"), At: 1, State: TaskRunning})
@@ -272,6 +273,12 @@ func settleSequences() []sequence {
 			control: "the carried start reads no linger",
 			start:   with(carried, func(s *State) { s.Lingers = true }),
 			steps:   []step{unchanged(300, with(carried, func(s *State) { s.Lingers = true }))},
+		},
+		{
+			name:    "a settle does not start a carried task whose join a staged Dispatch import holds",
+			control: "the carried start reads no staged import",
+			start:   with(carried, func(s *State) { s.DispatchOwnsJoinStarts = true }),
+			steps:   []step{unchanged(300, with(carried, func(s *State) { s.DispatchOwnsJoinStarts = true }))},
 		},
 		{
 			name:    "a settle leaves the issue's wait on its children before a review and its tree's facts unchanged",

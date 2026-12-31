@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 var (
@@ -135,6 +136,48 @@ var (
 	}
 )
 
+var brokerCalls = []core.BrokerCall{
+	brokerGrantsCall, brokerRevokeGrantCall, brokerPendingCall, brokerDecisionCall, brokerDismissalCall,
+	core.BrokerLookupCall, brokerMachineLoginsCall, brokerRevokeMachineLoginCall, brokerSignInsCall, brokerRevokeSignInCall,
+}
+
+const (
+	brokerUnreadableMessage = "the secrets broker returned an unreadable error"
+
+	brokerRecordMissingMessage = "the secrets broker holds no record with this id"
+)
+
+func brokerFixedCode(status int, name string) (apicode.Code, string, bool) {
+	for code, message := range core.BrokerFixedMessages {
+		if code.Name() == name && code.Status() == status {
+			return code, message, true
+		}
+	}
+	var none apicode.Code
+	return none, "", false
+}
+
+func brokerMessageOnWire(status int, name string) (string, bool) {
+	if name == apicode.AgentSecretsUnavailable.V1Name() {
+		if status == http.StatusServiceUnavailable {
+			return core.BrokerUnreachableMessage, true
+		}
+		return brokerUnreadableMessage, true
+	}
+	if status == http.StatusNotFound && name == apicode.NotFound.Name() {
+		return brokerRecordMissingMessage, true
+	}
+	for _, call := range brokerCalls {
+		if code, declared := call.Code(status, name); declared {
+			return core.BrokerFixedMessages[code], true
+		}
+	}
+	if _, message, fixed := brokerFixedCode(status, name); fixed {
+		return message, true
+	}
+	return "", false
+}
+
 type credentialRequestStateV2Input struct {
 	State string  `json:"state" enum:"approved,denied"`
 	Code  *string `json:"code"`
@@ -149,7 +192,7 @@ type signInRevokedV2 struct {
 }
 
 func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -158,19 +201,23 @@ func (s *server) listCredentialGrantsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *server) revokeCredentialGrantV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID)); err != nil {
-		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeGrantCall)
+		s.RelayBrokerRefusalV2(w, r, err, brokerRevokeGrantCall)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -179,12 +226,12 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 }
 
 func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
 	if _, dismissal := core.V2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
-		dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
+		s.dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
 		return
 	}
 	input, id, login := core.V2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
@@ -203,8 +250,8 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 			if record.State == input.State {
 				standing = raw
 			}
-		case core.PutChangesNothing(input, current, recordSetter(record, login), login):
-			core.RelayBrokerResponse(w, r, raw, nil)
+		case apiform.ChangesNothing(input, current, recordSetter(record, login), login):
+			s.relayBrokerResponse(w, r, raw, nil)
 			return
 		}
 	}
@@ -212,19 +259,24 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	if input.State == "approved" {
 		decide = client.Approve
 	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&
 			brokerErr.Status == apicode.RecordTerminal.Status() && brokerErr.Code == apicode.RecordTerminal.Name() {
-			core.RelayBrokerResponse(w, r, standing, nil)
+			s.relayBrokerResponse(w, r, standing, nil)
 			return
 		}
-		core.RelayBrokerRefusalV2(w, r, err, brokerDecisionCall)
+		s.RelayBrokerRefusalV2(w, r, err, brokerDecisionCall)
 		return
 	}
+	outsideWriteMayStand(r.Context())
 	if input.Code == nil {
-		core.RelayBrokerResponse(w, r, decided, nil)
+		s.relayBrokerResponse(w, r, decided, nil)
 		return
 	}
 	record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
@@ -236,17 +288,21 @@ func (s *server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	case record.RecordID != id:
 		s.WriteHandlerError(w, r, fmt.Errorf("the secrets broker decided credential request %s, and its code now reads record %s", id, record.RecordID))
 	default:
-		core.RelayBrokerResponse(w, r, raw, nil)
+		s.relayBrokerResponse(w, r, raw, nil)
 	}
 }
 
-func dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *cipher.Client, login string) {
-	dismissed, err := client.Dismiss(r.Context(), r.PathValue("id"), login)
-	if err != nil {
-		core.RelayBrokerRefusalV2(w, r, err, brokerDismissalCall)
+func (s *server) dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *cipher.Client, login string) {
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.RelayBrokerResponse(w, r, dismissed, nil)
+	dismissed, err := client.Dismiss(r.Context(), r.PathValue("id"), login)
+	if err != nil {
+		s.RelayBrokerRefusalV2(w, r, err, brokerDismissalCall)
+		return
+	}
+	s.relayBrokerResponse(w, r, dismissed, nil)
 }
 
 type brokerLookupError struct{ err error }
@@ -257,7 +313,7 @@ func (e *brokerLookupError) Unwrap() error { return e.err }
 func (s *server) writeBrokerLookupError(w http.ResponseWriter, r *http.Request, err error) {
 	var call *brokerLookupError
 	if errors.As(err, &call) {
-		core.RelayBrokerRefusalV2(w, r, call.err, core.BrokerLookupCall)
+		s.RelayBrokerRefusalV2(w, r, call.err, core.BrokerLookupCall)
 		return
 	}
 	s.WriteHandlerError(w, r, err)
@@ -283,19 +339,19 @@ func lookupMachineRecord(ctx context.Context, client *cipher.Client, code string
 	return record, raw, nil
 }
 
-func recordSetter(stored wire.RecordResponse, login string) core.PutSetter {
+func recordSetter(stored wire.RecordResponse, login string) apiform.Setter {
 	service := ""
 	if stored.Service != nil {
 		service = *stored.Service
 	}
 	if record.MayDecide(stored.Kind, stored.Approver, service, login, nil) {
-		return core.SetBy(login)
+		return apiform.SetBy(login)
 	}
-	return core.SetBy("")
+	return apiform.SetBy("")
 }
 
 func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	_, client, ok := s.DecidingBrokerCaller(w, r)
+	_, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -306,14 +362,14 @@ func (s *server) lookupMachineLoginV2(w http.ResponseWriter, r *http.Request) {
 	}
 	body, err := client.MachineLookup(r.Context(), request, core.BrokerApproverAtBrowser(r))
 	if err != nil {
-		core.RelayBrokerRefusalV2(w, r, err, core.BrokerLookupCall)
+		s.RelayBrokerRefusalV2(w, r, err, core.BrokerLookupCall)
 		return
 	}
-	core.RelayBrokerResponse(w, r, body, nil)
+	s.relayBrokerResponse(w, r, body, nil)
 }
 
 func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -324,19 +380,23 @@ func (s *server) listMachineLoginsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeMachineLoginV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if _, err := client.RevokeMachineLogin(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID)); err != nil {
-		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeMachineLoginCall)
+		s.RelayBrokerRefusalV2(w, r, err, brokerRevokeMachineLoginCall)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.ReadingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
 		return
 	}
@@ -345,13 +405,17 @@ func (s *server) listSignInsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) revokeSignInV2(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.DecidingBrokerCaller(w, r)
+	actor, client, ok := s.BrokerCaller(w, r)
 	if !ok {
+		return
+	}
+	if err := s.beforeOutsideWrite(r.Context()); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	body, err := client.RevokeSignIn(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
 	if err != nil {
-		core.RelayBrokerRefusalV2(w, r, err, brokerRevokeSignInCall)
+		s.RelayBrokerRefusalV2(w, r, err, brokerRevokeSignInCall)
 		return
 	}
 	var revoked wire.PersonSignInRevokedResponse

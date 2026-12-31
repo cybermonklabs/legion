@@ -348,7 +348,7 @@ func (r *productionPodRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec
 			return runtime.Locator{}, errors.New("the production launch has no preparation at the selected Pod")
 		}
 		if err := spec.PrepareTaskPodStart(ctx, pod); err != nil {
-			return runtime.Locator{}, err
+			return runtime.Locator{}, errors.Join(runtime.ErrTaskPreparation, err)
 		}
 		if r.afterPrepare != nil {
 			r.afterPrepare()

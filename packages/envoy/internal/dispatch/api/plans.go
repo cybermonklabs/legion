@@ -20,9 +20,36 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func (s *server) authorizeStoredPlanEdit(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+	input := core.V2Body[core.PlanRecordInput](r)
+	if input.PreviousVersion == nil {
+		return true
+	}
+	writer, _, err := s.ResolveRequestWriter(r, input.Actor)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return false
+	}
+	key := r.PathValue("key")
+	if err := core.RequireTaskPlanSelection(r.Context(), s.Deps.Store.Pool, writer, key, core.LegionProjectOf(key), input.PlanAttempt, input.ArchitectSession); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func lockedEligibilityNotices(ctx context.Context, tx pgx.Tx, blockers, locked []string) ([]model.Event, error) {
+	notices, err := events.IssueEligibilityNotices(ctx, tx, blockers, core.IssueEligibilityActor)
+	return slices.DeleteFunc(notices, func(notice model.Event) bool {
+		return !slices.Contains(locked, *notice.IssueKey)
+	}), err
+}
 
 func (s *server) putIssuePlan(w http.ResponseWriter, r *http.Request) {
 	input, ok := r.Context().Value(core.AdmittedPlanBodyKey{}).(core.PlanRecordInput)
@@ -37,6 +64,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	key, planID := r.PathValue("key"), r.PathValue("id")
 	var actor model.Actor
 	ctx := r.Context()
+	core.MarkDependencyWrite(ctx)
 	var project string
 	var writer core.IssueWriter
 	var holder core.TaskPlanHolder
@@ -150,28 +178,19 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		return
 	}
 	defer tx.Rollback(ctx)
-	var waiting removedTaskWaits
+	var dependencies planDependencies
 	var eligibility []model.Event
 	if taskForm || textEdit {
 		if graphWrite {
-			if err := core.LockIssueDependencyWrite(ctx, tx, project, writer.CallerProject, core.IssueWaitsInput{}, ""); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			current, err := workflowstore.NewestPlan(ctx, tx, key)
+			dependencies, err = s.lockPlanDependencies(ctx, tx, planLock{
+				caller: writer.CallerProject,
+				plan:   workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks},
+				carry: func(held *workflowstore.Plan, tasks []workflowstore.PlanTask) {
+					held.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
+					_ = held.TransferTaskSlotKeys(tasks, input.Transfers)
+				},
+			})
 			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			current.CarryTaskSlotKeys(planID, input.Source, input.Generation, tasks)
-			_ = current.TransferTaskSlotKeys(tasks, input.Transfers)
-			waiting, err = planRemovalWaiters(ctx, tx, current, tasks)
-			if err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-		} else if taskForm {
-			if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
@@ -184,20 +203,21 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		if holder.TeamIssue != "" && holder.TeamIssue != key {
 			owners = append(owners, store.IssueOwner(holder.TeamIssue))
 		}
-		for issue, waiter := range waiting {
+		for issue, waiter := range dependencies.waiting {
 			owners = append(owners, store.IssueOwner(issue))
 			if waiter.noticeIssue != issue {
 				owners = append(owners, store.IssueOwner(waiter.noticeIssue))
 			}
 		}
+		var waitingOn []string
 		if taskForm {
-			eligibility, err = events.IssueEligibilityNotices(ctx, tx, []string{key}, core.IssueEligibilityActor)
+			waitingOn, err = core.IssuesWaitingOn(ctx, tx, []string{key})
 			if err != nil {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			for _, notice := range eligibility {
-				owners = append(owners, store.IssueOwner(*notice.IssueKey))
+			for _, issue := range waitingOn {
+				owners = append(owners, store.IssueOwner(issue))
 			}
 		}
 		err = store.LockOwnersAndRead(ctx, tx, owners,
@@ -211,6 +231,9 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		}
 		if err == nil {
 			err = core.RequireTaskPlanSelection(ctx, tx, writer, key, project, input.PlanAttempt, input.ArchitectSession)
+		}
+		if err == nil && taskForm {
+			eligibility, err = lockedEligibilityNotices(ctx, tx, []string{key}, waitingOn)
 		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -283,6 +306,10 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			s.WriteHandlerError(w, r, core.Errorf(apicode.RunReportConflict, "the plan's dependencies changed while it was being selected"))
 			return
 		}
+		if dependencies.refusal != nil {
+			s.WriteHandlerError(w, r, dependencies.refusal)
+			return
+		}
 		candidate := &workflowstore.Plan{Issue: key, Project: project, Document: &document, Tasks: tasks}
 		if err := preparePlanDependencies(ctx, tx, writer.CallerProject, previous, candidate); err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -319,7 +346,7 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	if err == nil && len(set) != 0 {
 		selected, eligibility, err = s.syncSelectedPlan(r, tx, planSelection{
 			issue: key, project: project, actor: input.Actor, written: &written, previous: previous,
-			taskForm: taskForm, graphWrite: graphWrite, reasons: reasons, archives: archives, pullReads: pullReads,
+			taskForm: taskForm, trees: dependencies.trees, reasons: reasons, archives: archives, pullReads: pullReads,
 		}, eligibility)
 	} else {
 		eligibility = nil
@@ -350,16 +377,16 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 			core.WriteError(w, r, apicode.PlanInput, "task dispositions require a newly selected plan version")
 			return
 		}
-		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, waiting, cancelledWorkers, obsoletePulls, eligibility)
+		s.commitPlanDisposition(w, r, tx, dispositionWrite, actor, set, record, selected, dependencies.waiting, cancelledWorkers, obsoletePulls, eligibility)
 		return
 	}
-	if len(waiting) != 0 && selected != nil && selected.ID == written.ID {
-		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, waiting, eligibility)
+	if len(dependencies.waiting) != 0 && selected != nil && selected.ID == written.ID {
+		s.commitPlanWithNotices(w, r, tx, actor, written, set, selected, dependencies.waiting, eligibility)
 		return
 	}
 	// A plan's plan.recorded is a record about its issue that no issue owns, so it moves no issue's sequence.
-	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(changed []string) any {
-		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
+	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed})
 	}, record, eligibility...)
 }
 
@@ -406,8 +433,8 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 ) {
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	event, err := s.AppendEvent(ctx, tx, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
-		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
+	event, err := s.AppendEvent(ctx, tx, model.PlanRecorded.New(model.Event{}, actor,
+		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -453,22 +480,11 @@ func (s *server) commitPlanDisposition(w http.ResponseWriter, r *http.Request, t
 // issue's plan task holds custody or the issue selects a task plan, no positional plan is written,
 // selected or not.
 func (s *server) refuseLegacyPlanWrite(r *http.Request, tx pgx.Tx, issue, project string, actor *model.Actor) error {
-	ctx := r.Context()
-	managed, err := core.TaskPlanHasCustody(ctx, tx, issue)
-	if err != nil {
+	managed, err := core.RunsTaskWorkflow(r.Context(), tx, issue)
+	if err != nil || !managed {
 		return err
 	}
-	if !managed {
-		selected, err := workflowstore.NewestPlan(ctx, tx, issue)
-		if err != nil {
-			return err
-		}
-		managed = selected.TaskForm()
-	}
-	if managed {
-		return s.refusePositionalPlan(r, issue, project, actor)
-	}
-	return nil
+	return s.refusePositionalPlan(r, issue, project, actor)
 }
 
 // refusePositionalPlan refuses a positional plan for an issue whose task workflow selects its plan.
@@ -481,25 +497,18 @@ func (s *server) refusePositionalPlan(r *http.Request, issue, project string, ac
 	return core.Errorf(apicode.PlanInput, "a positional plan cannot replace the selected task workflow of %s", issue)
 }
 
-// planSelection is one plan write that syncSelectedPlan checks after PutPlan stored it.
 type planSelection struct {
 	issue, project string
 	actor          *model.Actor
 	written        *workflowstore.Plan
 	previous       *workflowstore.Plan
 	taskForm       bool
-	graphWrite     bool
+	trees          *treelocks.Trees
 	reasons        map[string]string
 	archives       map[string]workflowstore.TaskArchive
 	pullReads      taskPullReads
 }
 
-// syncSelectedPlan runs under the issue owner lock. It checks the plan that would
-// actually be selected, so a positional write cannot hide task custody or receipts.
-// For a selected task plan it then guards the removed tasks, binds the planned pull
-// requests, syncs the task slots, appends the eligibility events, ends the approvals
-// the change ends and owes check states for a changed graph. It answers the selected
-// plan, or nil when the write selected none, and the eligibility events it appended.
 func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelection, eligibility []model.Event) (*workflowstore.Plan, []model.Event, error) {
 	ctx := r.Context()
 	if !write.taskForm && !write.previous.TaskForm() {
@@ -508,8 +517,8 @@ func (s *server) syncSelectedPlan(r *http.Request, tx pgx.Tx, write planSelectio
 			return nil, nil, err
 		}
 	}
-	if write.taskForm && write.graphWrite {
-		if err := assertPlanDependencyGraph(ctx, tx, write.written); err != nil {
+	if write.taskForm && write.trees != nil {
+		if err := assertPlanDependencyGraph(ctx, tx, write.trees, write.written); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -554,8 +563,8 @@ func (s *server) commitPlanWithNotices(w http.ResponseWriter, r *http.Request, t
 	ctx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	record := core.PlanRecord(written)
-	planEvent, err := s.QueueEvent(ledger, model.Event{Type: model.PlanRecordedEventType, Actor: actor,
-		Payload: model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}})
+	planEvent, err := s.QueueEvent(ledger, model.PlanRecorded.New(model.Event{}, actor,
+		model.PlanRecordedEventPayload{PlanRecord: record, Changed: workflowstore.RecordFields(set)}))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -591,9 +600,7 @@ func changesTaskPlanGraph(previous *workflowstore.Plan, planID string, tasks []w
 		}
 		if task.Needs != nil {
 			for _, need := range *task.Needs {
-				if workflowstore.IsQualifiedNeed(need) && !slices.ContainsFunc(prior.QualifiedNeeds, func(resolved workflowstore.TaskNeed) bool {
-					return resolved.Reference == need
-				}) {
+				if _, held := heldNeed(&prior, need); !held && workflowstore.IsQualifiedNeed(need) {
 					return true
 				}
 			}
@@ -617,8 +624,6 @@ func samePlanTaskStructure(left, right []workflowstore.PlanTask) bool {
 	})
 }
 
-// heldAttestForms answers tasks with each empty attestation list in the form its held task has.
-// Storage omits an empty attestation list, so both forms name no targets.
 func heldAttestForms(held, tasks []workflowstore.PlanTask) []workflowstore.PlanTask {
 	if len(held) != len(tasks) {
 		return tasks
@@ -692,7 +697,7 @@ func (s *server) readPlanTaskBlocks(ctx context.Context, q core.Queryer, issue s
 	if err != nil {
 		return "", "", nil, err
 	}
-	markdown, blocks, err := docs.VersionBlocks(*stored)
+	markdown, blocks, err := docs.VersionBlocks(id.String(), *stored)
 	if err != nil {
 		return "", "", nil, err
 	}
@@ -761,7 +766,6 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 	if held.ProductionCheckRole != "" {
 		productionRole = &held.ProductionCheckRole
 	}
-	// A queued launch still needs to confirm against the original slot revision.
 	written, set, err := workflowstore.PutPlan(ctx, tx, workflowstore.PlanWrite{
 		ID: held.ID, Issue: issue, Project: &project, Source: &held.Source, Generation: &held.Generation,
 		Document: document, Tasks: tasks, Group: held.Group,
@@ -782,8 +786,8 @@ func (s *server) putImportedPlanText(w http.ResponseWriter, r *http.Request, tx 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.commitRecordWrite(w, r, tx, nil, actor, set, model.PlanRecordedEventType, func(fields []string) any {
-		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields}
+	s.commitRecordWrite(w, r, tx, set, func(fields []string) model.Event {
+		return model.PlanRecorded.New(model.Event{}, actor, model.PlanRecordedEventPayload{PlanRecord: record, Changed: fields})
 	}, reply)
 }
 
@@ -914,7 +918,7 @@ func parsePlansWindow(query url.Values) (workflowstore.Window, error) {
 }
 
 func parsePlansFilter(query url.Values) (workflowstore.PlansFilter, error) {
-	plannedOrRated, present, valid := core.ParseQueryBool(query, "planned_or_rated", false, true)
+	plannedOrRated, present, valid := apiform.QueryBool(query, "planned_or_rated", false, true)
 	if present && !valid {
 		return workflowstore.PlansFilter{}, core.Errorf(apicode.InvalidQuery, "planned_or_rated must be true or false")
 	}

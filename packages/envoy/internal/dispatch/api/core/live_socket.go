@@ -39,17 +39,14 @@ type LiveSocket struct {
 	Cancel       context.CancelFunc   `json:"-" dispatch:"private"`
 	Credential   *model.Credential    `json:"-" dispatch:"private"`
 	Caller       model.Actor          `json:"-" dispatch:"private"`
-	ReadMu       sync.Mutex           `json:"-" dispatch:"private"`
+	Reading      chan struct{}        `json:"-" dispatch:"private"`
 	Read         LiveSocketRead       `json:"-" dispatch:"private"`
 	Queue        chan any             `json:"-" dispatch:"private"`
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
 	Full         chan struct{}        `json:"-" dispatch:"private"`
 	fullOnce     sync.Once
-	Shut         chan struct{} `json:"-" dispatch:"private"`
-	shutOnce     sync.Once
-	shutCode     int
-	shutReason   string
-	Closed       chan struct{} `json:"-" dispatch:"private"`
+	Shut         LiveSocketShut `json:"-" dispatch:"private"`
+	Closed       chan struct{}  `json:"-" dispatch:"private"`
 	deadline     sync.Mutex
 	closing      bool
 	Clock        clock.Clock `json:"-" dispatch:"private"`
@@ -96,13 +93,6 @@ func (socket *LiveSocket) overflowed() bool {
 func (socket *LiveSocket) Ended() {
 	close(socket.Closed)
 	socket.Cancel()
-}
-
-func (socket *LiveSocket) shutWith(code int, reason string) {
-	socket.shutOnce.Do(func() {
-		socket.shutCode, socket.shutReason = code, reason
-		close(socket.Shut)
-	})
 }
 
 func (socket *LiveSocket) AwaitPong(wait time.Duration) {
@@ -237,8 +227,8 @@ func (socket *LiveSocket) Write(ctx context.Context, lifetime <-chan struct{}, p
 			return
 		case <-socket.Full:
 			continue
-		case <-socket.Shut:
-			socket.close(socket.shutCode, socket.shutReason)
+		case <-socket.Shut.asked():
+			socket.close(socket.Shut.codeAndReason())
 			return
 		case <-aged:
 			socket.close(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
@@ -303,6 +293,8 @@ func (socket *LiveSocket) writeStreamFrame(ctx context.Context, queued LiveStrea
 		}
 		queued.from.progress.Written = frame.Position
 		return true
+	case LiveAgentFrame:
+		return queued.from.Withdrawn.Load() || socket.writeFrame(ctx, frame)
 	default:
 		return socket.writeFrame(ctx, queued.frame)
 	}
@@ -342,12 +334,6 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 		socket.RelayLatency.Observe(float64(relayMillis) / 1000)
 	}
 	return true
-}
-
-func (s *Server) shutAllLiveSockets(code int, reason string) {
-	for _, socket := range s.LiveSockets.all() {
-		socket.shutWith(code, reason)
-	}
 }
 
 type LiveSocketSet struct {

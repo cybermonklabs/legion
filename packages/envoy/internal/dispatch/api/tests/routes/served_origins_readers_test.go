@@ -200,7 +200,7 @@ func TestEveryReaderOfADashboardLinkTakesTheServedAndFormerOrigins(t *testing.T)
 			comment := apitest.CreateReferenceAPIComment(t, rig.handler, rig.Issue(t, "A comment's links", "").Key, rig.text)
 			return rig.cited(t, "comment", comment.ID)
 		}},
-		{"the index an ask's edit makes (queueEditedReferences)", func(t *testing.T) map[string]bool {
+		{"the index an ask's edit makes", func(t *testing.T) map[string]bool {
 			ask := apitest.CreateReferenceAPIAsk(t, rig.handler, rig.Issue(t, "An ask's links", "").Key, "Where is the plan?")
 			if edited := apitest.DispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/asks/"+ask.ID, map[string]any{"question": rig.text}, "alice"); edited.Code != http.StatusOK {
 				t.Fatalf("edit the ask's question: status=%d body=%s", edited.Code, edited.Body.String())

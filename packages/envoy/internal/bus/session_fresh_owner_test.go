@@ -103,7 +103,7 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 		setting string
 	}{
 		{name: "an ack policy of all", made: func(c *natsgo.ConsumerConfig) { c.AckPolicy = natsgo.AckAllPolicy }, setting: `ack_policy "all", not "explicit"`},
-		{name: "a push deliver subject", made: func(c *natsgo.ConsumerConfig) { c.DeliverSubject = "elsewhere.deliver" }, setting: `deliver_subject "elsewhere.deliver", as a push consumer`},
+		{name: "a push deliver subject", made: func(c *natsgo.ConsumerConfig) { c.DeliverSubject = "elsewhere.deliver" }, setting: `deliver_subject "elsewhere.deliver", not none`},
 		{name: "replay at the original rate", made: func(c *natsgo.ConsumerConfig) { c.ReplayPolicy = natsgo.ReplayOriginalPolicy }, setting: `replay_policy "original", not "instant"`},
 		{name: "memory storage", made: func(c *natsgo.ConsumerConfig) { c.MemoryStorage = true }, setting: "mem_storage true, not none"},
 		{name: "another max waiting", made: func(c *natsgo.ConsumerConfig) { c.MaxWaiting = 1 }, setting: "max_waiting 1, not 512"},
@@ -161,8 +161,8 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || start.Name != candidate {
-				t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
+			if err != nil || start.Name != candidate || start.Created && !start.Adopted {
+				t.Fatalf("Ensure = %+v, %v; want %s adopted and told apart from one this process made", start, err, candidate)
 			}
 			if want := SessionConsumerFilters(SessionOwnSubjects(session), []string{contracts.LegacyAgentSubject(session)}); !slices.Equal(after.Config.FilterSubjects, want) {
 				t.Fatalf("the adopted candidate filters %v after Ensure, want the session's own %v", after.Config.FilterSubjects, want)
@@ -225,8 +225,8 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 				}
 				return
 			}
-			if err != nil || start.Name != candidate {
-				t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
+			if err != nil || start.Name != candidate || start.Created && !start.Adopted {
+				t.Fatalf("Ensure = %+v, %v; want %s adopted and told apart from one this process made", start, err, candidate)
 			}
 			pull := pullSessionNamed(t, consumers, session, candidate)
 			msg, err := pull.Next(ctx)

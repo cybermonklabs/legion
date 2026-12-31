@@ -1234,6 +1234,7 @@ func checkOriginalRecord[T any](t *testing.T, row model.Event, stored apitest.Re
 const recordRevokedReader = "record-reader@example.com"
 
 type recordAccessRaceGate struct {
+	socket  bool
 	armed   atomic.Bool
 	ready   chan struct{}
 	release chan struct{}
@@ -1242,7 +1243,7 @@ type recordAccessRaceGate struct {
 type recordAccessRacingQuery struct{}
 
 func (gate *recordAccessRaceGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
-	if query.SQL == access.VisibleProjectsSQL && len(query.Args) > 0 {
+	if !gate.socket && query.SQL == access.VisibleProjectsSQL && len(query.Args) > 0 {
 		if person, ok := query.Args[0].(*string); ok && person != nil && *person == recordRevokedReader && gate.armed.CompareAndSwap(true, false) {
 			return context.WithValue(ctx, recordAccessRacingQuery{}, true)
 		}
@@ -1272,7 +1273,7 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 	t.Parallel()
 	for _, surface := range []string{"rest-v1", "rest-v2", "live", "resumed"} {
 		t.Run(surface, func(t *testing.T) {
-			gate := &recordAccessRaceGate{ready: make(chan struct{}), release: make(chan struct{})}
+			gate := &recordAccessRaceGate{socket: !strings.HasPrefix(surface, "rest-"), ready: make(chan struct{}), release: make(chan struct{})}
 			resume := sync.OnceFunc(func() { close(gate.release) })
 			defer resume()
 			// Drive the real event relay without consuming access notices. The event read must
@@ -1327,10 +1328,8 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 					since = testserver.SubscribeEvents(t, approved, "events", nil)
 					beforeRevoke = new(writeSignedSightStep(t, rig, apitest.PrivateTestProject, private))
 					apitest.WaitUntil(t, "the resumed record is in the relay's committed range", func() bool {
-						relay := (*api.ServerEventRelayForTest(rig.Served))
-						core.EventStreamRelayMuForTest(relay).Lock()
-						defer core.EventStreamRelayMuForTest(relay).Unlock()
-						return core.EventStreamRelayGenerationForTest(relay) != nil && core.RelayGenerationCursorForTest(core.EventStreamRelayGenerationForTest(relay)) >= beforeRevoke.ID
+						state := (*api.ServerEventRelayForTest(rig.Served)).StateForTest()
+						return state.Running && state.Published >= beforeRevoke.ID
 					})
 					gate.armed.Store(true)
 					testserver.SendEventsSubscribe(t, socket, "events", &since)
@@ -1383,20 +1382,37 @@ func TestStepRecordUsesTheEventQueryGrantSnapshot(t *testing.T) {
 				}
 			} else {
 				last := since
+				ends := 0
 				for range 64 {
-					frame, event := testserver.NextEvent(t, socket, "events")
-					if event.ID <= last {
-						t.Fatalf("socket position reversed: %d after %d", event.ID, last)
+					arrived := testserver.EventFeedFrame(t, socket, "an event or the end of the revoked reader's view")
+					if ended, over := arrived.(api.LiveEnded); over {
+						if ends++; ended.Reason != api.LiveEndedBehindForTest {
+							t.Fatalf("the revoked reader's view ended as %q, want %q", ended.Reason, api.LiveEndedBehindForTest)
+						}
+						if start := testserver.SubscribeEventsStart(t, socket, "events", &last); start.ReplayComplete {
+							t.Fatalf("the revoked reader's view began again with %+v, want it told to read again", start)
+						}
+						continue
 					}
-					last = event.ID
+					frame, ok := arrived.(core.LiveEventFrame)
+					if !ok {
+						t.Fatalf("frame = %+v, want an event of the revoked reader's view", arrived)
+					}
 					var row model.Event
 					if err := json.Unmarshal(frame.Event, &row); err != nil {
 						t.Fatal(err)
 					}
+					if row.ID <= last {
+						t.Fatalf("socket position reversed: %d after %d", row.ID, last)
+					}
+					last = row.ID
 					rows = append(rows, row)
 					if isMarker(row) {
 						break
 					}
+				}
+				if ends != 1 {
+					t.Errorf("the revoked reader's view ended %d times, want once at the revocation", ends)
 				}
 			}
 			if !slices.ContainsFunc(rows, isMarker) {

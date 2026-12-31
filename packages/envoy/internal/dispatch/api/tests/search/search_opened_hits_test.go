@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -70,6 +73,20 @@ func requireOpenedHitRefused(t *testing.T, what string, response *httptest.Respo
 	if got, _ := testserver.RefusalOf(t, response); response.Code != code.Status() || got != code.Name() {
 		t.Fatalf("%s answered %d %s, want %d %s", what, response.Code, response.Body.String(), code.Status(), code.Name())
 	}
+}
+
+func openPageHit(t *testing.T, handler http.Handler, search string, page []displaymodel.SearchResult, kind, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	return openHit(t, handler, "/api/v2", search, "alice", uuid.NewString(), openedHitOf(displaymodel.SearchResult{Kind: kind, ID: id}, rankOnPage(t, page, kind, id)))
+}
+
+func rankOnPage(t *testing.T, page []displaymodel.SearchResult, kind, id string) int {
+	t.Helper()
+	place := slices.IndexFunc(page, func(hit displaymodel.SearchResult) bool { return hit.Kind == kind && hit.ID == id })
+	if place < 0 {
+		t.Fatalf("the search answered %v, want %s %s among its hits", resultKinds(page), kind, id)
+	}
+	return place + 1
 }
 
 func createSixIssuesNaming(t *testing.T, handler http.Handler, project, word string) {
@@ -182,4 +199,138 @@ func TestAnOpenedHitBeforeItsSearchIsStoredIsStoredOnTheRetry(t *testing.T) {
 		t.Errorf("the same body under the first key answered its 404 afresh, want the first answer replayed")
 	}
 	requireOpenedHits(t, database, "the same body under the first key", search, stored)
+}
+
+type sendAs func(method, target string, body any) *httptest.ResponseRecorder
+
+func holderOf(t *testing.T, rig *testserver.BrokerTokenRig, machine *testserver.BrokerCaller, token string) sendAs {
+	t.Helper()
+	return func(method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := machine.Presenting(t, method, target, token, body)
+		if method == http.MethodPost {
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		}
+		return rig.Serve(request)
+	}
+}
+
+func searchPageAs(t *testing.T, rig *testserver.BrokerTokenRig, send sendAs, target string) (string, []displaymodel.SearchResult) {
+	t.Helper()
+	response := send(http.MethodGet, target, nil)
+	search := apitest.SearchIDOf(t, target, response)
+	api.ServerDetachedForTest(rig.Served).Wait()
+	return search, apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
+}
+
+func requireRefusedAsAWrongGuess(t *testing.T, rig *testserver.BrokerTokenRig, send sendAs, search, kind, id string, rank int) {
+	t.Helper()
+	hits := "/api/v2/search-records/" + search + "/opened-hits"
+	wrong := send(http.MethodPost, hits, map[string]any{"kind": kind, "id": id + "-other", "rank": rank})
+	requireOpenedHitRefused(t, "a wrong guess at the hidden hit's rank", wrong, apicode.OpenedHitNotAtRank)
+	right := send(http.MethodPost, hits, map[string]any{"kind": kind, "id": id, "rank": rank})
+	requireOpenedHitRefused(t, "the hidden hit at its rank", right, apicode.OpenedHitNotAtRank)
+	_, wrongText := testserver.RefusalOf(t, wrong)
+	if _, text := testserver.RefusalOf(t, right); text != wrongText {
+		t.Errorf("the hidden hit is refused %q, want a wrong guess's %q", text, wrongText)
+	}
+	requireOpenedHits(t, rig.Database, "after a session that may not read the hit guessed twice", search)
+}
+
+func requireOpenedBy(t *testing.T, what string, send sendAs, search, kind, id string, rank int) {
+	t.Helper()
+	opened := send(http.MethodPost, "/api/v2/search-records/"+search+"/opened-hits", map[string]any{"kind": kind, "id": id, "rank": rank})
+	if opened.Code != http.StatusCreated {
+		t.Fatalf("%s answered %d %s, want 201", what, opened.Code, opened.Body.String())
+	}
+}
+
+func TestAnOpenedHitTheCallersTokenMayNotReadIsRefusedAsAWrongGuess(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	seen := apitest.CreateInteractionIssue(t, rig.Handler, "SEEN", "Lanternwick harbour wall", "Notes on the harbour wall.")
+	hidden := apitest.CreateInteractionIssue(t, rig.Handler, "HIDDEN", "Lanternwick tide tables", "Notes on the tide tables.")
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HIDDEN")
+	machine := testserver.NewBrokerCaller(t)
+	listing := func(session, project string) sendAs {
+		answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
+		answer.Session, answer.Projects = session, []string{project}
+		rig.Broker.Says("a-token-of-"+session, answer)
+		return holderOf(t, rig, machine, "a-token-of-"+session)
+	}
+	reads, readsNot := listing("ses_a1a1a1a1a1a1", "HIDDEN"), listing("ses_b2b2b2b2b2b2", "SEEN")
+	search, page := searchPageAs(t, rig, reads, "/api/v1/search?q=lanternwick")
+	hiddenRank, seenRank := rankOnPage(t, page, "issue", hidden.Key), rankOnPage(t, page, "issue", seen.Key)
+
+	requireRefusedAsAWrongGuess(t, rig, readsNot, search, "issue", hidden.Key, hiddenRank)
+	requireOpenedBy(t, "the hit of SEEN, for the session that may not read HIDDEN,", readsNot, search, "issue", seen.Key, seenRank)
+	requireOpenedBy(t, "the hit of HIDDEN, for the session that reads it,", reads, search, "issue", hidden.Key, hiddenRank)
+	requireOpenedHits(t, rig.Database, "each hit opened by a session that may read it", search,
+		storedOpenedHit{Rank: seenRank, Kind: "issue", ItemID: seen.Key}, storedOpenedHit{Rank: hiddenRank, Kind: "issue", ItemID: hidden.Key})
+}
+
+func TestAnOpenedHitOfAConversationTheCallerMayNotReadIsRefusedAsAWrongGuess(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	for _, project := range []string{"HOME", "AWAY"} {
+		apitest.CreateInteractionIssue(t, rig.Handler, project, project+" notes", "Notes.")
+	}
+	comment := apitest.SeedConversationFileComment(t, rig.Database)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "HOME")
+	machine := testserver.NewBrokerCaller(t)
+	naming := func(session, project string) sendAs {
+		answer := apitest.LiveNamedToken(machine.Jkt)
+		answer.Session, answer.Projects = session, []string{project}
+		rig.Broker.Says("a-token-of-"+session, answer)
+		return holderOf(t, rig, machine, "a-token-of-"+session)
+	}
+	own, other := naming(apitest.ConversationSession, "HOME"), naming("ses_b2b2b2b2b2b2", "AWAY")
+	search, page := searchPageAs(t, rig, own, "/api/v1/search?q=zebraquill&keywords_only=true")
+	rank := rankOnPage(t, page, "comment", comment)
+
+	requireRefusedAsAWrongGuess(t, rig, other, search, "comment", comment, rank)
+	requireOpenedBy(t, "the comment on the conversation's file, for the conversation's session,", own, search, "comment", comment, rank)
+	requireOpenedHits(t, rig.Database, "the hit opened by the conversation's session", search,
+		storedOpenedHit{Rank: rank, Kind: "comment", ItemID: comment})
+}
+
+func TestAnOpenedHitOfEachKindIsStoredUntilItsItemIsGone(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	corpus := seedKindSearchCorpus(t, handler, "KIND", "Astrolabe survey")
+	onNoProject := apitest.SeedConversationFileComment(t, database)
+	search, page := searchPage(t, handler, "/api/v1/search?q=astrolabe", 5)
+	projectless, projectlessPage := searchPage(t, handler, "/api/v1/search?q=zebraquill&keywords_only=true", 1)
+	api.ServerDetachedForTest(served).Wait()
+
+	for kind, id := range kindOf(corpus) {
+		if opened := openPageHit(t, handler, search, page, kind, id); opened.Code != http.StatusCreated {
+			t.Errorf("the hit %s %s answered %d %s, want 201", kind, id, opened.Code, opened.Body.String())
+		}
+	}
+	if opened := openPageHit(t, handler, projectless, projectlessPage, "comment", onNoProject); opened.Code != http.StatusCreated {
+		t.Errorf("a comment on a conversation's file, which belongs to no project, answered %d %s, want 201", opened.Code, opened.Body.String())
+	}
+	now := time.Now().UTC()
+	listed := readSearchRecords(t, handler, "/api/v2/search-records?"+url.Values{
+		"from": {now.Add(-time.Hour).Format(time.RFC3339Nano)}, "to": {now.Add(time.Hour).Format(time.RFC3339Nano)}}.Encode(), "alice")
+	place := slices.Index(searchRecordIDs(listed), projectless)
+	if place < 0 {
+		t.Fatalf("alice reads the records %v, want her search %s among them", searchRecordIDs(listed), projectless)
+	}
+	record, rank := listed.Items[place], rankOnPage(t, projectlessPage, "comment", onNoProject)
+	if len(record.Results) != len(projectlessPage) || len(record.OpenedHits) != 1 {
+		t.Fatalf("her search is listed with %d results and %d opened hits, want %d and 1", len(record.Results), len(record.OpenedHits), len(projectlessPage))
+	}
+	if result, opened := memberNames(record.Results[rank-1]), memberNames(record.OpenedHits[0]); !slices.Equal(result, []string{"rank"}) || !slices.Equal(opened, []string{"opened_at", "rank"}) {
+		t.Errorf("the list shows the comment that belongs to no project with %v, and its opened hit with %v, want its rank alone and the time it was opened", result, opened)
+	}
+
+	if removed := apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/comments/"+corpus.commentID, nil, "alice"); removed.Code != http.StatusOK {
+		t.Fatalf("alice deletes her comment: %d %s", removed.Code, removed.Body.String())
+	}
+	stored := openedHitsOf(t, database, search)
+	requireOpenedHitRefused(t, "the comment, deleted since the search",
+		openPageHit(t, handler, search, page, "comment", corpus.commentID), apicode.OpenedHitNotAtRank)
+	requireOpenedHits(t, database, "after the deleted comment", search, stored...)
 }

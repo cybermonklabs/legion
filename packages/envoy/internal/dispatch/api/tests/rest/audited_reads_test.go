@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -30,7 +31,7 @@ type auditedRead struct {
 var auditedReads = []auditedRead{
 	{
 		name:       "an issue's asks, every state",
-		query:      core.ReaderIssueAsksQueryAllForTest,
+		query:      testserver.AskStatement(asks.OfIssue("TEST-1", asks.StateAll, nil)),
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "jsonb"},
@@ -46,11 +47,11 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "a document's open asks",
-		query:      core.ReaderArtifactAsksQueryOpenForTest,
+		query:      testserver.AskStatement(asks.OfDocument("00000000-0000-4000-8000-00000000000a", asks.StateOpen, nil)),
 		relation:   "asks",
 		index:      "asks_artifact_id",
-		parameters: []string{"uuid", "jsonb"},
-		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "null"},
+		parameters: []string{"uuid", "text", "jsonb"},
+		literals:   []string{"'00000000-0000-4000-8000-00000000000a'", "'open'", "null"},
 	},
 	{
 		name:       "an issue's comment thread page",
@@ -70,7 +71,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's ask thread page, every state",
-		query:      api.AskThreadPageQueryAllForTest,
+		query:      asks.ThreadPageStatements[asks.StateAll],
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},
@@ -78,7 +79,7 @@ var auditedReads = []auditedRead{
 	},
 	{
 		name:       "an issue's open ask thread page",
-		query:      api.AskThreadPageQueryOpenForTest,
+		query:      asks.ThreadPageStatements[asks.StateOpen],
 		relation:   "asks",
 		index:      "asks_issue_key",
 		parameters: []string{"text", "text", "timestamptz", "uuid", "integer"},

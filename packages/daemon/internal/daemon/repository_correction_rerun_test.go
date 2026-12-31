@@ -25,8 +25,6 @@ const (
 	rerunChildRank  = "B"
 )
 
-// childMoved applies the event of a status move that the root's architect makes on the child from its
-// own session. The child carries the legion label, which its admission needs.
 func (r *correctionRig) childMoved(seq int64, status, resolved string) {
 	r.t.Helper()
 	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("child-%s-%d", status, seq), r.prepared(intake.DispatchIssue{Key: rerunChildKey, Seq: seq,

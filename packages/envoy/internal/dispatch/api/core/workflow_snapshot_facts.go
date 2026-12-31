@@ -17,12 +17,18 @@ func WorkflowAdmissionEligible(open, handedOver bool, status string, blockedBy [
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 }
 
-func checkIssueAdmission(ctx context.Context, tx pgx.Tx, issue model.Issue, writer IssueWriter) error {
-	if !writer.ProvesProjectDaemon(issue.Project) {
+func checkIssueAdmission(ctx context.Context, q Queryer, call IssueWriteCall, issue model.Issue) error {
+	if !call.Fields.CheckAdmission {
+		return nil
+	}
+	if call.Fields.ExpectedSeq == nil {
+		return InputErrorf("expected_sequence", apicode.StatusWriteInput, "expected_sequence is required to check issue admission")
+	}
+	if !call.Writer.ProvesProjectDaemon(issue.Project) {
 		return Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
 	var blockedBy []string
-	if err := tx.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
+	if err := q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
 		return err
 	}
 	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {

@@ -137,7 +137,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 			return runtime.GitIdentity{Name: string(app)}, nil
 		}}
 	custom := planRoleOn(selected, record.PlanRole{Role: "builder", Type: "implementation", Model: "omp-example", Prompt: "Build the task."})
-	s, err := openSupervision(ctx, cfg, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+	s, err := openSupervision(ctx, cfg, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 	reconcileAdmission(t, pool, admission, []dispatch.IssueSummary{
 		{Key: selected, Title: "Fresh issue", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "m", HandedOver: true, LastSeq: 2},
 		{Key: operatorTree, Title: "Existing operator tree", ResolvedRepo: "acme/widgets", Status: "todo", Rank: "n", HandedOver: true, LastSeq: 3},
-	}, 0, intake.DispatchConsumerPosition{Idle: true})
+	}, intake.NoBarrier(), intake.DispatchConsumerPosition{Idle: true})
 	if got := readIssue(t, pool, selected); got.Key != selected || got.Generation != 1 {
 		t.Fatalf("first Legion admission: %+v", got)
 	}
@@ -250,7 +250,7 @@ func TestScopedCodexUsesOnlyTheFreshIssueAdmission(t *testing.T) {
 		changed.CodexIssues = []string{legacy}
 		p.stream = "unix://" + filepath.Join(cfg.StateDir, "removed-key.sock")
 		p.release = &projectRelease{}
-		reopened, err := openSupervision(ctx, changed, logger, p, st, nil, roleApps(custom), custom, nil, 0, nil, nil)
+		reopened, err := openSupervision(ctx, changed, logger, p, st, liveClaimsOf(t, st, "legion"), nil, roleApps(custom), custom, nil, 0, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -527,11 +527,19 @@ func (r *scopedCodexTaskRig) drainFailedOwnerPrerequisite(t *testing.T, owner su
 	}
 }
 
+func (r *scopedCodexTaskRig) daemonRecords(t *testing.T) record.Store {
+	t.Helper()
+	if r.records == nil {
+		t.Fatal("the rig's daemon handed over no workflow records")
+	}
+	return r.records
+}
+
 func (r *scopedCodexTaskRig) approveOwnerAcceptance(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	pool := r.daemon.storePool()
 	pool.UseProject(c.Project)
-	records := record.NewStore()
+	records := r.daemonRecords(t)
 	reviewer, err := claim.NewToken(c.Project, c.Issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
@@ -877,7 +885,7 @@ func (r *scopedCodexTaskRig) queueMissingOwnerStart(t *testing.T, c supervise.Cl
 func (r *scopedCodexTaskRig) queueOwnerStart(t *testing.T, c supervise.Claim) {
 	t.Helper()
 	ctx := t.Context()
-	records := record.NewStore()
+	records := r.daemonRecords(t)
 	cfg := r.daemon.cfg
 	engine := workflow.New(records, workflow.Config{Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Repositories: testRepositories}, quietLogger(), workflowtest.Core)
@@ -1215,6 +1223,7 @@ type scopedCodexTaskRig struct {
 	logs              *syncBuffer
 	notices           *noticeListener
 	apply             func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	records           record.Store
 	supervisor        *supervisor
 }
 
@@ -1445,6 +1454,7 @@ func newScopedCodexTaskRig(t *testing.T, role claim.Role, at phase.Phase, owner 
 		r.supervisor = sup
 		r.apply = apply
 	}
+	o.workflowRecords = func(records record.Store) { r.records = records }
 	r.daemon = startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
 	return r
 }
@@ -1487,4 +1497,13 @@ func testScopedCodexResumeTask(t *testing.T, role claim.Role, at phase.Phase, ru
 	if got := strings.Count(r.logs.String(), `"rule":"`+rule+`"`); got != len(r.claims) {
 		t.Errorf("claims/task logged %d %s answers, want %d", got, rule, len(r.claims))
 	}
+}
+
+func liveClaimsOf(t *testing.T, st *store.Store, project string) []supervise.Claim {
+	t.Helper()
+	claims, err := st.LiveClaims(t.Context(), project)
+	if err != nil {
+		t.Fatalf("read the live claims: %v", err)
+	}
+	return claims
 }

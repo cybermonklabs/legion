@@ -96,7 +96,7 @@ function deliveriesText(states: readonly (DeliveryAttemptState | undefined)[]): 
   if (failed > 0) return ` — not delivered to ${agentCount(failed)}`;
   const queued = count("queued");
   if (queued > 0) return ` — queued for ${agentCount(queued)} not running`;
-  return " — delivered";
+  return "";
 }
 
 function endedReason(error: Error, count: string): string {

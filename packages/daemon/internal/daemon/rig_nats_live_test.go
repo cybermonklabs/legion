@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -82,6 +83,13 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 		}
 	}
 	return grants
+}
+
+func (g rigGrants) outboxMachine() string {
+	if slices.Contains(g.Dispatch.Subscribe.Allow, natsgrant.DispatchReplyPrefix(g.Machine)+".>") {
+		return g.Machine
+	}
+	return ""
 }
 
 func daemonGrant() natsGrant {

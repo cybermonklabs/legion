@@ -15,6 +15,10 @@ import (
 // What the tests of delivery alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+type CapabilityCheckRequestForTest = capabilityCheckRequest
+
+var CiPassesWithinForTest = ciPassesWithin
+
 type CoveredRepositoryForTest = coveredRepository
 
 func DecodeLiveResumeForTest[T any](raw json.RawMessage) (*T, error) { return decodeLiveResume[T](raw) }
@@ -135,6 +139,8 @@ func PreparedDeliveryResolvedForTest(v *preparedDelivery) *resolvedDelivery {
 }
 
 var ReadUndeliveredEventForTest = readUndeliveredEvent
+
+var RecentCIPassesForTest = recentCIPasses
 
 var ResponderEventForTest = responderEvent
 

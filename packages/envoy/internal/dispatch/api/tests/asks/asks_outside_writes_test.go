@@ -5,6 +5,7 @@ package asks_test
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -123,6 +124,10 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 	}{
 		{
 			name: "an answer", ask: question, node: put(bob, west), answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
+			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
+		},
+		{
+			name: "an answer over the person's own", ask: question, answer: "answer East., answered_by alice, decided_by alice, selected []", status: http.StatusOK, events: []string{"ask.answered of the ask"},
 			write: send(alice, http.MethodPut, "/api/v2/asks/{ask}/state", map[string]any{"state": "answered", "text": "East.", "expected_edited_at": nil}),
 		},
 		{
@@ -274,7 +279,7 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			}
 			before := len(outsideEventsOf(t, rig.handler, issue.Key))
 			held, heldAt := answer(t, odd)
-			heldState := state(t, odd)
+			heldState, resolution := state(t, odd), facts(t, odd, "resolution")
 
 			answered := row.write(t, issue, odd)
 
@@ -298,11 +303,17 @@ func TestEachWriteTakesAnAskAsItsRowHoldsItWhereItsNodeDisagrees(t *testing.T) {
 			if want := cmp.Or(row.answer, held); holds != want {
 				t.Errorf("the node held %q and holds %q, want %q", held, holds, want)
 			}
+			if row.answer == "none" && holdsAt != "" {
+				t.Errorf("the node holds no answer, and %q of one", holdsAt)
+			}
 			if (holdsAt != heldAt) != (row.answer != "") {
 				t.Errorf("the node held %q and holds %q, want a new time only of a new answer", heldAt, holdsAt)
 			}
 			if stands, want := state(t, odd), cmp.Or(row.state, heldState); stands != want {
 				t.Errorf("the node held the state %q and holds %q, want %q", heldState, stands, want)
+			}
+			if stands := facts(t, odd, "resolution"); row.state == "" && stands != resolution {
+				t.Errorf("the write left the state, and changed its %q to %q", resolution, stands)
 			}
 			if removed := facts(t, odd, "removed_by"); removed != row.removed {
 				t.Errorf("the graph states %q of who removed the block, want %q", removed, row.removed)
@@ -366,5 +377,31 @@ func TestARewriteTestsOpenByTheRowAndItsRefineByTheNodeAndThenTheRow(t *testing.
 				t.Errorf("the ask asks %q, want its rewrite %q", asked, apitest.RewriteBody)
 			}
 		})
+	}
+}
+
+// A read of an ask tells of its last rewording by a model. The answer to a write that ends the ask
+// does not.
+func TestTheAnswerToTheEndOfAnAskTellsOfNoRewording(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewRewriteRig(t, []string{"btw", "aside", "steer"}, modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}})
+	writer := apitest.OutsideSession(apitest.AskWriter)
+	for _, write := range []struct {
+		method, target string
+		body           map[string]any
+	}{
+		{http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "resolved", "reason": "Settled in the call."}},
+		{http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "resolved", "reason": "Settled in the call."}},
+	} {
+		id := rig.Ask(apitest.RewriteQuestion)
+		rig.Rewrite(id)
+		rig.WaitRewrite(id, model.RewriteRewritten)
+		answered := writer.Must(t, rig.Handler, write.method, fmt.Sprintf(write.target, id), write.body, http.StatusOK)
+		if strings.Contains(answered.Body.String(), `"rewrite"`) {
+			t.Errorf("%s %s answers with the rewording: %s", write.method, write.target, answered.Body.String())
+		}
+		if apitest.RewriteOf(t, rig.Handler, "/api/v1/asks/"+id, "alice", id) == nil {
+			t.Errorf("the read of the ask after %s %s tells of no rewording", write.method, write.target)
+		}
 	}
 }

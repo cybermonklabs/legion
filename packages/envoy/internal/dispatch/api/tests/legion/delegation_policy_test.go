@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 var delegationOperationRows = map[string]bool{
@@ -106,10 +107,10 @@ func delegationInventoryProbe(t *testing.T, caller *testserver.BrokerCaller, rou
 func TestDelegationPolicyInventory(t *testing.T) {
 	t.Parallel()
 	listenerURL, sends := apitest.DelegationListener(t, nil)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL}, apitest.ServeDelegationForTest)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listenerURL, Register: apptest.RegisterModules}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	const token = "delegation-policy-population"
-	rig.Broker.SaysRaw(token, delegationWireAnswer(t, caller.Jkt, "s1"))
+	rig.Broker.SaysRaw(token, apitest.DelegationWireAnswer(t, caller.Jkt, "s1"))
 	project := testserver.SeedProject(t, rig, "ACME", "Delegated answer inventory")
 	api := &testserver.DelegationAPIRig{BrokerTokenRig: rig, Caller: caller, Token: token, Subject: "s1", Person: "alice", Sends: sends}
 	scene := api.Scene(t, project)
@@ -118,7 +119,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		answer := apitest.LiveNamedToken(caller.Jkt)
 		answer.Session, answer.Projects, answer.Scope = "s1", []string{"ACME"}, ""
 		rig.Broker.Says(ordinary, answer)
-		for _, route := range testserver.ReadOnlyTable() {
+		for _, route := range apptest.ReadOnlyTable() {
 			name := route.Method + " " + route.Pattern
 			if name != "GET /api/v1/whoami" && name != "POST /api/v1/issues/{key}/comments" {
 				continue
@@ -138,7 +139,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		}
 	})
 
-	for index, route := range testserver.ReadOnlyTable() {
+	for index, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		t.Run(name, func(t *testing.T) {
 			outsideRoster := name == apitest.OutsideTaskGrantsReadRow
@@ -281,5 +282,20 @@ func TestDelegationPolicyHoldsRowReadsToComputations(t *testing.T) {
 				t.Fatalf("faults = %q; want one naming %s", faults, refused.route)
 			}
 		})
+	}
+}
+
+func TestADelegatedWriteWithTwoForbiddenMembersIsRefusedForTheFirstByName(t *testing.T) {
+	t.Parallel()
+	data := []byte(`{"target":"role:planner","mentions":[],"body":"A note."}`)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		t.Fatal(err)
+	}
+	for range 100 {
+		err := dispatchapi.DelegationBodyRefusalForTest(core.ApiRouteForTest{Delegation: core.DelegationIssueCommentForTest}, members, data)
+		if err == nil || !strings.Contains(err.Error(), `member "mentions" `) {
+			t.Fatalf("the refusal of a delegated comment that sends mentions and target = %v, want it to name mentions", err)
+		}
 	}
 }

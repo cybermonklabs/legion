@@ -1,5 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/mergestate dispatch://INFRA-7349
 package main
 
 import (
@@ -33,6 +31,7 @@ const (
 type mergeStateReads struct {
 	reader   *mergestate.Reader
 	takeHold func(context.Context) (mergestate.Hold, error)
+	watch    func(context.Context)
 }
 
 func (m *mergeStateReads) Pass(ctx context.Context) time.Time {
@@ -40,6 +39,7 @@ func (m *mergeStateReads) Pass(ctx context.Context) time.Time {
 }
 
 func (m *mergeStateReads) Run(ctx context.Context) {
+	go m.watch(ctx)
 	m.reader.Run(githubrate.WithCaller(ctx, mergeStateCaller), m.takeHold)
 }
 
@@ -55,6 +55,7 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}
 	logger := slog.Default().With(slog.String("loop", "merge-state"))
 	bucket := &mergestate.Bound{Client: natsClient, Log: logger}
+	writes := &mergestate.Writes{}
 	reader := &mergestate.Reader{
 		Bucket: func() (mergestate.Bucket, error) {
 			if !natsClient.Connected() {
@@ -66,8 +67,11 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		Installation: appMergeStates{github}.Installation,
 		Log:          logger,
 		NewResolver:  (&appRepositoryCatalog{client: github}).resolver,
+		Wake:         writes.Changed,
 	}
-	return &mergeStateReads{reader: reader, takeHold: mergeStateHolder(database.Pool, logger)}, nil
+	return &mergeStateReads{reader: reader, takeHold: mergeStateHolder(database.Pool, logger), watch: func(ctx context.Context) {
+		mergestate.WatchWrites(ctx, natsClient, logger, writes.Wrote)
+	}}, nil
 }
 
 func mergeStateHolder(pool duty.Holds, logger *slog.Logger) func(context.Context) (mergestate.Hold, error) {

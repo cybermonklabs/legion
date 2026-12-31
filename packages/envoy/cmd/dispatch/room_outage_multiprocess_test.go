@@ -1,0 +1,142 @@
+//go:build multiprocess && testhooks
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	outageEditsEach = 20
+	outageCursors   = 3
+	outageWithin    = 15 * time.Second
+	outageText      = "Before the outage."
+)
+
+type outageBrowser struct {
+	name   string
+	client uint64
+	writer *statusPeer
+	reader *docstest.Peer
+}
+
+type outageEdit struct {
+	kept     *keptEdit
+	from, to *outageBrowser
+	sent     time.Time
+}
+
+func openOutageBrowser(t *testing.T, process *dispatchProcess, name string, client uint64, artifactID string) *outageBrowser {
+	t.Helper()
+	return &outageBrowser{
+		name:   name,
+		client: client,
+		writer: openStatusPeer(t, process, dispatchTestLogin, artifactID),
+		reader: process.openEditorAs(t, name, artifactID, outageText+"\n"),
+	}
+}
+
+func TestRoomsKeepWorkingWhileTheBusIsDown(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	project := uniqueProjectKey(t, "OUT")
+	pair.a.createProject(t, project, "Bus outage")
+	_, artifactID := pair.a.createIssueIn(t, project, "Rooms while the bus is down", outageText)
+	awaitNoSettlementOwed(t, pair, artifactID)
+	alice := openOutageBrowser(t, pair.a, "alice", aliceAwarenessClient, artifactID)
+	bob := openOutageBrowser(t, pair.b, "bob", bobAwarenessClient, artifactID)
+	for _, process := range []*dispatchProcess{pair.a, pair.b} {
+		setProcessRoomFaults(t, process, processRoomFaults{DropLegacy: legacyRoomStateChannels})
+	}
+	pair.natsServer.Stop(t)
+
+	for at := range outageCursors {
+		requireCursorCrosses(t, alice, bob, at+1)
+		requireCursorCrosses(t, bob, alice, at+1)
+	}
+	meter := testwait.StartStallMeter(t)
+	ledger := newMarkerLedger()
+	ledger.countBrowser(alice.writer)
+	ledger.countBrowser(bob.writer)
+	edits := make([]outageEdit, 0, 2*outageEditsEach)
+	for range outageEditsEach {
+		round := []outageEdit{sendOutageEdit(t, ledger, alice, bob), sendOutageEdit(t, ledger, bob, alice)}
+		for _, edit := range round {
+			if state := edit.from.writer.answer(t, edit.kept); state != editAcknowledged {
+				t.Fatalf("%s's edit %s is %s while the bus is down, want acknowledged", edit.from.name, edit.kept.marker, state)
+			}
+		}
+		edits = append(edits, round...)
+	}
+	longest := time.Duration(0)
+	for _, edit := range edits {
+		longest = max(longest, requireShown(t, meter, edit))
+	}
+	t.Logf("each of the %d edits was seen on the other process within %s of its send", len(edits), longest.Round(time.Millisecond))
+	requireCursorCrosses(t, alice, bob, outageCursors+1)
+	requireCursorCrosses(t, bob, alice, outageCursors+1)
+
+	counts := ledger.count(t, storedText(t, pair, artifactID))
+	t.Log(counts.line(t))
+	if counts.browser != len(edits) || counts.missing != 0 || counts.twice != 0 || counts.unacknowledged != 0 {
+		t.Errorf("of the %d edits sent while the bus was down, want each acknowledged and stored once: %s", len(edits), counts.line(t))
+	}
+	for _, browser := range []*outageBrowser{alice, bob} {
+		shown := countMarkers(markdown(browser.reader))
+		for _, edit := range edits {
+			if shown[edit.kept.marker] != 1 {
+				t.Errorf("%s's browser shows %s's edit %s %d times, want once", browser.name, edit.from.name, edit.kept.marker, shown[edit.kept.marker])
+			}
+		}
+	}
+
+	alice.reader.Close()
+	if err := bob.reader.WaitForAwareness(outageWithin, func(states map[uint64]json.RawMessage) bool {
+		_, present := states[alice.client]
+		return !present
+	}); err != nil {
+		t.Fatalf("alice leaving process A while the bus is down did not remove her from bob's browser on process B: %v", err)
+	}
+}
+
+func requireCursorCrosses(t *testing.T, from, to *outageBrowser, at int) {
+	t.Helper()
+	state := cursorState(from.name, at)
+	if err := from.reader.SetAwareness(from.client, state); err != nil {
+		t.Fatalf("move %s's cursor to %d: %v", from.name, at, err)
+	}
+	if err := to.reader.WaitForAwareness(outageWithin, holdsState(from.client, state)); err != nil {
+		t.Fatalf("%s's cursor at %d did not reach %s's browser on the other process while the bus is down: %v", from.name, at, to.name, err)
+	}
+}
+
+func sendOutageEdit(t *testing.T, ledger *markerLedger, from, to *outageBrowser) outageEdit {
+	t.Helper()
+	sent := time.Now()
+	return outageEdit{kept: from.writer.send(t, ledger.marker(browserWriter)), from: from, to: to, sent: sent}
+}
+
+func requireShown(t *testing.T, meter *testwait.StallMeter, edit outageEdit) time.Duration {
+	t.Helper()
+	what := fmt.Sprintf("%s's edit %s reaching %s's browser on the other process while the bus is down", edit.from.name, edit.kept.marker, edit.to.name)
+	shown := false
+	var took time.Duration
+	testwait.Until(t, what, func() (string, bool) {
+		text := markdown(edit.to.reader)
+		shown, took = strings.Contains(text, edit.kept.marker), time.Since(edit.sent)
+		return text, shown || took > 2*outageWithin
+	})
+	if !shown {
+		t.Fatalf("%s: not there %s after it was sent, want within %s of its commit", what, took.Round(time.Millisecond), outageWithin)
+	}
+	testwait.OnTimeWithin(t, meter, what, edit.sent, outageWithin, 0)
+	return took
+}

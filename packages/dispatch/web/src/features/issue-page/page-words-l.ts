@@ -200,6 +200,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
         "Dispatch needs to know which version this file replaces, so open the document and upload again.",
     },
     stopped: {
+      doubted:
+        "Dispatch has not confirmed the file, which may be stored, and a Retry uploads it anew and may store it a second time.",
       expired:
         "Dispatch has not confirmed the file and no longer holds its key, so a Retry uploads it anew and may store it a second time.",
       unconfirmed: {
@@ -216,6 +218,7 @@ export const BOX_PICKER_NAMES = freeze({
     agent: "Agent",
     ask: "Question",
     "ask-part": "Question part",
+    check: "Check",
     comment: "Comment",
     "comment-block": "Comment part",
     component: "Component",
@@ -225,6 +228,7 @@ export const BOX_PICKER_NAMES = freeze({
     message: "Message",
     "message-block": "Message part",
     person: "Person",
+    requirement: "Requirement",
     role: "Role",
   },
   label: "References",

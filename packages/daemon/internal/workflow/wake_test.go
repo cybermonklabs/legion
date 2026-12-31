@@ -178,6 +178,36 @@ func TestAnAgentMessageForAnotherDaemonsSessionMarksNothing(t *testing.T) {
 	}
 }
 
+func TestAMessageToASessionTheDaemonDoesNotKnowLeavesNoProcessedEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name      string
+		wake      intake.ListenerWake
+		noPods    bool
+		processed bool
+	}{
+		{"a message to an unclaimed session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "unclaimed-session"}, false, false},
+		{"control: a message to a claimed session", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer"}, false, true},
+		{"a message to an unclaimed role, which no other project's daemon takes", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(wakeToken(t, claim.RoleTester))}, false, true},
+		{"a message to a session, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeAgent, Session: "session-implementer"}, true, false},
+		{"a message on a followed topic, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeFollowed, Session: "session-implementer"}, true, false},
+		{"a message to a role, with no pod records", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(wakeToken(t, claim.RoleImplementer))}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			if tc.noPods {
+				rig.engine.cfg.Pods = nil
+			}
+			tc.wake.At, tc.wake.Report = wakeAt, "report-unclaimed"
+			rig.apply("the-wake", tc.wake)
+			if processed := processedEvent(t, rig.pool, "the-wake"); processed != tc.processed {
+				t.Errorf("processed_events holds the wake: %t, want %t", processed, tc.processed)
+			}
+		})
+	}
+}
+
 func sessionWakeStartOf(t *testing.T, pool *pgxpool.Pool, kind, detail string) record.SuperviseRequest {
 	t.Helper()
 	starts := superviseRowsOf(t, pool, "LEGION-208", "start")

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -635,7 +637,10 @@ func TestAnAnswerOfAnOlderReleaseCountsAtTheTipOnly(t *testing.T) {
 		requireNextTasks(t, r, "before the push", map[int]bool{7: true})
 		push := windowEnvelope{repo: readinessReadsRepo, p: map[string]string{"ref": "refs/heads/main", "before": "base", "after": "base-2",
 			"forced": "true", "pushed_at": "2026-09-03T12:05:00Z"}}
-		if _, err := recordWindowPush(t.Context(), r.pool, push); err != nil {
+		if err := pgx.BeginFunc(t.Context(), r.pool, func(tx pgx.Tx) error {
+			_, err := recordWindowPush(t.Context(), tx, push)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
 		requireStoredConflict(t, r, "after the push", "MERGEABLE")

@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -73,6 +74,26 @@ func (s *Service) Subscribe(t testing.TB) Subscription {
 	s.devices[path] = receiver{key: key, auth: auth}
 	s.mu.Unlock()
 	return Subscription{Endpoint: s.URL() + path, P256dh: key.PublicKey().Bytes(), Auth: auth[:]}
+}
+
+// Rekey changes the registered keys at endpoint and returns that device's subscription.
+func (s *Service) Rekey(t testing.TB, endpoint string) Subscription {
+	t.Helper()
+	path := strings.TrimPrefix(endpoint, s.URL())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	device, subscribed := s.devices[path]
+	if !subscribed {
+		t.Fatalf("no device is subscribed at %s", path)
+	}
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.key = key
+	_, _ = rand.Read(device.auth[:])
+	s.devices[path] = device
+	return Subscription{Endpoint: endpoint, P256dh: device.key.PublicKey().Bytes(), Auth: device.auth[:]}
 }
 
 func (s *Service) SetStatus(code int) {

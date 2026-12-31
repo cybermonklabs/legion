@@ -52,6 +52,50 @@ interface SavedReport {
   readonly settled: 0 | 1;
 }
 
+const ANSWER_WITHIN_MS = 45_000;
+
+interface Unconfirmed {
+  readonly commit: string | undefined;
+  readonly reason: string;
+}
+
+type Sent =
+  | { readonly receipt: WorkflowRunReportReceipt | undefined }
+  | { readonly unconfirmed: Unconfirmed };
+
+interface SendOptions {
+  readonly dispatch: (() => Promise<DispatchClient | undefined>) | undefined;
+  readonly signal: AbortSignal | undefined;
+  readonly tellAgent: ((message: string) => void | Promise<void>) | undefined;
+  readonly now?: (() => number) | undefined;
+  readonly sleep?: ((ms: number, signal?: AbortSignal) => Promise<void>) | undefined;
+}
+
+interface Sender {
+  readonly session: string;
+  readonly sent: Promise<Sent>;
+  readonly alone: Promise<Sent>;
+  readonly task: string;
+  agentKnows: boolean;
+  work?: string | undefined;
+}
+
+const senders = new Map<string, Sender>();
+const refusalsBeingTold = new Set<string>();
+
+export function taskReportWaits(session: string, work: string | undefined): boolean {
+  for (const sender of senders.values()) {
+    if (sender.session !== session || !sender.agentKnows) continue;
+    if (work?.startsWith("task:")) {
+      if (work.startsWith(sender.task)) return true;
+      continue;
+    }
+    sender.work ??= work;
+    if (sender.work === work) return true;
+  }
+  return false;
+}
+
 function withStore<T>(file: string, use: (store: Database) => T): T {
   const store = new Database(file, { create: false });
   try {
@@ -136,18 +180,45 @@ export class TaskReportStore {
           }),
           settled: 0,
         };
-        store.run("INSERT INTO pending_reports VALUES (?, ?)", [pending.identity, pending.submission]);
+        store.run("INSERT INTO pending_reports VALUES (?, ?)", [
+          pending.identity,
+          pending.submission,
+        ]);
         return pending;
       });
       return keep.immediate();
     });
   }
 
-  async send(
+  async send(report: SavedReport, caller: "agent" | "replay", options: SendOptions): Promise<Sent> {
+    const key = this.#key(report);
+    let sender = senders.get(key);
+    if (sender === undefined) {
+      const alone = Promise.withResolvers<Sent>();
+      const [, issue, run, launch] = reportIdentity.parse(JSON.parse(report.identity));
+      sender = {
+        session: this.#session,
+        task: `task:${issue}:${run.toLowerCase()}:${launch}:`,
+        alone: alone.promise,
+        agentKnows: false,
+        sent: this.#deliver(report, caller, options, (unconfirmed) =>
+          alone.resolve({ unconfirmed })
+        )
+          .then((receipt) => ({ receipt }))
+          .finally(() => senders.delete(key)),
+      };
+      senders.set(key, sender);
+    }
+    const sent = await Promise.race([sender.sent, sender.alone]);
+    if (caller === "agent" && "unconfirmed" in sent) sender.agentKnows = true;
+    return sent;
+  }
+
+  async #deliver(
     report: SavedReport,
-    getDispatch: (() => Promise<DispatchClient | undefined>) | undefined,
-    freshDispatch: (() => Promise<DispatchClient | undefined>) | undefined,
-    signal: AbortSignal | undefined
+    caller: "agent" | "replay",
+    options: SendOptions,
+    goOnAlone: (unconfirmed: Unconfirmed) => void
   ): Promise<WorkflowRunReportReceipt | undefined> {
     const { identity, submission: saved, settled } = report;
     let savedReport: z.output<typeof pendingSubmission>;
@@ -168,39 +239,64 @@ export class TaskReportStore {
     ) {
       throw new Error("The saved task report does not match its identity.");
     }
-    let dispatch = await getDispatch?.();
-    if (dispatch === undefined) return undefined;
+    const { now = Date.now, tellAgent } = options;
+    const answerBy = now() + ANSWER_WITHIN_MS;
+    let agentWaits = caller === "agent";
+    let goesOn = !agentWaits;
+    let reason: string | undefined;
+    let { signal } = options;
     let retryDelay = 1_000;
+    const pause = async (): Promise<void> => {
+      await (options.sleep?.(retryDelay, signal) ??
+        wait(retryDelay, undefined, { signal, ref: agentWaits }));
+      retryDelay = Math.min(retryDelay * 2, 30_000);
+    };
     for (;;) {
       signal?.throwIfAborted();
       let receipt: WorkflowRunReportReceipt;
       try {
+        const dispatch = await options.dispatch?.();
+        if (dispatch === undefined) return undefined;
         receipt = await dispatch.reportWorkflowRun(issue, run, submission, signal, key);
       } catch (error) {
-        if (error instanceof DispatchServiceError && error.fromDispatch) {
-          if (error.status === 503 && error.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE) {
-            await wait(retryDelay, undefined, { signal });
-            const refreshed = await freshDispatch?.();
-            if (refreshed === undefined) {
-              throw new Error(
-                "Dispatch is not configured for this session. The task report is saved for replay."
-              );
-            }
-            dispatch = refreshed;
-            retryDelay = Math.min(retryDelay * 2, 30_000);
-            continue;
-          }
-          if (
+        signal?.throwIfAborted();
+        const answer =
+          error instanceof DispatchServiceError && error.fromDispatch ? error : undefined;
+        const refusal =
+          answer !== undefined &&
+          answer.status < 500 &&
+          (agentWaits || (answer.status !== 401 && answer.status !== 429))
+            ? answer
+            : undefined;
+        if (refusal !== undefined) {
+          const refusedInput = savedReport.caller_input ?? "";
+          if (!agentWaits && tellAgent !== undefined) {
+            const message =
+              `Dispatch refused your task report for ${issue}, run ${run}. Dispatch says: ${messageFor(refusal)}\n` +
+              "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report.";
+            retryDelay = 1_000;
+            void this.#tellRefusal(report, refusedInput, () => tellAgent(message), pause);
+          } else if (
             settled === 0 &&
-            error.status === 400 &&
-            (error.code === "RUN_REPORT_INPUT" ||
-              error.code === "DECISION_BLOCK_IN_BODY" ||
-              error.code === "CAP_EXCEEDED")
+            refusal.status === 400 &&
+            (refusal.code === "RUN_REPORT_INPUT" ||
+              refusal.code === "DECISION_BLOCK_IN_BODY" ||
+              refusal.code === "CAP_EXCEEDED")
           ) {
-            this.#settle(report, savedReport.caller_input ?? "");
+            this.#settle(report, refusedInput);
           }
+          throw error;
         }
-        throw error;
+        goesOn ||= answer?.code === RUN_REPORT_PULL_IDENTITY_UNAVAILABLE;
+        if (!goesOn) throw error;
+        if (agentWaits && now() + retryDelay > answerBy) {
+          agentWaits = false;
+          signal = undefined;
+        }
+        if (answer !== undefined || reason === undefined) reason = messageFor(error);
+        if (!agentWaits) goOnAlone({ commit: submission.commit, reason });
+        await pause();
+        continue;
       }
       if (
         receipt.issue !== issue ||
@@ -212,6 +308,47 @@ export class TaskReportStore {
       }
       if (settled === 0) this.#settle(report);
       return receipt;
+    }
+  }
+
+  #key(report: SavedReport): string {
+    return [this.#file, report.identity, report.submission].join("\n");
+  }
+
+  #isPending({ identity, submission }: SavedReport): boolean {
+    return withStore(
+      this.#file,
+      (store) =>
+        store
+          .query("SELECT 1 FROM pending_reports WHERE identity = ? AND submission = ?")
+          .get(identity, submission) !== null
+    );
+  }
+
+  async #tellRefusal(
+    report: SavedReport,
+    refusedInput: string,
+    tell: () => void | Promise<void>,
+    pause: () => Promise<void>
+  ): Promise<void> {
+    const key = this.#key(report);
+    if (refusalsBeingTold.has(key)) return;
+    refusalsBeingTold.add(key);
+    try {
+      while (report.settled === 1 || this.#isPending(report)) {
+        try {
+          await tell();
+        } catch {
+          await pause();
+          continue;
+        }
+        if (report.settled === 0) this.#settle(report, refusedInput);
+        return;
+      }
+    } catch {
+      return;
+    } finally {
+      refusalsBeingTold.delete(key);
     }
   }
 
@@ -239,11 +376,7 @@ export class TaskReportStore {
     });
   }
 
-  async replay(options: {
-    readonly dispatch: () => Promise<DispatchClient | undefined>;
-    readonly signal?: AbortSignal;
-    readonly warn: (message: string) => void;
-  }): Promise<void> {
+  async replay(options: SendOptions & { readonly warn: (message: string) => void }): Promise<void> {
     if (options.signal?.aborted || statSync(this.#file, { throwIfNoEntry: false }) === undefined) {
       return;
     }
@@ -258,13 +391,13 @@ export class TaskReportStore {
         )
         .all()
     );
-    let dispatch: Promise<DispatchClient | undefined> | undefined;
-    const getDispatch = () => (dispatch ??= options.dispatch());
     await Promise.all(
       pending.map(async (report) => {
-        if (options.signal?.aborted) return;
         try {
-          await this.send(report, getDispatch, options.dispatch, options.signal);
+          const sent = await this.send(report, "replay", options);
+          if ("unconfirmed" in sent) {
+            options.warn(`A saved task report waits for Dispatch: ${sent.unconfirmed.reason}`);
+          }
         } catch (error) {
           if (!options.signal?.aborted) {
             options.warn(`Could not replay a task report: ${messageFor(error)}`);

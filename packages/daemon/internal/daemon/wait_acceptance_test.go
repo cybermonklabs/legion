@@ -30,14 +30,16 @@ import (
 )
 
 type acceptedTaskWaits struct {
-	t       *testing.T
-	d       *daemon
-	client  *dispatch.HTTPClient
-	pool    *store.Pool
-	issue   string
-	held    outboxHold
-	sent    chan acceptedWaitDelivery
-	workers map[string]waitWorker
+	t        *testing.T
+	d        *daemon
+	client   *dispatch.HTTPClient
+	pool     *store.Pool
+	project  string
+	issue    string
+	held     outboxHold
+	listener *noticeListener
+	sent     chan acceptedWaitDelivery
+	workers  map[string]waitWorker
 }
 
 type acceptedWaitDelivery struct {
@@ -58,11 +60,15 @@ func newAcceptedTaskWaits(t *testing.T, ids ...string) *acceptedTaskWaits {
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
 	cfg := workflowConfigOn(t, natsURL, func(*testing.T, string) string { return board.base })
 	cfg.Gates.Design = config.DesignGateOff.Steps()
-	walk := &acceptedTaskWaits{t: t, sent: make(chan acceptedWaitDelivery, 8), workers: make(map[string]waitWorker)}
-	listener := newNoticeListener()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walk := &acceptedTaskWaits{t: t, project: project, listener: newNoticeListener(), sent: make(chan acceptedWaitDelivery, 8),
+		workers: make(map[string]waitWorker)}
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-			listener.ServeHTTP(w, r)
+			walk.listener.ServeHTTP(w, r)
 			return
 		}
 		var message listenerwire.SendRequest
@@ -308,6 +314,7 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 	}
 	w.applyTimer(wait)
 	w.noDelivery()
+	requireNoReportHolds(t, w.pool, w.project, wait.WaitingOn, w.listener.acceptedOn)
 }
 
 func TestNewsAndTheTimeOfAWaitWhoseIDHoldsASlashEndExactlyThatWait(t *testing.T) {

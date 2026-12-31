@@ -87,9 +87,26 @@ func TestNotificationStreamInfoReadsTheServersClock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read %s: %v", Stream, err)
 	}
-	if state.FirstSeq != seqs[0] || state.LastSeq != seqs[1] || state.Epoch == 0 || state.LastTime.IsZero() ||
+	if state.FirstSeq != seqs[0] || state.LastSeq != seqs[1] || state.Epoch == 0 || state.LastTime.IsZero() || state.Replicas != 1 ||
 		state.Now.Before(before.Add(-5*time.Second)) || state.Now.After(time.Now().Add(5*time.Second)) {
-		t.Fatalf("the stream's state = %+v; want sequences %d to %d, an epoch, and the server's clock within 5 s of this one", state, seqs[0], seqs[1])
+		t.Fatalf("the stream's state = %+v; want sequences %d to %d, an epoch, one copy, and the server's clock within 5 s of this one", state, seqs[0], seqs[1])
+	}
+}
+
+func TestMessageStoredAtReadsTheTimeOfOneMessage(t *testing.T) {
+	t.Parallel()
+	client := ciPullClient(t, false)
+	for _, seq := range publishCIRuns(t, client, 2) {
+		msg, err := client.JS().GetMsg(Stream, seq)
+		if err != nil {
+			t.Fatalf("read %d: %v", seq, err)
+		}
+		if got, err := client.MessageStoredAt(rowWait(t), seq); err != nil || !got.Equal(msg.Time) {
+			t.Errorf("message %d reads stored at %s (%v), want %s", seq, got, err, msg.Time)
+		}
+		if got, err := client.MessageStoredAt(rowWait(t), seq+2); err != nil || !got.IsZero() {
+			t.Errorf("message %d, which the stream does not hold, reads stored at %s (%v), want the zero time", seq+2, got, err)
+		}
 	}
 }
 

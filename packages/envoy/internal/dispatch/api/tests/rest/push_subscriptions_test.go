@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -277,8 +278,8 @@ func TestPushSubscriptionStorageErrorsDoNotDiscloseDeviceCredentials(t *testing.
 		P256dh: "test-public-key", Auth: "test-auth-secret", Origin: apitest.TestServerURL,
 	}
 	err := pushstore.Put(t.Context(), database.Pool, subscription, apitest.TestServerURL, nil, api.PushWaitingIDsForTest)
-	if err == nil || !store.ReadSQLState(err).Is("P0001") {
-		t.Fatal("expected the test trigger's error with SQLSTATE P0001")
+	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.RaiseException) {
+		t.Fatalf("expected the test trigger's error with SQLSTATE %s", pgerrcode.RaiseException)
 	}
 	for _, value := range []string{subscription.Endpoint, subscription.P256dh, subscription.Auth} {
 		if strings.Contains(err.Error(), value) {

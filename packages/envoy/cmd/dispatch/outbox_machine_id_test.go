@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const fastBatchReplySuffix = ".$FI"
@@ -113,7 +114,7 @@ func TestTheOutboxKeepsItsOrderAcrossProcessesWithAndWithoutAMachineID(t *testin
 			}
 			proxy := testnats.StartProxy(t, server.URL())
 			inbox, window := outboxReplies(row.machine, row.window)
-			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), inbox, nil)
+			path, err := dialOutbox([]string{proxy.URL()}, testnats.SeedOnly(seed), natscred.EnvironmentCredential(testnats.SeedOnly(seed)), inbox, nil)
 			if err != nil {
 				t.Fatalf("dial the outbox's reply path: %v", err)
 			}
@@ -212,7 +213,7 @@ func TestADispatchWithoutAMachineIDServesUnderAGrantWithoutItsInbox(t *testing.T
 		NATSURL: server.URL(), SkipProvision: true, Env: map[string]string{bus.NkeySeedEnvVar: seed},
 	})
 	process.waitHealthy(t)
-	if !process.logged("level=WARN", machineIDSetting+" is unset") {
+	if !process.loggedLine(logLineStarting("dispatch: " + machineIDSetting + " is unset").at("WARNING")) {
 		t.Fatalf("no Warn line says that %s is unset", machineIDSetting)
 	}
 	sent := func(what string) {

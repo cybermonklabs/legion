@@ -18,10 +18,10 @@ import (
 func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
-	const logical = "legion-go-ACME-wake-project"
-	const filter = "private.ACME.notifications.legion.acme.wake"
-	const foreign = "private.PEER.notifications.legion.peer.wake"
-	const probe = "ENVOY_NOTIFICATIONS.legion-go-ACME-wake-project-probe"
+	const logical = "legion-go-ACME-private-wake"
+	const filter = "private.ACME.notifications.legion.wake"
+	const foreign = "private.PEER.notifications.legion.wake"
+	const probe = "ENVOY_NOTIFICATIONS.legion-go-ACME-private-wake-probe"
 	probeSeed, probeKey := testnkeys.User(t)
 	adminSeed, adminKey := testnkeys.User(t)
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t,
@@ -33,7 +33,7 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 	admin := jetStreamAs(t, url, adminSeed, "store fixture")
 	scoped := jetStreamAs(t, url, probeSeed, "scoped probe")
 	stream := testnats.CreateStream(t, admin, jetstream.StreamConfig{
-		Name: notificationStream, Subjects: []string{"private.*.notifications.legion.*.wake"},
+		Name: notificationStream, Subjects: []string{"private.*.notifications.legion.wake"},
 	})
 	consumer, err := stream.CreateConsumer(ctx, jetstream.ConsumerConfig{
 		Durable: consumernames.FreshName(logical), FilterSubject: filter, AckPolicy: jetstream.AckExplicitPolicy,
@@ -68,11 +68,8 @@ func TestScopedReadFindsFirstStoredMessageAfterBoundary(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read after %d: %v", tc.after, err)
 			}
-			if tc.want == 0 && got != nil {
-				t.Fatalf("read after %d: got %+v, want no message", tc.after, got)
-			}
-			if tc.want != 0 && (got == nil || got.Sequence != tc.want || len(got.Data) != 0) {
-				t.Fatalf("read after %d: got %+v, want sequence %d and no payload", tc.after, got, tc.want)
+			if got != tc.want {
+				t.Fatalf("read after %d: got sequence %d, want %d", tc.after, got, tc.want)
 			}
 		})
 	}

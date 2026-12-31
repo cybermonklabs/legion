@@ -72,6 +72,29 @@ func TestAnOpenSetClosesOnlyOnceItsSessionHasCaughtUp(t *testing.T) {
 	}
 }
 
+func TestNoProofPassesWhatARelayWaitsFor(t *testing.T) {
+	t.Parallel()
+	old := positionNow.Add(-47 * time.Hour)
+	for _, row := range []struct {
+		name     string
+		waiting  []ExpiryCandidate
+		through  uint64
+		caughtUp bool
+	}{
+		{"nothing waits", nil, 9, true},
+		{"old mail waits", []ExpiryCandidate{positionMail(4, 60*time.Hour)}, 3, false},
+		{"mail that is stored ahead of this clock waits", []ExpiryCandidate{positionMail(4, -time.Hour)}, 3, true},
+	} {
+		relay := StartExpiryProgress(bus.SessionPosition{StreamID: positionStream, Start: 1}, time.Time{}, nil)
+		for _, message := range row.waiting {
+			relay.Take(message, message.Sequence)
+		}
+		if proof := relay.Limit(ExpiryProof{From: 1, Through: 9, CaughtUp: true, At: positionNow}, 1, old); proof.Through != row.through || proof.CaughtUp != row.caughtUp {
+			t.Errorf("%s: the proof is %+v, want it through %d and caught up: %t", row.name, proof, row.through, row.caughtUp)
+		}
+	}
+}
+
 func TestTheMarginIsCountedOnTheConsumersClock(t *testing.T) {
 	t.Parallel()
 	e := KnownExpiry{Open: openAfter(4, positionAge-time.Second)}
@@ -407,5 +430,69 @@ func TestThatASessionHasCaughtUpIsWrittenOnlyBesideTheServersTime(t *testing.T) 
 		if read.Proof.CaughtUp = false; read.WrittenAt(row.now).Proof.CaughtUp {
 			t.Errorf("%s it is written that a session has caught up which has not", row.name)
 		}
+	}
+}
+
+func TestASetThatClosesBesideAHiddenLossIsStillTold(t *testing.T) {
+	t.Parallel()
+	hidden := positionMail(2, 60*time.Hour)
+	hidden.AccessFacts = ExpiryAccessFacts{Projects: []string{"HIDDEN"}}
+	e := KnownExpiry{Open: openAfter(1, 70*time.Hour), Lost: []ExpiryCandidate{hidden}}
+	e.Reconcile(positionRead(1, ExpiryProof{Began: positionNow.Add(-time.Hour), From: 5, Through: 6, CaughtUp: true}))
+	report, _ := e.Report(func(facts ExpiryAccessFacts) bool { return !facts.Equal(hidden.AccessFacts) }, ExpiryReportKey(1))
+	want := ExpiryKey{StreamID: AfterKeyStream(positionStream), Sequence: 2}
+	if report == nil || !slices.Equal(report.Losses, []ExpiryKey{want}) || len(e.Open) > 0 {
+		t.Fatalf("beside a loss that the session may not read its other set is told by %+v, want a report of %+v and the set closed; the record is %+v", report, want, e)
+	}
+}
+
+func TestOneNoticeEndsWhatLiesBeforeTheConsumersStart(t *testing.T) {
+	t.Parallel()
+	began := positionNow.Add(-time.Hour)
+	caughtUp := ExpiryProof{Began: began, From: 5, Through: 6, CaughtUp: true}
+	behind := caughtUp
+	behind.CaughtUp = false
+	for _, row := range []struct {
+		name    string
+		under   time.Time
+		proof   ExpiryProof
+		notices int
+		waits   int
+	}{
+		{"never told", time.Time{}, caughtUp, 1, 1},
+		{"told a second before the consumer was made", began.Add(-time.Second), caughtUp, 1, 1},
+		{"told since the consumer was made", began, caughtUp, 0, 1},
+		{"the session has not caught up", began, behind, 3, 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			other := positionMail(3, 50*time.Hour)
+			other.AccessFacts = ExpiryAccessFacts{Projects: []string{"OTHER"}}
+			e := KnownExpiry{
+				Open: openAfter(1, 70*time.Hour),
+				Owed: []ExpiryCandidate{positionMail(2, 60*time.Hour), other, positionMail(8, 49*time.Hour)},
+				Lost: []ExpiryCandidate{{StreamID: AfterKeyStream(positionStream), Sequence: 1}},
+
+				ToldUnder: row.under,
+			}
+			notices := 0
+			for first := uint64(1); first <= 6; first++ {
+				e.Reconcile(positionRead(first, row.proof))
+				if first == 1 && len(e.Owed) != row.waits {
+					t.Fatalf("the record still owes %+v, want %d messages", e.Owed, row.waits)
+				}
+				if report, fresh := e.Report(anyExpiryAccess, ExpiryReportKey(first)); fresh {
+					notices++
+					e.Confirm(report.Key)
+				}
+				e.Answer(ExpiryKey{StreamID: positionStream, Sequence: 40})
+			}
+			if notices != row.notices {
+				t.Fatalf("while the front passes the consumer's start the session hears of %d losses, want %d; the record is %+v", notices, row.notices, e)
+			}
+			if len(e.Owed) != 1 || e.Owed[0].Sequence != 8 {
+				t.Fatalf("the record owes %+v, want the message after the consumer's start", e.Owed)
+			}
+		})
 	}
 }

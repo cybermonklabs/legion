@@ -22,6 +22,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -1042,31 +1043,31 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 	}
 	database := rig.database
 	rows := []corruption{
-		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"one inserted byte changed at the same length", "quokka", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
 			changed := []byte(insert)
 			changed[0] ^= 0x01
 			ops[index] = string(changed)
 			rewriteDelta(t, database, id, 1, ops)
 		}},
-		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a delta that builds the wrong length", "narwhal", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			ops, index, insert := deltaInsertOf(t, storedDelta(t, database, id, 1))
 			ops[index] = insert + "x"
 			rewriteDelta(t, database, id, 1, ops)
 		}},
-		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a changed text_sha256", "axolotl", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			apitest.SeedExec(t, database, "change a text_sha256", `
 				update artifact_version_forms f set text_sha256 = set_byte(f.text_sha256, 0, get_byte(f.text_sha256, 0) # 255)
 				  from artifact_versions v
 				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`, id)
 		}},
-		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, "XX001", "", nil},
-		{"a missing successor", "okapi", 3, []int{1, 2}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a chain of 16 deltas", "pangolin", 17, []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}, pgerrcode.DataCorrupted, "", nil},
+		{"a missing successor", "okapi", 3, []int{1, 2}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			apitest.SeedExec(t, database, "delete a delta's successor", `
 				with gone as (delete from artifact_versions where artifact_id = $1::uuid and number = 2 returning id)
 				delete from artifact_version_forms f using gone where f.version_id = gone.id`, id)
 		}},
-		{"a successor that is a file row", "tapir", 3, []int{1}, "XX001", "", func(t *testing.T, id string, _ map[int]string) {
+		{"a successor that is a file row", "tapir", 3, []int{1}, pgerrcode.DataCorrupted, "", func(t *testing.T, id string, _ map[int]string) {
 			content := []byte("The tapir's second version, stored as a file.")
 			sum := sha256.Sum256(content)
 			apitest.SeedExec(t, database, "make a delta's successor a file row", `
@@ -1079,7 +1080,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				update artifact_version_forms f set schema_version = null from file where f.version_id = file.id`,
 				id, content, len(content), hex.EncodeToString(sum[:]))
 		}},
-		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, "22021", "", func(t *testing.T, id string, texts map[int]string) {
+		{"a delta that builds invalid UTF-8", "dugong", 3, []int{1, 2}, pgerrcode.CharacterNotInRepertoire, "", func(t *testing.T, id string, texts map[int]string) {
 			offset := strings.Index(texts[2], "é")
 			built := []byte{texts[2][offset]}
 			sum := sha256.Sum256(built)
@@ -1089,7 +1090,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 1`,
 				id, fmt.Sprintf("[[%d, 1]]", offset), sum[:], len(built))
 		}},
-		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, "XX001", "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
+		{"a delta whose copies repeat far past its recorded length", "wombat", 3, []int{1, 2}, pgerrcode.DataCorrupted, "builds more than its recorded length", func(t *testing.T, id string, texts map[int]string) {
 			rewriteDelta(t, database, id, 1, slices.Repeat([]any{[2]int{0, len(texts[2])}}, deltaCorruptCopies))
 		}},
 	}

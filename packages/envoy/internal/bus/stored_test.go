@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -195,7 +197,7 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 		{"the last message", stored[2], true, false},
 		{"the sequence past the stream's last", stored[2] + 1, false, true},
 	} {
-		result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
+		result := owner.ReadSequencePresence(ctx, Stream, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: read.seq}})[0]
 		if (result.Err != nil) != read.wantError || (result.Presence == SequencePresent) != read.want {
 			t.Errorf("ReadSequencePresence of %s, %d = %+v; want present=%t, error=%t", read.what, read.seq, result, read.want, read.wantError)
 		}
@@ -203,7 +205,7 @@ func TestSequencePresenceReadsExactSequences(t *testing.T) {
 	if err := owner.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
 	}
-	result := owner.ReadSequencePresence(ctx, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
+	result := owner.ReadSequencePresence(ctx, Stream, SequenceBinding{StreamID: presence.StreamID}, []SequenceTarget{{Sequence: stored[0]}})[0]
 	if !errors.Is(result.Err, nats.ErrStreamNotFound) || result.Presence != SequenceUnknown {
 		t.Fatalf("ReadSequencePresence without the stream = %+v; want unresolved nats.ErrStreamNotFound", result)
 	}
@@ -241,6 +243,83 @@ func TestAReadOfOneSequenceTellsAMessageThatLeftFromAServerThatLags(t *testing.T
 	infos.Misdirect(0, 1, answers)
 	if _, err := client.StoredCopyAt(ctx, deleted); err == nil || errors.Is(err, nats.ErrMsgNotFound) {
 		t.Errorf("a miss that no leader confirmed answered %v, want an error that says nothing of the message", err)
+	}
+}
+
+func TestAReadOfOneSequenceAsksAgainPastAServerThatLags(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	reads := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+Stream)
+	client, err := ConnectOwningStream([]string{reads.URL()}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const form = "notifications.dispatch.agent.INFRA.ses_behind_a_lag"
+	stored := publishStored(t, client, form, "held")
+	behind, answers := testnats.Connect(t, url), "test.one-sequence-behind"
+	t.Cleanup(behind.Close)
+	testnats.RespondOn(t, behind, answers, `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`)
+	reads.Misdirect(0, 1, answers)
+
+	held, err := client.StoredCopyAt(testwait.Context(t), stored)
+
+	if err != nil || held.Sequence != stored || held.Subject != form || string(held.Data) != "held" {
+		t.Errorf("the message that the first server did not hold yet was read as %+v, %v; want the message at %d of %s", held, err, stored, form)
+	}
+	if sent := reads.Sent(); sent < 2 {
+		t.Errorf("the client asked for the message %d times, want again after the server that lagged", sent)
+	}
+}
+
+func TestStoredCopyAtListsFiltersAndReadsConcreteSubjectsAlone(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	var mu sync.Mutex
+	var nextSubjects []string
+	relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API.STREAM.MSG.GET."+Stream, func(data []byte) ([]byte, error) {
+		var req struct {
+			NextFor string `json:"next_by_subj"`
+		}
+		if json.Unmarshal(data, &req) == nil && req.NextFor != "" {
+			mu.Lock()
+			nextSubjects = append(nextSubjects, req.NextFor)
+			mu.Unlock()
+		}
+		return data, nil
+	})
+	client, err := ConnectOwningStream([]string{relay.URL()}, WithKeepInterval(time.Hour))
+	if err != nil {
+		t.Fatalf("connect through the relay: %v", err)
+	}
+	t.Cleanup(client.Close)
+	const (
+		agent    = "notifications.agent.ses_copy_filter"
+		form     = "notifications.dispatch.agent.INFRA.ses_copy_filter"
+		wildcard = "notifications.dispatch.agent.*.ses_copy_filter"
+	)
+	deleted := publishStored(t, client, agent, "deleted")
+	publishStored(t, client, form, "other")
+	if _, err := client.JS().Publish(wildcard, []byte("literal wildcard")); err != nil {
+		t.Fatalf("publish literal wildcard: %v", err)
+	}
+	if err := client.JS().DeleteMsg(Stream, deleted); err != nil {
+		t.Fatalf("delete %d: %v", deleted, err)
+	}
+
+	if _, err := client.StoredCopyAt(testwait.Context(t), deleted, agent, wildcard); !errors.Is(err, nats.ErrMsgNotFound) {
+		t.Fatalf("StoredCopyAt of a deleted copy answered %v, want nats.ErrMsgNotFound", err)
+	}
+	mu.Lock()
+	seen := slices.Clone(nextSubjects)
+	mu.Unlock()
+	for _, subject := range seen {
+		if !ConcreteSubject(subject) {
+			t.Errorf("StoredCopyAt searched with non-concrete subject %q", subject)
+		}
+	}
+	if !slices.Contains(seen, form) {
+		t.Errorf("StoredCopyAt searched %v, want %s among concrete subjects read", seen, form)
 	}
 }
 

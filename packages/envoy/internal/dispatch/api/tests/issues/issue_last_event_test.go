@@ -169,7 +169,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &key,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"title": "Broker append"},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Broker append"}},
 				})
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatalf("commit: %v", err)
@@ -305,7 +305,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						IssueKey: &key,
 						Type:     "issue.updated",
 						Actor:    alice,
-						Payload:  map[string]any{"step": i},
+						Payload:  model.IssueEventPayload{Issue: model.Issue{Number: i}},
 					})
 				}
 				if err := tx.Commit(ctx); err != nil {
@@ -330,7 +330,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &key,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"rolled_back": true},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Rolled back"}},
 				})
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatalf("rollback: %v", err)
@@ -352,7 +352,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &keyA,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"owner": "A"},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Owner A"}},
 				})
 
 				bDone := make(chan model.Event, 1)
@@ -369,7 +369,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						IssueKey: &keyB,
 						Type:     "issue.updated",
 						Actor:    alice,
-						Payload:  map[string]any{"owner": "B"},
+						Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Owner B"}},
 					}
 					if err := deps.Events.LockOwners(ctx, txB, ev); err != nil {
 						bErr <- err
@@ -459,6 +459,33 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 			},
 		},
 		{
+			name: "issue state put with its reason",
+			act: func(t *testing.T) {
+				issue := createIssue("State and reason", nil)
+				created := readLastEventIDs(t)[issue.Key]
+				if created == nil {
+					t.Fatalf("%s has no last event after its creation", issue.Key)
+				}
+				stated := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
+					map[string]any{"state": "done", "reason": "The work is complete."}, "alice")
+				requireIssueStateAnswer(t, stated, issue.Key, "done")
+				testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PUT /api/v2/issues/{key}/state"), stated)
+				var types []string
+				var newest int64
+				if err := database.Pool.QueryRow(ctx, `
+					select array_agg(type order by id), max(id) from events where issue_key = $1 and id > $2
+				`, issue.Key, *created).Scan(&types, &newest); err != nil {
+					t.Fatalf("read the events of the state put: %v", err)
+				}
+				if len(types) < 2 {
+					t.Fatalf("the state put with a reason appended %v, want an event of its reason and one of its close", types)
+				}
+				if got := readLastEventIDs(t)[issue.Key]; got == nil || *got != newest {
+					t.Fatalf("after the state put appended %v, %s last_event_id = %s, want %d", types, issue.Key, formatNullableInt64(got), newest)
+				}
+			},
+		},
+		{
 			name: "child.added and child.removed on parent",
 			act: func(t *testing.T) {
 				beforeP1 := *readLastEventIDs(t)[parent1.Key]
@@ -513,7 +540,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					ProjectKey: &projectKey,
 					Type:       "project.updated",
 					Actor:      alice,
-					Payload:    map[string]any{"name": "Project A"},
+					Payload:    model.ProjectUpdatedEventPayload{Project: model.Project{Key: projectKey, Name: "Project A"}},
 				})
 				_ = appendViaBroker(t, tx, model.Event{
 					Type:    "priority.updated",

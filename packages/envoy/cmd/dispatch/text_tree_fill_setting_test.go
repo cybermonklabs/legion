@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const textTreeFillDeferral = `msg="dispatch: the display tree fill is deferred; this process fills and drops no display tree" setting=DISPATCH_TEXT_TREE_FILL value=off`
+var textTreeFillDeferral = logLine("dispatch: the display tree fill is deferred; this process fills and drops no display tree", "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
 
 type textTreeFillCursor struct {
 	through time.Time
@@ -90,7 +90,8 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	if cursor := readTextTreeFillCursor(t, database); !cursor.through.Equal(paused.through) || cursor.done {
 		t.Errorf("with the fill off the cursor reads %+v, want it where it stood, %+v", cursor, paused)
 	}
-	if lines := off.logLines(textTreeFillDeferral); len(lines) != 1 {
+	off.awaitLinesQueuedSoFar(t)
+	if lines := off.linesMatching(textTreeFillDeferral); len(lines) != 1 {
 		t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), off.Output.String())
 	}
 	off.Terminate(t)
@@ -107,7 +108,7 @@ func TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor(t *testin
 	if held := storedBodies(t, database, above); fmt.Sprint(held) != "[false false false]" {
 		t.Errorf("the resumed fill stored trees of the broadcasts at or above the cursor %v, want none: it started again rather than resuming", held)
 	}
-	if on.logged(textTreeFillDeferral) {
+	if on.loggedLine(textTreeFillDeferral) {
 		t.Errorf("the process logged the deferral with DISPATCH_TEXT_TREE_FILL=on:\n%s", on.Output.String())
 	}
 }

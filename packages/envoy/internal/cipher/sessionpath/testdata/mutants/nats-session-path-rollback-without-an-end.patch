@@ -1,10 +1,25 @@
-# nats-session-path-rollback-without-an-end: the rollback of a request about a path waits for its answer without an end.
+# nats-session-path-rollback-without-an-end: the rollback of a request to the login's database waits for its answer without an end.
 # package: ./internal/cipher/logindb/
 # must fail: TestARollbackThatGetsNoAnswerEndsAndItsConnectionIsClosed/a-path
---- a/packages/envoy/internal/cipher/sessionpath/change.go
-+++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -20,7 +20,7 @@
- 		return fmt.Errorf("sessionpath: begin: %w", err)
+# must fail: TestARollbackThatGetsNoAnswerEndsAndItsConnectionIsClosed/a-hold
+--- a/packages/envoy/internal/cipher/logindb/tx.go
++++ b/packages/envoy/internal/cipher/logindb/tx.go
+@@ -3,13 +3,10 @@
+ import (
+ 	"context"
+ 	"fmt"
+-	"time"
+ 
+ 	"github.com/jackc/pgx/v5"
+ 	"github.com/jackc/pgx/v5/pgxpool"
+ )
+-
+-const rollbackLimit = time.Second
+ 
+ // InTx runs fn in a transaction whose statements find no name but those of pg_catalog without its schema.
+ // It commits where fn answers true and no error. A rollback that gets no answer ends after a second, and
+@@ -20,7 +17,7 @@
+ 		return fmt.Errorf("logindb: begin: %w", err)
  	}
  	defer func() {
 -		ending, cancel := context.WithTimeout(ctx, rollbackLimit)

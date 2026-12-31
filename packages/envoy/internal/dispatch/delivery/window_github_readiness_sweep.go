@@ -416,14 +416,13 @@ func (r *WindowReconcile) storeReadinessSubjects(ctx context.Context, repo windo
 }
 
 func (r *WindowReconcile) askReadinessBatch(ctx context.Context, repo windowReadinessRepo, numbers []int, reads *windowReadinessReads, cost *windowPassCost) error {
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, number := range numbers {
+	for i := range numbers {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		selection := windowReadinessIdentity + windowReadinessSelection +
 			` latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReadinessReviewNodes + `}`
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){%s}", i, i, selection)
-		vars["n"+strconv.Itoa(i)] = number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo.windowRepo, `query($owner:String!,$name:String!`+declared.String()+`){
@@ -515,7 +514,13 @@ func (r *WindowReconcile) readinessEvidence(ctx context.Context, repo windowRead
 	p.Reviews.Nodes = slices.Clip(p.Reviews.Nodes)
 	_ = finishWindowReviews(p, func(cursor string) (*windowGitHubPull, error) { return pages.reviews(*p, cursor) })
 	if !p.ReviewsUnread {
-		o.HeadApprovals, o.AllApprovalsCurrent = currentHeadApprovals(*p)
+		classicOff := false
+		if rules := o.Rules; rules != nil && !rules.Reviews.LastPushApproval && slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool {
+			return v.State == "APPROVED" && v.Commit != nil && v.Commit.OID != p.Head
+		}) {
+			classicOff = r.readinessClassicOff(ctx, repo.windowRepo, rules.Ref, cost)
+		}
+		o.HeadApprovals, o.AllApprovalsCurrent = readinessApprovals(*p, o.Rules, classicOff)
 		evidence.verified = readinessVerifiedReviews(repo.windowRepo, *p, o.Review, fences.reviewsToVerify(*p), pages, cost)
 	}
 	return evidence
@@ -543,7 +548,8 @@ func (r *WindowReconcile) storeReadinessEvidence(ctx context.Context, repo windo
 		p.Number, o.Review, o.Conflict, o.Rules != nil, o.HeadChecks != nil, o.MergeChecks != nil), nil
 }
 
-func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
+func readinessApprovals(p windowGitHubPull, rules *mergewindow.GitHubReadinessRules, classicOff bool) (count int, allCurrent bool) {
+	anyCommit := rules != nil && !rules.Reviews.LastPushApproval && classicOff
 	approvals := make(map[string]bool)
 	allCurrent = true
 	for _, review := range p.Reviews.Nodes {
@@ -553,7 +559,7 @@ func currentHeadApprovals(p windowGitHubPull) (count int, allCurrent bool) {
 		if !review.opinion() || review.Author.Login == "" || review.Commit.OID == "" {
 			return 0, false
 		}
-		if review.Commit.OID != p.Head {
+		if review.Commit.OID != p.Head && !anyCommit {
 			allCurrent = false
 			continue
 		}

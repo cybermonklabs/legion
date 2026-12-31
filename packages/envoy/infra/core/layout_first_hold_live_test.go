@@ -32,6 +32,9 @@ import (
 )
 
 func instance(pattern string) string {
+	if pattern == native.RoleMailboxPrefix+">" {
+		pattern = native.RoleMailboxPrefix + "*.*.*"
+	}
 	tokens := strings.Split(pattern, ".")
 	for i, token := range tokens {
 		if token == "*" || token == ">" {
@@ -154,7 +157,7 @@ func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
-	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+	notifications := createIn(t, side.Conn, bus.Stream, append(bus.StreamCarriedSubjects(), native.NoticePrefix+">")...)
 	c := static(t, r.s.url, writer.name, writer.seed)
 	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
 		t.Run(family, func(t *testing.T) {
@@ -282,6 +285,7 @@ func writerSubjects(t *testing.T, step string, f reviewed.Family, account string
 	}
 	subjects := crossingSubjects(step, f, placedKinds(step, account))
 	grants := reviewed.WriterGrants()
+	grants[reviewed.IdentityRoleStorage] = natsgrant.RoleStorage()
 	for _, writer := range f.Writers {
 		if grant, ok := grants[writer]; ok && reviewedWriterAccount(t, step, writer) == account {
 			subjects = append(subjects, grantSubjects(f, grant)...)
@@ -359,8 +363,9 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			added = append(added, fixtures[identity])
 		}
 	}
+	fixtures[reviewed.IdentityRoleStorage] = roleStorageFixture()
 	intake := &rigStatic{name: "fixture-intake-receiver", account: natslayout.IntakeAccount, grant: natsgrant.IntakeReceiver()}
-	added = append(added, intake)
+	added = append(added, intake, fixtures[reviewed.IdentityRoleStorage])
 	r := startStepRig(t, step, &in, "held", added...)
 
 	conns := map[string]*rigClient{}
@@ -705,8 +710,9 @@ func TestTheHeldOperatorRestoresIntoJETSTREAM(t *testing.T) {
 // An operation of one account through another is refused at the first hold: under a grant that
 // allows the whole API, a stream info, a stored-message get and a consumer create of the
 // notification stream from each of the role, fan-out, Serving and ClickHouse accounts, none of
-// which imports them, come back as the server's no-responders status, and no consumer is made; the
-// store side's same three requests are answered and its consumer is made.
+// which imports them but the role account the stream info, come back as the server's no-responders
+// status, and no consumer is made; the store side's same three requests are answered and its
+// consumer is made.
 func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 	t.Parallel()
 	l := natsLayout(t, natslayout.StepFirstHold)
@@ -731,6 +737,10 @@ func TestAnOperationOfOneAccountThroughAnotherIsRefused(t *testing.T) {
 		c := connectStatic(t, r.s.url, probe)
 		for _, request := range requests {
 			t.Run(strings.ToLower(account)+"/"+request.name, func(t *testing.T) {
+				if account == natslayout.RoleAccount && request.name == "stream-info" {
+					requireAPIAnswer(t, c.Conn, request.subject, nil)
+					return
+				}
 				requireNoRespondersTo(t, c.Conn, request.subject, []byte(request.body))
 			})
 		}
@@ -876,7 +886,6 @@ func occupantRequests(step, account string) []string {
 var unreviewedOperations = map[string][]string{
 	natslayout.ClientsAccount: {"CONSUMER.DELETE"},
 	natslayout.FanoutAccount:  {"STREAM.INFO", "CONSUMER.RESET", "CONSUMER.INFO", "CONSUMER.MSG.NEXT", "STREAM.MSG.GET", "DIRECT.GET", "STREAM.MSG.DELETE"},
-	natslayout.RoleAccount:    {"DIRECT.GET", "STREAM.MSG.DELETE"},
 }
 
 func importOperations(step, account string) []string {
@@ -914,7 +923,7 @@ func declaredMutation(step, account, operation, stream, holder string) bool {
 		case "STREAM.PURGE":
 			return stream == kvStream(bus.InterestBucket) || stream == kvStream(bus.KnownSessionBucket)
 		}
-	case natslayout.FanoutAccount, natslayout.RoleAccount:
+	case natslayout.FanoutAccount:
 		return operation == "STREAM.MSG.DELETE" && stream == native.MailboxStream
 	}
 	return false
@@ -961,7 +970,7 @@ func anyTarget(account, operation string) (anyStream, anyConsumer bool) {
 	switch {
 	case strings.HasPrefix(account, natslayout.ReaderAccount("")):
 		return !strings.HasSuffix(operation, "LEADER.STEPDOWN"), true
-	case account == natslayout.ClientsAccount:
+	case account == natslayout.ClientsAccount, account == natslayout.RoleAccount:
 		return false, true
 	}
 	return false, false
@@ -1085,11 +1094,11 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // no-responders status, what it could change as it was, while the store side's same request is
 // answered; so does, for each import of a stream's acknowledgements, the account's acknowledgement
 // of another consumer's delivery on that stream, while the store side's same acknowledgement moves
-// the consumer's floor. A reader account's reads name any stream and any consumer, and CLIENTS' any
-// consumer, so those take no such row (anyTarget). On each stream an account's imports name, each of
-// beyondOperations the account may not send there (declaredMutation) comes back as the server's
-// no-responders status, its sentinel read first, while the store side's own same request changes
-// it. Each import of every account the step declares, one that holds JetStream included, outside
+// the consumer's floor. A reader account's reads name any stream and any consumer, and CLIENTS' and
+// the role account's any consumer, so those take no such row (anyTarget). On each stream an
+// account's imports name, each of beyondOperations the account may not send there
+// (declaredMutation) comes back as the server's no-responders status, its sentinel read first,
+// while the store side's own same request changes it. Each import of every account the step declares, one that holds JetStream included, outside
 // $JS.API. and $JS.ACK. (but the server's own from the system account), carries a send of
 // importSend's sources: a test-only user of one account publishes it and one of the account across
 // the import receives it; an import that carries no such send fails the account's imports-driven
@@ -1165,7 +1174,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 				var subjects []string
 				switch {
 				case stream == bus.Stream:
-					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">")
+					subjects = append(bus.StreamCarriedSubjects(), native.BrokerWakePrefix+">", native.NoticePrefix+">")
 				case strings.HasPrefix(stream, "KV_"):
 					subjects = []string{"$KV." + strings.TrimPrefix(stream, "KV_") + ".>"}
 				case strings.HasPrefix(stream, "OBJ_"):

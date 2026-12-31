@@ -195,12 +195,11 @@ const (
 		"and a markdown, an approval and an ask block are a document's"
 	noBlockAboveARoot = "the rows are thread roots, which reply to nothing, and a reply_block is the block the " +
 		"post it replies to holds (hydrateThreadReplyBlocks, from in_reply_to_block)"
-	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution " +
-		"(asks.go's askOpenOf, and inbox.go's askThread: \"`answers` is empty on an Inbox row, which is an open ask\")"
+	noAnswerOnAnOpenAsk = "the rows are open asks, which have neither an answer nor a resolution"
 	noThreadOnTheseAsks = "these ask rows carry no thread: specOpenQuestions (decisions.go) sets none, and " +
-		"openIssueAsksV2 (v2_issues.go) completes its rows with thread false (completeAsksV2)"
+		"openIssueAsksV2 (v2_issues.go) completes its rows without one"
 	noRewriteOnTheseAsks = "these ask rows carry no rewrite: specOpenQuestions (decisions.go) attaches none, " +
-		"where the ask reads a person is shown queue it (queueAskReadDetails, loadAskReadDetails), " +
+		"where the ask reads a person is shown read it (asks.Reads.Queue), " +
 		"/api/v2's decisions read among them"
 	noTextOnACitedDocument = "the document row is built from its artifact columns alone " +
 		"(newArtifactV2 through loadReferenceRowsV2 and citedArtifactV2, refs.Outgoing and loadArtifactsByRefKey), " +
@@ -376,10 +375,43 @@ func (place StoredTextPlace) Check(t *testing.T, read string, path StoredTextPat
 		t.Errorf("%s answers the stored text %s and carries no %s under the header", read, place.Where, path.TreeMember())
 		return
 	}
-	if !bytes.Equal(place.Tree, want) {
+	tree := place.Tree
+	if strings.Contains(read, "/versions/{number}") {
+		tree = WithoutBlockIDs(t, tree)
+	}
+	if !bytes.Equal(tree, want) {
 		t.Errorf("%s %s %s is\n\t%s\nwant the tree of %q read as %s in %v\n\t%s",
 			read, place.Where, path.TreeMember(), place.Tree, place.Text, as, place.Mode, want)
 	}
+}
+
+func WithoutBlockIDs(t *testing.T, tree json.RawMessage) json.RawMessage {
+	t.Helper()
+	var root any
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatalf("decode the tree %s: %v", tree, err)
+	}
+	var strip func(value any)
+	strip = func(value any) {
+		switch value := value.(type) {
+		case map[string]any:
+			if attrs, ok := value["attrs"].(map[string]any); ok {
+				delete(attrs, "blockId")
+				if len(attrs) == 0 {
+					delete(value, "attrs")
+				}
+			}
+			for _, member := range value {
+				strip(member)
+			}
+		case []any:
+			for _, member := range value {
+				strip(member)
+			}
+		}
+	}
+	strip(root)
+	return SameShape(t, MustEncode(t, root))
 }
 
 func ExpectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawMessage {

@@ -67,7 +67,7 @@ func TestTheExpiryMigrationGivesEachTokenNinetyDaysAndAnOldMintTheDefault(t *tes
 		_, err := store.Pool.Exec(ctx, `insert into `+table.table+` (owner, name, token_hash, prefix, scopes, expires_at)
 			values ('alice', 'a null expiry', $1, 'probe', $2, null)`, []byte(table.table+" a null expiry"), table.scopes)
 		if !ReadSQLState(err).Is(pgerrcode.NotNullViolation) {
-			t.Errorf("an insert into %s naming a null expiry: %v, want SQLSTATE 23502 (not null)", table.table, err)
+			t.Errorf("an insert into %s naming a null expiry: %v, want SQLSTATE %s (not null)", table.table, err, pgerrcode.NotNullViolation)
 		}
 	}
 }

@@ -82,7 +82,19 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 			disable trigger meaning_vectors_issue_insert, disable trigger task_progress_owe_issues,
 			disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`, nil},
 		insert,
-		{`with enqueued as (
+		{EnqueueIssueEmbeddings(keys), nil},
+		{cutBulkOwnerRepairs(keys), nil},
+		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
+			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
+			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
+		{`alter table embeddings enable trigger search_coverage_embeddings_insert`, nil},
+	}
+}
+
+// EnqueueIssueEmbeddings writes, in one statement, the embeddings rows issues_embeddings_enqueue
+// writes for the issues keys names, for a bulk insert that turns that trigger off.
+func EnqueueIssueEmbeddings(keys string) string {
+	return `with enqueued as (
 			insert into embeddings (kind, id, text_snapshot, content_hash, project_key)
 			select 'issue', i.key, text.snapshot, encode(sha256(convert_to(text.snapshot, 'UTF8')), 'hex'), i.project_key
 			from issues i
@@ -90,13 +102,7 @@ func CutBulkInsert(insert CutBulkStatement, keys string) []CutBulkStatement {
 			where i.key = any(` + keys + `)
 			returning 1
 		)
-		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`, nil},
-		{cutBulkOwnerRepairs(keys), nil},
-		{`alter table issues enable trigger issues_issue_resolved_insert, enable trigger issues_priority_members_insert,
-			enable trigger meaning_vectors_issue_insert, enable trigger task_progress_owe_issues,
-			enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`, nil},
-		{`alter table embeddings enable trigger search_coverage_embeddings_insert`, nil},
-	}
+		select pg_notify('dispatch_embeddings', '') where exists (select from enqueued)`
 }
 
 func cutBulkOwnerRepairs(keys string) string {

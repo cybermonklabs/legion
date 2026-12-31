@@ -17,7 +17,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -262,7 +262,8 @@ func builtTotalText(total *int) string {
 // of expired rows, access loss between pages, and the changed_after rel="next" cursor link. When
 // ISSUE_CONTINUATION_CAPTURE_DIR is set, it also captures the load client and judge fixtures there.
 // Parts 2 and 3 take the walks of the lists between them, each on a server and a database of its
-// own, so that none holds Bazel's 60 s case cap; this one takes everything else.
+// own, so that none holds Bazel's 60 s case cap; this one takes everything else. Every walk stays
+// inside WALK, so those two parts write no padding.
 func TestTheV2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T) {
 	t.Parallel()
 	v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t, 0)
@@ -317,8 +318,12 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 	if err != nil {
 		t.Fatalf("seed AccessTree: %v", err)
 	}
-	changedRows := arrangeChangedAfterPages(t, database)
-	horizon := changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
+	var changedRows builtChangedAfterRows
+	var horizon int64
+	if part == 0 {
+		changedRows = arrangeChangedAfterPages(t, database)
+		horizon = changedRows.ids[changedRows.padding[len(changedRows.padding)-1]]
+	}
 	if len(corpus.Priorities) == 0 {
 		t.Fatal("AccessTree names no priority for WALK's issues to advance")
 	}
@@ -510,7 +515,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		if bad400.status != http.StatusBadRequest || bad400.code() != apicode.PageTokenInvalid.Name() {
 			t.Fatalf("capture 400: %s, want 400 %s", bad400, apicode.PageTokenInvalid.Name())
 		}
-		captureResponse(t, "refused-400", bad400)
 	})
 
 	once("changed_after link on both routes", func(t *testing.T) {
@@ -1474,7 +1478,6 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 				if after := continuationTablesDigest(t, database); after != before {
 					t.Fatalf("row 7 capture on %s wrote to continuation tables", route.name)
 				}
-				captureResponse(t, "refused-410", ans)
 				captured410 = true
 			} else {
 				requireRefusal(t, 7, "forged past expiry with live row on "+route.name, member, forgedTarget, http.StatusGone, apicode.PageTokenExpired)

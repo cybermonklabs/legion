@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func issueCreateScopeRefusal(message string) *ApiError {
+func IssueCreateScopeRefusal(message string) *apicode.Refused {
 	refusal := MissingScopeError(model.ScopeIssueCreate, message)
 	refusal.Code = apicode.IssueCreateScopeRequired
 	return refusal
@@ -19,10 +19,10 @@ func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) 
 }
 
 func refuseIssueCreateWithNeitherScope(s *Server, w http.ResponseWriter, r *http.Request, _ CallerRule) {
-	s.WriteHandlerError(w, r, issueCreateScopeRefusal(issueCreateNeitherScopeText))
+	s.WriteHandlerError(w, r, IssueCreateScopeRefusal(IssueCreateNeitherScopeText))
 }
 
-const issueCreateNeitherScopeText = "issue creation needs a credential that holds the " + model.ScopePerson +
+const IssueCreateNeitherScopeText = "issue creation needs a credential that holds the " + model.ScopePerson +
 	" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
 
 func refuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, gated, outage, granted bool) error {
@@ -31,13 +31,15 @@ func refuseIssueCreateWithoutScope(on bool, writer IssueWriter, project string, 
 	}
 	switch {
 	case outage && !writer.Credential.Holds(model.ScopeIssueCreate):
-		return issueCreateScopeRefusal("the Legion daemon's credential holds no " + model.ScopeIssueCreate + " scope, so it opens project " +
+		return IssueCreateScopeRefusal("the Legion daemon's credential holds no " + model.ScopeIssueCreate + " scope, so it opens project " +
 			project + "'s outage issue only where DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS names " + project + ", and it does not")
 	case !gated && !writer.Credential.Holds(model.ScopeIssueCreate):
-		return issueCreateScopeRefusal(issueCreateNeitherScopeText)
+		return IssueCreateScopeRefusal(IssueCreateNeitherScopeText)
 	case writer.CallerProject != "" && writer.CallerProject != project:
-		return issueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
+		refusal := IssueCreateScopeRefusal("this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
 			writer.CallerProject + " and cannot create issues in another project")
+		refusal.Input = "project"
+		return refusal
 	}
 	return nil
 }

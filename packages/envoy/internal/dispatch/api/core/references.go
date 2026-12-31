@@ -8,14 +8,14 @@ import (
 	"net/http"
 
 	"regexp"
-	"slices"
+
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -24,19 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
-
-func (s *Server) QueueAskParts(
-	ctx context.Context,
-	ledger *docs.Ledger,
-	ask model.Ask,
-	indexed refs.AskText,
-	document *refs.PendingDocument,
-	at time.Time,
-	questionReconciled bool,
-	beside model.ReferenceChanges,
-) (model.ReferenceChanges, error) {
-	return ledger.QueueAskParts(ctx, ask, indexed, s.Deps.Origins, document, at, questionReconciled, beside)
-}
 
 const ReferencesSinceWait = time.Second
 
@@ -47,10 +34,10 @@ type graphFootnotes struct {
 	Excerpts  map[int]BlockTreeSource `json:"-" dispatch:"private"`
 }
 
-func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) graphFootnotes {
+func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, edges []refs.Edge, trees bool, prefixes *graphPrefixes) (graphFootnotes, error) {
 	var footnotes graphFootnotes
 	if !trees {
-		return footnotes
+		return footnotes, nil
 	}
 	var documents FootnoteDocuments
 	var keys []int
@@ -65,7 +52,7 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		keys = append(keys, key)
 		texts[key] = text
 	}
-	block, ofDocument := GraphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if ofDocument {
 		hold(graphNodeText, DrawnText{Block: block, Text: node.Text, ambiguous: prefixes.nodeAmbiguous, unplaced: prefixes.nodeUnplaced})
 	}
@@ -73,13 +60,16 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 		if edge.Excerpt == nil {
 			continue
 		}
-		if cutFrom, ok := GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
+		if cutFrom, ok := refs.GraphDocumentBlock(edge.Node, edge.Excerpt.BlockID); ok {
 			hold(index, DrawnText{Block: cutFrom, Text: edge.Excerpt.Text})
 		}
 	}
 	if texts != nil {
 		var placed map[int]string
-		footnotes.Excerpts, placed = CalledFootnotes(ctx, s, keys, texts, 0, &documents)
+		var err error
+		if footnotes.Excerpts, placed, err = CalledFootnotes(ctx, s, keys, texts, 0, &documents); err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.node = footnotes.Excerpts[graphNodeText]
 		delete(footnotes.Excerpts, graphNodeText)
 		if prefix, found := placed[graphNodeText]; found {
@@ -88,14 +78,17 @@ func (s *Server) ReadGraphFootnotes(ctx context.Context, node model.GraphNode, e
 	}
 	if pin := node.Pin; ofDocument && pin != nil && (prefixes.pinAmbiguous || prefixes.pinUnplaced || strings.Contains(pin.Text, "[^")) {
 		pinText := DrawnText{Block: block, Text: pin.Text, ambiguous: prefixes.pinAmbiguous, unplaced: prefixes.pinUnplaced}
-		pinned, placed := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		pinned, placed, err := CalledFootnotes(ctx, s, []int{graphNodeText}, map[int]DrawnText{graphNodeText: pinText}, pin.Version, &documents)
+		if err != nil {
+			return graphFootnotes{}, err
+		}
 		footnotes.pin = pinned[graphNodeText]
 		if prefix, found := placed[graphNodeText]; found {
 			prefixes.pin = prefix
 		}
 	}
 	documents.WarnUnread("GET /api/v1/references or /api/v2/references")
-	return footnotes
+	return footnotes, nil
 }
 
 type graphPrefixes struct {
@@ -106,7 +99,7 @@ type graphPrefixes struct {
 
 func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, trees bool) (graphPrefixes, error) {
 	var prefixes graphPrefixes
-	block, ofDocument := GraphDocumentBlock(node, "")
+	block, ofDocument := refs.GraphDocumentBlock(node, "")
 	if !trees || !ofDocument {
 		return prefixes, nil
 	}
@@ -136,29 +129,6 @@ func (s *Server) ReadGraphPrefixes(ctx context.Context, node model.GraphNode, tr
 	return prefixes, nil
 }
 
-func GraphDocumentBlock(node model.GraphNode, blockID string) (refs.DocumentBlock, bool) {
-	switch {
-	case node.Kind == "block" && node.Parent != nil && node.Parent.Kind == "artifact":
-		return refs.DocumentBlock{ArtifactID: node.Parent.ID, BlockID: node.BlockID}, true
-	case node.Kind == "artifact" && blockID != "":
-		return refs.DocumentBlock{ArtifactID: node.ID, BlockID: blockID}, true
-	}
-	return refs.DocumentBlock{}, false
-}
-
-type ReferenceQuestions struct {
-	Document  string              `json:"document"`
-	Questions []referenceQuestion `json:"questions"`
-}
-
-type referenceQuestion struct {
-	BlockID   string `json:"block_id"`
-	Ask       string `json:"ask"`
-	Reference string `json:"reference"`
-}
-
-var QuestionSourceKinds = []string{"artifact", "ask", "comment", "message"}
-
 func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
 	if !mentions.IsIDPrefix(id) {
 		return id, true
@@ -169,53 +139,23 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.WholeID(r.Context(), kind, refs.Scope{}, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects, Documents: true})
+	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects})
 	if err != nil {
-		s.WriteIDPrefixError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return "", false
-	}
-	if whole == "" {
-		return id, true
 	}
 	return whole, true
 }
 
-func AnswerQuestionMap(kind, id string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (ReferenceQuestions, error) {
-	if scope.Document == "" {
-		return ReferenceQuestions{}, Errorf(apicode.NotFound, "the text of %s %s belongs to no document", kind, id)
-	}
-	if mapMeta.Visible {
-		if err := ArtifactDeletedError(model.Artifact{
-			Slug: mapMeta.Slug, Name: mapMeta.Name, DeletedAt: mapMeta.DeletedAt, DeletedBy: mapMeta.DeletedBy,
-		}); err != nil {
-			return ReferenceQuestions{}, err
-		}
-	}
-	answer := ReferenceQuestions{Document: scope.Document, Questions: make([]referenceQuestion, 0, len(mapMeta.Questions))}
-	for blockID, ask := range mapMeta.Questions {
-		answer.Questions = append(answer.Questions, referenceQuestion{
-			BlockID: blockID, Ask: ask.ID, Reference: refs.AskRef(ask),
-		})
-	}
-	slices.SortFunc(answer.Questions, func(left, right referenceQuestion) int {
-		return strings.Compare(left.BlockID, right.BlockID)
-	})
-	return answer, nil
-}
-
-func HoldQuestionMapTo(viewer model.Viewer, kind string, scope refs.ScopeMeta, mapMeta refs.QuestionMapMeta) (refs.ScopeMeta, refs.QuestionMapMeta) {
-	if mapMeta.ProjectKey == "" || ViewerReads(viewer, mapMeta.ProjectKey) {
-		return scope, mapMeta
-	}
-	if kind != "artifact" {
-		scope.Document = ""
-	}
-	return scope, refs.QuestionMapMeta{}
+func (s *Server) questionSources() refs.QuestionSources {
+	return refs.QuestionSources{Blocks: s.QuestionBlocksCache, Hooks: s.QuestionMapHooks}
 }
 
 func (s *Server) SinceHorizon(ctx context.Context, wait time.Duration) (int64, error) {
+	asked := s.Clock().Now()
 	bound, cancel := s.Clock().WithTimeout(ctx, wait)
 	defer cancel()
+	defer func() { accesslog.TimingOf(ctx).AddHorizonWait(s.Clock().Now().Sub(asked)) }()
 	return s.Horizon().AwaitWithin(ctx, bound)
 }
 
@@ -230,10 +170,9 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		return model.GraphNode{}, Errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
 	if document.DeletedAt != nil {
-		var hidden bool
-		if err := pool.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			query.ID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", query.ID, err)
+		hidden, err := hidesBlock(ctx, pool, who, query.ID)
+		if err != nil {
+			return model.GraphNode{}, err
 		}
 		if hidden {
 			if ref.Pin == 0 {
@@ -254,39 +193,13 @@ func (s *Server) BlockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		answer, err := PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		pinned := answer.Pin.Text
-		answer.Pin.Text, err = s.visiblePlanMarkdown(ctx, pool, pinned)
-		if err != nil {
-			return model.GraphNode{}, err
-		}
-		if answer.Text == pinned {
-			answer.Text = answer.Pin.Text
-		} else {
-			answer.Text, err = s.visiblePlanMarkdown(ctx, pool, answer.Text)
-			if err != nil {
-				return model.GraphNode{}, err
-			}
-		}
-		return answer, nil
+		return PinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
-	if err != nil {
+	if err != nil || current {
 		return node, err
 	}
-	if !current {
-		node, err = s.movedBlockNode(ctx, who, query.ID, ref, document)
-		if err != nil {
-			return node, err
-		}
-	}
-	if _, documentBlock := GraphDocumentBlock(node, ""); documentBlock {
-		node.Text, err = s.visiblePlanMarkdown(ctx, pool, node.Text)
-	}
-	return node, err
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
 func (s *Server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
@@ -315,6 +228,15 @@ func (s *Server) owedBlockText(ctx context.Context, artifactID string, version i
 	return s.OwedVersionTexts.BlockText(ctx, s.Deps.Store.Pool, artifactID, version, blockID)
 }
 
+func hidesBlock(ctx context.Context, q store.Queryer, who model.Actor, nodeID string) (hidden bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
+		nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+	}
+	return hidden, nil
+}
+
 func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
@@ -322,9 +244,8 @@ func PinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	hidden := false
 	if !current && at.Text != nil {
-		if err := q.QueryRow(ctx, `select not `+refs.VisibleKind("block", "$1", "$2"),
-			nodeID, refs.VisibilityArg(who)).Scan(&hidden); err != nil {
-			return model.GraphNode{}, fmt.Errorf("read whether the reader may see block %s: %w", nodeID, err)
+		if hidden, err = hidesBlock(ctx, q, who, nodeID); err != nil {
+			return model.GraphNode{}, err
 		}
 	}
 	switch {

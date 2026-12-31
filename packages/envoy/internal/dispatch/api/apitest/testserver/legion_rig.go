@@ -33,7 +33,10 @@ func NewLegionStatusRigOn(t *testing.T, serving TestServerOptions) *LegionStatus
 	issuer := apitest.NewServiceTokenIssuer(t)
 	serving.Oidc = issuer.Verifier(t)
 	rig := &LegionStatusRig{
-		BrokerTokenRig: NewBrokerTokenRigOn(t, serving),
+		BrokerTokenRig: NewBrokerTokenRigOn(t, serving, func(options *ciphertoken.Options) {
+			options.AddressLimit = ciphertoken.DefaultAddressLimit
+			options.AddressLimit.Burst = 1000
+		}),
 	}
 	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{
 		"key": apitest.BrokerTestProject, "name": "Broker",

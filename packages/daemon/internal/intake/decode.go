@@ -141,7 +141,10 @@ func (e envoyEnvelope) valid() error {
 	return nil
 }
 
-const legionWakeSubject = "notifications.legion.wake"
+const (
+	legionSubjectPrefix = "notifications.legion."
+	legionWakeSubject   = legionSubjectPrefix + "wake"
+)
 
 func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	var report struct {
@@ -212,10 +215,6 @@ func roleOfProject(role, project string) (string, bool) {
 }
 
 const keptNoticePrefix = "notifications.envoy.kept.daemon."
-
-func keptNoticeFilter(project string) string {
-	return keptNoticePrefix + project + ".>"
-}
 
 // KeptNoticeSource is the processed-event source a stored notice applies under (KeptNotice), its
 // event id the notice's whole id.

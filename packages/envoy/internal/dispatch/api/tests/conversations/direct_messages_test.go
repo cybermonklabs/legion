@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -440,6 +441,9 @@ func TestAgentStateWriteAnnouncesItselfToTheViewersOtherDevices(t *testing.T) {
 	if login != "alice" || session != "s1" {
 		t.Fatalf("event names %s/%s, want alice/s1", login, session)
 	}
+	payloadcases.RequireNewest(t, database.Pool, apitest.RecordedPayloads+"user_agent_state.updated-writer.json", map[string]any{
+		"login": "alice", "session_id": "s1",
+	})
 }
 
 func seedConversations(t *testing.T, database *store.Store, count int, issueKey *string, login, tag string) {

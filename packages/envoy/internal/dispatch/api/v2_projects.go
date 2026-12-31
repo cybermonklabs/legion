@@ -14,14 +14,18 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,18 +75,31 @@ type projectV2 struct {
 	DefaultAssignee   *string   `json:"default_assignee,omitempty"`
 }
 
-const projectV2Query = `
+var projectV2Select = `
 		select p.key, p.name, coalesce(open_asks.total, 0), p.gated_steps, p.default_repo, p.proven_sessions, p.created_at, p.default_assignee
-		from projects p` + projectOpenAsksJoin + `
-		where $1::text is null or p.key = $1
+		from projects p` + projectOpenAsksJoin
+
+const projectV2Page = `
 		order by p.key
 		limit $2 offset $3`
+
+var projectV2Query = projectV2Select + `
+		where $1::text is null or p.key = $1` + projectV2Page
+
+var projectV2Visibility = ` where ` + access.ProjectClause("p.key", "$1")
+
+var projectListV2SQL = projectV2Select + projectV2Visibility + projectV2Page
+var projectCountV2SQL = `select count(*) from projects p` + projectV2Visibility
 
 func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool) ([]projectV2, error) {
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectV2Query, key, limit, offset)
 	if err != nil {
 		return nil, err
 	}
+	return collectProjectsV2(rows, withDefault)
+}
+
+func collectProjectsV2(rows pgx.Rows, withDefault bool) ([]projectV2, error) {
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (projectV2, error) {
 		var project projectV2
 		var assignee string
@@ -100,12 +117,23 @@ func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int,
 
 func (s *server) listProjectsV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[projectListV2Query](r)
-	var total int
-	if err := s.Deps.Store.Pool.QueryRow(r.Context(), `select count(*) from projects`).Scan(&total); err != nil {
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	projects, err := s.readProjectsV2(r, nil, query.Limit, query.Offset, slices.Contains(query.Include, "default_assignee"))
+	visibility := access.VisibilityArgument(viewer)
+	var total int
+	if err := s.Deps.Store.Pool.QueryRow(r.Context(), projectCountV2SQL, visibility).Scan(&total); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	rows, err := s.Deps.Store.Pool.Query(r.Context(), projectListV2SQL, visibility, query.Limit, query.Offset)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	projects, err := collectProjectsV2(rows, slices.Contains(query.Include, "default_assignee"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -333,7 +361,7 @@ func (s *server) putArchitectureSourceV2(w http.ResponseWriter, r *http.Request)
 
 func architectureSourceSaveChangesNothing(stored model.ArchitectureSource, input putArchitectureSourceInput) bool {
 	return stored.Enabled &&
-		core.PutChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, core.NoSetterRecorded, "")
+		apiform.ChangesNothing(input, putArchitectureSourceInput{Branch: stored.Branch, Actor: input.Actor}, apiform.NoSetterRecorded, "")
 }
 
 type architectureSyncV2Input struct {
@@ -364,7 +392,7 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		synced, err := s.Deps.Architecture.Sync(r.Context(), key, source.Repo)
 		switch {
 		case errors.Is(err, architecture.ErrNoSource):
-			writeSourceNotFound(w, r, key, source.Repo)
+			s.WriteHandlerError(w, r, sourceNotFoundError(key, source.Repo))
 			return
 		case err != nil && synced.Project == "":
 			s.WriteHandlerError(w, r, err)
@@ -373,6 +401,17 @@ func (s *server) syncArchitectureV2(w http.ResponseWriter, r *http.Request) {
 		sources = append(sources, synced)
 	}
 	core.WriteJSON(w, http.StatusOK, core.PageOf(sources, core.PageQuery{}))
+}
+
+func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
+	var held bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
+		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
+	}
+	if !held {
+		return projectSourceMissingError(key)
+	}
+	return nil
 }
 
 func namedArchitectureSources(ctx context.Context, q core.Queryer, key string, repos []string) ([]model.ArchitectureSource, error) {
@@ -619,7 +658,7 @@ func (s *server) listPriorityActsV2(w http.ResponseWriter, r *http.Request) {
 		slices.Reverse(acts)
 	}
 	page := core.PageOf(acts, query.PageQuery)
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, page.Items)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, page)
@@ -674,7 +713,7 @@ func (s *server) getRelatedCheckStatsV2(w http.ResponseWriter, r *http.Request) 
 	if len(projects) > 0 {
 		filter = projects
 	}
-	if err := s.relatedChecksReportOf(r.Context(), &report, filter); err != nil {
+	if err := asks.ReportRelatedChecksUnchecked(r.Context(), s.Deps.Store.Pool, &report, core.SeenProjects(r.Context(), filter)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

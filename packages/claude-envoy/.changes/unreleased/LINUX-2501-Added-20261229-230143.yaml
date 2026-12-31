@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The live view's frames of a Claude Code session, and the pages of its subagents, say what each
+  tool call is and how it went, in the fields that Oh My Pi's frames already carry. A call carries
+  its kind and what its own input names: a command, a path, a search, an address or a search query,
+  a subagent's title and type, a question with its choices, or a TodoWrite list. A result carries
+  the end time of its own row, the same live and in a replay, its status, which is `incomplete`
+  for a call the runtime records as denied, and what its row's `toolUseResult` names: an edit's
+  changed lines, or the to-do list with what changed in it. A call carries no start time and no
+  `in_progress`, since Claude Code records no start of a tool call. MCP and other tools are
+  `other`. A result whose row's record reaches the view only after that result was sent carries
+  no view, reads failed where it was denied, and keeps the end time the stream itself saw, until
+  the page is built again. Frames without these fields are as before.
+time: 2026-12-29T23:01:43Z
+custom:
+  Issue: LINUX-2501

@@ -342,6 +342,15 @@ func TestAHeadingOfAStandingDecisionsDocumentIsKeptUntilItIsRetired(t *testing.T
 		t.Fatalf("the Keep of the heading = %#v with the row's sum %q, %d Keeps; want %s kept by alice at %s, one decision_keeps row",
 			keep, keptSum, keeps(), transport, sum)
 	}
+	var payload string
+	var whole bool
+	if err := database.Pool.QueryRow(ctx, `
+		select payload::text, payload = jsonb_build_object('artifact_id', $2::text, 'block_id', $3::text, 'changed_version', $4::int)
+		from events where issue_key = $1 and type = 'decision.kept'
+	`, issue.Key, decisions, transport, keep.ChangedVersion).Scan(&payload, &whole); err != nil || !whole {
+		t.Fatalf("the Keep of the heading recorded the decision.kept %s (%v), want %s of %s at the version %d alone",
+			payload, err, transport, decisions, keep.ChangedVersion)
+	}
 	for _, refusal := range []struct{ what, block string }{
 		{"a heading under `## Replaced`", files},
 		{"a block that opens no section", paragraph},

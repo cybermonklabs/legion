@@ -22,6 +22,8 @@ go_library(
         "stored_messages.sql",
         "topics_per_session.sql",
         "webhooks.sql",
+        "native_context_head_request.json",
+        "native_day_flags.sql",
     ],
     importpath = "github.com/sjawhar/envoy/docs/queries",
     visibility = ["//visibility:public"],

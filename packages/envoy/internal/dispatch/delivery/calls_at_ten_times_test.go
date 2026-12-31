@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -218,7 +219,7 @@ func newCountedWindow(t *testing.T, open int) countedWindow {
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
 	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clock, callsRepo)
 	counts := &gitHubCallCounts{fileLists: fileListCall}
-	r.github = counts.client(fake.app, githubapp.WithRateLimitClock(clock))
+	r.github = counts.client(fake.app, githubapptest.WithRateLimitClock(clock))
 	r.WithApprovalCheck(windowTestApprovalCheck)
 	seedOpenHeads(t, ctx, r.pool, open)
 	pulls := make([]map[string]any, 0, open)
@@ -361,7 +362,7 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 		clock := censusPacingClock{clocktest.New(windowTestStart)}
 		r, fake := newReadinessTestReconcileWithClock(t, clock)
 		var counts gitHubCallCounts
-		r.github = counts.client(fake.app, githubapp.WithRateLimitClock(clock))
+		r.github = counts.client(fake.app, githubapptest.WithRateLimitClock(clock))
 		seedOpenHeads(t, ctx, r.pool, open)
 		fake.pulls = make([]map[string]any, 0, open)
 		fake.readinessPages = map[string]map[string]any{}

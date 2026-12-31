@@ -3,17 +3,23 @@
 package legion_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 func requireDelegationGraphAuthor(t *testing.T, rig *testserver.DelegationAPIRig, comment string) {
@@ -183,6 +189,155 @@ func TestDelegationAttributionConsumers(t *testing.T) {
 			if !graphstore.SameAuthor(author, model.Actor{Kind: "session", ID: service.Subject, Proven: true}) ||
 				graphstore.SameAuthor(author, model.Actor{Kind: "session", ID: "legion-daemon:ACME", Proven: true}) {
 				t.Fatal("ownerless proven author is not the subject alone")
+			}
+		}
+	})
+}
+
+type frameActors struct {
+	Actor   model.Actor `json:"actor"`
+	Payload struct {
+		Author model.Actor      `json:"author"`
+		Answer *model.AskAnswer `json:"answer"`
+	} `json:"payload"`
+}
+
+func readFrameActors(t *testing.T, frame []byte) frameActors {
+	t.Helper()
+	var item contracts.Envelope
+	var event frameActors
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+		t.Fatal(err)
+	}
+	return event
+}
+
+func cutStoredEvent(t *testing.T, rig *testserver.BrokerTokenRig, eventType, id, project string) (stored, shown frameActors, frame []byte) {
+	t.Helper()
+	events, err := rig.Served.ReadEventRows(t.Context(), model.BrowserActor(apitest.BrokerTestPerson),
+		core.EventSelect+` where e.type = $1 and e.payload->>'id' = $2`, eventType, id)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("the stored %s of %s = %+v, %v; want one event", eventType, id, events, err)
+	}
+	item, _, err := outbox.Envelope(events[0], "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	whole, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := frameprojects.Reader{Session: "ses_frame_reader", Sees: func(asked string) bool { return asked == project }}
+	frame, err = frameprojects.Read(whole).Cut(reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := frameprojects.Read(frame).Cut(reader)
+	if err != nil || !bytes.Equal(again, frame) {
+		t.Errorf("a second cut changed the %s: %v\n got %s\nwant %s", eventType, err, again, frame)
+	}
+	return readFrameActors(t, whole), readFrameActors(t, frame), frame
+}
+
+func TestAFrameOfItsProjectKeepsADelegatedAgentsActAndOrigin(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewDelegationAPIRig(t)
+	own := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated frames")
+	origin := &model.ActorOrigin{Host: "delegated-host", Machine: "delegated-machine", Cwd: "/delegated-directory",
+		Tmux: "delegated-tmux", Pane: "delegated-pane", SessionTitle: "Delegated title"}
+	operation := apitest.DelegationOperation{Name: "delegated comment with an origin", Method: http.MethodPost,
+		Path: "/api/v1/issues/" + own.Issue + "/comments", Kind: "comment", Event: "comment.created"}
+	id := rig.RequireRecordedOperation(t, operation, rig.Send(t, operation.Method, operation.Path, map[string]any{
+		"body": "Readable answer", "actor": map[string]any{"kind": "session", "id": rig.Subject, "origin": origin},
+	}, ""))
+	stored, shown, frame := cutStoredEvent(t, rig.BrokerTokenRig, operation.Event, id, "ACME")
+	for what, actor := range map[string]model.Actor{"stored event's actor": stored.Actor, "stored comment's author": stored.Payload.Author} {
+		rig.RequireActor(t, what, actor)
+		if !reflect.DeepEqual(actor.Origin, origin) {
+			t.Fatalf("%s has the origin %+v; want the one the request named: %+v", what, actor.Origin, origin)
+		}
+	}
+	if !reflect.DeepEqual(shown, stored) {
+		t.Errorf("the frame shows %+v; want the delegated agent as it is stored, %+v: %s", shown, stored, frame)
+	}
+}
+
+func TestAFrameHidesTheActAndOriginOfABrokerTokensWriter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	const named, persons = "a-named-token-that-comments-in-another-project", "a-persons-token-that-answers"
+	rig.Broker.Says(named, apitest.LiveNamedToken(caller.Jkt))
+	rig.Broker.Says(persons, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Broker")
+	other := testserver.SeedProject(t, rig, "OTHER", "Other")
+	system := model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+
+	t.Run("a session of another project", func(t *testing.T) {
+		origin := &model.ActorOrigin{Host: "foreign-host", Machine: "foreign-machine", Cwd: "/foreign-directory",
+			Tmux: "foreign-tmux", Pane: "foreign-pane", SessionTitle: "Foreign title"}
+		written := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+other.Issue+"/comments", named, map[string]any{
+			"body": "Readable answer", "actor": map[string]any{"kind": "session", "id": apitest.BrokerTestSession, "origin": origin},
+		}))
+		if written.Code != http.StatusCreated {
+			t.Fatalf("a named token's comment in another project = %d %s; want 201", written.Code, written.Body.String())
+		}
+		id := apitest.DecodeBody[model.Comment](t, written).ID
+		if resolved := rig.AsPerson(t, http.MethodPost, "/api/v1/comments/"+id+"/resolve", map[string]any{}); resolved.Code != http.StatusOK {
+			t.Fatalf("a person's resolve of the comment = %d %s; want 200", resolved.Code, resolved.Body.String())
+		}
+		for _, eventType := range []string{"comment.created", "comment.resolved"} {
+			stored, shown, frame := cutStoredEvent(t, rig, eventType, id, "OTHER")
+			author := stored.Payload.Author
+			if author.ID != apitest.BrokerTestSession || author.Project == nil || *author.Project != apitest.BrokerTestProject || !reflect.DeepEqual(author.Origin, origin) ||
+				author.Act == nil || author.Act.Session != apitest.BrokerTestSession || !author.Act.SessionProven {
+				t.Fatalf("UNKNOWN: the stored %s has the author %+v with act %+v; want the named token's session, its proof and its origin", eventType, author, author.Act)
+			}
+			want := stored
+			want.Payload.Author = system
+			if eventType == "comment.created" {
+				want.Actor = system
+			}
+			if !reflect.DeepEqual(shown, want) {
+				t.Errorf("the %s shows %+v; want %+v: %s", eventType, shown, want, frame)
+			}
+			for _, hidden := range []string{apitest.BrokerTestSession, "session_proven", "foreign-", "Foreign title"} {
+				if bytes.Contains(frame, []byte(hidden)) {
+					t.Errorf("the %s tells %q of an agent of a hidden project: %s", eventType, hidden, frame)
+				}
+			}
+		}
+	})
+
+	t.Run("a session that acted for a person", func(t *testing.T) {
+		askID := testserver.OpenAskAs(t, rig.Handler, other.Issue, "session-asking", "Which option?")
+		answered := rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/asks/"+askID+"/answer", persons, map[string]any{
+			"selected": []string{"Yes"}, "expected_edited_at": nil,
+		}))
+		if answered.Code != http.StatusOK {
+			t.Fatalf("an answer under a person's broker token = %d %s; want 200", answered.Code, answered.Body.String())
+		}
+		stored, shown, frame := cutStoredEvent(t, rig, "ask.answered", askID, "OTHER")
+		apitest.RequirePersonActor(t, "the stored answer's", stored.Actor, apitest.BrokerTestPerson)
+		act := stored.Actor.Act
+		if act == nil || act.Session != apitest.BrokerTestSession || !act.SessionProven || stored.Payload.Answer == nil || !reflect.DeepEqual(stored.Payload.Answer.Act, act) {
+			t.Fatalf("UNKNOWN: the stored answer has the act %+v and the answer %+v; want the session that the broker proved in both", act, stored.Payload.Answer)
+		}
+		hidden, answer := *act, *stored.Payload.Answer
+		hidden.Session, hidden.SessionProven = contracts.DispatchHiddenWorkflowActorID, false
+		answer.Act = &hidden
+		want := stored
+		want.Actor.Act, want.Payload.Answer = &hidden, &answer
+		if !reflect.DeepEqual(shown, want) {
+			t.Errorf("the frame shows %+v with act %+v and answer %+v; want the person, the answer and an act that names no agent: %s",
+				shown.Actor, shown.Actor.Act, shown.Payload.Answer, frame)
+		}
+		for _, told := range []string{apitest.BrokerTestSession, "session_proven"} {
+			if bytes.Contains(frame, []byte(told)) {
+				t.Errorf("the frame tells %q of the agent that acted: %s", told, frame)
 			}
 		}
 	})

@@ -180,7 +180,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if record.OutOfWorkflow(fact.Status) {
 		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
-			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+			return intake.Result{}, e.keepClosed(ctx, tx, *issue, fact)
 		}
 		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
 		drop := e.store.DropStatusWrites
@@ -483,7 +483,8 @@ func (e *Engine) observedIssue(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return issue, err
 	}
-	issue.Title, issue.Rank, issue.Priority, issue.Resolved, issue.Parent, issue.LastDispatchSeq = fact.Title, fact.Rank, fact.Priority, fact.Resolved, record.ParentOf(fact.Parent), fact.Seq
+	issue.Title, issue.Rank, issue.Parent, issue.LastDispatchSeq = fact.Title, fact.Rank, record.ParentOf(fact.Parent), fact.Seq
+	issue.ShowPriority(fact.Priority, fact.Resolved, fact.Seq)
 	issue.HandedOver, issue.DispatchStatus, issue.Ancestry = fact.HandedOver, fact.Status, ancestry
 	if move := fact.TodoMove(); move > 0 {
 		issue.TodoMoveSeq = move

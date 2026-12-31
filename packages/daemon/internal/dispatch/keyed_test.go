@@ -48,6 +48,16 @@ func TestTheKeyedVerdictReadsEachAnswerAsTheAgentsClientDoes(t *testing.T) {
 	}
 }
 
+// The agents' client reads a fresh 409 STALE_EPOCH that names its key as Dispatch's verdict. The
+// daemon does not: Dispatch keeps no such answer, and the next leader sends the write again under
+// the same key.
+func TestAFreshStaleEpochNamingItsKeyIsUnsettledForTheDaemon(t *testing.T) {
+	t.Parallel()
+	if got := KeyedVerdict(http.StatusConflict, StaleEpochCode, true, false); got != Unsettled {
+		t.Errorf("KeyedVerdict of a fresh 409 %s naming its key = %d, want %d", StaleEpochCode, got, Unsettled)
+	}
+}
+
 func TestUnlandedDistinguishesUnkeyedRefusalsFromStored503(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

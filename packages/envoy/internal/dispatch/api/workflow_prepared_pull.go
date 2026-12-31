@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -71,7 +72,7 @@ func (s *server) checkPreparedPull(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, issue := r.Context(), r.PathValue("key")
-	if core.HidesIssue(ctx, issue) {
+	if access.HidesIssue(ctx, issue) {
 		core.WriteError(w, r, apicode.IssueNotFound, "issue not found")
 		return
 	}
@@ -209,7 +210,9 @@ func (s *server) preparedPullBasis(ctx context.Context, writer core.IssueWriter,
 	}
 	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var project string
+		stop := core.AuthTimeOf(ctx).Span()
 		err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, issue).Scan(&project)
+		stop()
 		if errors.Is(err, pgx.ErrNoRows) {
 			return core.Errorf(apicode.IssueNotFound, "issue not found")
 		}

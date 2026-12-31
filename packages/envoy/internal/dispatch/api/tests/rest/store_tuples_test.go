@@ -14,11 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,7 +46,8 @@ import (
 //   - a deleted block's node kept, its `state` moved to `gone` by a tuple appended after the
 //     live one, and no node row deleted, across two versions the block index wrote;
 //   - every node the run wrote carrying `visibility` and carrying `state`, read as the tuples
-//     they are and not as the row's columns, after the run's last write;
+//     they are and not as the row's columns, after the run's last write, but for a document's
+//     block, whose visibility its document's tuple alone carries;
 //   - a `person`, a `role`, a `session` and a page node resolved through the one reader every
 //     kind uses (refs.Node), each by what names it: the canonical login, the topic token, the
 //     session id, and the role the page hangs under;
@@ -167,20 +170,35 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 			t.Fatalf("the run wrote no %s node, so the loop below reads none of that kind", kind)
 		}
 	}
+	documentBlocks := false
 	for _, held := range nodes {
 		if held.Visibility == "" || held.State == "" {
 			t.Fatalf("%s %s carries visibility %q and state %q", held.Kind, held.ID,
 				held.Visibility, held.State)
 		}
+		document, _, _ := strings.Cut(held.ID, "#")
+		ofDocument := held.Kind == refs.BlockNodeKind && slices.ContainsFunc(nodes, func(node graphstore.Node) bool {
+			return node.Kind == graphstore.KindArtifact && node.ID == document
+		})
+		documentBlocks = documentBlocks || ofDocument
 		for _, attribute := range []string{"visibility", "state"} {
 			value, ok, err := graphstore.CurrentValue(ctx, database.Pool, held.Kind, held.ID, attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s %s: %v", attribute, held.Kind, held.ID, err)
 			}
+			if ofDocument && attribute == "visibility" {
+				if ok {
+					t.Fatalf("%s %s carries a visibility tuple, %q, beside its document's", held.Kind, held.ID, value)
+				}
+				continue
+			}
 			if !ok || value == "" {
 				t.Fatalf("%s %s carries no %s tuple", held.Kind, held.ID, attribute)
 			}
 		}
+	}
+	if !documentBlocks {
+		t.Fatal("the run wrote no block of a document, so the loop above read none")
 	}
 
 	if counts, err := refs.BacklinkCounts(ctx, database.Pool, model.Actor{Kind: "user", ID: "alice"},
@@ -256,11 +274,11 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 	}
 	const keptText, droppedText = "A block both versions hold.", "A block the second version drops."
 	both := "# Kept\n\n" + keptText + "\n\n" + droppedText + "\n"
-	block := func(markdown, id, text string) model.ArtifactBlock {
+	block := func(markdown, id, text string) pmdoc.BlockOffset {
 		from := strings.Index(markdown, text)
-		return model.ArtifactBlock{ID: id, Type: "paragraph", From: from, To: from + len(text)}
+		return pmdoc.BlockOffset{ID: id, Type: "paragraph", From: from, To: from + len(text)}
 	}
-	index := func(version int, markdown string, blocks ...model.ArtifactBlock) {
+	index := func(version int, markdown string, blocks ...pmdoc.BlockOffset) {
 		t.Helper()
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
@@ -458,7 +476,8 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		Credential: &model.Credential{Scopes: model.Scopes, Session: proved},
 	}
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/issues/X/comments", nil)
-	actor, err := (&core.Server{}).BearerSessionActor(request, brokered, nil)
+	served := &api.ServerForTest{Server: &core.Server{Deps: core.Deps{Store: database}}}
+	actor, err := api.ServerBearerSessionActorForTest(served, request, brokered, nil)
 	if err != nil {
 		t.Fatalf("resolve the broker-issued credential: %v", err)
 	}
@@ -466,7 +485,7 @@ func requireProvedSessionAlias(t *testing.T, database *store.Store, issue *strin
 		t.Fatalf("the actor records %+v, want an act naming the session the credential proved", actor.Act)
 	}
 	personal := model.Actor{Owner: &owner, Credential: &model.Credential{Scopes: model.Scopes, TokenID: "t-1"}}
-	claimedActor, err := (&core.Server{}).BearerSessionActor(request,
+	claimedActor, err := api.ServerBearerSessionActorForTest(served, request,
 		model.Actor{Kind: "session", Owner: personal.Owner, Credential: personal.Credential},
 		&model.Actor{Kind: "session", ID: claimed})
 	if err != nil {

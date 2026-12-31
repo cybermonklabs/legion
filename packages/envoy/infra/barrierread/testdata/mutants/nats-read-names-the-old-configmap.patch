@@ -1,0 +1,16 @@
+# nats-read-names-the-old-configmap: a refusal of the hub's auth.conf names <StatefulSet>-config, whatever ConfigMap the hub mounts.
+# package: ./infra/barrierread/
+# must fail: TestARefusalNamesTheConfigMapThatTheHubMounts/a_user_that_can_publish_a_barrier
+# must fail: TestARefusalNamesTheConfigMapThatTheHubMounts/a_user_that_can_publish_a_role-lease_key
+# must fail: TestARefusalNamesTheConfigMapThatTheHubMounts/no_user
+--- a/packages/envoy/infra/barrierread/read.go
++++ b/packages/envoy/infra/barrierread/read.go
+@@ -145,7 +145,7 @@
+ 		return Result{}, err
+ 	}
+ 	authConf, object := []byte(sts.File.AuthConf), sts.File.ConfigMap
+-	what := hubsAuthConf(object)
++	what := hubsAuthConf(in.HubStatefulSet + "-config")
+ 	users, callout, err := core.ConfUsersAndCallout(authConf)
+ 	if err != nil {
+ 		return Result{}, invalidAuthConf(object, err)

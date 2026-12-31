@@ -242,7 +242,9 @@ test("the phone bar stays at the top across sm, publishes no foot band and puts 
     expect(property()).toBe("");
     expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "More selection actions" }));
-    await user.click(screen.getByRole("button", { name: "Select all" }));
+    const all = screen.getByRole("button", { name: "Select all" });
+    expect(all.hasAttribute("data-design-focus"), "Select all is not the shared button").toBe(true);
+    await user.click(all);
     expect(selectedAll).toBe(true);
     view.rerender(bar(0));
     expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull();

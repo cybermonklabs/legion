@@ -117,11 +117,11 @@ func (s *Server) readLineWordsAndCIServing(ctx context.Context) (LineWords, bool
 	return lineWordsFor(keys, s.Deps.Origins), event, nil
 }
 
-func (d Deps) EventCIServing(ctx context.Context) (bool, error) {
+func (d Deps) EventCIServing(ctx context.Context, q Queryer) (bool, error) {
 	if !d.StagedCI {
 		return true, nil
 	}
-	return cievents.Serving(ctx, d.Store.Pool)
+	return cievents.Serving(ctx, q)
 }
 
 func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) (map[string]map[ciHeadKey]*model.CheckCI, error) {
@@ -329,7 +329,7 @@ func (s *Server) DeriveCIResults(ctx context.Context, reader *ComparisonReader, 
 					text.HeadRunes(ciUnreadDetail(head, at.read.err), CiUnreadDetailRunes), words)
 			case at.recordErr != nil:
 				atHead[key] = CiUnconcluded(*p.check, p.name, &head, model.CIStateUnread, CiCaseReadFailed,
-					text.HeadRunes(CiRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), CiUnreadDetailRunes), words)
+					text.HeadRunes(ciRecordUnreadDetail(head.Repo+"#"+strconv.Itoa(head.Number), head.HeadSHA, at.recordErr), CiUnreadDetailRunes), words)
 			default:
 				if at.undecided == ciCaseRecordUndecided {
 					logCannotDecide(head, p.name, false, selected, at.recordPulls, at.recordGap)
@@ -427,18 +427,26 @@ func (s *Server) readCIRecordAt(ctx context.Context, reader *ComparisonReader, i
 	if err != nil {
 		return nil, err
 	}
-	evidence := s.Deps.CiEvidence()
+	asks := make([]cievents.HeadRef, 0, read)
+	for index, head := range heads {
+		if !atHeads[index].skipped {
+			asks = append(asks, cievents.HeadRef{Repo: head.Repo, SHA: head.HeadSHA})
+		}
+	}
+	records, err := s.Deps.CiEvidence().ReadHeads(ctx, asks)
 	for index, head := range heads {
 		at := &atHeads[index]
 		if at.skipped {
 			continue
 		}
-		recorded, err := evidence.Read(ctx, head.Repo, head.HeadSHA)
-		switch {
-		case err != nil:
+		if err != nil {
 			at.recordErr = err
 			counts.Failed++
 			continue
+		}
+		recorded := records[0]
+		records = records[1:]
+		switch {
 		case !recorded.Known:
 			counts.Unknown++
 		case recorded.Whole():

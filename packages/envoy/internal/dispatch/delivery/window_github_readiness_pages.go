@@ -170,7 +170,7 @@ func readinessVerifiedReviews(repo windowRepo, p windowGitHubPull, decision stri
 		}
 		if err := pages.next(windowReadinessPage{review: d.Node}, &n); err != nil {
 			if !errors.Is(err, errReadinessPageWanted) {
-				cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
+				cost.leftUnreadError(repo.full, p.Number, "could not verify the readiness review", err, "github_readiness_review")
 			}
 			continue
 		}

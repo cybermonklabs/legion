@@ -355,17 +355,24 @@ func TestLegionPublisherReadsOnlyItsStagingReceipts(t *testing.T) {
 	if res := rig.Serve(caller.Presenting(t, http.MethodGet, issue, general, nil)); res.Code != http.StatusOK {
 		t.Fatalf("control: ordinary reader cannot read the issue: %d %s", res.Code, res.Body.String())
 	}
+	if res := rig.Serve(caller.Presenting(t, http.MethodGet, api.OpenAPIV2Path, token, nil)); res.Code != http.StatusOK {
+		t.Fatalf("publisher cannot read caller introspection %s: %d %s", api.OpenAPIV2Path, res.Code, res.Body.String())
+	}
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, issue},
 		{http.MethodGet, endpoint + "cybermonklabs%2Fother"},
 		{http.MethodGet, endpoint + "cybermonklabs%2Flegion&by=ended"},
 		{http.MethodGet, "/api/v2/merge-bot/%73taging?day=2026-12-07&repo=cybermonklabs%2Flegion"},
+		{http.MethodGet, "/api/v2/merge-bot/%73taging?day=2026-12-07&repo=cybermonklabs%2Flegion&undeclared=1"},
 		{http.MethodGet, "/api/v2/merge%2Dbot/staging?day=2026-12-07&repo=cybermonklabs%2Flegion"},
 		{http.MethodPost, issue + "/comments"},
 	} {
 		res := rig.Serve(caller.Presenting(t, tc.method, tc.path, token, nil))
-		if res.Code != http.StatusForbidden || !strings.Contains(res.Body.String(), "only Legion merge-bot staging records") {
-			t.Errorf("publisher %s %s = %d %s, want the staging-only refusal", tc.method, tc.path, res.Code, res.Body.String())
+		if why := apitest.NotTheGatesRefusal(res, "READ_ONLY_TOKEN", ""); why != "" {
+			t.Errorf("publisher %s %s %s, want 403 READ_ONLY_TOKEN", tc.method, tc.path, why)
+		}
+		if got := apitest.GateRefusalOf(res).Error; got == "" || got != (*api.ServerPublisherRefusalForTest(rig.Served)) {
+			t.Errorf("publisher %s %s message = %q, want %q", tc.method, tc.path, got, (*api.ServerPublisherRefusalForTest(rig.Served)))
 		}
 	}
 	res := rig.Serve(caller.Presenting(t, http.MethodGet, endpoint+"cybermonklabs%2Flegion&repo=cybermonklabs%2Fother", token, nil))

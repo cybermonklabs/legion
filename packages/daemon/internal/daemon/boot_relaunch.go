@@ -55,6 +55,7 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 		go func() {
 			defer releasing.Done()
 			l.release = s.releaseUnfinishedClaim(pg.Worker(ctx, pg.ClassSupervise), l.token, l.m)
+			l.generation = l.m.Published().Generation
 		}()
 	}
 	releasing.Wait()
@@ -74,27 +75,34 @@ func (s *supervision) launchUnfinished(ctx context.Context, waiting map[claim.To
 	}
 	s.placeRelaunches(launches)
 	var launching sync.WaitGroup
-	refused := map[claim.Token]*wakepace.Place{}
 	for _, l := range launches {
 		if l.release == releaseRefused {
-			refused[l.token] = l.place
 			continue
 		}
 		launching.Add(1)
 		go func() {
 			defer launching.Done()
-			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true}
+			var ev supervise.Event = supervise.RequestSpawn{Claim: l.token, Place: l.place, Unfinished: true, UnfinishedGeneration: new(l.generation)}
 			if l.death {
 				ev = supervise.RecordedDeath{Claim: l.token, Generation: l.generation, Place: l.place}
 			} else {
 				s.log.Warn("supervise: launching again a launch the previous daemon did not finish", "claim", l.token)
 			}
 			if err := l.m.Handle(pg.Worker(ctx, pg.ClassSupervise), ev); err != nil {
-				s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				retry := s.supervisor.decisionFailed(l.token, fmt.Sprintf("%T", ev), err, "supervise: launch again a launch the previous daemon held")
+				if retry && !l.death && l.m.Published().BootRelaunchOwed {
+					l.release, l.place = releaseRefused, nil
+				}
 			}
 		}()
 	}
 	launching.Wait()
+	refused := map[claim.Token]*wakepace.Place{}
+	for _, l := range launches {
+		if l.release == releaseRefused {
+			refused[l.token] = l.place
+		}
+	}
 	return refused
 }
 
@@ -211,20 +219,16 @@ func nativeTaskStartIsUnbound(c supervise.Claim, launch store.SavedTaskLaunch) b
 		launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == "" && launch.EndedAt == nil
 }
 
-// taskProcessSearchOwed answers whether the reservation that records this claim's standalone
-// recovery notice is bound to the generation the claim now stands at, while the claim runs nothing
-// and holds no locator. The claim's own launch write and the bind its preparation makes are two
-// writes, so a process may still have been made at that generation and left no locator anywhere: a
-// nil locator is not absence, and the binding is cleared only after the runtime's own search
-// answers for that exact generation. No other bound native launch is probed on its account.
+// A start held after its first preparation leaves a launch bound to a generation that has no
+// process, and so does a process that was made and never recorded. A nil locator is therefore not
+// absence: the binding is cleared only after the runtime's own search answers for that generation.
 func taskProcessSearchOwed(c supervise.Claim, launches []store.SavedTaskLaunch) bool {
-	if c.Locator != nil || c.Generation == 0 || c.Pending == nil || c.Pending.ID == "" ||
-		!slices.Contains(supervise.RunsNothingStates(), c.State) {
+	if c.Locator != nil || c.Generation == 0 || !slices.Contains(supervise.RunsNothingStates(), c.State) {
 		return false
 	}
 	return slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
-		return l.RecoveryNotice == c.Pending.ID && l.ProcessGeneration == c.Generation &&
-			l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil && !isOutsideTaskLaunch(l)
+		return !isOutsideTaskLaunch(l) && l.ProcessGeneration == c.Generation && l.ProcessLocator == nil && l.Session == "" && l.EndedAt == nil &&
+			(c.State == supervise.StateQueued || c.Pending != nil && c.Pending.ID != "" && l.RecoveryNotice == c.Pending.ID)
 	})
 }
 
