@@ -12,9 +12,11 @@ import {
 } from "./follows";
 import {
   handled,
+  isGapNew,
   isPlaceNew,
   isReadHeard,
   isSafe,
+  nameGaps,
   pageWait,
   place,
   type ReadCall,
@@ -135,12 +137,14 @@ function receiptOf(state: Session) {
   return { spot: standingPlace(state.mailbox), handled: fresh, gaps };
 }
 
-/** Only the repeat of a place that was answered lower has to wait, and nothing that no receipt has named yet. */
+/** After a lower answer only a repeat has to wait, and nothing that no receipt has named yet. */
 function hasNews(state: Session): boolean {
   const receipt = receiptOf(state);
   return (
     receipt !== undefined &&
-    (receipt.handled !== null || receipt.gaps.length > 0 || isPlaceNew(state.mailbox))
+    (receipt.handled !== null ||
+      receipt.gaps.some((gap) => isGapNew(state.mailbox, gap)) ||
+      isPlaceNew(state.mailbox))
   );
 }
 
@@ -253,9 +257,8 @@ export function callReceipt(turn: Turn): void {
   if (receipt === undefined || isHeldElsewhere(turn, { kind: "receipt", store })) return;
   if (turn.state.lanes.receipt.hold === "repair" && isPlaceNew(turn.state.mailbox))
     lane(turn, "receipt", {});
-  const isNews = receipt.handled !== null || receipt.gaps.length > 0;
   if (
-    !(turn.state.lanes.receipt.hold === "repair" && isNews) &&
+    !(turn.state.lanes.receipt.hold === "repair" && hasNews(turn.state)) &&
     !can(turn, turn.state.lanes.receipt)
   )
     return;
@@ -284,7 +287,7 @@ export function callReceipt(turn: Turn): void {
     gaps: receipt.gaps,
     given_again: [],
   };
-  update(turn, { mailbox: sendPlace(turn.state.mailbox, receipt.spot) });
+  update(turn, { mailbox: nameGaps(sendPlace(turn.state.mailbox, receipt.spot), receipt.gaps) });
   const call = send(turn, { verb: "receipt", request }, { kind: "receipt", request });
   waiting(turn, "receipt", call);
 }

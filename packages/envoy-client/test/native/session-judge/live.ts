@@ -5,7 +5,7 @@ import type { Seen } from "./judge";
 import { doubtedBy, knownDone, movesTo, takenAgain } from "./mailbox";
 import { spotOf } from "./page-place";
 import { readingOf } from "./reading";
-import { isPageWaiting } from "./waits";
+import { isPageOpen, isPageWaiting } from "./waits";
 
 const signsInAnew = ({ link, open }: Facts): boolean =>
   [...open.values()].some(
@@ -148,7 +148,7 @@ export function liveFacts(
     copy.before !== reading.seq ||
     host.open.length >= hostCalls ||
     waiting ||
-    current.page?.page.more ||
+    isPageOpen(current) ||
     isPageWaiting(current, now)
   )
     return observed;

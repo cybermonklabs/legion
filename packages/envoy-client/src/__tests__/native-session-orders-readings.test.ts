@@ -166,6 +166,36 @@ const orders = [
     order:
       "mail is answered from behind → another program has handled a copy → the host ends the session → the host refuses the oldest → all is healed",
   },
+  {
+    name: "a page with a wait lets no live copy go on before the next page, also once the wait is over",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "heartbeat is answered → mail is answered with a wait → the log and the records are restored → another program ends a topic → heartbeat is answered by another copy of the service → list is answered → a late live copy comes → all is healed",
+  },
+  {
+    name: "a page of a full record lets no live copy go on before a normal page",
+    start: "a put-off message behind a mailbox that came and went",
+    order:
+      "heartbeat is answered → mail is answered from a full record → the log and the records are restored → another program ends a topic → heartbeat is answered by another copy of the service → list is answered → a late live copy comes → all is healed",
+  },
+  {
+    name: "a heartbeat's removal counts for nothing once the end has gone out",
+    start: "an ask for the list beside a whole one",
+    order:
+      "the service takes a topic off → heartbeat is answered late → the host handles the oldest and gives the end a second → heartbeat gets its late answer → all is healed",
+  },
+  {
+    name: "a heartbeat ends no told removal once the end has gone out",
+    start: "a removal to save beside an ask for the list",
+    order:
+      "the connection breaks → the log and the records are restored → the host has saved → a connection stands → the host ends the session → heartbeat is answered late → the host handles the oldest → heartbeat gets its late answer → all is healed",
+  },
+  {
+    name: "a gap that a page named while its receipt was out waits with a place that was answered lower",
+    start: "a read for a gap",
+    order:
+      "a copy comes live → a copy comes live → mail is answered with more → the host handles the oldest → the host handles the oldest → the host handles the oldest → receipt is answered → mail is answered → receipt is answered with a lower place → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {

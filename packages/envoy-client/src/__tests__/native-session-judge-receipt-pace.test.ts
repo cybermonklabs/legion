@@ -1,0 +1,94 @@
+import { expect, test } from "bun:test";
+import { gapIdOf } from "../../test/native/hex-id";
+import { gap } from "../../test/native/session-bench";
+import { Bench, copy, ID, page, receipt } from "../../test/native/session-judge/cases";
+import { SESSION } from "../../test/native/session-judge/context";
+import { gapName } from "../../test/native/session-judge/host";
+import type { SessionRequest } from "../../test/native/session-judge/types";
+
+const owed = "receipts: a gap that the host has saved does not go at once";
+const early = "receipts: a place that an answer showed lower goes again before its pause";
+const lower = "receipts: a place that an answer showed lower never goes again";
+const place = (seq: number) => ({ seq: BigInt(seq), log_id: "log-1", log_seq: BigInt(seq + 1) });
+
+const readFrom = (seq: number): SessionRequest => ({
+  verb: "mail",
+  request: { mailbox_id: "mailbox-1", after: new Map([[SESSION, BigInt(seq)]]) },
+});
+
+function confirms(...gaps: readonly ReturnType<typeof gap>[]): SessionRequest {
+  const { request } = receipt(1) as Extract<SessionRequest, { verb: "receipt" }>;
+  return { verb: "receipt", request: { ...request, gaps: gaps.map(gapIdOf) } };
+}
+
+function saves(b: Bench, one: ReturnType<typeof gap>): void {
+  b.judge.given({ kind: "gap", gap: one }, b.seen);
+  b.judge.said(gapName(one), "done", true, b.now);
+  b.host = { ...b.host, gaps: new Set([...b.host.gaps, gapName(one)]) };
+}
+
+/** The service has forgotten the place and the gap that a receipt named, and a page brings the gap again. */
+function repeats(): Bench {
+  const b = new Bench();
+  b.signed();
+  b.copies = [copy(1)];
+  b.host = { ...b.host, handled: new Set([ID(1)]) };
+  const read = b.send({ verb: "mail", request: { after: new Map() } });
+  b.answer(read, { ...page([copy(1)]), gaps: [gap()] });
+  saves(b, gap());
+  b.answer(b.send(confirms(gap())), {
+    mailbox_id: "mailbox-1",
+    log_id: "log-1",
+    places: new Map([[SESSION, place(0)]]),
+  });
+  b.answer(b.send(readFrom(1)), {
+    ...page(),
+    through: new Map([[SESSION, place(1)]]),
+    gaps: [gap()],
+  });
+  return b;
+}
+
+test("a gap that a receipt has named waits with the place that was answered lower, and no longer", () => {
+  const b = repeats();
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toEqual([]);
+  b.now += 6_250;
+  b.judge.rests(b.seen);
+  expect(b.judge.faults).toEqual([lower, owed]);
+});
+
+test("a receipt for nothing but such a gap goes before the pause of the place is over", () => {
+  const b = repeats();
+  b.now += 4_999;
+  b.send(confirms(gap()));
+  expect(b.judge.faults).toEqual([early]);
+});
+
+test("a gap that no receipt has named goes at once, also during that pause", () => {
+  const b = repeats();
+  b.answer(b.send(readFrom(1)), {
+    ...page(),
+    through: new Map([[SESSION, place(1)]]),
+    gaps: [gap(), gap(20)],
+  });
+  saves(b, gap(20));
+  const silent = b.judge.copy();
+  silent.rests(b.seen);
+  expect(silent.faults).toEqual([owed]);
+  b.send(confirms(gap(), gap(20)));
+  expect(b.judge.faults).toEqual([]);
+});
+
+test("the end waits for the repeat of such a gap only if its pause is over before the bound", () => {
+  const idle = "end: the end of the list waits for something else than a sign-in that is out";
+  for (const [bound, isIdle] of [
+    [10_000, false],
+    [4_000, true],
+  ] as const) {
+    const b = repeats();
+    b.judge.ends(b.now, b.now + bound);
+    b.judge.rests(b.seen);
+    expect(b.judge.faults.includes(idle)).toBe(isIdle);
+  }
+});

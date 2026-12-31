@@ -185,6 +185,8 @@ export interface Facts {
   readonly forgottenThrough: number;
   /** @internal The gaps that the host has saved, and whether a receipt of each has been confirmed since a page last named it. */
   readonly gaps: ReadonlyMap<string, boolean>;
+  /** @internal The gaps that a receipt of this program has named, whatever has become of that receipt. */
+  readonly namedGaps: ReadonlySet<string>;
   /** @internal The gaps that a page of a full record has brought and that no answered receipt has named, while its mailbox stands. */
   readonly fullGaps: ReadonlySet<string>;
   /** @internal The connection of the newest page, where that came from a full record. Until a normal one comes, a read is owed. */
