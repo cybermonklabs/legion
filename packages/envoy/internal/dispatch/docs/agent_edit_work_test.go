@@ -82,7 +82,7 @@ func TestAnAgentEditOfAMebibyteDocumentReadsAndRendersItsBlockAlone(t *testing.T
 	if err != nil {
 		t.Fatalf("render the document: %v", err)
 	}
-	found := edited.Children[0].Text[:40]
+	found := strings.TrimSpace(edited.Children[0].Text)
 	if strings.Count(before, found) != 1 {
 		t.Fatalf("the document holds %q %d times, want once", found, strings.Count(before, found))
 	}

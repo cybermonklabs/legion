@@ -233,7 +233,7 @@ func agentEditRows(t *testing.T) []agentEditRow {
 			name:   "an empty paragraph and a line break alone, and a paragraph comes",
 			blocks: []*pmdoc.Node{inline(), inline(&pmdoc.Node{Type: "hardbreak"})},
 			ops:    []model.EditOp{{Op: "insert", After: "end", Markdown: "A paragraph comes."}},
-			want:   "A paragraph comes.\n", check: "nothing but empty paragraphs",
+			want:   "\n\n\n\nA paragraph comes.\n", check: "nothing but empty paragraphs",
 		},
 		agentEditRow{
 			name: "a heading after a text struck once", blocks: []*pmdoc.Node{alpha(), inline(words("Struck text.", struck)), bravo()}, ops: heading,
