@@ -30,7 +30,7 @@ const work = "Exact task fixture native user input";
 const refusedTask = "Exact task fixture malformed and unbound input";
 const unenrolledTask = "Exact task fixture authenticated sender without enrollment";
 const absentPrior = "Exact task fixture check without a previous call";
-const unsupported = "Exact task fixture old Pi refusal";
+const unsupported = "Exact task fixture task for a Pi without native tasks";
 const busyWork = "Exact task fixture task for a busy recipient";
 const control = process.env.LEGION_EXACT_TASK_CONTROL;
 const switchInHostInput = control === "host-switch";
@@ -572,36 +572,19 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       expect(newestMessage(redelivery.request.body)).toContain("Envoy message above arrived with no turn to read it");
       expect(redeliveredText.join("\n"), "the provider reads the actual redelivered body before its follow-up prompt").toContain(routine);
       const originalWatermark = await storedWatermark();
-      const refusalText = "the recipient does not accept native tasks on this registration";
-      const transcriptResult = z.object({
-        type: z.literal("message"),
-        message: z.object({
-          role: z.literal("toolResult"),
-          toolName: z.literal("envoy_send"),
-          toolCallId: z.string(),
-          isError: z.literal(true),
-          content: z.array(z.object({ type: z.literal("text"), text: z.string() })),
-        }),
-      });
       const attempt = async (recipientActivity: string) => {
         const beforeRequests = sender.requests.length;
         const beforeStatuses = sender.taskSendStatuses.length;
         await startTask(unsupported);
-        const result = await sender.nextTurn(`the sender's native task result with the old recipient ${recipientActivity}`);
+        const result = await sender.nextTurn(`the sender's task result with the old recipient ${recipientActivity}`);
         const tool = toolResultsIn(result.request).at(-1);
-        expect(sender.taskSendStatuses.slice(beforeStatuses), "the actual tool received one native HTTP refusal").toEqual([409]);
+        expect(sender.taskSendStatuses.slice(beforeStatuses), "the actual tool received one task receipt").toEqual([200]);
         expect(sender.requests.slice(beforeRequests).filter((request) => request.path.startsWith("/v1/messages/"))
           .map((request) => request.path)).toEqual([TASK_SEND_PATH]);
-        expect(tool?.is_error, "the native capability refusal reached the sending agent as an error").toBe(true);
-        expect(tool?.text).toBe(refusalText);
-        result.reply([text("The task was refused.")]);
+        expect(tool?.is_error, "the task reached the old recipient as a message").toBe(false);
+        expect(tool?.text).toContain(`reached ${recipient.sid}`);
+        result.reply([text("The task reached the old recipient.")]);
         await sender.settled();
-        const written = (await sender.journal()).flatMap((row) => {
-          const parsed = transcriptResult.safeParse(row);
-          return parsed.success && parsed.data.message.toolCallId === tool?.tool_use_id ? [parsed.data.message] : [];
-        });
-        expect(written, "the originating Pi conversation records the exact tool error").toHaveLength(1);
-        expect(written[0]?.content.map((block) => block.text).join("")).toBe(refusalText);
         return tool?.text;
       };
       await registration(false, supported.client_instance_id);
@@ -610,14 +593,12 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       await recipient.settled();
       const idleReply = await attempt("idle");
       console.log("genuine old Envoy restart", JSON.stringify({
-        oldEntry, routineModel: true, routineSequence: parked, senderStatuses: [409, 409],
-        busyReply, idleReply, senderJournalRefusals: 2, taskWakes: wakes.length - wakesBeforeRestart,
+        oldEntry, routineModel: true, routineSequence: parked, senderStatuses: [200, 200],
+        busyReply, idleReply, taskWakes: wakes.length - wakesBeforeRestart,
       }));
-      expect(busyReply).toBe(idleReply);
-      expect(await storedWatermark()).toBe(originalWatermark);
+      expect(await storedWatermark(), "each task to the old recipient is stored as a message").toBeGreaterThanOrEqual(originalWatermark + 2);
       expect(wakes).toHaveLength(wakesBeforeRestart);
-      expect((await readInbox()).some((entry) => entry.summary === unsupported)).toBe(false);
-      expect(recipient.turns.some((turn) => newestMessage(turn.request.body).includes(unsupported))).toBe(false);
+      expect(ordinaryBodies.filter((body) => body.includes(unsupported)).length).toBeGreaterThanOrEqual(2);
       return;
     }
     await recipient.settled();
@@ -632,21 +613,24 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
     await registration(false, supported.client_instance_id);
     const beforeUnsupported = await storedWatermark();
     expect(await parkedCopy()).toBe(parked);
-    const refusal = await post(TASK_SEND_PATH, sender.sid, {
-      ...submission.body,
-      call_id: "old-recipient-attempt",
-      message: unsupported,
-    });
-    expect(refusal.status).toBe(409);
-    expect((await readInbox()).filter((entry) => entry.summary === unsupported)).toHaveLength(0);
-    expect(await storedWatermark(), "old Pi refusal notification writes").toBe(beforeUnsupported);
-    expect(await parkedCopy()).toBe(parked);
+    const plainTask = { ...submission.body, call_id: "old-recipient-attempt", message: unsupported };
+    const plain = await post(TASK_SEND_PATH, sender.sid, plainTask);
+    expect(plain.status, "a recipient without native tasks gets the task as a message").toBe(200);
+    const plainReceipt = TaskReceiptSchema.parse(await plain.json());
+    expect(plainReceipt.recipient).toBe(recipient.sid);
+    const copy = await storedNotification({ last_by_subj: notificationSubject });
+    expect(atob(copy.data)).toContain(unsupported);
+    expect(copy.seq).toBeGreaterThan(beforeUnsupported);
+    await recipient.until("the task's ordinary copy to reach the recipient's delivery", () =>
+      ordinaryBodies.some((body) => body.includes(unsupported)));
+    const repeated = await post(TASK_SEND_PATH, sender.sid, plainTask);
+    expect(repeated.status).toBe(200);
+    expect(TaskReceiptSchema.parse(await repeated.json()).task_id).toBe(plainReceipt.task_id);
+    expect((await storedNotification({ last_by_subj: notificationSubject })).seq, "the repeat stores no second copy").toBe(copy.seq);
     const afterTurnover = nativeUsers(await recipient.journal());
     expect(afterTurnover.filter((entry) => entry.tag === confirmed.task_id)).toHaveLength(1);
-    expect(afterTurnover.some((entry) => nativeText(entry).includes(unsupported))).toBe(false);
+    expect(afterTurnover.some((entry) => entry.tag === plainReceipt.task_id)).toBe(false);
     expect(wakes).toHaveLength(wakesBeforeRestart);
-    expect(ordinaryBodies.some((body) => body.includes(unsupported))).toBe(false);
-    expect(recipient.turns.some((turn) => newestMessage(turn.request.body).includes(unsupported))).toBe(false);
-    console.log(`${oldEntry === undefined ? "stub old Pi" : "old Pi"} refused the task with zero notification writes, frames, inbox rows, journal rows or model requests`);
+    console.log(`${oldEntry === undefined ? "stub old Pi" : "old Pi"} got the task as one stored message, with no native wake or native journal row`);
   }
 );
