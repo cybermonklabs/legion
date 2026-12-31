@@ -22,13 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	t.Parallel()
-	handler := testserver.NewTestHandler(t)
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Table position",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | GDM backfill | Oct 1 |\n| 2 | Red-teamer loop | Today |\n")
 	comment := apitest.DecodeBody[struct {
@@ -128,8 +130,17 @@ func TestBlockPathReadsPlaceAnAnchoredCellByRowAndColumn(t *testing.T) {
 	}
 	if staleRead := apitest.DecodeBody[struct {
 		Comment model.Comment `json:"comment"`
-	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID == nil || *staleRead.Comment.Anchor.BlockID != *comment.Anchor.BlockID {
-		t.Fatalf("the deleted row's comment anchor = %#v, want it to keep block_id %q", staleRead.Comment.Anchor, *comment.Anchor.BlockID)
+	}](t, stale); staleRead.Comment.Anchor == nil || staleRead.Comment.Anchor.BlockID != nil {
+		t.Fatalf("the deleted row's comment anchor = %#v, want it to name no block", staleRead.Comment.Anchor)
+	}
+	var cleared *string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select anchor->>'cleared_block_id' from comments where id = $1`, comment.ID).Scan(&cleared); err != nil {
+		t.Fatalf("read the cleared block id of the comment: %v", err)
+	}
+	if cleared == nil || *cleared != *comment.Anchor.BlockID {
+		t.Fatalf("the deleted row's comment records cleared_block_id %v, want %q, the cell it named",
+			cleared, *comment.Anchor.BlockID)
 	}
 }
 
@@ -264,6 +275,8 @@ func TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes(t *testing.T) {
 		{"a room failed by an error that wraps a closed issue's refusal", failedRoom(fmt.Errorf("ygo/websocket: inject refused: %w", docs.ErrIssueClosed)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by an invalid operation's error", failedRoom(&docs.ErrInvalidOp{Field: "markdown", Reason: "a fragment the document cannot hold"}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a room failed by a missing block's error", failedRoom(fmt.Errorf("place block: %w", pmdoc.ErrTargetNotFound)), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's stale-epoch refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: &legion.StaleEpochError{Project: "FENCEA", Epoch: 1, Fence: 2}}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
+		{"a room failed by another write's isolation refusal at its COMMIT", failedRoom(&store.BeforeCommitError{Err: fmt.Errorf("%w: repeatable read", legion.ErrFenceIsolation)}), http.StatusServiceUnavailable, apicode.DocServiceUnavailable.V1Name()},
 		{"a live tree outside the schema", outsideSchema, http.StatusInternalServerError, apicode.DocSchema.V1Name()},
 		{"an unclassified failure", errors.New("unexpected document failure"), http.StatusInternalServerError, apicode.InternalError.V1Name()},
 	} {
@@ -355,6 +368,15 @@ func (s outsideSchemaStore) LoadRoom(context.Context, string) (docs.StoredLoad, 
 func (s outsideSchemaStore) Load(ctx context.Context, room string) (persistence.LoadResult, error) {
 	loaded, err := s.LoadRoom(ctx, room)
 	return persistence.LoadResult{Update: loaded.Update, Version: loaded.Version}, err
+}
+
+func (s outsideSchemaStore) LoadForEdit(ctx context.Context, room string, client crdt.ClientID) (docs.LoadedDocument, error) {
+	loaded, err := s.VersionedStore.LoadForEdit(ctx, room, client)
+	if err != nil {
+		return docs.LoadedDocument{}, err
+	}
+	loaded.Doc = s.Document()
+	return loaded, nil
 }
 
 func (s outsideSchemaStore) LoadDocument(ctx context.Context, room string) (docs.LoadedDocument, error) {

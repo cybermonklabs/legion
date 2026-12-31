@@ -14,12 +14,12 @@ import (
 type FailingStatement struct {
 	Marker string
 	Passes int32
-	seen   atomic.Int32
+	Asked  atomic.Int32
 	Failed atomic.Int32
 }
 
 func (f *FailingStatement) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, f.Marker) || f.seen.Add(1) <= f.Passes {
+	if !strings.Contains(data.SQL, f.Marker) || f.Asked.Add(1) <= f.Passes {
 		return ctx
 	}
 	f.Failed.Add(1)

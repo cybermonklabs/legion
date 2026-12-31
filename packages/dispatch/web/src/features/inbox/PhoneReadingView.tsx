@@ -1,37 +1,29 @@
 import {
   type ReactNode,
   type RefCallback,
-  type RefObject,
-  useCallback,
   useEffect,
-  useId,
-  useImperativeHandle,
   useLayoutEffect,
-  useMemo,
   useRef,
   useState,
 } from "react";
 import { createPortal } from "react-dom";
 
 import type { OpenAskOwner } from "../../api/types";
-import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/shell-classes";
+import { usePaintMark } from "../../components/list/paint-mark";
+import { canvasText } from "../../theme/shell-classes";
 import { putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { keepAnswerVisible, theAnswerKeeperMovedIt } from "./answer-place";
 import { type InboxListRow, rowId } from "./list-row";
+import { takeSectionPlacement } from "./pane-placement";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
-import { ReadingViewSlotsContext } from "./reading-view-slots";
+import { ReadingViewSlotsContext, StripMarkHost } from "./reading-view-slots";
 
 interface ReadingViewSteps {
   readonly next: ((event: Event) => void) | undefined;
   readonly previous: ((event: Event) => void) | undefined;
-}
-
-export interface PhoneMore {
-  readonly reach: (element: HTMLElement, act: (element: HTMLElement) => void) => void;
 }
 
 export interface ReadingItem {
@@ -41,23 +33,26 @@ export interface ReadingItem {
 }
 
 function ReadingViewTitle({ row }: { row: InboxListRow | ReadingItem }): ReactNode {
+  const mark = usePaintMark("inbox-content");
   return (
     <div
       className={`flex items-center text-sm ${row.kind === "thread" ? "flex-1 min-w-0" : "flex-auto"}`}
       data-inbox-reading-title=""
     >
       {row.kind === "ask" ? (
-        <InboxOwnerLink ask={row.ask} elementTiming="inbox-content" fitStrip rowOwner={false} />
+        <InboxOwnerLink ask={row.ask} cardTitle elementTiming={mark} fitStrip rowOwner={false} />
       ) : row.kind === "answered" || row.kind === "item" ? (
         <AskOwnerLink
-          elementTiming="inbox-content"
+          cardTitle
+          elementTiming={mark}
           fitStrip
           owner={row.kind === "item" ? row.owner : row.answered.entries[0].owner}
         />
       ) : (
         <ThreadOwnerLine
+          cardTitle
           className="min-w-0 truncate text-sm font-semibold"
-          elementTiming="inbox-content"
+          elementTiming={mark}
           thread={row.thread}
         />
       )}
@@ -87,7 +82,6 @@ export function PhoneReadingView({
   backLabel,
   children,
   itemControlsHost,
-  more,
   onBack,
   row,
   selectionShown,
@@ -98,7 +92,6 @@ export function PhoneReadingView({
   backLabel?: string;
   children: ReactNode;
   itemControlsHost: HTMLSpanElement | null;
-  more: RefObject<PhoneMore | null>;
   onBack?: () => void;
   row: InboxListRow | ReadingItem;
   selectionShown: boolean;
@@ -107,65 +100,12 @@ export function PhoneReadingView({
   viewRef?: RefCallback<HTMLDivElement>;
 }): ReactNode {
   const id = row.kind === "item" ? row.id : rowId(row);
-  const menuId = useId();
   const [mark, setMark] = useState<HTMLElement | null>(null);
-  const [menu, setMenu] = useState<HTMLElement | null>(null);
-  const [menuFor, setMenuFor] = useState<string | undefined>(undefined);
-  const menuOpen = strip && menuFor === id;
   const [stripHiddenFor, setStripHiddenFor] = useState<string | undefined>(undefined);
-  const stripHidden = stripHiddenFor === id && !menuOpen;
-  const openMenu = useCallback(() => {
-    setMenuFor(id);
-    setStripHiddenFor(undefined);
-  }, [id]);
-  const closeMenu = useCallback(() => setMenuFor(undefined), []);
+  const stripHidden = stripHiddenFor === id;
   useLayoutEffect(() => {
-    if (!strip || selectionShown) {
-      closeMenu();
-      setStripHiddenFor(undefined);
-    }
-  }, [closeMenu, selectionShown, strip]);
-  const panelRef = useRef<HTMLElement | null>(null);
-  const menuRef = useCallback((node: HTMLDivElement | null) => {
-    panelRef.current = node;
-    setMenu(node);
-  }, []);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const onMenuOpenChange = useCallback(
-    (open: boolean) => (open ? openMenu() : closeMenu()),
-    [closeMenu, openMenu]
-  );
-  const holdPanels = usePanelDismiss({
-    onOpenChange: onMenuOpenChange,
-    open: menuOpen,
-    panelRef,
-    triggerRef,
-  });
-  const slots = useMemo(
-    () => ({ closeMenu, holdPanels, mark, menu }),
-    [closeMenu, holdPanels, mark, menu]
-  );
-  const afterShown = useRef<(() => void) | null>(null);
-  useImperativeHandle(
-    more,
-    () => ({
-      reach: (element, act) => {
-        if (menuOpen || panelRef.current?.contains(element) !== true) {
-          act(element);
-          return;
-        }
-        afterShown.current = () => act(element);
-        openMenu();
-      },
-    }),
-    [menuOpen, openMenu]
-  );
-  useLayoutEffect(() => {
-    const then = afterShown.current;
-    if (!menuOpen || then === null) return;
-    afterShown.current = null;
-    then();
-  }, [menuOpen]);
+    if (!strip || selectionShown) setStripHiddenFor(undefined);
+  }, [selectionShown, strip]);
   const body = useRef<HTMLDivElement>(null);
   useKeyboardFrame(body, strip, keepTypingInView);
   useEffect(() => {
@@ -179,12 +119,11 @@ export function PhoneReadingView({
       const top = scroller.scrollTop;
       const moved = top - last;
       last = top;
-      if (theAnswerKeeperMovedIt(scroller)) return;
+      if (theAnswerKeeperMovedIt(scroller) || takeSectionPlacement(scroller)) return;
       if (top <= STRIP_HEIGHT || moved < -SCROLL_SLACK) {
         setStripHiddenFor(undefined);
       } else if (moved > SCROLL_SLACK) {
         setStripHiddenFor(id);
-        setMenuFor(undefined);
       }
     };
     const onFocus = (event: FocusEvent) => {
@@ -210,36 +149,24 @@ export function PhoneReadingView({
   const itemControls = (
     <>
       <button
+        aria-disabled={previous === undefined || undefined}
         aria-label="Previous item"
         className={phoneControl}
         data-inbox-previous=""
-        disabled={previous === undefined}
         onClick={previous}
         type="button"
       >
         <PhoneShape shape="previous" />
       </button>
       <button
+        aria-disabled={next === undefined || undefined}
         aria-label="Next item"
         className={phoneControl}
         data-inbox-next=""
-        disabled={next === undefined}
         onClick={next}
         type="button"
       >
         <PhoneShape shape="next" />
-      </button>
-      <button
-        aria-controls={menuId}
-        aria-expanded={menuOpen}
-        aria-label="More"
-        className={phoneControl}
-        data-inbox-more=""
-        onClick={menuOpen ? closeMenu : openMenu}
-        ref={triggerRef}
-        type="button"
-      >
-        <PhoneShape shape="more" />
       </button>
     </>
   );
@@ -247,7 +174,8 @@ export function PhoneReadingView({
     <div
       className={
         strip
-          ? "relative grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
+          ? // biome-ignore lint/plugin/literal-style: cancels main's 20 px phone page gutter (app.tsx px-5) so the reading strip spans the screen
+            "relative -mx-5 grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] overflow-hidden"
           : "contents"
       }
       data-inbox-reading-row={strip ? id : undefined}
@@ -256,7 +184,8 @@ export function PhoneReadingView({
     >
       {!strip || selectionShown ? null : (
         <div
-          className={`absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-1 transition-transform duration-200 ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
+          // biome-ignore lint/plugin/literal-style: the strip's 20 px inset is main's phone page gutter (app.tsx px-5), so Back stands where the page's text starts; z-10 is main's strip layer
+          className={`pointer-events-none absolute inset-x-0 top-0 z-10 flex h-11 min-w-0 items-center gap-2 px-5 transition-transform duration-200 [&>*]:pointer-events-auto ${canvasText} ${stripHidden ? "-translate-y-full focus-within:translate-y-0" : ""}`}
           data-inbox-reading-bar=""
           data-inbox-strip-hidden={stripHidden ? "" : undefined}
         >
@@ -266,29 +195,26 @@ export function PhoneReadingView({
           {itemControls}
         </div>
       )}
-      {strip && selectionShown && itemControlsHost !== null
+      {(!strip || selectionShown) && itemControlsHost !== null
         ? createPortal(itemControls, itemControlsHost)
         : null}
-      {}
-      <div
-        className={`absolute inset-x-0 ${selectionShown ? "top-0" : "top-11"} z-20 max-h-[calc(100%-3rem)] overflow-y-auto rounded-xl border p-3 shadow-lg ${card}`}
-        data-inbox-more-menu=""
-        hidden={!menuOpen}
-        id={menuId}
-        ref={menuRef}
-        tabIndex={-1}
-      />
       <div
         className={
           !strip
             ? "contents"
             : selectionShown
               ? "min-h-0 min-w-0"
-              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
+              : "min-h-0 min-w-0 [--inbox-strip-height:--spacing(11)] [&_[data-testid=inbox-pane-scroller]]:scroll-pt-(--inbox-strip-height) [&_[data-testid=inbox-pane-scroller]]:pt-(--inbox-strip-height)"
         }
         ref={body}
       >
-        <ReadingViewSlotsContext value={strip ? slots : null}>{children}</ReadingViewSlotsContext>
+        {strip ? (
+          <ReadingViewSlotsContext value={true}>
+            <StripMarkHost value={mark}>{children}</StripMarkHost>
+          </ReadingViewSlotsContext>
+        ) : (
+          children
+        )}
       </div>
     </div>
   );

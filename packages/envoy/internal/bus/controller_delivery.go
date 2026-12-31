@@ -370,7 +370,10 @@ func (c *Client) publishAutomaticEnvelope(ctx context.Context, session, subject 
 	if err != nil {
 		return StoredAck{}, err
 	}
-	header := withMsgID(keep.header(), messageID)
+	header, err := c.envelopeHeader(subject, item, messageID, keep.WriterCopy, keep.header())
+	if err != nil {
+		return StoredAck{}, err
+	}
 	return c.storeAutomaticDelivery(ctx, session, nats.Msg{Subject: subject, Header: header, Data: data}, item.ControllerDelivery == ControllerDeliveryArchitect, func(message *nats.Msg) error {
 		return c.fitForward(message, item, keep.OriginDropped)
 	}, forwardDeadline, beforePublish)

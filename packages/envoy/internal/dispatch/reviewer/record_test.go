@@ -65,7 +65,7 @@ func seedRecords(t *testing.T, database *store.Store) seeded {
 	version(s.handbook, 1, "# Handbook\n\nHow we work.\n", at(-24*time.Hour))
 
 	// An ask's row holds its options with no id, as every write of one stores them
-	// (api.validateAskOptions): an option's id is its part's, which a read attaches.
+	// (asks/routes): an option's id is its part's, which a read attaches.
 	s.ask = exec(`insert into asks (issue_key, author, question, options, created_at) values ('PRJ-1', $1, 'Which store do we keep?',
 		'[{"label":"One"},{"label":"Two","description":"Keep both"}]', $2) returning id`, writerActor, at(-3*time.Hour))
 	s.blockAsk = exec(`insert into asks (issue_key, author, question, options, block_id, block_artifact_id, created_at) values ('PRJ-1', $1, 'Which store?',
@@ -130,7 +130,6 @@ func TestBuildRecordReadsTheRecordBeforeTheText(t *testing.T) {
 		t.Errorf("record = %+v", record)
 	}
 	if want := []string{
-		"ask, the writer agent: Which store do we keep?\n- One\n- Two: Keep both",
 		"comment, person sami: What is a store?",
 		"comment, the writer agent: The store is the database.",
 	}; !reflect.DeepEqual(entriesOf(record.Thread), want) {

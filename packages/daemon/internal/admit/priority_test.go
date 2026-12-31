@@ -73,7 +73,7 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	confirmNeverMerged(t, pool, key)
 
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed}, engine)
+		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed, StatusChanged: true}, engine)
 	readmitted := issue(t, pool, key)
 	if readmitted.Generation != 2 || readmitted.Priority != record.P0 {
 		t.Fatalf("the re-admitted root is at generation %d carrying %v, want generation 2 at P0", readmitted.Generation, readmitted.Priority)

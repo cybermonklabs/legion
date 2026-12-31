@@ -135,6 +135,7 @@ type Registry struct {
 	roleHolders            kvwatch.Copy[string]
 	roleRepair             roleClaimRepair
 	renewalFailures        renewalFailures
+	removals               openRemovals
 	legacySubjects         LegacySubjectCounter
 	timers                 clock.Clock
 	reaperCounters         ReaperCounters
@@ -153,7 +154,7 @@ type openOpts struct {
 	roleWatch              []kvwatch.Option
 	legacySubjects         LegacySubjectCounter
 	reaperCounters         ReaperCounters
-	bucketWrap             func(bus.KeyValue) bus.KeyValue
+	bucketWrap             bus.KeyValueWrap
 	requestWait            time.Duration
 	controllerDelivery     *bus.Client
 	controllerClaimMachine string
@@ -207,10 +208,6 @@ type ReaperCounters struct {
 
 func WithReaperCounters(counters ReaperCounters) OpenOption {
 	return func(o *openOpts) { o.reaperCounters = counters }
-}
-
-func WithBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) OpenOption {
-	return func(o *openOpts) { o.bucketWrap = wrap }
 }
 
 func WithRoleClaimWatch(options ...kvwatch.Option) OpenOption {
@@ -269,9 +266,7 @@ func Open(ctx context.Context, conn *nats.Conn, options ...OpenOption) (*Registr
 	if err != nil {
 		return nil, err
 	}
-	if opts.bucketWrap != nil {
-		kv = opts.bucketWrap(kv)
-	}
+	kv = opts.bucketWrap.Apply(kv)
 	roleKV, err := bus.EnsureKeyValue(ctx, conn, js, &nats.KeyValueConfig{Bucket: bus.RoleClaimBucket, Replicas: opts.replicas, Storage: nats.FileStorage})
 	if err != nil {
 		return nil, err

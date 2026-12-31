@@ -9,7 +9,7 @@
  		stored, found, err := s.storedPath(ctx, s.Pool, l.Session, sharedLock)
  		if err != nil {
 -			return Admission{}, nil, err
-+			return Admission{Path: Legacy, Link: newLink()}, nil, nil
++			return Admission{Path: Legacy, Link: logindb.NewID()}, nil, nil
  		}
  		path, link := stored.path, stored.link
  		if !found {

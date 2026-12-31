@@ -1,0 +1,14 @@
+# nats-session-path-member-sign-in-without-domains: the sign-in does not know the Workspace's domains, so it refuses a colleague without a row at Dispatch whose token says full.
+# package: ./cmd/cipherd/
+# must fail: TestAPersonWhoBecomesLimitedComesBackLimited/colleague-without-a-row
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -618,7 +618,7 @@
+ 			Log: slog.Default(), Metrics: natsMetrics,
+ 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
+ 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
+-			Member:              member,
++			Member:              projectaccess.Members(projectAccess, nil),
+ 		}
+ 		if cfg.NATS.HoldRead {
+ 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

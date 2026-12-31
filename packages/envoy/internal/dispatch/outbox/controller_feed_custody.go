@@ -193,7 +193,7 @@ func (o *Outbox) passControllerFeedCustody(ctx context.Context, hold fence) bool
 
 func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane controllerFeedLane, debt controllerFeedDebt) (controllerFeedPlacement, time.Time, error) {
 	previous := debt.placement
-	events, err := readEvents(ctx, o.deps.Store.Pool, []int64{debt.id.EventID})
+	events, err := readEvents(ctx, o.deps, []int64{debt.id.EventID})
 	if err != nil || len(events) == 0 {
 		return previous, time.Time{}, err
 	}
@@ -240,7 +240,8 @@ func (o *Outbox) checkControllerFeedDebt(ctx context.Context, hold fence, lane c
 	}
 	deps := o.deps
 	deps.holdDeadline = hold.Deadline
-	forward := eventRoleForward(deps, event.event, debt.id.Role, item, roleResolution{resolution: resolution, at: resolvedAt})
+	event.item = item
+	forward := eventRoleForward(deps, event, debt.id.Role, roleResolution{resolution: resolution, at: resolvedAt})
 	if forward.err != nil || forward.skip != "" {
 		return previous, time.Time{}, nil
 	}

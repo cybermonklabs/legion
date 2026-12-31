@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -54,7 +55,7 @@ func outboxIssueEvent(t *testing.T, database *dispatchstore.Store, broker *event
 	t.Helper()
 	return outboxEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: messageID, IssueKey: new(key), Body: body},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: messageID, IssueKey: new(key), Body: body}},
 	})
 }
 
@@ -156,7 +157,7 @@ func TestAnEventDispatchRoutedToAnUnheldRoleReachesTheRolesNextHolder(t *testing
 		return publishedEventAt(t, database, event.ID) != nil
 	})
 	kept := waitForKeptRoleMessage(t, harness.client, role, fmt.Sprintf("dispatch-%d", event.ID))
-	if kept.Topic != contracts.RoleTopicPrefix+role {
+	if kept.Topic != subjectnamestest.RoleTopic(role) {
 		t.Fatalf("the kept copy's topic is %q, want the role topic Dispatch published it on", kept.Topic)
 	}
 
@@ -635,7 +636,7 @@ func testUnreadControllerFeedTakeover(t *testing.T, removeFloor bool) {
 	key := fmt.Sprintf("dispatch-%d", event.ID)
 	var feed contracts.Envelope
 	if err := json.Unmarshal(original.Data, &feed); err != nil || feed.EventID != key ||
-		feed.SourceEventID != fmt.Sprint(event.ID) || feed.Topic != contracts.RoleTopicPrefix+role {
+		feed.SourceEventID != fmt.Sprint(event.ID) || feed.Topic != subjectnamestest.RoleTopic(role) {
 		t.Fatalf("predecessor's frame at %d = %s (%v), want feed %s for %s", original.Sequence, original.Data, err, key, role)
 	}
 	floor, known, err := client.SessionReadFloor(ctx, previous)
@@ -764,7 +765,7 @@ func controllerTakeoverFrame(t *testing.T, recipient *sessionStandIn, event mode
 	t.Helper()
 	frame := recipient.collect(t, 1, 15*time.Second)[0]
 	if item := frame.item; item.EventID != fmt.Sprintf("dispatch-%d", event.ID) ||
-		item.SourceEventID != fmt.Sprint(event.ID) || item.Topic != contracts.RoleTopicPrefix+custodyFeedRole {
+		item.SourceEventID != fmt.Sprint(event.ID) || item.Topic != subjectnamestest.RoleTopic(custodyFeedRole) {
 		t.Fatalf("relayed frame at %d = %+v, want feed dispatch-%d for %s", frame.seq, item, event.ID, custodyFeedRole)
 	}
 	return frame
@@ -1032,7 +1033,7 @@ func TestTheControllerWhoClaimsAVacantRoleReceivesItsPendingFeed(t *testing.T) {
 	if err := json.Unmarshal([]byte(received.Payload), &body); err != nil {
 		t.Fatalf("decode the controller's feed event: %v", err)
 	}
-	if received.Topic != "notifications.role.legion-tt-controller" || received.DedupeKey != roleForwardDedupePrefix+key ||
+	if received.Topic != subjectnamestest.RoleTopic("legion-tt-controller") || received.DedupeKey != roleForwardDedupePrefix+key ||
 		received.KeptAt != nil || body.Type != "controller.feed" || body.Payload.Project != "TT" || body.Payload.Text != text {
 		t.Fatalf("received %+v with payload %+v, want the pending feed %s and its text", received, body, key)
 	}
@@ -1052,7 +1053,7 @@ func testControllerClaimWakesPendingFeed(t *testing.T, replacing bool) {
 	t.Helper()
 	const role, holder = "legion-tt-controller", "ses_claim_wakes_feed"
 	seed, public := testnats.User(t)
-	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test"), natsgrant.FamilyGrantListener)
+	grant := natsgrant.FamilyDeny(natsgrant.Dispatch("claim-wake-test", storeWords), natsgrant.FamilyGrantListener)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -1155,7 +1156,7 @@ func TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey(t *testi
 		holder = "ses_mentioned_by_the_held_comment"
 		key    = "T-1"
 	)
-	roleTopic := contracts.RoleTopicPrefix + role
+	roleTopic := subjectnamestest.RoleTopic(role)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 	database := migratedDispatchDatabase(t)
 	gate, reservations := keptRoleAdmission(t, harness.client, database, holder)
@@ -1335,11 +1336,11 @@ type keptUnderAClaimWindow struct {
 	publisher *keptUnderAClaim
 }
 
-func (w keptUnderAClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
+func (w keptUnderAClaimWindow) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *bus.KeptCopyIdentity) <-chan error {
 	if w.publisher.keeps.Add(1) == w.publisher.nth {
 		w.publisher.claim()
 	}
-	return w.Sender.PublishStoredAsync(subject, item, msgID)
+	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
 }
 
 func takenForwards(t *testing.T, harness listenerDeliveryHarness, sessionID string) <-chan contracts.Envelope {

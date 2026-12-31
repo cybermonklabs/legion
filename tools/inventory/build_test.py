@@ -115,6 +115,7 @@ CONTRACTS_BUN_ROWS = {
                 "plain": False,
                 "preloadMode": None,
                 "raw": None,
+                "rawText": None,
                 "resolved": None,
                 "table": False,
                 "text": "a6ada4a4d786f7dafd9ea1e150627f682718d54ad2abe82484eca0a46de9d3f4"
@@ -141,6 +142,7 @@ CONTRACTS_BUN_ROWS = {
                 "plain": True,
                 "preloadMode": None,
                 "raw": None,
+                "rawText": None,
                 "resolved": None,
                 "table": False,
                 "text": "b6a6a22d3d9f317c7548470698a010297b4f807da7774ccbe903931f8e68691a"

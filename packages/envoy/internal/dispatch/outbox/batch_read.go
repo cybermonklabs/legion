@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 )
@@ -32,9 +33,10 @@ type pendingEvent struct {
 	failure                     error
 	failureLog                  string
 	record                      *recordIssue
-	asksUnfollow                bool
 	mayBeSent                   bool
+	asksUnfollow                bool
 	reachesNobody               bool
+	anyPrivate                  bool
 	architectOnly               bool
 	architectCustodyUnavailable bool
 	rowVersion                  string
@@ -48,6 +50,13 @@ type architectReoffer struct {
 	StreamID string `json:"stream_id"`
 	Sequence uint64 `json:"sequence"`
 	Due      bool   `json:"due"`
+}
+
+func (e *pendingEvent) project() string {
+	if e.record != nil {
+		return e.record.project
+	}
+	return e.event.Project
 }
 
 type recordIssue struct {
@@ -161,8 +170,8 @@ const readBatchTemplate = `
 	       e.published_destinations, e.refused_destinations, coalesce(ar.slug, ''), coalesce(i.route, ai.route),
 	       ` + threadreach.IssueSessionClaimantSQL + `,
 	       coalesce(e.issue_key, e.artifact_id::text, e.project_key), r.due, r.next_attempt_at, r.candidates,
-	       r.window_size, ri.key, ri.project_key, coalesce(e.owed_keys = ` + architectFactOnly + `, false),
-	       %[2]s, %[3]s, e.xmin::text
+	       r.window_size, ri.key, ri.project_key, ` + access.AnyPrivateProjectSQL + `,
+	       coalesce(e.owed_keys = ` + architectFactOnly + `, false), %[2]s, %[3]s, e.xmin::text
 	from ranked r
 	cross join lateral (select candidate.*, candidate.xmin from events candidate where candidate.id = r.id limit 1) e
 	left join issues i on i.key = e.issue_key
@@ -234,6 +243,7 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			&item.windowSize,
 			&recordKey,
 			&recordProject,
+			&item.anyPrivate,
 			&item.architectOnly,
 			&item.architectHandoverSubjects,
 			&item.architectReoffers,
@@ -269,10 +279,15 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 			if err := json.Unmarshal(actor, &item.event.Actor); err != nil {
 				item.failure = fmt.Errorf("decode event actor: %w", err)
 				item.failureLog = "dispatch outbox: decode event actor"
-			} else if err := json.Unmarshal(payload, &item.event.Payload); err != nil {
-				item.failure = fmt.Errorf("decode event payload: %w", err)
-				item.failureLog = "dispatch outbox: decode event payload"
 			} else {
+				var decodeErr error
+				item.event.Payload, decodeErr = model.DecodeEventPayload(item.event.Type, payload)
+				if decodeErr != nil {
+					if item.due {
+						deps.log().Error("dispatch outbox: decode event payload", "event_id", item.event.ID, "event_type", item.event.Type, "error", decodeErr)
+					}
+					item.event.Payload = model.UndecodedEventPayload(payload)
+				}
 				item.event, item.asksUnfollow = asPublished(item.event)
 				if refused != nil {
 					if err := json.Unmarshal(refused, &item.refused); err != nil {

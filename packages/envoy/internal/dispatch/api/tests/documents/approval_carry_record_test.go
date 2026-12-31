@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 func approvalMembers(t *testing.T, handler http.Handler, target string) map[string]json.RawMessage {
@@ -105,7 +106,7 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	apitest.RequireReviewCarriedWith(t, handler, spec, 3, 1, apitest.RestoreSentence(1), nil)
 	requireRecordedCarry(t, handler, issue.Key, spec, 3, "artifact.approved", "person", "1")
 	cut := apitest.DatabaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	apitest.AwaitDatabasePast(t, database, cut.Time())
 
 	testserver.AgentEdit(t, handler, spec, 4, apitest.ReplaceOp("behind a flag.", "behind a flag and a canary."))
 	testserver.AgentEdit(t, handler, spec, 5, apitest.ReplaceOp("behind a flag and a canary.", "behind a flag."))
@@ -124,27 +125,25 @@ func TestACarriedApprovalIsRecordedAsACarry(t *testing.T) {
 	apitest.ReviewDocument(t, handler, spec, "alice", "changes_requested", "Name the rollback path.")
 	requireRecordedCarry(t, handler, issue.Key, spec, 8, "artifact.changes_requested", "person", "null")
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/reviews", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/reviews", nil, "alice")
 	if listed.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
+		t.Fatalf("GET /api/v2/me/reviews: status=%d body=%s", listed.Code, listed.Body.String())
 	}
-	rows := apitest.DecodeBody[struct {
-		Rows []map[string]json.RawMessage `json:"rows"`
-	}](t, listed).Rows
+	rows := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, listed).Items
 	byVersion := make(map[string]map[string]json.RawMessage, len(rows))
 	for _, row := range rows {
 		byVersion[string(row["version"])] = row
 	}
 	wants := []struct{ version, carries string }{{"1", "null"}, {"3", "1"}, {"5", "1"}, {"6", "null"}, {"7", "null"}, {"8", "null"}}
 	if len(rows) != len(wants) || len(byVersion) != len(wants) {
-		t.Fatalf("GET /api/v1/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
+		t.Fatalf("GET /api/v2/me/reviews lists %d reviews of %d versions, want one of each of versions 1, 3, 5, 6, 7 and 8: %s", len(rows), len(byVersion), listed.Body.String())
 	}
 	for _, want := range wants {
 		row, present := byVersion[want.version]
 		if !present {
-			t.Fatalf("GET /api/v1/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
+			t.Fatalf("GET /api/v2/me/reviews lists no review of version %s: %s", want.version, listed.Body.String())
 		}
-		where := "the review of version " + want.version + " on GET /api/v1/me/reviews"
+		where := "the review of version " + want.version + " on GET /api/v2/me/reviews"
 		if got := apitest.CarriesVersionOf(t, where, row); got != want.carries {
 			t.Fatalf("%s holds carries_version %s, want %s", where, got, want.carries)
 		}
@@ -333,7 +332,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 		{name: "explicit integer", change: func(approved map[string]any) { approved["carries_version"] = 42 }, stored: "42", read: "42"},
 		{name: "explicit null", change: func(approved map[string]any) { approved["carries_version"] = nil }, stored: "null", read: "null"},
 		{name: "another review", change: func(approved map[string]any) {
-			approved["version"], approved["at"], approved["by"] = original.Version, core.TimestampValueForTest(original.CreatedAt), original.Actor
+			approved["version"], approved["at"], approved["by"] = original.Version, apiform.Timestamp(original.CreatedAt), original.Actor
 		}, stored: "null", read: "null"},
 		{name: "unmatched", change: func(approved map[string]any) { approved["at"] = "2000-01-01T00:00:00Z" }, read: "null"},
 	} {
@@ -360,7 +359,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 				insert(t, id, initial)
 				if _, err := database.Pool.Exec(ctx, `
 					update asks a
-					set approval = $2, handed_back_reply_id = (select lr.id from (`+inboxsql.NewestReply+`) lr)
+					set approval = $2, handed_back_reply_id = (select lr.id from (`+askrows.NewestReply+`) lr)
 					where a.id = $1
 				`, id, encoded); err != nil {
 					t.Fatalf("the older build's hand-back update: %v", err)

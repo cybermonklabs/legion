@@ -1,0 +1,154 @@
+package conversations
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func (s *Server) mayQueueForUnknownSession(
+	message model.Message, pending PendingMessageDelivery, connectedOnly bool, failure string,
+) bool {
+	if s.Deps.AgentPublisher == nil || connectedOnly || !strings.HasPrefix(failure, contracts.NoLiveSession) {
+		return false
+	}
+	route, err := model.ParseRoute(core.MessageTarget(message.Target))
+	return err == nil && route.Kind == "session" && route.ID == pending.resolved.attemptSessionID
+}
+
+func (s *Server) QueueForUnknownSession(
+	ctx context.Context, message model.Message, pending PendingMessageDelivery, key string,
+	wanted contracts.ExpectsReply, failure string, limit time.Time, beforePublish func(context.Context) error, controllerDelivery string,
+) (SendOutcome, error) {
+	frame, err := s.agentFrame(ctx, pending.frame, "", pending.project, pending.anyPrivate)
+	if err != nil {
+		return SendOutcome{failure: queueFailure(failure, err)}, nil
+	}
+	envelope := queuedEnvelope(listenerSendInput(
+		pending.resolved.attemptSessionID, pending.resolved.Delivery, message.Body, key,
+		pending.urgency, wanted, frame, false, controllerDelivery,
+	))
+	if err := envelope.Validate(); err != nil {
+		return SendOutcome{failure: queueFailure(failure, err)}, nil
+	}
+	msgID := bus.StoredMsgID(envelope)
+	placed, err := s.Deps.SessionCopyForm.Place(pending.project, pending.resolved.attemptSessionID)
+	if err != nil {
+		slog.Warn("dispatch: a queued message stays on the session's agent subject, since Dispatch's form cannot name it",
+			"event_id", envelope.EventID, "subject", placed.Subject, "error", err)
+	}
+	envelope.Topic = placed.Topic
+	if beforePublish != nil {
+		if err := beforePublish(ctx); err != nil {
+			return SendOutcome{beforeSendErr: err}, nil
+		}
+	}
+	recipient := pending.resolved.attemptSessionID
+	automatic := controllerDelivery == contracts.ControllerDeliverySearch || controllerDelivery == contracts.ControllerDeliveryRoutine
+	guarded := automatic && s.Deps.ControllerDeliveryGate
+	if automatic && !guarded {
+		return SendOutcome{beforeSendErr: fmt.Errorf("%w: controller delivery authority is unavailable for %s Dispatch event %q to %q",
+			errAutomaticDeliveryQueueRetry, envelope.ControllerDelivery, envelope.EventID, envelope.Topic)}, nil
+	}
+	duplicate, err := s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID, recipient, guarded)
+	if errors.Is(err, bus.ErrTooLarge) {
+		now, clockErr := s.relayNow(ctx)
+		if clockErr != nil {
+			return SendOutcome{sendMade: true}, clockErr
+		}
+		if !now.Before(limit) {
+			return SendOutcome{failure: queueFailure(failure, err), sendMade: true}, nil
+		}
+		slog.Warn("dispatch: a queued message was refused for its size, so it goes out again with the payload left out",
+			"subject", placed.Subject, "event_id", envelope.EventID, "error", err)
+		envelope.Payload = model.StandInFrame(envelope.Payload)
+		duplicate, err = s.publishQueuedMessage(ctx, placed.Subject, envelope, msgID, recipient, guarded)
+	}
+	switch {
+	case errors.Is(err, errQueuedPublishNotStartedAtExit):
+		return SendOutcome{}, err
+	case errors.Is(err, errQueuedPublishWaitAtExit):
+		return SendOutcome{sendMade: true}, err
+	case guarded && errors.Is(err, bus.ErrUnacknowledged):
+		return SendOutcome{failure: storeUnconfirmedText, queueUnanswered: true, sendMade: true}, nil
+	case guarded && controllerDelivery == contracts.ControllerDeliverySearch && errors.Is(err, bus.ErrAutomaticDeliveryIneligible):
+		return SendOutcome{beforeSendErr: errSearchIntakeController}, nil
+	case guarded && err != nil && !errors.Is(err, bus.ErrRefused):
+		return SendOutcome{beforeSendErr: fmt.Errorf("%w: %w", errAutomaticDeliveryQueueRetry, err)}, nil
+	case err != nil:
+		return SendOutcome{failure: queueFailure(failure, err), queueUnanswered: bus.PublishUnanswered(err), sendMade: true}, nil
+	}
+	if duplicate {
+		return SendOutcome{duplicate: true, queued: true, destination: "session", sendMade: true}, nil
+	}
+	return SendOutcome{envelopeID: &envelope.EventID, queued: true, destination: "session", sendMade: true}, nil
+}
+
+var (
+	errQueuedPublishNotStartedAtExit = errors.New("the exit deadline passed before Dispatch tried to queue the message")
+	errQueuedPublishWaitAtExit       = fmt.Errorf("Dispatch stopped waiting for NATS at the exit deadline: %w", bus.ErrUnacknowledged)
+	errAutomaticDeliveryQueueRetry   = errors.New("Dispatch must retry queuing the automatic delivery")
+)
+
+const queuedPublishExitWarning = "dispatch: stopped waiting for message publish at exit"
+
+func (s *Server) publishQueuedMessage(ctx context.Context, subject string, envelope contracts.Envelope, msgID, recipient string, guardedAutomatic bool) (bool, error) {
+	if !contracts.IsDispatchDeliveryClass(envelope.ControllerDelivery) {
+		return false, bus.ControllerDeliveryClassError(subject, envelope)
+	}
+	exit := s.NatsExit.Ctx
+	publisher := s.Deps.AgentPublisher
+	if exit.Err() != nil {
+		return false, errQueuedPublishNotStartedAtExit
+	}
+	publishing, cancel := context.WithCancel(ctx)
+	var admitted atomic.Bool
+	duplicate, answered, err := bus.Bounded(exit, nil, func() (bool, error) {
+		if exit.Err() != nil || !admitted.CompareAndSwap(false, true) || exit.Err() != nil {
+			return false, errQueuedPublishNotStartedAtExit
+		}
+		if guardedAutomatic {
+			guarded, ok := publisher.(interface {
+				PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error)
+			})
+			if !ok {
+				return false, errors.New("the queued message publisher cannot guard automatic delivery")
+			}
+			if owner, alias := contracts.TaskSubagentOwner(recipient); alias {
+				recipient = owner
+			}
+			ack, err := guarded.PublishAutomaticEnvelope(publishing, recipient, subject, envelope, msgID, bus.Keep{})
+			return ack.Duplicate, err
+		}
+		return publisher.PublishSessionCopy(publishing, subject, envelope, msgID)
+	})
+	cancel()
+	if answered {
+		return duplicate, err
+	}
+	if admitted.CompareAndSwap(false, true) {
+		return false, errQueuedPublishNotStartedAtExit
+	}
+	slog.Warn(queuedPublishExitWarning, "subject", subject, "event_id", envelope.EventID, "error", errQueuedPublishWaitAtExit)
+	return false, errQueuedPublishWaitAtExit
+}
+
+func queueFailure(failure string, err error) string {
+	return failure + "; Dispatch could not queue it for the session: " + err.Error()
+}
+
+func queuedEnvelope(input dispatchenvoy.SendInput) contracts.Envelope {
+	envelope := contracts.AgentSendEnvelope(input.TargetSession, input.IdempotencyKey, input.EnvelopeMessage())
+	envelope.ControllerDelivery = input.ControllerDelivery
+	return envelope
+}

@@ -133,12 +133,11 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 		repo.full, numbers, heads); err != nil {
 		return fmt.Errorf("record mergeability attempts: %w", err)
 	}
-	vars := map[string]any{"owner": repo.owner, "name": repo.name}
+	vars := windowPullVariables{Owner: repo.owner, Name: repo.name, Numbers: numbers}
 	var declared, fields strings.Builder
-	for i, target := range targets {
+	for i := range targets {
 		fmt.Fprintf(&declared, ",$n%d:Int!", i)
 		fmt.Fprintf(&fields, " p%d:pullRequest(number:$n%d){number state headRefOid baseRefName mergeable}", i, i)
-		vars["n"+strconv.Itoa(i)] = target.number
 	}
 	var data windowDirectRead
 	started, err := r.query(ctx, repo, `query($owner:String!,$name:String!`+declared.String()+`){repository(owner:$owner,name:$name){nameWithOwner`+fields.String()+`}rateLimit{cost}}`, vars, &data, cost)

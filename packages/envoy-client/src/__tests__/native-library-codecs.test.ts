@@ -93,6 +93,7 @@ async function signsIn(): Promise<CanonicalScope | undefined> {
       scope: "read",
       approveRequest: null,
       path: "",
+      pathPlace: null,
       pathProblem: "",
       listDiffers: "",
       authority: RIGHTS,

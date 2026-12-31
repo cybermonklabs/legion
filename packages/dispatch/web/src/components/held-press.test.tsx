@@ -1,7 +1,15 @@
 import { expect, mock, test } from "bun:test";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, type SyntheticEvent, useEffect, useId, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type SyntheticEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 
 import { disarm } from "../__tests__/armed-press";
 import { afterFrameAndTasks, holdFrames } from "../__tests__/frames";
@@ -718,7 +726,7 @@ test("an accepted re-press in a selection bar inherits its capture root and row 
     const [held, setHeld] = useState(false);
     const [rowHeld, setRowHeld] = useState(false);
     const [done, setDone] = useState(false);
-    const rows = () => (rowRef.current === null ? [] : [rowRef.current]);
+    const rows = useCallback(() => (rowRef.current === null ? [] : [rowRef.current]), []);
     const noteFocus = useFocusPlace(
       (element) => (barRef.current?.contains(element) ? barRef.current : null),
       () => null
@@ -727,7 +735,7 @@ test("an accepted re-press in a selection bar inherits its capture root and row 
       const bar = barRef.current;
       if (bar === null) return undefined;
       return registerBarSelection(bar, rows);
-    }, []);
+    }, [rows]);
     const armAtBar = (event: SyntheticEvent) => armOnPress(event, rows);
     return (
       <main>

@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -569,22 +570,25 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		select a.id::text, coalesce(f.session_id, ''),
-		       case when a.author->>'kind' = 'session' then coalesce(a.author->>'id', '') else '' end
-		from asks a left join ask_followers f on f.ask_id = a.id
-		where a.id = any($1::text[]::uuid[])
-		order by a.id, f.since, f.session_id
-	`, ids)
+	followers, err := asks.FollowersOfEachUnchecked(ctx, db, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	found.askAuthors = make(map[string]string)
-	var askID, sessionID, author string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID, &author}, func() error {
-		if sessionID != "" {
-			found.asks[askID] = append(found.asks[askID], sessionID)
+	for askID, sessions := range followers {
+		for _, follower := range sessions {
+			found.asks[askID] = append(found.asks[askID], follower.SessionID)
 		}
+	}
+	rows, err := db.Query(ctx, `
+		select id::text, coalesce(author->>'id', '')
+		from asks where id = any($1::text[]::uuid[]) and author->>'kind' = 'session'
+	`, ids)
+	if err != nil {
+		return fmt.Errorf("load the batch's ask authors: %w", err)
+	}
+	found.askAuthors = make(map[string]string)
+	var askID, author string
+	_, err = pgx.ForEachRow(rows, []any{&askID, &author}, func() error {
 		if author != "" {
 			found.askAuthors[askID] = author
 		}

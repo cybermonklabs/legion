@@ -1,0 +1,14 @@
+# nats-hub-file-seven-ordinals-above: one ordinal fewer is read above the declared range than the doc comment of OfPods says.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver/a_server_ends_on_the_last_ordinal_that_is_read_above_and_a_new_one_is_not_counted_yet
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -39,7 +39,7 @@
+ 	authConf    = "auth.conf"
+ 	natsConf    = "nats.conf"
+ 
+-	ordinalsAbove = 8
++	ordinalsAbove = 7
+ 	mostOrdinals  = 1000
+ )
+ 

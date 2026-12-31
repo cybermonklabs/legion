@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-// servedPlanNeed is one item of plan_needs, plan_needed_by or a child's plan_needs as an issue
-// read answers it.
 type servedPlanNeed struct {
 	Issue     string `json:"issue"`
 	Task      string `json:"task"`
@@ -36,6 +34,7 @@ type servedBlockerDependent struct {
 }
 
 type servedIssuePlanNeeds struct {
+	Blocks       []string          `json:"blocks"`
 	PlanNeeds    *[]servedPlanNeed `json:"plan_needs"`
 	PlanNeededBy *[]servedPlanNeed `json:"plan_needed_by"`
 	Children     []struct {
@@ -47,10 +46,6 @@ type servedIssuePlanNeeds struct {
 	} `json:"blocker_evidence"`
 }
 
-// storedQualifiedNeed makes a target and a waiter whose selected task-form plan holds a qualified
-// need: its task work needs the target's task work. It selects that plan while qualified-reference
-// creation is on, then turns creation off, as a build serving the fallback has it, so every read
-// after it reads a need this build could not have created.
 func storedQualifiedNeed(t *testing.T, tour *testserver.RouteTour) (waiter, target testserver.DependencyPlanIssue, need servedPlanNeed) {
 	t.Helper()
 	target = testserver.NewDependencyPlanIssue(t, tour, "work")
@@ -100,8 +95,6 @@ func planNeedDependents(evidence servedIssuePlanNeeds) []servedBlockerDependent 
 	})
 }
 
-// readPlanNeedsBody reads target as login as readPlanNeeds does, and answers the body as served
-// beside its decoding, so a check can find an issue key in any member of it.
 func readPlanNeedsBody(t *testing.T, tour *testserver.RouteTour, target, login string) (servedIssuePlanNeeds, string) {
 	t.Helper()
 	response := apitest.WantStatus(t, "GET "+target+" as "+login,
@@ -109,8 +102,6 @@ func readPlanNeedsBody(t *testing.T, tour *testserver.RouteTour, target, login s
 	return apitest.DecodeBody[servedIssuePlanNeeds](t, response), response.Body.String()
 }
 
-// namesIssue reports whether body names the issue key anywhere, alone or in a reference: the key
-// with no letter or digit before it and no digit after it, so TOUR3-1 is not found in TOUR3-10.
 func namesIssue(body, key string) bool {
 	return regexp.MustCompile(`(^|[^A-Za-z0-9])` + regexp.QuoteMeta(key) + `([^0-9]|$)`).MatchString(body)
 }
@@ -186,6 +177,36 @@ func TestHistoricalIssueNamesItsCurrentPlanNeedsAsAbsent(t *testing.T) {
 	}
 }
 
+func TestIssueReadsLeaveOutABlockedIssueTheReaderCannotSee(t *testing.T) {
+	t.Parallel()
+	tour := testserver.NewRouteTour(t)
+	blocker, visible, hidden := testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work"), testserver.NewDependencyPlanIssue(t, tour, "work")
+	for _, waiter := range []testserver.DependencyPlanIssue{visible, hidden} {
+		apitest.WantStatus(t, "block "+waiter.Issue.Key, waiter.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+			map[string][]string{"blocked_by": {blocker.Issue.Key}}), http.StatusOK)
+	}
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden.Issue.Key))
+	v1, v2 := "/api/v1/issues/"+blocker.Issue.Key, "/api/v2/issues/"+blocker.Issue.Key
+	for _, path := range []string{v1, testserver.WithAsOf(t, v1, apitest.DatabaseCut(t, tour.Database)), v2 + "?include=blocks", v2 + "?include=blocker_evidence"} {
+		for login, want := range map[string][]string{"alice": {visible.Issue.Key, hidden.Issue.Key}, "bob": {visible.Issue.Key}} {
+			read, body := readPlanNeedsBody(t, tour, path, login)
+			got := read.Blocks
+			if read.BlockerEvidence != nil {
+				for _, dependent := range read.BlockerEvidence.Dependents {
+					got = append(got, dependent.Key)
+				}
+			}
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("GET %s as %s lists the waiting issues %v, want %v", path, login, got, want)
+			}
+			if login == "bob" && namesIssue(body, hidden.Issue.Key) {
+				t.Errorf("GET %s as bob, who cannot see %s, names it: %s", path, hidden.Issue.Key, body)
+			}
+		}
+	}
+}
+
 // A build that serves while qualified-reference creation is off still reads every stored qualified
 // plan need: each issue read that names issue links names the need beside them, on the waiter and on
 // the target, and hides it from a caller who cannot see the issue at its far end, as it hides that
@@ -256,9 +277,6 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			t.Fatalf("GET %s as bob, who cannot see %s: plan-need dependents %+v, want none", evidence, waiter.Issue.Key, hidden)
 		}
 	})
-	// The reads below withhold a stored plan need whose far-end issue the caller cannot see as a
-	// whole: no item, so no key, no reference and no count holds it, and no member of the answer
-	// names that issue. A caller who sees both issues gets every edge in full.
 	t.Run("hidden viewer gets no plan need (waiter side)", func(t *testing.T) {
 		waiter, target, _ := storedQualifiedNeed(t, tour)
 		hidden := target.Issue.Key
@@ -370,6 +388,37 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		}
 		if !namesIssue(body, waiter.Issue.Key) {
 			t.Fatalf("GET %s as alice, who sees %s, does not name it: %s", path, waiter.Issue.Key, body)
+		}
+	})
+	t.Run("the reverse reads keep a visible direct issue need", func(t *testing.T) {
+		waiter, target, original := storedQualifiedNeed(t, tour)
+		reference := "dispatch://" + target.Issue.Key
+		restore := pmdoc.CreateStagedForTest()
+		t.Cleanup(restore)
+		apitest.WantStatus(t, "select the waiter's plan with a direct issue need", tour.Serve(waiter.Selection(t, uuid.NewString(), 3,
+			apitest.GraphTask("work", reference))), http.StatusOK)
+		restore()
+		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(waiter.Issue.Key))
+		v1 := "/api/v1/issues/" + target.Issue.Key
+		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include="
+		want := servedPlanNeed{Issue: waiter.Issue.Key, Task: original.Task, Reference: reference}
+		for _, path := range []string{v1, v2 + "blocks"} {
+			wantPlanNeeds(t, "authorized reverse read "+path, readPlanNeeds(t, tour, path, "alice").PlanNeededBy, want)
+			hidden, body := readPlanNeedsBody(t, tour, path, "bob")
+			wantPlanNeeds(t, "limited reverse read "+path, hidden.PlanNeededBy)
+			if namesIssue(body, waiter.Issue.Key) {
+				t.Errorf("GET %s as bob names the private waiter %s: %s", path, waiter.Issue.Key, body)
+			}
+		}
+		path := v2 + "blocker_evidence"
+		visible := planNeedDependents(readPlanNeeds(t, tour, path, "alice"))
+		if len(visible) != 1 || visible[0].Key != want.Issue || visible[0].Task != want.Task ||
+			visible[0].Reference != want.Reference || visible[0].LinkedAt == "" {
+			t.Fatalf("GET %s as alice: dependents = %+v, want %+v with linked_at", path, visible, want)
+		}
+		hidden, body := readPlanNeedsBody(t, tour, path, "bob")
+		if hidden.BlockerEvidence == nil || len(hidden.BlockerEvidence.Dependents) != 0 || namesIssue(body, waiter.Issue.Key) {
+			t.Errorf("GET %s as bob exposed the private waiter or lost blocker evidence: %s", path, body)
 		}
 	})
 }

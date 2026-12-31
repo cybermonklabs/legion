@@ -157,8 +157,10 @@ func (r *repairRewriteRow) race(t *testing.T, ctx context.Context, caller string
 		_, state := r.a.harness.sessions.Lookup(r.s.id)
 		return state == session.Gone
 	})
+	awaitRegistrationMemory(t, r.a, 0, "the session's entry was deleted")
 	r.register(t, r.s, "A's registration between B's record read and its consumer delete", wantFullPath)
 	awaitPulled(t, r.a.consumers, []string{r.s.id})
+	r.register(t, r.s, "A's next heartbeat, which finds the consumer there again", wantFullPath)
 	if between {
 		r.releasePull = r.holdBetweenPulls(t, r.s)
 	}

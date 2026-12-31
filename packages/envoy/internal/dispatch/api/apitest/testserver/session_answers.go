@@ -13,9 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,7 +32,7 @@ type AnswersFixture struct {
 	Served    *api.ServerForTest
 	Issue     string
 	title     string
-	admission *bus.Client
+	admission *envoybustest.Client
 }
 
 func NewAnswersFixture(t *testing.T) *AnswersFixture {
@@ -306,7 +307,7 @@ func (f *AnswersFixture) ListInBoth(t *testing.T, session string) displaymodel.S
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s answers on /api/v2: status=%d body=%s", session, response.Code, response.Body.String())
 	}
-	paged := apitest.DecodeBody[api.SessionAnswersV2ForTest](t, response)
+	paged := apitest.DecodeBody[conversations.SessionAnswersV2ForTest](t, response)
 	v1Items, err := json.Marshal(listed.Items)
 	if err != nil {
 		t.Fatalf("encode %s's /api/v1 items: %v", session, err)

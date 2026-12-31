@@ -16,7 +16,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { stoppedNote } from "../writes/useKeyedWrite";
 import { chipOfLostAction } from "./approval-chip-box";
 import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
-import type { IssueAction } from "./IssueActionsMenu";
+import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
 import { IssuePropertiesRow } from "./IssuePropertiesRow";
@@ -29,8 +29,7 @@ import { useIssuePalette } from "./useIssuePalette";
 
 const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   chipOfLostAction,
-  ({ root }) =>
-    root.querySelector<HTMLElement>(`button[aria-label="${CONTROL_LABELS.issue_actions}"]`),
+  ({ root }) => root.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON),
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
 
@@ -69,11 +68,7 @@ export function IssueHeader({
     {
       disabled: writes.pin.isPending,
       id: "pin",
-      pressed: state.pinned,
-      run: () =>
-        writes.pinGuard.guard(() =>
-          writes.pin.mutate({ issueKey: issue.key, pinned: !state.pinned })
-        ),
+      run: writes.togglePin,
       text: state.pinned ? CONTROL_LABELS.unpin_issue : CONTROL_LABELS.pin_issue,
     },
     isClosed
@@ -93,8 +88,9 @@ export function IssueHeader({
           text: pendingStatus === "done" ? ANSWER_LINES.saving_close : CONTROL_LABELS.close_issue,
         },
     {
-      disabled: isClosed,
       id: "parent",
+      opensField: true,
+      refused: isClosed ? STATE_LINES.closed : undefined,
       run: () => onOpenField("parent"),
       text: issue.parent === null ? CONTROL_LABELS.set_parent : CONTROL_LABELS.edit_parent,
     },
@@ -115,7 +111,8 @@ export function IssueHeader({
     >
       {}
       <div
-        className={`z-20 flex min-w-0 flex-col px-3.5 pt-2 pb-0.5 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-7 min-[761px]:pt-[7px] min-[761px]:pb-px ${pagePaperBg} ${pageInkText} ${
+        // biome-ignore lint/plugin/literal-style: the title's line and shade lie over the head of the Spec view, which sticks under it on the design's layer for a bar of the page (15)
+        className={`z-20 flex min-w-0 flex-col px-3 pt-2 pb-1 min-[761px]:sticky min-[761px]:top-0 min-[761px]:px-6 min-[761px]:pb-0 ${pagePaperBg} ${pageInkText} ${
           condensed
             ? "shadow-[0_1px_0_var(--color-page-line),0_6px_14px_var(--color-header-shadow)]"
             : scrolled
@@ -155,7 +152,7 @@ export function IssueHeader({
         writes={writes}
       />
       {}
-      <div className="flex min-w-0 flex-col gap-1 px-3.5 empty:hidden min-[761px]:px-7">
+      <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>
             {pendingStatus === "done"

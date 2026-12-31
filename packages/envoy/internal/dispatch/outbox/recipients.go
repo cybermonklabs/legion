@@ -179,12 +179,12 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 	var childProject string
 	switch event.Type {
 	case "comment.created", "comment.edited", "comment.deleted":
-		if payloadString(event.Payload, "ask_id") != "" {
+		if comment, _ := commentOf(event); textOf(comment.AskID) != "" {
 			return nil
 		}
 	case "artifact.human_edited":
 	case contracts.DispatchChildStatus, contracts.DispatchChildAdded, contracts.DispatchChildRemoved:
-		childProject, _ = contracts.IssueProject(payloadString(event.Payload, contracts.DispatchChildKeyField))
+		childProject, _ = contracts.IssueProject(model.StoredPayloadString(event.Payload, contracts.DispatchChildKeyField))
 	default:
 		return nil
 	}
@@ -231,7 +231,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 		return nil
 	case route.scopePending:
 		d.awaitingArchitect = architectScopePending
-		subject := contracts.LegacyAgentSubject(route.session)
+		subject := d.sessionSubject(route.session)
 		d.list = slices.DeleteFunc(d.list, func(dest destination) bool { return dest.subject == subject })
 	case item.architectCustodyUnavailable:
 		d.awaitingArchitect = architectCustodyPending
@@ -297,7 +297,10 @@ func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query str
 
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
 	kind := event.Type
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted") {
+	if kind == model.NodeChangedEventType {
+		return event.Notify && event.IssueKey != nil
+	}
+	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted" && !asksAgents(event)) {
 		return false
 	}
 	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
@@ -307,13 +310,24 @@ func takesClaimantRoute(event model.Event, claimant string) bool {
 	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant == "" {
 		return false
 	}
+	if event.Type == model.NodeChangedEventType {
+		return event.Notify
+	}
 	switch event.Type {
 	case "ask.answered", "ask.handed_back", "ask.resolved",
 		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
 		"message.created", "message.answered", "message.edited", "message.deleted":
 		return true
 	}
-	return false
+	return asksAgents(event)
+}
+
+func asksAgents(event model.Event) bool {
+	if event.Type != model.AskOpened.Type() || event.Actor.Kind != "user" {
+		return false
+	}
+	opened, err := model.AskOpened.Payload(event)
+	return err == nil && opened.Under != "" && textOf(opened.AskedOf) == ""
 }
 
 type recipientFilter struct {

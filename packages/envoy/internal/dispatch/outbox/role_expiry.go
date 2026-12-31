@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -19,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -33,8 +33,6 @@ const (
 	expiryCarried     = "carried"
 	expiryUndelivered = "undelivered"
 )
-
-var RoleCopyExpiryOutcomes = []string{expiryKept, expiryForwarded, expirySkipped, expiryCarried, expiryUndelivered}
 
 func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed bool) {
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
@@ -115,21 +113,31 @@ type holderWrite struct {
 	commitComment model.CommitComment
 }
 
-func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(pgx.Tx) (holderWrite, error)) error {
+func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
+	if deps.Undelivered == nil {
+		return inHolderTransactionUnderSchema(ctx, deps, instance, write)
+	}
+	return deps.Undelivered.UnderSchema(ctx, func(ctx context.Context) error {
+		return inHolderTransactionUnderSchema(ctx, deps, instance, write)
+	})
+}
+
+func inHolderTransactionUnderSchema(ctx context.Context, deps Deps, instance uuid.UUID, write func(context.Context, pgx.Tx) (holderWrite, error)) error {
 	tx, err := deps.Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if deps.Undelivered != nil {
+		tx = deps.Undelivered.Fence(ctx, tx)
+	}
 	if mine, err := holdsPublisherHold(ctx, tx, instance); err != nil {
 		return err
 	} else if !mine {
 		return errNotTheHolder
 	}
-	if deps.holdRead != nil {
-		deps.holdRead()
-	}
-	written, err := write(tx)
+	deps.runAfterHoldRead()
+	written, err := write(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -139,9 +147,7 @@ func inHolderTransaction(ctx context.Context, deps Deps, instance uuid.UUID, wri
 		} else if !mine {
 			return errNotTheHolder
 		}
-		if deps.holdLocked != nil {
-			deps.holdLocked()
-		}
+		deps.runAfterHoldLocked()
 		return nil
 	}
 	if written.commitComment != nil {
@@ -178,7 +184,7 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, end undeliveredC
 			"event_id", end.eventID, "role", end.role, "keeps", end.keeps, "reason", end.known.Why)
 		return nil, nil
 	}
-	return deps.QueueUndelivered(ctx, tx, rolesend.End{Role: end.role, Known: end.known, EventID: end.eventID, FirstKept: firstKept})
+	return deps.Undelivered.Queue(ctx, tx, rolesend.End{Role: end.role, Known: end.known, EventID: end.eventID, FirstKept: firstKept})
 }
 
 type expiredCopy struct {
@@ -464,7 +470,7 @@ type cannotKeep struct {
 }
 
 func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *batchEvent, forward *roleForward, taken bool, err error) {
-	read, err := readEvents(ctx, deps.Store.Pool, []int64{held.eventID})
+	read, err := readEvents(ctx, deps, []int64{held.eventID})
 	if err != nil || len(read) == 0 {
 		return nil, nil, false, err
 	}
@@ -472,7 +478,12 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	if event.item, err = envelope(event.event, event.slug, nil); err != nil {
 		return nil, nil, false, err
 	}
-	event.item.Topic = contracts.RoleTopicPrefix + held.role
+	var notices placedNotices
+	if err := notices.add(event); err != nil {
+		return nil, nil, false, err
+	}
+	notices.hideOrigins(ctx, deps)
+	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
 	event.item = classifyOutboxRoleCopy(event.item, event.event, held.role)
 	resolution, resolveErr := resolveRole(ctx, deps, held.role)
@@ -480,7 +491,7 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 	if held.deferredForOrdinaryHolder && !resolved.live() {
 		deps.RoleSender = nil
 	}
-	forward = eventRoleForward(deps, event.event, held.role, event.item, resolved)
+	forward = eventRoleForward(deps, event, held.role, resolved)
 	holder := ""
 	if forward.service != nil {
 		holder = forward.holder
@@ -496,7 +507,8 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy) (event *ba
 		return nil, nil, false, err
 	}
 	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, payloadString(event.event.Payload, "id"), held.eventID, held.role, holder, targets)
+		comment, _ := commentOf(event.event)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets)
 	}
 	return event, forward, taken, err
 }
@@ -656,7 +668,7 @@ func recordExpiryBatch(ctx context.Context, deps Deps, instance uuid.UUID, recor
 
 func recordCannotKeep(ctx context.Context, deps Deps, instance uuid.UUID, row cannotKeep) error {
 	held := row.held
-	return inHolderTransaction(ctx, deps, instance, func(tx pgx.Tx) (holderWrite, error) {
+	return inHolderTransaction(ctx, deps, instance, func(ctx context.Context, tx pgx.Tx) (holderWrite, error) {
 		if held.markedID != 0 {
 			return endMarkedRoleDelivery(ctx, deps, tx, row)
 		}
@@ -716,6 +728,6 @@ func endMarkedRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, row cannot
 	`, held.eventID, held.role, expiryUndelivered, held.markedID).Scan(&ended); err != nil || ended {
 		return holderWrite{}, err
 	}
-	commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{Role: held.role, Known: row.known, EventID: held.eventID, FirstKept: keptAt})
+	commit, err := deps.Undelivered.Queue(ctx, tx, rolesend.End{Role: held.role, Known: row.known, EventID: held.eventID, FirstKept: keptAt})
 	return holderWrite{commitComment: commit}, err
 }

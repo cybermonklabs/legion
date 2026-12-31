@@ -70,9 +70,21 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 			if err := json.Unmarshal(held[copied], &bodyCopy); err != nil {
 				t.Fatalf("decode the stored body copy: %v", err)
 			}
-			bodyCopy.Topic = stored.Topic
-			if !reflect.DeepEqual(bodyCopy, stored) {
-				t.Errorf("the body copy differs from the pull request's envelope beyond its subject:\n copy %+v\n own  %+v", bodyCopy, stored)
+			whole, err := githubbody.Project("pull_request", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			slim, err := githubbody.ProjectSlim("pull_request", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stored.GithubBody != slim || bodyCopy.GithubBody != whole || len(slim) >= len(whole) {
+				t.Errorf("the pull request's envelope carries %d bytes of body and its copy %d, want the cut body of %d and the whole projection of %d", len(stored.GithubBody), len(bodyCopy.GithubBody), len(slim), len(whole))
+			}
+			identity := bodyCopy
+			identity.Topic, identity.GithubBody = stored.Topic, stored.GithubBody
+			if !reflect.DeepEqual(identity, stored) {
+				t.Errorf("the body copy differs from the pull request's envelope beyond its subject and body:\n copy %+v\n own  %+v", bodyCopy, stored)
 			}
 			decode := func(envelope contracts.Envelope) githubbody.PullRequestEvent {
 				t.Helper()
@@ -86,19 +98,49 @@ func TestTheListenerPublishesBodiesOnlyWhenEnabled(t *testing.T) {
 				}
 				return event
 			}
-			original := stored
+			original := bodyCopy
 			original.GithubBody = string(body)
-			if got, want := decode(stored), decode(original); !reflect.DeepEqual(got, want) {
-				t.Errorf("stored pull request = %+v, want %+v", got, want)
+			if got, want := decode(bodyCopy), decode(original); !reflect.DeepEqual(got, want) {
+				t.Errorf("the body copy's pull request = %+v, want %+v", got, want)
 			}
-			var projected struct {
-				Repository map[string]json.RawMessage
+			for _, item := range []contracts.Envelope{stored, bodyCopy} {
+				var projected struct {
+					Repository map[string]json.RawMessage
+				}
+				if err := json.Unmarshal([]byte(item.GithubBody), &projected); err != nil {
+					t.Fatal(err)
+				}
+				if projected.Repository["url"] != nil {
+					t.Errorf("the projection on %s retains repository.url", item.Topic)
+				}
 			}
-			if err := json.Unmarshal([]byte(stored.GithubBody), &projected); err != nil {
+		})
+	}
+}
+
+func TestTheListenerPublishesRepositoryCacheNotificationsOnlyWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const own = "notifications.github.acme.widgets.push.branch.main"
+	push := []byte(`{"ref":"refs/heads/main","repository":{"full_name":"acme/widgets","id":541},"sender":{"login":"octocat","type":"User"}}`)
+	for _, row := range []struct {
+		name string
+		env  []string
+		want []string
+	}{
+		{name: "unset", want: []string{own}},
+		{name: "on", env: []string{"ENVOY_GITHUB_REPOSITORY_CACHE=on"}, want: []string{own, "notifications.github.repository_cache"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, uri := testnats.Start(t)
+			js, err := testnats.Connect(t, uri).JetStream(testnats.MaxWait(t))
+			if err != nil {
 				t.Fatal(err)
 			}
-			if projected.Repository["url"] != nil {
-				t.Error("the stored projection retains repository.url")
+			listener := startCILaneListener(t, uri, "github-repository-cache-"+row.name, true, ciLaneListenerEnv(row.env...)...)
+			requireDelivered(t, listener, "push", uuid.NewString(), push)
+			if got := githubLaneSubjects(t, js); !slices.Equal(got, row.want) {
+				t.Fatalf("%s holds GitHub's lane messages on %q, want %q", bus.Stream, got, row.want)
 			}
 		})
 	}
@@ -151,9 +193,9 @@ func TestOnlyASessionThatNamesTheBodySubjectReceivesTheBodyCopy(t *testing.T) {
 }
 
 // The listener sends a body copy whole only while its envelope fits the hub's max payload less
-// contracts.GithubBodyHeadroom, the room its headers and a session relay's frame take. Past that,
-// as for the delivery's own envelope, it sends the copy as the omitted marker and logs the copy's
-// omission, and the delivery is still answered.
+// contracts.GithubBodyHeadroom, the room its headers and a session relay's frame take. Past that it
+// sends the copy as the omitted marker and logs the copy's omission, the delivery's own envelope
+// keeps its cut body, and the delivery is still answered.
 func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 	t.Parallel()
 	const maxPayload = 64 << 10
@@ -169,8 +211,8 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 	listener := startCILaneListener(t, uri, "github-body-limit", true, ciLaneListenerEnv("ENVOY_GITHUB_BODIES=on")...)
 	recorded := recordedDelivery(t, "pull_request-opened")
 	const own, copied = "notifications.github.scrubbed-login-1.Hello-World.pr.2", "notifications.github.scrubbed-login-1.Hello-World.body"
-	// A label's name is kept by the projection and by no field of the capped payload, so each byte
-	// of it is one more byte of each envelope's github_body and nothing else.
+	// A label's name is kept by the copy's projection and by no field of the capped payload or of the
+	// cut body, so each byte of it is one more byte of the copy's github_body and nothing else.
 	deliver := func(t *testing.T, label int) (string, []byte, map[string]*natsgo.RawStreamMsg) {
 		t.Helper()
 		decoder := json.NewDecoder(bytes.NewReader(recorded))
@@ -234,25 +276,27 @@ func TestABodyCopyPastTheHubsLimitWithItsHeadersGoesAsTheMarker(t *testing.T) {
 					t.Fatalf("decode %s: %v", subject, err)
 				}
 			}
+			slim, err := githubbody.ProjectSlim("pull_request", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if items[0].GithubBody != slim || items[0].GithubBodyOmitted != nil {
+				t.Errorf("%s carries %d bytes of body and marker %+v, want the cut body of %d bytes", items[0].Topic, len(items[0].GithubBody), items[0].GithubBodyOmitted, len(slim))
+			}
+			bodyCopy := items[1]
 			if row.projected {
 				if len(stored[copied].Data) != row.data {
 					t.Fatalf("UNKNOWN: the copy holds %d bytes, not the %d the calibration aimed at", len(stored[copied].Data), row.data)
 				}
-				for _, item := range items {
-					if item.GithubBody == "" || item.GithubBodyOmitted != nil {
-						t.Errorf("%s carries %d bytes of body and marker %+v, want the projection", item.Topic, len(item.GithubBody), item.GithubBodyOmitted)
-					}
+				if whole, err := githubbody.Project("pull_request", body); err != nil || bodyCopy.GithubBody != whole || bodyCopy.GithubBodyOmitted != nil {
+					t.Errorf("%s carries %d bytes of body and marker %+v, want the whole projection (%v)", bodyCopy.Topic, len(bodyCopy.GithubBody), bodyCopy.GithubBodyOmitted, err)
 				}
-			} else {
-				for _, item := range items {
-					if marker := item.GithubBodyOmitted; item.GithubBody != "" || marker == nil || marker.BodyBytes != int64(len(body)) || marker.Delivery != delivery {
-						t.Errorf("%s carries %d bytes of body and marker %+v, want the marker of the %d-byte delivery %s", item.Topic, len(item.GithubBody), marker, len(body), delivery)
-					}
-				}
+			} else if marker := bodyCopy.GithubBodyOmitted; bodyCopy.GithubBody != "" || marker == nil || marker.BodyBytes != int64(len(body)) || marker.Delivery != delivery {
+				t.Errorf("%s carries %d bytes of body and marker %+v, want the marker of the %d-byte delivery %s", bodyCopy.Topic, len(bodyCopy.GithubBody), marker, len(body), delivery)
 			}
-			items[1].Topic = items[0].Topic
-			if !reflect.DeepEqual(items[1], items[0]) {
-				t.Errorf("the stored copy differs from the delivery's envelope beyond its subject:\n copy %+v\n own  %+v", items[1], items[0])
+			bodyCopy.Topic, bodyCopy.GithubBody, bodyCopy.GithubBodyOmitted = items[0].Topic, items[0].GithubBody, items[0].GithubBodyOmitted
+			if !reflect.DeepEqual(bodyCopy, items[0]) {
+				t.Errorf("the stored copy differs from the delivery's envelope beyond its subject and body:\n copy %+v\n own  %+v", items[1], items[0])
 			}
 			if lines, want := omittedLines(delivery), map[bool]int{true: 0, false: 1}[row.projected]; lines != want {
 				t.Errorf("the listener logged %d lines of the copy's omission, want %d\n%s", lines, want, listener.Output.String())

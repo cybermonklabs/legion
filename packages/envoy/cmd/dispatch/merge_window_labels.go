@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -22,14 +23,18 @@ type mergeWindowLabels struct {
 func newMergeWindowLabels(ctx context.Context, broker *brokertokens.Client, app *auth.AppConfig, apiBase string, gated []string, options ...githubapp.Option) (mergewindow.LabelWrites, error) {
 	if broker == nil {
 		if len(gated) > 0 {
-			return nil, errors.New("DISPATCH_MERGE_WINDOW_CI_GATE names repositories, and no secrets broker is set (DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE): the label is written through its GITHUB_MERGE_WINDOW_LABEL profile")
+			return nil, errors.New("DISPATCH_MERGE_WINDOW_CI_GATE names repositories, and no secrets broker is set (DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE, DISPATCH_BROKER_SERVICE_ACCOUNT): the label is written through its GITHUB_MERGE_WINDOW_LABEL profile")
 		}
 		return nil, nil
 	}
 	if len(gated) > 0 {
-		if failed := broker.Probe(ctx, apiBase, gated, []string{brokertokens.GITHUB_MERGE_WINDOW_LABEL}); len(failed) > 0 {
+		err := askProfile(ctx, broker, apiBase, gated, brokertokens.GITHUB_MERGE_WINDOW_LABEL, true, slog.Default())
+		if errors.Is(err, errStartStopped) {
+			return nil, err
+		}
+		if err != nil {
 			return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_CI_GATE: the broker's %s profile does not serve the gated repositories: %w",
-				brokertokens.GITHUB_MERGE_WINDOW_LABEL, failed[brokertokens.GITHUB_MERGE_WINDOW_LABEL])
+				brokertokens.GITHUB_MERGE_WINDOW_LABEL, err)
 		}
 	}
 	gitHub, err := githubapp.New(app, apiBase, append(slices.Clip(options), githubapp.WithHTTPClient(broker.HTTPClient()))...)

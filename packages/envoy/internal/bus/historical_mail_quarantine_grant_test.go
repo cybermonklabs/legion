@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -35,7 +36,7 @@ func TestHistoricalMailQuarantineReadsTheMailboxUnderTheDispatchGrant(t *testing
 	t.Parallel()
 	ctx := t.Context()
 	seed, public := testnats.User(t)
-	dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch("host-1"), natsgrant.FamilyGrantListener)
+	dispatch := natsgrant.FamilyDeny(natsgrant.Dispatch("host-1", natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: dispatch.Publish, Deny: dispatch.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: dispatch.Subscribe, Deny: dispatch.SubscribeDeny},

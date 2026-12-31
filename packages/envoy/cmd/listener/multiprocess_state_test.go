@@ -140,6 +140,21 @@ func (p *mpPublisher) stored(t *testing.T, bucket, key string) map[string]any {
 	return value
 }
 
+func (p *mpPublisher) store(t *testing.T, bucket, key string, value any) {
+	t.Helper()
+	kv, err := p.client.JS().KeyValue(bucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", bucket, err)
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode %s's %s: %v", bucket, key, err)
+	}
+	if _, err := kv.Put(key, data); err != nil {
+		t.Fatalf("write %s to %s: %v", key, bucket, err)
+	}
+}
+
 // pauseWatches stops bucket's deliveries to the watches that stand on it, so each pod's copy keeps
 // the rows it holds until that pod reads the bucket or writes it itself.
 func (p *mpPublisher) pauseWatches(t *testing.T, bucket string) {

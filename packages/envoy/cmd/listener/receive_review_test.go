@@ -119,7 +119,7 @@ func TestAnUnboundReceivableReadMakesARetryWaitForANewOldBuildBinding(t *testing
 	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: rig.consumer, DeliverSubject: subject, FilterSubject: consumerFilterAll,
 		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, MaxAckPending: consumerMaxAckPending,
-		MaxDeliver: durableMaxDeliver, InactiveThreshold: consumerInactiveThreshold,
+		MaxDeliver: -1, InactiveThreshold: consumerInactiveThreshold,
 	}); err != nil {
 		t.Fatalf("create the old build's durable: %v", err)
 	}

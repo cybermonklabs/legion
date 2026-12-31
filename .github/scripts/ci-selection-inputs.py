@@ -8,10 +8,11 @@ Usage:
 shared prints each path changed between BASE and HEAD that shapes how every test builds or runs
 while no target declares it, so a change to it must select every target: any *.bazelrc and the
 files .bazelrc imports, .bazelversion, tools/bazel, WORKSPACE files, REPO.bazel, module includes,
-MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and
-the files their steps read outside Bazel: the setup-bazel action, the CI tool pins' reader, the
-platform identity, the isolated test Docker, the staged change base, the selector helpers and the
-division of main's selection into parts. The CI tool pins count where a row that those steps fetch,
+MODULE.bazel.lock, go.work (the Go SDK version), the workflows that run the tests and the scripts
+their steps run in place of a run: block (.github/scripts/ci-steps), and the files their steps read
+outside Bazel: the setup-bazel action, the CI tool pins' reader, the platform identity, the isolated
+test Docker, the staged change base, the selector helpers and the division of main's selection into
+parts. The CI tool pins count where a row that those steps fetch,
 or a key beside the row lists, differs: Bazel-diff follows the file itself to every target that
 holds it or uses a tool that a repository rule fetches by it.
 MODULE.bazel counts where a statement changes that Bazel-diff cannot follow (module_shared):
@@ -57,16 +58,18 @@ SHARED_FILES = {
     '.github/workflows/ci-full.yaml',
     '.github/workflows/main-cache.yaml',
     CI_TOOLS,
+    '.github/scripts/build-service.sh',
     '.github/scripts/ci-build-and-test.sh',
     '.github/scripts/ci-disk-floor.py',
     '.github/scripts/ci-selection-inputs.py',
     CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',
+    '.github/scripts/ci-larger-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',
     'bazel/stage-change-base.py',
 }
-SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
+SHARED_DIRECTORIES = ('.github/actions/setup-bazel/', '.github/scripts/ci-steps/')
 # Statements of MODULE.bazel and its includes that a change selects every target by: the module,
 # its dependencies and their overrides, toolchain and platform registration, and includes.
 MODULE_SHARED_CALLS = {

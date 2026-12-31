@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -61,7 +62,7 @@ func (c maintenanceTickClock) WithDeadline(ctx context.Context, at time.Time) (c
 
 func TestAMaintenancePassStartsNoSweepStatementAfterItsCutoff(t *testing.T) {
 	t.Parallel()
-	for _, after := range []string{"delete from request_keys", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
+	for _, after := range []string{"delete from request_keys", "delete from request_invocation_steps", "delete from request_invocations", "delete from dpop_proofs", "from going_requests r", "delete from going_requests"} {
 		t.Run(after, func(t *testing.T) {
 			t.Parallel()
 			_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -109,6 +110,9 @@ func TestEachSweepDeletesAtMostOneThousandRowsAStatement(t *testing.T) {
 		{"request_keys", apitest.SeedExpiredSweepKeys},
 		{"dpop_proofs", `insert into dpop_proofs
 			select n::text, 'https://dispatch.test/', now() - interval '1 hour' from generate_series(1, $1) n`},
+		{"request_invocations", `insert into request_invocations (login, invocation_id, generation, digest, created_at)
+			select 'alice', 'call-' || n, gen_random_uuid(), repeat('a', 64), now() - interval '25 hours' from generate_series(1, $1) n`},
+		{"request_invocation_steps", apitest.SeedExpiredInvocationSteps},
 	} {
 		t.Run(test.table, func(t *testing.T) {
 			t.Parallel()
@@ -157,7 +161,7 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 	t.Parallel()
 	_, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.SweepRig{T: t, Database: database}
-	const backlog = api.GoingGoneBatchForTest + 50
+	const backlog = going.GoingGoneBatchForTest + 50
 	rig.Exec(seedGoingRunsPastTheHour, backlog)
 	var batches []int64
 	trace := &apitest.SweepQueryTrace{
@@ -167,15 +171,15 @@ func TestTheGoingSweepRemovesOneRunAStatementAndAtMostABatchAPass(t *testing.T) 
 		},
 	}
 	api.MaintenancePassForTest(context.Background(), storetest.Traced(t, database.Pool, trace, nil))
-	if len(batches) != api.GoingGoneBatchForTest {
-		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), api.GoingGoneBatchForTest)
+	if len(batches) != going.GoingGoneBatchForTest {
+		t.Errorf("the pass ran %d deletes of going_requests, want %d, one a run of its batch", len(batches), going.GoingGoneBatchForTest)
 	}
 	for index, rows := range batches {
 		if rows != 1 {
 			t.Errorf("delete %d of going_requests removed %d rows, want the 1 of its run", index+1, rows)
 		}
 	}
-	if left := rig.Count("select count(*) from going_requests"); left != backlog-api.GoingGoneBatchForTest {
-		t.Errorf("runs left after one pass: %d, want %d", left, backlog-api.GoingGoneBatchForTest)
+	if left := rig.Count("select count(*) from going_requests"); left != backlog-going.GoingGoneBatchForTest {
+		t.Errorf("runs left after one pass: %d, want %d", left, backlog-going.GoingGoneBatchForTest)
 	}
 }

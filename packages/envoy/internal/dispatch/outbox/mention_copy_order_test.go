@@ -3,7 +3,6 @@ package outbox
 import (
 	"context"
 	"fmt"
-	"maps"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -31,7 +30,7 @@ func earlierEventAndComment(t *testing.T, database *store.Store, broker *events.
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	earlier = appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0101", IssueKey: new("T-1"), Body: "earlier"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0101", IssueKey: new("T-1"), Body: "earlier"}},
 	})
 	commentID = seedComment(t, database, "T-1", alice, "@s1 look", nil)
 	comment = appendEvent(t, database, broker, model.Event{
@@ -130,9 +129,9 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 				broker := events.NewBroker()
 				of, lastSeq := owner.seed(t, database)
 				earlier, comment := of, of
-				earlier.Type, earlier.Actor, earlier.Payload = "message.created", alice, map[string]any{"body": "earlier"}
+				earlier.Type, earlier.Actor, earlier.Payload = "message.created", alice, model.MessageEventPayload{Message: model.Message{Body: "earlier"}}
 				earlier = appendEvent(t, database, broker, earlier)
-				comment.Type, comment.Actor, comment.Payload = "comment.created", alice, map[string]any{"body": "@s1 look"}
+				comment.Type, comment.Actor, comment.Payload = "comment.created", alice, model.CommentEventPayload{Comment: model.Comment{Body: "@s1 look"}}
 				comment = appendEvent(t, database, broker, comment)
 				if _, err := database.Pool.Exec(ctx, `
 					update events set owed_keys = '{}', owed_seq = (`+lastSeq+`) - $2 where id = $1
@@ -142,7 +141,7 @@ func TestTheCopyRuleReadsTheNewestEventOfADocumentOrAProject(t *testing.T) {
 				if row.reported {
 					report := of
 					report.Type, report.Actor = "subscription.removed", model.Actor{Kind: "session", ID: "s9"}
-					report.Payload = map[string]any{"session_id": "s9", "reported": true, "request_event_id": 1}
+					report.Payload = model.SubscriptionRemovedEventPayload{SessionID: "s9", Reported: true, RequestEventID: 1}
 					appendEvent(t, database, broker, report)
 				}
 				by, err := copyrule.Holder(ctx, database.Pool, comment.ID, contracts.LegacyAgentSubject("s1"), nil)
@@ -168,11 +167,10 @@ func seedProject(t *testing.T, database *store.Store) {
 func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testing.T) {
 	t.Parallel()
 	session := model.Actor{Kind: "session", ID: "s9"}
-	subscription := func(more map[string]any) map[string]any {
-		payload := map[string]any{"session_id": "s9", "by": session, "topics": []string{"notifications.dispatch.issue.T-1.>"}}
-		maps.Copy(payload, more)
-		return payload
-	}
+	request := model.SubscriptionRemovedEventPayload{SessionID: "s9", By: session, Topics: []string{"notifications.dispatch.issue.T-1.>"}}
+	pending, report := request, request
+	pending.Pending = true
+	report.Reported, report.RequestEventID = true, 1
 	for _, tc := range []struct {
 		name      string
 		newest    model.Event
@@ -180,10 +178,10 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 		holds     bool
 	}{
 		{name: "a pending subscription command", newest: model.Event{
-			Type: "subscription.remove_requested", Actor: session, Payload: subscription(map[string]any{"pending": true}),
+			Type: "subscription.remove_requested", Actor: session, Payload: pending,
 		}},
 		{name: "a program's report", newest: model.Event{
-			Type: "subscription.removed", Actor: session, Payload: subscription(map[string]any{"reported": true, "request_event_id": 1}),
+			Type: "subscription.removed", Actor: session, Payload: report,
 		}},
 		{name: "a message's withdrawal", newest: model.Event{
 			Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.MessageWithdrawnEventPayload{
@@ -191,10 +189,10 @@ func TestAPendingSubscriptionCommandLeavesAnEarlierEventsRecordCurrent(t *testin
 			},
 		}},
 		{name: "control: the same event, not pending", holds: true, newest: model.Event{
-			Type: "subscription.remove_requested", Actor: session, Payload: subscription(nil),
+			Type: "subscription.remove_requested", Actor: session, Payload: request,
 		}},
 		{name: "control: the same event, published by the outbox", published: true, holds: true, newest: model.Event{
-			Type: "subscription.remove_requested", Actor: session, Payload: subscription(nil),
+			Type: "subscription.remove_requested", Actor: session, Payload: request,
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
