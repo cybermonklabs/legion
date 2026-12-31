@@ -122,6 +122,9 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 	case hasOpenWait(snapshot, token, row, n.now()):
 		return false, nil
 	}
+	if n.idle.ends != nil {
+		return false, nil
+	}
 	first, err := n.idle.ends.AskedForReport(ctx, row.TaskLaunch, rest.end.Turn, func() error {
 		if !n.stands(token, rest.state) {
 			return errNoLongerIdle
