@@ -72,6 +72,9 @@ func TestCompactionIsATurnThatTheProgramConfirms(t *testing.T) {
 		if len(states) != 2 || states[0].Turn == "" || states[1].Turn != "" || r.daemon.ends()[0].Turn != states[0].Turn {
 			t.Fatalf("the daemon got the states %+v, want the start and the end of the compaction's turn", states)
 		}
+		if states[1].Ended != "" {
+			t.Errorf("the launcher names the compaction %s as the last turn that ended, want none", states[1].Ended)
+		}
 	})
 }
 
