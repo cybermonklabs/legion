@@ -22,5 +22,5 @@ Prove such a test with the horizon held:
 hold an event write of the test's own database open with `HoldEventWrite` (`packages/envoy/internal/dispatch/api/apitest/event_horizon_helpers.go`), and call the `release` it returns on a timer longer than `ReferencesSinceWait`.
 `HoldEventWrite` ends the hold only on that release, at the test's first failure or at its end, never on a clock of its own.
 A transaction in another database, such as a `psql` loop that runs `select pg_current_xact_id(), pg_sleep(2)`, holds nothing, so it proves nothing.
-The re-read (`AwaitHorizonRead`) waits out a hold past `referencesSinceWait` that the timer releases;
+The re-read (`AwaitHorizonRead`) waits out a hold past `ReferencesSinceWait` that the timer releases;
 a hold the release does not end holds the re-read until the shared wait's give-up, whose failure names the holder.

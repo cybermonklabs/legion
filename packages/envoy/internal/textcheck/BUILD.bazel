@@ -17,7 +17,7 @@ go_test(
         "private_project_repair_test.go",
     ],
     data = [
-        ":environment_read_sources",  # keep
+        ":dispatch_sources",  # keep
         ":outside_turn_sources",  # keep
         "//packages/envoy/cmd/envoy-probe/probe:go_files",  # keep
         "//packages/envoy/nativeclient:BUILD.bazel",  # keep
@@ -37,7 +37,7 @@ filegroup(
 
 # keep
 filegroup(
-    name = "environment_read_sources",
+    name = "dispatch_sources",
     srcs = [
         "//%s:go_files" % package
         for package, _ in PACKAGES
