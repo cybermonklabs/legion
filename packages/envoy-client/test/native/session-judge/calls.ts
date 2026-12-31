@@ -246,6 +246,7 @@ export function sentFacts(
           ? new Map(facts.refusing).set(key, {
               store: request.request.mailbox_id,
               seq: request.request.seq,
+              id: target,
             })
           : facts.refusing,
     },
