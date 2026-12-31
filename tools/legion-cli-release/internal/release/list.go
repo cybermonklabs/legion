@@ -31,9 +31,6 @@ type target struct{ OS, Arch string }
 
 func (t target) String() string { return t.OS + "/" + t.Arch }
 func (t target) cpu() string {
-	if t.Arch == "amd64" {
-		return "x64"
-	}
 	return t.Arch
 }
 func (t target) platform() string { return t.OS + "-" + t.cpu() }

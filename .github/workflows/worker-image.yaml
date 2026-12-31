@@ -213,7 +213,7 @@ jobs:
           notes="$RUNNER_TEMP/notes/legion-cli-notes/release-notes.md"
           echo >> "$notes"
           jq -erj 'strings | select(length > 0)' <<< "$LEGION_CLI_NOTES" >> "$notes"
-          packages=$(jq -er '.legion_cli.npm[]' "$GITHUB_WORKSPACE/.github/release-version-args.json")
+          packages=$(jq -er '.legion_cli.npm[1:][]' "$GITHUB_WORKSPACE/.github/release-version-args.json")
           while IFS= read -r package; do
             archive=${package#@}
             "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" "$package" "$LEGION_CLI" "${archive//\//-}-$LEGION_CLI.tgz"
