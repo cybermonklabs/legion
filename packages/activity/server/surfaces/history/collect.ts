@@ -415,8 +415,21 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       if (cached?.checkRuns) cachedRuns.set(id, cached.checkRuns);
     }
   }
+  let readPulls = 0;
   const byOwner = new Map<string, string[]>();
   for (const id of toRead) {
+    // A link that names no pull request GitHub can be asked for is not read: it shows as not
+    // known with the reason, and the rest of the read goes on.
+    try {
+      splitPull(id);
+    } catch {
+      unknowns.push({
+        what: `Pull request ${id}`,
+        reason: "Not read: the link does not name a pull request GitHub can be asked for.",
+      });
+      readPulls += 1;
+      continue;
+    }
     const owner = id.split("/")[0] as string;
     byOwner.set(owner, [...(byOwner.get(owner) ?? []), id]);
   }
@@ -428,7 +441,6 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
       group: list.slice(index * batch, (index + 1) * batch),
     }))
   );
-  let readPulls = 0;
   await pool(groups, 4, async ({ owner, group }) => {
     const { query, aliases } = pullQuery(group);
     let answer: GitHubAnswer;

@@ -695,6 +695,44 @@ describe("readTree: pull requests", () => {
     for (const id of ids) expect(read.pulls.get(id)?.node?.state).toBe("OPEN");
   });
 
+  test("a link that names no pull request GitHub can be asked for is not known with the reason, and the rest is read", async () => {
+    const fine = "example-org/example-repo#12";
+    const actor = { kind: "user", id: "avery.lee@example.test" };
+    const records = world({
+      "EX-1": {
+        pulls: [fine],
+        events: [
+          { seq: 1, type: "issue.created", created_at: iso(0), actor, payload: {} },
+          {
+            seq: 2,
+            type: "issue.pull_request_attribution_changed",
+            created_at: iso(5),
+            actor,
+            payload: { repo: "example-org/example repo", number: 7, to: "EX-1", from: null },
+          },
+        ],
+      },
+    });
+    const github = fakeGitHub({ [fine]: pullOnGitHub("OPEN") });
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(records).get,
+      github: github.graphql,
+      rest: noRest,
+      cacheDir: cacheDir(),
+    });
+    expect(read.issues.get("EX-1")?.pulls.map((link) => link.id)).toContain(
+      "example-org/example repo#7"
+    );
+    expect(github.batches.flatMap((call) => call.ids)).toEqual([fine]);
+    expect(read.pulls.get(fine)?.node?.state).toBe("OPEN");
+    expect(read.unknowns).toEqual([
+      {
+        what: "Pull request example-org/example repo#7",
+        reason: "Not read: the link does not name a pull request GitHub can be asked for.",
+      },
+    ]);
+  });
+
   test("a pull request GitHub did not return is null with GitHub's words, never left out", async () => {
     const fine = "example-org/example-repo#12";
     const missing = "example-org/example-repo#13";
