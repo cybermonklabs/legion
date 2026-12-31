@@ -192,6 +192,8 @@ const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
 
+const GoingRowUntriedWordsForTest = goingRowUntriedWords
+
 func GoingRunSightHiddenForTest(v *goingRunSight) bool { return v.Hidden }
 
 func GoingRunSightListedForTest(v *goingRunSight) bool { return v.Listed }
@@ -258,7 +260,13 @@ const SourceSessionForTest = sourceSession
 
 var RunsMadeFromForTest = runsMadeFrom
 
-var WithoutWordsForTest = WithoutWords
+var GoingRowPartsForTest = goingRowParts
+
+const GoingPartShapeForTest = goingPartShape
+
+const GoingPartWordsForTest = goingPartWords
+
+const GoingPartPlacedForTest = goingPartPlaced
 
 func NewPlanBackendForTest(f PlanBackendFieldsForTest) *PlanBackend {
 	return &PlanBackend{Writer: f.Writer, Holders: f.Holders}

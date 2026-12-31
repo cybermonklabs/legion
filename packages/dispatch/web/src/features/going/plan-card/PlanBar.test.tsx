@@ -1276,6 +1276,36 @@ test("a document change gives its summary, and its lines out and in under Show t
   }
 });
 
+test("under a finished answer that asks nothing the box asks for a follow-up, and only a reply that asks something asks for an answer", async () => {
+  const bar = openBar();
+  const ended = async (run: string, text: string) => {
+    await give(bar, run, "reply", { text });
+    bar.runs.set(run, { ...runOf(bar, run), state: "done" });
+    await give(bar, run, "end", { offers: [], state: "done" });
+  };
+  try {
+    await startRun(bar, "close this");
+    await ended("run-1", "Two are open: DEMO-15 and DEMO-16.");
+    expect(box().placeholder).toBe("Follow up, or say what to change…");
+    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+  } finally {
+    bar.restore();
+  }
+  const asking = openBar();
+  try {
+    await startRun(asking, "close this");
+    await give(asking, "run-1", "reply", {
+      text: "Two match.\n\nWhich do you mean, **DEMO-15 or DEMO-16?** I close only one.",
+    });
+    asking.runs.set("run-1", { ...runOf(asking, "run-1"), state: "done" });
+    await give(asking, "run-1", "end", { offers: [], state: "done" });
+    expect(box().placeholder).toBe("Answer, or say what to change…");
+    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+  } finally {
+    asking.restore();
+  }
+});
+
 test("a question from the bar is said beside the drawn mark, and the box asks for the answer", async () => {
   const bar = openBar();
   try {
@@ -1299,6 +1329,50 @@ test("the search Filter leaves the box while a run is open", async () => {
     expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     await startRun(bar);
     expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a new issue's assignee has its label over it like Project and Parent, and says (default) when the words named nobody", async () => {
+  const bar = openBar();
+  const filed = (row: number, body: Record<string, unknown>) =>
+    planRow(row, {
+      after: {
+        assignee: "ana@example.com",
+        parent: "DEMO-1",
+        priority: 1,
+        title: `Child ${row + 1}`,
+      },
+      arguments: { body, method: "POST", path: "/api/v2/issues" },
+      before: null,
+      class: "create_plain",
+      fields: ["issue"],
+      issue: undefined,
+      item: "DEMO",
+    });
+  const line = (row: number) =>
+    planRowElement(row).querySelector<HTMLElement>("[data-plan-field-line]")?.textContent;
+  try {
+    await planSeen(
+      bar,
+      changePlan([
+        filed(0, { parent: "DEMO-1", priority: 1, project: "DEMO", title: "Child 1" }),
+        filed(1, {
+          assignee: "ana@example.com",
+          parent: "DEMO-1",
+          priority: 1,
+          project: "DEMO",
+          title: "Child 2",
+        }),
+      ])
+    );
+    expect(line(0)).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.com(default)Priority: P1"
+    );
+    expect(line(1)).toBe(
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneeana@example.comPriority: P1"
+    );
   } finally {
     bar.restore();
   }
@@ -1425,7 +1499,7 @@ test("a new issue's title stands on the baseline of its project and parent, and 
     expect(measure?.parentElement?.className.split(" ")).toContain("basis-full");
     const line = planRowElement(0).querySelector<HTMLElement>("[data-plan-field-line]");
     expect(line?.textContent).toBe(
-      "ProjectDEMOParentDEMO-1Footnotes in documentsPriority: P1Assignee: bo@example.com"
+      "ProjectDEMOParentDEMO-1Footnotes in documentsAssigneebo@example.comPriority: P1"
     );
     expect(
       line?.contains(

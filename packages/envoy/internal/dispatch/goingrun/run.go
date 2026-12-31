@@ -20,7 +20,8 @@ const (
 	AskShape = 1
 	// AutoReviewShape is the shape of a run in Auto-review: a plan of it can hold rows Auto-review
 	// approved beside rows that wait for the person, which a build that claims only AskShape runs
-	// would end as done, so only a build that knows Auto-review claims it.
+	// would end as done, so only a build that knows Auto-review claims it. It is below
+	// store.GoingRunShapeWithSources, since no server notes the sources of a run yet.
 	AutoReviewShape = 2
 )
 
@@ -51,18 +52,52 @@ var (
 	ErrNotEnded  = errors.New("the run has not ended")
 )
 
+// Repeated is the run of the same person, kind, words and page that was started within the last
+// `within`, "" for none. It holds the person's run lock through the caller's transaction, so a
+// second Enter on the same line finds the run the first Enter made.
+func Repeated(ctx context.Context, tx pgx.Tx, run NewRun, within time.Duration) (string, error) {
+	if run.Kind == "" {
+		return "", nil
+	}
+	if err := lockPersonRuns(ctx, tx, run.Login); err != nil {
+		return "", fmt.Errorf("lock the person's runs: %w", err)
+	}
+	var chip any
+	if run.Context != nil {
+		encoded, err := json.Marshal(run.Context)
+		if err != nil {
+			return "", err
+		}
+		chip = encoded
+	}
+	var id string
+	err := tx.QueryRow(ctx, `select id::text from going_runs
+		where author_login = $1 and kind = $2 and words = $3
+		  and context is not distinct from $4::jsonb
+		  and created_at > statement_timestamp() - make_interval(secs => $5)
+		order by created_at desc limit 1`, run.Login, run.Kind, run.Words, chip, within.Seconds()).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
 	return store.ExecLockWait(ctx, tx, personLock, login)
 }
 
-// Context is the page and optional item named on the command bar when the person asked, and the
-// agent session shown on it.
+// Context is what was on screen when the person asked: the page, its project and issue, the
+// blocks the selected text touches in document order with Block the first of them, the selected
+// text, the issues ticked in a list, and the agent session shown on it.
 type Context struct {
-	Path    string `json:"path"`
-	Project string `json:"project"`
-	Issue   string `json:"issue"`
-	Block   string `json:"block"`
-	Session string `json:"session,omitempty"`
+	Path      string   `json:"path"`
+	Project   string   `json:"project"`
+	Issue     string   `json:"issue"`
+	Block     string   `json:"block"`
+	Blocks    []string `json:"blocks,omitempty"`
+	Selection string   `json:"selection,omitempty"`
+	Issues    []string `json:"issues,omitempty"`
+	Session   string   `json:"session,omitempty"`
 }
 
 // Used is the whole of what a run has spent: the sum over every period of work on it, served as
@@ -267,4 +302,19 @@ func scanRun(row pgx.Row, extra ...any) (Run, error) {
 // Ended reports whether state can no longer change.
 func Ended(state string) bool {
 	return state == "done" || state == "stopped" || state == "failed"
+}
+
+// SettleLine records the line that a working run settled on, ask or do, under its live lease. A run
+// with no line takes either. A run that was asked as ask may go over to do. Any other line stays, and
+// SettleLine says false.
+func SettleLine(ctx context.Context, pool *store.Pool, id, token, line string) (bool, error) {
+	tag, err := pool.Exec(ctx, `
+		update going_runs set line = $3
+		where id = $1::uuid and lease_token = $2::uuid and state = 'working' and lease_ends_at > clock_timestamp()
+		  and (line is null or line = $3 or (line = 'ask' and $3 = 'do'))
+	`, id, token, line)
+	if err != nil {
+		return false, fmt.Errorf("settle the run's line: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
 }

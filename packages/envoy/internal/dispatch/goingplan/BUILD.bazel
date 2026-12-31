@@ -33,6 +33,7 @@ go_test(
         "argument_edges_test.go",
         "calls_test.go",
         "kept_test.go",
+        "named_test.go",
         "plan_test.go",
         "review_test.go",
         "translate_test.go",

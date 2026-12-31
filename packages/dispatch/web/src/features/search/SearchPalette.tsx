@@ -762,12 +762,14 @@ function PaletteDialog({
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const fixedLine = nextStep(searchText, named);
   const newIssue = useNewIssueOffer({
+    context: scope.context,
     listed: showHits
       ? results.flatMap((hit) =>
           hit.owner.kind === "issue" && hit.owner.key !== undefined ? [hit.owner.key] : []
         )
       : [],
-    offered: queryEnabled && !typedKey,
+    login,
+    offered: queryEnabled && !typedKey && canChange,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
       onClose();

@@ -88,6 +88,8 @@ type filler struct {
 	left      []string
 	each      string
 	eachOf    []string
+	found     map[string]*finding
+	shown     map[string]string
 }
 
 func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalogue, operation goingapi.Operation, request Request) (agentwire.PlanChange, string, error) {
@@ -108,8 +110,9 @@ func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalo
 }
 
 func (f *filler) fill() error {
+	f.byOps()
 	maps.Copy(f.body, f.operation.Picks)
-	fields := f.fields()
+	fields := f.fillable(f.fields())
 	slots := f.pathSlots()
 	for _, field := range fields {
 		if field.kind == fillRecord {
@@ -144,6 +147,9 @@ func (f *filler) fill() error {
 	if err := f.readRecords(slots); err != nil {
 		return err
 	}
+	if err := f.edit(); err != nil {
+		return err
+	}
 	var prose []field
 	for _, field := range fields {
 		if !touched(field) {
@@ -173,17 +179,6 @@ func (f *filler) leave(label string) error {
 		return nil
 	}
 	return f.writes.Note(f.ctx, label)
-}
-
-func (f *filler) says() string {
-	said := f.operation.Says()
-	if said == "" {
-		return "make this change"
-	}
-	if runes := []rune(said); len(runes) > 1 && unicode.IsLower(runes[1]) {
-		said = string(unicode.ToLower(runes[0])) + string(runes[1:])
-	}
-	return said
 }
 
 func (f field) key() string {
@@ -383,7 +378,7 @@ func (f *filler) pathSlots() []slot {
 			continue
 		}
 		name = strings.TrimSuffix(name, "}")
-		noun := pageNouns[segments[at-1]]
+		noun := cmp.Or(f.catalogue.Noun(f.operation.Pattern, name), f.operation.Words[name], pageNouns[segments[at-1]])
 		if noun == "" {
 			noun = f.followed(segments[at])
 		}
@@ -752,13 +747,13 @@ func (f *filler) readRecords(slots []slot) error {
 		switch {
 		case !s.wanted || f.settled(s):
 		case !s.required:
-			if err := f.leave("Left out: the " + memberWords(s.name) + " of “" + f.operation.Says() + "”, as I could not tell which " + s.noun); err != nil {
+			if err := f.leave("Left out: the " + s.noun + ", as I could not tell which one"); err != nil {
 				return err
 			}
 		case len(s.unfound) != 0:
 			return askError{question: Unfound(s.unfound[0])}
 		default:
-			return ask("Which %s is it for? I need its %s to %s.", s.noun, memberWords(s.name), f.says())
+			return askError{question: f.slotAsk(s)}
 		}
 	}
 	return nil
@@ -769,6 +764,19 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 	listed := map[string]slot{}
 	for _, s := range slots {
 		if s.member != members || !s.wanted || f.settled(s) || s.list == "" || len(s.unfound) != 0 {
+			continue
+		}
+		if lists := f.listsOf(s); len(lists) != 0 {
+			found, err := f.findListed(s, lists)
+			if err != nil {
+				return err
+			}
+			if f.settleListed(s, found) || len(found.entries) == 0 {
+				continue
+			}
+			s.options = found.options()
+			questions[s.id] = f.slotQuestion(s)
+			listed[s.id] = s
 			continue
 		}
 		options, err := f.records(s)
@@ -788,6 +796,9 @@ func (f *filler) listRecords(slots []slot, members bool) error {
 	}
 	for _, s := range listed {
 		f.settle(s, found)
+		if chosen, held := f.found[s.id].entryOf(f.path[s.name]); held && !s.member {
+			f.showAs(s.name, chosen.shown())
+		}
 	}
 	return nil
 }
@@ -924,9 +935,9 @@ func (f *filler) settleField(field field, found answers) error {
 		return nil
 	case fillOther:
 		if field.required {
-			return ask("I cannot fill the %s that “%s” takes yet. Make this change on its page.", memberWords(field.name), f.operation.Says())
+			return askError{question: cannotFill}
 		}
-		return f.leave("Left out: the " + memberWords(field.name) + " of “" + f.operation.Says() + "”, which I cannot fill yet")
+		return f.leave(f.leftOut(field))
 	}
 	answer := found[id]
 	if value, held := field.values[answer.Choice]; held && chosenLikelihood(answer) > likely {
@@ -936,10 +947,7 @@ func (f *filler) settleField(field field, found answers) error {
 	if !field.required {
 		return nil
 	}
-	if field.kind == fillChoice {
-		return ask("Which %s should it have: %s? I need it to %s.", memberWords(field.name), either(slices.Sorted(maps.Keys(field.options))), f.says())
-	}
-	return ask("What should its %s be? I need it to %s.", memberWords(field.name), f.says())
+	return askError{question: f.fieldAsk(field)}
 }
 
 func (f *filler) write(prose []field) error {
@@ -974,11 +982,11 @@ func (f *filler) write(prose []field) error {
 		words, _ := written[field.key()].(string)
 		if words = strings.TrimSpace(words); words != "" {
 			f.put(field, words)
-			wrote = append(wrote, "the "+memberWords(field.name))
+			wrote = append(wrote, "the "+cmp.Or(f.operation.Word(field.name), "words"))
 			continue
 		}
 		if field.required {
-			return ask("What should the %s say? I need it to %s.", memberWords(field.name), f.says())
+			return askError{question: f.fieldAsk(field)}
 		}
 	}
 	if len(wrote) == 0 {
@@ -1000,7 +1008,7 @@ func (f *filler) call() (goingapi.Call, error) {
 		call.Body = f.body
 	}
 	if _, _, err := f.catalogue.Resolve(call); err != nil {
-		return goingapi.Call{}, ask("I could not make “%s” from your words: %s. Say it in other words.", f.operation.Says(), err.Error())
+		return goingapi.Call{}, askError{question: cannotResolve}
 	}
 	return call, nil
 }
@@ -1021,15 +1029,23 @@ func (f *filler) change() (agentwire.PlanChange, string, error) {
 	if err != nil {
 		return agentwire.PlanChange{}, "", err
 	}
-	said := f.operation.Says()
+	return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: raw}, f.summary(), nil
+}
+
+func (f *filler) summary() string {
+	said := f.operation.Head()
 	var shown []string
 	for _, segment := range strings.Split(f.operation.Pattern, "/") {
 		if name, placeholder := strings.CutPrefix(segment, "{"); placeholder {
-			shown = append(shown, f.path[strings.TrimSuffix(name, "}")])
+			name = strings.TrimSuffix(name, "}")
+			shown = append(shown, f.shownOr(name, f.path[name]))
 		}
 	}
-	if len(shown) != 0 {
-		said += " (" + strings.Join(shown, ", ") + ")"
+	switch {
+	case len(shown) == 0:
+		return said
+	case f.operation.Row != "":
+		return said + " " + listed(shown)
 	}
-	return agentwire.PlanChange{Tool: agentwire.ToolDispatch, Arguments: raw}, said, nil
+	return said + " (" + strings.Join(shown, ", ") + ")"
 }

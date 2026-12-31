@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -56,25 +58,97 @@ func (s *Server) ServeGoingCall(ctx context.Context, caller ResolvedCaller, call
 	return s.sendGoingWrite(ctx, caller, call, header)
 }
 
-func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, apicode.Code, error) {
-	for {
-		answer, code, busy := s.ServeGoingCall(ctx, caller, call, key)
-		if busy == 0 {
-			return answer, code, nil
+const (
+	goingReversalRetries = 3
+	goingReversalKeys    = 256
+)
+
+// ServeGoingCallReversal sends a row's Undo through the canonical route, as ServeGoingCall sends
+// the row, and reports whether the route's refusal is one a later Undo can pass
+// (GoingRefusalPasses). Such a refusal wrote nothing, and a keyed route keeps it under its key, so
+// the Undo goes again under the next key: at once past a refusal the key replays, and after the
+// Retry-After the route answers, a few times, past one it answers now.
+func (s *Server) ServeGoingCallReversal(ctx context.Context, caller ResolvedCaller, call goingplan.Call, key string) (agentwire.CallAnswer, apicode.Code, bool, error) {
+	ctx = context.WithValue(ctx, goingCallKey{}, true)
+	retries := 0
+	for attempt := 0; attempt < goingReversalKeys; {
+		header := http.Header{}
+		if call.Keyed {
+			header.Set(contracts.IdempotencyKeyHeader, goingReversalKey(key, attempt))
 		}
-		if err := s.Clock().Sleep(ctx, busy); err != nil {
-			return answer, code, err
+		answer, code, got := s.serveGoingWrite(ctx, caller, call, header)
+		if busy := goingQueueWait(answer, code, got); busy > 0 {
+			if err := s.Clock().Sleep(ctx, busy); err != nil {
+				return answer, code, false, err
+			}
+			continue
+		}
+		passes := GoingRefusalPasses(answer.Status, got)
+		if !passes || answer.Cut || httpoutage.Is(answer.Status) || code == apicode.KeyInFlight || code == apicode.KeyCommitted {
+			return answer, code, passes, nil
+		}
+		attempt++
+		wait := goingRetryAfter(got)
+		switch {
+		case got.Get(contracts.IdempotencyReplayedHeader) != "":
+		case wait > 0 && retries < goingReversalRetries:
+			retries++
+			if err := s.Clock().Sleep(ctx, wait); err != nil {
+				return answer, code, true, err
+			}
+		default:
+			return answer, code, true, nil
 		}
 	}
+	var none apicode.Code
+	return agentwire.CallAnswer{}, none, false, fmt.Errorf("the Undo was refused under %d request keys", goingReversalKeys)
+}
+
+func goingReversalKey(key string, attempt int) string {
+	if attempt == 0 {
+		return key
+	}
+	return key + "." + strconv.Itoa(attempt)
+}
+
+// GoingRefusalPasses says whether a route's refusal leaves the same request able to pass later:
+// the route answers Retry-After, the time after which it may pass; it answers an outage
+// (httpoutage.Is); or it answers 409 Conflict, a conflict with the state its target stands in now,
+// which a later state can resolve (RFC 9110, section 15.5.10). Any other refusal is final: the
+// request is malformed or too large, the caller may not make it, or its target is gone. Its code
+// does not decide this.
+func GoingRefusalPasses(status int, header http.Header) bool {
+	return status >= http.StatusBadRequest &&
+		(header.Get("Retry-After") != "" || httpoutage.Is(status) || status == http.StatusConflict)
+}
+
+func goingRetryAfter(header http.Header) time.Duration {
+	seconds, err := strconv.Atoi(header.Get("Retry-After"))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(max(seconds, 1)) * time.Second
+}
+
+func goingQueueWait(answer agentwire.CallAnswer, code apicode.Code, header http.Header) time.Duration {
+	if answer.Status != http.StatusTooManyRequests || code != apicode.EditQueueFull {
+		return 0
+	}
+	return max(goingRetryAfter(header), time.Second)
 }
 
 func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, apicode.Code, time.Duration) {
+	answer, code, got := s.serveGoingWrite(ctx, caller, call, header)
+	return answer, code, goingQueueWait(answer, code, got)
+}
+
+func (s *Server) serveGoingWrite(ctx context.Context, caller ResolvedCaller, call goingplan.Call, header http.Header) (agentwire.CallAnswer, apicode.Code, http.Header) {
 	ctx = withGoingCaller(context.WithValue(ctx, RequestViewerKey{}, nil), caller)
 	ctx = store.WithTurnWait(ctx, cmp.Or(s.GoingTurnLimit, goingTurnWait))
 	r, err := http.NewRequestWithContext(ctx, call.Method, s.Deps.Origins.Canonical()+call.Path, bytes.NewReader(call.Body))
 	if err != nil {
 		var none apicode.Code
-		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, none, 0
+		return agentwire.CallAnswer{Status: http.StatusInternalServerError}, none, http.Header{}
 	}
 	for name, values := range header {
 		r.Header[name] = values
@@ -87,12 +161,7 @@ func (s *Server) sendGoingWrite(ctx context.Context, caller ResolvedCaller, call
 	}
 	out := &goingAgentResponse{header: make(http.Header)}
 	s.GoingWrites.ServeHTTP(out, r)
-	answer := agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}
-	if answer.Status != http.StatusTooManyRequests || out.code != apicode.EditQueueFull {
-		return answer, out.code, 0
-	}
-	seconds, _ := strconv.Atoi(out.header.Get("Retry-After"))
-	return answer, out.code, time.Duration(max(seconds, 1)) * time.Second
+	return agentwire.CallAnswer{Status: out.status, Body: out.body.Bytes(), Cut: out.cut, ContentType: out.header.Get("Content-Type")}, out.code, out.header
 }
 
 func (a *AgentListener) carryOutCall(
@@ -105,6 +174,7 @@ func (a *AgentListener) carryOutCall(
 	call goingplan.Call,
 	lookups goingplan.Lookups,
 	busy *time.Duration,
+	guard *goingWordsGuard,
 ) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	var none agentwire.CallAnswer
 	landing := goingplan.Landing{Plan: plan, Row: row.Number, Step: request.Step, Call: request.Call}
@@ -113,7 +183,26 @@ func (a *AgentListener) carryOutCall(
 			return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 	}
-	answer, code, wait := a.S.ServeGoingCall(ctx, caller, call, goingCallRequestKey(request.Run, plan, row))
+	serving := ctx
+	if guard != nil {
+		serving = store.WithBeforeCommit(ctx, guard.check)
+	}
+	answer, code, wait := a.S.ServeGoingCall(serving, caller, call, goingCallRequestKey(request.Run, plan, row))
+	if guard != nil && guard.lost.Load() {
+		if guard.passed.Load() {
+			return a.finishUnknownCall(ctx, request, landing)
+		}
+		if !call.Keyed {
+			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
+				return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+			}
+		}
+		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, goingRowWordsLost)}
+		if _, err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
+			return none, a.S.GoingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
+	}
 	if wait > 0 && !a.Plans {
 		if !call.Keyed {
 			if err := a.markGoingCall(ctx, request, plan, row.Number, goingplan.ReturnSent); err != nil {
@@ -137,7 +226,8 @@ func (a *AgentListener) carryOutCall(
 		effect, err := goingplan.CallEffect(lookups, row, answer.Status, answer.Body)
 		if err != nil {
 			a.S.Log().Warn("dispatch: a landed call's effect could not be read", "run", request.Run, "error", err)
-			effect = nil
+			landing.Answer = goingUndoLostAnswer(answer)
+			return a.keepCallLanding(ctx, request, landing, "done")
 		}
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
@@ -167,6 +257,32 @@ func (a *AgentListener) carryOutCall(
 	}
 	landing.Answer = agentwire.CallAnswer{Status: answer.Status, Body: apirefusal.AgentBody(code, told), ContentType: "application/json"}
 	return a.keepCallLanding(ctx, request, landing, "failed")
+}
+
+type goingWordsGuard struct {
+	check        store.BeforeCommit
+	lost, passed atomic.Bool
+}
+
+func (a *AgentListener) goingWordsGuard(reader model.Actor, run string) *goingWordsGuard {
+	guard := &goingWordsGuard{}
+	guard.check = func(ctx context.Context, tx pgx.Tx) error {
+		backend, err := a.S.GoingPlanReader(ctx, tx, reader)
+		if err != nil {
+			return err
+		}
+		lost, err := backend.hidesWordsOf(ctx, run)
+		switch {
+		case err != nil:
+			return err
+		case lost:
+			guard.lost.Store(true)
+			return GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
+		}
+		guard.passed.Store(true)
+		return nil
+	}
+	return guard
 }
 
 func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
@@ -214,6 +330,19 @@ func goingCallAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswer 
 	}
 	answer.Body, _ = json.Marshal(body)
 	return answer
+}
+
+var goingUndoTooLargeWords = fmt.Sprintf("Dispatch made this change but cannot undo it: its answer was longer than the %d MiB Dispatch reads, so Dispatch did not get the way to put it back.", agentwire.CallBodyLimit>>20)
+
+const goingUndoUnreadWords = "Dispatch made this change but cannot undo it: Dispatch could not read from its answer the way to put it back."
+
+func goingUndoLostAnswer(answer agentwire.CallAnswer) agentwire.CallAnswer {
+	words := goingUndoUnreadWords
+	if answer.Cut {
+		words = goingUndoTooLargeWords
+	}
+	body, _ := json.Marshal(map[string]string{"message": words})
+	return agentwire.CallAnswer{Status: answer.Status, ContentType: "application/json", Body: body}
 }
 
 func goingCreatedRecords(plan int, landings []goingplan.Landing) map[int]string {

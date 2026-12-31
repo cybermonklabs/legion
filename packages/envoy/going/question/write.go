@@ -159,18 +159,29 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	}
 	refusal, kept, opening := "", "", NoAnswer
 	var cutOff going.ProseFault
+	cut := false
 	link := a.linker()
-	for range 2 {
+	for try := range 2 {
 		stream := &streamer{ctx: ctx, run: a.run, link: link}
 		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
 		}
+		cut = err != nil
 		final, safe := link.all(strings.TrimSpace(written))
+		address := ""
+		if !safe && err == nil {
+			var whole string
+			if whole, address = link.whole(link.sessionNames(strings.TrimSpace(written))); whole != "" && try > 0 {
+				final, safe, written = whole, true, whole
+			}
+		}
 		var refused []claim
 		switch {
 		case err != nil:
 			refusal = "it was cut off before its end, because it was too long: write a much shorter one."
+		case !safe && address != "":
+			refusal = fmt.Sprintf("a sentence of it names the address %s, which no item, no fact and none of the person's words hold: write that sentence again without it, or leave it out.", address)
 		case !safe:
 			refusal = unsafeRefusal
 		default:
@@ -201,6 +212,9 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			opening = unconfirmed
 			kept = cmp.Or(a.without(refused, final), kept)
 		}
+	}
+	if cut && kept == "" {
+		return Outcome{}, cutOff
 	}
 	if kept == "" {
 		var safe bool
@@ -247,6 +261,18 @@ func (a *answer) findAnswering(ctx context.Context) error {
 		a.facts = append(a.facts, "Beside all else the answer needs, the items "+refsWords(said)+" say something that answers the question: leave none of them out.")
 	}
 	return nil
+}
+
+// answeringOfDispatch is the items of Dispatch among those that answer the question. A page from
+// outside Dispatch answers what general knowledge does, and never what Dispatch holds.
+func (a *answer) answeringOfDispatch() []string {
+	var refs []string
+	for _, cited := range a.cites {
+		if !cited.outside && slices.Contains(a.answering, cited.ref) {
+			refs = append(refs, cited.ref)
+		}
+	}
+	return refs
 }
 
 func refsWords(refs []string) string {
@@ -414,8 +440,8 @@ func (a *answer) check(text string) string {
 	if a.counted != "" && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but Dispatch counted, and the answer is: " + a.counted + "."
 	}
-	if len(a.answering) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
-		return "it says Dispatch holds no answer, but the items " + refsWords(a.answering) + " answer the question."
+	if held := a.answeringOfDispatch(); len(held) > 0 && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
+		return "it says Dispatch holds no answer, but the items " + refsWords(held) + " answer the question."
 	}
 	if a.missed && strings.Contains(strings.ToLower(text), strings.ToLower(NoAnswer)) {
 		return "it says Dispatch holds no answer, but a read did not answer, so what Dispatch holds is not known: say which part could not be read."

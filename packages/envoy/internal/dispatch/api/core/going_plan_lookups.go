@@ -32,6 +32,8 @@ type PlanBackend struct {
 	Run           string                `json:"-" dispatch:"private"`
 	mentions      []string
 	mentionsKnown bool
+	ticked        []string
+	tickedKnown   bool
 }
 
 type PlanHolder struct {

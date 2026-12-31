@@ -135,8 +135,7 @@ func TestAFollowUpThroughATokenIsGivenOnlyWhatTheTokenReads(t *testing.T) {
 func TestEveryReadOfTheCommandBarSaysWhatItsAnswersAreMadeFrom(t *testing.T) {
 	t.Parallel()
 	deploymentWide := map[string]bool{
-		"/api/v1/whoami": true,
-		"/api/v2/me":     true,
+		"/api/v2/me": true,
 	}
 	sources := api.GoingReadSourcesForTest()
 	served := servedV2Routes()
@@ -249,7 +248,7 @@ func TestAReadSaysWhatAnAnswerFromItIsMadeFrom(t *testing.T) {
 		{name: "events, one of a comment deleted before the read", pattern: "/api/v2/issues/{key}/events", path: "/api/v2/issues/FERRY-1/events",
 			body: `{"items":[{"type":"comment.created","payload":{"id":"` + one + `","body":"Tides"}},{"type":"comment.created","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}},{"type":"comment.deleted","payload":{"id":"` + two + `","deleted_at":"2026-11-02T09:00:00Z"}}]}`,
 			want: `{"comment":["` + one + `"],"project":["FERRY"]}`},
-		{name: "the list of people", pattern: "/api/v1/people", path: "/api/v1/people", body: `[{"name":"Ana","email":"ana@example.com"}]`, want: `{"open":["/api/v1/people"]}`},
+		{name: "the list of people", pattern: "/api/v2/users", path: "/api/v2/users", body: `{"items":[{"login":"ana@example.com","name":"Ana"}],"total":1}`, want: `{"open":["/api/v2/users"]}`},
 		{name: "counts by project", pattern: "/api/v2/priorities", path: "/api/v2/priorities",
 			body: `{"items":[],"total":0,"work_under_no_priority":{"by_project":{"VAULT":3}}}`, want: `{"open":["/api/v2/priorities"],"project":["VAULT"]}`},
 		{name: "the text of a file", pattern: "/api/v2/artifacts/{id}/versions/{number}", path: "/api/v2/artifacts/" + one + "/versions/1",

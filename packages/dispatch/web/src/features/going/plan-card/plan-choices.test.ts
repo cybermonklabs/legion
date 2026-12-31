@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 
+import type { FieldEdits, RowEdits } from "./plan-edits";
 import { planRow } from "./plan-fixture";
 import { placeChoices, setTick, type Ticks } from "./plan-review";
 import type { PlanRow } from "./run-api";
@@ -43,6 +44,18 @@ function sameChange(left: Atom, right: Atom): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function editedAtom(atom: Atom, edit: FieldEdits | undefined): Atom {
+  if (atom.kind === "priority" && edit?.priority !== undefined) {
+    return { ...atom, value: Number(edit.priority) };
+  }
+  if (atom.kind === "create" && edit?.title !== undefined) return { ...atom, title: edit.title };
+  return atom;
+}
+
+function lands(one: Atom, atom: Atom, edit: FieldEdits | undefined): boolean {
+  return sameChange(one, atom) || sameChange(one, editedAtom(atom, edit));
+}
+
 function target(atom: Atom): string {
   return atom.kind === "create" ? `create:${atom.title}` : `${atom.kind}:${atom.issue}`;
 }
@@ -74,11 +87,17 @@ function rowsOf(atoms: readonly Atom[]): PlanRow[] {
   );
   return atoms.map((atom, at) => {
     if (atom.kind === "priority") {
-      return planRow(at, { after: { priority: atom.value }, issue: atom.issue, item: atom.issue });
+      return planRow(at, {
+        after: { priority: atom.value },
+        arguments: { issue: atom.issue, priority: atom.value },
+        issue: atom.issue,
+        item: atom.issue,
+      });
     }
     if (atom.kind === "create") {
       return planRow(at, {
         after: { title: atom.title },
+        arguments: { project: "DEMO", title: atom.title },
         before: null,
         class: "create_plain",
         fields: ["issue"],
@@ -128,7 +147,7 @@ function reworded(next: () => number, atoms: readonly Atom[]): Atom[] {
 }
 
 interface Case {
-  readonly edits: Readonly<Record<number, string>>;
+  readonly edits: RowEdits;
   readonly next: readonly Atom[];
   readonly old: readonly Atom[];
   readonly ticks: Ticks;
@@ -139,10 +158,14 @@ function aCase(seed: number): Case {
   const old = someAtoms(next);
   const oldRows = rowsOf(old);
   let ticks: Ticks = {};
-  const edits: Record<number, string> = {};
+  const edits: Record<number, FieldEdits> = {};
   for (const row of oldRows) {
     if (next() < 0.35) ticks = setTick(oldRows, ticks, row.row, false);
-    if (row.class === "create_plain" && next() < 0.35) edits[row.row] = `${seed} edited`;
+    const atom = old[row.row];
+    if (atom?.kind === "create" && next() < 0.35) edits[row.row] = { title: `${seed} edited` };
+    if (atom?.kind === "priority" && next() < 0.35) {
+      edits[row.row] = { priority: String((atom.value + 1 + Math.floor(next() * 3)) % 4) };
+    }
   }
   return { edits, next: reworded(next, old), old, ticks };
 }
@@ -184,7 +207,7 @@ test("an unticked row stays unticked on the same change in the new plan, or the 
     const placed = placeChoices(rowsOf(old), ticks, edits, rowsOf(next));
     old.forEach((atom, at) => {
       if (ticks[at] !== false) return;
-      const same = next.findIndex((one) => sameChange(one, atom));
+      const same = next.findIndex((one) => lands(one, atom, edits[at]));
       const named = placed.missed.some((row) => row.row === at);
       if (same === -1) expect({ atom, named }).toEqual({ atom, named: true });
       else expect({ atom, ticked: placed.ticks[same] !== false }).toEqual({ atom, ticked: false });
@@ -198,7 +221,7 @@ test("a choice lands only on the same change, never on another one", () => {
     const placed = placeChoices(rowsOf(old), ticks, edits, nextRows);
     const unticked = new Set(
       next.flatMap((atom, at) =>
-        old.some((one, from) => ticks[from] === false && sameChange(one, atom)) ? [at] : []
+        old.some((one, from) => ticks[from] === false && lands(atom, one, edits[from])) ? [at] : []
       )
     );
     next.forEach((atom, at) => {
@@ -210,7 +233,7 @@ test("a choice lands only on the same change, never on another one", () => {
       }
       const edit = placed.edits[at];
       if (edit !== undefined) {
-        const from = old.findIndex((one) => sameChange(one, atom));
+        const from = old.findIndex((one, at) => lands(atom, one, edits[at]));
         expect({ atom, edit: edits[from] }).toEqual({ atom, edit });
       }
     });
@@ -242,9 +265,9 @@ test("an edited title moves with its new issue when the plan drops another one b
     { kind: "create", title: "Writer" },
     { kind: "create", title: "Test suite" },
   ]);
-  const placed = placeChoices(old, { 1: false }, { 2: "Tests for the writer" }, next);
+  const placed = placeChoices(old, { 1: false }, { 2: { title: "Tests for the writer" } }, next);
   expect(placed.ticks).toEqual({ 0: false });
-  expect(placed.edits).toEqual({ 1: "Tests for the writer" });
+  expect(placed.edits).toEqual({ 1: { title: "Tests for the writer" } });
   expect(placed.missed).toEqual([]);
 });
 
@@ -257,7 +280,7 @@ test("the newest words win: a choice on a value the correction changed is not ke
     { issue: "DEMO-1", kind: "priority", value: 2 },
     { kind: "create", title: "Parser core" },
   ]);
-  const placed = placeChoices(old, { 0: false }, { 1: "Parser v2" }, next);
+  const placed = placeChoices(old, { 0: false }, { 1: { title: "Parser v2" } }, next);
   expect(placed.ticks).toEqual({});
   expect(placed.edits).toEqual({});
   expect(placed.missed.map((row) => row.row)).toEqual([0, 1]);
@@ -266,7 +289,7 @@ test("the newest words win: a choice on a value the correction changed is not ke
 test("a new plan that proposes the title the person wrote keeps it as the same new issue", () => {
   const old = rowsOf([{ kind: "create", title: "Parser" }]);
   const next = rowsOf([{ kind: "create", title: "Parser v2" }]);
-  const placed = placeChoices(old, { 0: false }, { 0: "Parser v2" }, next);
+  const placed = placeChoices(old, { 0: false }, { 0: { title: "Parser v2" } }, next);
   expect(placed.ticks).toEqual({ 0: false });
   expect(placed.missed).toEqual([]);
 });
@@ -281,5 +304,29 @@ test("a choice whose change shows twice in the new plan is not guessed, and is n
     twice.map((row, at) => ({ ...row, issue: "DEMO-1", item: "DEMO-1", row: at }))
   );
   expect(placed.ticks).toEqual({});
+  expect(placed.missed.map((row) => row.row)).toEqual([0]);
+});
+
+test("an edited value moves with its row to the same change in the new plan", () => {
+  const old = rowsOf([
+    { kind: "create", title: "Parser" },
+    { issue: "DEMO-1", kind: "priority", value: 1 },
+  ]);
+  const next = rowsOf([{ issue: "DEMO-1", kind: "priority", value: 1 }]);
+  const placed = placeChoices(old, {}, { 1: { priority: "0" } }, next);
+  expect(placed.edits).toEqual({ 0: { priority: "0" } });
+  expect(placed.missed).toEqual([]);
+});
+
+test("an edit of a value the new plan's row no longer proposes is not kept, and is named", () => {
+  const dated = planRow(0, {
+    arguments: { due_date: "2027-01-09", issue: "DEMO-1", priority: 1 },
+    issue: "DEMO-1",
+    item: "DEMO-1",
+    tool: "dispatch_issue_update",
+  });
+  const undated = { ...dated, arguments: { issue: "DEMO-1", priority: 1 } };
+  const placed = placeChoices([dated], {}, { 0: { due_date: "2027-02-01" } }, [undated]);
+  expect(placed.edits).toEqual({});
   expect(placed.missed.map((row) => row.row)).toEqual([0]);
 });

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -153,6 +154,11 @@ func goingAPIOperations(
 		Records:       goingAPIRecords(route.Going.Records),
 		People:        route.Going.People,
 		Label:         route.Going.Label,
+		Of:            goingAPIServed(route.Going.Of),
+		Noun:          route.Going.Noun,
+		Row:           route.Going.Row,
+		Words:         route.Going.Words,
+		Edits:         route.Going.Edits,
 	}
 	if len(route.Body.Arms) == 0 {
 		if len(route.Going.Arms) != 0 {
@@ -190,7 +196,7 @@ func goingAPIArms(
 			left = append(left, goingapi.LeftOut{Name: name, Reason: arm.LeftOut})
 			continue
 		}
-		schema, err := emitter.schema(route.Body.Arms[value])
+		schema, err := emitter.schema(reflect.Zero(route.Body.Arms[value]).Interface())
 		if err != nil {
 			return nil, nil, fmt.Errorf("the schema of its %s arm: %w", value, err)
 		}
@@ -205,6 +211,7 @@ func goingAPIArms(
 		operation.Needs = arm.Needs
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto
+		operation.Row = cmp.Or(arm.Row, shared.Row)
 		operation.Undo = goingAPIUndo(arm.Undo)
 		if arm.Since.Kept() {
 			operation.Since = goingAPISince(arm.Since)

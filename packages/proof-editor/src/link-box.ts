@@ -14,6 +14,7 @@ import { markAsTyped } from "./authored-tracker";
 import { type BlockSchema, creatable, elementVersions } from "./block-schema";
 import { blockIdOf } from "./editor/schema/block-ids";
 import { diffSpans } from "./editor/schema/block-ids-plugin";
+import { hasMod } from "./outliner-keys";
 import { blockWithId } from "./record-mark-retype";
 import { dispatchAsOwnUndoStep } from "./shared-undo";
 
@@ -129,6 +130,10 @@ function linkBox(view: EditorView) {
   cancel.addEventListener("click", () => close());
   form.addEventListener("keydown", (event) => {
     if (event.isComposing) return;
+    if (hasMod(event) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
+      close();
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       close();

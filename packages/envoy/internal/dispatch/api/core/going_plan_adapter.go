@@ -5,13 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -66,12 +66,34 @@ func (a *AgentListener) storePlan(ctx context.Context, request agentwire.CallReq
 			return 0, err
 		}
 		backend.Holders = holders
+		filed, err := goingFiledPlan(ctx, tx, run.ID)
+		if err != nil {
+			return 0, err
+		}
+		proposal := *request.Proposal
+		if filed {
+			if err := goingFilingProposal(ctx, tx, run.ID, request.Step, proposal); err != nil {
+				return 0, err
+			}
+			set, err := a.S.ConfiguredNewIssue(ctx)
+			if err != nil {
+				return 0, err
+			}
+			if proposal, err = goingNewIssueLabel(proposal, set.Label); err != nil {
+				return 0, err
+			}
+		}
 		var inserted bool
-		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, *request.Proposal, func() (goingplan.Plan, error) {
-			return backend.build(ctx, run, *request.Proposal)
+		plan, inserted, err = goingplan.KeepPlan(ctx, tx, run.ID, login, request.Step, proposal, func() (goingplan.Plan, error) {
+			return backend.build(ctx, run, proposal)
 		})
 		if err != nil {
 			return 0, err
+		}
+		if inserted && filed {
+			if plan, err = a.approveFiledPlan(ctx, tx, run.ID, *plan, backend); err != nil {
+				return 0, err
+			}
 		}
 		if inserted {
 			return plan.Number, nil
@@ -135,37 +157,94 @@ func goingRowsWait(plan *goingplan.Plan) bool {
 	return false
 }
 
-var goingPlanNames = []string{
-	"issue", "project", "parent", "blocked_by", "advances", "ask", "artifact", "comment", "message", "id",
-	"status", "assignee", "kind", "route", "rank", "priority_from", "method", "path", "query", "body",
+const (
+	goingPartShape  = "shape"
+	goingPartWords  = "words"
+	goingPartPlaced = "placed"
+)
+
+var goingRowParts = map[string]string{
+	"run": goingPartShape, "plan": goingPartShape, "mode": goingPartShape, "state": goingPartShape, "version": goingPartShape,
+	"summary": goingPartWords, "titles": goingPartWords,
+	"rows.row": goingPartShape, "rows.tool": goingPartShape, "rows.class": goingPartShape, "rows.state": goingPartShape,
+	"rows.needs": goingPartShape, "rows.created": goingPartShape, "rows.item": goingPartShape, "rows.issue": goingPartShape,
+	"rows.fields": goingPartShape, "rows.undoable": goingPartShape, "rows.editable": goingPartShape,
+	"rows.review.outcome": goingPartShape, "rows.review.reason": goingPartShape, "rows.review.needs_row": goingPartShape,
+	"rows.claim.kind": goingPartShape, "rows.claim.id": goingPartShape,
+	"rows.values.in": goingPartShape, "rows.values.name": goingPartShape, "rows.values.label": goingPartShape, "rows.values.type": goingPartShape,
+	"rows.values.allowed": goingPartShape, "rows.values.editable": goingPartShape, "rows.source.field": goingPartShape,
+	"rows.arguments": goingPartPlaced, "rows.before": goingPartPlaced, "rows.after": goingPartPlaced, "rows.values.value": goingPartPlaced,
+	"rows.reason": goingPartWords, "rows.says": goingPartWords, "rows.values.shown": goingPartWords, "rows.source.record": goingPartWords, "rows.source.words": goingPartWords,
 }
 
-func WithoutWords(written json.RawMessage) json.RawMessage {
-	var held any
-	if len(written) == 0 || json.Unmarshal(written, &held) != nil {
-		return nil
+// PlanWithoutWords is the plan as a reader who lost a source of its run reads it: the summary is
+// Dispatch's own, it names no title, and each row is as RowWithoutWords gives it.
+func PlanWithoutWords(catalogue goingapi.Catalogue, plan *goingplan.Plan) *goingplan.Plan {
+	without := *plan
+	without.Summary, without.Titles = GoingPlanSummaryWords, nil
+	without.Rows = make([]goingplan.Row, len(plan.Rows))
+	for at, row := range plan.Rows {
+		without.Rows[at] = RowWithoutWords(catalogue, row)
 	}
-	kept, err := json.Marshal(valueWithoutWords("", held))
+	return &without
+}
+
+// RowWithoutWords is the row without a part that can hold words of a source: its reason and its
+// source's record and words are hidden whole, and its call, its values and what it shows before
+// and after keep only the strings its route's schema makes a key, an id or one of a fixed set
+// (goingapi.Catalogue.Bare). The row says its change again in the values left; a row whose call
+// the catalogue does not hold says only that something is hidden.
+func RowWithoutWords(catalogue goingapi.Catalogue, row goingplan.Row) goingplan.Row {
+	var operation goingapi.Operation
+	call, err := goingapi.ParseCall(row.Arguments)
+	if err == nil {
+		operation, _, _ = catalogue.Match(call.Method, call.Path, call.Body)
+		if row.Arguments, err = catalogue.Bare(call, GoingWordsHidden).Raw(); err != nil {
+			row.Arguments = nil
+		}
+	} else {
+		row.Arguments = catalogue.BareObject(goingapi.Operation{}, row.Arguments, GoingWordsHidden)
+	}
+	row.Before = catalogue.BareObject(operation, row.Before, GoingWordsHidden)
+	row.After = catalogue.BareObject(operation, row.After, GoingWordsHidden)
+	if row.Reason != "" {
+		row.Reason = GoingWordsHidden
+	}
+	if row.Values != nil {
+		values := make([]goingapi.Value, len(row.Values))
+		for at, value := range row.Values {
+			values[at] = catalogue.BareValue(operation, value, GoingWordsHidden)
+		}
+		row.Values = values
+	}
+	switch {
+	case row.Says == "":
+	case operation.Name != "":
+		row.Says = goingapi.Said(operation, row.Values)
+	default:
+		row.Says = GoingWordsHidden
+	}
+	if row.Source != nil {
+		source := *row.Source
+		for _, part := range []*string{&source.Record, &source.Words} {
+			if *part != "" {
+				*part = GoingWordsHidden
+			}
+		}
+		row.Source = &source
+	}
+	return row
+}
+
+func goingRowWorded(catalogue goingapi.Catalogue, arguments json.RawMessage) bool {
+	call, err := goingapi.ParseCall(arguments)
 	if err != nil {
-		return nil
+		return true
 	}
-	return kept
-}
-
-func valueWithoutWords(name string, value any) any {
-	switch value := value.(type) {
-	case string:
-		if !slices.Contains(goingPlanNames, name) {
-			return GoingWordsHidden
-		}
-	case []any:
-		for at, each := range value {
-			value[at] = valueWithoutWords(name, each)
-		}
-	case map[string]any:
-		for field, each := range value {
-			value[field] = valueWithoutWords(field, each)
-		}
+	held, err := call.Raw()
+	if err != nil {
+		return true
 	}
-	return value
+	bare, err := catalogue.Bare(call, GoingWordsHidden).Raw()
+	return err != nil || !goingplan.SameValue(held, bare)
 }

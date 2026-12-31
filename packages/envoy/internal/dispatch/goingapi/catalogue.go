@@ -18,7 +18,14 @@ import (
 // that name a record, each with the read that lists the records it may name, as its method and
 // pattern ("GET /issues/{key}/comments"); People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
-// record that the bar shows a person choosing among them.
+// record that the bar shows a person choosing among them; Of is the pattern of the path that names
+// one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
+// that name, or else from its id or its key, and Noun what such a record is called in a person's
+// words ("document"). The bar reads such a list as the person to find the record a write's path
+// names. Row, on a write, is what the write does in a person's words, with the record its path names
+// left for the row to name after it ("Comment on"); Words names, in a person's words, what a member
+// or a path value of the write holds ("body": "comment") where its name is not that word; and
+// Edits says the write changes a document's text by a batch the bar builds from a person's words.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -31,11 +38,26 @@ type Declared struct {
 	Records       map[string]string
 	People        []string
 	Label         string
+	Of            string
+	Noun          string
+	Row           string
+	Words         map[string]string
+	Edits         Edits
 }
+
+// Edits is how a write changes a document's text by a batch the bar builds: EditOps names quote-,
+// heading- and place-anchored ops in the member ops, and EditBlocks top-level blocks replaced by id
+// in the member edits, at the version read in the member version.
+type Edits string
+
+const (
+	EditOps    Edits = "ops"
+	EditBlocks Edits = "blocks"
+)
 
 // Arm is one operation of a route whose body member On picks what the route does. Value is the
 // value of that member, and the arm states for itself what the whole route states where it has
-// none of its own.
+// none of its own; Row where it has its own words.
 type Arm struct {
 	Value   string
 	LeftOut string
@@ -44,6 +66,7 @@ type Arm struct {
 	Undo    Undo
 	Since   Since
 	Needs   []string
+	Row     string
 }
 
 // Own is an act that only the person makes: a write that is one never runs on the bar's own
@@ -77,6 +100,10 @@ const (
 	KeptClaim  Kept = "claim"
 	KeptMade   Kept = "create_plain"
 )
+
+// KeptMadeProject is the body member of a KeptMade route that names the project its new issue is
+// made in. The row shows that project as its item.
+const KeptMadeProject = "project"
 
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
 // value, as the row read it before the change, the call writes back. Answer names the member of
@@ -123,8 +150,8 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, People and Label are as the route declares them, Records naming each read by the name
-// of its operation in the catalogue.
+// Records, People, Label, Of, Noun, Row, Words and Edits are as the route declares them, Records
+// naming each read by the name of its operation in the catalogue, and Of a served pattern.
 type Operation struct {
 	Name          string
 	Method        string
@@ -147,6 +174,11 @@ type Operation struct {
 	Records       map[string]string
 	People        []string
 	Label         string
+	Of            string
+	Noun          string
+	Row           string
+	Words         map[string]string
+	Edits         Edits
 }
 
 // Waits is why a write of the operation waits for the person when the run is in Auto-review, or ""
@@ -213,6 +245,10 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s keeps its own issue change and also names an Undo or a Since read", operation.Name)
 		case operation.Undo.Answer != "" && (len(operation.Undo.Body) != 0 || len(operation.Undo.Earlier) != 0):
 			return Catalogue{}, fmt.Errorf("%s takes its Undo's body from its answer and also states body members", operation.Name)
+		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
+			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
+		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
+			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
