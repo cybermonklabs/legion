@@ -205,7 +205,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 	apitest.SettleAskAsTheCatchUp(t, database, w.resolved, change)
 }
 
-func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
+func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handler http.Handler) {
 	t.Helper()
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+w.threadRoot,
 		map[string]any{"body": "The " + apitest.AsOfSearchWord + " keeps its log, corrected after the cut."}, "alice")
@@ -263,7 +263,7 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	if recorded := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "fail", apitest.NewHeadCommit, map[string]any{"failed": 1})); recorded.Code != http.StatusCreated {
 		t.Fatalf("record a result after the cut: status=%d body=%s", recorded.Code, recorded.Body.String())
 	}
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.withdrawn+"/restores", nil, "alice")
+	apitest.UnmarkDeleted(t, database, w.withdrawn)
 	if removed := apitest.RemoveDocument(t, handler, w.Removed); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove the empty document: status=%d body=%s", removed.Code, removed.Body.String())
 	}
