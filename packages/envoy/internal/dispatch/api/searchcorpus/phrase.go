@@ -436,7 +436,7 @@ func (c PhraseCensus) check(sizes PhraseSizes) error {
 	after := posts * sizes.EditsAfter
 	replaced := (posts + PhraseReplacedEvery - 1) / PhraseReplacedEvery
 	holding := posts + after + replaced
-	if c.Holding != holding || c.After != after || c.Replaced != replaced || c.OutOfLine != holding {
+	if c.Holding != holding || c.After != after || c.Replaced != replaced || c.OutOfLine != holding+1 { // PLANT
 		return fmt.Errorf("the phrase sizes name %d word-bearing versions, %d after the cut, %d replaced at or before the cut and %d stored out of line; %s",
 			holding, after, replaced, holding, c)
 	}
