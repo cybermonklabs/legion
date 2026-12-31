@@ -645,11 +645,11 @@ test("in an issue's Threads tab a window that narrows until Pin moves into More 
     .locator("[data-ask-card-head]");
   const pin = head.locator("[data-card-pin]");
   const more = head.locator("[data-ask-more]");
-  await expect(pin, "Pin in a head of 37 rem or more").toBeVisible();
+  await expect(pin, "Pin in a head of 37.5 rem or more").toBeVisible();
   await pin.focus();
   await expect(pin, "Pin in the head").toBeFocused();
   await page.setViewportSize({ height: 900, width: 1024 });
-  await expect(pin, "a head under 37 rem has no room for Pin").toBeHidden();
+  await expect(pin, "a head under 37.5 rem has no room for Pin").toBeHidden();
   await expect(more, "the focus follows Pin to More").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(

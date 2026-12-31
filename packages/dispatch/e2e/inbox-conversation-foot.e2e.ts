@@ -1120,7 +1120,7 @@ test("at 1440 px the head's one line stays at the top of the pane with the issue
 const SHARE_TITLE =
   "Move the ledger cluster to the mirror before the export window closes on Sunday, keep the old replicas readable for one week and hand every refused lease back at once";
 const SHARE_WIDTHS = [1024, 1280, 1440, 1728, 1920] as const;
-const SHARE_EDGES = [591, 593, 815, 817, 1023, 1025, 1151, 1153] as const;
+const SHARE_EDGES = [599, 601, 815, 817, 1023, 1025, 1151, 1153, 1159, 1161] as const;
 
 interface ShareItem {
   readonly ask?: string;
@@ -1233,8 +1233,8 @@ async function headOf(page: Page, card: Locator, width: number): Promise<number>
 }
 
 for (const pointer of ["mouse", "finger"] as const) {
-  // SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254, an answered question's thread, and a dismissed thread on INFRA-10255 seeded, then each head read with one pointer at five widths with the list shown and hidden, and at 1 px on each side of 37, 51, 64 and 72 rem, open and snoozed.
-  test(`from 1024 to 1920 px, and 1 px on each side of the head's 37, 51, 64 and 72 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread, a comment thread, an answered question's thread and a dismissed thread in Done (INFRA-10255) with Move to Inbox, and for the first, third and fourth snoozed too, with a ${pointer}`, async ({
+  // SLOW(>=2s): five Blocking items on INFRA-10253 and INFRA-10254, an answered question's thread, and a dismissed thread on INFRA-10255 seeded, then each head read with one pointer at five widths with the list shown and hidden, and at 1 px on each side of 37.5, 51, 64, 72 and 72.5 rem, open and snoozed.
+  test(`from 1024 to 1920 px, and 1 px on each side of the head's 37.5, 51, 64, 72 and 72.5 rem, the key and title of INFRA-10253 take at least 30 % of the pane's one-line head, with the list shown and its button drawn, and with the list hidden and Previous, Next and its button drawn, for an approval, a snoozed approval, a question, a question's thread, a comment thread, an answered question's thread and a dismissed thread in Done (INFRA-10255) with Move to Inbox, and for the first, third and fourth snoozed too, with a ${pointer}`, async ({
     browser,
   }, testInfo) => {
     const context = await asUser(browser, "alice", { hasTouch: pointer === "finger" });

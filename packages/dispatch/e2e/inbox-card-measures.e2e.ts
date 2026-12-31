@@ -606,8 +606,20 @@ for (const width of [1440, 1024] as const) {
           .soft(await takenFaces(card), `${at}: the faces another press area takes`)
           .toEqual([]);
         const controls = await pressAreas(card, HEAD_CONTROLS);
-        for (const { bottom, left, name, right, top } of controls) {
+        const faces = await card
+          .locator(HEAD_CONTROLS)
+          .filter({ visible: true })
+          .evaluateAll((parts) =>
+            parts.map((part) => {
+              const face = part.getBoundingClientRect();
+              return { left: face.left, right: face.right };
+            })
+          );
+        for (const [index, { bottom, left, name, right, top }] of controls.entries()) {
           numbers[`${name} width ${kind} ${width}`] = right - left;
+          numbers[`${name} press ${left} to ${right}, face from ${kind} ${width}`] =
+            faces[index]?.left ?? -1;
+          numbers[`${name} face to ${kind} ${width}`] = faces[index]?.right ?? -1;
           expect.soft(bottom - top, `${at}: the height ${name} takes`).toBeGreaterThanOrEqual(44);
           expect.soft(right - left, `${at}: the width ${name} takes`).toBeGreaterThanOrEqual(44);
         }
@@ -847,9 +859,9 @@ interface TitledHead {
 
 const ASSIGN_ROOM = 1024;
 const KIND_WORD_ROOM = 816;
-const PANE_SNOOZED_WORDS_ROOM = 1152;
+const PANE_SNOOZED_WORDS_ROOM = 1160;
 const SNOOZED_WORDS_ROOM = 576;
-const TIGHT_ROOM = 592;
+const TIGHT_ROOM = 600;
 const UNSNOOZE_WORD_ROOM = 640;
 
 function headSpace(card: Locator): Promise<number> {
@@ -1101,8 +1113,8 @@ test("in the drawer a long title keeps at least 25% of the head on its one line 
   }
 });
 
-// SLOW(>=2s): one question the reader replied to seeded, then its card read in the drawer at 1440 px with a mouse and with a finger, in a head of 477, 596 and 588 px.
-test("below 37 rem the head takes its tight form: 4 px gaps, Snooze as its clock alone and the priority without its arrow, with a mouse Snooze and More 28 px wide, Snooze keeping its name, its menu and its tooltip; from 37 rem both keep their arrows", async ({
+// SLOW(>=2s): one question the reader replied to seeded, then its card read in the drawer at 1440 px with a mouse and with a finger, in a head of its own width, 604 and 596 px.
+test("below 37.5 rem the head takes its tight form: 4 px gaps, Snooze as its clock alone and the priority as its word alone, without its arrow and its bars, with a mouse Snooze and More 28 px wide, Snooze keeping its name, its menu and its tooltip; from 37 rem both keep their arrows", async ({
   browser,
 }) => {
   await createProject({ default_assignee: "alice", key: "INFRA", name: "Infra" });
@@ -1195,8 +1207,11 @@ test("below 37 rem the head takes its tight form: 4 px gaps, Snooze as its clock
       }
       const [natural, wide, tight] = [...priorityIcons.values()];
       expect
-        .soft([wide - tight, natural], `with a ${pointer}: the priority's arrow from 37 rem only`)
-        .toEqual([1, tight]);
+        .soft(
+          [wide - tight, tight, natural],
+          `with a ${pointer}: the priority's arrow and bars from 37.5 rem only`
+        )
+        .toEqual([2, 0, 0]);
     } finally {
       await context.close();
     }
