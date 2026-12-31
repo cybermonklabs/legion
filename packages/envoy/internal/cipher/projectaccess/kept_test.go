@@ -527,7 +527,7 @@ func TestTheReadOfTheKeptKindEndsWithTheWholeTimeOfItsCaller(t *testing.T) {
 	t.Parallel()
 	stalled, _ := stalledDispatch(t)
 	reading := make(chan context.Context, 1)
-	r := newKeptRig(stalled, "token", waitingKeeper{reading: reading})
+	r := newKeptRig(stalled, "token", waitingKeeper{Keeper: storetest.Open(t), reading: reading})
 	whole, end := context.WithCancel(t.Context())
 	defer end()
 	asking, cancel := context.WithTimeout(whole, 0)

@@ -232,6 +232,32 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
+func TestNoTokenAfterALossSaysThatItsPersonIsFull(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, map[string]projectaccesstest.Row{project: privateFor(person)}, person)
+	f := newExchangeFixture(t, func(c *oauth.Config) {
+		c.Exchange.Projects, c.Exchange.Member = d.access, projectaccess.Members(d.access, []string{signInDomain})
+	})
+	d.keepsIn(f.fixture)
+	f.registers(t, account, "pod-uid-1", lostSession)
+	form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
+	form.Set(oauthwire.FormMember, "true")
+	says := func(what, word string) {
+		t.Helper()
+		status, body := f.exchange(t, form, newKey(t))
+		expectTrade(t, what, status, body, http.StatusOK, "", "")
+		authority, _ := body[oauthwire.ExtraAuthority].(map[string]any)
+		if authority["member"] != word {
+			t.Errorf("%s: the rights of its token call the person %v, want %q", what, authority["member"], word)
+		}
+	}
+	says("the trade of a full member", "full")
+	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+	f.loses(t, wire.AccessLoss{Person: person, Limited: true})
+	says("the next trade, while the broker still remembers the answer from before the loss", "limited")
+}
+
+// If this test fails because it is brittle, delete it.
 func TestALimitedMemberStaysOutAfterARestart(t *testing.T) {
 	t.Parallel()
 	answers := func(status int, body string) func(*testing.T, *holdDispatch) (string, *http.Client) {
