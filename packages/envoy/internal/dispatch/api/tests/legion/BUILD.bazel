@@ -57,6 +57,8 @@ go_test(
         "parent_approval_terms_test.go",
         "parent_approval_test.go",
         "parent_approval_verification_test.go",
+        "plan_task_schema_install_test.go",
+        "run_report_schema_test.go",
         "task_approval_basis_test.go",
         "task_approval_lock_test.go",
         "task_approval_readiness_test.go",
