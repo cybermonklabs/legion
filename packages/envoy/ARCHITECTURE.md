@@ -397,6 +397,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - What an answered, resolved or retracted ask asks does not change: the settlement writes the decided words back into a block that asks something else (`reconcileAskBlocksWith`).
   A paragraph or an option that still has its decided words stays as it stands, and the others come back whole from the newest of the ten latest versions in which the ask read as decided (`wholeDecidedAsk`).
+  What the write would be refused for does not come back, since each settlement would be refused again and the document would never settle: a picture comes back without its link, and where anything else is left, the plain words come back (`pmdoc.RefuseUncreatable`).
   Neither a version nor the ask's row holds a block id or a mark of a comment, so both are looked up, and only where they are certain: a link or a comment that follows a wrong one lands on other words.
   A block takes its old id from the block index, and a list item, which that index does not hold, from the item that it replaces.
   A comment, an ask or a suggestion takes its place again where its quote stands once in the block that comes back and once in the block it stood in; else it reads orphaned.

@@ -68,17 +68,22 @@ func lastDecidedVersionAsk(ctx context.Context, tx pgx.Tx, artifactID string, la
 	return nil, nil
 }
 
-func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (*pmdoc.Node, error) {
+func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (whole *pmdoc.Node, droppedLinks int, err error) {
 	source, err := lastDecidedVersionAsk(ctx, tx, artifactID, latest, searched, block.id, ask)
 	if err != nil || source == nil {
-		return nil, err
+		return nil, 0, err
 	}
-	whole := withDecidedContent(block.node, source.node)
+	whole = withDecidedContent(block.node, source.node)
+	droppedLinks = pmdoc.DropNewImageLinks(whole, tree)
+	if pmdoc.RefuseUncreatable(whole, tree) != nil {
+		// A write of whole would be refused at every try, and the document never settled.
+		return nil, 0, nil
+	}
 	if err := source.nameBlocks(ctx, tx, artifactID, tree, block.node, whole); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	nameItems(block.node, whole)
-	return whole, nil
+	return whole, droppedLinks, nil
 }
 
 func plainDecidedAsk(node *pmdoc.Node, ask asks.Ask) (*pmdoc.Node, error) {
