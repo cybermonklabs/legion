@@ -448,7 +448,7 @@ function streamSession(
   })
   const lines: string[] = []
   const results: Record<string, unknown>[] = []
-  let waiting: (() => void) | undefined
+  const waiting = new Set<() => void>()
   let bridgeBusy = false
   const reading = (async () => {
     const decoder = new TextDecoder()
@@ -470,7 +470,7 @@ function streamSession(
           if (parsed.type === "agent_end") bridgeBusy = false
           if (parsed.type === (bridge ? "prompt_result" : "result")) {
             results.push(parsed as Record<string, unknown>)
-            waiting?.()
+            for (const check of waiting) check()
           }
         }
       }
@@ -511,9 +511,9 @@ function streamSession(
       run.stdin.write(`${JSON.stringify(input)}\n`)
       run.stdin.flush()
       const done = new Promise<void>((settle) => {
-        waiting = () => {
+        waiting.add(() => {
           if (ownResult() !== undefined) settle()
-        }
+        })
       })
       let outcome: "done" | "exited"
       try {
@@ -1323,7 +1323,7 @@ describe("over NATS", () => {
   async function turnHolder(
     setup: RealClaudeSetup,
     words: readonly string[],
-    holds: "the start" | "the second step",
+    holds: "the start" | "the second step" | "nothing",
   ) {
     const path = "/turn-holder"
     const directory = join(setup.root, "turn-holder")
@@ -1360,11 +1360,18 @@ describe("over NATS", () => {
             if (isSecond && holds === "the second step") await hold($, held)
             return yield* next(e)
           })
-          on("session.append", { door: "note" }, async (_, e, next) => {
+          on("prompt.submit", async ($, e, next) => {
+            await say($, { submitted: e.text })
+            return await next(e)
+          })
+          on("session.append", { door: "note" }, async ($, e, next) => {
             const stored = await next(e)
             const text = e.message.content.map((part) => part.text ?? "").join(" ")
             for (const each of awaited) if (text.includes(each)) awaited.delete(each)
-            if (awaited.size === 0) arrived.resolve()
+            if (awaited.size === 0) {
+              arrived.resolve()
+              await say($, { noted: text })
+            }
             return stored
           })
           on("turn.complete", async ($, e, next) => {
@@ -1379,7 +1386,7 @@ describe("over NATS", () => {
       await mkdir(dirname(join(directory, file)), { recursive: true })
       await writeFile(join(directory, file), content)
     }
-    const said = (key: "started" | "held" | "ended"): readonly unknown[] =>
+    const said = (key: "started" | "held" | "submitted" | "noted" | "ended"): readonly unknown[] =>
       setup.routes.requests.flatMap((request) =>
         request.path === path && key in request.body ? [request.body[key]] : [],
       )
@@ -1425,6 +1432,45 @@ describe("over NATS", () => {
         .map((text) => cards.filter((card) => String(text).includes(card)))
         .filter(({ length }) => length > 0)
       expect(quotes).toEqual([cards])
+    },
+  )
+
+  test.skipIf(skipped)(
+    "an agent's message that comes during a turn's last answer, while a typed prompt waits, is quoted once and never stands there twice",
+    async () => {
+      const setup = await realSetUp()
+      const card = "CARD-DURING-THE-LAST-ANSWER"
+      const running = "Answer this once the message is here."
+      const waiting = "This prompt waits for the end of that turn."
+      const holder = await turnHolder(setup, [card], "nothing")
+      const sent = Promise.withResolvers<void>()
+      cleanup.push(async () => sent.resolve())
+      setup.standin.respond = async (request) => {
+        if (carries(request, running) && !carries(request, waiting)) await sent.promise
+        return [{ type: "text", text: "Noted." }]
+      }
+      const host = streamSession(setup, ["--session-id", setup.session, ...holder.flags])
+      await host.turn("Establish the session.")
+      await modConnected(setup)
+      const relay = await heldRelay(setup.session, cleanup, natsUrl())
+      const first = host.turn(running)
+      await until("the request of the running turn", () =>
+        setup.standin.messages.find((request) => carries(request, running)),
+      )
+      const second = host.turn(waiting)
+      await relay.send(card)
+      await until("the message's note", () => holder.said("noted").length > 0)
+      sent.resolve()
+      await Promise.all([first, second])
+      await host.turn("Go on with your own work.")
+      await host.end()
+
+      const quotes = holder.said("submitted").filter((text) => String(text).includes(card))
+      const times = setup.standin.messages
+        .map((request) => providerTexts(request.body).join("\n").split(card).length - 1)
+        .filter((each) => each > 0)
+      expect({ quotes: quotes.length, last: times.at(-1) }).toEqual({ quotes: 1, last: times[0] })
+      expect(times.length).toBeGreaterThan(0)
     },
   )
 

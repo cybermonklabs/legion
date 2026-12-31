@@ -13,6 +13,7 @@ import {
 import type {
   MessageWriter,
   MessageWriterOptions,
+  RecordedWrite,
   RowPlace,
   WriterHost,
 } from "../hooks/mod-writer"
@@ -61,6 +62,12 @@ export type End = (typeof ENDS)[number]
 
 const OWN_SESSION = "own"
 const STOP_NOTE = "The person withdrew "
+const REPLACED = "the plugin took a message's words out of this line"
+const ONLY_FLAGS: ReadonlySet<HostEvent> = new Set([
+  "a write is refused",
+  "a write is answered as its turn ends",
+  "a lookup fails",
+])
 const LONGEST_SLEEP_MS = 2_000
 
 interface Message {
@@ -349,13 +356,13 @@ export function createWorld(
       })
   }
 
-  const offerAgain = (): void => {
+  const offerAgain = async (): Promise<void> => {
     if (session !== OWN_SESSION) return
-    for (const message of messages) {
-      if (message.state === "to write" || (message.state === "open" && message.comesAgain)) {
-        offer(message)
-      }
-    }
+    const offered = messages.filter(
+      ({ comesAgain, state }) => state === "to write" || (state === "open" && comesAgain),
+    )
+    for (const message of offered) offer(message)
+    if (offered.length > 0) await settled()
   }
 
   const openSession = (next: string): void => {
@@ -396,22 +403,24 @@ export function createWorld(
   const enterPrompt = async (prompt: QueuedPrompt): Promise<Row | undefined> => {
     const { text } = prompt
     const claim = writer.claimRow([{ type: "text", text }])
+    const uuid = `row-${++made}`
+    const replaced = (): Row => {
+      prompt.answer({ text })
+      return addRow(REPLACED, false, uuid)
+    }
     if (claim !== undefined && !writer.isNeeded(claim)) {
       writer.rowRefused(claim, "refused")
-      prompt.answer({ drop: "the messages that it quotes are read" })
-      return undefined
+      return replaced()
     }
-    const uuid = `row-${++made}`
     const token = claim?.name?.token
-    const isRefused =
-      token === undefined
-        ? refuses()
-        : !(await attribute({ token, uuid, door: "prompt", submitted: true, phase: "before-next" }))
-            .saved
-    if (isRefused) {
-      if (claim !== undefined) {
-        writer.rowRefused(claim, token === undefined ? "refused" : "unsaved")
+    if (claim !== undefined && token !== undefined) {
+      const asked = { token, uuid, door: "prompt", submitted: true, phase: "before-next" } as const
+      if (!(await attribute(asked)).saved) {
+        writer.rowRefused(claim, "unsaved")
+        return replaced()
       }
+    } else if (refuses()) {
+      if (claim !== undefined) writer.rowRefused(claim, "refused")
       prompt.answer({ drop: "its row was refused" })
       return undefined
     }
@@ -685,13 +694,14 @@ export function createWorld(
   }
 
   const happens = async (event: HostEvent): Promise<void> => {
-    for (const wake of sleepers.splice(0)) wake()
-    await settled()
-    offerAgain()
-    await settled()
+    if (sleepers.length > 0) {
+      for (const wake of sleepers.splice(0)) wake()
+      await settled()
+    }
+    await offerAgain()
     if (!possible().includes(event)) throw new Error(`${event} cannot come now`)
     await acts[event]()
-    await settled()
+    if (!ONLY_FLAGS.has(event)) await settled()
   }
 
   const runTurn = async (): Promise<void> => {
@@ -720,18 +730,21 @@ export function createWorld(
     }
   }
 
-  const runQueue = async (run = runTurn): Promise<void> => {
+  const runQueue = async (run = runTurn): Promise<boolean> => {
+    let hasTurns = turn !== undefined
     await run()
     await rest()
     for (let turns = 0; entered !== undefined || queue.length > 0; turns += 1) {
+      hasTurns = true
       if (turns === 10) {
         fault("prompts start turns without an end")
-        return
+        break
       }
       await happens("a turn begins")
       await run()
       await rest()
     }
+    return hasTurns
   }
 
   const typedTurn = async (): Promise<void> => {
@@ -743,6 +756,27 @@ export function createWorld(
     }
     await happens("the turn ends")
     await runQueue()
+  }
+
+  const leftByKill = (): string => {
+    const kept = (conversations.get(OWN_SESSION) ?? []).filter(({ waits }) => !waits)
+    const byPlace = kept.toSorted((one, other) => one.place - other.place)
+    return JSON.stringify([
+      kept.map((row) => [
+        byPlace.indexOf(row),
+        row.message?.id,
+        row.isCarried,
+        messages.filter((message) => holds(row, message)).map(({ id }) => id),
+      ]),
+      messages.map(({ id, state, comesAgain, isAhead, lastRow }) => [
+        id,
+        state,
+        comesAgain,
+        isAhead,
+        lastRow && [kept.indexOf(lastRow), lastRow.isCarried, lastRow.isMissed],
+      ]),
+      Array.from(store, ([key, write]) => [key, (write as RecordedWrite).as]),
+    ])
   }
 
   const kill = (): void => {
@@ -764,16 +798,15 @@ export function createWorld(
     openSession(OWN_SESSION)
   }
 
-  const finish = async (end: End): Promise<void> => {
+  const finish = async (end: End): Promise<{ readonly hadTurns: boolean }> => {
     if (end === "the process is killed") {
       kill()
       await settled()
     }
-    await runQueue(end === ALL_FAIL ? failTurn : runTurn)
+    const hadTurns = await runQueue(end === ALL_FAIL ? failTurn : runTurn)
     if (session !== OWN_SESSION) await happens("a /resume back")
     for (let offers = 0; offers < 2; offers += 1) {
-      offerAgain()
-      await settled()
+      await offerAgain()
       await runQueue()
     }
     if (!isStopped) {
@@ -795,9 +828,10 @@ export function createWorld(
         fault(`${message.id} is lost`)
       }
     }
+    return { hadTurns }
   }
 
-  return { faults, finish, happens, possible }
+  return { faults, finish, happens, leftByKill, possible }
 }
 
 export async function searchOrders(
@@ -809,6 +843,7 @@ export async function searchOrders(
 ): Promise<{ readonly runs: number; readonly found: readonly string[] }> {
   let runs = 0
   const found: string[] = []
+  const killed = new Set<string>()
   const played = async (events: readonly HostEvent[]) => {
     const world = createWorld(start, startWriter)
     for (const event of [...start.before, ...events]) {
@@ -819,13 +854,21 @@ export async function searchOrders(
   }
   const walk = async (events: readonly HostEvent[]): Promise<void> => {
     let next: readonly HostEvent[] = []
+    const judged = new Set<End>()
     for (const end of ENDS) {
-      const world = await played(events)
       runs += 1
+      if (judged.has(end)) continue
+      const world = await played(events)
       const isEarly = world.faults.length > 0
       if (!isEarly) {
         next = world.possible()
-        await world.finish(end)
+        const left = world.leftByKill()
+        const { hadTurns } = await world.finish(end)
+        if (end === "the process goes on") {
+          if (killed.has(left)) judged.add("the process is killed")
+          if (!hadTurns) judged.add(ALL_FAIL)
+          killed.add(left)
+        }
       }
       const [first] = world.faults
       if (first !== undefined && isSought(first)) {

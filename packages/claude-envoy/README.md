@@ -1233,8 +1233,9 @@ is among them. If that turn fails too, no further one starts: the rows stand in 
 and the next request reads them. Where the prompt itself starts no turn, the mod sends it again a
 second later, unless a person stopped the session. One message gets four such prompts at most, over
 all turns (`WAKES_MAX`), and none after one that stands in the conversation. If its row still waits
-then, the server's log names the row, and the next prompt brings it. A prompt that Claude Code
-enters only after the model has read each message that it quotes is refused.
+then, the server's log names the row, and the next prompt brings it. Claude Code keeps the line of a
+prompt that a plugin refuses. So where a quote goes in only after the model has read each message in
+it, a sentence stands in its place, and at most one turn with nothing to answer follows.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one whose row was written between two turns, while an
@@ -1299,7 +1300,8 @@ reaches the model at the turn's next request, by the Claude Code that runs:
   request, the prompt starts the next one. A Stop takes it out of Claude Code's queue. Where an
   Escape drops it, the mod holds it as a row for the next turn. Where a `UserPromptSubmit` hook
   blocks it, the mod writes the row half a second later while the turn goes on. A row that Claude
-  Code refuses stays unread and is written at a later one of these moments.
+  Code refuses stays unread and is written at a later one of these moments. So does a message whose
+  record cannot be saved as its prompt goes in: until then a sentence stands in place of its words.
   A Retry of a message that still waits joins it: the model gets one message, and both attempts end
   with it.
   A card that the turn ended without reading gets no prompt of its own while such a message waits:
@@ -1390,6 +1392,9 @@ The command then keeps its normal waiting, completion and no-output replies.
 A native panel still waits for input at the terminal.
 Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command.` because the hook consumes the internal marker.
 That notice does not confirm command completion.
+A person's message takes the same way after Stop.
+It is answered as refused only where its words are not in the conversation: a line that Claude Code enters after the three seconds has a sentence in their place.
+Where the plugin cannot tell whether the line went in, the person hears that the outcome is not known.
 
 The plugin reads one envoy.json: `$CLAUDE_CONFIG_DIR/envoy.json` when `CLAUDE_CONFIG_DIR` is set,
 else the file `ENVOY_CONFIG_FILE` names, else `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`,

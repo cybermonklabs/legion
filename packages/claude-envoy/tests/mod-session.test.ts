@@ -6,7 +6,7 @@ import {
   type ModCallName,
   type ModCallResults,
 } from "../hooks/mod-protocol"
-import { modSession } from "../src/mod-session"
+import { ComposerSendRefused, ComposerSendUnsure, modSession } from "../src/mod-session"
 import { settled } from "./channel-session-harness"
 
 const CARD = "Dispatch message from alice: the migration is approved."
@@ -302,4 +302,77 @@ test("a state answer that lands during a Send's guarded Enter does not refuse th
     },
   })
   expect(recovered).toEqual(["recovered-row"])
+})
+
+const NO_ANSWER = new Error("the mod did not answer in time")
+
+async function guardedEnd(
+  isTyped: boolean,
+  finish: (sent: boolean) => ModCallResults["composer.finish"] | Error,
+  recordRecovered: () => Promise<void> = async () => undefined,
+): Promise<unknown> {
+  const answers: { readonly [N in ModCallName]?: ModCallResults[N] } = {
+    "session.message": { as: "prompt", deny: HOST_STOPPED },
+    "composer.prepare": {},
+    "composer.ready": { ready: true },
+  }
+  const session = modSession({
+    link: {
+      connected: () => true,
+      async request<N extends ModCallName>(
+        call: N,
+        args: ModCallArguments[N],
+      ): Promise<ModCallResults[N]> {
+        if (call !== "composer.finish") return answers[call] as never
+        const finished = finish((args as ModCallArguments["composer.finish"]).sent)
+        if (finished instanceof Error) throw finished
+        return finished as never
+      },
+    },
+    pane: {
+      verify: async () => undefined,
+      key: async (_key, { ready, current, beforeWrite }) => {
+        if (!isTyped || !(await ready()) || !current()) return false
+        beforeWrite()
+        return true
+      },
+    },
+    warn: () => undefined,
+  })
+  const sent = session.deliver({
+    text: CARD,
+    messageId: MESSAGE,
+    content: BLOCKS,
+    recordRecovered,
+  })
+  return await sent.then(
+    () => "taken",
+    (error: Error) => error.constructor,
+  )
+}
+
+test.each([
+  ["was typed and never answered", true, NO_ANSWER, ComposerSendUnsure],
+  [
+    "was typed and called off in time",
+    true,
+    { kind: "refused", reason: "cancelled" },
+    ComposerSendRefused,
+  ],
+  ["was typed and had already gone in", true, { kind: "prompt", uuid: "recovered-row" }, "taken"],
+  ["was never typed and never answered", false, NO_ANSWER, ComposerSendRefused],
+] as const)(
+  "a guarded Send whose Enter %s is refused only where its words did not go in",
+  async (_, isTyped, last, expected) => {
+    expect(await guardedEnd(isTyped, (sent) => (sent ? NO_ANSWER : last))).toBe(expected)
+  },
+)
+
+test("a guarded Send that went in is not called refused where its row cannot be recorded", async () => {
+  const end = await guardedEnd(
+    true,
+    () => ({ kind: "prompt", uuid: "recovered-row" }),
+    () => Promise.reject(new Error("no space left")),
+  )
+  expect(end).toBe(ComposerSendUnsure)
 })

@@ -145,6 +145,8 @@ interface ProcessOptions {
 
 const never = (): Promise<never> => new Promise(() => undefined)
 
+const REPLACED = "The plugin wrote this line in place of a message."
+
 function busyProcess(at: Conversation, options: ProcessOptions = {}) {
   const records = createClaudeHostRecords({
     binding,
@@ -211,19 +213,17 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
     const claim = writer.claimRow([{ type: "text", text }])
     if (claim === undefined) throw new Error("the plugin awaits no row with these words")
     const token = claim.name?.token
-    if (token !== undefined) {
-      const { saved } = await ask({ token, uuid, door, submitted: true, phase: "before-next" })
-      if (!saved) {
-        writer.rowRefused(claim, "unsaved")
-        return { drop: "a hook refused the row" }
-      }
-    }
-    const row = { sessionId, uuid, text }
+    const isSaved =
+      token === undefined ||
+      (await ask({ token, uuid, door, submitted: true, phase: "before-next" })).saved
+    if (!isSaved) writer.rowRefused(claim, "unsaved")
+    const said = isSaved ? text : REPLACED
+    const row = { sessionId, uuid, text: said }
     const started = { type: "user", sessionId, uuid, origin: OWN }
     if (door === "delivery") await at.add(storedRow("2.1.358", "post", row))
     else if (asUser !== true) await at.add(storedRow("2.1.358", "prompt", row))
-    else await at.add({ ...started, message: { role: "user", content: text } })
-    writer.rowStored(claim, uuid)
+    else await at.add({ ...started, message: { role: "user", content: said } })
+    if (isSaved) writer.rowStored(claim, uuid)
     known.push(uuid)
     session.observe({
       kind: "append",
@@ -231,8 +231,8 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       uuid,
       door,
       origin: OWN,
-      message: { type: "user", role: "user", content: [{ type: "text", text }] },
-      ...claim.stamp,
+      message: { type: "user", role: "user", content: [{ type: "text", text: said }] },
+      ...(isSaved ? claim.stamp : {}),
     })
     return { text }
   }
