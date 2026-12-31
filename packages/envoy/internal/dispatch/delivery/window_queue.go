@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"time"
 
@@ -161,8 +160,13 @@ func (r *WindowReconcile) readWindowQueue(ctx context.Context, repo windowRepo, 
 	defer rollbackOnItsOwnContext(ctx, tx)
 	// The facts rows lock in number order, as a staging's start (StartStaging) and a ruleset wake
 	// (writeRulesetWake) take them, so none of them waits for a row the other holds while it holds
-	// one the other waits for.
-	numbers := slices.Sorted(maps.Keys(queued))
+	// one the other waits for. numbers is never nil: pgx sends a nil slice as null, and the updates
+	// below then match no row through `not (number = any($2))` where the queue is empty.
+	numbers := make([]int, 0, len(queued))
+	for number := range queued {
+		numbers = append(numbers, number)
+	}
+	slices.Sort(numbers)
 	for _, number := range numbers {
 		head := queued[number]
 		if _, err := tx.Exec(ctx, `
