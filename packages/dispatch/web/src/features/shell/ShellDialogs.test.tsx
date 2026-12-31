@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
-import { Link, MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, useNavigate } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Issue, Project } from "../../api/types";
@@ -29,12 +29,13 @@ beforeEach(async () => {
   create = spyOn(api, "createIssue").mockResolvedValue({ key: "CORE-9" } as unknown as Issue);
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   load.mockRestore();
   projects.mockRestore();
   create.mockRestore();
   resetDialogParts();
+  await loadDialogParts();
 });
 
 const arrives = () =>
@@ -56,6 +57,7 @@ const fails = () =>
 function Shell({ onOne }: { onOne: () => void }): ReactNode {
   const [creating, setCreating] = useState(false);
   const [shortcuts, setShortcuts] = useState<readonly KeyBindingDescription[] | null>(null);
+  const navigate = useNavigate();
   useKeymap("global", [
     {
       effect: "moves the reader",
@@ -77,6 +79,9 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
     <>
       <button type="button">A row</button>
       <Link to="/another">Another page</Link>
+      <button onClick={() => navigate(-1)} type="button">
+        Back
+      </button>
       <ShellDialogs
         creating={creating}
         onCreateClose={() => setCreating(false)}
@@ -122,11 +127,11 @@ function Drawer(): ReactNode {
   );
 }
 
-function openPage(name: string) {
+function openPage(name: string, ...pages: string[]) {
   const user = userEvent.setup();
   let ones = 0;
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={pages.length === 0 ? undefined : pages}>
       <QueryClientProvider client={new QueryClient()}>
         <KeymapProvider>
           <Shell onOne={() => (ones += 1)} />
@@ -288,63 +293,154 @@ const CORE: Project = {
   open_asks: 0,
   proven_sessions: false,
 };
-const titlesSent = () => create.mock.calls.map(([input]) => input.title);
+const INFRA: Project = { ...CORE, key: "INFRA", name: "Infra" };
+const ON_CORE = "/projects/CORE/issues";
+const ON_INFRA = "/projects/INFRA/issues";
+const sent = () => create.mock.calls.map(([{ project, title }]) => ({ project, title }));
+const titleField = () => screen.getByRole("textbox", { name: "Title" });
 
-test("Enter in the title before the dialog's code has come creates the issue once as it comes, however often it is pressed", async () => {
-  projects.mockResolvedValue([CORE]);
-  const { dialog, user } = openPage("Create issue");
+test("Enter in the title before the dialog's code has come creates the issue once as it comes, in the project of the page, however often it is pressed", async () => {
+  projects.mockResolvedValue([INFRA, CORE]);
+  const { dialog, user } = openPage("Create issue", ON_CORE);
   await user.keyboard("cA title{Enter}");
   expect(screen.getByRole("status")).toHaveTextContent(WAITS_TO_CREATE);
   await user.keyboard("x{Enter}");
-  expect(titlesSent()).toEqual([]);
+  expect(sent()).toEqual([]);
   await arrives();
   await waitFor(() => expect(dialog()).toBeNull());
-  expect(titlesSent()).toEqual(["A title"]);
+  expect(sent()).toEqual([{ project: "CORE", title: "A title" }]);
 });
 
 test("Enter in the title before the dialog's code has come waits for the projects too, and a second Enter there sends nothing more", async () => {
   const read = Promise.withResolvers<Project[]>();
   projects.mockImplementation(() => read.promise);
-  const { dialog, user } = openPage("Create issue");
+  const { dialog, user } = openPage("Create issue", ON_CORE);
   await user.keyboard("cA title{Enter}");
   await arrives();
   await user.keyboard("x{Enter}");
-  expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("A title");
-  expect(titlesSent()).toEqual([]);
-  await act(async () => read.resolve([CORE]));
+  expect(titleField()).toHaveValue("A title");
+  expect(sent()).toEqual([]);
+  await act(async () => read.resolve([INFRA, CORE]));
   await waitFor(() => expect(dialog()).toBeNull());
-  expect(titlesSent()).toEqual(["A title"]);
+  expect(sent()).toEqual([{ project: "CORE", title: "A title" }]);
 });
 
-test("Enter before the dialog's code has come sends nothing without a title, after a close, or without a project, and the field stays open to type in", async () => {
+test("Enter before the dialog's code has come sends nothing once the page has moved on before the projects are read, and the title stays to be sent from there", async () => {
+  const read = Promise.withResolvers<Project[]>();
+  projects.mockImplementation(() => read.promise);
+  const { dialog, user } = openPage("Create issue", ON_INFRA, ON_CORE);
+  await user.keyboard("cA title{Enter}");
+  await arrives();
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
+  expect(titleField(), "the title is still held").not.toHaveAttribute("readonly");
+  await act(async () => read.resolve([CORE, INFRA]));
+  await settled();
+  expect(sent()).toEqual([]);
+  expect(titleField()).toHaveValue("A title");
+  await user.type(titleField(), "{Enter}");
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(sent()).toEqual([{ project: "INFRA", title: "A title" }]);
+});
+
+test("Enter before the dialog's code has come sends nothing once the page has moved on within its project either", async () => {
+  const read = Promise.withResolvers<Project[]>();
+  projects.mockImplementation(() => read.promise);
+  const { user } = openPage("Create issue", "/projects/CORE/documents", ON_CORE);
+  await user.keyboard("cA title{Enter}");
+  await arrives();
+  await user.click(screen.getByRole("button", { hidden: true, name: "Back" }));
+  await act(async () => read.resolve([CORE]));
+  await settled();
+  expect(sent()).toEqual([]);
+  expect(titleField()).toHaveValue("A title");
+});
+
+test("Enter before the dialog's code has come sends nothing when the projects do not hold the page's own", async () => {
+  projects.mockResolvedValue([INFRA]);
+  const { user } = openPage("Create issue", ON_CORE);
+  await user.keyboard("cA title{Enter}");
+  await arrives();
+  await settled();
+  expect(sent()).toEqual([]);
+  await user.keyboard(" 2");
+  expect(titleField()).toHaveValue("A title 2");
+});
+
+test("Enter before the dialog's code has come is not kept on a page without a project: the dialog shows the title and its project, and the next Enter sends", async () => {
   projects.mockResolvedValue([CORE]);
-  const { user } = openPage("Create issue");
-  const title = () => screen.getByRole("textbox", { name: "Title" });
-  await user.keyboard("c {Enter}A title{Enter}{Escape}c {Enter}");
-  projects.mockResolvedValue([]);
+  const { dialog, user } = openPage("Create issue", "/");
+  await user.keyboard("cA title{Enter}");
+  expect(screen.getByRole("status")).toHaveTextContent("Loading…");
+  await user.keyboard(" 2");
+  await arrives();
+  await settled();
+  expect(sent()).toEqual([]);
+  expect(titleField()).toHaveValue("A title 2");
+  expect(screen.getByRole("button", { name: /CORE · Core/ })).toBeVisible();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(dialog()).toBeNull());
+  expect(sent()).toEqual([{ project: "CORE", title: "A title 2" }]);
+});
+
+test("Enter before the dialog's code has come sends nothing without a title", async () => {
+  projects.mockResolvedValue([CORE]);
+  const { user } = openPage("Create issue", ON_CORE);
+  await user.keyboard("c {Enter}");
   await arrives();
   await settled();
   await user.keyboard("b");
-  expect(title()).toHaveValue(" b");
-  await user.keyboard("{Escape}");
-  expect(titlesSent()).toEqual([]);
+  expect(titleField()).toHaveValue(" b");
+  expect(sent()).toEqual([]);
+});
+
+test("Enter before the dialog's code has come sends nothing after a close, whatever is typed into the next one", async () => {
+  projects.mockResolvedValue([CORE]);
+  const { user } = openPage("Create issue", ON_CORE);
+  await user.keyboard("cA title{Enter}{Escape}cAnother");
+  await arrives();
+  await settled();
+  expect(titleField()).toHaveValue("Another");
+  expect(sent()).toEqual([]);
+});
+
+test("Enter before the dialog's code has come sends nothing when there is no project at all", async () => {
+  const { user } = openPage("Create issue", ON_CORE);
+  await user.keyboard("cA title{Enter}");
+  await arrives();
+  await settled();
+  await user.keyboard("b");
+  expect(titleField()).toHaveValue("A titleb");
+  expect(sent()).toEqual([]);
 });
 
 test("Enter before the dialog's code has come is given up when the code fails, and the title can be typed on", async () => {
   projects.mockResolvedValue([CORE]);
-  const { user } = openPage("Create issue");
-  const title = () => screen.getByRole("textbox", { name: "Title" });
+  const { user } = openPage("Create issue", ON_CORE);
   await user.keyboard("cA title{Enter}");
   await fails();
   await user.keyboard(" 1{Enter}2");
-  expect(title()).toHaveValue("A title 12");
+  expect(titleField()).toHaveValue("A title 12");
   code = Promise.withResolvers();
   const asked = loadDialogParts();
   await arrives();
   await act(() => asked);
   await settled();
-  expect(title()).toHaveValue("A title 12");
-  expect(titlesSent()).toEqual([]);
+  expect(titleField()).toHaveValue("A title 12");
+  expect(sent()).toEqual([]);
+});
+
+test("Reload in a dialog whose code failed loads the page again", async () => {
+  const reload = spyOn(window.location, "reload").mockImplementation(() => undefined);
+  try {
+    const { user } = openPage("Create issue");
+    await user.keyboard("cA title");
+    await fails();
+    expect(reload).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  } finally {
+    reload.mockRestore();
+  }
 });
 
 test("Enter in the filter before the list's code has come does nothing", async () => {

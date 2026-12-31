@@ -1,7 +1,9 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import type { ReactNode } from "react";
+import { useLocation } from "react-router-dom";
 
+import { useProjectHere } from "../conversation-tree/tree-here";
 import { useDialogParts } from "./dialog-parts-store";
 import { EarlyDialog } from "./EarlyDialog";
 import { useEarlyWords } from "./early-words";
@@ -54,6 +56,8 @@ function Shortcuts({
 function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
   const parts = useDialogParts();
   const [words, say] = useEarlyWords();
+  const { pathname, search } = useLocation();
+  const project = useProjectHere(pathname, search);
   if (parts !== undefined) return <parts.CreateIssueDialog early={words} onClose={onClose} />;
   return (
     <EarlyDialog
@@ -62,7 +66,7 @@ function NewIssue({ onClose }: { onClose: () => void }): ReactNode {
       name="Create issue"
       onClose={onClose}
       say={say}
-      submits
+      sendsTo={project}
       type="text"
       words={words}
     />

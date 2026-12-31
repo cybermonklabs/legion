@@ -3,7 +3,7 @@ import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "
 type Caret = Pick<HTMLInputElement, "selectionDirection" | "selectionEnd" | "selectionStart">;
 
 interface Said {
-  readonly submits: boolean;
+  readonly sendsTo: string | undefined;
   readonly text: string;
 }
 
@@ -15,7 +15,7 @@ export type SayEarly = (part: Partial<Said>) => void;
 
 export function useEarlyWords(): [EarlyWords, SayEarly] {
   const caret = useRef<Caret | null>(null);
-  const [said, setSaid] = useState<Said>({ submits: false, text: "" });
+  const [said, setSaid] = useState<Said>({ sendsTo: undefined, text: "" });
   const say = useCallback<SayEarly>((part) => setSaid((before) => ({ ...before, ...part })), []);
   return [{ caret, ...said }, say];
 }

@@ -20,7 +20,7 @@ export function EarlyDialog({
   name,
   onClose,
   say,
-  submits = false,
+  sendsTo,
   type,
   words,
 }: {
@@ -29,7 +29,7 @@ export function EarlyDialog({
   name: string;
   onClose: () => void;
   say: SayEarly;
-  submits?: boolean;
+  sendsTo?: string | undefined;
   type: "search" | "text";
   words: EarlyWords;
 }): ReactNode {
@@ -47,7 +47,7 @@ export function EarlyDialog({
     loadDialogParts().catch(() => {
       if (!waiting) return;
       setFailed(true);
-      say({ submits: false });
+      say({ sendsTo: undefined });
     });
     return () => {
       waiting = false;
@@ -55,8 +55,9 @@ export function EarlyDialog({
   }, [say]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (submits && !failed && words.text.trim() !== "") say({ submits: true });
+    if (!failed && words.text.trim() !== "") say({ sendsTo });
   };
+  const held = words.sendsTo !== undefined;
   return (
     <>
       <div
@@ -76,10 +77,10 @@ export function EarlyDialog({
         <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
         <Field label={field} labelHidden>
           <Input
-            aria-disabled={words.submits || undefined}
+            aria-disabled={held || undefined}
             maxLength={maxLength}
             onChange={(event) => say({ text: event.target.value })}
-            readOnly={words.submits}
+            readOnly={held}
             ref={fieldRef}
             type={type}
             value={words.text}
@@ -89,7 +90,7 @@ export function EarlyDialog({
           <NotOpened name={name} onClose={onClose} typed={words.text !== ""} />
         ) : (
           <p className={`text-sm ${textMutedOnSurface}`} role="status">
-            {words.submits ? "Creates the issue as soon as the form has loaded…" : "Loading…"}
+            {held ? "Creates the issue as soon as the form has loaded…" : "Loading…"}
           </p>
         )}
       </form>

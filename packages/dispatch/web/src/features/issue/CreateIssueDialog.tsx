@@ -32,10 +32,10 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { useThreadsHere } from "../conversation-tree/tree-here";
-import { buildIssuePath, routeProjectOf } from "../refs/page-routes";
+import { useProjectHere } from "../conversation-tree/tree-here";
+import { buildIssuePath } from "../refs/page-routes";
 import { type EarlyWords, useTakeCaret } from "../shell/early-words";
-import { useDialog } from "../shell/useDialog";
+import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -61,15 +61,16 @@ export function CreateIssueDialog({
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
-  const here = useThreadsHere(location.pathname, location.search);
-  const routeProject = here.unknownToShell ? undefined : routeProjectOf(location.pathname);
+  const routeProject = useProjectHere(location.pathname, location.search);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [projectListOpen, setProjectListOpen] = useState(false);
   const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
-  const [owed, setOwed] = useState(early?.submits === true);
+  const [owedTo, setOwedTo] = useState(early?.sendsTo);
+  const owed = owedTo !== undefined;
+  useCloseOnNavigation(owed, () => setOwedTo(undefined));
   const refusalId = useId();
   const mutation = useKeyedWrite({
     inline: true,
@@ -139,8 +140,8 @@ export function CreateIssueDialog({
     if (!held && refusal === null) send(force);
   };
   const sendOwed = useEffectEvent(() => {
-    setOwed(false);
-    if (refusal === null) send(false);
+    setOwedTo(undefined);
+    if (selectedProject === owedTo && refusal === null) send(false);
   });
   const projectsRead = !projects.isPending;
   useEffect(() => {

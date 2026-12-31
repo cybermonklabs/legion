@@ -5,7 +5,14 @@ import type { Locator, Page } from "@playwright/test";
 import { CONTROL } from "../web/src/components/control-names";
 import { assigneeControlName } from "../web/src/features/issue/AssigneeControl";
 import { issueOption, issueSearchIn, setLiveSessions, shownAgentRows } from "./agents";
-import { createAsk, createIssue, createProject, patchIssue, userHeaders } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  patchIssue,
+  userHeaders,
+} from "./api";
 import { defineRule, selectWords } from "./ask-card";
 import { documentEditor, openSpec } from "./editor";
 import { setModelRules } from "./fake-model-helpers";
@@ -14,6 +21,7 @@ import { nextFrames } from "./frames";
 import { paneScroller, selectRow } from "./inbox-pane";
 import { agentRowId, holdReadMarks, seedAgentThread, THREAD_SESSION } from "./inbox-threads";
 import { issueRead, presetChooser, presetMenu } from "./issue-page";
+import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
 import { asUser } from "./users";
@@ -183,8 +191,10 @@ for (const { field, key, name } of [
     browser,
   }) => {
     const issue = await createIssue({ project: "CORE", title: "The issue under the dialog" });
+    await createComment(issue.key, { body: "A row for the page's focus." });
     const context = await asUser(browser, "alice");
     try {
+      await withIssuePage(context, "alice");
       const page = await context.newPage();
       const asked = Promise.withResolvers<void>();
       const failed = Promise.withResolvers<void>();
@@ -193,8 +203,10 @@ for (const { field, key, name } of [
         await failed.promise;
         await route.abort();
       });
-      await page.goto(`/issues/${issue.key}/spec`, { waitUntil: "commit" });
-      await issueRead(page, `/issues/${issue.key}/spec`);
+      await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
+      await issueRead(page, `/issues/${issue.key}/conversation`);
+      await expectOpeningLanded(page);
+      await focusThePage(page);
       await asked.promise;
       const address = page.url();
       const changes: string[] = [];
@@ -219,6 +231,7 @@ for (const { field, key, name } of [
       await dialog.getByRole("button", { exact: true, name: "Close" }).click();
       await expect(dialog).toHaveCount(0);
       expect(page.url(), "a key typed in the dialog moved the page").toBe(address);
+      await focusThePage(page);
       await page.keyboard.press("2");
       await expect
         .poll(() => changes, "only the key pressed after the dialog had closed changes the issue")
