@@ -2777,7 +2777,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 ## Group members
 
 - The secrets broker reads each group's members from Google Workspace (`groups.Reader`), and every admission check reads that reader.
-  Beside it, the caller `group-sync`, whose one power is `setsGroups`, may tell the broker every group's members at once, at `PUT /v1/groups`, and the broker keeps that set in its database (`groups.Directory`, tables `group_members_head` and `group_member_lists`).
+  Beside it, the caller `group-sync`, whose one power is `setsGroups`, may tell the broker every group's members at once, at `PUT /v1/groups`, and the broker keeps that set in its database (`groups.Directory`, tables `group_members_head` and `group_member_lists`). Each process loads the set at start, follows every process's write on the `broker_group_members` channel (`Directory.Listen`) and exports its age (`broker_group_members_age_seconds`). No decision reads the set yet: every group check still asks `groups.Reader`.
   No admission check reads the stored set yet, so a write changes nobody's access.
   A set read no later than the one the broker holds is refused, so no write takes the store back to an older read.
 
