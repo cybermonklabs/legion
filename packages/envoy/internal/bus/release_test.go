@@ -452,12 +452,12 @@ func TestDrainSubscriptionOfAReplacedCoreSubscriptionKeepsTheReplacement(t *test
 	if drained, err := client.DrainSubscription(replaced); drained != nil || err != nil {
 		t.Fatalf("DrainSubscription of a replaced core handle = %p, %v; want nothing drained", drained, err)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("draining a replaced core handle gave up its replacement")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the recovery to bind the replacement again", client.CoreSubOK)
+	waitFor(t, "the recovery to bind the replacement again", func() bool { return client.CoreSubOK(subject) })
 	waitFor(t, "the replacement to be handed a message", func() bool {
 		if err := publisher.Publish(subject, []byte(`{}`)); err != nil {
 			t.Fatalf("publish: %v", err)
@@ -466,6 +466,85 @@ func TestDrainSubscriptionOfAReplacedCoreSubscriptionKeepsTheReplacement(t *test
 	})
 	if got := first.Load(); got != 0 {
 		t.Fatalf("the replaced core subscription's handler was handed %d message(s)", got)
+	}
+}
+
+func TestDrainSubscriptionOfACoreSubscriptionHandsOverWhatItHoldsAcrossALostConnection(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		down bool
+	}{{name: "the connection is lost during the drain"}, {name: "the connection is down before the drain", down: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv, uri := startNATS(t)
+			relay := startRelayProxy(t, uri)
+			client, err := bus.Connect([]string{relay.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait))...)
+			if err != nil {
+				t.Fatalf("connect through the relay: %v", err)
+			}
+			defer client.Close()
+			publisher := testnats.Connect(t, uri)
+			defer publisher.Close()
+			hooked := make(chan struct{}, 8)
+			client.AddReconnectHook(func(context.Context, *natsgo.Conn) error {
+				hooked <- struct{}{}
+				return nil
+			})
+
+			const subject = "notifications.team.core-lost-in-drain"
+			handling, held := make(chan struct{}, 2), make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(held) })
+			defer letGo()
+			var handed atomic.Int32
+			sub, err := client.SubscribeCore(subject, func(*natsgo.Msg) {
+				handling <- struct{}{}
+				<-held
+				handed.Add(1)
+			})
+			if err != nil {
+				t.Fatalf("subscribe core: %v", err)
+			}
+			if err := client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
+				t.Fatalf("flush the core subscription: %v", err)
+			}
+			for range 2 {
+				if err := publisher.Publish(subject, []byte(`{}`)); err != nil {
+					t.Fatalf("publish: %v", err)
+				}
+			}
+			testwait.Receive(t, "the handler to be handed the first message, which it holds", handling)
+			testwait.Until(t, "the client to hold the second message behind the held handler", func() (string, bool) {
+				pending, _, err := sub.Pending()
+				return fmt.Sprintf("%d pending (%v)", pending, err), err == nil && pending == 2
+			})
+			drain := func() {
+				t.Helper()
+				if drained, err := client.DrainSubscription(sub); drained != sub || err != nil {
+					t.Fatalf("DrainSubscription = %p, %v; want the handle SubscribeCore returned (%p) draining", drained, err, sub)
+				}
+			}
+			if !tc.down {
+				drain()
+			}
+			relay.refuse.Store(true)
+			relay.drop()
+			waitFor(t, "the client to start reconnecting", client.Conn.IsReconnecting)
+			if tc.down {
+				drain()
+			}
+			relay.refuse.Store(false)
+			awaitHook(t, hooked)
+			letGo()
+			waitFor(t, "the drain to end", func() bool { return !sub.IsValid() })
+			if got := handed.Load(); got != 2 {
+				t.Fatalf("the drained core subscription's handler was handed %d message(s), want the two it held before the connection was lost", got)
+			}
+			if client.CoreSubOK(subject) {
+				t.Fatal("CoreSubOK reports a core subscription bound after it was drained")
+			}
+			waitFor(t, "the server to hold no subscription for the drained registration", func() bool { return len(subscriptionsOn(t, srv, subject)) == 0 })
+		})
 	}
 }
 
@@ -523,7 +602,7 @@ func TestDrainSubscriptionEndsWhatARestoreInFlightBindsForACoreSubscription(t *t
 	}
 	waitFor(t, "the drain to end", func() bool { return !got.drained.IsValid() })
 	waitFor(t, "the server to hold no subscription for the retired registration", func() bool { return len(subscriptionsOn(t, srv, subject)) == 0 })
-	if client.CoreSubOK() {
+	if client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK reports a core subscription bound after its registration was retired")
 	}
 }
