@@ -382,7 +382,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -415,6 +415,8 @@ def select(base, head, mode='required'):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        if gazelle and GAZELLE_TEST not in labels:
+            sys.exit(f'Required test is not a small nonmanual test rule: {GAZELLE_TEST}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
