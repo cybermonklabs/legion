@@ -154,7 +154,7 @@ async function agentAction(
 
 const STATE_FILTERS = ["issue", "issues", "phase", "settings"] as const;
 
-type SummaryClaim = NonNullable<LegionIssue["architect"]>;
+type SummaryClaim = NonNullable<NonNullable<NonNullable<LegionIssue["claims"]>[string]>["claim"]>;
 
 const claimOver = (state: SummaryClaim["state"], phase: string): boolean =>
   state === "retired" || (state === "queued" && phase === "done");
@@ -735,6 +735,7 @@ export function createLegionTool(deps: {
   readonly branchHead: PhaseOpRuntime["branchHead"];
   readonly dispatch: (sessionID?: string) => Promise<DispatchClient | undefined>;
   readonly tellAgent?: NonNullable<PhaseOpRuntime["tellAgent"]>;
+  readonly publishWait?: PhaseOpRuntime["publishWait"];
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
   const {
@@ -917,7 +918,7 @@ export function createLegionTool(deps: {
         "- To restart a root:\n" +
         "  1. Move it to `backlog`.\n" +
         "  2. Call `read_state` with `issue` to check every architect and worker claim on the root.\n" +
-        "  3. When all those claims are queued or failed to start, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
+        "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
         "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
         "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
         "\n#### Pods\n\n" +
@@ -954,25 +955,25 @@ export function createLegionTool(deps: {
         "\n#### Agents\n\n" +
         "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
         "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
-        "`stop` and `retry` return the claim state: queued, starting, running or failed to start. " +
+        "`stop` and `retry` return the claim state: queued, starting, running, failed to start or exhausted. An exhausted agent used up its restarts. " +
         "`compact` reports whether it compacted the session. `fresh_session` can report a refused or delayed restart in `phaseNotRestarted`.\n" +
         "- `stop`: Stop the agent immediately, including in a turn. Its claim becomes queued and keeps its recorded session. " +
         "Use `retry` to restart it with that session or `fresh_session` to discard it. A phase start can also restart it. " +
         "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
-        "- `retry`: Restart a queued agent or one that failed to start with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
-        "A phase worker resumes through its current phase. Its claim can remain queued or failed to start until that phase starts. " +
+        "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
+        "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
         "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
         "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
         "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
         "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
-        "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of a queued agent or one that failed to start. " +
+        "On `CLAIM_NOT_RUNNING`, use `retry` to keep the session of an agent that is queued, failed to start or is exhausted. " +
         "Use `fresh_session` if you need a new session or Legion found no live process for a claim marked `inTurn`.\n" +
         "- `fresh_session`: Replace the session of an agent that needs recovery. The old conversation is lost. " +
         "Legion can restart a claim marked `inTurn` with no live process and return the task from its interrupted turn. " +
         "It also reaches a claim that is starting and has not reported ready.\n" +
         "If a phase worker owes no task, Legion tries to start its current phase. Read `read_state` for a launch in progress or queued. " +
         "An empty result means the launch started or was queued, not that the agent is running. " +
-        "If `phaseNotRestarted` names an admission wait, a claim that failed to start keeps that state until a slot opens. " +
+        "If `phaseNotRestarted` names an admission wait, a claim that failed to start or is exhausted keeps that state until a slot opens. " +
         "If it reports a refusal after Legion ended the old session, read the resulting claim state in `read_state`.\n" +
         "- On `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED`, check `read_state` and let the indicated turn, compaction or launch settle. " +
         "A missing or unreadable process record is not proof that the process is gone.\n\n" +
@@ -1035,6 +1036,7 @@ export function createLegionTool(deps: {
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
               ...(deps.tellAgent === undefined ? {} : { tellAgent: deps.tellAgent }),
+              publishWait: deps.publishWait,
               ...(deps.env === undefined ? {} : { env: deps.env }),
             },
             parameters
