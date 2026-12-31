@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -16,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roleframe"
 )
 
-func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg bus.SessionMessage) (bus.SessionMessage, frameVerdict, error) {
+func (m *sessionRelays) resolveCICopy(ctx context.Context, run *relayRun, streamID string, msg bus.SessionMessage) (bus.SessionMessage, frameVerdict, error) {
 	absent := frameDrops("ci_copy_absent")
 	canonical := m.cfg.repositoryRenames.CanonicalTopic(msg.Subject)
 	subject := contracts.GitHubCICopyReferenceStreamSubject(canonical)
@@ -44,33 +45,40 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		proof := m.cfg.client.ReadSequencePresence(call, cievidence.CopiesStream, bus.SequenceBinding{Epoch: reference.RawEpoch},
 			[]bus.SequenceTarget{{Sequence: reference.RawSequence}})[0]
-		if proof.Presence == bus.SequenceAbsent || errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
-			return msg, absent, nil
+		if proof.Presence != bus.SequenceAbsent && !errors.Is(proof.Err, bus.ErrNewerStreamLacksSequence) {
+			return msg, absent, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",
+				reference.RawSequence, errors.Join(err, proof.Err))
 		}
-		return msg, absent, fmt.Errorf("CI copy sequence %d remains unresolved after exact GET not-found: %w",
-			reference.RawSequence, errors.Join(err, proof.Err))
 	}
 	if errors.Is(err, nats.ErrStreamNotFound) {
 		return msg, absent, bus.MissingStore(cievidence.CopiesStream, m.cfg.client.StreamsOperatorMade(), false, err)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, nats.ErrMsgNotFound) {
 		return msg, absent, err
 	}
-	envelope, err = roleframe.DecodeEnvelope(raw.Data)
-	if err != nil || raw.Subject != subject || raw.Sequence != reference.RawSequence || raw.Time.After(msg.StoredAt) ||
-		envelope.Source != "github" || envelope.Topic != subject ||
-		envelope.SourceEventID != reference.DeliveryGUID || envelope.DedupeKey != contracts.GithubCICopyDedupeKey(reference.DeliveryGUID) {
-		return msg, absent, nil
+	var copied contracts.Envelope
+	// A sequence can be reused after the copy stream is recreated.
+	stored := err == nil && raw.Subject == subject && raw.Sequence == reference.RawSequence && !raw.Time.After(msg.StoredAt)
+	if stored {
+		if judged := judgeSource(m.cfg, canonical, canonical, raw.Data); judged.reason != "" {
+			return msg, frameFailsSourceRule(judged), nil
+		}
+		copied, err = roleframe.DecodeEnvelope(raw.Data)
+		stored = err == nil && copied.Source == "github" && copied.Topic == subject &&
+			copied.SourceEventID == reference.DeliveryGUID && copied.DedupeKey == contracts.GithubCICopyDedupeKey(reference.DeliveryGUID)
 	}
-	if judged := judgeSource(m.cfg, canonical, canonical, raw.Data); judged.reason != "" {
-		return msg, frameFailsSourceRule(judged), nil
+	if !stored {
+		if m.receiptStands(run, streamID, contracts.GitHubCICopyReceiptSubject(canonical), msg.StreamSeq) {
+			return msg, absent, nil
+		}
+		copied = contracts.GitHubCICopyWithoutBody(envelope, reference)
 	}
-	repo, named, err := ciFrameRepository([]byte(envelope.Payload))
+	repo, named, err := ciFrameRepository([]byte(copied.Payload))
 	if err != nil || !named || !strings.EqualFold(repo, reference.Repository.FullName) {
 		return msg, absent, nil
 	}
-	envelope.Topic = msg.Subject
-	msg.Data, err = json.Marshal(envelope)
+	copied.Topic = msg.Subject
+	msg.Data, err = json.Marshal(copied)
 	if err != nil {
 		return msg, absent, err
 	}
@@ -78,7 +86,7 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	if refusal != "" {
 		return msg, absent, fmt.Errorf("resolved CI frame: %s", refusal)
 	}
-	switch m.edgeCheckedWithholds(sessionID, msg, checked).action {
+	switch m.edgeCheckedWithholds(run.sessionID, msg, checked).action {
 	case framePass:
 		return msg, framePasses(), nil
 	case frameDrop:
@@ -86,4 +94,14 @@ func (m *sessionRelays) resolveCICopy(ctx context.Context, sessionID string, msg
 	default:
 		return msg, absent, errors.New("the session's repository permission could not be confirmed for the resolved CI copy")
 	}
+}
+
+// receiptStands reports whether the session is sent the receipt, on the subject receipt, that is stored behind the CI
+// copy's reference at sequence, and so needs no copy without its body.
+func (m *sessionRelays) receiptStands(run *relayRun, streamID, receipt string, sequence uint64) bool {
+	if receipt == "" || !slices.ContainsFunc(run.filter, func(filter string) bool { return bus.SubjectContains(filter, receipt) }) {
+		return false
+	}
+	record, held := m.cfg.known.Get(run.sessionID)
+	return !held || expiryReachOf(record).receiptStands(streamID, receipt, sequence)
 }
