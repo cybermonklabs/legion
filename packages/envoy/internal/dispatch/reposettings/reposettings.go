@@ -5,14 +5,16 @@
 package reposettings
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/reponame"
 )
 
 // Repository is one repository's settings.
@@ -59,23 +61,28 @@ type producerJSON struct {
 	MergeGroup bool   `json:"merge_group"`
 }
 
-// Parse reads the settings from their JSON form, an object keyed by owner/name. An empty raw
-// value holds no repository.
+// Parse reads the settings from their JSON form, one object keyed by owner/name. An empty raw
+// value holds no repository. A key named twice, in any case, is refused.
 func Parse(raw string) (Settings, error) {
 	settings := Settings{}
 	if strings.TrimSpace(raw) == "" {
 		return settings, nil
 	}
-	var entries map[string]repositoryJSON
-	decoder := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&entries); err != nil {
-		return nil, fmt.Errorf("read the repository settings: %w", err)
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return nil, errors.New("read the repository settings: they must be one JSON object keyed by owner/name")
 	}
-	if decoder.More() {
-		return nil, errors.New("read the repository settings: more than one JSON value")
-	}
-	for name, entry := range entries {
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return nil, fmt.Errorf("read the repository settings: %w", err)
+		}
+		name, _ := key.(string)
+		var entry repositoryJSON
+		if err := decoder.Decode(&entry); err != nil {
+			return nil, fmt.Errorf("repository %q: %w", name, err)
+		}
 		repository, err := entry.repository(name)
 		if err != nil {
 			return nil, fmt.Errorf("repository %q: %w", name, err)
@@ -85,19 +92,24 @@ func Parse(raw string) (Settings, error) {
 		}
 		settings[repository.Name] = repository
 	}
+	if end, err := decoder.Token(); err != nil || end != json.Delim('}') {
+		return nil, errors.New("read the repository settings: the object does not end")
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("read the repository settings: more than one JSON value")
+	}
 	return settings, nil
 }
 
 func (entry repositoryJSON) repository(name string) (Repository, error) {
-	owner, repo, slash := strings.Cut(name, "/")
-	if !slash || owner == "" || repo == "" || strings.Contains(repo, "/") || strings.TrimSpace(name) != name {
-		return Repository{}, errors.New("the key must be a GitHub owner/name")
+	if _, _, err := reponame.SplitGitHubRepo(name); err != nil {
+		return Repository{}, fmt.Errorf("the key: %w", err)
 	}
 	if entry.ID <= 0 {
 		return Repository{}, errors.New("id must be the repository's positive GitHub ID")
 	}
-	if entry.DefaultBranch == "" || strings.ContainsAny(entry.DefaultBranch, " \t\n") {
-		return Repository{}, errors.New("default_branch must name the repository's default branch")
+	if !branchName(entry.DefaultBranch) {
+		return Repository{}, fmt.Errorf("default_branch: %q is not a branch name Git allows", entry.DefaultBranch)
 	}
 	if err := workflowPath(entry.Publisher); err != nil {
 		return Repository{}, fmt.Errorf("publisher: %w", err)
@@ -139,6 +151,26 @@ func workflowPath(file string) error {
 		return fmt.Errorf("%q is not a workflow file path such as .github/workflows/ci.yaml", file)
 	}
 	return nil
+}
+
+// branchName answers whether name is a branch name that git check-ref-format --branch takes.
+func branchName(name string) bool {
+	if name == "" || name == "@" || strings.HasPrefix(name, "-") || strings.HasPrefix(name, "/") || strings.HasSuffix(name, "/") ||
+		strings.HasSuffix(name, ".") || strings.Contains(name, "..") || strings.Contains(name, "//") || strings.Contains(name, "@{") ||
+		strings.ContainsAny(name, " ~^:?*[\\") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
+			return false
+		}
+	}
+	return true
 }
 
 // Of answers the settings of repo, an owner/name in any case.

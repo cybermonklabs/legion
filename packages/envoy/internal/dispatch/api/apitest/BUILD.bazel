@@ -542,6 +542,7 @@ go_library(
         "task_pull_binding_read.go",
         "task_take_authority.go",
         "test_model.go",
+        "test_reports.go",
         "testserver_asks.go",
         "testserver_delivery.go",
         "testserver_docs.go",

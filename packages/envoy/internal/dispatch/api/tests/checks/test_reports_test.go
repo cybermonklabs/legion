@@ -158,8 +158,8 @@ func TestATestReportOfAPushToTheDefaultBranchIsStoredWithItsBindings(t *testing.
 	}
 
 	again := rig.send(t, token, body)
-	if again.Code != http.StatusCreated || apitest.DecodeBody[testReportReceipt](t, again).ReportID != receipt.ReportID {
-		t.Fatalf("the same report again answered %d %s, want 201 with report %d", again.Code, again.Body.String(), receipt.ReportID)
+	if again.Code != http.StatusCreated || again.Body.String() != answer.Body.String() {
+		t.Fatalf("the same report again answered %d %s, want 201 with its first receipt %s", again.Code, again.Body.String(), answer.Body.String())
 	}
 	if reports := rig.count(t, "test_reports"); reports != 1 {
 		t.Fatalf("the same report sent twice is stored %d times, want once", reports)
@@ -210,7 +210,8 @@ func TestATestReportOfAnotherAttemptIsRefused(t *testing.T) {
 }
 
 // A report with no declaration list, or one whose counts, tree or files do not hold, is 400
-// REPORT_DECLARATIONS_INCOMPLETE and stores nothing: Dispatch never reads it as an empty list.
+// REPORT_DECLARATIONS_INCOMPLETE and stores nothing: Dispatch never reads it as an empty list. A
+// file list of the wrong JSON type does not fit the schema, so it is 400 INVALID_JSON.
 func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
@@ -234,6 +235,9 @@ func TestAnIncompleteDeclarationListIsRefusedAndStoresNothing(t *testing.T) {
 			t.Errorf("%s: answered %d %s, want 400 REPORT_DECLARATIONS_INCOMPLETE", name, answer.Code, answer.Body.String())
 		}
 	}
+	body := pushReport(apitest.TestReportDeclared{TestID: "//pkg:proves_test", File: "pkg/BUILD.bazel", Issue: issue, Block: "k1", Revision: revision, Outcome: "pass"})
+	inventory(body)["files"] = "pkg/BUILD.bazel"
+	rig.RefusedWith(t, rig.send(t, token, body), http.StatusBadRequest, "INVALID_JSON")
 	rig.requireNothingStored(t, "an incomplete report")
 }
 
@@ -348,10 +352,25 @@ func TestAPullRequestsReportIsBoundToItsCheckRunsHead(t *testing.T) {
 		t.Fatalf("stored commit %s tested %s kind %s branch %s, want H %s tested at M %s on legion/work",
 			commit, tested, kind, branch, apitest.SpecResultsCommit, testReportMerge)
 	}
+
+	// Dispatch prunes the head of a closed pull request: the same report sent again still answers
+	// its first receipt, which it reads before the records it was bound by.
+	if _, err := rig.Database.Pool.Exec(context.Background(), `delete from pull_request_heads where repo = $1 and number = $2`,
+		apitest.SpecResultsRepository, testReportPull); err != nil {
+		t.Fatalf("prune the head of pull request %d: %v", testReportPull, err)
+	}
+	if again := rig.send(t, pullToken("97"), report(apitest.SpecResultsCommit)); again.Code != http.StatusCreated || again.Body.String() != answer.Body.String() {
+		t.Fatalf("the same report after its head was pruned answered %d %s, want 201 with its first receipt %s", again.Code, again.Body.String(), answer.Body.String())
+	}
+	if reports := rig.count(t, "test_reports"); reports != 1 {
+		t.Fatalf("the replayed report is stored %d times, want once", reports)
+	}
 }
 
 // A push to a merge bot staging branch reports only at the staging commit the bot recorded for
-// that push, and a merge group run only at a merge group commit Dispatch recorded.
+// that push, and a merge group run only at a merge group commit Dispatch recorded from GitHub's
+// merge_group event for the run's ref: a group that only the merge queue's read recorded, with
+// no ref, binds nothing. Each refusal stores nothing.
 func TestAGroupReportNeedsTheCommitDispatchRecorded(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
@@ -365,26 +384,52 @@ func TestAGroupReportNeedsTheCommitDispatchRecorded(t *testing.T) {
 		apitest.SpecResultsRepository, staging, ref); err != nil {
 		t.Fatalf("record the staging push: %v", err)
 	}
-	stagingPush := func(token *ciphertoken.Introspection) {
-		apitest.TestReportOn(token, "push", "refs/heads/"+ref, apitest.TestReportProducer)
+	stagingPushTo := func(ref string) func(*ciphertoken.Introspection) {
+		return func(token *ciphertoken.Introspection) {
+			apitest.TestReportOn(token, "push", "refs/heads/"+ref, apitest.TestReportProducer)
+		}
 	}
-	rig.RefusedWith(t, rig.send(t, rig.token(specResultsOtherCommit, stagingPush),
+	stagingReport := apitest.TestReportBody(apitest.SpecResultsCommit, "group", "push", nil)
+	rig.RefusedWith(t, rig.send(t, rig.token(specResultsOtherCommit, stagingPushTo(ref)),
 		apitest.TestReportBody(specResultsOtherCommit, "group", "push", nil)), http.StatusForbidden, "REPORT_SOURCE_REFUSED")
-	if answer := rig.send(t, rig.token(apitest.SpecResultsCommit, stagingPush), apitest.TestReportBody(apitest.SpecResultsCommit, "group", "push", nil)); answer.Code != http.StatusCreated {
+	rig.RefusedWith(t, rig.send(t, rig.token(apitest.SpecResultsCommit, stagingPushTo("automation/merge-bot/"+staging+"/2")), stagingReport),
+		http.StatusForbidden, "REPORT_SOURCE_REFUSED")
+	rig.requireNothingStored(t, "a group report of a staging push the bot did not record")
+	if answer := rig.send(t, rig.token(apitest.SpecResultsCommit, stagingPushTo(ref)), stagingReport); answer.Code != http.StatusCreated {
 		t.Fatalf("the staging commit's report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
 
+	queueRef := "refs/heads/gh-readonly-queue/main/pr-12-" + testReportBase
 	mergeGroup := func(token *ciphertoken.Introspection) {
-		apitest.TestReportOn(token, "merge_group", "refs/heads/gh-readonly-queue/main/pr-12-"+testReportBase, apitest.TestReportMergeGroupProducer)
+		apitest.TestReportOn(token, "merge_group", queueRef, apitest.TestReportMergeGroupProducer)
 		token.CI.RunID = "8"
 	}
 	groupReport := apitest.TestReportBody(testReportMerge, "group", "merge_group", nil)
 	groupReport["run_id"] = 8
-	rig.RefusedWith(t, rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
-	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, $3, $4)`,
-		apitest.SpecResultsRepository, testReportMerge, "refs/heads/gh-readonly-queue/main/pr-12-"+testReportBase, testReportBase); err != nil {
-		t.Fatalf("record the merge group: %v", err)
+	refusedUnbound := func(why string) {
+		t.Helper()
+		rig.RefusedWith(t, rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport), http.StatusServiceUnavailable, "REPORT_NOT_BOUND")
+		if reports, bindings := rig.count(t, "test_reports"), rig.count(t, "test_report_bindings"); reports != 1 || bindings != 0 {
+			t.Fatalf("%s left %d reports and %d bindings, want the staging report alone", why, reports, bindings)
+		}
 	}
+	refusedUnbound("a merge group report with no record of the group")
+	// The merge queue's read records a group it sees with no ref, before any merge_group event.
+	if _, err := rig.Database.Pool.Exec(context.Background(), `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)`,
+		apitest.SpecResultsRepository, testReportMerge, testReportBase); err != nil {
+		t.Fatalf("record the merge queue's read of the group: %v", err)
+	}
+	refusedUnbound("a merge group report that only the merge queue's read recorded")
+	recordEvent := func(headRef string) {
+		t.Helper()
+		if _, err := rig.Database.Pool.Exec(context.Background(), `update merge_window_merge_groups set head_ref = $3 where repo = $1 and head_sha = $2`,
+			apitest.SpecResultsRepository, testReportMerge, headRef); err != nil {
+			t.Fatalf("record the merge_group event: %v", err)
+		}
+	}
+	recordEvent("refs/heads/gh-readonly-queue/main/pr-13-" + testReportBase)
+	refusedUnbound("a merge group report whose commit Dispatch recorded for another ref")
+	recordEvent(queueRef)
 	if answer := rig.send(t, rig.token(testReportMerge, mergeGroup), groupReport); answer.Code != http.StatusCreated {
 		t.Fatalf("the recorded merge group's report answered %d %s, want 201", answer.Code, answer.Body.String())
 	}
