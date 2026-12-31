@@ -16,12 +16,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cipher/accesscount"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
@@ -140,10 +142,10 @@ func TestAPartialProjectOutageNeverRefreshesTheOldestMailCheck(t *testing.T) {
 	f := newExchangeFixture(t, d.configure)
 	mint := func(session string, projects []string) string {
 		t.Helper()
-		token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 			ID: session, Session: session, Principal: person, Subject: person, ExpiresAt: time.Now().Add(time.Hour),
 			Claims: oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: projects},
-		}, "mail-key")
+		}), "mail-key")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -223,11 +225,11 @@ func TestHungDispatchReadsKeepEveryProjectsOriginalMailVerdict(t *testing.T) {
 		}
 	}
 	f := newExchangeFixture(t, d.configure)
-	token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+	token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 		ID: "hung-mail", Session: "hung-mail", Principal: person, Subject: person,
 		ExpiresAt: time.Now().Add(time.Hour),
 		Claims:    oauthwire.Claims{Session: "hung-mail", Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: projects},
-	}, "mail-key")
+	}), "mail-key")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,11 +314,11 @@ func TestSlowKeptReadsLeaveTimeForEveryHealthyLiveMailProject(t *testing.T) {
 			f := newExchangeFixture(t, d.configure)
 			mint := func(session string, scope []string) string {
 				t.Helper()
-				token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+				token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 					ID: session, Session: session, Principal: person, Subject: person,
 					ExpiresAt: time.Now().Add(time.Hour),
 					Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
-				}, "mail-key")
+				}), "mail-key")
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -400,11 +402,11 @@ func TestMailKeepsARememberedRefusalAfterSlowKeptReadsSpendTheirTime(t *testing.
 				tokens := make([]string, len(scopes))
 				for i, scope := range scopes {
 					session := fmt.Sprintf("spent-kept-%d", i)
-					token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+					token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 						ID: session, Session: session, Principal: person, Subject: person,
 						ExpiresAt: time.Now().Add(time.Hour),
 						Claims:    oauthwire.Claims{Session: session, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: scope},
-					}, "mail-key")
+					}), "mail-key")
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -480,11 +482,11 @@ func TestMailBatchKeepsEachProjectsIndependentOriginalTime(t *testing.T) {
 	f := newExchangeFixture(t, d.configure)
 	var tokens []string
 	for _, project := range []string{"AAA", "BBB"} {
-		token, err := f.provider.MintGrantToken(t.Context(), oauthstore.MintedGrant{
+		token, err := f.provider.MintGrantToken(t.Context(), storetest.Grant(t, f.store, oauthstore.MintedGrant{
 			ID: "independent-" + project, Session: "independent-" + project, Principal: person, Subject: person,
 			ExpiresAt: time.Now().Add(time.Hour),
 			Claims:    oauthwire.Claims{Session: "independent-" + project, Person: person, ProjectScope: oauthwire.ProjectScopePerson, Projects: []string{project}},
-		}, "mail-key")
+		}), "mail-key")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +827,7 @@ type mailLateStandingWriter struct {
 	projectaccess.Keeper
 }
 
-func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding) error {
+func (k *mailLateStandingWriter) KeepProjectStanding(ctx context.Context, _, _ string, _ store.ProjectStanding, _ accesscount.Counts) error {
 	<-ctx.Done()
 	return ctx.Err()
 }
@@ -897,7 +899,7 @@ func TestMailALiveAnswerWinsOverAStoredVerdictWithALaterTime(t *testing.T) {
 				}
 				if err := d.store.KeepProjectStanding(t.Context(), person, project, store.ProjectStanding{
 					Visibility: "private", Visible: !visible, AskedAt: time.Now().Add(time.Minute),
-				}); err != nil {
+				}, nil); err != nil {
 					t.Fatal(err)
 				}
 				current := projectaccess.New(d.standIn.URL, d.account, nil)
