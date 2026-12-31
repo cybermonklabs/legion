@@ -3330,6 +3330,45 @@ def test_without_the_library_a_process_of_multiprocessing_is_said(way: str, stag
             multiprocessing.forkserver._forkserver._stop()
 
 
+@pytest.mark.parametrize(
+    "name",
+    [b"a" + "\N{EURO SIGN}".encode() * 5, b"\xff", b") Z 1 (", b"a\nb) (", b"\x85) \x1c"],
+    ids=["ends in a letter", "no text", "brackets", "the end of a line", "other ends of a line"],
+)
+def test_the_name_of_another_process_fails_no_stage(name: bytes, root: pathlib.Path, stage: Finish) -> None:
+    """A stage that leaves a program running makes the next one look at each process of the machine.
+    Any of them, also another user's, can have a name, a word of its command and a file that is no
+    text: the kernel ends a name after 15 bytes, also in a letter."""
+    held = os.fsencode(root) + b"/\xff.so"
+    pathlib.Path(os.fsdecode(held)).write_bytes(b"x")
+    says = (
+        "import mmap, os, sys, time\n"
+        "file = open(os.fsencode(sys.argv[1]), 'rb')\n"
+        "kept = mmap.mmap(file.fileno(), 0, prot=mmap.PROT_READ)\n"
+        "with open('/proc/self/comm', 'wb') as comm: comm.write(os.fsencode(sys.argv[2]))\n"
+        "print('there', flush=True)\n"
+        "time.sleep(600)\n"
+    )
+    started = list[subprocess.Popen[bytes]]()
+    with subprocess.Popen([sys.executable, "-c", says, held, name], stdout=subprocess.PIPE) as other:
+        try:
+            assert other.stdout is not None
+            assert other.stdout.readline() == b"there\n"
+            assert pathlib.Path(f"/proc/{other.pid}/comm").read_bytes()[:-1] == name[:15]
+            assert held in pathlib.Path(f"/proc/{other.pid}/maps").read_bytes()
+            began = _stage._state(other.pid)
+            assert began[:2] == ("S", str(os.getpid()))
+            stage(lambda: started.append(subprocess.Popen(["cat"], stdin=subprocess.PIPE)))
+            assert _stage._GOES_ON.format("cat") in stage(lambda: None)["unheard"]
+            assert _stage._can_be_of_a_stage(str(other.pid))
+            assert not _stage._is_heard(str(other.pid))
+        finally:
+            other.kill()
+            for one in started:
+                one.communicate()
+    assert _stage._state(other.pid) == ()
+
+
 def test_a_program_that_goes_on_after_its_stage_is_said_for_the_next(stage: Finish) -> None:
     started = list[subprocess.Popen[bytes]]()
 
