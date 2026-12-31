@@ -105,25 +105,13 @@ func TestSessionWatchServerCreatesAndReadsItsDurableAndNothingElse(t *testing.T)
 	require.Zero(t, kept.NumPending, "the create again delivers a wake it already acknowledged")
 
 	t.Run("the private projects bucket", func(t *testing.T) {
-		bucketJS, err := bus.JetStreamOn(conn)
-		require.NoError(t, err)
-		kv, err := bus.OpenKeyValue(ctx, conn, bucketJS, bus.PrivateProjectsBucket)
-		require.NoError(t, err, "the watch opens the bucket")
-		state, err := kv.ReadStreamState(ctx)
-		require.NoError(t, err, "the watch reads the bucket's stream")
-		require.NotZero(t, state.LastSeq)
-		listed, err := kv.StoredKeys(ctx, ">", state.LastSeq)
-		require.NoError(t, err, "the watch lists the bucket by its stream info")
-		require.Equal(t, []string{"PRIV"}, listed)
-		entry, err := kv.GetFromLeader(ctx, "PRIV")
-		require.NoError(t, err, "the watch reads a key from the stream's leader")
-		require.Equal(t, "private", string(entry.Value()))
-
-		stream, err := js.Stream(ctx, "KV_"+bus.PrivateProjectsBucket)
-		require.NoError(t, err, "a plain nats.go client reads the bucket's stream info")
-		require.True(t, stream.CachedInfo().Config.AllowDirect, "the bucket answers direct gets, which nats.go's own key read sends")
 		key := "$KV." + bus.PrivateProjectsBucket + ".PRIV"
-		protectedServerRefused(t, conn, errs, "$JS.API.DIRECT.GET.KV_"+bus.PrivateProjectsBucket+"."+key, nil)
+		info := protectedServerAPI(t, conn, "$JS.API.STREAM.INFO.KV_"+bus.PrivateProjectsBucket, map[string]any{"subjects_filter": "$KV." + bus.PrivateProjectsBucket + ".>"})
+		var listing struct {
+			Subjects map[string]uint64 `json:"subjects"`
+		}
+		require.NoError(t, json.Unmarshal(info["state"], &listing))
+		require.Equal(t, map[string]uint64{key: 1}, listing.Subjects, "the watch lists the bucket's keys by its stream info")
 		answer := protectedServerAPI(t, conn, "$JS.API.STREAM.MSG.GET.KV_"+bus.PrivateProjectsBucket, map[string]any{"last_by_subj": key})
 		var last struct {
 			Subject string `json:"subject"`
@@ -131,7 +119,12 @@ func TestSessionWatchServerCreatesAndReadsItsDurableAndNothingElse(t *testing.T)
 		}
 		require.NoError(t, json.Unmarshal(answer["message"], &last))
 		require.Equal(t, key, last.Subject)
-		require.Equal(t, "private", string(last.Data), "a plain client reads a key's last record by a stream message get")
+		require.Equal(t, "private", string(last.Data), "the watch reads a key's last record by a stream message get")
+
+		stream, err := js.Stream(ctx, "KV_"+bus.PrivateProjectsBucket)
+		require.NoError(t, err, "a plain nats.go client reads the bucket's stream info")
+		require.True(t, stream.CachedInfo().Config.AllowDirect, "the bucket answers direct gets, which nats.go's own key read sends")
+		protectedServerRefused(t, conn, errs, "$JS.API.DIRECT.GET.KV_"+bus.PrivateProjectsBucket+"."+key, nil)
 		bucket, err := js.KeyValue(ctx, bus.PrivateProjectsBucket)
 		require.NoError(t, err, "a plain nats.go client opens the bucket")
 		listCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
@@ -263,25 +256,25 @@ func sessionWatchTakeovers(t *testing.T, conn *nats.Conn, errs <-chan error, pen
 	protectedServerRefused(t, conn, errs, pending.Reply, "+ACK")
 }
 
-func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *testing.T) {
+// The edge listener and the daemon are refused the session watch's durable: its create, by each of
+// its create subjects, its delete, pause, reset and pull, and the acknowledgement of its pending
+// wake, and the durable stays as it was. The listener's row is TestProtectedConsumerServerListenerDaemonAndRetention's.
+// The control: the edge's and the daemon's grants without the protected list take the durable.
+func TestProtectedSessionWatchDurableServerRefusesTheEdgeAndTheDaemon(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers([]string{"INFRA", "AB2"}, []string{"hub-a"})
 	require.NoError(t, err)
-	listener, daemon := natsgrant.Listener("hub-a", storeWords), natsgrant.Daemon()
+	daemon := natsgrant.Daemon()
 	edge, err := natsgrant.Edge("hub-a", []string{"INFRA"})
 	require.NoError(t, err)
 	watchSeed, watchPublic := testnats.User(t)
-	listenerSeed, listenerPublic := testnats.User(t)
 	edgeSeed, edgePublic := testnats.User(t)
 	daemonSeed, daemonPublic := testnats.User(t)
-	rawListenerSeed, rawListenerPublic := testnats.User(t)
 	rawEdgeSeed, rawEdgePublic := testnats.User(t)
 	rawDaemonSeed, rawDaemonPublic := testnats.User(t)
 	server := testnats.StartGranted(t,
 		testnats.GrantedUser{Public: watchPublic, Grant: intakeTestGrant(pc.Deny(natsgrant.SessionWatch(), natsgrant.SessionWatchOwner()))},
-		testnats.GrantedUser{Public: listenerPublic, Grant: intakeTestGrant(pc.Deny(listener, natsgrant.SessionListenerOwner("hub-a")))},
 		testnats.GrantedUser{Public: edgePublic, Grant: intakeTestGrant(pc.Deny(edge, natsgrant.ListenerPairOwner("hub-a")))},
 		testnats.GrantedUser{Public: daemonPublic, Grant: intakeTestGrant(pc.Deny(daemon, natsgrant.DaemonOwner()))},
-		testnats.GrantedUser{Public: rawListenerPublic, Grant: intakeTestGrant(listener)},
 		testnats.GrantedUser{Public: rawEdgePublic, Grant: intakeTestGrant(edge)},
 		testnats.GrantedUser{Public: rawDaemonPublic, Grant: intakeTestGrant(daemon)},
 	)
@@ -290,14 +283,11 @@ func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *te
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	wc, _ := intakeSeedConnection(t, server.URL(), watchSeed, nats.CustomInboxPrefix(natsgrant.SessionWatchInbox))
-	lc, listenerErrs := intakeSeedConnection(t, server.URL(), listenerSeed)
 	ec, edgeErrs := intakeSeedConnection(t, server.URL(), edgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
 	dc, daemonErrs := intakeSeedConnection(t, server.URL(), daemonSeed)
-	rl, _ := intakeSeedConnection(t, server.URL(), rawListenerSeed)
 	re, _ := intakeSeedConnection(t, server.URL(), rawEdgeSeed, nats.CustomInboxPrefix(natsgrant.EdgeInboxPrefix("hub-a")))
 	rd, rawDaemonErrs := intakeSeedConnection(t, server.URL(), rawDaemonSeed)
-	const projectWake = "notifications.legion.infra.wake"
-	for _, subject := range []string{bus.LegionWakeTopic, projectWake} {
+	for _, subject := range []string{bus.LegionWakeTopic, "notifications.legion.infra.wake"} {
 		_, err := js.Publish(subject, []byte(subject), nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 	}
@@ -312,7 +302,6 @@ func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *te
 		conn *nats.Conn
 		errs <-chan error
 	}{
-		{"listener", lc, listenerErrs},
 		{"edge", ec, edgeErrs},
 		{"daemon", dc, daemonErrs},
 	} {
@@ -331,36 +320,7 @@ func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *te
 	}
 	protectedServerAck(t, wc, pending)
 
-	t.Run("each keeps the calls it had", func(t *testing.T) {
-		session, ok := bus.SessionConsumerName("ses_a")
-		require.True(t, ok)
-		sessionConfig := protectedServerConfig(session, projectWake)
-		protectedServerCreate(t, lc, sessionConfig, false)
-		protectedServerAck(t, lc, protectedServerPull(t, lc, session))
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+session, nil)
-		own := protectedServerConfig("listener-hub-a", projectWake)
-		protectedServerCreate(t, lc, own, false)
-		protectedServerAck(t, lc, protectedServerPull(t, lc, own.Durable))
-		protectedServerAPI(t, lc, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+own.Durable, nil)
-		protectedServerCreate(t, ec, own, false)
-		protectedServerAPI(t, ec, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+own.Durable, nil)
-		protectedServerAPI(t, ec, "$JS.API.CONSUMER.DELETE."+bus.Stream+"."+own.Durable, nil)
-		dispatch := protectedServerConfig("legion-go-INFRA-dispatch", projectWake)
-		protectedServerCreate(t, dc, dispatch, false)
-		protectedServerAck(t, dc, protectedServerPull(t, dc, dispatch.Durable))
-	})
-
 	t.Run("control: the grants without the protected list take the durable", func(t *testing.T) {
-		protectedServerCreate(t, rl, changed, false)
-		require.Equal(t, 24*time.Hour, protectedServerSnapshot(t, admin, natsgrant.SessionWatchDurable).Config.InactiveThreshold)
-		_, err := js.Publish(bus.LegionWakeTopic, []byte("a wake after the watch's acknowledgement"), nats.Context(testnats.Context(t)))
-		require.NoError(t, err)
-		protectedServerAck(t, rl, protectedServerPull(t, rl, natsgrant.SessionWatchDurable))
-		protectedServerAPI(t, rl, "$JS.API.CONSUMER.DELETE."+sessionWatchOn, nil)
-		_, err = js.ConsumerInfo(bus.Stream, natsgrant.SessionWatchDurable, nats.Context(testnats.Context(t)))
-		require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-
-		protectedServerCreate(t, wc, config, true)
 		protectedServerCreate(t, re, changed, true)
 		protectedServerAPI(t, re, "$JS.API.CONSUMER.PAUSE."+sessionWatchOn, map[string]any{"pause_until": time.Now().Add(24 * time.Hour)})
 		require.True(t, protectedServerSnapshot(t, admin, natsgrant.SessionWatchDurable).Paused)
@@ -371,6 +331,8 @@ func TestProtectedSessionWatchDurableServerRefusesTheListenerEdgeAndDaemon(t *te
 		protectedServerCreate(t, wc, config, true)
 		protectedServerCreate(t, rd, changed, true)
 		require.Equal(t, 24*time.Hour, protectedServerSnapshot(t, admin, natsgrant.SessionWatchDurable).Config.InactiveThreshold)
+		_, err = js.Publish(bus.LegionWakeTopic, []byte("a wake after the watch's acknowledgement"), nats.Context(testnats.Context(t)))
+		require.NoError(t, err)
 		protectedServerAck(t, rd, protectedServerPull(t, rd, natsgrant.SessionWatchDurable))
 		protectedServerRefused(t, rd, rawDaemonErrs, "$JS.API.CONSUMER.DELETE."+sessionWatchOn, nil)
 	})
@@ -401,7 +363,7 @@ func sessionWatchLookups(t *testing.T, url, seed string) (map[string]string, <-c
 	}
 	read := map[string]string{}
 	for _, key := range listed {
-		entry, err := kv.GetFromLeader(ctx, key)
+		entry, err := kv.GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
 		}
@@ -435,10 +397,13 @@ func observeJetStreamAPI(t *testing.T, admin *nats.Conn) func() []string {
 }
 
 // theorem-session's watch reads the private projects bucket by lookups alone: the stream's state,
-// the keys its stream info lists through that sequence, and each key from the stream's leader,
-// passing over a key deleted after the listing. An admin connection records each JetStream API
-// request of the account that reaches the server's routing. A request the server refuses is never
-// routed, so a refusal shows only in the refused client's errors.
+// the keys its stream info lists through that sequence, and each key from the stream's leader by
+// bus.KeyValue.GetListedFromLeader. That read passes over a key only where its newest record is a
+// deletion or the stream no longer lists it. A key that the stream still lists and the leader
+// cannot read, an answer with error code 10037 among them, fails the read, so the list is unknown:
+// the rule of cmd/cipherd/README.md. An admin connection records each JetStream API request of the
+// account that reaches the server's routing. A request the server refuses is never routed, so a
+// refusal shows only in the refused client's errors.
 func TestSessionWatchReadsThePrivateProjectsBucketByLookupsAlone(t *testing.T) {
 	const lookups = "$JS.API.STREAM.INFO.KV_" + bus.PrivateProjectsBucket
 	const messageGet = "$JS.API.STREAM.MSG.GET.KV_" + bus.PrivateProjectsBucket
@@ -516,7 +481,8 @@ func TestSessionWatchOnAClusteredHub(t *testing.T) {
 	require.NoError(t, bustest.ProvisionPrivateProjects(adminJS, 3))
 	adminKV, err := adminJS.KeyValue(bus.PrivateProjectsBucket)
 	require.NoError(t, err)
-	for key, value := range map[string]string{"PRIV": "1 committed", bus.PrivateProjectsSyncedKey: "1"} {
+	written := map[string]string{"PRIV": "1 committed", bus.PrivateProjectsSyncedKey: time.Now().UTC().Format(time.RFC3339Nano)}
+	for key, value := range written {
 		_, err = adminKV.Put(key, []byte(value))
 		require.NoError(t, err)
 	}
@@ -549,7 +515,7 @@ func TestSessionWatchOnAClusteredHub(t *testing.T) {
 
 	lookups, lookupErrs, err := sessionWatchLookups(t, cluster.URL(), watchSeed)
 	require.NoError(t, err, "the watch reads the bucket by lookups on the cluster")
-	require.Equal(t, map[string]string{"PRIV": "1 committed", bus.PrivateProjectsSyncedKey: "1"}, lookups)
+	require.Equal(t, written, lookups)
 	for _, refusals := range []<-chan error{errs, lookupErrs} {
 		select {
 		case err := <-refusals:

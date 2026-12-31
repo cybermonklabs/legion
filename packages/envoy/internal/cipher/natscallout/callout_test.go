@@ -591,7 +591,6 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 		{"catchup-store", natscred.CatchupStoreUser, long(catchupAccount), tenMinutes},
 		{"catchup-answer", natscred.CatchupAnswerUser, long(catchupAccount), tenMinutes},
 		{"broker-wake", natscred.ServiceUser, long("system:serviceaccount:example-ns:broker-wake"), capped},
-		{"session-watch", natscred.ServiceUser, long("system:serviceaccount:example-ns:session-watch"), capped},
 		{"measure", natscred.ServiceUser, platformToken{account: measureAccount, google: true, issued: issued, expiry: issued.Add(longest)}, capped},
 		{"jsread", natscred.ServiceUser, long(jsreadAccount), capped},
 		{"stepdown", natscred.StepDownUser, long(stepdownAccount), capped},
@@ -614,7 +613,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	clock := clocktest.New(issued)
 	settings := serviceSettings(t, url, keys)
 	settings.Services = append(slices.Clone(holdServices), more...)
-	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake session-watch/-/*=system:serviceaccount:example-ns:session-watch", boot.Settings{})
+	broker, err := config.ParseNATSServices("broker-wake/-/*=system:serviceaccount:example-ns:broker-wake", boot.Settings{})
 	require.NoError(t, err)
 	settings.Services = append(settings.Services, broker...)
 	introspect := introspector(hour, job, short, deadline)

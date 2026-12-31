@@ -24,7 +24,8 @@ const PrivateProjectsSyncedKey = "synced"
 
 // PrivateProjectsMarker says whether listed holds an entry of the completion marker, a deletion that the
 // NATS server wrote among them, and whether it counts: the server did not write it, and its value is a time
-// in RFC3339Nano.
+// in the one form Dispatch writes, in UTC and in RFC3339Nano (time.Time.UTC, then Format with
+// time.RFC3339Nano). A time in another zone, or one whose fraction ends in a zero, does not count.
 func PrivateProjectsMarker(listed Held) (found, counts bool) {
 	for _, entry := range listed.Entries {
 		if entry.Key() == PrivateProjectsSyncedKey {
@@ -35,8 +36,9 @@ func PrivateProjectsMarker(listed Held) (found, counts bool) {
 }
 
 func markerCounts(entry nats.KeyValueEntry) bool {
-	_, err := time.Parse(time.RFC3339Nano, string(entry.Value()))
-	return !isServerWritten(entry) && err == nil
+	value := string(entry.Value())
+	at, err := time.Parse(time.RFC3339Nano, value)
+	return !isServerWritten(entry) && err == nil && at.Location() == time.UTC && at.UTC().Format(time.RFC3339Nano) == value
 }
 
 // PrivateProjectsListedFor is how long a Sync or listener trusts a complete list while its stream

@@ -80,7 +80,8 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 // event of a request in that account, and each audit drill's delete is answered; a session receives a
 // delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
 // refused released, so its grant never sits in the configured account. The connection-cut login is
-// placed in $SYS too, its CONNZ answered.
+// placed in $SYS too, its CONNZ answered. The session watch, which only a step places, in CLIENTS, is
+// refused.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -94,6 +95,10 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 		}
 		t.Run(entry.kind, func(t *testing.T) {
 			c, err := service(t, s.url, entry.kind, "", "")
+			if entry.kind == natsgrant.KindSessionWatch {
+				requireAuthorizationViolation(t, err, "the session watch with no step")
+				return
+			}
 			require.NoError(t, err)
 			account := natslayout.SourceGlobal
 			if entry.kind == natsgrant.KindConnectionCut {
@@ -176,9 +181,10 @@ func adminIn(account string) *rigStatic {
 
 // In a hold, the held operator alone stores a barrier: a fixture stream captures both barriers;
 // the operator's service user stores a publish on each under the held row, which the stream
-// acknowledges; every static user, every other callout kind that a hold lets in and ClickHouse's
-// reader, and the operator's service user under a released row, is refused each by the server's permissions
-// violation, and the stream keeps the operator's two messages alone.
+// acknowledges; every static user, every other callout kind that a hold lets in and that a hub with no
+// step admits, which is each but the session watch, and ClickHouse's reader, and the operator's service
+// user under a released row, is refused each by the server's permissions violation, and the stream
+// keeps the operator's two messages alone.
 func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -209,7 +215,7 @@ func TestOnlyTheHeldOperatorStoresABarrier(t *testing.T) {
 	}
 	t.Run(rigSessions, func(t *testing.T) { refused(t, mustConnect(t, s.url, rigSessions)) })
 	for _, entry := range rigServices {
-		if entry.kind == natsgrant.KindOperator || entry.kind == natsgrant.KindConnectionCut {
+		if entry.kind == natsgrant.KindOperator || entry.kind == natsgrant.KindConnectionCut || entry.kind == natsgrant.KindSessionWatch {
 			continue
 		}
 		t.Run(entry.kind, func(t *testing.T) {

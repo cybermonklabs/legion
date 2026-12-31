@@ -990,10 +990,8 @@ const SessionWatchDurable = "theorem-session-watch-wake"
 // The lookup is KVRead of the bucket: the stream's info, whose subjects filter lists the keys, and
 // a stream message get of a key's last record by last_by_subj. With no consumer call on the
 // bucket, nats.go's KeyValue Get, Keys, ListKeys and Watch fail. The grant holds no publish
-// permission on any bucket subject. The list is complete only while the key synced
-// (bus.PrivateProjectsSyncedKey) is present. A missing synced key means the list is unknown, and
-// the watch fails closed: it treats every project as private, so it suspends no session whose
-// token lists a project.
+// permission on any bucket subject. How the watch reads a key, and when its list is complete, is
+// in cmd/cipherd/README.md.
 //
 // It subscribes only SessionWatchInbox, which the watch names as its connection's inbox prefix.
 //

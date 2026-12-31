@@ -2678,12 +2678,11 @@ and its delete, pause and reset for no grant.
 An auth service that offers the session watch's level takes those calls from every other grant that it signs.
 A hub at a lower level can still sign in an auth service that offers only lower levels, which does not take them,
 so raise the hub to the session watch's level once every auth service that answers it offers that level.
-Raise the level before you add the `session-watch` entry: the denies do not need the entry, and with the level raised first no listener can take the durable from the watch's first day.
+The order in which the session watch goes live, this raise included, is in [the auth service's README](../../cmd/cipherd/README.md).
 
 The watch's grant, `natsgrant.SessionWatch()`, is: create and read one named durable that filters `notifications.legion.wake`, plus a lookup of the private-projects list (STREAM.INFO and STREAM.MSG.GET on KV_envoy_private_projects), and nothing else.
 The lookup is there because a session whose token lists a private project is not suspended until the watch can read that project's private wakes.
-The list is complete only while the key `synced` is present.
-A missing `synced` key means the list is unknown, and the watch fails closed: it treats every project as private, so it suspends no session whose token lists a project.
+How the watch reads a key, and when its list is complete, is in [the auth service's README](../../cmd/cipherd/README.md).
 
 **Before you raise the level,** check these:
 
@@ -2713,7 +2712,8 @@ whose deny the lower level does not promise:
 - The listener's own list of the subjects of ENVOY_NOTIFICATIONS does not hold it.
 - No layout step of the hub needs the level.
 
-While theorem-session's watch runs, never lower the level below the session watch's level: below it, the watch's durable loses its protection, and this check, which looks only at subject families, still passes.
+For a level below the session watch's level, this must hold too: no auth service that answers the hub lists a `session-watch` entry in `BROKER_NATS_SERVICES`.
+Below that level the watch's durable loses its protection, which the checks of subject families do not see.
 
 On a hub that has ENVOY_NOTIFICATIONS, level 1 always fails this check. Never lower level 1 there. Where
 the check passes, set `loginLevel` to the lower level, `0` at the lowest, and apply. Never unset it. A
@@ -2743,10 +2743,10 @@ refuses. Take the first of these ways that applies:
    hub does not change.
 2. Where no such release exists, and nothing needs the level by the check above, lower it, and take the
    auth service back to a release that offers the lower level. Apply the hub first and then the auth
-   service. Sign-ins fail until the second apply. A release from before the `session-watch` kind
-   refuses the whole of `BROKER_NATS_SERVICES` and does not start, so remove the `session-watch` entry
-   before you take the auth service back to it. This way never applies to level 1 on a hub that has
-   ENVOY_NOTIFICATIONS: only ways 1 and 3 remain there.
+   service. Sign-ins fail until the second apply. Below the session watch's level the check needs no
+   `session-watch` entry, so stop the watch and remove its entry first; a release from before the kind
+   also refuses the whole of `BROKER_NATS_SERVICES` and does not start while the entry is there. This
+   way never applies to level 1 on a hub that has ENVOY_NOTIFICATIONS: only ways 1 and 3 remain there.
 3. Otherwise repair the fault in a new release of the auth service, and deploy that release.
 
 **Which release may be restored.** On a hub that has a level above 0, restore no auth service whose
