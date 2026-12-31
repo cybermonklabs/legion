@@ -230,14 +230,23 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			silenceAt := start.Add(kvwatch.BackoffScanIdleTimeout)
 			timers.AwaitArmedAt(t, "the limit on the silence of the read that resumed", silenceAt)
 			before, attempt := timers.Arms(), attempts.Load()
-			unattached := func(at string, armsFrom, resets int, probeAt, silentAt time.Time) {
+			// unattached waits until the read has begun the limit on its silence again resets times since
+			// armsFrom, then moves the clock to the read's next probe. Nothing else moves the clock, so the
+			// silence deadline is kvwatch.BackoffScanIdleTimeout after the clock's time when the wait ends,
+			// and the probe after that comes revisionsProbeEvery later.
+			unattached := func(at string, armsFrom, resets int) {
 				t.Helper()
-				testwait.Until(t, "the read to begin the limit on its silence again "+strconv.Itoa(resets)+" times, up to "+at, func() (int, bool) {
+				times := strconv.Itoa(resets) + " times"
+				if resets == 1 {
+					times = "once"
+				}
+				testwait.Until(t, "the read to begin the limit on its silence again "+times+", up to "+at, func() (int, bool) {
 					got := timers.Arms() - armsFrom
 					return got, got >= resets
 				})
+				silentAt := timers.Now().Add(kvwatch.BackoffScanIdleTimeout)
 				timers.Advance(revisionsProbeEvery)
-				armed := timers.AwaitArmedAt(t, "the next probe of the read after "+at, probeAt)
+				armed := timers.AwaitArmedAt(t, "the next probe of the read after "+at, timers.Now().Add(revisionsProbeEvery))
 				if attempts.Load() != attempt {
 					t.Fatalf("the watch began again while the test counted the resets of the limit on its silence up to %s", at)
 				}
@@ -252,7 +261,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			t.Cleanup(fourth.Release)
 			again.Release()
 			testwait.Receive(t, "the delivery of the fourth record by the consumer made again to be held", fourth.Held())
-			unattached("the early end-of-scan marker", before, 3, start.Add(2*revisionsProbeEvery), silenceAt)
+			unattached("the early end-of-scan marker", before, 3)
 			changed := client.ConnectionChanged()
 			if row.purged {
 				js, err := conn.JetStream(testnats.MaxWait(t))
@@ -281,7 +290,7 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			} else {
 				armsBefore := timers.Arms()
 				third.Release()
-				unattached("the third record", armsBefore, 1, start.Add(3*revisionsProbeEvery), start.Add(revisionsProbeEvery+kvwatch.BackoffScanIdleTimeout))
+				unattached("the third record", armsBefore, 1)
 				fourth.Release()
 			}
 			var version string
