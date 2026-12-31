@@ -7,6 +7,7 @@ import {
   newClientInstanceID,
   type RoleClaimRetryState,
   roleHeldBy,
+  type SetRoleInput,
   type SetRoleResult,
   type SubscribeInput,
   type SubscribeResult,
@@ -22,7 +23,13 @@ import {
 import { listenerRoleKey } from "./listener-role-name";
 import type { RoleTopicFollows } from "./role-topics";
 import type { SessionInbound } from "./session-inbound";
-import { createQueue, type RunningTask, refuseStep, type TaskQueue } from "./task-queue";
+import {
+  createQueue,
+  type RunningTask,
+  refuseStep,
+  stepWasRefused,
+  type TaskQueue,
+} from "./task-queue";
 
 export type RegistrationInput = Omit<SubscribeInput, "clientInstanceID">;
 
@@ -173,6 +180,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   const askedFor = new Set<string>();
   const askedKey = (role: string, sessionID: string): string =>
     `${listenerRoleKey(role)}@${sessionID}`;
+  let claimEnded: Promise<void> = Promise.resolve();
   const refusedRoles = new Map<string, string>();
   let roleNoticesFor: string | undefined;
   const roleNoticeSubjects = new Set<string>();
@@ -240,10 +248,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
   };
 
   const createHandle = (
-    live: () => boolean,
+    givenUp: AbortSignal,
     deadlineAt: number,
     stopped: () => boolean
   ): RunningTask<TaskHandle, TaskRefusal> => {
+    const live = (): boolean => !givenUp.aborted;
     let bound: string | undefined;
     let boundVisit: RegistrationVisit | undefined;
     let refused = false;
@@ -281,6 +290,17 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         throw new Error("this queued task has not named the session it acts for (actFor)");
       }
       return bound;
+    };
+
+    const sendClaim = async (
+      claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
+    ): Promise<SetRoleResult> => {
+      await claimEnded;
+      guard();
+      const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
+      const ended = (): void => undefined;
+      claimEnded = sent.then(ended, ended);
+      return sent;
     };
 
     const handBackHeldRole = async (tellUser: boolean): Promise<RoleEnded | undefined> => {
@@ -360,14 +380,16 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           : ROLE_TOPIC_PREFIX + role;
       const previousHoldID = claimedRoleSessionID;
       const ask = (): Promise<SetRoleResult> =>
-        deps.client().setRole({
+        sendClaim({
           sessionID: id,
           role,
           soft: options.soft,
           previousSessionID: options.previousSessionID,
           retryUnansweredConditionally: options.retryUnansweredConditionally,
           retryState: options.retryState,
-          clientInstanceID,
+        }).catch((error: unknown) => {
+          if (!live() && !stepWasRefused(error)) holds.recordEndedHold(topic, id);
+          throw error;
         });
       askedFor.add(askedKey(role, id));
       let result = await ask();
@@ -379,7 +401,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       ) {
         guard();
         await handBackLeftRole(topic, role, result.holder);
-        guard();
         result = await ask();
       }
       refuseOnceStopping(
@@ -461,7 +482,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       if (roleHeldBy(holding, id, clientInstanceID)) {
         return afterOutage ? { decided: true, regain: "reregistered" } : { decided: true };
       }
-      const result = await client.setRole({ sessionID: id, role, soft: true, clientInstanceID });
+      const result = await sendClaim({ sessionID: id, role, soft: true });
       guard();
       if (!stillHolds()) return { decided: false };
       if (!result.claimed) {
@@ -592,11 +613,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
 
   return {
     clientInstanceID,
-    passes: createQueue(deps.deadlineMs, (live, deadlineAt) =>
-      createHandle(live, deadlineAt, () => false)
+    passes: createQueue(deps.deadlineMs, (givenUp, deadlineAt) =>
+      createHandle(givenUp, deadlineAt, () => false)
     ),
-    roleMoves: createQueue(deps.deadlineMs, (live, deadlineAt) =>
-      createHandle(live, deadlineAt, deps.stopping)
+    roleMoves: createQueue(deps.deadlineMs, (givenUp, deadlineAt) =>
+      createHandle(givenUp, deadlineAt, deps.stopping)
     ),
 
     refreshRegistration,

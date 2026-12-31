@@ -26,6 +26,7 @@ import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
   followedTopics,
+  onPassClock,
   type PiFixture,
   rowProbe,
   sessionContext,
@@ -2318,6 +2319,59 @@ describe("a role claim made while the session cannot register", () => {
           expect(worker.lines).toEqual([]);
           expect(worker.rolePaths).toEqual([]);
         }
+      );
+    })
+  );
+
+  test(
+    "is cancelled at a pass deadline of 5 s beside a heartbeat of 5 s, and is made again only once that request has ended",
+    inRow(async () => {
+      const EACH_MS = 5_000;
+      const RETRY_MS = 1_000;
+      const session = "ses_claim_given_up";
+      const ended = Promise.withResolvers<void>();
+      const lines: string[] = [];
+      let asked = 0;
+      await withEnvoyTimings({ heartbeatMs: EACH_MS, passDeadlineMs: EACH_MS }, () =>
+        withOutageHost(
+          {
+            query: "claim-given-up",
+            firstID: session,
+            startMs: 0,
+            answer: () => "accept",
+            other: async (url, _timeline, init) => {
+              if (!url.pathname.startsWith("/v1/roles/set")) return undefined;
+              asked += 1;
+              if (asked > 1) return claimGranted(session, WORKER_ROLE);
+              await ended.promise;
+              throw init?.signal?.reason;
+            },
+          },
+          async (host) => {
+            await host.start();
+            await onPassClock(async (clock) => {
+              const claiming = claimRoleAgainOnBusy(
+                (retryState) =>
+                  claimEnvoyRole(session, WORKER_ROLE, host.context, undefined, retryState),
+                roleClaimWords(WORKER_ROLE),
+                { log: (line) => lines.push(line), firstDelayMs: RETRY_MS }
+              );
+              await clock.hold("the claim to reach the listener", () => asked === 1);
+              await clock.advance(EACH_MS);
+              await clock.hold("the claim to be given up", () => lines.length === 1);
+              await host.timeline.run(() => EACH_MS, settle);
+              const registered = host.sent.length;
+              await clock.advance(RETRY_MS);
+              await clock.hold("the next try to register", () => host.sent.length > registered);
+              await clock.turns(50, "the next try to ask for the role too early", () => asked > 1);
+              expect(asked).toBe(1);
+              ended.resolve();
+              await clock.stepping("the claim to land", claiming, EACH_MS);
+              expect(asked).toBe(2);
+              expect(lines).toHaveLength(1);
+            });
+          }
+        )
       );
     })
   );

@@ -16103,7 +16103,7 @@ describe("envoy OMP extension", () => {
           roleClaims.push(body);
           if (wedgeClaim) {
             wedgeClaim = false;
-            await claimAnswered.promise;
+            await heldUntilAborted(claimAnswered.promise, init?.signal);
           }
           return response({
             session_id: body.session_id,

@@ -17,6 +17,7 @@ import {
   type UnsubscribeInput,
 } from "@legion/envoy-client/transport";
 import { claimAgainReason } from "@legion/pi-shared/legion-claim-core";
+import { turn } from "@legion/test-fixtures/fake-clock";
 import {
   createRegistrationState,
   type DialLimit,
@@ -210,7 +211,8 @@ function createHarness(
       });
     },
     setRole: async (input) => {
-      claims.push(input);
+      const { signal: _signal, ...claim } = input;
+      claims.push(claim);
       return control.setRole(input);
     },
     getRole: async (role) => control.getRole(role),
@@ -1310,6 +1312,72 @@ describe("markRoleBoundSubjects and unmarkRoleBoundSubjects", () => {
       return true;
     });
     expect(notices).toEqual([]);
+  });
+});
+
+describe("a claim that the queue gives up at its deadline", () => {
+  const givenUpClaim = async () => {
+    const harness = createHarness();
+    const { state, control } = harness;
+    control.open = "ses_a";
+    control.deadlineMs = 5_000;
+    const events: string[] = [];
+    const sent = Promise.withResolvers<AbortSignal | undefined>();
+    const end = Promise.withResolvers<void>();
+    control.setRole = async ({ signal }) => {
+      events.push("sent");
+      if (events.length > 1) return grantFor("ses_a");
+      sent.resolve(signal);
+      await end.promise;
+      events.push("ended");
+      throw new EnvoyUnansweredError("POST /v1/roles/set was cut off");
+    };
+    const claim = () =>
+      state.roleMoves.run(async (handle) => {
+        handle.actFor("ses_a");
+        return handle.claimRole("alpha");
+      });
+    jest.useFakeTimers();
+    const abandoned = expectAbandoned(claim());
+    const signal = await sent.promise;
+    jest.advanceTimersByTime(5_000);
+    await abandoned;
+    return { harness, claim, end: end.resolve, events, signal };
+  };
+
+  test("is cancelled there, and the next claim is sent only once it has ended", async () => {
+    const { claim, end, events, signal } = await givenUpClaim();
+    expect(signal?.aborted).toBe(true);
+    const next = claim();
+    await turn();
+    expect(events).toEqual(["sent"]);
+    end();
+    expect(await next).toEqual({ claimed: true, warnings: [] });
+    expect(events).toEqual(["sent", "ended", "sent"]);
+  });
+
+  test("holds back no other step of the queue", async () => {
+    const { harness, end, events } = await givenUpClaim();
+    let moved = false;
+    const move = harness.state.roleMoves.run(async () => {
+      moved = true;
+    });
+    await turn();
+    expect(moved).toBe(true);
+    expect(events).toEqual(["sent"]);
+    end();
+    await move;
+  });
+
+  test("may have landed, so a later pass that does not want its role hands it back", async () => {
+    const { harness, end } = await givenUpClaim();
+    end();
+    await turn();
+    await harness.state.roleMoves.run(async (handle) => {
+      handle.actFor("ses_a");
+      return handle.settleEndedHolds(undefined);
+    });
+    expect(harness.handBacks).toEqual([`${ALPHA}@ses_a`]);
   });
 });
 
