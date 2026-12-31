@@ -208,9 +208,9 @@ func TestASearchReadsNarrowWhileTheIndexOverEveryKindIsMissing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), "analyze search_items"); err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(store.SearchIndexes(), func(index store.SearchIndex) bool { return index.Name == core.SearchBM25IndexForTest })
+	at := slices.IndexFunc(store.PresentSearchIndexes(), func(index store.SearchIndex) bool { return index.Name == core.SearchBM25IndexForTest })
 	if at < 0 {
-		t.Fatalf("store.SearchIndexes holds no %s", core.SearchBM25IndexForTest)
+		t.Fatalf("store.PresentSearchIndexes holds no %s", core.SearchBM25IndexForTest)
 	}
 	for _, parameters := range []core.SearchParametersForTest{pathSearch(""), pathSearch("BIG")} {
 		if got := testserver.SearchPathOf(t, database, parameters); got != core.SearchBM25WideForTest {

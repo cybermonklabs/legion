@@ -105,6 +105,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
 	w.outbox.release, w.releaseMark = supervision.plan.release, supervision.plan.release
+	w.taskEnds = supervision.plan.taskEnds
 	w.releaseStopped = supervision.releaseStopped
 	w.outbox.releaseStopped = w.releaseStopped
 	w.outbox.gitOrigin = supervision.cfg.GitOrigin

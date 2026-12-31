@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"time"
 
@@ -80,11 +81,18 @@ type LauncherToolServer struct {
 // WantsTask says that the agent's last question for a task that went to the daemon got no may-start. The
 // daemon then tells it again when a task waits, also a task whose text it read before. A launcher from
 // before this field leaves it out, and that says the same as false: no question is open.
+//
+// EndsUnsent says that the launcher holds the end of a turn that the daemon has not confirmed, which
+// waits for Dispatch's final answer to a report that the turn saved or for the daemon itself. The
+// launcher keeps such a report on the pod's disk, so the pod must stay until the end is sent. A
+// daemon that restarted knows of no such end until it reads this. A launcher from before this field
+// leaves it out.
 type LauncherAgent struct {
 	Session      string `json:"session"`
 	Conversation string `json:"conversation"`
 	Turn         string `json:"turn,omitempty"`
 	WantsTask    bool   `json:"wantsTask,omitempty"`
+	EndsUnsent   bool   `json:"endsUnsent,omitempty"`
 }
 
 type LauncherTaskLaunch struct {
@@ -219,6 +227,15 @@ func ReadRefusedReport(request json.RawMessage) (RefusedReport, bool) {
 	}
 	err := json.Unmarshal(request, &read)
 	return read.RefusedReport, err == nil && read.Kind == refusedKind
+}
+
+// LostToACorrection reports whether Dispatch refused a saved report because another report of its
+// launch, with other facts, holds that launch's submission. The other report may count, or it may
+// have come after its launch was over and count for nothing; only its own answer tells which.
+func LostToACorrection(status int, body string) bool {
+	var said struct{ Code, Error string }
+	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
+		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
 }
 
 // LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that

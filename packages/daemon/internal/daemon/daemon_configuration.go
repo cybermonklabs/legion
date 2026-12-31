@@ -120,6 +120,7 @@ type overrides struct {
 	beforeKeepFinal         func(stream.FinalTotals)
 	finalsWaitBegan         func(agents []claim.Token)
 	taskConfirmedApplied    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove     func(ctx context.Context, issue, operation string) error
 	holdCatchUp             func(ctx context.Context)
 	launchMarkRefused       func(refused func(ctx context.Context, target runtime.GatewayClassTarget))
 	editSandboxOptions      func(*sandbox.Options)
@@ -165,6 +166,7 @@ type plan struct {
 	cacheRepositories       func() []ghrepo.Repository
 	memoryGuardKills        *memoryGuardKills
 	agentRuns               *taskwayRuns
+	taskEnds                *taskEnds
 	agentRegistry           *taskway.Registry
 	setAgentRuns            func(*taskwayRuns)
 	volumeReports           *volumeTrimReports
@@ -188,7 +190,7 @@ type plan struct {
 	stateToken              string
 	secrets                 map[string]string
 	listener                listenerCredential
-	roleSide                notify.Roles
+	roleService             *notify.RoleServiceClient
 	nats                    natsConnection
 	instructions            string
 	instructionsCopies      *instructionsCopies
@@ -341,6 +343,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (*plan, error) {
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		release:    &projectRelease{},
+		taskEnds:   &taskEnds{},
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, passedStartStop: o.passedStartStop, gateRegistrationRead: o.gateRegistrationRead, dropConsumedEvent: o.dropConsumedEvent,
 		beforeStartRecord:       o.beforeStartRecord,
 		beforeStartCut:          o.beforeStartCut,

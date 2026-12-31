@@ -68,6 +68,8 @@ type podUpdateRole struct {
 	serving    uint64
 	given      int64
 	agent      claim.Role
+	// owes gives the claim a task its process has not taken.
+	owes bool
 }
 
 func readyWorker(role claim.Role) podUpdateRole {
@@ -156,6 +158,9 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 				signalled := podUpdateStart
 				c.UpdateSignalledAt = &signalled
 			}
+		}
+		if role.owes {
+			c.Pending = owedTask(token)
 		}
 		claims = append(claims, c)
 	}
@@ -1442,16 +1447,15 @@ func TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer(t *testing.T) {
 
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-	rig.tick()
+	// The round asks no role. The launching tester runs no turn and has begun no task, and its plugin owes
+	// no work, so nothing relaunches it: it holds nothing, and the round replaces the pod.
+	rig.awaitReplacement(1, "of a round whose launching claim holds nothing")
 
 	if notices := rig.notices(); len(notices) != 0 {
 		t.Fatalf("the controller was told %d times about a claim that is still launching: %+v", len(notices), notices)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was told to drain the pod for a claim that is still launching: %q", messages)
-	}
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("ReplacePod called %d times while the tester had not answered", len(calls))
 	}
 }
 
@@ -1585,9 +1589,9 @@ func TestStalePluginLeavesAClaudeWorkerAloneUnderKubernetesAndRelaunchesItUnderT
 		t.Run(tc.runtimeName, func(t *testing.T) {
 			rig := newPodUpdateRig(t,
 				podUpdateRole{role: claim.RoleImplementer, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1},
+					contract: podUpdateContract - 1, owes: true},
 				podUpdateRole{role: claim.RoleTester, state: supervise.StateReady, session: true, inPod: true,
-					contract: podUpdateContract - 1},
+					contract: podUpdateContract - 1, owes: true},
 			)
 			rig.s.cfg.Runtime = config.Runtime{Name: tc.runtimeName}
 			rig.s.cfg.WorkerBackends = map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}

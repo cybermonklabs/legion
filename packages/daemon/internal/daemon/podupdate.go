@@ -401,12 +401,14 @@ type replacementReading struct {
 	holds   roundHolds
 }
 
-// roundHolds are what keep the pod of an update round, each with no time limit. An agent of a role
-// that uses the plugin keeps it while its task is unfinished, between turns and in a declared wait
-// too; a turn, a machine's decision and the background work such a role reports keep it as well. An
-// agent that the launcher runs keeps it in a turn and until the end of its last turn has come, which
-// the launcher sends only after Dispatch answered each report that the turn saved. Until its launcher
-// has said its state to this daemon, as after a restart, such an agent keeps it as a turn would.
+// roundHolds are what keep the pod of an update round, each with no time limit. A started agent keeps
+// it while its task is unfinished, between turns and in a declared wait too (unfinishedTask), whether
+// the role uses the plugin or the launcher runs it. A turn, a machine's decision and the background work
+// a role that uses the plugin reports keep it as well. An agent that the launcher runs keeps it in a
+// turn and until the end of its last turn has come, which the launcher sends only after Dispatch
+// answered each report that the turn saved; a launcher says in its state whether it still holds such
+// an end, so a daemon that restarted keeps the pod for it too. Until its launcher has said its state to
+// this daemon, as after a restart, such an agent keeps it as a turn would.
 type roundHolds struct {
 	tasks      []string
 	deciding   []string
@@ -449,7 +451,8 @@ func (h roundHolds) refusal() string {
 		named = append(named, "the launcher of "+strings.Join(h.unread, ", ")+" has not said to this daemon whether a turn runs")
 	}
 	if len(h.reports) > 0 {
-		named = append(named, strings.Join(h.reports, ", ")+" waits for Dispatch's answer to a report that it saved")
+		named = append(named, "the launcher of "+strings.Join(h.reports, ", ")+" holds the end of a turn that this daemon has not saved, "+
+			"which waits for Dispatch's answer to a report that the turn saved")
 	}
 	if h.background.holds() {
 		named = append(named, h.background.refusal())
@@ -467,6 +470,9 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 		if !inRoundPod(c, round) {
 			continue
 		}
+		if unfinishedTask(c, clock.runs, clock.tasks) {
+			holds.tasks = append(holds.tasks, name)
+		}
 		if clock.runs.ordered(c.Token, c.Generation) {
 			switch {
 			case !clock.runs.stateTold(c.Token, c.Generation) && runsInItsPod(c):
@@ -476,8 +482,8 @@ func (s *supervision) readRoundHolds(group []supervise.Claim, round string, cloc
 			}
 			continue
 		}
-		if startedOnUnfinishedTask(c) {
-			holds.tasks = append(holds.tasks, name)
+		if clock.runs.endAtExit(c.Token, podOf(c.Locator)) {
+			holds.reports = append(holds.reports, name)
 		}
 		holds.background.weigh(c)
 	}
@@ -489,19 +495,35 @@ func runsInItsPod(c supervise.Claim) bool {
 	return c.Locator != nil && !c.RunsNothing() && c.ProcessEndedAt().IsZero()
 }
 
-// startedOnUnfinishedTask says that the living process of a claim has begun its task, whose delivery
-// it holds. The delivery goes when Dispatch takes the task's report or the task leaves the plan, and
-// a task that leaves the plan stops the process as well. A task the agent has not begun holds no pod:
-// the open round keeps it for the new pod (supervise's podRoundHoldsNextTask).
-func startedOnUnfinishedTask(c supervise.Claim) bool {
-	return c.Locator != nil && !c.RunsNothing() && c.ProcessEndedAt().IsZero() &&
-		c.Pending != nil && c.Pending.TaskLaunch != nil && c.Pending.Begun()
+// unfinishedTask says that the started agent of a claim, alive in the pod its claim records, has begun a
+// task that has not ended. It holds the pod of an update round, and no time bound ends that hold: the
+// pod is free when the task ends (Dispatch took its report, another attempt replaced it, or it left the
+// plan), when the agent's process exits, or when a stop ends the claim. An agent idle between turns or
+// in a declared wait keeps its task; an agent whose report Dispatch took holds nothing, though its
+// process stays.
+//
+// The agent of a role that uses the plugin has begun the task its pending delivery carries: that delivery
+// stays from turn to turn until Dispatch takes the report (supervise's settle keeps a task launch's
+// delivery). A task the agent has not begun holds no pod: an open round keeps it for the new pod
+// (supervise's podRoundHoldsNextTask). The agent the launcher runs holds no such delivery, since its
+// task comes by command; it began the task this daemon let it start (taskwayRuns.unfinishedTask). For
+// both, whether the task ended is what the task reconcile last read of Dispatch's attempt (taskEnds).
+func unfinishedTask(c supervise.Claim, runs *taskwayRuns, ends *taskEnds) bool {
+	if !runsInItsPod(c) {
+		return false
+	}
+	if runs.ordered(c.Token, c.Generation) {
+		return runs.unfinishedTask(c, ends)
+	}
+	p := c.Pending
+	return p != nil && p.TaskLaunch != nil && p.Begun() && !ends.ended(*p.TaskLaunch)
 }
 
 type roundClock struct {
 	now    time.Time
 	paused bool
 	runs   *taskwayRuns
+	tasks  *taskEnds
 }
 
 func (s *supervision) roundClockAt(now time.Time) roundClock {
@@ -509,7 +531,7 @@ func (s *supervision) roundClockAt(now time.Time) roundClock {
 	if s.supervisor.deps.Paused != nil {
 		_, paused = s.supervisor.deps.Paused()
 	}
-	return roundClock{now: now, paused: paused, runs: s.plan.agentRuns}
+	return roundClock{now: now, paused: paused, runs: s.plan.agentRuns, tasks: s.plan.taskEnds}
 }
 
 func (c roundClock) held() bool {
@@ -953,10 +975,12 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	if s.sweepEnded(issue, round) {
 		return s.keepAtLaunch(issue, round, token, "the sweep has ended the round, and its end has not reached every member yet")
 	}
+	var launching []supervise.Claim
 	for _, c := range group {
 		m, held := s.supervisor.Machine(c.Token)
 		switch {
 		case c.Token == token:
+			launching = append(launching, c)
 		case inRoundPod(c, round):
 			return s.keepAtLaunch(issue, round, token, fmt.Sprintf("the claim %s records a process in the pod", roundClaimName(c.Role, c.Token)))
 		case held && m.Deciding() != nil && s.launchKept(issue, round, c.Token):
@@ -966,6 +990,14 @@ func (s *supervision) roundPodEndsAtLaunch(ctx context.Context, token claim.Toke
 	clock := s.roundClockNow()
 	if clock.held() {
 		return s.keepAtLaunch(issue, round, token, "a project's pause holds the pod")
+	}
+	// Each other claim that records a process in the pod keeps it above. What the launching claim's own
+	// run left there keeps it as at a sweep, as the end of a turn that its launcher still holds for a
+	// report with no final answer; its decision is this launch and holds nothing.
+	held := s.readRoundHolds(launching, round, clock)
+	held.deciding = nil
+	if held.hold() {
+		return s.keepAtLaunch(issue, round, token, held.refusal())
 	}
 	reasons := s.roundTerms(group, round)
 	caches, _ := s.runtime.(runtime.RepositoryCacheGate)
