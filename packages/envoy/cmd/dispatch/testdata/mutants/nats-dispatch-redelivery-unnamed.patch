@@ -1,0 +1,14 @@
+# nats-dispatch-redelivery-unnamed: envoy-dispatch redeliver-webhooks scans its bucket at an address without an account's word.
+# package: ./cmd/dispatch/
+# must fail: TestRedeliverWebhooksContinuousRecordsAGitHubLimitWhereTheServersSweepReadsIt/on-a-hub-without-accounts
+--- a/packages/envoy/cmd/dispatch/redeliver.go
++++ b/packages/envoy/cmd/dispatch/redeliver.go
+@@ -73,7 +73,7 @@
+ 
+ func redeliveryClient(environment func(string) (string, bool)) []bus.ConnectOption {
+ 	return []bus.ConnectOption{bus.WithEnvironment(environment), bus.WithName("dispatch-redeliver-webhooks"), bus.WithPromptReconnect(),
+-		bus.WithStoreReplies("KV_"+bus.WebhookRedeliveryBucket, natslayout.SharedReplies)}
++		bus.WithStoreReplies("KV_"+bus.WebhookRedeliveryBucket, natslayout.SharedReplies), bus.WithUnnamedStoreReplies()}
+ }
+ 
+ func redeliverWebhooks(ctx context.Context, args []string, env settingValues, out io.Writer) int {
