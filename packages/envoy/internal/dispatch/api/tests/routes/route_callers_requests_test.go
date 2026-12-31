@@ -666,3 +666,16 @@ func callerBody(t *testing.T, send *callerSend, body any) {
 	}
 	send.raw, send.contentType = encoded.Bytes(), contentType
 }
+
+func (w *callerWorld) returnTies(t *testing.T) {
+	t.Helper()
+	var ties string
+	if err := w.database.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(tie)), '[]')::text from session_owners tie`).Scan(&ties); err != nil {
+		t.Fatalf("read the sessions' ties: %v", err)
+	}
+	testcleanup.Add(t, func() {
+		apitest.SeedExec(t, w.database, "take back the ties that this mount's sends made",
+			`delete from session_owners tie where not $1::jsonb @> jsonb_build_array(to_jsonb(tie))`, ties)
+		w.served.SessionRecords.Forget()
+	})
+}
