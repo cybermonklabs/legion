@@ -2024,25 +2024,17 @@ func TestManagedPersonPodAirlockRechecksCachedAndRemintedValues(t *testing.T) {
 	reread.requireReads(hot, 1, "after refusing the cached value")
 	b.state.Store(&b.live)
 
-	race := b.askWithPodProof(managed, repositoryProfile, b.oldToken)
-	if race.State != "granted" || race.GrantID == nil {
-		t.Fatal("request for the repository profile did not grant")
+	// A release calls no minter (requests.airlockSlots): the proxy mints at the grant's first call.
+	// So a Pod replaced during that mint is refused there, after one mint and before the origin.
+	beforeMints = mints()
+	race := b.airlockGrant(managed, repositoryProfile, b.oldToken)
+	if mints() != beforeMints {
+		t.Fatal("releasing the repository profile minted a provider token before any call")
 	}
 	replaceOnMint.Store(true)
-	beforeMints = mints()
-	status, body := b.release(managed.key, managed.enrollmentID, *race.GrantID, b.oldToken)
-	var refusal struct {
-		Code    string          `json:"code"`
-		Airlock json.RawMessage `json:"airlock"`
-		Values  json.RawMessage `json:"values"`
-	}
-	b.decode(body, &refusal)
-	if status != http.StatusForbidden || refusal.Code != unverified || refusal.Airlock != nil || refusal.Values != nil || mints() != beforeMints+1 {
-		t.Fatalf("release during a provider mint answered %d %s; want one mint and 403 without a credential", status, refusal.Code)
-	}
-	var used int
-	if err := reread.db.QueryRow(t.Context(), `select count(*) from audit where kind='grant.used' and grant_id=$1`, *race.GrantID).Scan(&used); err != nil || used != 0 {
-		t.Fatalf("release refused after mint wrote %d grant.used rows, read error %v; want none", used, err)
+	requireRefused(proxyClient(race, b.oldToken), "/v1/first-call-during-replacement", false)
+	if mints() != beforeMints+1 {
+		t.Fatal("the repository grant's first call did not reach exactly one provider mint before its refusal")
 	}
 	b.state.Store(&b.live)
 
