@@ -291,7 +291,11 @@ interface CommandSection {
   }[];
 }
 
-function offerSection(id: string, label: string, offer: Offer | undefined): CommandSection {
+function offerSection(
+  id: string,
+  label: string,
+  offer: Offer<unknown> | undefined
+): CommandSection {
   const row = offer?.row;
   return {
     id,

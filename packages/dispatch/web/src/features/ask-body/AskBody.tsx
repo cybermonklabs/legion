@@ -54,7 +54,7 @@ import {
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField } from "../conversation/MentionField";
-import { type AskAnswer, AskAnswerArea, AskAnswerNotes } from "../inbox/AskAnswerArea";
+import { AskAnswerArea, AskAnswerNotes, type AskAnswerParts } from "../inbox/AskAnswerArea";
 import { AskReaches } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
@@ -533,7 +533,7 @@ export function AskBody({
   const answerActions = ({
     reasonId,
     refusedPress,
-  }: Pick<AskAnswer<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
+  }: Pick<AskAnswerParts<AnswerRefusalName>, "reasonId" | "refusedPress">): ReactNode => {
     askBackRefusedRef.current = refusedPress.askBack;
     return choiceShown ? (
       <fieldset aria-label={ASK_FORM_WORDS.question_shaped} className="flex gap-2">
@@ -779,7 +779,7 @@ export function AskBody({
           uploadDraft={ask.id}
           uploadOwner={uploadOwner}
         >
-          {({ field, notes, reasonId, refusedPress }: AskAnswer<AnswerRefusalName>) => (
+          {({ field, notes, reasonId, refusedPress }: AskAnswerParts<AnswerRefusalName>) => (
             <>
               <MentionField
                 {...field}

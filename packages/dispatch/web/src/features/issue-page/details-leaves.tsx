@@ -198,7 +198,7 @@ export function Row({
       className={`grid min-w-0 gap-2 border-b py-2 text-sm ${
         wide ? "grid-cols-1" : "grid-cols-[112px_minmax(0,1fr)]"
       } ${clearsPresses ? `${pressClearanceRow} ` : ""}${pageRowBorder}`}
-      data-details-property={(count === undefined ? label : undefined) ?? row ?? testId}
+      data-details-property={label ?? row ?? testId}
       data-testid={testId}
       {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
     >

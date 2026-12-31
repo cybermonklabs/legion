@@ -362,23 +362,30 @@ export function PlanFilterBody({
           timeZone={timeZone}
         >
           {(part) => {
-            if (part.kind === "cycle") {
-              return (
-                <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-              );
+            switch (part.kind) {
+              case "cycle":
+                return (
+                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+                );
+              case "facts": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? (
+                  <EstimateWords minutes={part.row.estimate} />
+                ) : (
+                  <TaskFacts row={part.row} task={task} tasks={tasks} />
+                );
+              }
+              case "label":
+                return label(part.row);
+              case "third": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? null : (
+                  <TaskServes readings={published.readings} task={task} />
+                );
+              }
+              default:
+                return part satisfies never;
             }
-            if (part.kind === "label") return label(part.row);
-            const task = tasks.get(part.row.key);
-            if (part.kind === "third") {
-              return task === undefined ? null : (
-                <TaskServes readings={published.readings} task={task} />
-              );
-            }
-            return task === undefined ? (
-              <EstimateWords minutes={part.row.estimate} />
-            ) : (
-              <TaskFacts row={part.row} task={task} tasks={tasks} />
-            );
           }}
         </PlanChart>
       )}

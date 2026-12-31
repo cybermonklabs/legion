@@ -2,30 +2,24 @@ import {
   GITHUB_REPOSITORY_NAME_PATTERN,
   parseGitHubRepository,
 } from "@legion/contracts/github-repository-names";
-import { Field, Input, PaletteScope } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
-import { MultiSelect } from "../../components/MultiSelect";
+import { CONTROL_NAME_ATTRIBUTE, MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { badgeLow, badgePrimary, pageFailedText } from "../../theme/classes";
 import {
-  badgeLow,
-  badgePrimary,
-  pageFailedText,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import {
-  dangerText,
   focusVisibleRing,
   pageInkText,
   pageMutedText,
   pageQuietText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { PageField } from "../issue-page/PageField";
 import type { EVENT_FRESH } from "../refs/reference-target";
 import { NOT_OWNER_NAME } from "../settings/classes";
 import { focusOnDocument } from "../shell/roving";
@@ -41,7 +35,7 @@ import { useIssueRepo } from "./useIssueRepo";
 
 const INHERIT = "";
 
-type RepoLayoutMode = "page-details" | "page-inline" | "today";
+type RepoLayoutMode = "page-details" | "page-inline";
 
 interface RepoLayout {
   readonly clear: string;
@@ -51,12 +45,6 @@ interface RepoLayout {
 }
 
 const REPO_LAYOUTS: Readonly<Record<RepoLayoutMode, RepoLayout>> = {
-  today: {
-    clear: "inline-flex min-h-11 w-8 shrink-0 md:min-h-7",
-    line: "w-full min-w-0 flex-wrap",
-    place: "inline-flex w-full min-w-0 max-w-md",
-    placeText: "inline-flex w-full min-w-0",
-  },
   "page-details": {
     clear: "inline-flex min-h-11 min-w-11 md:min-h-7 md:min-w-8",
     line: "w-full min-w-0 max-w-full flex-wrap",
@@ -120,10 +108,11 @@ export function RepoControl({
   resolvedRepo: string | null;
 }): ReactNode {
   const shared = { disabled, issueKey, project, repo, resolvedRepo };
-  return useTooltips() ? (
+  const page = usePageWords();
+  return page === null ? (
     <RepositoryList {...shared} />
   ) : (
-    <RepositoryBox {...shared} inRow={inRow} projectsFreshness={projectsFreshness}>
+    <RepositoryBox {...shared} inRow={inRow} page={page} projectsFreshness={projectsFreshness}>
       {children}
     </RepositoryBox>
   );
@@ -186,7 +175,7 @@ function RepositoryList({
   };
   return (
     <div
-      className={`flex ${REPO_LAYOUTS.today.line} items-center gap-2 text-sm ${textSecondaryOnSurface}`}
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 text-sm ${textSecondaryOnSurface}`}
     >
       <span
         className={`${badgeSelectPageWrapper} ${disabled ? "opacity-50" : ""}`}
@@ -251,26 +240,25 @@ function RepositoryList({
 
 function RepositoryBox({
   children: sayFailure,
-  disabled = false,
-  inRow = false,
+  disabled,
+  inRow,
   issueKey,
+  page,
   project,
   projectsFreshness,
   repo: hostRepo,
   resolvedRepo: hostResolvedRepo,
 }: {
   children?: (failure: RepoControlFailure) => ReactNode;
-  disabled?: boolean;
-  inRow?: boolean;
+  disabled: boolean;
+  inRow: boolean;
   issueKey: string;
+  page: PageWords;
   project: string;
   projectsFreshness?: typeof EVENT_FRESH;
   repo: string | null;
   resolvedRepo: string | null;
 }): ReactNode {
-  const tooltips = useTooltips();
-  const page = usePageWords();
-  const inDetails = page !== null && inRow;
   const [draft, setDraft] = useState<string | null>(null);
   const [refused, setRefused] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -296,15 +284,7 @@ function RepositoryBox({
   const suggestionsId = useId();
   const clearDescriptionId = `${descriptionId}clear`;
   const description =
-    resolvedRepo === null
-      ? "No repository"
-      : repo === null
-        ? `${resolvedRepo}, inherited or the project's default`
-        : resolvedRepo;
-  const shownDescription =
-    page === null ? (
-      description
-    ) : resolvedRepo === null ? (
+    resolvedRepo === null ? (
       page.CONTROL_LABELS.no_repository
     ) : (
       <>
@@ -312,7 +292,6 @@ function RepositoryBox({
         {repo === null ? `, ${page.CONTROL_LABELS.repository_inherited}` : null}
       </>
     );
-  const lineText = page === null ? textSecondaryOnSurface : inDetails ? pageInkText : pageMutedText;
   const restore = () => {
     setDraft(null);
     setRefused(false);
@@ -332,7 +311,7 @@ function RepositoryBox({
       setOpened(false);
     }
   };
-  const showsText = inDetails && !opened && draft === null && !write.pending;
+  const showsText = inRow && !opened && draft === null && !write.pending;
   const showsNone = showsText && resolvedRepo === null;
   const noneControl = useRef<HTMLButtonElement>(null);
   const textControl = useRef<HTMLButtonElement>(null);
@@ -362,11 +341,12 @@ function RepositoryBox({
       focusHeld.current = true;
     },
   };
-  const layout = REPO_LAYOUTS[page === null ? "today" : inDetails ? "page-details" : "page-inline"];
-  const placeLayout = page !== null && showsText ? layout.placeText : layout.place;
+  const layout = REPO_LAYOUTS[inRow ? "page-details" : "page-inline"];
   return (
-    <div className={`flex ${layout.line} items-center gap-2 text-sm ${lineText}`}>
-      {page === null || inDetails ? null : (
+    <div
+      className={`flex ${layout.line} items-center gap-2 text-sm ${inRow ? pageInkText : pageMutedText}`}
+    >
+      {inRow ? null : (
         <span className="font-medium" {...page.pageChrome}>
           {`${page.PROPERTY_LABELS.repository}:`}
         </span>
@@ -386,9 +366,9 @@ function RepositoryBox({
       ) : (
         // biome-ignore lint/a11y/noStaticElementInteractions: the place takes no key of its own; it only hears an Escape the box or its clear control inside it sends up, so it needs no role.
         <span
-          className={`relative ${placeLayout} items-center`}
+          className={`relative ${showsText ? layout.placeText : layout.place} items-center`}
           onKeyDown={
-            page === null || showsText
+            showsText
               ? undefined
               : (event) => {
                   if (event.key !== "Escape" || inputMethodKey(event)) return;
@@ -415,94 +395,74 @@ function RepositoryBox({
             </button>
           ) : (
             <>
-              <span
-                className={`grid min-h-11 w-full min-w-0 content-center md:min-h-7 ${disabled ? "opacity-50" : ""}`}
-              >
-                <PaletteScope name={page === null ? null : "page"}>
-                  <Field
-                    describedBy={descriptionId}
-                    invalid={refused}
-                    label={repoControlName(issueKey)}
-                    labelHidden
-                  >
-                    <Input
-                      autoComplete="off"
-                      disabled={disabled}
-                      list={suggestionsId}
-                      mono
-                      onBlur={(event) => {
-                        if (
-                          page === null ||
-                          (document.hasFocus() &&
-                            place.current?.contains(event.relatedTarget) !== true)
-                        ) {
-                          focusHeld.current = false;
-                          setOpened(false);
-                        }
-                        commit();
-                      }}
-                      onChange={(event) => {
-                        setDraft(event.target.value);
-                        setRefused(false);
-                      }}
-                      onFocus={() => {
-                        focusHeld.current = true;
-                      }}
-                      onKeyDown={(event) => {
-                        if (inputMethodKey(event)) return;
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          commit();
-                        } else if (event.key === "Escape" && page === null) {
-                          restore();
-                        }
-                      }}
-                      onMouseDown={(event) => event.stopPropagation()}
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onTouchStart={(event) => event.stopPropagation()}
-                      pattern={GITHUB_REPOSITORY_NAME_PATTERN}
-                      placeholder={resolvedRepo ?? "owner/name"}
-                      ref={box}
-                      spellCheck={false}
-                      value={draft ?? repo ?? ""}
-                    />
-                  </Field>
-                </PaletteScope>
+              <span className="grid min-h-11 w-full min-w-0 content-center md:min-h-7">
+                <PageField
+                  autoComplete="off"
+                  describedBy={descriptionId}
+                  disabled={disabled}
+                  invalid={refused}
+                  label={repoControlName(issueKey)}
+                  list={suggestionsId}
+                  listArrowHidden
+                  mono
+                  onBlur={(event) => {
+                    if (
+                      document.hasFocus() &&
+                      place.current?.contains(event.relatedTarget) !== true
+                    ) {
+                      focusHeld.current = false;
+                      setOpened(false);
+                    }
+                    commit();
+                  }}
+                  onChange={(event) => {
+                    setDraft(event.target.value);
+                    setRefused(false);
+                  }}
+                  onFocus={() => {
+                    focusHeld.current = true;
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key !== "Enter" || inputMethodKey(event)) return;
+                    event.preventDefault();
+                    commit();
+                  }}
+                  onMouseDown={(event) => event.stopPropagation()}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onTouchStart={(event) => event.stopPropagation()}
+                  pattern={GITHUB_REPOSITORY_NAME_PATTERN}
+                  placeholder={resolvedRepo ?? "owner/name"}
+                  ref={box}
+                  spellCheck={false}
+                  value={draft ?? repo ?? ""}
+                  {...{ [CONTROL_NAME_ATTRIBUTE]: repoControlName(issueKey) }}
+                />
               </span>
               {repo === null ? null : (
                 <button
-                  aria-describedby={page === null ? undefined : clearDescriptionId}
+                  aria-describedby={clearDescriptionId}
                   aria-label={`Clear the repository of ${issueKey}`}
-                  className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${page === null ? textSecondaryHoverToPrimary : ON_PAGE.clear} ${focusVisibleRing}`}
+                  className={`${layout.clear} items-center justify-center rounded-sm text-base outline-none focus-visible:ring-2 disabled:opacity-50 ${ON_PAGE.clear} ${focusVisibleRing}`}
                   disabled={disabled}
-                  onBlur={
-                    page === null
-                      ? undefined
-                      : (event) => {
-                          if (
-                            document.hasFocus() &&
-                            place.current?.contains(event.relatedTarget) !== true
-                          ) {
-                            focusHeld.current = false;
-                            setOpened(false);
-                          }
-                        }
-                  }
+                  onBlur={(event) => {
+                    if (
+                      document.hasFocus() &&
+                      place.current?.contains(event.relatedTarget) !== true
+                    ) {
+                      focusHeld.current = false;
+                      setOpened(false);
+                    }
+                  }}
                   onClick={() => {
                     box.current?.focus();
                     restore();
                     write.submit(null);
                     setOpened(false);
                   }}
-                  onFocus={
-                    page === null
-                      ? undefined
-                      : () => {
-                          focusHeld.current = true;
-                        }
-                  }
+                  onFocus={() => {
+                    focusHeld.current = true;
+                  }}
                   onMouseDown={(event) => event.preventDefault()}
-                  title={tooltips ? CLEAR_EXPLAINS : undefined}
                   type="button"
                 >
                   <span aria-hidden="true">×</span>
@@ -514,10 +474,10 @@ function RepositoryBox({
             </>
           )}
           {}
-          <span className="sr-only" id={descriptionId} {...page?.pageChrome}>
-            {shownDescription}
+          <span className="sr-only" id={descriptionId} {...page.pageChrome}>
+            {description}
           </span>
-          {page === null || repo === null || showsText ? null : (
+          {repo === null || showsText ? null : (
             <span className="sr-only" id={clearDescriptionId} {...page.pageChrome}>
               {CLEAR_EXPLAINS}
             </span>
@@ -525,17 +485,13 @@ function RepositoryBox({
         </span>
       )}
       {}
-      {page === null || resolvedRepo === null || repo !== null ? null : (
+      {resolvedRepo === null || repo !== null ? null : (
         <span aria-hidden="true" className="text-xs" {...page.pageChrome}>
           {page.CONTROL_LABELS.repository_inherited}
         </span>
       )}
       {refused ? (
-        <p
-          className={page === null ? dangerText : pageFailedText}
-          role="alert"
-          {...page?.pageChrome}
-        >
+        <p className={pageFailedText} role="alert" {...page.pageChrome}>
           {NOT_OWNER_NAME}
         </p>
       ) : null}

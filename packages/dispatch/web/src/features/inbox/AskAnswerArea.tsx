@@ -26,7 +26,7 @@ interface AskAnswerNotesProps {
   readonly upload: ComponentProps<typeof DraftUploadStatus>["upload"];
 }
 
-export interface AskAnswer<Name extends string = string> {
+export interface AskAnswerParts<Name extends string = string> {
   readonly field: AskAnswerFieldProps;
   readonly notes: AskAnswerNotesProps;
   readonly reasonId: Readonly<Record<Name, string | undefined>>;
@@ -69,7 +69,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
   uploadDraft,
   uploadOwner,
 }: {
-  readonly children: (answer: AskAnswer<Name>) => ReactNode;
+  readonly children: (answer: AskAnswerParts<Name>) => ReactNode;
   readonly draft: string;
   readonly keySends?: Name;
   readonly onDraftChange: (text: string) => void;

@@ -12,7 +12,7 @@ export interface OfferRow {
   readonly select: () => void;
 }
 
-export interface Offer<Said = unknown> {
+export interface Offer<Said> {
   readonly row: OfferRow | undefined;
   readonly said: Said;
 }
