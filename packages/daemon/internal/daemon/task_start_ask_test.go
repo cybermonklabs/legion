@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -21,10 +24,9 @@ import (
 )
 
 // rosterAsks stands in for the task issue queue that the daemon's Deps.TaskStartDue (workflowRuntime.taskStartDue)
-// offers a read of the claim's issue to, whose reconcile runs the task roster pass (settleTaskDeliveries, then
-// launchSelectedTask). It passes each ask to the daemon's taskStartDue, which has no queue here, and records it;
-// answer runs one roster pass for each, after the machine's decision has returned, as the queue's read runs on its
-// own goroutine.
+// offers a read of the claim's issue to, whose reconcile runs the task roster pass (readyWorkerRig.rosterPass). It
+// passes each ask to the daemon's taskStartDue, which has no queue here, and records it; answer runs one roster pass
+// for each, after the machine's decision has returned, as the queue's read runs on its own goroutine.
 type rosterAsks struct {
 	mu       sync.Mutex
 	claims   []claim.Token
@@ -47,6 +49,10 @@ func newRosterAsksRig(t *testing.T, seeded bool, configure ...func(*supervise.De
 		start = newSeededTaskReadyWorkerRig
 	}
 	rig := start(t, configure...)
+	// The tester's issue is a managed one whose plan Dispatch selected, so the roster's pass over it launches the
+	// tester's slot while the issue is open (rosterPass).
+	rig.snapshot.Labeled, rig.snapshot.Status = true, "in_progress"
+	rig.snapshot.Plan = &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{rig.current().Definition}}
 	asks.mu.Lock()
 	asks.daemon = rig.tasks
 	asks.mu.Unlock()
@@ -97,7 +103,44 @@ func (a *rosterAsks) answer(rig *readyWorkerRig, stage string) int {
 		if ran++; ran > 8 {
 			rig.t.Fatalf("%s: the machine asked the roster for a start %d times and is still asking", stage, ran)
 		}
-		rig.reconcile(fmt.Sprintf("%s: the roster pass the tester's machine asked for", stage))
+		rig.rosterPass(fmt.Sprintf("%s: the roster pass the tester's machine asked for", stage))
+	}
+}
+
+// rosterPass runs the task roster's pass over the tester's issue as applyTaskSnapshot runs it: it settles the task
+// deliveries, which answers each start the tester's machine asked for (answerTaskStarts), then launches each slot the
+// task graph's decision over the issue's facts launches (taskGraphInputs, taskgraph.Decide, launchSelectedTask). The
+// releases that decision makes are Dispatch's to apply, and start nothing.
+func (r *readyWorkerRig) rosterPass(stage string) {
+	r.t.Helper()
+	ctx := context.Background()
+	snapshot := r.snapshot
+	if len(snapshot.Tasks) == 0 {
+		snapshot.Tasks = []dispatch.WorkflowTaskSlot{r.slot}
+	}
+	if err := r.tasks.settleTaskDeliveries(ctx, snapshot); err != nil {
+		r.t.Fatalf("%s: settle the task deliveries: %v", stage, err)
+	}
+	team, err := r.st.TaskTeamRun(ctx, snapshot.Issue)
+	if err != nil {
+		r.t.Fatalf("%s: read the issue's task team: %v", stage, err)
+	}
+	local, err := r.tasks.readLocalTaskIssueFacts(ctx, snapshot.Issue)
+	if err != nil {
+		r.t.Fatalf("%s: read the issue's local facts: %v", stage, err)
+	}
+	facts, slots, _ := taskGraphInputs(snapshot, local, team, time.Now())
+	for _, action := range taskgraph.Decide(facts) {
+		if action.Kind != taskgraph.Launch {
+			continue
+		}
+		if err := r.tasks.launchSelectedTask(ctx, snapshot, slots[action.Task]); err != nil {
+			r.t.Fatalf("%s: launch %s: %v", stage, action.Task, err)
+		}
+	}
+	r.follow()
+	if r.machine != nil {
+		testwait.Returns(r.t, "the tester's machine's decisions in flight to end", r.machine.Wait)
 	}
 }
 
@@ -129,7 +172,7 @@ func TestARetryOfAStoppedTaskWorkerStartsItsProcessOnce(t *testing.T) {
 					"want it queued, stopped and with no live process", stopped.State, stopped.StopHolds(), stopped.Locator, stopped.ProcessEnded)
 			}
 			asks.answer(rig, "after the stop")
-			rig.reconcile("a roster pass after the stop")
+			rig.rosterPass("a roster pass after the stop")
 			before := rig.starts()
 			if l := rig.latest(); l.Launch != first.Launch || before != 1 {
 				t.Fatalf("the premise: after the stop and a roster pass the latest launch is %d after %d process starts; want launch %d and its one start",
@@ -137,7 +180,7 @@ func TestARetryOfAStoppedTaskWorkerStartsItsProcessOnce(t *testing.T) {
 			}
 			if tc.retry == nil {
 				asks.answer(rig, "with no retry")
-				rig.reconcile("another roster pass with no retry")
+				rig.rosterPass("another roster pass with no retry")
 				c := rig.claim()
 				if starts, l := rig.starts(), rig.latest(); starts != before || l.Launch != first.Launch || c.State != supervise.StateQueued || !c.StopHolds() {
 					t.Fatalf("with no retry the stopped tester made %d process starts, its latest launch is %d, and it is %s with its stop holding %t; "+
@@ -162,7 +205,7 @@ func TestARetryOfAStoppedTaskWorkerStartsItsProcessOnce(t *testing.T) {
 			rig.boot()
 			rig.retireNotice()
 			rig.given(after.Launch)
-			rig.reconcile("a roster pass after the restarted tester took its task")
+			rig.rosterPass("a roster pass after the restarted tester took its task")
 			asks.answer(rig, "after the restarted tester took its task")
 			if starts, l := rig.starts(), rig.latest(); starts != before+1 || l.Launch != after.Launch {
 				t.Fatalf("after the restarted tester took launch %d's task, %d processes in all started since the stop and the latest launch is %d; "+
@@ -318,7 +361,7 @@ func promptRetirementStartsOnce(t *testing.T, taskOnly, closing bool) {
 	// Duplicates: the restarted tester is sent the operator's task again, and a later roster pass starts nothing more.
 	rig.boot()
 	sentPrompt(t, rig, held.ID, limit+1)
-	rig.reconcile("a roster pass after the restarted tester was sent its task")
+	rig.rosterPass("a roster pass after the restarted tester was sent its task")
 	asks.answer(rig, "after the restarted tester was sent its task")
 	if starts := rig.starts(); starts != before+1 {
 		t.Fatalf("after the restarted tester was sent its task, %d processes in all started since the retirement; want exactly one\n%s", starts-before, asks.log())
@@ -375,11 +418,11 @@ func TestAReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 					ended.State, ended.Session, ended.Locator, ended.ProcessEnded, ended.StopHolds(), ended.Pending)
 			}
 			asks.answer(rig, "after the end")
-			rig.reconcile("a roster pass after the end")
+			rig.rosterPass("a roster pass after the end")
 			before, asked := rig.starts(), asks.count()
 			if tc.row == 0 {
 				asks.answer(rig, "with no start row")
-				rig.reconcile("another roster pass with no start row")
+				rig.rosterPass("another roster pass with no start row")
 				if starts, c := rig.starts(), rig.claim(); starts != before || c.State != supervise.StateQueued {
 					t.Fatalf("with no start row the ended tester made %d process starts and is %s; want no start and the tester queued",
 						starts-before, c.State)
@@ -398,7 +441,7 @@ func TestAReportedTaskWorkerStartsOnceForAStartRow(t *testing.T) {
 			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
 			rig.boot()
 			sentPrompt(t, rig, task.ID, 1)
-			rig.reconcile("a roster pass after the started tester was sent the look's task")
+			rig.rosterPass("a roster pass after the started tester was sent the look's task")
 			asks.answer(rig, "after the started tester was sent the look's task")
 			if starts := rig.starts(); starts != before+1 {
 				t.Fatalf("after the started tester was sent the look's task, %d processes in all started since the start row; want exactly one\n%s",
@@ -420,6 +463,102 @@ func runCheckLookStartRow(t *testing.T, rig *readyWorkerRig, row int64) supervis
 	}
 	rig.handle(supervise.RequestRetry{Claim: rig.token, Row: row}, task)
 	return task
+}
+
+// A reported native task worker whose issue's plan holds a ready slot of its role, with no attempt yet, starts exactly
+// once when a start row asks it to run a production check's look, or an operator retries it (INFRA-10393). A done
+// issue's roster pass launches no slot of it but its retro's (taskgraph.Decide), so no slot of that pass serves the
+// worker. An open issue's pass takes the ready slot in Dispatch, which starts no process; the worker then holds the
+// look's task, and the roster's pass starts no worker that holds such a task (runSelectedTask). So in each case the
+// worker's machine must start it. The control is a ready slot of another role, which never served the worker.
+func TestAReportedTaskWorkerWithAReadySlotOfItsRoleStartsOnce(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		done  bool
+		role  claim.Role
+		retry bool
+	}{
+		{name: "a look's start row, its issue done, so the roster pass launches no slot", done: true, role: claim.RoleTester},
+		{name: "a look's start row, its issue open, so the roster pass takes the ready slot and starts no process", role: claim.RoleTester},
+		{name: "an operator's retry with no task, its issue done, so the roster pass launches no slot", done: true, role: claim.RoleTester, retry: true},
+		{name: "control: a look's start row, the ready slot of another role", done: true, role: claim.RoleReviewer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig, asks := newRosterAsksRig(t, false)
+			taking := &takingDispatch{readyWorkerDispatch: rig.client}
+			rig.tasks.dispatch = taking
+			rig.workTheLaunch("completed")
+			rig.reportTheLaunch()
+			rig.handle(supervise.RequestEnd{Claim: rig.token, Reason: "the daemon ends the idle session"})
+			ended := rig.claim()
+			if ended.State != supervise.StateQueued || ended.Session == "" || ended.Locator != nil && ended.ProcessEndedAt().IsZero() ||
+				ended.StopHolds() || ended.Pending != nil || rig.current().Report == nil {
+				t.Fatalf("the premise: after the end of its idle session the tester is %s in session %q with process %+v (ended %+v), "+
+					"its stop holding %t, holding %+v, and its attempt's report is %+v; want it queued with its session, no live process, "+
+					"no stop and no task, and its attempt reported", ended.State, ended.Session, ended.Locator, ended.ProcessEnded,
+					ended.StopHolds(), ended.Pending, rig.current().Report)
+			}
+			asks.answer(rig, "after the end")
+			rig.snapshot.Tasks = []dispatch.WorkflowTaskSlot{rig.slot, {Key: "test-2", Role: string(tc.role), Ready: true, ReadinessRevision: 7}}
+			if tc.done {
+				rig.snapshot.Status, rig.snapshot.Open = "done", false
+			}
+			before, asked := rig.starts(), asks.count()
+			const row = 9200
+			var task supervise.RequestDeliver
+			if tc.retry {
+				retryStoppedTaskWorkerAsked(t, rig)
+			} else {
+				task = runCheckLookStartRow(t, rig, row)
+			}
+			ran := asks.answer(rig, "after the start")
+			c, takes := rig.claim(), taking.taken()
+			t.Logf("after the start: %d asks of the roster, %d passes, takes %v; starts %d -> %d; claim %s generation %d, process %+v (ended %+v), pending %+v",
+				asks.count()-asked, ran, takes, before, rig.starts(), c.State, c.Generation, c.Locator, c.ProcessEnded, c.Pending)
+			if wantTakes := !tc.done; (len(takes) != 0) != wantTakes {
+				t.Fatalf("the premise: with its issue %q the roster passes took %v in Dispatch; want a take of the ready slot %t", rig.snapshot.Status, takes, wantTakes)
+			}
+			if rig.starts() != before+1 {
+				t.Fatalf("with its issue %q and a ready slot of the %s role, after %s the tester made %d process starts (its machine asked the roster "+
+					"%d times, %d roster passes ran); want exactly one: a slot that started no process was taken to serve the start\n%s",
+					rig.snapshot.Status, tc.role, tc.name, rig.starts()-before, asks.count()-asked, ran, asks.log())
+			}
+			// Duplicates: the started tester boots and is sent the look's task, and a later roster pass starts nothing more.
+			// Dispatch now holds the taken slot's attempt, which this rig does not run, so the pass sees only the tester's.
+			rig.snapshot.Tasks = rig.snapshot.Tasks[:1]
+			rig.boot()
+			if !tc.retry {
+				sentPrompt(t, rig, task.ID, 1)
+			}
+			rig.rosterPass("a roster pass after the started tester booted")
+			asks.answer(rig, "after the started tester booted")
+			if starts := rig.starts(); starts != before+1 {
+				t.Fatalf("with its issue %q, %d processes in all started since %s; want exactly one\n%s", rig.snapshot.Status, starts-before, tc.name, asks.log())
+			}
+		})
+	}
+}
+
+// takingDispatch is the tester's Dispatch, which also grants each take of a task a new attempt and keeps the takes.
+type takingDispatch struct {
+	*readyWorkerDispatch
+	mu    sync.Mutex
+	takes []string
+}
+
+func (d *takingDispatch) TakeTask(_ context.Context, _, task string, take dispatch.TaskTake) (dispatch.TaskGrant, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.takes = append(d.takes, task)
+	return dispatch.TaskGrant{Task: task, Attempt: fmt.Sprintf("%s-attempt-%d", task, len(d.takes)), TeamRun: take.TeamRun}, nil
+}
+
+func (d *takingDispatch) taken() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.takes)
 }
 
 // sentPrompt waits for the nth prompt of delivery to the tester and returns it.
