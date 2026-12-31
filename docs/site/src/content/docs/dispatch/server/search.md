@@ -186,7 +186,7 @@ It also keeps recording issues' inputs, because until a run records an issue's n
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
 A migration that changes `issue_embedding_text` or `issue_embedding_spec` must empty `embedding_issue_sources` in that migration, and then refresh every row of `search_coverage_issues` in the same release.
 Both record the inputs of that text, not the functions that make it, so a refresh before the emptying counts old vectors as current.
-An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again after a failed one.
+An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process takes the hold of the embedding queue, and again about ten minutes after one that failed or that skipped an item whose lock another session held.
 A restart of a `worker` process that does not hold the queue starts no repair pass.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
@@ -202,7 +202,8 @@ No process embeds queued items until then, and a fill that is cut starts over, s
 The fill takes its table locks before its first read, so that its snapshot holds what a transaction that had one of those tables locked exclusively has committed.
 An ordinary write that commits after the snapshot leaves a mark, which the worker applies after the fill.
 A change to the window recount's index predicates or regex form requires rebuilding the matching indexes.
-A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings` and `search_upkeep_embedding_rows`, which both repeat them.
+A change to the window kinds or to their blank test (`windowItems`) also owes a migration that replaces `search_coverage_count_embeddings`, `search_upkeep_embedding_rows` and `search_upkeep_truncated`, which all repeat them.
+The triggers `search_upkeep_embeddings_truncate` and `search_coverage_embeddings_truncate` list the kinds, so that migration replaces them too: after a truncate, a kind that they leave out is counted wrong until the next recount.
 Group window classes by kind position rather than kind so grouping cannot use the order of a kind index.
 The report names unindexed kinds separately so a reader does not mistake them for covered kinds with nothing left to embed.
 Keep the window-kind regex without a common fixed prefix so a btree on kind cannot select the recount's rows.
@@ -250,6 +251,71 @@ The keyword-history fill's lease-pool reservations keep a batch from waiting beh
 Coverage fold and recount take one transaction-scoped lock, so a fold cannot add deltas to a base that the recount is replacing, and two processes take turns without a lease.
 Keep the coverage bitmap budget large enough to avoid lossy rechecks of blank-text predicates, rather than relying on estimates of the embedded share.
 Coverage repair takes no pass lease of its own: only the process that holds the embedding queue runs it, and that process gives the hold up once its embedder is no longer the active one.
+
+### Preparing the permanent search-upkeep switch
+
+Deploy the queue-aware block reader and the repairs that restore current issue and window text before preparing the schema.
+Every serving process and the oldest permitted rollback release must hold those changes.
+Confirm completed activation and refill before recording historical activation.
+
+`20261230225000_embedding_window_restore` replaces the function that writes windows, so that a text that returns gets its current text, hash and block IDs back in the vector's row.
+It repairs later writes alone.
+The windows that were stale before it are repaired once, by the block-index worker, from the progress and the list of owners that `20261230225200_embedding_window_membership_repair` creates.
+That repair starts when search upkeep is active and every transaction that was open after the migration has ended, except index builds and compaction steps, which write no row.
+It lists every document with a version, comment, message and ask, and writes the windows of each again from its blocks.
+Ordinary indexing goes first in each round.
+While the repair writes the windows of one owner, it holds the lock of that owner's issue, so a save of any document, comment, message or ask of that issue waits.
+A document that belongs to no issue has a lock of its own.
+A window whose text and first block are unchanged keeps its retries, its age and its vector, so the repair calls no model for it.
+
+An owner that cannot be repaired yet stays listed, and the log names it: its index is behind, a settlement is pending, a lock is not free, the database answers an error, or its content is of a newer build.
+The worker tries it again, every 30 seconds while it settles none.
+
+Some documents cannot be repaired from what they store at that moment:
+
+- The live document does not decode or is outside the schema, and its latest version is not indexed as a text without blocks; or it has no stored state, and its index is behind.
+  The repair asks for no index of such a document: ordinary indexing would give it no blocks, and its windows would go.
+
+- The stored text of the latest version does not parse, or a block of its index is not found in it.
+
+- The index is behind, and ordinary indexing refuses the document: its live text is not the latest version, and no settlement will bring it into one.
+
+- A retired document has blocks, but no row says of which version.
+
+- A block of the latest version has no ID in the live text or in the index, and the index is of that version or the document is retired.
+
+The repair then stores the cause as the owner's `reason`, leaves the windows as they are and does not try that owner again.
+A later edit of such a document writes its windows as usual.
+Such an owner keeps its old block IDs until ordinary indexing writes its windows again.
+
+`20261230225100_search_upkeep_switched` records that search upkeep was activated, in the activation's own transaction, and for a database that is active already.
+Never delete that record, also not in a reset or a rollback of the image: it says that an embedding or a coverage count of the older shape can lack later writes.
+The older trigger functions and their probe still behave as before; the record alone does not stop them.
+
+A rollback of the application image needs no schema downgrade.
+The down files of the record and of the window writer refuse once the record exists.
+Before the activation, undo the record's migration before the window writer's.
+Remove the repair's tables only after every process that uses them has stopped.
+
+Before a later deployment changes the probe, record the version of the window writer's migration and the database time after its commit.
+From a fresh connection that can read every session, confirm that no serving transaction started before that time remains, that no prepared transaction remains, and that no session in a transaction hides its start.
+A call that was already open can still run the earlier function body, so neither the migration's time nor a completed window marker replaces this check.
+
+The deployment that changes the probe does not wait for the end of the repair of the stale windows: the repair goes on after it, and a window that the repair has not reached keeps its vector or its place in the queue.
+
+The repair has ended once `completed_at is not null` in `embedding_window_membership_repair`.
+The schema allows it only when the earlier transactions have ended, all owners are listed and none is left without a reason.
+Then read which owners kept their old block IDs, by reason:
+
+```sql
+select reason, kind, count(*), min(id::text) as example
+from embedding_window_membership_owed
+group by reason, kind
+order by count(*) desc;
+```
+
+A row with no reason is an owner that the repair still tries.
+Ordinary indexing does not touch this list, so it can hold documents that were edited since and are right again: each count is an upper limit.
 
 ### Meaning search by project
 
@@ -381,7 +447,7 @@ On the graphs of `meaning_vectors`, a search of either time makes that check for
 A search at a past time that reads `embeddings` needs no such check, because it walks no graph of `embeddings`.
 Its window arms look up each owner by primary key, so that the join does not compare every window with every owner.
 Score a ranking change on runs against production with `scripts/search-measure/score_set.py` ([Measuring Dispatch search](https://github.com/cybermonklabs/legion/blob/main/scripts/search-measure/README.md)).
-Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh` ([Measuring search on a corpus database](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/scripts/README.md#measuring-search-on-a-corpus-database)).
+Compare the reads of two checkouts on a disposable corpus database, seeded or restored, with `packages/envoy/scripts/search-reads-compare.sh`, and their latency on one restored from production data with `search-latency-compare.sh`.
 The API test's synthetic corpus does not measure production scale.
 
 ### Ranking without pg_textsearch
@@ -482,6 +548,7 @@ Keep a nudge out of `title_matches`: released clients describe that member as a 
 A forced create whose check does not answer records `forced` with an empty `past` on its `issue.created` event, which is how the weekly audit tells it from an override.
 A create that goes in because its refusal could not be recorded writes its row under the refusal's id, because that refusal's row can have committed unseen.
 Changes to the words that `pickRelatedTerms` picks for the near-copy check, to their weights, or to the scoring statement, require recalibrating `duplicateRefuseScore` and `duplicateNudgeScore`: both came from a replay of the history that `packages/envoy/scripts/near-copy-replay.sh` exports, and no test repeats it.
+What that script and `packages/envoy/scripts/related-recall.sh` export is production data: it is written with mode 600 and never committed.
 The lexemes of the project's own issue keys are left out of the scored terms so a spec is not refused for citing an issue it ruled out.
 The check reads an item that the search items worker has not taken yet from the item's own text, so it names every issue committed before it while the worker lags or is stopped.
 Plan its scoring statement for its values on every run: a prepared statement's generic plan knows neither the project nor how many terms were picked.
@@ -502,6 +569,7 @@ The `missing` message remains beside `outcome` so older clients can still distin
 The check waits for the cross-project search only within the meaning stage's deadline, so that the wait costs no caller who still waits the own-project meaning result.
 A write's check gives its meaning stage `relatedWriteSearchBudget`, counted with the near-copy check's time, so that a slow model service does not hold the write's response; past it the first stage to answer decides, and the meaning answer wins where both are there.
 So the embedding starts as soon as the create's request is read, and a create that is refused after that still costs the call.
+The `dispatch` command knows a meaning stage that ran out by the words `search_note` opens with, `meaning search did not answer within `, and then asks the related route once, so a change of those words ends that second check.
 When the wait for the meaning stage or for the cross-project leg ends, the check reads that channel once more: Go picks at random between an answer and an ended wait that are ready together.
 The wait for the keyword stage has no such second read.
 With `DISPATCH_MEANING_VECTOR_ARMS` on, a check that had to leave out part of its meaning half answers by keywords with the reason `meaning_failed`, because its answer has no word for such a part; a cross-project search that had to is dropped as `read_failed`.

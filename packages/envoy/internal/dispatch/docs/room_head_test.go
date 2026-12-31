@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -34,9 +36,22 @@ func requireRoomHead(t *testing.T, got, want RoomHead, what string) {
 	}
 }
 
+func residentRoomHead(service *Service, artifactID string) (RoomHead, bool) {
+	live := service.srv.GetDoc(artifactID)
+	if live == nil {
+		return RoomHead{}, false
+	}
+	instance := service.instanceOf(live)
+	if instance == nil {
+		return RoomHead{}, false
+	}
+	generation, head := instance.committed.read()
+	return RoomHead{Generation: generation, Head: head}, true
+}
+
 func requireKeptRoomHead(t *testing.T, service *Service, artifactID string, generation, head int64, what string) {
 	t.Helper()
-	kept, ok := service.ResidentRoomHead(artifactID)
+	kept, ok := residentRoomHead(service, artifactID)
 	if !ok {
 		t.Fatalf("%s: the process holds no room of the document, want the one it loaded", what)
 	}
@@ -289,12 +304,6 @@ func holdCatchUpLane(t *testing.T, service *Service) (release func()) {
 type readerStatements struct {
 	reader atomic.Uint64
 	count  atomic.Int64
-}
-
-func (c *readerStatements) during(read func()) int64 {
-	c.reader.Store(goroutinetest.ID())
-	read()
-	return c.count.Load()
 }
 
 func (c *readerStatements) started(statements int) {

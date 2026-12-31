@@ -51,6 +51,10 @@ func holdsSweepStop(ctx context.Context, err error) bool {
 	return errors.Is(err, ErrSweepCutoff) || (ctx.Err() != nil && errors.Is(err, ctx.Err()))
 }
 
+type ownTimeError struct{ error }
+
+func (e ownTimeError) Unwrap() error { return e.error }
+
 func SweepPassError(ctx context.Context, err error) error {
 	if !holdsSweepStop(ctx, err) {
 		return err
@@ -63,6 +67,9 @@ func SweepPassError(ctx context.Context, err error) error {
 			}
 		}
 		return errors.Join(failed...)
+	}
+	if _, ok := errors.AsType[ownTimeError](err); ok {
+		return err
 	}
 	for wrapped := errors.Unwrap(err); wrapped != nil; wrapped = errors.Unwrap(wrapped) {
 		if _, ok := wrapped.(interface{ Unwrap() []error }); ok {

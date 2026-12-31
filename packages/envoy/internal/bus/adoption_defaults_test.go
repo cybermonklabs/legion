@@ -29,7 +29,7 @@ func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 			AckPolicy:     jetstream.AckExplicitPolicy,
 			MaxAckPending: 64,
 			FilterSubject: "notifications.delivery.defaults",
-			Metadata:      consumernames.LogicalNaming().Metadata("delivery-defaults"),
+			Metadata:      map[string]string{consumernames.LogicalMetadataKey: "delivery-defaults"},
 		}
 	}
 	for _, c := range []struct {

@@ -55,7 +55,8 @@ whatever that file's `envoy.enabled` says, so set one of them explicitly.
 With NATS on, set `ENVOY_MACHINE_ID` to the machine id Dispatch's NATS grant is built for: the hub's `dispatchMachineId` user or the broker's `dispatch/<machine id>` entry, which is its listener's machine id, and envoy-infra's `gcp:Dispatch` and `aws:Dispatch` set it only with `ownReplyInbox`.
 `gcp:Dispatch` sets it to its `hostname`, and `aws:Dispatch` to its component name.
 Unset, Dispatch starts and sends each event by a single publish, with no fast batch, and takes the answers under `_INBOX.`; it logs one WARNING line, and `/healthz` reports `outbox_one_at_a_time` `true`.
-Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit; Dispatch refuses any other id at startup, and `envoy-dispatch config check` and `migrate` refuse it too.
+Against a NATS server that grants nothing, any id serves that holds no wildcard, space, percent sign, double quote or character that does not print, such as a control character or U+200B, and no byte that is not UTF-8, and whose durable name `listener-<machine id>` is within NATS's 255-byte limit and is not `listener-ci-repairs`, which Envoy keeps for its reader of CI repairs.
+Dispatch refuses any other id at startup, `ci-repairs` among them, and `envoy-dispatch config check` and `migrate` refuse it too.
 A grant made by hand must admit `_INBOX_envoy.dispatch.<machine id>.>` as one subscribe entry and hold no subscribe deny that overlaps it: nats-server 2.15.4 refuses a subscription only for a deny that covers all of it, so a deny of a part passes both probes and can still drop the stream's answers.
 In that entry, write each `.`, `/` or `\` of the machine id as `%2E`, `%2F` or `%5C`: the id `host.example` needs `_INBOX_envoy.dispatch.host%2Eexample.>`.
 With `ENVOY_MACHINE_ID` unset, give a grant made by hand `_INBOX.>` as one subscribe entry.
@@ -609,7 +610,10 @@ After the gate opens, or once that read of a server with the step off finds noth
 dedicated health connection within one second and the outbox's reply path is ready, and `503`
 otherwise, with `missing` naming each part that is not: `database`, `outbox_inbox` or both. It
 does not check the release prerequisites again, and the file store does not decide readiness.
-NATS decides it only through the outbox's reply path: the outbox's own connection, its inbox and
+
+### The outbox's inbox and readiness
+
+NATS decides readiness only through the outbox's reply path: the outbox's own connection, its inbox and
 the subscription under that inbox that hears the stream's answers, which Dispatch's grant for
 `ENVOY_MACHINE_ID` admits. With that setting unset, the inbox is under `_INBOX.`, which the grant
 admits too, and the outbox sends no fast batch. `/readyz` reads the reply path's state directly, with
@@ -632,13 +636,14 @@ writes one line at `ERROR` the first time the NATS server refuses the inbox afte
 
 Alert on the `message` of that line.
 
-A NATS that is down, unreachable or reconnecting, or a connection that NATS closed, leaves
-readiness as it was once the subscription was confirmed or refused, so an outage takes no confirmed
-server out of service.
+By that rule, a NATS that is down, unreachable or reconnecting, or a connection
+that NATS closed, takes no confirmed server out of service.
 During an outage the deploy order is the only guard against a release whose grant lacks the
-outbox's inbox: a server that cannot reach NATS has sent no subscription and serves. A server
-started during the outage is not ready until its first confirmation after NATS returns.
+outbox's inbox: a server started during the outage has sent no subscription, so it serves until NATS
+returns and it sends one, and from then on that rule decides.
 For `gcp:Dispatch` at one replica or with `replaceUnderHold`, and a single-task `aws:Dispatch` on a tailnet, the old process stops before the new one starts, so no check can keep the earlier release serving: the NATS server must grant the outbox's inbox before a release that uses it rolls out.
+
+### Dependencies and build
 
 Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
 application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
@@ -670,14 +675,13 @@ the outbox's reply path is ready, as `/readyz` reads it:
 - `outbox_inbox` is the state of the subscription under the outbox connection's inbox since that
   connection last connected: `not_subscribed` (no connection, or a subscription not yet sent),
   `pending` (sent and not yet confirmed), `confirmed` or `refused`, or `null` when NATS is turned
-  off. It decides `ok` and readiness only while no outcome has settled, when `pending` is not
-  ready.
+  off. [The outbox's inbox and readiness](#the-outboxs-inbox-and-readiness) says when this state makes
+  a server not ready.
 - `outbox_inbox_refused` is the server's refusal of that subscription while a refusal is the last
   settled outcome, or `null` otherwise and when NATS is turned off. While it is set, the outbox
-  sends nothing, and a server whose subscription was never confirmed answers `503` on `/healthz`,
-  with `ok: false`, and on `/readyz`; one confirmed before keeps answering `200` on both. A
-  connection that is lost, reconnecting or closed neither sets nor clears it: only a confirmation
-  after the connection has connected again clears it.
+  sends nothing, and [the same rule](#the-outboxs-inbox-and-readiness) says when `/readyz`, and
+  `/healthz` with `ok: false`, answer `503` for it. A connection that is lost, reconnecting or closed neither sets
+  nor clears it: only a confirmation after the connection has connected again clears it.
 - `outbox_one_at_a_time` is `true` while the outbox sends one publish at a time, with no fast batch, by
   its own settings: `ENVOY_MACHINE_ID` is unset, or `DISPATCH_OUTBOX_LANE_WINDOW` is `1` or `2`. It is `null`
   when NATS is turned off.
@@ -1387,11 +1391,11 @@ Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the four callers of the two take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) holds those connections, and [Roles](#roles) says which callers there are.
 
 A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
-for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds and the keyword fill's hold,
+for the work it runs once across the servers (the one-shot boot repairs share one connection), the intakes' holds, and the keyword fill, search upkeep and embedding queue holds,
 for saving what people type in documents, for loading documents, for checking documents, for compacting documents,
 for the background fill of display trees, for the health check, for publishing notifications, for delivering messages, for the slots of its reads from GitHub's GraphQL API,
 for reading where the event log is safe to stream from (the event horizon) and how far it has come (the event wakes), for building indexes in the background,
@@ -1448,6 +1452,9 @@ What a reader sees while two servers are serving:
     Each server checks this every [registry live window](/legion/dispatch/reference/limits/) and
     closes such a socket with code 4412; the reconnect is read-only unless a server that admits
     the page serves it.
+  - The running servers admit the page's document schema again, for a session that only the schema
+    held read-only.
+    The same check closes its socket with the same code, and the reconnect can edit.
   - Its document is retired or deleted. A reconnect is refused.
 - A server keeps an edit that it took before an issue's close was saved, or up to 2 seconds after
   that, even when the edit reaches the database after the close. An edit typed while the close is
@@ -1521,6 +1528,7 @@ earlier version again.
 An unset or empty value, or `all` on its own, selects all three, so a deployment that sets nothing runs every role in every process.
 Names are case-sensitive, and whitespace is not ignored.
 Dispatch refuses to start with any other word, naming it, with a pool size below that pool's floor, or with a size for a pool its roles do not open; `config check` and `migrate` refuse the same settings, naming each.
+`DISPATCH_POOL_SIZE_LEASES=0` is accepted for every set of roles without `worker`.
 On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for each entry, with its roles and pool sizes.
 
 | Role | HTTP routes |
@@ -1531,8 +1539,12 @@ On `envoy-infra`'s `gcp:Dispatch`, the input `roles` renders one Deployment for 
 
 Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
 Send document socket requests to processes that include `rooms`, and every other application request to processes that include `api`.
-The keyword fill and the BM25 counts fill run in `worker`, and pause while `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` or more other clients of the database are in a transaction.
-The search word counts' walk does not pause; it follows the BM25 counts fill in one job, `search counts`, on that job's lease caller and under a lease of its own, `search-word-counts-fill`.
+Both search fills, the keyword fill and the BM25 counts fill, run only in processes whose roles include `worker`: `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` act only there, and only their logs hold the lines of a pause.
+[Moving the search fills to `worker`](#moving-the-search-fills-to-worker) says what to do for a deploy or a rollback that crosses the release which moved them there.
+The `search counts` job runs the BM25 counts fill and then the search word counts' walk, on one lease caller; the walk holds the lease `search-word-counts-fill`.
+The keyword fill and the BM25 counts fill pause while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the whole database are in a transaction, or while that number cannot be read.
+A running build of the meaning graphs and a running step of the search index compaction do not count.
+While a process pauses in the BM25 counts fill, its walk of the search word counts waits too, so those counts can stand still on a busy database.
 The job table in `packages/envoy/cmd/dispatch/roles.go` says which roles start each job, and configuration can still leave a job idle: a merge window job with no repository named, or a GitHub job with no App key.
 At boot, `dispatch: roles` logs the selected roles, the setting of each configurable pool (its `DISPATCH_POOL_SIZE_*` value, or its default), the total `connections`, the declared `lease_callers` and the `process` ID; in a process whose roles include `worker`, the shared setting it logs includes the background index builds' six, so a setting of 16 there is a shared pool of 10.
 Once the registry admits the process, `dispatch: jobs` lists the jobs that started, without those its configuration leaves idle.
@@ -1580,7 +1592,7 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | `worker` or `rooms,worker` | 141 | 50 |
 | `api,worker` or `all` | 142 | 50 |
 
-A process without `worker` has no lease caller. With `worker` there are fifty, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the BM25 counts fill and the search word counts' walk together, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
 
 ### Delivery-rank cutover
 
@@ -1768,6 +1780,7 @@ files and configuration that its servers will use:
    prerequisites every two seconds without running them, exits 0 once they are complete, and
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
+   When `ENVOY_MESSAGE_ID_KEY_FILE` is configured, mount that file for `migrate wait` too: its configuration check refuses an unreadable or malformed key even with NATS disabled.
 
 On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 
@@ -2275,10 +2288,8 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
-lock of an issue that a write names before it looks for that issue
-([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
-`legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.
+`legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
+([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
@@ -2367,6 +2378,29 @@ PGOPTIONS='-c lock_timeout=5s -c search_path=public' \
 ```
 
 The next announcer pass then makes the cutover.
+
+### Moving the search fills to `worker`
+
+`legion-envoy-v66.0.0` and each later release run both search fills in processes whose roles include `worker`; an earlier one runs them in `api`.
+Take these steps for each deploy and each rollback that crosses `legion-envoy-v66.0.0`.
+
+- Before the deploy, take `DISPATCH_POOL_SIZE_LEASES`, or `poolSizes.leases` in an entry of `roles`, out of every process, and leave it out for a rollback.
+  The new release refuses to start with it above 0 in a process without `worker`, and below the number of its lease callers, which is 52 in `legion-envoy-v66.0.0`, in a process with it.
+
+- Where you set a [connection budget](/legion/dispatch/server/database-limits/#connection-budget), count for each process the larger number of connections that the two releases open, both before the deploy and before a rollback.
+  At the default pool sizes that is at most 81 for a process with `api` and without `worker`, at most 142 for one with `worker` and without `api`, and at most 145 for one with both.
+  Those are the numbers of `legion-envoy-v66.0.0` and the release before it; a later release can need fewer.
+
+- Where you set each process's environment by hand, set `DISPATCH_SEARCH_FILL` and `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` on the processes with `worker`.
+  Keep them on those with `api` until you no longer plan a rollback, since an earlier release reads them there.
+
+- Where you deploy each process by hand, start a new `worker` and wait until it answers `200` on `/readyz` before you stop the last old `api`.
+  For a rollback, do the same with an earlier `api` before you stop the last new `worker`.
+
+- With `roles`, roll back the Deployments that run `api` first, by hand, and then the others, since `gcp:Dispatch` updates the Deployments that run `api` last.
+
+In the other order, it can happen that no process runs the fills for a while.
+Meanwhile, a search at a past time that the keyword fill has not reached answers `409 AS_OF_SEARCH_NOT_FILLED`.
 
 ## The HTTP API
 

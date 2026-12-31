@@ -701,27 +701,26 @@ the root's status changed again, because it reached the daemon late or the opera
 or, when the controller parked it for a hold of its own, once the controller judges that a
 person's decision gives its work a next step or its walk finds the hold's cause gone or its event
 happened. The controller marks such a park with a comment on the root that begins
-`Parked by Legion while it waits on:`. First find whether the daemon relayed the decision. Its
-JSON log names the issue and the root on each of these lines but one, which the list says:
+`Parked by Legion while it waits on:`. First find whether the daemon kept the decision for the
+tree's next architect. Its JSON log names the issue and the root on each of these lines but one,
+which the list says:
 
-- `outbox parked decision sent to the controller` or `workflow: a person's decision on a parked
-  tree goes to the controller`: the daemon queued the decision for the controller, which receives
-  it once a session holds the controller's claim. A changes request's publish first asks again
-  whether the person's approval followed it; when it did, the row ends with `outbox relayed changes
-  request finished without publishing: the person's approval followed it`, which names the
-  approved version, and the controller is not told. When that approval sets the root back to
-  `todo` before the row runs, the re-admission's clear of the tree's generation ends the row
-  instead, with `workflow: a queued changes request finished unpublished at its generation's
-  clear: the person's approval followed it`, which names the approved version too.
+- `outbox parked decision kept for its tree's next start` or `workflow: a person's decision on a
+  parked tree is kept for its tree's next start`: the daemon keeps the decision, and the
+  architect of the tree's next start or catch-up is told of it. No controller is told: when the
+  decision gives the root a next step, a person sets the root to `todo`. A changes request that
+  the person's approval followed is not kept: a queued one ends with `workflow: a queued changes
+  request finished unpublished at its generation's clear: the person's approval followed it`,
+  which names the approved version.
 - `workflow: a person's approval of a parked root is older than a change of the root's status; the
   root is not queued as their handover` (a warning with `approval_seq`, `status_change_seq` and
-  `controller_told`): the root's status changed after a person approved its spec, so the approval
-  queues nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is
-  the later event that changed the status. `controller_told=true` says that the controller also
-  got a parked decision whose reason says this. For a root the daemon does not record,
-  `controller_told` is `false` and the warning is the only notice. Set the root to `todo` to run it.
+  `kept`): the root's status changed after a person approved its spec, so the approval queues
+  nothing. `approval_seq` is the Dispatch event of the approval, and `status_change_seq` is the
+  later event that changed the status. `kept=true` says that the daemon kept the approval for
+  the tree's next architect. For a root the daemon does not record, `kept` is `false` and the
+  warning is all that is left of it. Set the root to `todo` to run it.
 - `outbox parked decision not relayed: the person's approval followed it`: the person approved
-  that version or a later one after the decision, so the controller is not told of a decision the
+  that version or a later one after the decision, so the daemon does not keep a decision the
   approval replaced. The line names the approved version. The same rule ends a changes request
   queued for a tree's own architect, with `outbox changes request finished without publishing:
   the person's approval followed it`, the one line here that names the issue and not the root.
@@ -729,8 +728,8 @@ JSON log names the issue and the root on each of these lines but one, which the 
   decision is an approval, and the gate holds it no more: a later changes request cleared it, or
   another document was registered on its step. The line names the approval's version.
 - `outbox parked decision not relayed: a newer changes request of its document replaced it`: a
-  later changes request of the same document is kept under the same reference, so the controller
-  is told that one and not this one. The line names the reference and the version.
+  later changes request of the same document is kept under the same reference, so the tree's
+  architect is told that one and not this one. The line names the reference and the version.
 - `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
   gates no step, so no person made the decision.
 - `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
@@ -741,11 +740,11 @@ JSON log names the issue and the root on each of these lines but one, which the 
   its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
   no record of the root.
 - `outbox parked decision handled before under this key`: the same notice came through again (a
-  re-held copy, or a run of its row again); the first line logged under that key says what became
-  of it.
+  copy that an earlier release queued, or a run of its row again); the first line logged under that
+  key says what became of it.
 - `outbox parked decision kept for its root's start, which waits for its slot` or `workflow: a
   person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
-  set to `todo` already, so no controller is told, and its architect's start names the decision.
+  set to `todo` already, and its architect's start names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
   orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
@@ -948,15 +947,14 @@ The operator files the daemon defect, including the claim, its two log lines, SQ
 The notice tells the operator where to find those lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
-controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
-`tick` is (`workflow: the controller whose program the memory guard ended is told why`). The
-notice names the program by its executable, with none of its arguments, and its pid, the memory
-it held, the pod's reading and the pod's limit. The controller's session and the pod's other
-processes go on; nothing is held. Each kill is a notice of its own, and a report the launcher
-sends twice is still one notice. The notice's own reason tells the controller what to do: not to
-run the same program again unchanged, but to bound its output or send heavy work where the
-deployment's instructions say. An `eval` cell of the controller that answered
-`Kernel died during execution` or `kernel died mid-cell` at that moment is that kill.
+daemon writes one line of that kill in its log
+(`workflow: the memory guard ended a program of the controller`), and the controller gets no
+notice of it. The line names the program by its executable, with none of its arguments, and its
+pid, the memory it held, the pod's reading and the pod's limit. The controller's session and the
+pod's other processes go on; nothing is held. Each kill is a line of its own, and a report the
+launcher sends twice is still one line. The command that was ended fails in the turn that ran it.
+An `eval` cell of the controller that answered `Kernel died during execution` or
+`kernel died mid-cell` at that moment is that kill.
 
 When an agent's budget runs out (launches that failed, deaths with work outstanding, prompts it
 never took a turn on, a provider error that cannot clear) the supervisor stops relaunching it on its
@@ -1363,8 +1361,9 @@ worth and what it has left is `.claimsToRefresh` of the same body.
 legion state --config legion.yaml --json | jq '.claimsToRefresh'
 ```
 
-That is how many sessions are still on an earlier plugin and waiting for the lane to relaunch
-them, one paced wake each.
+That is how many sessions are still on an earlier plugin and owe a task their process has not
+taken, each waiting for the lane to relaunch it, one paced wake each. A session on an earlier
+plugin that owes no task is not in the count: a new release alone restarts no agent.
 It falls to 0 as the wave drains.
 A number that stands still over several minutes while no `plugin-refresh` wake waits is most often
 a stale claim whose relaunch waits for a turn to end: the lane cuts no turn, so such a claim keeps
@@ -1387,8 +1386,8 @@ starts registers on this daemon's contract and reports ready, so the issue's pha
 whole of the refusal.
 
 Nothing the daemon keeps says that of one claim: the state carries no per-claim record of a
-refresh that is not finishing, and the `update-stalled` notice the project's controller gets is of
-a pod update round, never of a refresh.
+refresh that is not finishing, and the notice of a stalled round that the issue's architect gets
+is of a pod update round, never of a refresh.
 What is left is the count and three log lines.
 `claimsToRefresh` is the count for the class: it stands at what the lane has left to do, is 0 when
 it has nothing left, and names no claim.
@@ -2532,12 +2531,18 @@ The record names one of these reasons for giving up a message.
 
 A message given up is terminated: JetStream does not deliver it again, and its consumer counts it
 as handled and moves past it. The daemon writes one error line, `intake: a message was given up`,
-with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record` (the record's id) and the
-start of the `error`. Where the record cuts the error, the lines `intake: a given-up message's error
-in full; …` with the same `record` carry the whole of it. The record stays open until a replay or a
-discard closes it. While a controller is registered, the daemon also tells it: one
-`intake-gave-up` notice goes a minute after the first give-up, counts each give-up of that minute
-(`count`), and names up to 100 of them by record id, consumer and subject (`giveUps`).
+with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record`, `record_kept` and the
+start of the `error`. Where the error is cut, the lines `intake: a given-up message's error in
+full; …` with the same `record` carry the whole of it.
+
+A give-up of an event of an issue that the daemon records in a Legion tree keeps its record, which
+stays open until a replay or a discard closes it, and the issue's architect is told: one
+`message-refused` notice goes a minute after the issue's first give-up, counts each give-up of
+that minute and names up to 20 of them by record id, consumer and subject, with the commands an
+operator runs on them. A give-up of an event of an issue that no Legion tree records keeps only
+the error line, with `record_kept=false`: no record and no notice. Any other give-up (a GitHub
+event, a wake report, a handoff, or a message whose subject names no issue) keeps its record for
+an operator, and nobody is told. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2572,8 +2577,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
-   The controller reads the counts in `read_state`'s summary, as
-   `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
+   The issue's architect reads the record ids in its `message-refused` notice, and the controller
+   reads the counts in `read_state`'s summary, as `intake give-ups <consumer> open <n> newest seq <seq>`.
 2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
    A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
    own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
@@ -2582,7 +2587,7 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    To decode that notice, the daemon needs its `Nats-Msg-Id` header and a role-lane exception
    as a JSON object with fields of the expected types.
    Search the daemon's log for the give-up line with `record=<id>`.
-   The controller can see the error by replaying the record by id. A replay that returns `failed`
+   A replay of the record by its id shows the error again. A replay that returns `failed`
    leaves the record as it was. [Notice body and handling](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
 3. **Clear the cause.** If the database or Dispatch is unavailable, continue once it answers again.
    Retry after a rate limit clears.
@@ -2665,9 +2670,9 @@ the whole log from its start and Dispatch never rewrites a log.
 While the daemon does not record the root, a live event that still shows the root labelled and in
 `triage` reads the log too. Its preparation fails the same way, with the warning `prepare the
 issue's repository`, and the intake gives the message up at its bound
-([A message the intake gave up](#a-message-the-intake-gave-up)). A replay of that give-up fails
-the same way while the daemon does not record the root, so discard a give-up whose root stays
-unrecorded, with the reason.
+([A message the intake gave up](#a-message-the-intake-gave-up)). The daemon keeps no record of that
+give-up, because no Legion issue owns the event: the give-up line, with `record_kept=false`, is all
+that is left of it.
 
 A person ends the line, whatever its cause. Either the person moves the issue to `todo`, which
 admission takes without reading the log, or the person takes the `legion` label off. Any other
@@ -3011,8 +3016,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line
-  with `consumer` and `start`), on the fixed names, the default. One of the daemon's durable
-  consumers was gone when the daemon opened it, for example after the stream was recreated,
+  with `consumer` and `start`).
+  One of the daemon's durable consumers was gone when the daemon opened it, for example after the stream was recreated,
   and the daemon created it again starting at the
   stream time of the last message it applied, so the messages published while it was missing are
   delivered; the one at `start`, applied already, is dropped as a duplicate. The stream keeps 72
@@ -3024,69 +3029,6 @@ A person can end the repeated line with an edit or move that writes the issue's 
   no line. The two readers of the project's own wakes, `legion-go-<project>-wake-project` and
   `-private-wake`, start at the beginning of their subject instead, with no line: the daemon
   acknowledges the wakes it applied and those somebody discarded, and applies none of them again.
-  On fresh names (`consumer_names: fresh`) every other missing consumer is made again under a
-  new name at the start its `intake_consumers` row proves, never by time, with no line.
-- **`intake: a durable consumer's physical name could not be settled`** (an error line with
-  `consumer`, `physical`, `op` and `error`). The daemon runs with `consumer_names: fresh`, so
-  each of its durable consumers but the two readers of the project's own wakes, that is
-  `legion-go-<project>-dispatch`, `-wake`, `-kept`, the
-  four more that `scoped_nats_intake` opens (`-project`, `-project-access`, `-private-dispatch` and
-  `-private-project`) and the hand-off consumer `legion-go-<token>-answers` (`consumer`), is a physical consumer of its own at each creation,
-  `<logical>~<id>` (`physical`, empty when none was read), which the logical name's row of the
-  daemon's `intake_consumers` table selects. One step of settling that name failed (`op`): `select`
-  refuses before anything is made, `create` and `missing_current` are a create, `recover` settles a
-  create another boot left open or a convert's replace of the fixed name, `update` is the boot's
-  update of the selected consumer,
-  `connect` and `info` are the dial of one name's own connection and a read on it, and
-  `last_floor` records its floor. At the boot every step but `last_floor`, whose record only
-  narrows a later restart, stops the boot. The same line from a later step does not stop the
-  daemon: a repositories change is tried again, the state route's lag says the consumer is
-  unavailable, and the poll of a held release reads again. The `error` says why:
-  - `consumer names: the cutover has not run`: the project's sentinel row
-    (`envoy.sentinel/daemon/<project>`) does not say `done`, or says `rolled_back`. Each project's
-    daemon reads only its own sentinel, so another project's cutover changes nothing here. The
-    operator's `envoy-infra consumer-names convert` writes it in the maintenance window; until
-    then run the daemon with the fixed names (`consumer_names: fixed`, the default).
-  - `the selection store is missing` or `the selection store's sentinel is missing`: the table or
-    its sentinel row is gone. The daemon never falls back to the fixed names; the operator restores
-    the row.
-  - `intake_consumers' sentinel records no stream identity (stream_id)`: the cutover is marked done
-    but the sentinel does not say which ENVOY_NOTIFICATIONS the daemon's floors belong to, which
-    the operator's `convert` and `enroll` write. The daemon tags each floor it records with that
-    identity, and stops at its boot until it is written.
-  - `a durable consumer has a checkpoint and no selection record`: `consumer_positions` holds a
-    position for the logical name and `intake_consumers` no row, so the record was lost; a new
-    consumer at the next message would skip what the daemon had not applied. The operator gives it
-    a start with `envoy-infra consumer-names replay`.
-  - `no safe start is known`: the row selects a consumer the stream no longer holds, and proves no
-    start for one made again (no saved start, no floor read from that consumer on this stream).
-    The daemon never creates it by time or at the next message; the operator's `replay` gives it
-    a start.
-  - `connect <logical>/<id>: …`: every call on a consumer of fresh name `<logical>~<id>` goes on
-    a NATS connection of its own named `<logical>/<id>`, dialled with the daemon's own credential,
-    and that connection was not admitted. The connection presents the daemon's own credential and
-    takes the daemon's whole grant, as the daemon's own connection does, which reaches every
-    consumer of `ENVOY_NOTIFICATIONS` except the protected consumers that a daemon does not own.
-    Nothing was deleted, and the next boot settles the step it left.
-  - `recover` with `physical` the fixed name, `legion-go-<project>-<kind>`, and an error naming
-    `no consumer delete`: the operator's `convert` replaced the fixed name, and its delete of the
-    fixed name did not land, so the replace is still open and the stream still holds the fixed
-    consumer. The daemon reads the fixed name on its own connection and closes the replace once the
-    stream no longer holds it, but its grant has no consumer delete. The operator's credential is
-    denied the fixed name's delete too. No grant authorizes deleting a daemon's fixed name, so
-    fixed-name recovery cannot close this replace until an authorized recovery grant is available.
-
-  A name the daemon retired after a create nobody answered stays on the server, since the daemon's
-  grant has no consumer delete: `envoy-infra consumer-names status` lists it and `cleanup` deletes
-  it.
-- **`intake_consumers says this database's durable consumers were converted to fresh names (cutover
-  done), and legion.yaml's consumer_names is fixed: …`** (the daemon stopped). The operator's
-  consumer-names cutover converted the daemon's durable consumers to fresh names, and the daemon
-  runs with `consumer_names: fixed`, or with no `consumer_names`: creating the fixed names again
-  would run the race the cutover removed. The daemon reads the marker at its start and again after
-  each reconnect of its NATS connection, so one that only reconnected across the cutover stops at
-  that reconnect. Set `consumer_names: fresh` in `legion.yaml` and start it again. A database whose
-  cutover was rolled back (the sentinel reads `rolled_back`) runs the fixed names.
 
 - **`agent-secrets: the token login failed; retrying`** (an error line with the `service` the login
   asked for, the cause, the class it was sorted into and the retry schedule that class takes).

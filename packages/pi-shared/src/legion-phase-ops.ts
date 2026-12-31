@@ -512,7 +512,7 @@ export function legionToolDescription(host: {
     "A root architect's assigned unbound retro report takes priority with or without a rating. " +
     "If the root architect only has a `retro` phase, complete that phase instead.\n\n" +
     "If the daemon refuses a compatibility completion:\n" +
-    "- `DISPATCH_WRITE_FAILED`: resend the same completion. `HANDOFF_RETRY_CHANGED`: resend the original report.\n" +
+    "- `HANDOFF_RETRY_CHANGED`: resend the original report. Legion keeps an accepted report and answers a resend of the same completion as accepted.\n" +
     "- `HANDOFF_NOT_THE_STEPS_WORKER` or `HANDOFF_NOT_CURRENT_STEP`: end the turn without completing. Legion sends any next task.\n" +
     "- `HANDOFF_STALE_ENTRY`: your completion refers to a different step start than Legion's record. Follow the refusal and end the turn without completing. " +
     "Tell the architect if the refusal says your run is ahead of the record. If a new task arrives, do its work afresh and use its normal completion fields.\n" +
@@ -535,9 +535,8 @@ export function legionToolDescription(host: {
     "3. Answer with `ready_for_update`, then end your turn.\n\n" +
     "If a subagent or a background job finishes after you answer, save its output as in steps 1 and 2. " +
     "Answer again with `ready_for_update` and the same `round` before ending that turn. " +
-    "The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox through the round, " +
-    "but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon finds work that origin does not hold, " +
-    "it keeps the pod and says so. Save your work as in step 1. A round over a drift that breaks the pod replaces the pod anyway. " +
+    "The daemon replaces the pod and its disk when the round ends. What is not on origin then is lost with the disk, and nobody looks for it first. " +
+    "A kept volume stays with its Sandbox through the round, but a reset or a change of its disk shape still deletes it, so push first there too. " +
     "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
     "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
     "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
