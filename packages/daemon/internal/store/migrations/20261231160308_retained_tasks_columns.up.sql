@@ -16,7 +16,7 @@
 --   drop view retained_tasks;
 --   execute format('create view retained_tasks as select %s, (t.progress).* from plan_tasks t', columns);
 -- end $restore$;
--- delete from schema_version where version = 20261231001713;
+-- delete from schema_version where version = 20261231160308;
 -- commit;
 
 drop view retained_tasks;
