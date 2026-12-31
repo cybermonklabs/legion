@@ -801,7 +801,7 @@ func (rig *relayRig) subscribeMany(t *testing.T, n int) []string {
 func TestATermAsksForTheSidesOfAllItsSessionsAtOnce(t *testing.T) {
 	t.Parallel()
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
-	records := followMoves(t, rig.sessionConsumerRig)
+	records := followMovesOn(t, rig.sessionConsumerRig, clocktest.New(time.Now()))
 	records.look(t)
 	sessions := rig.subscribeMany(t, 500)
 	for _, session := range sessions {
