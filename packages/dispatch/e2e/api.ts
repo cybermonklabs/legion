@@ -1283,10 +1283,10 @@ export function putStep(
 
 export function putIssueRoleHolders(
   key: string,
-  holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
+  holders: NonNullable<Body<"/api/v2/issues/{key}/role-holder-set", "put">["holders"]>
 ) {
   return put(
-    "/api/v1/issues/{key}/role-holders",
+    "/api/v2/issues/{key}/role-holder-set",
     { body: { holders }, params: { key } },
     { actor: legionDaemonOf(key), as: "agent" }
   );
@@ -1334,6 +1334,17 @@ export function rotateLiveSockets(options: ApiOptions = {}) {
 
 export function quiesceDocuments(options: ApiOptions = {}) {
   return postHook("/api/v1/artifacts/_test/quiesce", {}, { as: "agent", ...options });
+}
+
+export function holdRoomLimit(full: boolean, options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/room-limit" satisfies HookPathsOf<"put">;
+  const body: HookBody<typeof pattern, "put"> = { full };
+  return send<Answer<HookOp<typeof pattern, "put">>>(pattern, "PUT", { body }, options);
+}
+
+export function listOpenRooms(options: ApiOptions = {}) {
+  const pattern = "/api/v1/artifacts/_test/rooms" satisfies HookPathsOf<"get">;
+  return send<Answer<HookOp<typeof pattern, "get">>>(pattern, "GET", {}, options);
 }
 
 export function forgetDatabase(options: ApiOptions = {}) {

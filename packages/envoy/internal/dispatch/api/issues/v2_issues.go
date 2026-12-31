@@ -136,18 +136,21 @@ var (
 )
 
 type issueListV2Query struct {
+	core.AsOfQuery      `dispatch:"private"`
 	core.IssueFiltersV2 `dispatch:"private"`
 	Project             []string `query:"project"`
 	Ref                 *string  `query:"ref"`
 }
 
 type projectIssuesV2Query struct {
+	core.AsOfQuery      `dispatch:"private"`
 	core.IssueFiltersV2 `dispatch:"private"`
 }
 
 type IssueReadV2Query struct {
-	Include []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
-	Exclude []string `query:"exclude,comma" enum:"artifacts"`
+	core.AsOfQuery `dispatch:"private"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes"`
+	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 
 type IssueReadV2 struct {
@@ -294,35 +297,55 @@ type IssueDecisionsV2 struct {
 	Entries                          *[]decisionEntry      `json:"entries,omitempty"`
 }
 
-type keepDecisionStateInput struct {
-	State      string `json:"state"`
-	TextSHA256 string `json:"text_sha256" required:"true"`
-}
-
 type issueReferencesV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Relation       []string `query:"relation,comma" enum:"members,links,linked_from"`
+	Relation       []string `query:"relation,comma" enum:"members,links,linked_from,mentions_out,mentions_in"`
 }
 
-func (query issueReferencesV2Query) relations() []string {
+func (query issueReferencesV2Query) relations() ([]string, error) {
 	if len(query.Relation) == 0 {
-		return []string{"members"}
+		return []string{"members"}, nil
 	}
-	return slices.DeleteFunc([]string{"members", "links", "linked_from"}, func(relation string) bool {
+	named := slices.DeleteFunc([]string{"members", "links", "linked_from", "mentions_out", "mentions_in"}, func(relation string) bool {
 		return !slices.Contains(query.Relation, relation)
 	})
+	if len(named) > 1 && slices.ContainsFunc(named, isMentionList) {
+		return nil, core.Errorf(apicode.InvalidQuery, "relation must name mentions_out or mentions_in alone: a mention list is read with no other list")
+	}
+	return named, nil
+}
+
+func isMentionList(relation string) bool {
+	return relation == "mentions_out" || relation == "mentions_in"
 }
 
 type listedReferenceV2 struct {
 	relation string
-	link     model.ReferenceLink
+	link     refs.SummaryLink
 }
 
 type referenceRowV2 struct {
-	Relation string `json:"relation" enum:"members,links,linked_from"`
+	Relation string `json:"relation" enum:"members,links,linked_from,mentions_out,mentions_in"`
 	model.ReferenceLink
-	Artifact *core.ArtifactV2         `json:"artifact"`
-	NameTree displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	Artifact       *core.ArtifactV2         `json:"artifact"`
+	NameTree       displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	AlsoReferences bool                     `json:"also_references,omitempty"`
+}
+
+type referenceSummaryV2 struct {
+	Links      referenceDirectionV2 `json:"links"`
+	LinkedFrom referenceDirectionV2 `json:"linked_from"`
+}
+
+type referenceDirectionV2 struct {
+	Deliberate []referenceSummaryRowV2          `json:"deliberate"`
+	Mentions   core.Page[referenceSummaryRowV2] `json:"mentions"`
+}
+
+type referenceSummaryRowV2 struct {
+	model.ReferenceLink
+	NameTree       displaymodel.DisplayTree `json:"name_tree,omitempty"`
+	AlsoReferences bool                     `json:"also_references,omitempty"`
 }
 
 var referenceRowsV2Statement = `
@@ -355,6 +378,22 @@ func loadReferenceRowsV2(ctx context.Context, q core.Queryer, ids []string) (map
 	return documents, rows.Err()
 }
 
+func (s *Server) issueReferencePageV2(ctx context.Context, who model.Actor, key string, relations []string, page core.PageQuery) (core.Page[listedReferenceV2], error) {
+	if isMentionList(relations[0]) {
+		links, total, err := s.closureMentions(ctx, who, key, relations[0] == "mentions_in", page)
+		listed := make([]listedReferenceV2, len(links))
+		for index, link := range links {
+			listed[index] = listedReferenceV2{relation: relations[0], link: link}
+		}
+		return core.Page[listedReferenceV2]{Items: listed, Total: total, Limit: page.Limit, Offset: page.Offset}, err
+	}
+	closure, err := s.issueClosure(ctx, who, key)
+	if err != nil {
+		return core.Page[listedReferenceV2]{}, err
+	}
+	return core.PageOf(issueReferenceRowsV2(closure, relations), page), nil
+}
+
 func issueReferenceRowsV2(closure refs.References, relations []string) []listedReferenceV2 {
 	var listed []listedReferenceV2
 	for _, relation := range relations {
@@ -364,7 +403,7 @@ func issueReferenceRowsV2(closure refs.References, relations []string) []listedR
 		}
 		for _, link := range links {
 			if relation != "members" || link.Node.Kind == "artifact" {
-				listed = append(listed, listedReferenceV2{relation: relation, link: link})
+				listed = append(listed, listedReferenceV2{relation: relation, link: refs.SummaryLink{ReferenceLink: link}})
 			}
 		}
 	}
@@ -376,8 +415,9 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, listed []listedReferen
 	var documentRows []int
 	var ids []string
 	for index, reference := range listed {
-		rows[index].Relation, rows[index].ReferenceLink = reference.relation, reference.link
-		if reference.relation != "linked_from" && reference.link.Node.Kind == "artifact" {
+		rows[index].Relation, rows[index].ReferenceLink = reference.relation, reference.link.ReferenceLink
+		rows[index].AlsoReferences = reference.link.AlsoReferences
+		if (reference.relation == "links" || reference.relation == "members") && reference.link.Node.Kind == "artifact" {
 			documentRows = append(documentRows, index)
 			ids = append(ids, reference.link.Node.ID)
 		}
@@ -419,7 +459,7 @@ func (s *Server) listIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueListV2Query](r)
-	if issueListContinuationRefused(w, r, query.IssueFiltersV2) {
+	if core.RefuseIssueListAtCut(w, r, query.IssueFiltersV2) || issueListContinuationRefused(w, r, query.IssueFiltersV2) {
 		return
 	}
 	projects := make([]string, 0, len(query.Project))
@@ -450,7 +490,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	filters := core.V2Query[projectIssuesV2Query](r).IssueFiltersV2
-	if issueListContinuationRefused(w, r, filters) {
+	if core.RefuseIssueListAtCut(w, r, filters) || issueListContinuationRefused(w, r, filters) {
 		return
 	}
 	s.AnswerIssueListV2(w, r, viewer, []string{key}, nil, filters, core.RequestKeyLogin(caller, human))
@@ -567,40 +607,9 @@ func (s *Server) putDecisionStateV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	body := core.V2Body[keepDecisionStateInput](r)
-	if body.TextSHA256 == "" {
-		core.WriteError(w, r, apicode.InvalidKeep, "text_sha256 is the text_sha256 the decision was read at")
-		return
-	}
-	document, decision, onNode, err := s.issueDecisionOf(r.Context(), actor, key, blockID)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if refusal := core.ArtifactDeletedError(document); refusal != nil {
-		s.WriteHandlerError(w, r, refusal)
-		return
-	}
-	if decision.TextSHA256 != body.TextSHA256 {
-		core.WriteError(w, r, apicode.DecisionChanged,
-			"the decision changed since it was read; read it again and keep what it says now")
-		return
-	}
-	if kept := decision.Kept; kept != nil {
-		present := body
-		present.TextSHA256 = kept.TextSHA256
-		keeper := apiform.SetBy(apiform.IdentityOf(model.Actor{Kind: "user", ID: kept.KeptBy}))
-		if apiform.ChangesNothing(body, present, keeper, apiform.IdentityOf(actor)) {
-			core.WriteJSON(w, http.StatusOK, *kept)
-			return
-		}
-	}
-	keep, err := s.WriteDecisionKeep(r.Context(), actor, document, decision, onNode)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, keep)
+	s.KeepDecisionV2(w, r, actor, func() (model.Artifact, displaymodel.Decision, bool, error) {
+		return s.issueDecisionOf(r.Context(), actor, key, blockID)
+	})
 }
 
 func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (string, error) {
@@ -616,7 +625,11 @@ func issueReferencesV2ETag(relations string, answer core.Page[referenceRowV2]) (
 
 func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[issueReferencesV2Query](r)
-	relations := query.relations()
+	relations, err := query.relations()
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	named := strings.Join(relations, ",")
 	var shape core.ReadShape
 	shape.Page(query.PageQuery)
@@ -624,15 +637,14 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		core.ReadShapeMember{Name: "relation", Value: named})
 	core.NoteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
-	if !s.RequireIssueV2(w, r, key) {
+	if !isMentionList(relations[0]) && !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	closure, err := s.issueClosure(r.Context(), s.RequestReader(r), key)
+	listed, err := s.issueReferencePageV2(r.Context(), s.RequestReader(r), key, relations, query.PageQuery)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	listed := core.PageOf(issueReferenceRowsV2(closure, relations), query.PageQuery)
 	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -648,6 +660,38 @@ func (s *Server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *Server) getIssueReferenceSummaryV2(w http.ResponseWriter, r *http.Request) {
+	core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "relation", Value: "summary"}}})
+	out, in, err := s.closureSummary(r.Context(), s.RequestReader(r), r.PathValue("key"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	answer := referenceSummaryV2{Links: newReferenceDirectionV2(out), LinkedFrom: newReferenceDirectionV2(in)}
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) {
+		for _, rows := range [...][]referenceSummaryRowV2{answer.Links.Deliberate, answer.Links.Mentions.Items, answer.LinkedFrom.Deliberate, answer.LinkedFrom.Mentions.Items} {
+			for index := range rows {
+				reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
+			}
+		}
+	})
+	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func newReferenceDirectionV2(links refs.DirectionSummary) referenceDirectionV2 {
+	rows := func(links []refs.SummaryLink) []referenceSummaryRowV2 {
+		listed := make([]referenceSummaryRowV2, len(links))
+		for index, link := range links {
+			listed[index] = referenceSummaryRowV2{ReferenceLink: link.ReferenceLink, AlsoReferences: link.AlsoReferences}
+		}
+		return listed
+	}
+	return referenceDirectionV2{
+		Deliberate: rows(links.Deliberate),
+		Mentions:   core.Page[referenceSummaryRowV2]{Items: rows(links.Mentions), Total: links.MentionCount, Limit: summaryMentions},
+	}
 }
 
 func (s *Server) recordIssueResultV2(w http.ResponseWriter, r *http.Request) {

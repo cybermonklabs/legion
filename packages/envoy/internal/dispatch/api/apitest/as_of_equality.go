@@ -336,7 +336,7 @@ func DropAbsent(then, asOf any, pointers []string) {
 	}
 }
 
-var AsOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true}
+var AsOfSearchRoutes = map[string]bool{"GET /api/v1/search": true, "GET /api/v1/search/results": true, "GET /api/v2/search-results": true}
 
 func WithoutElement(value any, id string) (any, int) {
 	switch node := value.(type) {

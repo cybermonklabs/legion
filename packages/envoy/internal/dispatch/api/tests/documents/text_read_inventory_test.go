@@ -141,7 +141,7 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"issues/{key}", "issues/{key}/decisions":
 		return scopedReadGroupInboxAndPersonal, true
 	case "search", "search/results", "search-results",
-		"references", "issues/{key}/references", "reference-targets":
+		"references", "issues/{key}/references", "issues/{key}/reference-summary", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
 		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
@@ -400,6 +400,8 @@ func scopedReadInventory() []scopedRead {
 			expect: sharedDocuments},
 		{route: "/api/v2/artifacts/{id}/comments", kinds: comment, target: projectV2("/comments"),
 			texts: scopedItemsOfComments, expect: scopedNames("cP", "cPr", "aPr"), kept: true},
+		{route: "/api/v2/artifacts/{id}/comments", form: "at a cut", kinds: comment,
+			target: atCut(projectV2("/comments")), texts: scopedItemsOfComments, expect: scopedNames("cP", "cPr"), asOf: true},
 		{route: "/api/v2/artifacts/{id}/comments", form: "a short id", kinds: document, status: http.StatusConflict,
 			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/comments"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
@@ -407,11 +409,15 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedAskItems, expect: scopedNames("aP", "bp1")},
 		{route: "/api/v2/artifacts/{id}/asks", form: "with threads", kinds: askAndComment,
 			target: projectV2("/asks?include=thread"), texts: scopedAskItems, expect: scopedNames("aP", "aPr", "bp1")},
+		{route: "/api/v2/artifacts/{id}/asks", form: "with threads at a cut", kinds: askAndComment,
+			target: atCut(projectV2("/asks?include=thread")), texts: scopedAskItems, expect: scopedNames("aP", "aPr"), asOf: true},
 		{route: "/api/v2/artifacts/{id}/asks", form: "a short id", kinds: document, status: http.StatusConflict,
 			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/asks"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
 		{route: "/api/v2/artifacts/{id}/events", kinds: askAndComment, target: projectV2("/events?limit=200"),
 			texts: scopedItemsOfEvents, expect: scopedNames("cP", "cPr", "aP")},
+		{route: "/api/v2/artifacts/{id}/events", form: "at a cut", kinds: askAndComment,
+			target: atCut(projectV2("/events")), texts: scopedItemsOfEvents, expect: scopedNames("cP", "aP"), asOf: true},
 		{route: "/api/v2/artifacts/{id}/events", form: "a short id", kinds: document, status: http.StatusConflict,
 			target: fixed("/api/v2/artifacts/" + scopedReadDocumentPrefix + "/events"), texts: scopedDocumentCandidates,
 			expect: sharedDocuments},
@@ -449,6 +455,11 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedAskItems, expect: append(slices.Clone(openAsks), "bq2")},
 		{route: "/api/v2/issues/{key}/asks", form: "with threads", kinds: askAndComment,
 			target: issueV2("/asks?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
+		{route: "/api/v2/issues/{key}/asks", form: "one document", kinds: ask,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.issue + "/asks?limit=200&artifact=" + f.notes
+			},
+			texts: scopedAskItems, expect: scopedNames("aD2", "bn1")},
 		{route: "/api/v2/issues/{key}/ask-threads", form: "with threads", kinds: askAndComment,
 			target: issueV2("/ask-threads?include=thread&limit=20"), texts: scopedAskItems, expect: askThreads},
 		{route: "/api/v2/asks/{id}", form: "an ask on the spec", kinds: ask,
@@ -696,6 +707,15 @@ func scopedReadInventory() []scopedRead {
 				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "mentions in", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=mentions_in&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/reference-summary", kinds: every(),
+			target: func(f *scopedReadFixture) string { return "/api/v2/issues/" + f.target + "/reference-summary" },
+			texts: []scopedTextAt{{path: "links.deliberate[].node"}, {path: "links.mentions.items[].node"},
+				{path: "linked_from.deliberate[].node"}, {path: "linked_from.mentions.items[].node"}}, expect: mentioning, etag: true},
 
 		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
@@ -798,6 +818,10 @@ var scopedTextParts = slices.Concat(
 		{Schema: "ReferenceLink", Path: "linked_from[]", Holders: []string{"linked_from[].node"}},
 		{Schema: "ReferenceLink", Path: "items[].row", Holders: []string{"items[].row.node"}},
 		{Schema: "ReferenceRowV2", Path: "items[]", Holders: []string{"items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "links.deliberate[]", Holders: []string{"links.deliberate[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "links.mentions.items[]", Holders: []string{"links.mentions.items[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.deliberate[]", Holders: []string{"linked_from.deliberate[].node"}},
+		{Schema: "ReferenceSummaryRowV2", Path: "linked_from.mentions.items[]", Holders: []string{"linked_from.mentions.items[].node"}},
 	},
 )
 

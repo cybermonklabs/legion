@@ -56,7 +56,6 @@ var ApiRouteDecodedForTest = ApiRoute.Decoded
 type ApiRouteFieldsForTest struct {
 	Successor Successor
 	Version   ApiVersion
-	Columns   bool
 	Ref       RouteRef
 	RouteRow  RouteRow
 }
@@ -413,7 +412,7 @@ func DeliveryHubNoteViewForTest(v *deliveryHubNote) string { return v.view }
 
 func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
-func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.observe }
+func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
 func DeliveryHubWaitFuncForTest(v *DeliveryHub) func() { return v.Wait }
 
@@ -802,7 +801,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
@@ -1663,3 +1662,6 @@ type TaskNoticeMessageFieldsForTest struct {
 }
 
 type TaskNoticeMessageForTest = TaskNoticeMessage
+
+// Ref is the reference of the declaration the route was mounted from.
+func (r Route) Ref() RouteRef { return r.Route.Ref }

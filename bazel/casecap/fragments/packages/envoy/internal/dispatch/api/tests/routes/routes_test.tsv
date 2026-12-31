@@ -291,7 +291,6 @@
 ["TestV2CommentMentionsAreHeldToTheRulesTheCommentToolQuotes"]	300
 ["TestV2DeclaredAuthority"]	300
 ["TestV2EventPagesAdmitAReadOnlyTokenAsTheIssueRoute"]	300
-["TestV2EventPagesAnswerACutAsTheIssueRoute"]	300
 ["TestV2EventPagesEqualTheIssueEventsRoute"]	300
 ["TestV2EventPagesNeedACredential"]	300
 ["TestV2EventPagesRefuseOverTheirCaps"]	300

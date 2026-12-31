@@ -156,6 +156,12 @@
         "integer"
       ]
     },
+    "priority_from": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "question": {
       "type": "string"
     },
@@ -189,6 +195,12 @@
     },
     "resolution": {
       "$ref": "#/components/schemas/AskResolutionWithTrees"
+    },
+    "resolved_priority": {
+      "type": [
+        "null",
+        "integer"
+      ]
     },
     "revision": {
       "type": "integer"
@@ -233,10 +245,6 @@
     "block_id",
     "author",
     "kind",
-    "question",
-    "options",
-    "multiple",
-    "urgency",
     "anchor",
     "state",
     "answer",
@@ -250,7 +258,9 @@
     "issue",
     "document",
     "priority",
-    "last_reply"
+    "last_reply",
+    "resolved_priority",
+    "priority_from"
   ],
   "type": "object"
 }
