@@ -24,10 +24,11 @@ export const TREE_WORDS = {
   notes: {
     changed: "Someone changed this meanwhile; nothing was written.",
     hasChecks: "A check was added under it meanwhile; nothing was rejected.",
-    notFound: "The row saved before is not in the tree; your later words stay here, not saved.",
     nowhere: "This row cannot be saved here.",
     refused: "Dispatch refused this.",
     replyStays: "A reply stays with what it answers.",
+    savedElsewhere:
+      "Your first words are saved as another row; what stands here and under it is not.",
     textChanged: "Someone changed these words meanwhile; yours stay here, not saved.",
     undoChanged: "Changed since; not undone.",
     unknown: "Dispatch did not answer; the tree is read again.",

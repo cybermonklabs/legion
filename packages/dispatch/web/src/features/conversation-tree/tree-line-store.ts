@@ -23,7 +23,6 @@ import {
   isLineKey,
   type Line,
   type LineKind,
-  landedRow,
   linesOfKept,
   needsFailsWhen,
   onlyAKind,
@@ -31,7 +30,6 @@ import {
   refusalWords,
   respondsToAddress,
   rowHolds,
-  rowsWithItsWords,
   type StoredNode,
   sameWords,
   saysMore,
@@ -255,7 +253,13 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
     const place = placeOf(line);
     if (place === undefined) return undefined;
     const above = line.after !== null && isLineKey(line.after) ? lineOf(line.after) : undefined;
-    if (above !== undefined && above.stored === undefined) return undefined;
+    if (
+      above !== undefined &&
+      above.stored === undefined &&
+      above.failed !== TREE_WORDS.notes.savedElsewhere
+    ) {
+      return undefined;
+    }
     const tree = treeOf();
     const built =
       place.under === undefined
@@ -276,7 +280,6 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
       negative: line.negative,
       request: built,
       text: line.text,
-      twins: rowsWithItsWords(tree, line, line, place.row, login).map((row) => row.id),
     };
     patch(line.key, { create });
     return create;
@@ -355,7 +358,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
       if (line.tried !== true) patch(key, { tried: true });
       return;
     }
-    if (!resumed && line.stored !== undefined && line.refused === line.text) return;
+    if (!resumed && line.refused === line.text) return;
     if (flying.has(key)) {
       again.add(key);
       return;
@@ -488,8 +491,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
   };
 
   const treeRead = (readAt: number) => {
-    const now = page();
-    if (now === undefined || ended) return;
+    if (pages.size === 0 || ended) return;
     for (const [key, wait] of waits) {
       if (wait.readAt === readAt) continue;
       waits.delete(key);
@@ -499,24 +501,16 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
         continue;
       }
       if (line?.create === undefined) continue;
-      const place = placeOf(line);
-      const made =
-        place === undefined
-          ? undefined
-          : landedRow(now.treeNow.current, line, place.row, login, lines());
-      if (made !== undefined) {
-        patch(key, { failed: undefined, stored: made, ...savedAs(line.create) });
-        now.onCreated?.(key, made);
-        goOn(key, wait.again);
-        continue;
-      }
-      if (saysMore(line, line.create)) {
-        patch(key, { create: undefined, failed: TREE_WORDS.notes.notFound });
-        continue;
-      }
-      const waiting = lines().filter((each) => each.parent === key || each.after === key);
-      remove(key);
-      for (const each of waiting) {
+      const more = saysMore(line, line.create);
+      const below = lines().filter((each) => each.after === key);
+      if (more || isLive(key) || lines().some((each) => each.parent === key)) {
+        patch(key, {
+          create: undefined,
+          failed: TREE_WORDS.notes.savedElsewhere,
+          refused: more ? undefined : line.text,
+        });
+      } else remove(key);
+      for (const each of below) {
         if (each.stored === undefined && !isLive(each.key)) save(each.key);
       }
     }
@@ -617,7 +611,7 @@ function createStore(login: string | undefined, issueKey: string): HeldStore {
         key,
         window.setTimeout(() => {
           pauses.delete(key);
-          if (lineOf(key)?.failed !== TREE_WORDS.notes.notFound) save(key);
+          if (lineOf(key)?.failed !== TREE_WORDS.notes.savedElsewhere) save(key);
         }, POST_PAUSE_MS)
       );
     },

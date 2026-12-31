@@ -1,5 +1,4 @@
 import { apiErrorMessage, type WriteRequest } from "../../api/client";
-import { compareTimestamps } from "../../lib/timestamps";
 import { type AssembledTree, isRemoved, rowIdOf, type TreeRow } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry } from "./kept-lines";
@@ -19,7 +18,6 @@ export interface FrozenWrite {
   readonly text: string;
   readonly negative?: string;
   readonly request: WriteRequest;
-  readonly twins?: readonly string[];
 }
 
 export type LineWords = Pick<FrozenWrite, "text" | "negative">;
@@ -386,52 +384,6 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
     kind: found[1] as "requirement" | "check",
     ...(typeof revision === "string" ? { revision } : {}),
   };
-}
-
-const STORED_KIND: Readonly<Record<LineKind, StoredNode["kind"]>> = {
-  check: "check",
-  post: "comment",
-  question: "ask",
-  requirement: "requirement",
-};
-
-export function rowsWithItsWords(
-  tree: AssembledTree,
-  line: Line,
-  words: LineWords,
-  parent: string | null,
-  login: string | undefined
-): readonly TreeRow[] {
-  const kind = STORED_KIND[line.kind];
-  const level = (id: string | null) => (id === null ? null : nodeRowOf(id));
-  return [...tree.rows.values()].filter(
-    (row) =>
-      row.kind !== "answer" &&
-      row.node.kind === kind &&
-      row.by?.kind === "user" &&
-      row.by.id === login &&
-      level(row.parent) === level(parent) &&
-      rowHolds(row, words)
-  );
-}
-
-export function landedRow(
-  tree: AssembledTree,
-  line: Line,
-  parent: string | null,
-  login: string | undefined,
-  lines: readonly Line[]
-): StoredNode | undefined {
-  const { create } = line;
-  if (create === undefined) return undefined;
-  const others = new Set([
-    ...(create.twins ?? []),
-    ...lines.flatMap((each) => (each.stored === undefined ? [] : [storedRowId(each.stored)])),
-  ]);
-  const [oldest] = rowsWithItsWords(tree, line, create, parent, login)
-    .flatMap(({ at, id, node }) => (at === null || others.has(id) ? [] : [{ at, id: node.id }]))
-    .sort((first, second) => compareTimestamps(first.at, second.at));
-  return oldest === undefined ? undefined : { id: oldest.id, kind: STORED_KIND[line.kind] };
 }
 
 export function linesOfKept(raw: string | null): readonly Line[] {
