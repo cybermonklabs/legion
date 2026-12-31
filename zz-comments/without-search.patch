@@ -1,0 +1,98 @@
+diff --git a/packages/envoy/internal/dispatch/docs/anchor_refresh.go b/packages/envoy/internal/dispatch/docs/anchor_refresh.go
+index 258dfe899dd..659e58468e9 100644
+--- a/packages/envoy/internal/dispatch/docs/anchor_refresh.go
++++ b/packages/envoy/internal/dispatch/docs/anchor_refresh.go
+@@ -108,7 +108,6 @@ func (s *Service) anchoredMarks(ctx context.Context, tx pgx.Tx, artifactID strin
+ 	var closedRows, clearedRows []anchoredMark
+ 	b := &pgx.Batch{}
+ 	queueOpenAnchoredMarks(b, artifactID, openRows)
+-	b.Queue(closedAnchoredRowsQuery, artifactID, closing, reopening).Query(scanAnchoredRows("closed", true, &closedRows))
+ 	if len(surviving) > 0 {
+ 		b.Queue(clearedClosedRowsQuery, artifactID, surviving).Query(scanAnchoredRows("unplaced closed", true, &clearedRows))
+ 	}
+@@ -370,6 +369,8 @@ func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifact
+ }
+ 
+ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {
++	refreshStarted := time.Now()
++	defer func() { searchTook("refresh", refreshStarted, 0) }()
+ 	var surviving []string
+ 	if settled {
+ 		surviving = anchorMarkIDs(tree)
+@@ -378,6 +379,8 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
+ 	if err != nil {
+ 		return err
+ 	}
++	searchTook("refresh-read", refreshStarted, len(open)+len(closed))
++	placesStarted := time.Now()
+ 	anchors := slices.DeleteFunc(append(open, closed...), func(mark anchoredMark) bool {
+ 		return mark.id == decided && anchorTable(mark.markType) == "comments"
+ 	})
+@@ -401,6 +404,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
+ 			return fmt.Errorf("read the blocks of the anchored marks of %s: %w", artifactID, err)
+ 		}
+ 	}
++	searchTook("refresh-places", placesStarted, len(found))
+ 	live := joinedLiveWrite(ctx, artifactID)
+ 	var changed []changedAnchor
+ 	for _, mark := range anchors {
+@@ -752,3 +756,7 @@ func loadAnchorRefreshedCommentDeliveries(ctx context.Context, tx pgx.Tx, ids []
+ 	}
+ 	return nil
+ }
++
++func searchTook(part string, started time.Time, count int) {
++	fmt.Printf("SEARCH %s ms=%.3f count=%d\n", part, float64(time.Since(started).Microseconds())/1000, count)
++}
+diff --git a/packages/envoy/internal/dispatch/docs/edits.go b/packages/envoy/internal/dispatch/docs/edits.go
+index e7f714596e8..cec4a6e1e9a 100644
+--- a/packages/envoy/internal/dispatch/docs/edits.go
++++ b/packages/envoy/internal/dispatch/docs/edits.go
+@@ -1856,7 +1856,9 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 	if tellOperationsApart {
+ 		blockText = pmdoc.BlockText(tree.node)
+ 	}
+-	markedBefore := anchoredMarkSplits(tree.node)
++	batchMarks := time.Now()
++	var markedBefore map[pmdoc.MarkRef]bool
++	searchTook("batch-before", batchMarks, len(markedBefore))
+ 	var removedMarks map[pmdoc.MarkRef]markRecord
+ 	deferredAt, deferredField := -1, ""
+ 	for index, op := range ops {
+@@ -1920,6 +1922,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 				}
+ 			}
+ 		}
++		afterOne := time.Now()
+ 		if len(markedBefore) > 0 {
+ 			markedAfter := anchoredMarkSplits(next)
+ 			if removedMarks, err = recordRemovedMarkBlocks(removedMarks, tree.node, markedBefore, markedAfter); err != nil {
+@@ -1927,6 +1930,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
+ 			}
+ 			markedBefore = markedAfter
+ 		}
++		searchTook("batch-after", afterOne, len(markedBefore))
+ 		if op.Op == "delete" && op.Block != "" {
+ 			for blockID := range deleted.held {
+ 				removed[blockID] = batchRemoval{
+diff --git a/packages/envoy/internal/dispatch/docs/mutation.go b/packages/envoy/internal/dispatch/docs/mutation.go
+index 9a6906de0ac..bee1a84cc3b 100644
+--- a/packages/envoy/internal/dispatch/docs/mutation.go
++++ b/packages/envoy/internal/dispatch/docs/mutation.go
+@@ -339,13 +339,15 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
+ 	if contentChanged {
+ 		added = addedAskBlockIDs(before.Node(), tree.Node())
+ 	}
+-	if was := anchoredMarkSplits(before.Node()); len(was) > 0 {
++	writeMarks := time.Now()
++	if was := map[pmdoc.MarkRef]bool(nil); len(was) > 0 {
+ 		removed, err := recordRemovedMarkBlocks(nil, before.Node(), was, anchoredMarkSplits(tree.Node()))
+ 		if err != nil {
+ 			return writtenOperation{}, err
+ 		}
+ 		ledgerFrom(ctx).stageRemovedMarks(write, removed)
+ 	}
++	searchTook("write", writeMarks, 0)
+ 	judge := func(previous, written renderedTree) ([]pmdoc.StoredMisread, error) {
+ 		return s.refuseWrittenTree(ctx, op.tx, write.artifactID, growth{before: previous.markdown, after: written.markdown, unchanged: previous.markdown == written.markdown, margin: margin, anchors: anchorWatch{before: previous.tree, after: written.tree}, serverState: func() bool {
+ 			return previous.tree != nil && written.tree.EqualOutsideServerState(previous.tree)
