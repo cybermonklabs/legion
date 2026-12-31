@@ -60,14 +60,40 @@ const swallows =
 
 const claimsNoMoreAfterAnOldHeld: Change = ({ send }) => {
   const over = new Set<bigint>();
+  let held: bigint | undefined;
   let isOver = false;
   return {
     send: (request, answer) => {
       if (isOver && request.verb === "claim") return () => {};
       return send(request, (given) => {
-        const isOld = given.result === "superseded" && request.verb === "catchup";
-        if (isOld) over.add(request.request.holder_epoch);
-        if (given.result === "held" && over.has(given.holder_epoch)) isOver = true;
+        const isLost = given.result === "superseded" || given.result === "refused";
+        if (isLost && held !== undefined) over.add(held);
+        if (given.result === "held") {
+          held = given.holder_epoch;
+          isOver ||= over.has(held);
+        }
+        answer(given);
+      });
+    },
+  };
+};
+
+const namesNobodyAtARefusal: Change = ({ host, send }) => ({
+  send: (request, answer) =>
+    send(request, (given) => {
+      answer(given);
+      if (given.result === "refused") host.tell(request.request, { kind: "lost" });
+    }),
+});
+
+const claimsNoMoreAfterAHandBack: Change = ({ send }) => {
+  let isOver = false;
+  return {
+    send: (request, answer) => {
+      if (isOver && request.verb === "claim") return () => {};
+      return send(request, (given) => {
+        const isRefused = given.result === "refused" && given.reason === "held_by_other";
+        isOver ||= isRefused && given.holder?.handed_back === true;
         answer(given);
       });
     },
@@ -552,6 +578,30 @@ export const BROKEN_CLIENTS: Readonly<Record<string, BrokenClient>> = {
       "push",
       "read served",
     ],
+    fault: "the host hears lost, no other session keeps the role, and no claim goes",
+  },
+  "claims no more after the last refusal, though its holder has handed the role back": {
+    breaks: claimsNoMoreAfterAHandBack,
+    order: [...PASSED_ON, "want", "time", "other hands back"],
+    fault: "the host hears lost, no other session keeps the role, and no claim goes",
+  },
+  "names nobody at once after the refusal of an earlier try, and claims no more": {
+    breaks: (options) =>
+      namesNobodyAtARefusal({ ...options, ...claimsNoMoreAfterAnOldHeld(options) }),
+    order: [
+      ...HELD,
+      "want",
+      "time",
+      "claim newest arrives",
+      "other takes",
+      "other hands back",
+      "claim served",
+    ],
+    fault: "the host hears lost, no other session keeps the role, and no claim goes",
+  },
+  "goes by an older look, though the last refusal says that the role is handed back": {
+    breaks: claimsNoMoreAfterAHandBack,
+    order: [...HELD, "want", "time", "other takes", "push", "read served", "other hands back"],
     fault: "the host hears lost, no other session keeps the role, and no claim goes",
   },
   "makes up what its looks say": {
