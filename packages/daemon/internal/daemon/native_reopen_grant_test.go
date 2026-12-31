@@ -47,7 +47,7 @@ func TestANativeReopenGrantsOnlyTheRequestedImplementation(t *testing.T) {
 	first := selectPlan(priorGeneration, 1, a)
 	aKey := typedPlanSlot(t, readTypedPlan(t, client, issue), "a").Key
 	attempt, receipt := uuid.NewString(), uuid.NewString()
-	recordScratchProtectedMerge(t, board.database, issue)
+	recordScratchProtectedMerges(t, board.database, scratchProtectedMerge{issue: issue})
 	seedReopenDelivery(t, board, issue, first.ID, aKey, attempt, receipt)
 	beforeClose := readTypedPlan(t, client, issue)
 
