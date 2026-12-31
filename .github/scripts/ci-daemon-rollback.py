@@ -37,25 +37,50 @@ CHECK = (
 # or to a test file that makes a template, can break the next release's replay with no migration
 # of its own (#18075's head e5661271: a second template, stopped at an old version, applied 33 of 1).
 TESTPG = "packages/daemon/internal/testpg/"
+# The declaration of each kind of list entry, as a pattern of the name's qualifier and member at the
+# start of a line, so a declaration inside a function or a group does not count: a func or a type of
+# the package the qualifier names, or a method of the type it names. defines blanks comments and
+# literals first.
+DECLARATION = {
+    "func": rb"(?m)^func\s+{member}\s*\(",
+    "type": rb"(?m)^type\s+{member}\b",
+    "method": rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*{qualifier}\s*\)\s*{member}\s*\(",
+}
+
+
+def definition(name, kind, package=None):
+    """(name, package, pattern) of a list entry, each stated once: a method's entry gives its package,
+    and any other entry's package is its name's qualifier."""
+    qualifier, member = name.split(".")
+    if (kind == "method") != (package is not None):
+        raise ValueError(f"{name}: a method's entry, and only a method's, names its package")
+    pattern = DECLARATION[kind].replace(b"{qualifier}", re.escape(qualifier.encode()))
+    return name, package or qualifier, pattern.replace(b"{member}", re.escape(member.encode()))
+
+
 # The code that applies migrations to a test template: the template's own migration
 # (Store.Migrate) and the replay's --apply-migrations (pg.Open, Pool.Migrate). The checker and
 # testpg are matched above. A helper reached from these files through another file is not. Each
-# entry is the name, the Go package of the file and the definition's pattern, at the start of a line,
-# so a declaration inside a function or a group does not count. The plan job refuses a merge in
-# which a file here does not define its runner outside comments and literals (list_faults), so a
-# change that moves a definition out of its file fails until this list follows it.
+# entry is the name, the kind of its declaration and, for a method, its package (definition). The
+# plan job refuses a merge in which a file here is not of that package or does not declare the name
+# outside comments and literals (list_faults), so a change that moves or renames a definition fails
+# until this list follows it.
 MIGRATION_RUNNER = {
-    "packages/daemon/internal/store/store.go": ("Store.Migrate", "store", rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", "pg", rb"(?m)^func\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
-    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", "pg", rb"(?m)^func\s+Open\s*\("),
+    "packages/daemon/internal/store/store.go": ("Store.Migrate", "method", "store"),
+    "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", "method", "pg"),
+    "packages/daemon/internal/platform/pg/open.go": ("pg.Open", "func"),
 }
-# The names by which plan selects a test file that makes a template, in the form of MIGRATION_RUNNER.
-# TEMPLATE_USE and ALIASED_TEMPLATE_IMPORT are made from them. The plan job refuses a merge in which a
-# file here is outside TESTPG or does not define its name: a change to them elsewhere would select nothing.
+# The names by which plan selects a test file that makes a template, each the package's own name and a
+# member, with the kind of its declaration. Each file's package and pattern, TEMPLATE_USE and
+# ALIASED_TEMPLATE_IMPORT are made from them. The plan job refuses a merge in which a file here is outside
+# TESTPG, is not of the name's package or does not declare the name: a change to them elsewhere, or under
+# another name, would select nothing.
 TEMPLATE_API = {
-    "packages/daemon/internal/testpg/template.go": ("testpg.Main", "testpg", rb"(?m)^func\s+Main\s*\("),
-    "packages/daemon/internal/testpg/testdb/template.go": ("testdb.Template", "testdb", rb"(?m)^type\s+Template\b"),
+    "packages/daemon/internal/testpg/template.go": ("testpg.Main", "func"),
+    "packages/daemon/internal/testpg/testdb/template.go": ("testdb.Template", "type"),
 }
+RUNNER_DEFINITION = {path: definition(*entry) for path, entry in MIGRATION_RUNNER.items()}
+TEMPLATE_DEFINITION = {path: definition(*entry) for path, entry in TEMPLATE_API.items()}
 # A Go comment, or a string or rune literal, in which a comment mark is text. defines blanks each, so
 # neither holds a definition.
 GO_COMMENT_OR_LITERAL = re.compile(
@@ -68,11 +93,11 @@ GO_MOD = DAEMON + "go.mod"
 # {import path: [member, ...]} of TEMPLATE_API's names: each file's directory, which is inside TESTPG,
 # under MODULE.
 TEMPLATE_IMPORTS = {}
-for _path, (_name, _, _) in TEMPLATE_API.items():
+for _path, (_name, _) in TEMPLATE_API.items():
     TEMPLATE_IMPORTS.setdefault(f"{MODULE}/{posixpath.dirname(_path)[len(DAEMON):]}", []).append(_name.split(".")[1])
 TEMPLATE_USE = re.compile(rb"\b(?:" + b"|".join(
     re.escape(qualifier.encode()) + rb"\s*\.\s*" + re.escape(member.encode())
-    for qualifier, member in (name.split(".") for name, _, _ in TEMPLATE_API.values())) + rb")\b")
+    for qualifier, member in (name.split(".") for name, _ in TEMPLATE_API.values())) + rb")\b")
 # Space or a comment between the tokens of one import line; Go allows a comment there, without a newline.
 _IMPORT_GAP = rb"(?:[ \t]|/\*(?:[^*\n]|\*(?!/))*\*/)"
 ALIASED_TEMPLATE_IMPORT = re.compile(
@@ -196,7 +221,7 @@ def plan(base, merge):
         git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", base, merge, "--", *sources)
     at_merge, at_base = blobs(merge, sources), blobs(base, sources)
     moved = [path for path in templates
-             if path in MIGRATION_RUNNER and not defines(MIGRATION_RUNNER[path], at_merge.get(path, b""))]
+             if path in MIGRATION_RUNNER and not defines(RUNNER_DEFINITION[path], at_merge.get(path, b""))]
     for path in sources:
         if uses_template(at_merge.get(path, b"")) or uses_template(at_base.get(path, b"")):
             templates.append(path)
@@ -224,7 +249,7 @@ def list_faults(merge):
     a change to it, and its import path is under MODULE. The plan job, which runs the merge's copy of this
     script, refuses such a merge. ci's wait runs the base's copy, and a merge that changes a path these
     lists name needs the plan job there."""
-    definitions = {"MIGRATION_RUNNER": MIGRATION_RUNNER, "TEMPLATE_API": TEMPLATE_API}
+    definitions = {"MIGRATION_RUNNER": RUNNER_DEFINITION, "TEMPLATE_API": TEMPLATE_DEFINITION}
     named = [("MIGRATIONS", MIGRATIONS, "directory"), ("TESTPG", TESTPG, "directory")]
     named += [("CHECK", path, "directory" if path.endswith("/") else "file") for path in CHECK]
     named += [(name, path, "file") for name, listed in definitions.items() for path in listed]

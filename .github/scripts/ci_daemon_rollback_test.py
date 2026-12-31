@@ -509,7 +509,7 @@ class PlanJobListsTest(PlanJobCase):
         listed = [line for line in script.splitlines() if line.startswith(f'    "{TEMPLATE}": ("testdb.Template", ')]
         self.assertEqual(1, len(listed))
         renamed_line = listed[0].replace('"testdb.Template"', '"testdb.Fixture"').replace(r'+Template\b"', r'+Fixture\b"')
-        self.assertEqual(2, sum(a != b for a, b in zip(listed[0].split(), renamed_line.split())), renamed_line)
+        self.assertNotEqual(listed[0], renamed_line)
         renamed = self.repo.commit({TEMPLATE: "package testdb\n\ntype Fixture struct{}\n",
                                     COPY: script.replace(listed[0], renamed_line)})
         self.assertEqual(["migrations=true", "templates=true"], self.run_plan(renamed))
@@ -522,6 +522,50 @@ class PlanJobListsTest(PlanJobCase):
                 later = self.repo.commit({STORE_TEST: source})
                 migrations, templates, reasons = merge_copy.plan(renamed, later)
                 self.assertEqual((False, True), (migrations, templates), reasons)
+
+    def test_a_template_api_entry_states_its_package_and_member_once(self):
+        # The name gives the package and the member that plan selects by: an entry that follows a rename in its
+        # path, package or pattern but not in its name, or whose name misspells the package, is refused.
+        script = SCRIPT.read_text()
+        listed = [line for line in script.splitlines() if line.startswith(f'    "{TEMPLATE}": ("testdb.Template", ')]
+        self.assertEqual(1, len(listed))
+        moved_dir = "packages/daemon/internal/testpg/templatedb"
+        moved = f"{moved_dir}/template.go"
+
+        def package_renamed(name):
+            # testdb becomes templatedb, directory and package; the entry follows in every field it has but its name.
+            self.repo.git("mv", str(Path(TEMPLATE).parent), moved_dir)
+            line = listed[0].replace(TEMPLATE, moved).replace('"testdb", rb', '"templatedb", rb')
+            return self.repo.commit({COPY: script.replace(listed[0], line.replace('"testdb.Template"', f'"{name}"')),
+                                     moved: "package templatedb\n\ntype Template struct{}\n"})
+
+        def type_renamed():
+            # Template becomes Fixture; the entry follows in every field it has but its name.
+            line = listed[0].replace(r'+Template\b"', r'+Fixture\b"')
+            return self.repo.commit({COPY: script.replace(listed[0], line),
+                                     TEMPLATE: "package testdb\n\ntype Fixture struct{}\n"})
+
+        def misspelled():
+            return self.repo.commit({COPY: script.replace(listed[0], listed[0].replace('"testdb.Template"', '"testbd.Template"'))})
+
+        for case, make, refusal in (("package renamed, name left", lambda: package_renamed("testdb.Template"),
+                                     f"{re.escape(moved)} no longer defines testdb.Template"),
+                                    ("type renamed, name left", type_renamed,
+                                     f"{re.escape(TEMPLATE)} no longer defines testdb.Template"),
+                                    ("package misspelled in the name", misspelled,
+                                     f"{re.escape(TEMPLATE)} no longer defines testbd.Template")):
+            with self.subTest(case=case):
+                self.repo.git("reset", "-q", "--hard", self.base)
+                with self.assertRaisesRegex(SystemExit, refusal):
+                    self.run_plan(make())
+        # The control: the name follows the rename, and a later test file that uses the new package is selected.
+        self.repo.git("reset", "-q", "--hard", self.base)
+        followed = package_renamed("templatedb.Template")
+        self.assertEqual(["migrations=true", "templates=true"], self.run_plan(followed))
+        later = self.repo.commit({STORE_TEST: f'package store\n\nimport "{MODULE}/internal/testpg/templatedb"\n\n'
+                                              "var template templatedb.Template\n"})
+        migrations, templates, reasons = self.merge_copy(followed).plan(followed, later)
+        self.assertEqual((False, True), (migrations, templates), reasons)
 
     def test_a_template_file_moved_inside_testpg_selects_by_its_new_import_path(self):
         # TEMPLATE_API's import paths come from its files' places: after testdb moves inside TESTPG and the list
