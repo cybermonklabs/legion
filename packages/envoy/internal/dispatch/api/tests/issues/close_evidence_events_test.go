@@ -17,6 +17,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -616,6 +617,54 @@ func TestAVerifiedCloseReleasesEachFailedNeededClosedCreditWrite(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A close whose first attempt could not store the pull request it read stores GitHub's kept answer at
+// a later attempt, under the time of its read: a later time would hide an event that arrived between.
+func TestAVerifiedCloseStoresAKeptPullRequestUnderTheTimeOfItsRead(t *testing.T) {
+	t.Parallel()
+	rig := newCloseEvidenceRig(t, "VCKA", "", "merged", false, false, true)
+	clock := clocktest.New(time.Now().UTC().Truncate(time.Second))
+	(*api.ServerResultsClockForTest(rig.Served)) = clock.Now
+	read := clock.Now()
+	discovery := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write(*rig.answer)
+		clock.Advance(time.Minute)
+	})
+	rig.discoveryAnswer.Store(&discovery)
+	for _, statement := range []string{
+		`create sequence kept_pull_writes`,
+		`create function refuse_first_pull_write() returns trigger language plpgsql as $$
+		begin
+			if nextval('kept_pull_writes') = 1 then
+				raise exception 'this test refuses the first write of the pull request';
+			end if;
+			return new;
+		end $$`,
+		`create trigger refuse_first_pull_write before insert on pull_request_heads
+			for each row when (new.number = 91) execute function refuse_first_pull_write()`,
+	} {
+		apitest.SeedExec(t, rig.Database, "refuse the first write of the pull request", statement)
+	}
+	asked := "/repos/" + apitest.CloseRepo + "/commits/" + closeEvidenceHead + "/pulls"
+	before := closeRequestGets(rig.Github, asked)
+	testserver.WantClosed(t, rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t)), core.CloseOutcomeClosedForTest)
+	if got := closeRequestGets(rig.Github, asked) - before; got != 1 {
+		t.Errorf("the close asked GitHub for the pull request %d times, want once", got)
+	}
+	var writes int
+	var checked time.Time
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select (select last_value from kept_pull_writes), checked_at
+		from pull_request_heads where repo = $1 and number = 91 and state = 'merged' and head_sha = $2`,
+		rig.repo, closeEvidenceHead).Scan(&writes, &checked); err != nil {
+		t.Fatalf("read the pull request that the close stored: %v", err)
+	}
+	if writes < 2 {
+		t.Fatalf("the close wrote the pull request %d times, want a write after the refused one", writes)
+	}
+	if !checked.Equal(read) {
+		t.Errorf("the pull request is stored as read at %s, want %s, when its read began", checked, read)
 	}
 }
 
