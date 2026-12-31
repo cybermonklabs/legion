@@ -2226,7 +2226,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
 	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
 	if local.stoppedBy == "" && (waitingForAdmission || admittedWithBlockers) {
-		w.wakeTaskAdmission(snapshot.Issue)
+		w.wakeIssueReconcile(snapshot.Issue)
 	}
 	facts, slots, waitingOn := taskGraphInputs(snapshot, local, team, w.clockNow())
 	if w.admission != nil && facts.Runnable && waitingOn != "" {
