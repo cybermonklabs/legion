@@ -623,6 +623,15 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "control_open_slow",
+            _CODEX_TAKE_TESTS,
+            [
+                "-t",
+                "'^where a hand-over.s save takes 10 seconds '",
+            ],
+        ),
     ]
 ]
 

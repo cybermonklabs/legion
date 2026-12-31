@@ -463,7 +463,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       let held: string | undefined
       for (;;) {
         const startedAt = Date.now()
-        const earlier = held
         const heldId = crypto.randomUUID()
         try {
           run =
@@ -488,8 +487,6 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
         } catch (error) {
           refused.add(heldId)
           throw error
-        } finally {
-          if (earlier !== undefined) refused.add(earlier)
         }
         if (Date.now() - startedAt < RUN_SAVE_MAX_MS) break
       }
