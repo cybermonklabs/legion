@@ -305,6 +305,71 @@ func TestASandboxOfAnotherProjectIssueOrTreeIsRefusedBeforeAuthorize(t *testing.
 	}
 }
 
+// A suspension with a receipt, of a tree that the issue's Sandbox no longer carries on its label (the issue moved, and
+// the cleanup or a launch relabelled the Sandbox for its new tree), first asks whether its row still applies
+// (Reauthorize), which only reads. Where the row no longer applies, the suspension ends with no error, so that the row
+// is done rather than tried again for as long as the Sandbox stands. Where the row still applies, the suspension is
+// refused as one of a Sandbox of another tree. Either way the Sandbox and its pod stay as the launch left them, and
+// authorize, where a release commits, is not asked.
+func TestASuspensionOfATreeTheSandboxNoLongerCarriesEndsOnceItsRowNoLongerApplies(t *testing.T) {
+	t.Parallel()
+	const oldTree = "LEGION-210"
+	for name, row := range map[string]struct{ bound, applies bool }{
+		"a receipt bound to the Sandbox, its row no longer applying": {bound: true},
+		"a receipt not yet bound, its row no longer applying":        {},
+		"a receipt bound to the Sandbox, its row still applying":     {bound: true, applies: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(childSpec(t))
+			sandboxName := SandboxName(childToken)
+			s := g.sandbox(sandboxName)
+			g.clearActions()
+			var reauthorized, authorized atomic.Int32
+			receipt := runtime.IssueSuspensionReceipt{
+				Key: "7/1",
+				BindSandbox: func(context.Context, string, int64) error {
+					return errors.New("the suspension bound a Sandbox of another tree")
+				},
+				Reauthorize: func(context.Context) (bool, error) {
+					reauthorized.Add(1)
+					return row.applies, nil
+				},
+			}
+			if row.bound {
+				receipt.SandboxUID, receipt.SandboxGeneration = string(s.UID), s.Generation
+			}
+			resumed, err := g.r.SuspendIssueWithReceipt(g.ctx, childIssue, oldTree, receipt, func(context.Context) (bool, error) {
+				authorized.Add(1)
+				return true, nil
+			})
+			if row.applies {
+				if err == nil || !strings.Contains(err.Error(), "does not belong to this issue and tree") {
+					t.Fatalf("the suspension of tree %s whose row still applies = %v, want the refusal of a Sandbox of another tree", oldTree, err)
+				}
+			} else if err != nil || resumed {
+				t.Fatalf("the suspension of tree %s whose row no longer applies = %t, %v; want it ended with no error and nothing resumed", oldTree, resumed, err)
+			}
+			if n, m := reauthorized.Load(), authorized.Load(); n != 1 || m != 0 {
+				t.Fatalf("the suspension asked whether its row applies %d times and authorize %d times, want once and never", n, m)
+			}
+			if got := g.sandbox(sandboxName); got == nil || got.UID != s.UID || got.mode() != modeRunning || got.Labels[labelTree] != labelValue(testTree) {
+				t.Fatalf("after the suspension of tree %s the Sandbox is %+v, want %s Running in tree %s as the launch left it", oldTree, got, s.UID, testTree)
+			}
+			if pod := g.pod(sandboxName); pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+				t.Fatalf("after the suspension of tree %s the pod is %+v, want the launch's %s", oldTree, pod, loc.Sandbox.PodUID)
+			}
+			secrets := issueSecrets(sandboxName)
+			for _, w := range g.writes() {
+				if w.name == sandboxName || slices.Contains(secrets, w.name) {
+					t.Fatalf("the suspension of tree %s sent %s, want nothing written to the Sandbox or its Secrets", oldTree, w)
+				}
+			}
+		})
+	}
+}
+
 func TestAKeptVolumeOutlivesItsPodsAndItsRelease(t *testing.T) {
 	t.Parallel()
 	name, claimName := SandboxName(childToken), IssueClaimName(childToken)
