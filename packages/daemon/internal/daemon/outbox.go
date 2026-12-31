@@ -3577,7 +3577,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if words.task == "" {
 			return nil
 		}
-		return r.queueStartWords(row, payload, words)
+		return r.queueStartWords(row, payload, task, words)
 	case "end_session", "step_stop":
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)

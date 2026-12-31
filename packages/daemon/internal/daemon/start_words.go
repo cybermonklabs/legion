@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -64,8 +65,15 @@ func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload re
 	return workflow.NarrowRootTask(start, payload.Entry, ""), nil
 }
 
-func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, words startNews) error {
-	message, err := record.NewOutboxRow(row.Issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: words.task}, r.now().UTC())
+func (r *outbox) queueStartWords(row record.OutboxRow, payload record.SuperviseRequest, task *supervise.RequestDeliver, words startNews) error {
+	text := words.task
+	if task.RetroRun > 0 || task.Phase == phase.Retro {
+		text += supervise.Delivery{RetroRun: task.RetroRun, Phase: task.Phase, PhaseAssignment: task.PhaseAssignment}.StepGuidance()
+	}
+	message, err := record.NewOutboxRow(row.Issue, record.AgentMessage{Role: payload.Role, Claim: payload.Claim, Start: true, Text: text,
+		Holds: &record.StartHolds{WaitID: payload.WaitID, Phase: payload.Phase, Generation: task.Generation, Entry: task.Entry,
+			PlanTask: payload.PlanTask, OwnerStep: payload.OwnerStep, CheckLook: payload.CheckLook, CheckOpenedAt: payload.CheckOpenedAt,
+			LookID: payload.LookID, RetroRun: payload.RetroRun, RetroWake: payload.RetroWake}}, r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("outbox row %d: queue what its start says: %w", row.ID, err)
 	}
@@ -101,6 +109,16 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	}
 	defer release()
 	held, sent := machine.Claim(), false
+	why, err := machine.DeliveryHolds(ctx, startDelivery(row.ID, message.Role, message.Holds))
+	switch {
+	case errors.Is(err, supervise.ErrMachineBusy):
+		return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
+	case err != nil:
+		return err
+	case why != "":
+		r.log.Info("the words of a start end unsent, because they no longer hold", "row", row.ID, "claim", token, "why", why)
+		return nil
+	}
 	if supervise.SaidReady(held.State) {
 		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
 			sent = true
@@ -114,6 +132,15 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 			return err
 		}
 	}
+	if held.ProjectReleased() && !held.StopHolds() {
+		leaves, err := r.bootLeaves(ctx, []store.ProjectReleaseClaim{{Token: token, Issue: row.Issue, Role: held.Role}})
+		if err != nil {
+			return err
+		}
+		if !leaves[token] {
+			return wait.Routine(wait.Errorf("the words of a start wait for the next boot to start claim %s, which a project release stopped", token))
+		}
+	}
 	over, err := r.overClaimsOf(ctx, row.Issue)
 	if err != nil {
 		return err
@@ -123,4 +150,22 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 		return nil
 	}
 	return wait.Routine(wait.Errorf("the words of a start wait for the session of claim %s, which is %s", token, held.State))
+}
+
+func startDelivery(row int64, role claim.Role, holds *record.StartHolds) supervise.Delivery {
+	d := supervise.Delivery{ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row), Role: role}
+	if holds == nil {
+		return d
+	}
+	if holds.RetroWake {
+		d.ID = supervise.RetroWakeTaskID(d.ID)
+	}
+	d.WaitID, d.Phase, d.Generation, d.Entry, d.PlanTask = holds.WaitID, holds.Phase, holds.Generation, holds.Entry, holds.PlanTask
+	d.CheckLook, d.LookID = supervise.CheckLook{Look: holds.CheckLook, OpenedAt: holds.CheckOpenedAt}, holds.LookID
+	d.RetroRun = supervise.RetroRun(holds.RetroRun)
+	if holds.OwnerStep != nil {
+		step := supervise.OwnerStepRun(*holds.OwnerStep)
+		d.OwnerStep = &step
+	}
+	return d
 }

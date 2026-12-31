@@ -231,7 +231,7 @@ func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	}
 	var guidance string
 	if d.TaskLaunch == nil {
-		guidance = d.stepGuidance()
+		guidance = d.StepGuidance()
 	}
 	switch {
 	case d.TaskLaunch == nil && c.Role == claim.RoleReviewer && relaunch:
@@ -826,6 +826,32 @@ func (m *Machine) pendingDrop(ctx context.Context, p Delivery) (taskDrop, error)
 		}
 	}
 	return keepsTask, nil
+}
+
+// DeliveryHolds says why the task d no longer holds, by the rules that drop the claim's pending task before its
+// send, or "" when it holds. d names the role it was written for, as a RequestDeliver does. A failed check is an
+// error, not an answer.
+func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (string, error) {
+	if !m.mu.TryLock() {
+		return "", ErrMachineBusy
+	}
+	defer m.mu.Unlock()
+	d.Role = m.claim.otherRole(d.Role)
+	drop, err := m.pendingDrop(ctx, d)
+	if err != nil || drop == keepsTask {
+		return "", err
+	}
+	return dropWhy[drop], nil
+}
+
+var dropWhy = map[taskDrop]string{
+	dropUpdateAsk:      "it asks for an update round",
+	dropSpentRelaunch:  "the relaunch's record it tells no longer tells",
+	dropPhaseLeft:      "the issue left the phase, run or entry it was written for",
+	dropLookEnded:      "the production check look it was written for no longer holds",
+	dropRetroWakeTaken: "its tree takes a retro's wake no more",
+	dropRetroTaskLeft:  "the retro it was written for no longer holds",
+	dropWaitReplaced:   "the declaration, session or run of the wait it was written for changed",
 }
 
 func (m *Machine) deadPendingDrop(ctx context.Context, p Delivery) (taskDrop, error) {
