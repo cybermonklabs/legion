@@ -355,6 +355,9 @@ func (s story) requireOneSide(t testing.TB, w *world, out output) {
 	} else if stands := w.consumer || w.noted; w.deletes > 0 || record.Kept != stands || stands == s.noKept {
 		t.Errorf("the consumer or its note stands: %t, the record says so: %t, and the listener deleted it %d times", stands, record.Kept, w.deletes)
 	}
+	if newest := len(w.Changes) - 1; s.side == native.SideLegacy && newest >= 0 && w.clock.Now().Sub(w.Changes[newest].At) < w.OldLogins {
+		t.Errorf("the record closed %s after the way back, and the logins of the new path stand for %s", w.clock.Now().Sub(w.Changes[newest].At), w.OldLogins)
+	}
 	if s.check != nil {
 		s.check(t, w, record)
 	}
