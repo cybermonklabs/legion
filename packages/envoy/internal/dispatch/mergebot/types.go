@@ -349,12 +349,14 @@ const (
 	LeftFromFork = string(LeftOutFromFork)
 )
 
-// Reasons for a staging push.
+// Reasons for a staging push. PushSecondRun is the second run of a failed run's failed tests at
+// the same staging commit (R5): a named-test run (StagingPush.Named) on the build service.
 const (
 	PushFirst         = "first"
 	PushOutsideCancel = "outside_cancel"
 	PushRunsAgain     = "runs_again"
 	PushRetry         = "retry"
+	PushSecondRun     = "second_run"
 )
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
@@ -409,7 +411,9 @@ type StagingCooldown struct {
 	Active bool
 }
 
-// StagingPush is a persisted intent, written before the worker pushes its ref.
+// StagingPush is a persisted intent, written before the worker pushes its ref. Named holds the
+// targets of a named-test run, which tests only them at the staging commit; it is nil for a run of
+// the full list. NamedOf is the push whose failed tests a second run runs once more.
 type StagingPush struct {
 	N            int
 	Ref          string
@@ -425,6 +429,8 @@ type StagingPush struct {
 	Cancelled    []string
 	CancelReason string
 	CancelNamed  []int
+	Named        []string
+	NamedOf      int
 }
 
 func (p StagingPush) isKeyedRetry() bool {

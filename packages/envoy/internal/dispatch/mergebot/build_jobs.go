@@ -152,6 +152,8 @@ var buildPartScript string
 //go:embed build_command/failed_targets.sh
 var buildFailedTargetsScript string
 
+// buildJobRequest is one Job of a run. Named holds the targets of a named-test run, which each of
+// its Jobs tests alone; it is nil for a run of the full list.
 type buildJobRequest struct {
 	Name, Token, Role, Arch string
 	Part, Parts             int
@@ -160,6 +162,7 @@ type buildJobRequest struct {
 	Ref                     string
 	TargetsSHA256           string
 	Labels                  []string
+	Named                   []string
 }
 
 type preparedBuildJob struct {

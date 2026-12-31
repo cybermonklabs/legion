@@ -278,6 +278,7 @@ type planCommandCase struct {
 	wantDroppedTest   buildDropped
 	wantCoverageError string
 	missingPodUID     bool
+	named             []string
 }
 
 func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
@@ -308,6 +309,7 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			wantDroppedTest:   buildDropped{Label: "//m:manual_test", Reason: "manual"},
 			wantCoverageError: "test //m:manual_test is tagged manual; the full run would omit it",
 		},
+		{name: "named tests", fixture: "arm", wantArmPart: true, named: []string{"//r:arm_only_test", "//a:a_test"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -349,7 +351,7 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	base := strings.Repeat("b", 40)
 	settings := BuildSettings{Bucket: "bucket", Prefix: "out/legion/", BazelOptions: []string{"--config=fast"}}.WithDefaults()
 	cmd := exec.CommandContext(t.Context(), "bash", "-c", settings.command(buildJobRequest{
-		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base,
+		Name: "mbb-1-plan", Role: BuildRolePlan, Arch: "amd64", Parts: nativeParts, Commit: commit, Base: base, Named: tc.named,
 	}))
 	cmd.Dir = checkout
 	cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads,
@@ -436,13 +438,22 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 			{Part: 2, Arch: "amd64", Targets: []string{"//a:lib", "//d:tools_test", "//s:suite_member"}},
 		}
 	}
+	allTargets := wantTargets
+	if tc.named != nil {
+		wantTargets = []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//r:arm_only_test", Test: true}}
+		wantParts = []buildPlanPart{
+			{Part: 1, Arch: "amd64", Targets: []string{"//a:a_test"}},
+			{Part: 2, Arch: "amd64", Targets: []string{}},
+			{Part: 3, Arch: "arm64", Targets: []string{"//r:arm_only_test"}},
+		}
+	}
 	wantInventory := append([]buildTarget{
 		{Label: "//i:incompat_lib"},
 		{Label: "//m:manual_library"},
 		{Label: "//m:inner_test", Test: true, Owners: []string{"//a:a_test"}},
 		{Label: "//m:tools_inner_test", Test: true, Owners: []string{"//d:tools_test"}},
 		{Label: "//m:db_inner_test", Test: true, Owners: []string{"//s:db_test"}},
-	}, wantTargets...)
+	}, allTargets...)
 	wantDropped := map[string]string{
 		"//i:incompat_lib": "incompatible", "//m:manual_library": "manual", "//m:inner_test": "manual",
 		"//m:tools_inner_test": "manual", "//m:db_inner_test": "manual",
@@ -487,12 +498,51 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		t.Fatalf("plan %+v", p)
 	}
 
-	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts)
+	got := checkPlan(Staging{SHA: commit, BaseSHA: base}, settings, p, inventory, nativeParts, tc.named)
 	if tc.wantDroppedTest.Reason == "manual" && got == "" {
 		t.Fatalf("accepted coverage without the manual test: %q", got)
 	}
 	if got != tc.wantCoverageError {
 		t.Fatalf("checkPlan() = %q, want %q", got, tc.wantCoverageError)
+	}
+}
+
+// checkPlan of a named-test run requires the plan to list exactly the named targets. The
+// inventory's other targets are neither listed nor dropped, and the full run's coverage rules do
+// not apply.
+func TestBuildCheckPlanHoldsExactlyTheNamedTargets(t *testing.T) {
+	t.Parallel()
+	settings := BuildSettings{BazelOptions: []string{"--config=ci"}}.WithDefaults()
+	s := Staging{SHA: strings.Repeat("c", 40), BaseSHA: strings.Repeat("b", 40)}
+	inventory := []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}, {Label: "//c:lib"},
+		{Label: "//m:manual_test", Test: true}}
+	planOf := func(labels ...string) buildPlan {
+		p := buildPlan{Commit: s.SHA, Base: s.BaseSHA, BazelOptions: settings.BazelOptions, TargetsSHA256: targetsSHA256(labels)}
+		p.Dropped = []buildDropped{{Label: "//m:manual_test", Reason: droppedManual}}
+		p.Parts = []buildPlanPart{{Part: 1, Arch: BuildArchNative, Targets: []string{}}, {Part: 2, Arch: BuildArchNative, Targets: []string{}}}
+		for i, label := range labels {
+			p.Targets = append(p.Targets, buildTarget{Label: label, Test: true})
+			p.Parts[i%2].Targets = append(p.Parts[i%2].Targets, label)
+		}
+		return p
+	}
+	for _, tc := range []struct {
+		name  string
+		plan  buildPlan
+		named []string
+		want  string
+	}{
+		{"named_run", planOf("//a:a_test"), []string{"//a:a_test"}, ""},
+		{"full_run_omits_targets", planOf("//a:a_test"), nil, `the plan omits targets in the inventory: ["//b:b_test" "//c:lib"]`},
+		{"another_target", planOf("//a:a_test", "//b:b_test"), []string{"//a:a_test"}, "the plan lists //b:b_test, which is not a named target"},
+		{"named_target_left_out", planOf("//a:a_test"), []string{"//a:a_test", "//b:b_test"}, "the plan leaves out the named target //b:b_test"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := checkPlan(s, settings, tc.plan, inventory, 2, tc.named); got != tc.want {
+				t.Fatalf("checkPlan() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -222,6 +222,7 @@ func TestMergeBotEndsAStalledOrThriceCancelledOrNotReadyRunOnlyAsDecideGroupOutc
 		{"third_cancel", map[string]string{"StagingCancelledThrice": "DecideGroupOutcome", "LeftCancelledThrice": "DecideGroupOutcome",
 			"CancelLimit": "DecideGroupOutcome", "ObserveCancels": "applyGroupOutcome"}},
 		{"not_ready", map[string]string{"StagingNotReady": "DecideGroupOutcome"}},
+		{"second_run", map[string]string{"PushSecondRun": "applyGroupOutcome"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for name, owner := range tc.owner {
@@ -243,4 +244,50 @@ func TestMergeBotEndsAStalledOrThriceCancelledOrNotReadyRunOnlyAsDecideGroupOutc
 			}
 		})
 	}
+}
+
+// R5: a failed run of a tester that can run named tests (the build service) runs its failed
+// tests once more at the same commit before the bot judges a cause, less each failure that the
+// group's base already has (Cause.Omitted). The second run's failures are judged, and a failure
+// of the build service itself runs the whole group again as before.
+func TestMergeBotDecidesASecondRunOfTheFailedTestsFirst(t *testing.T) {
+	t.Parallel()
+	group := outcomeStaging(Member{Number: 1, Head: "h1"}, Member{Number: 2, Head: "h2", Lower: 1}, Member{Number: 3, Head: "h3"})
+	push := StagingPush{N: 1, Run: 84}
+	proven := Cause{Complete: true, Targets: []CauseTarget{{Label: "//a:test", Status: "FAILED", Members: []int{1}}},
+		Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}
+	for _, tc := range []struct {
+		name        string
+		r           GroupResult
+		wantSecond  []string
+		wantVerdict StagingVerdict
+	}{
+		{"first_run_runs_failed_tests_again", GroupResult{Push: push, Cause: proven, Failed: []string{"//b:test", "//a:test", "//a:test"}},
+			[]string{"//a:test"}, ""},
+		{"second_run_is_judged", GroupResult{Push: StagingPush{N: 2, Run: 85, Named: []string{"//a:test"}, NamedOf: 1}, Cause: proven, Failed: []string{"//a:test"}, SecondRun: true},
+			nil, StagingLeaves},
+		{"unknown_cause_runs_again_first", GroupResult{Push: push, Cause: Cause{Unknown: "the run has no failed-target file"}, Failed: []string{"//c:test"}},
+			[]string{"//c:test"}, ""},
+		{"base_failure_alone_is_judged", GroupResult{Push: push, Cause: Cause{Complete: true, Omitted: []OmittedTarget{{Job: "part-1", Label: "//b:test"}}}, Failed: []string{"//b:test"}},
+			nil, StagingLands},
+		{"github_result_has_no_second_run", GroupResult{Push: push, Cause: proven},
+			nil, StagingLeaves},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o := DecideGroupOutcome(group, tc.r)
+			if !slices.Equal(o.SecondRun, tc.wantSecond) || o.Verdict != tc.wantVerdict {
+				t.Fatalf("outcome %+v; want second run %v and verdict %q", o, tc.wantSecond, tc.wantVerdict)
+			}
+			if len(tc.wantSecond) > 0 && (len(o.Left) != 0 || len(o.Halves) != 0 || len(o.RunAgain) != 0) {
+				t.Fatalf("outcome %+v; want no departure, split or full run before the second run", o)
+			}
+		})
+	}
+	t.Run("build_service_failure_runs_the_group_again", func(t *testing.T) {
+		o := DecideGroupOutcome(group, GroupResult{Push: push, Cause: Cause{Complete: true, NoResult: []string{"part-2"}}, Failed: []string{"//a:test"},
+			RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}})
+		if len(o.SecondRun) != 0 || o.Verdict != "" || len(o.RunAgain) == 0 {
+			t.Fatalf("outcome %+v; want the whole group to run again, with no second run of named tests", o)
+		}
+	})
 }

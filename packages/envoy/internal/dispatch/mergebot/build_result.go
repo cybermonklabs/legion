@@ -285,7 +285,7 @@ func targetsSHA256(labels []string) string {
 	return sha256Hex([]byte(b.String()))
 }
 
-func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int) string {
+func checkPlan(s Staging, settings BuildSettings, p buildPlan, all []buildTarget, parts int, named []string) string {
 	labels := make([]string, len(p.Targets))
 	for i, target := range p.Targets {
 		labels[i] = target.Label

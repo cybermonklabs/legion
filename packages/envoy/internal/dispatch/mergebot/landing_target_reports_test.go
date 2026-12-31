@@ -349,6 +349,7 @@ The owner review is present.
 		staging := finishPostRuleBuild(t, r, finish, testerBuildFailure("//z:z_test", "z/z.go"))
 		result, _ := testerBuildResult(t, r, records, staging, "failed", "//z:z_test")
 		deliverPostRuleReports(t, r, staging, result, records)
+		deliverPostRuleRun(t, r, staging, 2, records)
 		r.landSteps(t, g, 4)
 		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
 	})
@@ -518,6 +519,10 @@ func finishPostRuleBuild(t *testing.T, r *stagingRig, finish func(mergebot.Stagi
 	staging := r.first(t)
 	finish(staging, failed)
 	r.step(t)
+	if got := r.first(t); failed != nil && got.Verdict == "" {
+		finishSecondRun(t, r, finish, staging, failed)
+		r.step(t)
+	}
 	if got := r.first(t); got.Verdict != mergebot.StagingPassed && got.Verdict != mergebot.StagingLands {
 		t.Fatalf("build staging = %+v; want accepted evidence ready for the posting rule; logs=%s", got, r.logs.String())
 	}
@@ -537,6 +542,20 @@ func deliverPostRuleReports(t *testing.T, r *stagingRig, staging mergebot.Stagin
 	t.Helper()
 	run := fmt.Sprintf("%s/%d", staging.ID, result.Push)
 	storePostRuleReports(t, r, staging, result.Push, result.TargetReportsDigest, records.targetReports[run])
+}
+
+// deliverPostRuleRun stores the accepted target reports of push of staging.
+func deliverPostRuleRun(t *testing.T, r *stagingRig, staging mergebot.Staging, push int, records *testerMainFailureStore) {
+	t.Helper()
+	events, err := r.s.BuildEvents(t.Context(), staging.Repo, staging.ID, push)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool { return e.Kind == mergebot.BuildResult })
+	if i < 0 || events[i].TargetReportsDigest == "" {
+		t.Fatalf("push %d of staging %s has no result with target reports: %+v", push, staging.ID, events)
+	}
+	deliverPostRuleReports(t, r, staging, events[i], records)
 }
 
 func postRuleBatch(t *testing.T, staging mergebot.Staging, result mergebot.BuildEvent, records *testerMainFailureStore) mergebot.BuildTargetReportBatch {

@@ -154,3 +154,58 @@ func TestMergeBotMainFailureRecordWritesTheConfiguredProjectDocument(t *testing.
 		t.Fatalf("project document = %q, want existing history and one failure row with its evidence and the project assignee", got)
 	}
 }
+
+// A flaky test (R5: it failed, then passed when the bot ran it once more at the same staging
+// commit) goes on main's failure document with the second run, the staging commit, the first
+// run's accepted failed-target object and the owner of its fix. The package owner is read at the
+// staging's base, the commit of main that the group tested on.
+func TestMergeBotFlakyTestRecord(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	project := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEAM", "name": "Team"}, "alice")
+	if project.Code != http.StatusCreated {
+		t.Fatalf("create project: %d %s", project.Code, project.Body.String())
+	}
+	document := testserver.CreateProjectDocument(t, handler, "TEAM", "legion-main-failures.md", "# Existing failure history\n")
+	ctx := t.Context()
+	if _, err := database.Pool.Exec(ctx, `update projects set default_assignee='project-owner@example.test' where key='TEAM'`); err != nil {
+		t.Fatal(err)
+	}
+	staging := mergebot.Staging{Repo: "acme/widgets", ID: uuid.Must(uuid.NewV7()), Group: uuid.Must(uuid.NewV7()),
+		BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40)}
+	factory, ok := any(delivery.NewMergeBotTeller(deps)).(interface {
+		FlakyTestWriter(string, func(context.Context, string, string, string) (string, error)) func(context.Context, mergebot.Staging, int, string, map[string]string) error
+	})
+	if !ok {
+		t.Fatal("the Dispatch merge bot cannot yet write a flaky test on main's failure document")
+	}
+	write := factory.FlakyTestWriter(document.ID, func(_ context.Context, repo, sha, pkg string) (string, error) {
+		if repo != staging.Repo || sha != staging.BaseSHA || pkg != "other" {
+			t.Fatalf("package read at %s %s %s, want %s at the staging's base %s", repo, sha, pkg, staging.Repo, staging.BaseSHA)
+		}
+		return "", nil
+	})
+	const evidence = "https://example.test/builds/run-1/failed-targets.json"
+	for range 2 {
+		if err := write(ctx, staging, 2, staging.SHA, map[string]string{"//other:example_test": evidence}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := deps.Docs.Text(ctx, document.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []string
+	for line := range strings.Lines(got) {
+		if strings.HasPrefix(line, "| `//other:example_test` |") {
+			rows = append(rows, strings.TrimSpace(line))
+		}
+	}
+	const owner = "project-owner@example.test"
+	run := staging.Repo + " " + staging.ID.String() + "/2"
+	if len(rows) != 1 || !strings.Contains(rows[0], "`"+run+"`") || !strings.Contains(rows[0], "`"+staging.SHA+"`") ||
+		!strings.Contains(rows[0], "[Flaky: failed, then passed when run once more](<"+evidence+">)") || !strings.Contains(rows[0], owner) ||
+		!strings.Contains(got, "# Existing failure history") {
+		t.Fatalf("project document = %q, want existing history and one flaky row of run %s at %s with its evidence and owner %s", got, run, staging.SHA, owner)
+	}
+}

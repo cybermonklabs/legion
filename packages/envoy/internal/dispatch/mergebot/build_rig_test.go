@@ -802,10 +802,10 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	landingRigs.Store(r.tester, r)
 	finish := func(s Staging, failed *FailedTargetsFile) {
 		t.Helper()
-		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) == 0 || s.Pushes[len(s.Pushes)-1].SentAt.IsZero() {
 			t.Fatalf("waiting staging = %+v; want a sent build staging with no verdict yet", s)
 		}
-		r.s, r.push = s, s.Pushes[0]
+		r.s, r.push = s, s.Pushes[len(s.Pushes)-1]
 		r.now = time.Now().UTC()
 		for i, name := range r.toParts(jobRun{}) {
 			results := map[string]string{}
@@ -965,14 +965,20 @@ func (r *buildRig) jobEvent(run, kind string) BuildEvent {
 	return BuildEvent{}
 }
 
+// plan is the plan of the rig's targets, or of the named ones where the rig's push is a named-test
+// run.
 func (r *buildRig) plan() buildPlan {
-	labels := make([]string, len(r.targets))
-	for i, t := range r.targets {
+	targets := r.targets
+	if len(r.push.Named) > 0 {
+		targets = slices.DeleteFunc(slices.Clone(r.targets), func(t buildTarget) bool { return !slices.Contains(r.push.Named, t.Label) })
+	}
+	labels := make([]string, len(targets))
+	for i, t := range targets {
 		labels[i] = t.Label
 	}
 	p := buildPlan{Commit: r.s.SHA, Base: r.s.BaseSHA, BazelOptions: r.tester.Settings.BazelOptions,
 		BaseFiles: r.baseFiles, TargetsSHA256: targetsSHA256(labels),
-		Targets: r.targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
+		Targets: targets, Dropped: []buildDropped{{Label: "//m:manual_library", Reason: droppedManual}}}
 	for i := 1; i <= r.tester.Settings.Parts; i++ {
 		p.Parts = append(p.Parts, buildPlanPart{Part: i, Arch: "amd64", Targets: []string{}})
 	}
@@ -986,8 +992,8 @@ func (r *buildRig) plan() buildPlan {
 		p.Parts[n%len(p.Parts)].Targets = append(p.Parts[n%len(p.Parts)].Targets, l)
 		n++
 	}
-	if len(r.armTargets) > 0 {
-		arm := slices.Clone(r.armTargets)
+	arm := slices.DeleteFunc(slices.Clone(r.armTargets), func(l string) bool { return !slices.Contains(labels, l) })
+	if len(arm) > 0 {
 		slices.Sort(arm)
 		arch := r.extraArch
 		if arch == "" {
@@ -1193,9 +1199,11 @@ func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
 	r.run(run, jobRun{objects: objects})
 }
 
+// planObjects is the plan Job's plan and its inventory, which holds every target of the rig, also
+// where a named-test run plans only some.
 func (r *buildRig) planObjects() map[string][]byte {
 	p := r.plan()
-	inventory := slices.Clone(p.Targets)
+	inventory := slices.Clone(r.targets)
 	for _, target := range p.Dropped {
 		inventory = append(inventory, buildTarget{Label: target.Label})
 	}

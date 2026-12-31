@@ -45,11 +45,14 @@ type RemovalEvent struct {
 	At     time.Time
 }
 
+// FailedJob is one failed job of a run. Failed is each target that a build-service part's BEP
+// shows failed; a GitHub job leaves it empty.
 type FailedJob struct {
 	CheckRunID int64
 	Name       string
 	Evidence   FailedTargetEvidence
 	SetupOnly  bool
+	Failed     []string
 }
 
 // RunFailures retains one entry per failed job, including unexplained work.

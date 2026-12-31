@@ -277,7 +277,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	if planEvidence.manifest.TargetsSHA256 != p.TargetsSHA256 {
 		return rejectPlan("the plan's manifest gives another list digest than plan.json")
 	}
-	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts); why != "" {
+	if why := checkPlan(s, t.Settings, p, inventory, t.Settings.Parts, push.Named); why != "" {
 		return rejectPlan("the plan is inconsistent: " + why)
 	}
 	if len(parts) == 0 {

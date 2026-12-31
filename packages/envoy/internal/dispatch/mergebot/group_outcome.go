@@ -16,6 +16,10 @@ import (
 // the same heads, whose cause no run proved; a one-unit group with one such end has already run
 // once more alone on main.
 // RunAgainNamed is each other pull request that the RunAgain works may name (StagingLeft.Named).
+// Failed is each target the run shows failed, where its tester can run a named list of tests (the
+// build service); a failed run's failed tests then run once more at the same commit, less the
+// failures that the group's base already has (R5). SecondRun marks that second run: its failures
+// are judged, and no test runs a third time.
 type GroupResult struct {
 	Push          StagingPush
 	Attempt       int
@@ -29,6 +33,8 @@ type GroupResult struct {
 	RunAgain      []string
 	RunAgainNamed []int
 	PriorUnknown  int
+	Failed        []string
+	SecondRun     bool
 }
 
 // GroupOutcome is the one decision of a group's run. Left holds each departure with the stack
@@ -36,7 +42,8 @@ type GroupResult struct {
 // alone on main, and UnknownNamesOnlyMembers is Cause.UnknownNamesOnlyMembers of it; RunAgain
 // names the works of a run with no result, which a new run at the same commit follows, or which
 // ends the group as StagingCancelledThrice; RunAgainNamed, OutsideCancel and Stalled are those of
-// GroupResult.
+// GroupResult. SecondRun names the failed tests that run once more at the same commit before the
+// bot judges a cause.
 type GroupOutcome struct {
 	Verdict                 StagingVerdict
 	Left                    []StagingLeft
@@ -48,6 +55,7 @@ type GroupOutcome struct {
 	UnknownNamesOnlyMembers bool
 	Record                  RunCause
 	Stalled                 string
+	SecondRun               []string
 }
 
 // DecideGroupOutcome decides what follows one ended run of s. A stalled run ends the group. A

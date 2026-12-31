@@ -63,10 +63,12 @@ type BuildObjectRef struct {
 }
 
 // BuildFailedPart is a failed part's evidence as a result event keeps it, so a restart replays it.
+// Failed is each target the part's BEP shows failed.
 type BuildFailedPart struct {
 	Job         string             `json:"job"`
 	File        *FailedTargetsFile `json:"file,omitempty"`
 	DecodeError string             `json:"decode_error,omitempty"`
+	Failed      []string           `json:"failed,omitempty"`
 }
 
 // BuildRunRef identifies one accepted launch in the build-service journal.
@@ -84,7 +86,8 @@ const (
 )
 
 // BuildEvent is one event of the build-service tester's journal. Repo, Staging and Push name the
-// run; a refusal can name no run.
+// run; a refusal can name no run. The plan Job's intent of a named-test run holds the run's named
+// targets and the commit they test (Named, Commit), written before the Job starts.
 type BuildEvent struct {
 	Repo                string
 	Staging             uuid.UUID
@@ -114,11 +117,14 @@ type BuildEvent struct {
 	MainBase            string            `json:"main_base,omitempty"`
 	MainTree            string            `json:"main_tree,omitempty"`
 	MissingTestOutput   string            `json:"missing_test_output,omitempty"`
+	Named               []string          `json:"named,omitempty"`
+	Commit              string            `json:"commit,omitempty"`
 	At                  time.Time
 	RecordedAt          time.Time `json:"-"`
 
 	FailedTargetsURL   string `json:",omitempty"`
 	MainFailureWritten bool   `json:",omitempty"`
+	FlakyWritten       bool   `json:",omitempty"`
 }
 
 // ReplayableResult reports whether the event can supply a result for a new decision.

@@ -1,0 +1,354 @@
+//go:build testhooks
+
+package mergebot_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// R5 on the build service (plan task t-second-run-build): when a group fails, the bot runs the
+// failed tests once more at the same staging commit before it judges a cause, except a failure
+// that the group's base already has. A test that then passes is flaky: the group goes on, and the
+// test goes on main's failure document with an owner. A test that fails again is judged, and no
+// test runs a third time.
+func TestMergeBotRunsFailedTestsOnceMore(t *testing.T) {
+	requireDatabaseInCI(t)
+
+	t.Run("only_failed_tests_run", func(t *testing.T) {
+		r, _, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first, testerReachedTarget)
+		plan := requireNamedPlanJournaledFirst(t, r, second, testerReachedTarget)
+		ref, command := mergebot.BuildPlanCheckoutForTest(t, r.b.BuildTester, plan)
+		if ref != first.SHA || !strings.Contains(command, "\nMB_TARGETS='"+testerReachedTarget+"'\n") {
+			t.Fatalf("the second run's plan Job tests %q with a command naming %q; want only %s at the staging commit %s",
+				ref, namedTargetsLine(command), testerReachedTarget, first.SHA)
+		}
+		finish(second, nil)
+		r.step(t)
+		batch := secondRunReports(t, records, second)
+		if batch.Commit != first.SHA || batch.Selection == nil || !slices.Equal(batch.Selection.Reached, []string{testerReachedTarget}) ||
+			len(batch.Reports) != 1 || batch.Reports[0].Target != testerReachedTarget || batch.Reports[0].Result != "PASSED" {
+			t.Fatalf("the second run reported %+v; want only %s, passed, at %s", batch, testerReachedTarget, first.SHA)
+		}
+	})
+
+	t.Run("passes_then_group_goes_on", func(t *testing.T) {
+		r, g, _, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first, testerReachedTarget)
+		if merges := g.merges(); len(merges) != 0 {
+			t.Fatalf("the group merged %v before its second run ended", merges)
+		}
+		finish(second, nil)
+		r.step(t)
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
+		if s := r.first(t); len(s.Pushes) != 2 || len(recoveryLeft(t, r)) != 0 {
+			t.Fatalf("staging = %+v, departures = %+v; want the group to merge whole after its passing second run", s, recoveryLeft(t, r))
+		}
+	})
+
+	t.Run("flaky_test_recorded_with_owner", func(t *testing.T) {
+		r, g, _, finish := testerBuildStaging(t)
+		r.b.Modes[stagingRepo] = mergebot.ModeStage
+		document := wireFlakyTestDocument(t, r, "flaky-owner@example.test")
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first, testerReachedTarget)
+		finish(second, nil)
+		r.step(t)
+		s := r.first(t)
+		if s.Verdict != mergebot.StagingPassed || s.EndedMode != mergebot.ModeStage || s.EndedAt.IsZero() || len(recoveryLeft(t, r)) != 0 {
+			t.Fatalf("staging = %+v; want a stage-mode pass with no departure after the flaky test passed", s)
+		}
+		for range 2 {
+			if err := finishFailureRecords(t, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		events, err := r.s.BuildEvents(t.Context(), stagingRepo, first.ID, first.Pushes[0].N)
+		if err != nil {
+			t.Fatal(err)
+		}
+		job := failedPartJob(t, events)
+		evidence := testerFailureLink(t, r.b.BuildTester.Settings, events, job)
+		text := document.text(t)
+		var rows []string
+		for line := range strings.Lines(text) {
+			if strings.HasPrefix(line, "|") && strings.Contains(line, "`"+testerReachedTarget+"`") {
+				rows = append(rows, line)
+			}
+		}
+		run := fmt.Sprintf("%s %s/%d", stagingRepo, s.ID, s.Pushes[1].N)
+		if len(rows) != 1 || !strings.Contains(rows[0], "flaky-owner@example.test") || !strings.Contains(rows[0], evidence) ||
+			!strings.Contains(rows[0], "`"+s.SHA+"`") || !strings.Contains(rows[0], "`"+run+"`") || !strings.Contains(rows[0], "Flaky") {
+			t.Fatalf("main's failure document rows for %s = %q; want one flaky row with its owner, the second run %s, the staging commit %s and the first run's object %s\n%s",
+				testerReachedTarget, rows, run, s.SHA, evidence, text)
+		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("fails_again_is_judged", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		second := requireSecondRun(t, r, first, testerReachedTarget)
+		finish(second, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		requireLeft(t, r, mergebot.StagingLeaves, mergebot.LeftOwnFailure, testerReachedTarget, 2)
+		if err := finishFailureRecords(t, r); err != nil {
+			t.Fatal(err)
+		}
+		if len(records.writes) != 0 || len(records.flaky) != 0 {
+			t.Fatalf("a test that failed twice and made its member leave was recorded on main: writes %+v, flaky %+v", records.writes, records.flaky)
+		}
+		r.step(t)
+		r.step(t)
+		all := r.all(t)
+		if len(all) != 2 || !slices.Equal(stagedNumbers(all[1]), []int{1, 3, 4}) {
+			t.Fatalf("stagings = %+v; want one regroup with only #1, #3 and #4", all)
+		}
+		requireNoTesterGitHubWrites(t, g)
+	})
+
+	t.Run("no_third_run", func(t *testing.T) {
+		r, g, records, finish := testerBuildStaging(t)
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+		second := requireSecondRun(t, r, first, testerUnrelatedTarget)
+		finish(second, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
+		r.step(t)
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+		s := r.first(t)
+		if len(s.Pushes) != 2 || len(r.builder.sent) != 2 {
+			t.Fatalf("staging pushes = %+v, sent %v; want the first run and one second run, with no third", s.Pushes, r.builder.sent)
+		}
+		for range 2 {
+			if err := finishFailureRecords(t, r); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(records.writes) != 1 || records.writes[0].push != s.Pushes[1].N || records.writes[0].commit != g.main ||
+			records.writes[0].failures[testerUnrelatedTarget] == "" || len(records.flaky) != 0 {
+			t.Fatalf("main failure writes = %+v, flaky writes = %+v; want the second run's failure of %s at the landed %s and no flaky test",
+				records.writes, records.flaky, testerUnrelatedTarget, g.main)
+		}
+	})
+
+	t.Run("base_failure_not_run_again", func(t *testing.T) {
+		r, g, _, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		first := r.first(t)
+		failed := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+		failed.Targets = append(failed.Targets, testerBuildFailure(testerUnrelatedTarget, "z/z.go").Targets...)
+		finish(first, failed)
+		second := requireSecondRun(t, r, first, testerUnrelatedTarget)
+		finish(second, nil)
+		r.step(t)
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingPassed)
+		if s := r.first(t); len(s.Pushes) != 2 {
+			t.Fatalf("staging pushes = %+v; want one second run of %s alone", s.Pushes, testerUnrelatedTarget)
+		}
+	})
+
+	t.Run("base_failure_alone_needs_no_second_run", func(t *testing.T) {
+		r, g, _, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		first := r.first(t)
+		finish(first, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+		r.step(t)
+		r.landSteps(t, g, 4)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+		if s := r.first(t); len(s.Pushes) != 1 || len(r.builder.sent) != 1 {
+			t.Fatalf("staging pushes = %+v, sent %v; want no second run for a failure the base already has", s.Pushes, r.builder.sent)
+		}
+	})
+}
+
+// requireSecondRun moves the bot until it has sent the second run of first's failed tests, and
+// requires that run to be a named-test run of exactly named, at first's staging commit.
+func requireSecondRun(t *testing.T, r *stagingRig, first mergebot.Staging, named ...string) mergebot.Staging {
+	t.Helper()
+	for range 3 {
+		s := stagingByID(t, r, first.ID)
+		if s.Verdict != "" || !s.EndedAt.IsZero() {
+			t.Fatalf("staging = %+v; want no verdict before the second run of %v; %s", s, named, r.logs.String())
+		}
+		if len(s.Pushes) == 2 && !s.Pushes[1].SentAt.IsZero() {
+			push := s.Pushes[1]
+			if push.Reason != mergebot.PushSecondRun || !slices.Equal(push.Named, named) || push.NamedOf != first.Pushes[0].N ||
+				s.SHA != first.SHA || s.Tree != first.Tree {
+				t.Fatalf("second push = %+v of staging %s at %s; want the second run of %v from push %d at %s",
+					push, s.ID, s.SHA, named, first.Pushes[0].N, first.SHA)
+			}
+			return s
+		}
+		r.step(t)
+	}
+	s := stagingByID(t, r, first.ID)
+	t.Fatalf("staging = %+v; want a sent second run of %v; %s", s, named, r.logs.String())
+	return s
+}
+
+// requireNamedPlanJournaledFirst moves the bot until the second run's plan Job exists, and requires
+// its intent, written before the Job's create, to name the tests and the staging commit. It
+// returns the manager's name of the plan Job.
+func requireNamedPlanJournaledFirst(t *testing.T, r *stagingRig, s mergebot.Staging, named ...string) string {
+	t.Helper()
+	push := s.Pushes[len(s.Pushes)-1].N
+	for range 3 {
+		events, err := r.s.BuildEvents(t.Context(), stagingRepo, s.ID, push)
+		if err != nil {
+			t.Fatal(err)
+		}
+		intent := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+			return e.Kind == mergebot.BuildJobIntent && e.Role == mergebot.BuildRolePlan
+		})
+		if intent < 0 {
+			r.step(t)
+			continue
+		}
+		created := slices.IndexFunc(events, func(e mergebot.BuildEvent) bool {
+			return e.Kind == mergebot.BuildJobCreated && e.Job == events[intent].Job
+		})
+		if created < intent || !slices.Equal(events[intent].Named, named) || events[intent].Commit != s.SHA {
+			t.Fatalf("second run journal = %+v; want the plan Job's intent with %v at %s before its create", events, named, s.SHA)
+		}
+		return events[created].Name
+	}
+	t.Fatalf("the second run of staging %s started no plan Job", s.ID)
+	return ""
+}
+
+func namedTargetsLine(command string) string {
+	for line := range strings.Lines(command) {
+		if strings.HasPrefix(line, "MB_TARGETS=") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
+}
+
+func secondRunReports(t *testing.T, records *testerMainFailureStore, s mergebot.Staging) mergebot.BuildTargetReportBatch {
+	t.Helper()
+	run := fmt.Sprintf("%s/%d", s.ID, s.Pushes[len(s.Pushes)-1].N)
+	body, ok := records.targetReports[run]
+	if !ok {
+		t.Fatalf("the second run %s published no target reports; published %d runs", run, len(records.targetReports))
+	}
+	var batch mergebot.BuildTargetReportBatch
+	if err := json.Unmarshal(body, &batch); err != nil {
+		t.Fatal(err)
+	}
+	return batch
+}
+
+func failedPartJob(t *testing.T, events []mergebot.BuildEvent) string {
+	t.Helper()
+	for _, e := range events {
+		if e.Kind == mergebot.BuildResult && len(e.FailedParts) == 1 {
+			return e.FailedParts[0].Job
+		}
+	}
+	t.Fatalf("no failed result with one failed part in %+v", events)
+	return ""
+}
+
+type flakyTestDocument struct {
+	documents *docs.Service
+	id        string
+}
+
+func (d flakyTestDocument) text(t *testing.T) string {
+	t.Helper()
+	text, err := d.documents.Text(t.Context(), d.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return text
+}
+
+// wireFlakyTestDocument gives r's store Dispatch's own writers of main's failure document, on an
+// issue document whose holder owner is the fix owner of a failure with no package owner.
+func wireFlakyTestDocument(t *testing.T, r *stagingRig, owner string) flakyTestDocument {
+	t.Helper()
+	ctx := t.Context()
+	const issue = "TEST-90"
+	if _, err := r.p.Exec(ctx, `insert into projects (key,name,default_assignee,visibility,owner) values('TEST','Test','alice','public','alice');
+		insert into issues (key,project_key,number,title,status,repo,created_by,rank,assignee)
+		values ('TEST-90','TEST',90,'Failures of main','todo','acme/widgets','{"kind":"user","id":"alice"}','U',$1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	database := &store.Store{Pool: r.p}
+	documents := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
+	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	actor := model.Actor{Kind: "user", ID: "alice"}
+	tx, err := r.p.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := documents.Join(ctx, tx)
+	defer ledger.Discard()
+	created, _, err := docs.CreateDocument(joined, documents, docs.NewArtifact{
+		Project: new("TEST"), IssueKey: new(issue), RefPrefix: issue, Slug: "main-failures-md", Name: "main-failures.md", CreatedBy: actor,
+	}, "# Failures of main\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := created.ID
+	if err := ledger.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := documents.SettleIssueDocuments(ctx, issue); err != nil {
+		t.Fatal(err)
+	}
+	teller := apiMoveDelivery.NewMergeBotTeller(core.Deps{Store: database, Docs: documents, Events: events.NewBroker()})
+	noPackageOwner := func(context.Context, string, string, string) (string, error) { return "", nil }
+	type writer = func(context.Context, mergebot.Staging, int, string, map[string]string) error
+	flaky, ok := any(teller).(interface {
+		FlakyTestWriter(string, func(context.Context, string, string, string) (string, error)) writer
+	})
+	if !ok {
+		t.Fatal("the Dispatch merge bot cannot yet write a flaky test on main's failure document")
+	}
+	withFlaky, ok := any(r.s).(interface {
+		WithFlakyTestWriter(writer) *mergebotstore.Store
+	})
+	if !ok {
+		t.Fatal("the merge bot's store cannot yet take a writer of flaky tests")
+	}
+	records, ok := r.b.Stagings.(*testerMainFailureStore)
+	if !ok {
+		t.Fatalf("the rig's bot holds %T, not the main failure store of testerBuildStaging", r.b.Stagings)
+	}
+	records.Store = withFlaky.WithFlakyTestWriter(flaky.FlakyTestWriter(id, noPackageOwner)).WithMainFailureWriter(teller.MainFailureWriter(id, noPackageOwner))
+	records.realWriter = true
+	return flakyTestDocument{documents: documents, id: id}
+}
