@@ -19,8 +19,10 @@ func PullRequestHeadLockOf(repo string, number int) AdvisoryLock {
 
 const PullRequestHeadAdvisoryKey = `hashtextextended('pull-request-link-read:' || lower($1), 0)`
 
+// PullRequestHeadLockArg is one text for each spelling of repo, since the queue compares it before
+// PostgreSQL hashes it.
 func PullRequestHeadLockArg(repo string, number int) string {
-	return fmt.Sprintf("%s#%d", repo, number)
+	return fmt.Sprintf("%s#%d", strings.ToLower(repo), number)
 }
 
 // PullRequestHeadsLock locks one repository's distinct pull request heads in key order.
