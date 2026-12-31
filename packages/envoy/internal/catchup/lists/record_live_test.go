@@ -140,7 +140,7 @@ func TestANewLogKeepsAListThatStillStands(t *testing.T) {
 	_, _, gaps = r.recordOf("ses_b")
 	require.Len(t, gaps, 1)
 	require.Equal(t, at, gaps[0].Since)
-	require.False(t, gaps[0].OpenStart)
+	require.True(t, gaps[0].OpenStart)
 
 	t.Run("a number of the old log at which its list stands again", func(t *testing.T) {
 		require.Equal(t, gone.Newest.Number, back.Newest.Number)
@@ -162,7 +162,80 @@ func TestANewLogKeepsAListThatStillStands(t *testing.T) {
 		require.Equal(t, got.Gap.ID, gaps[0].ID)
 		require.NotEqual(t, told, gaps[0].ID)
 		require.Equal(t, at, gaps[0].Since)
+		require.True(t, gaps[0].OpenStart)
+		require.True(t, got.Gap.OpenStart)
+	})
+}
+
+func TestTheGapForALostEndCanBeginEarlierOnceItTookTheNewestList(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		through func(first, renewed State) uint64
+		open    bool
+	}{
+		{"the log lost the renewal of a list", func(first, _ State) uint64 { return first.Newest.Number }, true},
+		{"the renewal of a list is the last entry that stands", func(_, renewed State) uint64 { return renewed.Newest.Number }, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t)
+			r.others(1)
+			first := r.stores("ses_a", "one")
+			r.others(1)
+			at, _ := r.looks()
+			renewed, err := r.Write(r.ctx(), r.store, at, Next{List: at.NewestList, Kind: "list", Why: Renewal})
+			require.NoError(t, err)
+			require.Equal(t, first.Newest.Number, renewed.Newest.FirstNumber)
+			require.Greater(t, renewed.Newest.Number, first.Newest.Number)
+			r.reads("ses_a")
+			r.loses(row.through(first, renewed), "log-b", hex32("a2"))
+			r.compared()
+			r.places(r.last())
+			_, gaps := r.looks()
+			require.Len(t, gaps, 1)
+			require.EqualValues(t, r.losses[native.FanoutLossStoreLog].At, gaps[0].Since)
+			require.Equal(t, row.open, gaps[0].OpenStart)
+		})
+	}
+	t.Run("the mailboxes lost their end and the list stands", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.others(8)
+		stored := r.stores("ses_a", "one")
+		r.reads("ses_a")
+		r.handled("ses_a", 10)
+		loss := native.FanoutLoss{Value: hex32("b2"), Before: r.losses[native.FanoutLossStoreMailboxes].Value, Through: 7, At: uint64(time.Now().Add(-5 * time.Hour).UnixMilli()), StreamID: "mail-a"}
+		require.Greater(t, stored.Newest.Number, loss.Through)
+		r.draws(native.FanoutLossStoreMailboxes, loss)
+		r.places(r.last())
+		_, gaps := r.looks()
+		require.Len(t, gaps, 1)
+		require.EqualValues(t, loss.At, gaps[0].Since)
 		require.False(t, gaps[0].OpenStart)
+	})
+	t.Run("a call cuts the record of a session that it does not settle", func(t *testing.T) {
+		t.Parallel()
+		r := newRig(t)
+		r.others(1)
+		stored := r.stores("ses_a", "one")
+		r.reads("ses_a")
+		r.handled("ses_a", 10)
+		r.loses(stored.Newest.Number-1, "log-b", hex32("a2"))
+		r.draws(native.FanoutLossStoreMailboxes, native.FanoutLoss{
+			Value: hex32("b2"), Before: r.losses[native.FanoutLossStoreMailboxes].Value, Through: 7, At: r.losses[native.FanoutLossStoreLog].At, StreamID: "mail-a",
+		})
+		r.compared()
+		r.places(r.last())
+		read, err := r.Finished(r.ctx(), r.store, "ses_a", nil)
+		require.NoError(t, err)
+		_, err = r.Cut(r.ctx(), r.store, read.State, nil)
+		require.NoError(t, err)
+		_, record, gaps := r.recordOf("ses_a")
+		require.Equal(t, r.logID(), record.LogID)
+		require.Len(t, gaps, 1)
+		require.EqualValues(t, r.losses[native.FanoutLossStoreLog].At, gaps[0].Since)
+		require.True(t, gaps[0].OpenStart)
 	})
 }
 

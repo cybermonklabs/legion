@@ -104,7 +104,7 @@ func TestABaseAcrossRecoveryUsesThroughOrItsWrite(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := ClassifyListBase(ListBaseFacts{LogID: "new", PreviousLogID: "previous", Through: tc.through, Base: &LogPosition{tc.log, 3}, BaseWrite: "same", Finished: &entry, AtBase: tc.read})
-			if got.Status != tc.status || got.Gap != tc.gap || (got.Base != nil) != tc.kept || got.OpenStart != (tc.gap && tc.log == "older") {
+			if got.Status != tc.status || got.Gap != tc.gap || (got.Base != nil) != tc.kept || got.OpenStart != tc.gap {
 				t.Fatalf("recovery base: %+v", got)
 			}
 			if got.Base != nil && (tc.status != "unavailable" && got.Base.LogID != "new" || got.BaseWrite != "same") {

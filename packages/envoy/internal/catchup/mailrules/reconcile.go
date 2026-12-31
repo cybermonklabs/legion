@@ -275,7 +275,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	if f.RecordLogID != f.LogID && ((f.Finished != nil && f.Finished.LogID != f.LogID) || (f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)) {
 		gap = unknownListGap(f.Now)
 		if f.PreviousLogID != "" && f.PreviousLogID == f.RecordLogID {
-			gap = owedListGap{true, f.LogLossAt, false}
+			gap = owedListGap{true, f.LogLossAt, LostNewest(f.Finished, f.PreviousLogID, f.Through)}
 		}
 	}
 	if f.BothStoresChanged {

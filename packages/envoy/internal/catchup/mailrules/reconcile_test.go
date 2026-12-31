@@ -369,8 +369,16 @@ func TestEveryReconciliationGapKeepsItsContractStart(t *testing.T) {
 			f.BothStoresChanged, f.RecordsCurrent, f.RecordLogID, f.Finished = true, false, "old", &old
 		}, 640800000, true},
 		{"previous log retained entry", func(f *ReconcileFacts) {
-			f.RecordLogID, f.PreviousLogID, f.Finished = "old", "old", &old
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &old, old.Number
 		}, 123, false},
+		{"previous log lost entry", func(f *ReconcileFacts) {
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &old, old.Number-1
+		}, 123, true},
+		{"previous log lost renewal", func(f *ReconcileFacts) {
+			renewed := old
+			renewed.FirstNumber, renewed.FirstWrite = 3, "first"
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &renewed, old.Number-1
+		}, 123, true},
 		{"older log retained entry", func(f *ReconcileFacts) {
 			f.RecordLogID, f.PreviousLogID, f.Finished = "old", "intermediate", &old
 		}, 640800000, true},
@@ -378,14 +386,14 @@ func TestEveryReconciliationGapKeepsItsContractStart(t *testing.T) {
 			f.Newest, f.AtFinished, f.LogLast, f.Fanout = nil, nil, 12, LogPosition{"l", 12}
 		}, 640800000, true},
 		{"records and previous log", func(f *ReconcileFacts) {
-			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished = false, "old", "old", &old
+			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = false, "old", "old", &old, old.Number
 			f.LogLossAt = 800000000
 		}, 640800000, true},
 		{"earlier log and records", func(f *ReconcileFacts) {
-			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished = false, "old", "old", &old
+			f.RecordsCurrent, f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = false, "old", "old", &old, old.Number
 		}, 123, true},
 		{"implausible start and previous log", func(f *ReconcileFacts) {
-			f.RecordLogID, f.PreviousLogID, f.Finished = "old", "old", &old
+			f.RecordLogID, f.PreviousLogID, f.Finished, f.Through = "old", "old", &old, old.Number
 			f.Base, f.Start = &LogPosition{"l", 1000041}, true
 		}, 123, true},
 	} {
@@ -497,7 +505,7 @@ func TestATakenOverIdentityJudgesItsBaseOnlyAfterAdoption(t *testing.T) {
 	finished := ListEntry{LogID: "old", Number: 10, WriteID: "kept", Count: 2, Kind: "list"}
 	retained := finished
 	retained.LogID = "l"
-	f := ReconcileFacts{LogID: "l", RecordLogID: "old", PreviousLogID: "old", LogLossAt: 800000000, Finished: &finished, AtFinished: &retained, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Now: 900000000, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}}
+	f := ReconcileFacts{LogID: "l", RecordLogID: "old", PreviousLogID: "old", Through: 10, LogLossAt: 800000000, Finished: &finished, AtFinished: &retained, NewestRead: true, RowKnown: true, AllSlicesPlaced: true, RecordsCurrent: true, LogLast: 40, Now: 900000000, Base: &LogPosition{"l", 7}, BaseWrite: "lost", AtBase: &ListBaseRead{LogID: "l", Number: 7, First: 1, Leader: true, NothingForTenMinutes: true}}
 	first := ReconcileList(f)
 	if first.Status != "take_over" || first.BaseLost || !first.Gap || first.GapSince != 800000000 || first.OpenStart || first.Entry == nil {
 		t.Fatalf("identity adoption also reported its unjudged base: %+v", first)

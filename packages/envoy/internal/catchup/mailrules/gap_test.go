@@ -634,7 +634,7 @@ func TestOneWriteOfMoreLossesThanTheBoundKeepsEachOneToldAndHidesNoneAboveThePla
 	}
 }
 
-func TestRecoveredBasesUseTheTailTimeOrAnOpenStart(t *testing.T) {
+func TestALostRecoveredBaseAlwaysHasAnOpenStart(t *testing.T) {
 	entry := ListEntry{LogID: "now", Number: 8, WriteID: "new", Kind: "list"}
 	for _, old := range []string{"previous", "older"} {
 		for _, first := range []uint64{1, 4} {
@@ -644,7 +644,7 @@ func TestRecoveredBasesUseTheTailTimeOrAnOpenStart(t *testing.T) {
 			if old == "older" {
 				wantSince = 640800000
 			}
-			if got.Status != "changed" || got.BaseLost != lost || got.Gap != lost || got.OpenStart != (lost && old == "older") || lost && got.GapSince != wantSince {
+			if got.Status != "changed" || got.BaseLost != lost || got.Gap != lost || got.OpenStart != lost || lost && got.GapSince != wantSince {
 				t.Fatalf("%s first=%d: %+v", old, first, got)
 			}
 		}

@@ -21,5 +21,5 @@
 +		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
 +	}
  	if log {
- 		previous, _, named := r.Log.Previous()
- 		finds = append(finds, *r.lost(c.start(named && previous == old.LogID, r.Log)))
+ 		previous, through, named := r.Log.Previous()
+ 		since, open := c.start(named && previous == old.LogID, r.Log)

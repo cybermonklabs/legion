@@ -187,8 +187,9 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 		finds = append(finds, *r.lost(c.start(known, r.Mailboxes)))
 	}
 	if log {
-		previous, _, named := r.Log.Previous()
-		finds = append(finds, *r.lost(c.start(named && previous == old.LogID, r.Log)))
+		previous, through, named := r.Log.Previous()
+		since, open := c.start(named && previous == old.LogID, r.Log)
+		finds = append(finds, *r.lost(since, open || mailrules.LostNewest(r.Newest, previous, through)))
 	}
 	if records || fanout {
 		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
