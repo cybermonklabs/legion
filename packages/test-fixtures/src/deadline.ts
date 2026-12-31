@@ -155,6 +155,7 @@ class Alarm {
   }
 
   move(at: number, source: string): void {
+    if (at > this.at) return;
     this.at = at;
     this.reason = source;
     this.wait();
