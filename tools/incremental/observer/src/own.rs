@@ -16,6 +16,7 @@
 use crate::Got;
 use crate::answer::{self, Stamp};
 use crate::doings::Doings;
+use crate::fast::{Map, Set};
 use crate::mem;
 use crate::name::{How, Names, Place, Swapped, There, Turn};
 use crate::races::{BELOW, CONTENT, ENTRY, RIGHTS, Races};
@@ -23,7 +24,7 @@ use crate::span::{By, FILE, LINK, SHARED, right};
 use crate::world::Call;
 use libc::*;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -74,29 +75,29 @@ pub enum Owner {
 #[derive(Default)]
 pub struct Owned {
     names: Names,
-    made: HashMap<Vec<u8>, Made>,
+    made: Map<Vec<u8>, Made>,
     /// Those of them that are symbolic links.
-    links: HashSet<Vec<u8>>,
+    links: Set<Vec<u8>>,
     /// The directories that one span made and in which another one made something or took something away.
-    mixed: HashSet<Vec<u8>>,
+    mixed: Set<Vec<u8>>,
     /// All who wrote to a file since it is there, the last one at the end. One of them can have it open still and write once
     /// more, which nobody sees. Also by its number, where it has more names ([`number`]).
-    written: HashMap<Vec<u8>, Vec<Doer>>,
+    written: Map<Vec<u8>, Vec<Doer>>,
     /// Whether any file is there by its number.
     has_numbers: bool,
     /// Which span said last who may do what at a path, with the stamp from before.
-    rights: HashMap<Vec<u8>, (usize, Stamp)>,
-    taken: HashMap<Vec<u8>, Doer>,
+    rights: Map<Vec<u8>, (usize, Stamp)>,
+    taken: Map<Vec<u8>, Doer>,
     /// The stamp of each of them from before. The kernel can have refused to take it away.
-    went: HashMap<Vec<u8>, Stamp>,
+    went: Map<Vec<u8>, Stamp>,
     /// Each place that the work changed, also by the number of a file, and for its rights ([`rights_of`]).
-    changed: HashSet<Vec<u8>>,
+    changed: Set<Vec<u8>>,
     /// A clock of its own, which goes on at each listing and at each name that comes or goes.
     clock: usize,
     /// When a name came or went by the work, by which span, and whether it was there until then.
-    turns: HashMap<Vec<u8>, Vec<(usize, usize, bool)>>,
+    turns: Map<Vec<u8>, Vec<(usize, usize, bool)>>,
     /// The directories that a stranger moved for a while, and how many units had begun or ended when that was seen.
-    were_away: HashMap<Vec<u8>, usize>,
+    were_away: Map<Vec<u8>, usize>,
     /// The same changes for the units that ran beside each other.
     pub races: Races,
 }
@@ -208,7 +209,7 @@ impl Owned {
     /// Looks once more at these places, where they are directories, and at each directory on the way there.
     pub fn look_again<'a>(&mut self, places: impl Iterator<Item = &'a Place>) {
         self.names.at(self.races.now.load(Relaxed));
-        let mut dirs = HashSet::new();
+        let mut dirs = Set::default();
         for at in places.flat_map(|place| std::iter::once(&place.name).chain(&place.by)) {
             // Where one is among them, all above it are.
             ups(at).take_while(|up| dirs.insert(*up)).for_each(drop);
@@ -407,8 +408,8 @@ impl Owned {
 
     /// The names that these spans made or took away in these directories. They are no part of the question for the names
     /// there: before it made or took one away, the span asked what was there.
-    pub fn names(&self, dirs: &HashSet<&[u8]>, is_own: &dyn Fn(usize) -> bool) -> HashMap<Vec<u8>, Vec<Vec<u8>>> {
-        let mut own: HashMap<Vec<u8>, Vec<Vec<u8>>> = HashMap::new();
+    pub fn names(&self, dirs: &Set<&[u8]>, is_own: &dyn Fn(usize) -> bool) -> Map<Vec<u8>, Vec<Vec<u8>>> {
+        let mut own: Map<Vec<u8>, Vec<Vec<u8>>> = Map::default();
         if dirs.is_empty() {
             return own;
         }

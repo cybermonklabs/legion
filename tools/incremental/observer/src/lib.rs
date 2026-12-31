@@ -17,6 +17,7 @@ mod cache;
 mod child;
 mod doings;
 mod ends;
+mod fast;
 mod filter;
 mod guard;
 mod looks;
