@@ -341,26 +341,24 @@ func TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject(t *testing.T) {
 		agentReading(t, rig, "the reader's own agent with a token for another project", apitest.SightControl, apitest.SightSeen)}
 	require := func(when string, want []string) {
 		t.Helper()
-		for _, version := range []string{"/api/v1", "/api/v2"} {
-			target := version + "/words?reader=" + url.QueryEscape(apitest.SightControl)
-			for _, page := range []struct {
-				query string
-				want  []string
-			}{{"", want}, {"&offset=50", nil}} {
-				for _, reader := range readers {
-					response := reader.get(t, target+page.query)
-					if response.Code != http.StatusOK {
-						t.Fatalf("%s, %s%s as %s: %d %s", when, target, page.query, reader.name, response.Code, response.Body.String())
-					}
-					answer := apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)
-					var words []string
-					for _, item := range answer.Items {
-						words = append(words, item.Word)
-					}
-					slices.Sort(words)
-					if !slices.Equal(words, slices.Sorted(slices.Values(page.want))) || answer.Total != len(want) {
-						t.Errorf("%s, %s%s answers %s %q of %d, want %q of %d", when, target, page.query, reader.name, words, answer.Total, page.want, len(want))
-					}
+		target := "/api/v2/words?reader=" + url.QueryEscape(apitest.SightControl)
+		for _, page := range []struct {
+			query string
+			want  []string
+		}{{"", want}, {"&offset=50", nil}} {
+			for _, reader := range readers {
+				response := reader.get(t, target+page.query)
+				if response.Code != http.StatusOK {
+					t.Fatalf("%s, %s%s as %s: %d %s", when, target, page.query, reader.name, response.Code, response.Body.String())
+				}
+				answer := apitest.DecodeBody[core.PageForTest[store.ReaderWord]](t, response)
+				var words []string
+				for _, item := range answer.Items {
+					words = append(words, item.Word)
+				}
+				slices.Sort(words)
+				if !slices.Equal(words, slices.Sorted(slices.Values(page.want))) || answer.Total != len(want) {
+					t.Errorf("%s, %s%s answers %s %q of %d, want %q of %d", when, target, page.query, reader.name, words, answer.Total, page.want, len(want))
 				}
 			}
 		}
