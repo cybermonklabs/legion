@@ -192,7 +192,7 @@ func (r *outbox) wordsToSend(ctx context.Context, row record.OutboxRow, text str
 	if last != nil {
 		said = last.DedupeKey + "\n" + text
 	}
-	sum := sha256.Sum256([]byte(said))
+	sum := sha256.Sum256([]byte(said[:0]))
 	words := record.FirstPublish{Message: text, Payload: "null", DedupeKey: key + ":" + hex.EncodeToString(sum[:8])}
 	if len(news) > 0 {
 		words.Payload = string(news)
