@@ -7,8 +7,8 @@ import "net/http"
 // interface, so a body that a module declares would compile and be passed over. A body that has one
 // asserts it where the body is declared.
 
-// SessionAddressing is a body that names the sessions its write goes into, beyond the one that the
-// route's policy names (Policy.SessionPath). A caller whose credential proves one session is refused
+// SessionAddressing is a body that names the sessions its write goes into, beyond the session
+// path parameter declared by the route. A caller whose credential proves one session is refused
 // a write into any other (403 SESSION_SCOPE).
 type SessionAddressing interface {
 	SessionsAddressed(r *http.Request) []string
@@ -16,6 +16,8 @@ type SessionAddressing interface {
 
 // JSONBodyValidator is a body that refuses what its type alone admits, such as two members that
 // exclude each other. It is asked with the bytes of the body once they decode, before the handler.
+// It returns nil to accept the body or the server's coded refusal to reject it.
+// An arbitrary error is a server fault and answers 500.
 type JSONBodyValidator interface {
 	ValidateJSONBody(body []byte) error
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,6 +37,12 @@ import (
 const brokerBotRepo = "cybermonklabs/legion"
 
 const brokerGitHubHost = "api.github.test"
+
+type censusGrants struct{}
+
+func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant, error) {
+	return brokertokens.Grant{Profile: profile, Placeholder: "census-placeholder-" + profile}, nil
+}
 
 func brokerBoot(rig *ciphertest.AccountSessionRig, mode string) bootConfig {
 	return bootConfig{
@@ -303,27 +310,45 @@ func TestMergeBotWritingModeNeedsTheAppKey(t *testing.T) {
 
 func TestAWritingMergeBotModeRefusesToStartWithoutTheAppKey(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{mergebot.Drain("rollback-1"), mergebot.ModePrint} {
-		t.Run(mode, func(t *testing.T) {
+	_, pem := githubtest.Key(t)
+	github := githubtest.Server(t, githubtest.Spec{Handle: http.NotFound})
+	drain := mergebot.ModeDrain + ":rollback-1"
+	for _, row := range []struct {
+		name, mode string
+		env        map[string]string
+		starts     bool
+		logs       lineWant
+	}{
+		{name: drain, mode: drain,
+			logs: logLine("dispatch: start the merge bot").at("ERROR").holding("error", brokerBotRepo+" in drain mode").holding("error", "private key")},
+		{name: mergebot.ModePrint, mode: mergebot.ModePrint, starts: true, logs: logLineStarting("dispatch: merge window off")},
+		{name: "stage with the App key and no broker in the api role", mode: mergebot.ModeStage, starts: true, logs: logLine("dispatch: roles", "roles", "api"),
+			env: map[string]string{
+				"DISPATCH_ROLES": "api", "DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-api-role", "DISPATCH_APP_PEM_B64": pem, "DISPATCH_GITHUB_API_BASE": github,
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			database := storetest.Open(t)
 			_, natsURL := testnats.Start(t)
-			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
+			env := map[string]string{
 				"DISPATCH_MERGE_WINDOW_REPOS":      brokerBotRepo,
 				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
-				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mode,
+				"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + row.mode,
 				"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
-			}})
-			if mode == mergebot.ModePrint {
-				process.waitHealthy(t)
-				if !process.loggedLine(logLineStarting("dispatch: merge window off")) {
-					t.Fatalf("the print-mode process did not log the merge window off:\n%s", process.Output.String())
-				}
-				return
 			}
-			process.WaitExit(t, "its boot in drain mode with no App key")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: start the merge bot").at("ERROR").holding("error", brokerBotRepo+" in drain mode").holding("error", "private key")) {
-				t.Fatalf("the drain-mode process with no App key exited %d; want 1, naming the repository, its mode and the key:\n%s", code, process.Output.String())
+			maps.Copy(env, row.env)
+			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+			if row.starts {
+				process.waitHealthy(t)
+			} else {
+				process.WaitExit(t, "its boot in drain mode with no App key")
+				if code := process.Cmd.ProcessState.ExitCode(); code != 1 {
+					t.Fatalf("the process exited %d, want 1:\n%s", code, process.Output.String())
+				}
+			}
+			if !process.loggedLine(row.logs) {
+				t.Fatalf("the process logged no line of %s:\n%s", row.logs, process.Output.String())
 			}
 		})
 	}
@@ -337,7 +362,7 @@ func TestAStepOnServerThatRefusesItsMergeBotLeavesNoRegistryRow(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	env["DISPATCH_MERGE_WINDOW_REPOS"] = brokerBotRepo
 	env["DISPATCH_MERGE_WINDOW_WORKER_URL"] = "http://merge-window.example:8780"
-	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.Drain("rollback-1")
+	env["DISPATCH_MERGE_BOT_MODES"] = brokerBotRepo + "=" + mergebot.ModeDrain + ":rollback-1"
 	env["DISPATCH_MERGE_BOT_GROUP_SIZES"] = brokerBotRepo + "=4"
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
 	process.WaitExit(t, "its step-on boot in drain mode with no App key")
@@ -382,13 +407,13 @@ func TestAMergeWindowWithABrokerRefusesToStartWithoutItsServiceAccount(t *testin
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
 			if account != "" {
 				process.waitHealthy(t)
-				if !process.logged(`msg="dispatch: merge window on"`) || process.logged("DISPATCH_BROKER_SERVICE_ACCOUNT") {
+				if !process.loggedLine(logLine("dispatch: merge window on")) || strings.Contains(process.Output.String(), "DISPATCH_BROKER_SERVICE_ACCOUNT") {
 					t.Fatalf("control: the process with the service account did not open the merge window, or named the setting:\n%s", process.Output.String())
 				}
 				return
 			}
 			process.WaitExit(t, "its boot with a broker and no service account")
-			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(`msg="dispatch: open the session at the secrets broker"`, "DISPATCH_BROKER_SERVICE_ACCOUNT is unset") {
+			if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.loggedLine(logLine("dispatch: open the session at the secrets broker").holding("error", "DISPATCH_BROKER_SERVICE_ACCOUNT is unset")) {
 				t.Fatalf("the process with a broker and no service account exited %d; want 1, naming DISPATCH_BROKER_SERVICE_ACCOUNT:\n%s", code, process.Output.String())
 			}
 		})
@@ -672,19 +697,63 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 	// Not parallel: ciphertest.NewAccountSessionRig points the metadata host at its stand with t.Setenv.
 	rig := ciphertest.NewAccountSessionRig(t, ciphertest.AccountSessionWriterAccount)
 	rig.StopAnswering(brokerOutages["HTTP 503"])
-	var logged logtest.Buffer
 	boot, app := brokerBoot(rig, mergebot.ModeStage), brokerApp(t)
 	broker := brokerOf(t, boot)
-	ctx, stop := context.WithCancel(t.Context())
-	ended := make(chan error, 1)
-	go func() {
-		_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
-		ended <- err
-	}()
-	awaitBrokerWait(t, &logged, ended)
-	stop()
-	if err := <-ended; !errors.Is(err, context.Canceled) {
-		t.Fatalf("the stopped start = %v; want context.Canceled", err)
+	jittered := false
+	for range 2 {
+		var logged logtest.Buffer
+		ctx, stop := context.WithCancel(t.Context())
+		ended := make(chan error, 1)
+		go func() {
+			_, err := openMergeBotWriter(ctx, boot, app, []string{brokerBotRepo}, broker, slog.New(slog.NewJSONHandler(&logged, nil)))
+			ended <- err
+		}()
+		awaitBrokerWait(t, &logged, ended)
+		stop()
+		if err := <-ended; !errors.Is(err, context.Canceled) {
+			t.Fatalf("the stopped start = %v; want context.Canceled", err)
+		}
+		wait := firstBrokerWait(t, logged.String())
+		if wait <= 900*time.Millisecond || wait > time.Second {
+			t.Errorf("the first wait for the broker is %v, want 1s less a random part under a tenth", wait)
+		}
+		jittered = jittered || wait < time.Second
+	}
+	if !jittered {
+		t.Error("no start's first wait for the broker has a random part")
+	}
+}
+
+func firstBrokerWait(t *testing.T, logged string) time.Duration {
+	t.Helper()
+	for line := range strings.Lines(logged) {
+		var said struct {
+			Message string        `json:"msg"`
+			RetryIn time.Duration `json:"retry_in"`
+		}
+		if err := json.Unmarshal([]byte(line), &said); err != nil {
+			t.Fatalf("read the log line %q: %v", line, err)
+		}
+		if said.Message == brokerWaitLine {
+			return said.RetryIn
+		}
+	}
+	t.Fatalf("the log names no wait for the broker: %s", logged)
+	return 0
+}
+
+func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {
+	t.Parallel()
+	want := []time.Duration{
+		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
+	}
+	backoff := brokerWait
+	var got []time.Duration
+	for range want {
+		got = append(got, backoff.Next())
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("a start waits %v for a broker that does not answer, want %v", got, want)
 	}
 }
 

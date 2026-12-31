@@ -1130,8 +1130,8 @@ type Config struct {
 	EnvoyWakeTokenFile string
 	// BROKER_ENVOY_WAKE_NATS_URLS: comma-separated NATS URLs of the hub that the wake lane is
 	// published on, for a broker whose NATS auth service is off or answers another hub. It turns
-	// that service neither on nor off. A URL that carries user info, a query or a fragment refuses
-	// the start. Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
+	// that service neither on nor off. An entry is refused at start as one of BROKER_NATS_URLS is.
+	// Unset, the lane uses BROKER_NATS_URLS. Needs BROKER_ENVOY_WAKE_TOKEN_FILE.
 	EnvoyWakeURLs []string
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
@@ -1167,7 +1167,7 @@ type Config struct {
 	// entries by its list, never with its text.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
-	// listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
+	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
 	// id and requires *, receiving the standalone webhook receiver's grant; webhook-listener is the
 	// listener that receives GitHub's webhook, the one listener whose grant publishes GitHub's lane;
@@ -1207,9 +1207,25 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
+	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
+	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
+	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
+	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service, the role service, which takes each role send and hands it to a listener or
+	// webhook-listener entry of scope * (natsgrant.RoleService, natsgrant.RolePassListener): it
+	// takes no machine id, requires * and uses the CONNECT user role-service
+	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
+	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
+	// and asks who holds one under its machine id (natsgrant.RoleDispatch), which two accounts of
+	// one Dispatch may both name. Each listener entry calls the role service under its machine id
+	// and the projects of its entry (natsgrant.RoleListener);
+	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
+	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
+	// its account may also hold the entry of the role service's other sign-in;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
@@ -1219,9 +1235,11 @@ type Config struct {
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
 	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
 	// while the writer hold is held;
-	// session-move, the tool that moves a session's mail to its other path, which calls
-	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
-	// and requires *, and has no grant, so the hub refuses its connection;
+	// session-move, the tool that moves a session's mail to its other path, which also calls
+	// /v1/nats/sessions with its platform token as the operator does, and whose grant writes the
+	// records of moves, reads the stores that a move is decided on and subscribes its own inbox
+	// (natsgrant.SessionMove): its entry takes no machine id and requires *, and what runs under its
+	// account can write any session's record, so only an administrator may be able to start it;
 	// operator, the deployment's one operator identity, whose grant is the writer hold's phase's
 	// and whose token alone writes the hold through /v1/nats-hold; or probe, the hold's one probe;
 	// * for the kind's whole grant, - for the projects the account's exchange entry lists, which

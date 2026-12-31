@@ -128,11 +128,10 @@ func factsAt(population *Population, wanted map[string]bool) map[string]IssueFac
 	return facts
 }
 
-// window is what the Legion evals answer of a population's window in one cut, built the way a
-// later slice of cybermonklabs/legion#3976 builds its stored day rows and folds them: the facts of
-// every issue that finished in the window (factsAt's entries that closed in [From, To)) and every
-// filing the population read (ProjectFilings), turned into each eval's day parts by the issue's
-// close day and the filing's day, and folded in the cut. finished and filed are the issues and
+// window is what the folds of day_folds_test.go answer of a population's window in one cut: the
+// facts of every issue that finished in the window (factsAt's entries that closed in [From, To))
+// and every filing the population read (ProjectFilings), turned into day parts by the issue's close
+// day and the filing's day, and folded in the cut. finished and filed are the issues and
 // the filings the cut keeps, in the population's order.
 type window struct {
 	cut      Scope
@@ -175,8 +174,7 @@ func windowOf(population *Population, cut Scope) window {
 	}
 	slices.SortFunc(days, func(a, b time.Time) int { return a.Compare(b) })
 	for _, day := range days {
-		// Five of the evals have input on a day with a closed issue, and legion-splitting on a
-		// day with a closed issue or a filing.
+		// Splitting alone has input on a day with a filing and no closed issue.
 		if finished := closedOn[day]; len(finished) > 0 {
 			w.workTimeParts = append(w.workTimeParts, WorkTimeDay(day, finished)...)
 			w.phaseTimeParts = append(w.phaseTimeParts, PhaseTimeDay(day, finished)...)

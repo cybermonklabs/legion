@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util";
-import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
+import { wholeNumber } from "./lib/dispatch-log-line";
+import { wholeRequestLine } from "./lib/dispatch-request-line";
 import {
   architectSessions,
   type Capture,
@@ -627,7 +628,7 @@ function childReleaseTransition(capture: Capture) {
   const { session, response } = capture.read<{ session: string; response: string }>(
     "transition/child-release-refusal.json"
   );
-  const request = typeof response === "string" ? dispatchRequestLine(response) : undefined;
+  const request = typeof response === "string" ? wholeRequestLine(response) : undefined;
   const [entry, ...others] = operationReceipts(capture, "transition");
   requireEvidence(
     entry &&
@@ -641,7 +642,7 @@ function childReleaseTransition(capture: Capture) {
       request.route === "/api/v1/issues/{key}" &&
       request.path === `/api/v1/issues/${adopted}` &&
       request.caller === session &&
-      requestNumber(request.status) === 403 &&
+      wholeNumber(request.status) === 403 &&
       request.credential === "shared-token",
     "no shared-token 403 records the taking architect's direct child status write"
   );
@@ -691,7 +692,7 @@ function openBeforeVerification(capture: Capture): void {
   );
 }
 
-function repositoryUnreadable(capture: Capture): string {
+function noGitHubReader(capture: Capture): string {
   const { adopted } = capture.run;
   openBeforeVerification(capture);
   const state = daemonIssues(capture, "end")[adopted];
@@ -739,11 +740,10 @@ function repositoryUnreadable(capture: Capture): string {
   requireEvidence(
     unread.startsWith(
       `the read has a check whose basis does not count for recorded merge commit ${merge}.`
-    ) &&
-      checkIds.every((check) => unread.split("\n").includes(`- ${check}: repository_unreadable`)),
+    ) && checkIds.every((check) => unread.split("\n").includes(`- ${check}: no_github_reader`)),
     `${adopted} does not wait on repository reads for its fixture checks at ${merge}`
   );
-  return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports repository_unreadable, so neither issue can close here`;
+  return `${adopted} merged at ${merge} with ${checkIds.length} tester pass(es); Dispatch reports no_github_reader, so neither issue can close here`;
 }
 
 function observedRefusal(check: () => unknown, expected: string): string {
@@ -921,7 +921,7 @@ function checksFor(
     ...(operation === "subset"
       ? [["source-open", (capture: Capture) => sourceOpen(capture, false)] as const]
       : []),
-    ["repository-unreadable", repositoryUnreadable],
+    ["no-github-reader", noGitHubReader],
   ];
 }
 
