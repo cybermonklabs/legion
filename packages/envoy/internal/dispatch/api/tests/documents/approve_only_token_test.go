@@ -149,7 +149,7 @@ func TestEveryRowTheApproveListDoesNotNameRefusesAnApproveOnlyTokenBeforeItsHand
 
 func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{})
+	rig := testserver.NewApproveOnlyRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	const room = "/ws/doc/00000000-0000-0000-0000-000000000001"
 	const readOnly = "a-read-only-token"
 	rig.Broker.Says(readOnly, apitest.ReadOnlyToken(rig.Caller.Jkt))
