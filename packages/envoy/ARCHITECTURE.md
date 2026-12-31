@@ -990,6 +990,7 @@ The three share one module, which pins their dependency versions, and one image;
   A takeover of the issue's claim from one session to another moves its check-ins to the new session (`checkins.Reassign`), and a reopen starts a new interval for each active one (`checkins.RestartOnReopen`).
   Two clocks judge a check-in.
   The check-in clock (`Server.CheckInClock`) decides due times, marks and the `now` an answer gives, and a testhooks build moves it by an offset (`checkins.OffsetClock`, `POST /api/v1/check-ins/_test/clock`).
+  That offset lives in one Dispatch process, so a test stack that moves it runs one API process.
   The database's clock orders a reminder against the posts of the thread: a reminder's `inserted_at` and a comment's `created_at` both come from `clock_timestamp()`, so a silence never depends on the check-in clock.
 
 ### The NATS account layout

@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Test hook: set Dispatch's check-in clock to the server's clock plus offset_seconds, so a due time comes without a wait.",
+    "description": "Test hook: set Dispatch's check-in clock to the server's clock plus offset_seconds, so a due time comes without a wait. The offset lives in the Dispatch process that answers, so a stack of more than one API process moves the clock of only that one.",
     "operationId": "postApiV2TestCheckInsClock",
     "parameters": [
       {
