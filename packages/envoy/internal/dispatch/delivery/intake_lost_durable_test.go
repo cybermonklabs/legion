@@ -146,6 +146,17 @@ func loseDurableOutsideATakeOver(t *testing.T, fenced bool) {
 	}
 }
 
+func awaitDeliveryConsumerLeaseReleased(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	testwait.Until(t, "PostgreSQL to release the closed session's consumer lease", func() (bool, bool) {
+		held, err := duty.LeaseHeld(ctx, pool, consumerLease(consumernames.DispatchDeliveryDurable))
+		if err != nil {
+			t.Fatalf("read the consumer lease: %v", err)
+		}
+		return held, !held
+	})
+}
+
 func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.T) {
 	t.Parallel()
 	const (
@@ -225,6 +236,7 @@ func TestAStartWhoseRecordGotNoAnswerOutlivesALateDeleteOfTheDurable(t *testing.
 			}) {
 				t.Fatalf("control: the intake did not say at ERROR %q, so the write whose answer was lost did not end its try: %v", row.failed, logs())
 			}
+			awaitDeliveryConsumerLeaseReleased(t, ctx, pool)
 
 			if row.stops {
 				stop()
@@ -385,6 +397,9 @@ func TestAFoundDurablesPriorFloorOwesACompleteReadBeforeItsTokenWrite(t *testing
 				fault.Arm(commitfaulttest.Unsent, "update duty_holds set token = ")
 			}
 			holder.takeOver(ctx)
+			if row.fails {
+				awaitDeliveryConsumerLeaseReleased(t, ctx, pool)
+			}
 			token, _, err = duty.HoldToken(ctx, pool, holdName)
 			wantStored := uint64(11)
 			if row.fails {

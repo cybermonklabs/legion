@@ -816,10 +816,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // time, and the hold's renewal goroutine renews it beside them, so a renewal never waits behind a
 // batch: that is two more callers (textversions.LeaseCallers).
 //
-// LeasePoolSize is exactly those callers: the headroom is zero. A renewal that waited
-// for a connection behind a compaction pass, which holds its lease for minutes, would see its hold
-// reported lost at the loss deadline and the durable's delivery stop, so the next caller added
-// here - a leased loop, or another hold - takes a connection of its own in this count. They
+// LeasePoolSize is the number of declared callers. The two take-over intakes still reserve
+// three callers each, even though each take-over now uses one connection beside its renewal.
+// A renewal that waited for a connection behind a compaction pass, which holds its lease for
+// minutes, would see its hold reported lost at the loss deadline and the durable's delivery stop.
+// Each leased loop or hold needs a reservation in this count. They
 // cannot come from the shared pool: a lease is held for the whole pass, which is minutes for the
 // compaction, and the shared pool's sharedPoolSize connections are what every request reads
 // through. The document compaction holds only its lease here: each document it compacts reads and
