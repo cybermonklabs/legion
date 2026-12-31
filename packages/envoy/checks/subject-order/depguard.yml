@@ -1428,6 +1428,7 @@ linters:
             - "!**/internal/dispatch/api/core/*.go"
             - "!**/internal/dispatch/api/github/*.go"
             - "!**/internal/dispatch/api/apitest/*.go"
+            - "!**/internal/dispatch/api/apitest/lossdispatch/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/apptest/*.go"
             - "!**/internal/dispatch/asof/*.go"
