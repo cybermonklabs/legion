@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-libr
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { onFakeClock } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -27,6 +28,8 @@ import {
   inboxDismissBody,
   useInboxDismiss,
 } from "./useInboxDismiss";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

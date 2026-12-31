@@ -9,6 +9,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName } from "../../__tests__/held-press";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -42,6 +43,8 @@ import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
 import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import { Publisher, publishedNames } from "./projection-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 const KEY = "CORE-1";
 const REFERENCE = `dispatch://${KEY}/spec#b-d1`;

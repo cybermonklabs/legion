@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, signedInClient } from "../../__tests__/reloaded-write";
 import { answerArtifactReviews, answerAskAnswers } from "../../__tests__/send-answers";
@@ -38,6 +39,8 @@ import {
   shortRow,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

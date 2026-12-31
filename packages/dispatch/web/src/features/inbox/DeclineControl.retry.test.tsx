@@ -4,6 +4,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskDeclines } from "../../__tests__/send-answers";
@@ -26,6 +27,8 @@ import {
   rowIds,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

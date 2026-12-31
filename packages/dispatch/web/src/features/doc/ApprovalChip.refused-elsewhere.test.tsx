@@ -4,6 +4,7 @@ import { render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
@@ -22,6 +23,8 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { ApprovalChip } from "./ApprovalChip";
 import { resetFormRefusals } from "./form-refusals";
+
+pressEachControlAtItsOwnPlace();
 
 const awaiting: Artifact = {
   approval: { carries_version: null, latest_version: 3, state: "awaiting" },

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { FINAL_REFUSALS } from "../../__tests__/final-refusals";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
@@ -31,6 +32,8 @@ import { ApprovalRequestReview, approvalSubject } from "./ApprovalRequestReview"
 import { answerAskInput } from "./answer-ask";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
+
+pressEachControlAtItsOwnPlace();
 
 const S2_APPROVAL =
   "Still sending — Dispatch has not confirmed it yet. It keeps trying, and the approval is recorded once.";

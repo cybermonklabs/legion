@@ -8,6 +8,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { pressHeld, pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -40,6 +41,8 @@ import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
 import { askCommentRequest } from "./ask-comment";
 import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

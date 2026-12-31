@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey, refusedNamingNoKey } from "../../__tests__/refused-before-key";
 import {
   keptBeforeReload,
@@ -27,6 +28,8 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { issueAsk } from "./inbox-fixture";
 import { useAskHandOn } from "./useAskHandOn";
+
+pressEachControlAtItsOwnPlace();
 
 function waitingOn(rows: readonly InboxRow[] | undefined): (string | undefined)[] | undefined {
   return rows?.map((row) => row.waiting_on_person);
