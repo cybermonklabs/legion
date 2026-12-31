@@ -42,6 +42,59 @@ func clusteredBucketInputs() map[string]property.Value {
 	return in
 }
 
+func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		args    func() *gcp.ClusteredNatsHubArgs
+		refusal []string
+	}{
+		{"held render", func() *gcp.ClusteredNatsHubArgs {
+			args := heldRenderArgs()
+			args.HeldRender = true
+			return args
+		}, []string{"heldRender"}},
+		{"operator-made streams with a callout", func() *gcp.ClusteredNatsHubArgs {
+			args := clusteredArgs()
+			args.Users = append(args.Users, authServiceUser())
+			args.AuthCallout, args.StreamsOperatorMade = authCallout(), pulumi.BoolRef(true)
+			return args
+		}, []string{"streamsOperatorMade", "authCallout"}},
+		{"operator-made streams without a callout", func() *gcp.ClusteredNatsHubArgs {
+			args := clusteredArgs()
+			args.StreamsOperatorMade = pulumi.BoolRef(true)
+			return args
+		}, nil},
+		{"callout with automatic stream creation", func() *gcp.ClusteredNatsHubArgs {
+			args := clusteredArgs()
+			args.Users = append(args.Users, authServiceUser())
+			args.AuthCallout = authCallout()
+			return args
+		}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := row.args()
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			require.NoError(t, err, "the operating mode is valid by itself")
+			args.BucketProvisioning = &gcp.BucketProvisioningArgs{
+				SeedSecretName: pulumi.String("bucket-operator"),
+				SeedSecretKey:  "nats-seed",
+			}
+			_, err = gcp.ResolveClusteredNatsHub(args)
+			if len(row.refusal) == 0 {
+				require.NoError(t, err)
+				return
+			}
+			var input *core.InputError
+			require.ErrorAs(t, err, &input)
+			require.Equal(t, "bucketProvisioning", input.Input)
+			for _, field := range row.refusal {
+				require.ErrorContains(t, err, field)
+			}
+		})
+	}
+}
+
 func TestClusteredHubConstructWaitsForCopiedBuckets(t *testing.T) {
 	t.Parallel()
 	m, resp, err := constructClustered(t, clusteredBucketInputs(), false)

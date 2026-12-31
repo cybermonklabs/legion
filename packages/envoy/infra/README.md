@@ -65,11 +65,13 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
-This static bucket grant is for hubs without `privateProjects`.
+Omit `bucketProvisioning` during `heldRender` and when both `streamsOperatorMade` and `authCallout` are enabled. These modes remove permissions the Job needs.
+The static bucket grant is for hubs without `privateProjects`.
 For a private-project hub, follow the [operator procedure for a first deployment](docs/buckets.md#first-deployment-replacement-and-restore) before starting the listener.
 Include the Dispatch namespace in the hub's `clientNamespaces`.
 If the stack creates the Secret, make the hub depend on it.
 The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.
+On an existing hub, the Job can retry for up to ten minutes while the running servers reload the operator's grant.
 For in-cluster Dispatch, set `natsInCluster: true` and use the hub's `serviceUrl` as `natsUrl`.
 Pass the hub component in Dispatch's Pulumi `dependsOn` option so the bucket Job and listener finish starting first.
 Set `natsReplicas: 3` and give each listener and Dispatch its own credential.

@@ -506,7 +506,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.listener, listener, err = newClusteredHubListenerSettings(args, listenerArgs, listenerPath, s); err != nil {
 		return clusteredHubSettings{}, err
 	}
-	if err := validateBucketProvisioning(args.BucketProvisioning, s.listener); err != nil {
+	if err := validateBucketProvisioning(args, s.listener); err != nil {
 		return clusteredHubSettings{}, err
 	}
 	s.bucketProvisioning = args.BucketProvisioning

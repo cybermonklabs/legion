@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"math"
 	"time"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
@@ -22,12 +23,19 @@ func (b *BucketProvisioningArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "BucketProvisioning")
 }
 
-func validateBucketProvisioning(args *BucketProvisioningArgs, listener *clusteredHubListener) error {
+func validateBucketProvisioning(hub *ClusteredNatsHubArgs, listener *clusteredHubListener) error {
+	args := hub.BucketProvisioning
 	if args == nil {
 		return nil
 	}
 	if listener == nil {
 		return core.InputErrorf("bucketProvisioning", "bucketProvisioning requires the clustered hub's listener and its Envoy image")
+	}
+	if hub.HeldRender {
+		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with heldRender, which removes the bucket operator's JetStream access")
+	}
+	if hub.AuthCallout != nil && hub.StreamsOperatorMade != nil && *hub.StreamsOperatorMade {
+		return core.InputErrorf("bucketProvisioning", "bucketProvisioning cannot be used with streamsOperatorMade and authCallout together, which remove the bucket operator's stream creation grants")
 	}
 	if args.SeedSecretName == nil {
 		return core.InputErrorf("bucketProvisioning.seedSecretName", "bucketProvisioning.seedSecretName is required")
@@ -95,7 +103,7 @@ func newClusteredHubBucketJob(ctx *pulumi.Context, s clusteredHubSettings, opts 
 			Annotations: pulumi.StringMap{"pulumi.com/replaceUnready": pulumi.String("true")},
 		},
 		Spec: &batchv1.JobSpecArgs{
-			BackoffLimit:          pulumi.Int(2),
+			BackoffLimit:          pulumi.Int(math.MaxInt32),
 			ActiveDeadlineSeconds: pulumi.Int(int(core.BucketProvisioningTimeout / time.Second)),
 			Template: corev1.PodTemplateSpecArgs{
 				Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(clusteredHubBucketSelector(s.name))},
