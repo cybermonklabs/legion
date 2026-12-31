@@ -158,7 +158,6 @@ go_library(
         "tables_help.go",
         "tokens.go",
         "util.go",
-        "vmsample.go",
         "wholeread.go",
         "xactsampler.go",
     ],
@@ -168,7 +167,6 @@ go_library(
         "proposals-64796913-byid.tsv",
         "refs-sample-2026-10-27.json",
         "routes-2026-10-26-1719Z.txt",
-        "vm/sample.sh",
         "open-docs-2026-11-30.json",
         "testdata/rosterfront/sessions.json",
     ],
@@ -991,26 +989,6 @@ go_test(
     size = "small",
     srcs = ["xactsampler_test.go"],
     embed = [":loadtest_lib"],
-)
-
-# If this test fails because it is brittle, delete it.
-# keep
-tool_harness_test(
-    name = "vm_test",
-    size = "small",
-    src = "vm/vm.test.sh",
-    data = glob(
-        ["vm/**"],
-        exclude = ["vm/*.test.sh"],
-    ) + glob(["routes-*.txt"]) + [
-        "parser-flags.sh",
-        ":common_scripts",
-    ],
-    deadline = 60,
-    parts = "--parts",
-    shard_count = 4,
-    tags = ["x86_64"],
-    tools = ["tar"],
 )
 
 # keep

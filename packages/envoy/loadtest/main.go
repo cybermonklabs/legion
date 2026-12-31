@@ -276,15 +276,6 @@ func init() {
 			run: runCgroupMerge,
 		},
 		{
-			name:     "vm-sample",
-			synopsis: "-out <cgroup.jsonl> -vm <user@host:role[=cgroup dir][,role...]>... [-ssh ssh] [-interval 5s] [-until 0]",
-			description: "sample the VMs' containers and the VMs themselves over ssh (vm/sample.sh) into\n" +
-				"a cgroup.jsonl, the file cgroup-merge reads",
-			detail: "Holds one ssh per VM running vm/sample.sh and appends every reading as a cgroup.jsonl line,\n" +
-				"the file loadgen cgroup-merge reads. It stops on SIGINT or SIGTERM, and at -until.",
-			run: runVMSample,
-		},
-		{
 			name:     "cloudsql-cpu",
 			synopsis: "-step <step dir> -project <project> -instance <name> [-out <file>] [-vcpus 16]",
 			description: "a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes\n" +
