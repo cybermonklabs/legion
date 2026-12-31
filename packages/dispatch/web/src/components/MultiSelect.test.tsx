@@ -2046,7 +2046,6 @@ test("a held key picks once, and neither the control nor the page hears its repe
   const onPage = ({ key }: KeyboardEvent) => heard.push(key);
   const repeats = (key: string) => {
     for (let at = 0; at < 4; at += 1) {
-      // user-event does not mark the repeats of a held key, so they are fired.
       fireEvent.keyDown(document.activeElement as Element, { key, repeat: true });
     }
   };
