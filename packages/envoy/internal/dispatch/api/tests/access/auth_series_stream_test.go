@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -303,11 +304,11 @@ func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 		}
 		frames := apitest.QuotingFrames("comment", comment.ID, phrase)
 		for _, frame := range frames[:2] {
-			if _, err := api.AppendGoingEventForTest(t.Context(), database.Pool, run.ID, frame); err != nil {
+			if _, err := going.AppendGoingEventForTest(t.Context(), database.Pool, run.ID, frame); err != nil {
 				t.Fatalf("append %s: %v", frame.Name, err)
 			}
 		}
-		if _, err := api.EndGoingRunForTest(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
+		if _, err := going.EndGoingRunForTest(t.Context(), database.Pool, run.ID, frames[2]); err != nil {
 			t.Fatalf("end the run: %v", err)
 		}
 		before := testserver.AuthCounts(t, registry)
