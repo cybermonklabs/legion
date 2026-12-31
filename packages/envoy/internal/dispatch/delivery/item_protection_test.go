@@ -615,7 +615,7 @@ func TestAStoredReadWithACutListKeepsTheNewKeysOfTheTitleAndTheBody(t *testing.T
 			t.Parallel()
 			rig := newItemProtectionRig(t)
 			fake := newFakeGitHub(t)
-			pull, cut := firstSourcePull{title: "Work", branch: "work", commits: []string{"feat: work"}}, false
+			pull, cut := firstSourcePull{title: "Work", branch: strings.ToLower(rig.own) + "-work", commits: []string{"feat: work"}}, false
 			fake.handle("GET /repos/acme/gadgets/pulls/895", func(w http.ResponseWriter, _ *http.Request) {
 				payload := firstSourcePullJSON(number, pull)
 				if cut {
@@ -643,6 +643,10 @@ func TestAStoredReadWithACutListKeepsTheNewKeysOfTheTitleAndTheBody(t *testing.T
 			pull.commits = slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit)
 			if !hides(2 * time.Hour) {
 				t.Errorf("once %s names %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
+			}
+			var credited string
+			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&credited); err != nil || credited != rig.own {
+				t.Errorf("the pull request is credited to %q, %v; want %s, whose key its branch names", credited, err, rig.own)
 			}
 			if use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
 				t.Errorf("a reader without HIDE sees it: %+v", use)
