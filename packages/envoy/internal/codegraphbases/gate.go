@@ -214,11 +214,11 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 	asOf := time.Now()
 	for _, repo := range slices.Sorted(maps.Keys(sources)) {
 		source := sources[repo]
-		withdrawals, err := store.ReadWithdrawals(ctx, buckets, repo, source.repositoryID, registration.Hash)
+		indexes, err := store.ReadRepositoryIndexes(ctx, buckets, repo, source.repositoryID, registration.Hash)
 		if err != nil {
-			failures = append(failures, fmt.Errorf("%s: read withdrawals: %w", repo, err))
+			failures = append(failures, fmt.Errorf("%s: read indexes: %w", repo, err))
 		}
-		for _, reason := range withdrawals.Unread {
+		for _, reason := range indexes.Withdrawals.Unread {
 			failures = append(failures, errors.New(reason))
 		}
 		for _, region := range regions {
@@ -230,7 +230,7 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 				err = fmt.Errorf("source lists disagree about the repository ID or default branch at revision %d", source.revision)
 			}
 			if err == nil {
-				entry, duration, err = readyBase(ctx, store, bucket, repo, source, registration, client, asOf, withdrawals)
+				entry, duration, err = readyBase(ctx, store, bucket, repo, source, registration, client, asOf, indexes)
 			}
 			if err != nil {
 				failures = append(failures, fmt.Errorf("%s in %s: %w", repo, bucket, err))
@@ -246,15 +246,15 @@ func Ready(ctx context.Context, store Store, buckets BucketPair, image ImageIden
 	return errors.Join(failures...)
 }
 
-func readyBase(ctx context.Context, store Store, bucket, repo string, source readySource, registration engineRegistration, client *lag.Client, asOf time.Time, withdrawals Withdrawals) (Entry, time.Duration, error) {
-	index, err := store.readReportingIndex(ctx, bucket, repo, source.repositoryID, registration.Hash)
+func readyBase(ctx context.Context, store Store, bucket, repo string, source readySource, registration engineRegistration, client *lag.Client, asOf time.Time, indexes RepositoryIndexes) (Entry, time.Duration, error) {
+	index, err := indexes.usableIndex(bucket, repo, source.repositoryID)
 	if err != nil {
 		return Entry{}, 0, err
 	}
 	if err := registration.checkIndex(index.Engine); err != nil {
 		return Entry{}, 0, err
 	}
-	entry, err := store.newestUsable(ctx, bucket, repo, source.repositoryID, index, withdrawals)
+	entry, err := store.newestUsable(ctx, bucket, repo, source.repositoryID, index, indexes.Withdrawals)
 	if err != nil {
 		return Entry{}, 0, err
 	}
@@ -276,55 +276,111 @@ type Withdrawals struct {
 	Unread []string
 }
 
-// ReadWithdrawals reads the repository's index in every bucket, as prepare's selection
-// does, and keeps each withdrawal that parsed, also from an index read only partly.
-func (s Store) ReadWithdrawals(ctx context.Context, buckets BucketPair, repo string, repositoryID int64, hash string) (Withdrawals, error) {
+// Withdrawn reports whether a parsed withdrawal in any index read lists the generation.
+func (w Withdrawals) Withdrawn(generation string) bool {
+	return len(w.listed[generation]) != 0
+}
+
+// ListedBy returns the sorted gs:// names of the index objects whose parsed
+// withdrawals list the generation.
+func (w Withdrawals) ListedBy(generation string) []string {
+	by := slices.Clone(w.listed[generation])
+	slices.Sort(by)
+	return by
+}
+
+// BucketIndexRead is one consumer read of a bucket's index. Index holds the entries
+// and withdrawals that parsed, Complete reports that no listed entry was skipped, and
+// Err is the read failure. ErrIndexPartial matches Err when the read failed after the
+// object answered; the withdrawals that parsed then still count.
+type BucketIndexRead struct {
+	Index    Index
+	Complete bool
+	Err      error
+	skipped  error
+}
+
+// RepositoryIndexes is one consumer read of a repository's index in each bucket,
+// keyed by bucket name, and the withdrawal set that those reads give.
+type RepositoryIndexes struct {
+	Buckets     map[string]BucketIndexRead
+	Withdrawals Withdrawals
+}
+
+// ReadRepositoryIndexes reads the repository's index once in each bucket, as prepare's
+// selection does, and keeps each withdrawal that parsed, also from an index read only
+// partly. The withdrawals and the entries of each index come from the same read.
+func (s Store) ReadRepositoryIndexes(ctx context.Context, buckets BucketPair, repo string, repositoryID int64, hash string) (RepositoryIndexes, error) {
 	name, err := IndexObjectName(repo, repositoryID, hash)
 	if err != nil {
-		return Withdrawals{}, err
+		return RepositoryIndexes{}, err
 	}
-	withdrawals := Withdrawals{listed: make(map[string][]string)}
+	indexes := RepositoryIndexes{
+		Buckets:     make(map[string]BucketIndexRead, len(buckets)),
+		Withdrawals: Withdrawals{listed: make(map[string][]string)},
+	}
 	for _, region := range buckets.Regions() {
 		bucket := buckets[region]
-		reason := indexPartialReason{bucket: bucket, object: name}
-		index, complete, err := s.readCandidateIndex(ctx, bucket, repo, repositoryID, hash)
+		if _, read := indexes.Buckets[bucket]; read {
+			continue
+		}
+		read, err := s.readIndexEntries(ctx, bucket, repo, repositoryID, hash, indexConsumer, "")
+		indexes.Buckets[bucket] = BucketIndexRead{Index: read.index, Complete: read.complete, Err: err, skipped: read.skipped}
+		object := "gs://" + bucket + "/" + name
 		switch {
-		case errors.Is(err, ErrIndexPartial) || err == nil && !complete:
-			withdrawals.Unread = append(withdrawals.Unread, reason.typed())
+		case errors.Is(err, ErrIndexPartial) || err == nil && !read.complete:
+			reason := indexPartialReason{bucket: bucket, object: name}
+			indexes.Withdrawals.Unread = append(indexes.Withdrawals.Unread, reason.typed())
 		case errors.Is(err, storage.ErrObjectNotExist):
 			continue
 		case err != nil:
-			withdrawals.Unread = append(withdrawals.Unread, "index-unreadable: gs://"+bucket+"/"+name)
+			indexes.Withdrawals.Unread = append(indexes.Withdrawals.Unread, "index-unreadable: "+object)
 			continue
 		}
 		listed := make(map[string]bool)
-		addIndexWithdrawals(listed, index)
+		addIndexWithdrawals(listed, read.index)
 		for id := range listed {
-			withdrawals.listed[id] = append(withdrawals.listed[id], "gs://"+bucket+"/"+name)
+			indexes.Withdrawals.listed[id] = append(indexes.Withdrawals.listed[id], object)
 		}
 	}
-	return withdrawals, nil
+	return indexes, nil
 }
 
-// NewestUsable reads the bucket's index and finds its newest listed generation with
-// both of its named object versions present and no withdrawal in that index or in withdrawals.
-func (s Store) NewestUsable(ctx context.Context, bucket, repo string, repositoryID int64, hash string, withdrawals Withdrawals) (Entry, error) {
-	index, err := s.readReportingIndex(ctx, bucket, repo, repositoryID, hash)
+// NewestUsable finds the newest listed generation of the bucket's index read with both
+// of its named object versions present and no parsed withdrawal in any index read.
+func (s Store) NewestUsable(ctx context.Context, bucket, repo string, repositoryID int64, indexes RepositoryIndexes) (Entry, error) {
+	index, err := indexes.usableIndex(bucket, repo, repositoryID)
 	if err != nil {
 		return Entry{}, err
 	}
-	return s.newestUsable(ctx, bucket, repo, repositoryID, index, withdrawals)
+	return s.newestUsable(ctx, bucket, repo, repositoryID, index, indexes.Withdrawals)
 }
 
-func (s Store) readReportingIndex(ctx context.Context, bucket, repo string, repositoryID int64, hash string) (Index, error) {
-	index, _, complete, err := s.readIndex(ctx, bucket, repo, repositoryID, hash, indexReporting, "")
+func (r RepositoryIndexes) usableIndex(bucket, repo string, repositoryID int64) (Index, error) {
+	read, found := r.Buckets[bucket]
+	if !found {
+		return Index{}, fmt.Errorf("read index: no read of the index in %s", bucket)
+	}
+	if read.Err != nil {
+		return Index{}, fmt.Errorf("read index: %w", read.Err)
+	}
+	if !read.Complete {
+		unknown := fmt.Errorf("read index: %w: index lists an entry that cannot be read, so the newest usable generation is UNKNOWN", ErrObjectIntegrity)
+		if read.skipped != nil {
+			unknown = fmt.Errorf("%w: %w", unknown, read.skipped)
+		}
+		return Index{}, unknown
+	}
+	name, err := IndexObjectName(repo, repositoryID, read.Index.Engine.Hash)
 	if err != nil {
 		return Index{}, fmt.Errorf("read index: %w", err)
 	}
-	if !complete {
-		return Index{}, fmt.Errorf("read index: %w: index lists an entry that cannot be read, so the newest usable generation is UNKNOWN", ErrObjectIntegrity)
+	for _, entry := range read.Index.Entries {
+		if err := validateEntryObjects(repo, repositoryID, read.Index.Engine.Hash, entry); err != nil {
+			return Index{}, fmt.Errorf("read index: read gs://%s/%s generation %s: %w", bucket, name, entry.Generation, err)
+		}
 	}
-	return index, nil
+	return read.Index, nil
 }
 
 func (s Store) newestUsable(ctx context.Context, bucket, repo string, repositoryID int64, index Index, withdrawals Withdrawals) (Entry, error) {
@@ -336,12 +392,12 @@ func (s Store) newestUsable(ctx context.Context, bucket, repo string, repository
 	var unusable []error
 	for i := len(index.Entries) - 1; i >= 0; i-- {
 		entry := index.Entries[i]
-		by := slices.Clone(withdrawals.listed[entry.Generation])
-		if EntryWithdrawn(index, entry) && !slices.Contains(by, own) {
-			by = append(by, own)
-			slices.Sort(by)
-		}
-		if len(by) != 0 {
+		if withdrawals.Withdrawn(entry.Generation) || EntryWithdrawn(index, entry) {
+			by := withdrawals.ListedBy(entry.Generation)
+			if EntryWithdrawn(index, entry) && !slices.Contains(by, own) {
+				by = append(by, own)
+				slices.Sort(by)
+			}
 			unusable = append(unusable, fmt.Errorf("generation %s withdrawn by %s", entry.Generation, strings.Join(by, ", ")))
 			continue
 		}

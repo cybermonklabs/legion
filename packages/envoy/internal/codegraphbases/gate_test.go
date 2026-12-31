@@ -755,12 +755,12 @@ func TestReadyRejectsMalformedEntryBesideHealthyBase(t *testing.T) {
 				}
 			}
 			store, lagClient := gateTestClients(t, fixture, true, time.Now().Add(-2*time.Hour))
-			withdrawals, err := store.ReadWithdrawals(t.Context(), gateBuckets, gateRepo, gateRepositoryIDs[gateRepo], gateHash)
+			indexes, err := store.ReadRepositoryIndexes(t.Context(), gateBuckets, gateRepo, gateRepositoryIDs[gateRepo], gateHash)
 			if err != nil {
 				t.Fatal(err)
 			}
 			for _, bucket := range gateBuckets {
-				entry, err := store.NewestUsable(t.Context(), bucket, gateRepo, gateRepositoryIDs[gateRepo], gateHash, withdrawals)
+				entry, err := store.NewestUsable(t.Context(), bucket, gateRepo, gateRepositoryIDs[gateRepo], indexes)
 				if tc.reason == "" {
 					if err != nil || entry.Generation != gateNewer {
 						t.Errorf("NewestUsable in %s = %q, %v, want %q", bucket, entry.Generation, err, gateNewer)
@@ -816,8 +816,12 @@ func TestReadyFailsAtExactCutoff(t *testing.T) {
 	if err := json.Unmarshal(body, &registration); err != nil {
 		t.Fatal(err)
 	}
+	indexes, err := store.ReadRepositoryIndexes(t.Context(), BucketPair{"west": bucket}, gateRepo, gateRepositoryIDs[gateRepo], gateHash)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, age := range []time.Duration{time.Hour - time.Nanosecond, time.Hour} {
-		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, source, registration, lagClient, pushedAt.Add(age), Withdrawals{})
+		_, _, err := readyBase(t.Context(), store, bucket, gateRepo, source, registration, lagClient, pushedAt.Add(age), indexes)
 		if (err != nil) != (age == time.Hour) {
 			t.Errorf("readiness at lag %s returned %v", age, err)
 		}
