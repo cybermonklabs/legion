@@ -72,6 +72,14 @@ type pacing struct {
 	// late answer to an older try.
 	unread  bool
 	mayHold time.Time
+	// replaced is when the named wait of a list is over that a sign-in may replace, and own is the pause that the call had before that wait.
+	replaced time.Time
+	own      ownPause
+}
+
+type ownPause struct {
+	from, until time.Time
+	named       bool
 }
 
 type debt struct {
@@ -154,7 +162,22 @@ func (p *pacing) holds(now time.Time, wait time.Duration) {
 
 func (p *pacing) keepsHold() {
 	if p.heldFrom.After(p.from) {
+		if !p.waitsForReplaced() {
+			p.own = ownPause{p.from, p.until, p.named}
+		}
 		p.from, p.until, p.named = p.heldFrom, latest(p.until, p.heldUntil), true
+	}
+}
+
+func (p *pacing) waitsForReplaced() bool { return !p.replaced.IsZero() && p.from.Equal(p.replaced) }
+
+// mayBeReplaced notes that the named wait belongs to a list that a sign-in may replace. The longer one of two such waits counts.
+func (p *pacing) mayBeReplaced() { p.replaced = latest(p.replaced, p.heldFrom) }
+
+// goesForReplaced drops the named wait of a list for the sign-in that takes its place (rule 13).
+func (p *pacing) goesForReplaced() {
+	if p.waitsForReplaced() {
+		p.from, p.until, p.named, p.heldFrom, p.heldUntil = p.own.from, p.own.until, p.own.named, time.Time{}, time.Time{}
 	}
 }
 
@@ -180,6 +203,9 @@ func (c call) isEnd() bool {
 // isRegular says whether a regular heartbeat is due by now: counted from the last regular one, from the first one of this connection, or
 // on from the connection before.
 func (w *world) isRegular(now time.Time) bool {
+	if !w.regularStill.IsZero() && !now.Before(w.regularStill) && now.Before(w.regularStill.Add(regularSlack)) {
+		return true
+	}
 	return slices.ContainsFunc([]time.Time{w.regular, w.regularUp, w.regularBefore}, func(at time.Time) bool {
 		return !at.IsZero() && !now.Before(at.Add(-regularSlack))
 	})
@@ -206,6 +232,9 @@ func (w *world) judgeCall(c call) {
 	if c.verb == native.SessionCallVerbMail && w.afterRecovery && p.open != nil && p.open.at.Before(w.signedAt) {
 		w.givenUpRead, w.triesOfRead, p.open = p.open.requestID, nil, nil
 	}
+	if c.list != nil && c.list.Start {
+		p.goesForReplaced()
+	}
 	switch {
 	case isEnd:
 	case p.waits() && c.verb != callHeartbeat:
@@ -221,7 +250,7 @@ func (w *world) judgeCall(c call) {
 	if c.receipt != nil && p.repairs && w.stepsForward(c) {
 		p.least = 0
 	}
-	p.sent, p.beats, p.last, p.goes = now, c.verb == callHeartbeat, c.requestID, p.goes+1
+	p.sent, p.beats, p.last, p.goes, p.mayHold = now, c.verb == callHeartbeat, c.requestID, p.goes+1, time.Time{}
 	switch c.verb {
 	case callHeartbeat:
 		w.judgeHeartbeat(c)
@@ -334,12 +363,8 @@ func (w *world) judgeAnswer(c call, a answer, first bool) {
 		if wait := time.Duration(a.refusal.RetryAfterMs) * time.Millisecond; latest {
 			p.mustWait(now, wait)
 			w.holdsOtherRefusals(c)
-		} else if c.list != nil && !c.list.Start && (w.owesStart || w.otherLog != "") {
-			if till := now.Add(aQuarterMore(min(max(wait, time.Second), longestWait))); till.After(p.until) {
-				p.until = till
-			}
-		} else {
-			p.holds(now, wait)
+		} else if p.holds(now, wait); c.list != nil && !c.list.Start {
+			p.mayBeReplaced()
 		}
 		return
 	case a.heartbeat != nil && a.heartbeat.Refusal != nil && a.heartbeat.Refusal.Code != native.HeartbeatRefusalUnavailable:

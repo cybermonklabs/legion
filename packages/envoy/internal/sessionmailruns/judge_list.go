@@ -463,14 +463,14 @@ func (w *world) counts(topic string) bool {
 	return slices.ContainsFunc(w.waiting(topic), func(c Change) bool { return !ends || c.Ends || !c.WasFollowed })
 }
 
-// idsOf says which waiting changes a list carries. A remembered whole list carries none: they stay separate (rule 7).
+// idsOf says which waiting changes a list carries. The remembered whole list carries each follow of a topic that it names, and no end
+// (rule 7).
 func (w *world) idsOf(r *native.SessionListRequest) map[string][]string {
 	out := map[string][]string{}
-	if r.Whole && r.Base != nil {
-		return out
-	}
 	for i, topic := range slices.Concat(r.Add, r.Remove) {
-		out[topic] = nil
+		if !r.Whole || r.Base == nil {
+			out[topic] = nil
+		}
 		var ids []string
 		for _, c := range w.waiting(topic) {
 			if ids = append(ids, c.ID); c.Ends == (i >= len(r.Add)) {
@@ -1416,6 +1416,15 @@ func (w *world) judgeNews(n News) {
 			delete(off, topic)
 			on[topic] = why
 		}
+		for _, topic := range a.mayBeOwn {
+			told := slices.ContainsFunc(n.TakenOff, func(x TopicWord) bool { return x.Topic == topic && x.Reason == changedElsewhere })
+			switch {
+			case told && off[topic] == "" && on[topic] == "" && !slices.Contains(taken[len(taken)-1].topics, topic):
+				off[topic] = changedElsewhere
+			case !told && off[topic] == changedElsewhere:
+				delete(off, topic)
+			}
+		}
 		for _, x := range a.refused {
 			if slices.ContainsFunc(n.Refused, func(y TopicWord) bool { return y.Topic == x.Topic }) || !w.isAskedAnew(x.Topic, a.settles) {
 				refused = append(refused, x)
@@ -1440,16 +1449,6 @@ func (w *world) judgeNews(n News) {
 		for _, topic := range a.mayOff {
 			had := w.toldOn[topic] || w.host.List != nil && slices.Contains(w.host.List.Topics, topic)
 			if off[topic] == changedElsewhere && !had && !slices.ContainsFunc(n.TakenOff, func(x TopicWord) bool { return x.Topic == topic }) {
-				delete(off, topic)
-			}
-		}
-		for _, topic := range a.mayBeOwn {
-			told := slices.ContainsFunc(n.TakenOff, func(x TopicWord) bool { return x.Topic == topic && x.Reason == changedElsewhere })
-			switch {
-			case slices.Contains(taken[len(taken)-1].topics, topic):
-			case told && off[topic] == "":
-				off[topic] = changedElsewhere
-			case !told && off[topic] == changedElsewhere:
 				delete(off, topic)
 			}
 		}

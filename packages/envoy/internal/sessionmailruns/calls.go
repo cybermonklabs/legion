@@ -146,8 +146,8 @@ func (w *world) serve(c call) []byte {
 	case native.SessionCallVerbMail:
 		result, no := w.stores.page(c.rights, *c.mail, w.pageLimit())
 		switch {
-		case w.longWait:
-			w.longWait, result, no = false, nil, tryAgain(30*longestWait)
+		case w.longWait > 0:
+			result, no, w.longWait = nil, tryAgain(w.longWait), 0
 		case time.Now().Before(w.noListUntil):
 			result, no = nil, &refusal{Code: native.SessionCallRefusalNoList}
 		case time.Now().Before(w.mailWaitsUntil):

@@ -274,7 +274,7 @@ const (
 	savesARemovedTopic                     = "saves an older list with a topic that it told as taken off"
 	remembersWhatIsGone                    = "compares with the list from before its follows were gone"
 	strikesAnEndWithTheWholeList           = "takes the stored of a whole list for the answer to an end"
-	answersAFollowWithTheRememberedList    = "takes a remembered whole list for the answer to a follow"
+	repeatsAFollowOfTheRememberedList      = "sends a follow once more that the stored of the remembered whole list has settled"
 	tellsAMoveTwice                        = "tells of a moved topic with each answer"
 	forgetsTheOtherLog                     = "lets the open list end and never signs in for the other log"
 	losesWhatAnOpenListCarried             = "gives an open list up with the changes in it"
@@ -349,6 +349,22 @@ const (
 	leavesAPlaceThatStaysLower             = "repeats no place that two answers have shown lower"
 	repeatsWhatItHasNamed                  = "repeats a place at once with a handled message that it has named before"
 	sendsNoneAfterANamelessPage            = "sends no receipt on a connection whose first page has named no place"
+	bringsNoPresenceWhileTheMailWaits      = "brings no presence on a new connection while only the mail has to wait"
+	holdsItsConnectionWhileTheMailWaits    = "leaves a new connection silent while only the mail has to wait"
+	holdsLaterReadsForALateWait            = "holds later reads for a late wait although a read has gone out since"
+	pausesAfterALateOtherMailbox           = "counts a late other_mailbox for the pause of the next receipt"
+	countsNoNumberFromBeforeTheWord        = "goes back only by a page, and counts no number from before the word on that mailbox"
+	takesTheOrdinaryWay                    = "is the right client"
+	waitsForTheHeartbeatAfterNext          = "repeats a malformed call only with the second regular heartbeat"
+	repeatsASignInWithinItsWait            = "repeats its sign-in before the wait is over that an older try of it has heard"
+	repeatsAListWithinItsWait              = "repeats an open list before its named wait is over because a sign-in is owed"
+	savesWaitingListsTogether              = "saves all lists together that wait for a save"
+	tellsALossThatIsOver                   = "tells a topic as taken off that the last list of a save has again"
+	passesOverALossBehindAnOwnEnd          = "passes over the loss in a later list of a save where an own end explains the first one"
+	forgetsWhatItHeardMeanwhile            = "forgets the number that it has heard of while the read for another mailbox was out"
+	readsAfterTheListOfItsChange           = "reads on a new connection only after the list that carries its change"
+	hurriesAgainAndAgain                   = "sends each last receipt before the pause is over as its presence ends"
+	givesTheLastGapFirst                   = "gives the gaps of a page in the opposite order"
 	takesEachForNamed                      = "names no message as handled once a page has named one"
 	hurriesFromTheWordToStop               = "sends a receipt again at once from the word to stop on"
 	hurriesOverOtherRights                 = "states its rights again at once after changed"
@@ -586,7 +602,7 @@ var flaws = []flaw{
 	{name: readsBeforeThePresence, statement: "heartbeat", says: "goes out before the presence of its connection", script: "put off"},
 	{name: namesTheOlderLog, statement: "handled", says: "with 90104, and the newest one is m6", script: "the log comes back older"},
 	{name: hearsNoTryThatItGaveUp, statement: "sign-in", says: "has start false, and a sign-in is owed", script: "the first try of a list is answered after the sign-in is owed"},
-	{name: readsNoFurtherAtTheEnd, statement: "read", says: "waits for a page behind one that says more", script: "the session ends, and only the second page shows the refused message"},
+	{name: readsNoFurtherAtTheEnd, statement: "read", says: "though the last page was not the end", script: "the session ends, and only the second page shows the refused message"},
 	{name: endsBeforeAPageForARefusal, statement: "end for good", says: "goes out, and the refusal of m1 has no answer", script: "the session ends without a connection, and no page has shown the refused message yet"},
 	{name: waitsWithItsPresenceForTheMail, statement: "heartbeat", says: "no heartbeat goes out in its time", script: "the mail has to wait for ten minutes, and the presence goes on"},
 	{name: silentAboutABadHeartbeat, statement: "standstill", says: "the host does not hear that the service called heartbeat malformed", script: "one after the other", call: "heartbeat 1", fault: "answer_malformed"},
@@ -635,7 +651,7 @@ var flaws = []flaw{
 	{name: savesARemovedTopic, statement: "save", says: "with [T1 T3], and it has [T3]", script: "an older list comes after the word on a removal", call: "list 3", fault: "answer_slow"},
 	{name: remembersWhatIsGone, statement: "told", says: "as taken on, want map[notifications.dispatch.issue.ACME.ACME-1.>:changed_elsewhere]", script: "the follows are gone, and another program has a list after all"},
 	{name: strikesAnEndWithTheWholeList, statement: "save", says: "strikes change-3, which has no answer", script: "words wait while the whole list goes"},
-	{name: answersAFollowWithTheRememberedList, statement: "save", says: "which has no answer", script: "words wait while the whole list goes"},
+	{name: repeatsAFollowOfTheRememberedList, statement: "wish", says: "and no word of the host waits for that", script: "words wait while the whole list goes"},
 	{name: tellsAMoveTwice, statement: "told", says: "ACME-3.>:move] as taken on, want map[]", script: "a topic comes from an earlier session behind a slow save"},
 	{name: forgetsTheOtherLog, statement: "sign-in", says: "goes out, and the sign-in is not stored", script: "the log is lost behind an open list", call: "list 3", fault: "answer_slow"},
 	{name: losesWhatAnOpenListCarried, statement: "wish", says: "no call carries change-2 of T2", script: "the log is lost behind an open list", call: "list 3", fault: "request_lost"},
@@ -710,5 +726,16 @@ var flaws = []flaw{
 	{name: takesEachForNamed, statement: "handled", says: "no receipt has named m5", script: "the program starts again with mail at its host"},
 	{name: repeatsWhatItHasNamed, statement: "waits", says: "before its time", script: "the repair of a place has to wait"},
 	{name: hurriesFromTheWordToStop, statement: "waits", says: "before its time", script: "the program stops", call: "receipt 3", fault: "answer_unreadable"},
+	{name: bringsNoPresenceWhileTheMailWaits, statement: "heartbeat", says: "goes out before the presence of its connection", script: "the connection breaks while the mail has to wait for ten minutes"},
+	{name: holdsItsConnectionWhileTheMailWaits, statement: "heartbeat", says: "no heartbeat goes out in its time", script: "the connection breaks while the mail has to wait for ten minutes"},
+	{name: waitsForTheHeartbeatAfterNext, statement: "read", says: "no read goes out, though a new connection stands", script: "the mail has to wait again and again over a new connection", call: "mail 2", fault: "answer_malformed"},
+	{name: repeatsASignInWithinItsWait, statement: "waits", says: "before its time", script: "an older try of the sign-in hears of a wait"},
+	{name: repeatsAListWithinItsWait, statement: "waits", says: "before its time", script: "the first try of a list is answered after the sign-in is owed", call: "list 2", fault: "answer_unavailable"},
+	{name: holdsLaterReadsForALateWait, statement: "read", says: "has heard of 42", script: "a long wait comes late, and an own try goes after it"},
+	{name: passesOverALossBehindAnOwnEnd, statement: "told", says: "as taken off, want map[", script: "a topic is lost again behind a slow save", call: "list 4", fault: "answer_lost"},
+	{name: tellsALossThatIsOver, statement: "told", says: "as taken off, want map[]", script: "a topic is followed, ended and followed again behind a slow save", call: "list 4", fault: "answer_lost"},
+	{name: forgetsWhatItHeardMeanwhile, statement: "read", says: "no read goes out, though", script: "a heartbeat hears of a newer message while the read for another mailbox is out"},
+	{name: hurriesAgainAndAgain, statement: "waits", says: "before its time", script: "the program stops while the place stays lower"},
+	{name: givesTheLastGapFirst, statement: "gap", says: "before gap", script: "a page names two gaps"},
 	{name: hurriesOverOtherRights, statement: "waits", says: "before its time", script: "two programs with other rights"},
 }
