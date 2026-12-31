@@ -152,6 +152,18 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
 }
 
+func (l *grantedListener) awaitRelayPassEnd(t *testing.T) {
+	t.Helper()
+	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
+		l.relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
+		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
+			l.relays.eventsMu.Lock()
+			defer l.relays.eventsMu.Unlock()
+			return len(l.relays.events), len(l.relays.events) == 0
+		})
+	}
+}
+
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
 	t.Helper()
 	if err := l.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: machine, Delivery: session.DeliveryConsumer}); err != nil {
@@ -240,15 +252,19 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					}
 				})
 			}
+			// A refusal that the client records after its call ended answers the next list before it is sent, so
+			// one list may never reach the server.
 			lists := func(what string, ask func()) {
-				before := refusedProbes(granted)
-				ask()
-				if !noGrant {
-					testwait.Until(t, what+" to have the server refuse a consumer list", func() (string, bool) {
-						refused := refusedProbes(granted)
-						return fmt.Sprintf("%d refused, %d before", refused, before), refused > before
-					})
+				if noGrant {
+					ask()
+					return
 				}
+				before := refusedProbes(granted)
+				testwait.Until(t, what+" to have the server refuse a consumer list", func() (string, bool) {
+					ask()
+					refused := refusedProbes(granted)
+					return fmt.Sprintf("%d refused, %d before", refused, before), refused > before
+				})
 			}
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
@@ -313,6 +329,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
 					l.relays.setOwned(false)
 					l.relays.setOwned(true)
+					l.awaitRelayPassEnd(t)
 				}},
 				{name: "an unsubscribe's filter write for a session its consumer delivers", ask: func(name string) {
 					calls++

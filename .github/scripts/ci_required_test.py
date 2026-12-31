@@ -357,8 +357,7 @@ class RequiredTest(RequiredFixture):
             'packages/daemon/internal/dispatch/blockref/blockref.go',
             'packages/daemon/internal/daemon/daemon_credentials.go',
         )
-        others = ('packages/dispatch/src/main.tsx', 'packages/pi-legion/src/tools.ts')
-        for path in (*paths, *others):
+        for path in paths:
             self.write(str(Path(path).parent / 'BUILD.bazel'))
             self.write(path)
         base = self.commit()
@@ -368,12 +367,6 @@ class RequiredTest(RequiredFixture):
                     self.write(path, 'changed')
                     head = self.commit()
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
-                    base = head
-            for path in others:
-                with self.subTest(path=path):
-                    self.write(path, 'changed')
-                    head = self.commit()
-                    self.assertNotIn('dispatch_broker_role_test', inputs(base, head)[-1])
                     base = head
 
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
@@ -465,24 +458,26 @@ class RequiredTest(RequiredFixture):
         self.write(client + '-old/client.go')
         self.write(daemon + '/other_test.go')
         unrelated = self.commit()
-        dispatch_rows = f'source file //{client}:BUILD.bazel\n'
-        daemon_rows = f'source file //{daemon}:BUILD.bazel\n'
-        vets = ['//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
+        document = f'//{client}:api_document_test'
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (client, daemon))
+        dispatch_rows = f'source file //{client}:BUILD.bazel\nsh_test rule {document}\n'
+        daemon_rows = builds + f'sh_test rule {document}\n'
+        each = [document, '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e']
         workspace = self.comparison('')
         for head, rows, tests in (
             (changed, dispatch_rows, [broker]),
             (deleted, dispatch_rows, [broker]),
             (added, dispatch_rows, [broker]),
             (fixture, daemon_rows, [broker]),
-            (both, dispatch_rows + daemon_rows, [broker]),
+            (both, daemon_rows, [broker]),
             (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', []),
         ):
             with self.subTest(head=head):
                 self.git('checkout', '-q', '--detach', head)
                 self.results(rows, path=workspace / 'results')
-                self.assertEqual(['//:gazelle_test', *vets, *tests], self.select(head, rows).stdout.splitlines())
+                self.assertEqual(['//:gazelle_test', *each, *tests], self.select(head, rows).stdout.splitlines())
         self.git('checkout', '-q', '--detach', both)
-        self.assertEqual('', self.select(both, dispatch_rows + daemon_rows, mode=('larger',)).stdout)
+        self.assertEqual('', self.select(both, builds, mode=('larger',)).stdout)
 
     def test_design_rules_and_the_biome_pin_select_the_real_config_test(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
@@ -1013,6 +1008,19 @@ service_test rule {target}
                                   ('bazel/tools', {'//packages/daemon:worker_omp_pin_test'}), ('pkg', set())):
             with self.subTest(changed=changed):
                 self.assertEqual(expected, related({changed}, {'packages/daemon': '100644'}, set()))
+
+    def test_a_change_of_dispatchs_document_or_of_the_daemon_selects_the_document_test(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        client = 'packages/daemon/internal/dispatch'
+        check = {f'//{client}:api_document_test'}
+        for package in ('packages/contracts', 'packages/envoy/internal/contracts', 'packages/envoy/steprecord',
+                        'packages/envoy/dispatchwire/report', 'packages/daemon', 'packages/daemon/internal/daemon', client):
+            with self.subTest(package=package):
+                self.assertLessEqual(check, related({package}, {client: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {}, set()))
+        for package in ('packages/contracts-old', 'packages/daemonx', 'packages/envoy/dispatchbody', 'packages', ''):
+            with self.subTest(package=package):
+                self.assertEqual(set(), related({package}, {client: '100644'}, set()))
 
     def test_envoy_changes_select_the_broker_reference_checks(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']

@@ -169,6 +169,16 @@
       "want": "notifications.role.ACME.release-manager"
     },
     {
+      "fn": "keptRoleSubject",
+      "args": ["ACME.release-manager"],
+      "want": "notifications.envoy.kept.role.ACME.release-manager"
+    },
+    {
+      "fn": "githubCIRepairSubject",
+      "args": ["acme", "widgets.js"],
+      "want": "notifications.github.acme.widgets_js.ci.repair"
+    },
+    {
       "fn": "githubFilter",
       "args": ["*.*"],
       "want": "notifications.github.*.*"
