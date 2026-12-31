@@ -12,11 +12,19 @@ const goneAfter = time.Hour
 // Presence is what the store of presences says about one process of a session. If Read is false, the store
 // gave no answer, and the other fields count for nothing. Seen is zero if there is no record. Since is when
 // the store was made: every session writes its record again within one live window after it, so until then a
-// missing record is unknown.
+// missing record is unknown. Takes is what the record says of the delivery modes, and is unknown without one.
 type Presence struct {
 	Read  bool
 	Seen  time.Time
 	Since time.Time
+	Takes Modes
+}
+
+// Modes is the delivery modes that a process takes, where Known, and unknown otherwise. A process with none takes
+// only a message that asks for none.
+type Modes struct {
+	Known bool
+	Names []string
 }
 
 // Mark is what the store of suspend marks says about one session. Stands is Unknown if the mark cannot be
