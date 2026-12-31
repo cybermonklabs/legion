@@ -326,6 +326,9 @@ func (r *run) preprocess(ctx context.Context) error {
 			case seen[u.st][read]:
 			case within(read, u.st.pkg.Root):
 				u.st.reads = append(u.st.reads, read)
+				if !u.st.pkg.Own {
+					u.st.pkg.Reads = append(u.st.pkg.Reads, read)
+				}
 			case slices.ContainsFunc(c.system, func(dir string) bool { return within(read, dir) }):
 				u.st.pkg.Reads = append(u.st.pkg.Reads, read)
 			default:

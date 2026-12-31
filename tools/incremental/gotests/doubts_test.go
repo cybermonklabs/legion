@@ -668,6 +668,37 @@ func TestDoubtAModuleThatBeginsBetweenAPackageAndItsRoot(t *testing.T) {
 }
 
 // The version of a module, and of Go, says what is in it for as long as nobody edits it where it lies. go test sees such an edit.
+// The go command does not look at a header in another directory than the package's, so it builds the package anew only where its cache
+// does not have it.
+func TestDoubtAHeaderOfAModuleThatSomebodyEditedInTheCache(t *testing.T) {
+	needsCompiler(t)
+	doubt{
+		files: foreign,
+		env:   []string{"CGO_ENABLED=1"},
+		make: func(h *host) {
+			h.env = append(h.env, "GOCACHE="+filepath.Join(h.t.TempDir(), "cache"))
+			h.proxy("example.com/foreign", "v1.0.0", map[string]string{
+				"go.mod": "module example.com/foreign\n\ngo 1.24\n", "c/include/count.h": "#define COUNT 2\n",
+				"foreign.go": "package foreign\n\n/*\n#cgo CFLAGS: -I${SRCDIR}/c/include\n#include <count.h>\nstatic int count(void) { return COUNT; }\n*/\nimport \"C\"\n\nfunc Count() int { return int(C.count()) }\n",
+			})
+			h.write("go.mod", module+"\nrequire example.com/foreign v1.0.0\n")
+			h.goTest("TestForeign")
+		},
+		test: "TestForeign",
+		sees: func(h *host) { h.edit("p_test.go", "want = 2", "want = 3") },
+		miss: func(h *host) {
+			file := filepath.Join(h.variable("GOMODCACHE"), "example.com/foreign@v1.0.0/c/include/count.h")
+			if err := os.Chmod(file, 0o644); err != nil {
+				h.t.Fatal(err)
+			}
+			replaced(h.t, file, "COUNT 2", "COUNT 1")
+			if err := os.RemoveAll(h.variable("GOCACHE")); err != nil {
+				h.t.Fatal(err)
+			}
+		},
+	}.run(t)
+}
+
 func TestDoubtAModuleThatSomebodyEditedInTheCache(t *testing.T) {
 	doubt{
 		files: map[string]string{

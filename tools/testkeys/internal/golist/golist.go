@@ -40,8 +40,8 @@ import (
 // module's directory, and CPPFlags, CFlags and CXXFlags are those that the package's #cgo lines
 // add.
 //
-// Reads are the files outside the module that the C compiler reads for a package from another module, its own headers among
-// them. The analysis of the binary finds them.
+// Reads are the files that the C compiler reads for a package from another module: those of that module, which can lie in any of its
+// directories, those of the machine, and the compiler's own headers. The analysis of the binary finds them.
 //
 // Unknown says why the package cannot be analysed as the binary compiles it: it is Own and
 // compiles code that is not Go, or its C code is built with a flag that can bring in a file or a
