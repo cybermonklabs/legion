@@ -1735,7 +1735,14 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       const row = agentRow(page, session.session_id);
       await expect(row).toBeVisible();
       await expect(row.getByRole("heading", { name })).toHaveText(name);
-      await expect(row.getByRole("button", { exact: true, name })).toHaveAttribute("title", name);
+      const toggle = row.getByRole("button", { exact: true, name });
+      await toggle.scrollIntoViewIfNeeded();
+      const tip = await toggle.evaluate((button) => {
+        const box = button.getBoundingClientRect();
+        const under = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return under?.closest("[title]")?.getAttribute("title");
+      });
+      expect(tip, "the tip under a pointer on the name").toBe(name);
     }
     await assertPageFits(page);
 
@@ -1787,13 +1794,10 @@ test("an agent row is one line at 1440, and at 390 puts the age and the whole pa
       expect(directoryBox?.y ?? 0, "the directory is on the name's line").toBeLessThan(
         (nameBox?.y ?? 0) + (nameBox?.height ?? 0)
       );
-      const clipped = await name
-        .locator("span")
-        .first()
-        .evaluate((element) => ({
-          client: element.clientWidth,
-          scroll: element.scrollWidth,
-        }));
+      const clipped = await name.getByText(name64, { exact: true }).evaluate((element) => ({
+        client: element.clientWidth,
+        scroll: element.scrollWidth,
+      }));
       expect(clipped.scroll, "the 64-character name is shortened on screen").toBeGreaterThan(
         clipped.client
       );
