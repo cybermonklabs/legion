@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -185,6 +186,72 @@ func TestADueTimeAPassReturnsFiresOnce(t *testing.T) {
 		testwait.Idle(t, time.Hour, "the 30 s due time the boot pass returns, and MinGap's 5 s gap after the pass it fires: a due timer that fired again would do so inside the hour")
 		stop(t, "WokenLoop", cancel, done)
 		wantPassesAt(t, &passes, booted, 0, 30*time.Second)
+	})
+}
+
+type retimedClock struct {
+	*clocktest.Fake
+	retimeTo atomic.Pointer[time.Time]
+}
+
+func (c *retimedClock) NewTimer(d time.Duration) clock.Timer {
+	return retimedTimer{Timer: c.Fake.NewTimer(d), clock: c}
+}
+
+func (c *retimedClock) NewTimerAt(at time.Time) clock.Timer {
+	return retimedTimer{Timer: c.Fake.NewTimerAt(at), clock: c}
+}
+
+func (c *retimedClock) retime() {
+	if to := c.retimeTo.Swap(nil); to != nil {
+		c.Set(*to)
+	}
+}
+
+type retimedTimer struct {
+	clock.Timer
+	clock *retimedClock
+}
+
+func (t retimedTimer) Reset(d time.Duration) bool {
+	t.clock.retime()
+	return t.Timer.Reset(d)
+}
+
+func (t retimedTimer) ResetAt(at time.Time) bool {
+	t.clock.retime()
+	return t.Timer.ResetAt(at)
+}
+
+func TestAClockMovedAsTheLoopSetsItsTimerStillRunsTheOwedPass(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		booted := time.Now()
+		due := booted.Add(time.Hour)
+		c := &retimedClock{Fake: clocktest.New(booted)}
+		wake := make(chan struct{}, 1)
+		var passes []time.Duration
+		cancel, done := runLoop(duty.WokenLoop{
+			Clock:  c,
+			Wake:   wake,
+			MinGap: 5 * time.Second,
+			Pass: func(context.Context) time.Time {
+				passes = append(passes, c.Now().Sub(booted))
+				if len(passes) == 1 {
+					return due
+				}
+				return time.Time{}
+			},
+		}, noLease(t))
+		synctest.Wait()
+
+		c.retimeTo.Store(&due)
+		signal(wake)
+		synctest.Wait()
+		stop(t, "WokenLoop", cancel, done)
+		if want := []time.Duration{0, time.Hour}; !slices.Equal(passes, want) {
+			t.Fatalf("passes started at %v after boot, want %v: the clock moved to %v as the loop set its timer for 5s", passes, want, time.Hour)
+		}
 	})
 }
 
@@ -438,7 +505,7 @@ func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 	}
 	defer holder.Release()
 	var locked bool
-	if err := holder.QueryRow(ctx, duty.TakeLease, duty.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
+	if err := holder.QueryRow(ctx, duty.TakeLease, advisorystore.LeaseNamespace, name).Scan(&locked); err != nil || !locked {
 		t.Fatalf("hold the lease: %v (%t)", err, locked)
 	}
 
@@ -476,7 +543,7 @@ func TestRunWokenRetriesALeaseHeldElsewhereUntilThePassRuns(t *testing.T) {
 	default:
 	}
 	var freed bool
-	if err := holder.QueryRow(ctx, duty.FreeLease, duty.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
+	if err := holder.QueryRow(ctx, duty.FreeLease, advisorystore.LeaseNamespace, name).Scan(&freed); err != nil || !freed {
 		t.Fatalf("let the lease go: %v (%t)", err, freed)
 	}
 	fake.Set(retry)

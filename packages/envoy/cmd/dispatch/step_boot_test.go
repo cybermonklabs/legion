@@ -80,10 +80,9 @@ func TestAStepOnServerJoinsTheRegistryOnlyAfterThePrerequisitesPass(t *testing.T
 	}
 }
 
-const (
-	gateOpenedMessage   = "dispatch: readiness gate opened"
-	gateOpenedLine      = `msg="` + gateOpenedMessage + `"`
-	eventStoreStartLine = `msg="dispatch: starting the event store migrations"`
+var (
+	gateOpenedLine      = logLine("dispatch: readiness gate opened")
+	eventStoreStartLine = logLine("dispatch: starting the event store migrations")
 )
 
 func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
@@ -111,18 +110,17 @@ func TestAClickHouseOutageHoldsNeitherMigrateNorReadiness(t *testing.T) {
 	}
 	releaseResult(t, env, 0, "", "migrate")
 	waitReadyz(t, p)
-	p.WaitForOutput(t, eventStoreStartLine)
+	p.awaitLoggedLine(t, eventStoreStartLine)
 	testwait.Until(t, "ClickHouse to receive the event store's first request", func() (int64, bool) {
 		n := requests.Load()
 		return n, n > 0
 	})
 	requireReadyz(t, p.url(""), time.Second)
 	p.awaitLinesQueuedSoFar(t)
-	out := p.Output.String()
-	if gate, start := strings.Index(out, gateOpenedLine), strings.Index(out, eventStoreStartLine); gate < 0 || start < gate {
-		t.Errorf("the event store migrations started at byte %d of the log and the readiness gate opened at byte %d; want the start after the gate", start, gate)
+	if gate, start := p.logIndex(gateOpenedLine), p.logIndex(eventStoreStartLine); gate < 0 || start < gate {
+		t.Errorf("the event store migrations started at line %d of the log and the readiness gate opened at line %d; want the start after the gate", start, gate)
 	}
-	if n := strings.Count(out, eventStoreStartLine); n != 1 {
+	if n := len(p.linesMatching(eventStoreStartLine)); n != 1 {
 		t.Errorf("the event store migrations started %d times, want once", n)
 	}
 }
@@ -136,21 +134,14 @@ func TestAStepOnProcessRepairsTheParentStatusesOnceReady(t *testing.T) {
 	migrateSQL(t, db, repairPlant)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
-	const finished = `msg="dispatch: parent status repair finished"`
-	testwait.Eventually(t, "Dispatch to log the end of its parent status repair once ready", func() bool {
-		out := p.Output.String()
-		at := strings.Index(out, finished)
-		return at >= 0 && strings.Contains(out[at:], "\n")
-	})
-	const repaired = finished + ` reopened=1 failed=0`
-	if out := p.Output.String(); !strings.Contains(out, repaired) {
-		t.Fatalf("Dispatch did not log %q:\n%s", repaired, out)
+	p.awaitLoggedLine(t, parentStatusRepairFinished)
+	if !p.loggedLine(parentStatusRepairReopenedOne) {
+		t.Fatalf("Dispatch did not log %s:\n%s", parentStatusRepairReopenedOne, p.Output.String())
 	}
 	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
 	requireRepairBootComments(t, db, "REL-1")
-	out := p.Output.String()
-	if gate, at := strings.Index(out, gateOpenedLine), strings.Index(out, repaired); gate < 0 || at < gate {
-		t.Errorf("the parent status repair finished at byte %d of the log and the readiness gate opened at byte %d; want the repair after the gate", at, gate)
+	if gate, at := p.logIndex(gateOpenedLine), p.logIndex(parentStatusRepairReopenedOne); gate < 0 || at < gate {
+		t.Errorf("the parent status repair finished at line %d of the log and the readiness gate opened at line %d; want the repair after the gate", at, gate)
 	}
 }
 
@@ -163,18 +154,18 @@ func TestAStepOnProcessStartsTheMeaningVectorIndexBuildOnceReady(t *testing.T) {
 	migrateSQL(t, db, `insert into projects (key, name, default_assignee) values ('MVIB', 'Meaning vector index build', 'alice@d.example')`)
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
-	started := `msg="` + meaningVectorIndexBuildStartLine + `"`
-	const built = `msg="dispatch: building a meaning vector index"`
-	p.WaitForOutput(t, started, built)
+	started := logLine(meaningVectorIndexBuildStartLine)
+	built := logLine("dispatch: building a meaning vector index")
+	p.awaitLoggedLine(t, started)
+	p.awaitLoggedLine(t, built)
 	p.awaitLinesQueuedSoFar(t)
-	out := p.Output.String()
-	gate := strings.Index(out, gateOpenedLine)
-	for _, line := range []string{started, built} {
-		if at := strings.Index(out, line); gate < 0 || at < gate {
-			t.Errorf("%s is at byte %d of the log and the readiness gate opened at byte %d; want it after the gate", line, at, gate)
+	gate := p.logIndex(gateOpenedLine)
+	for _, line := range []lineWant{started, built} {
+		if at := p.logIndex(line); gate < 0 || at < gate {
+			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", line, at, gate)
 		}
 	}
-	if n := strings.Count(out, started); n != 1 {
+	if n := len(p.linesMatching(started)); n != 1 {
 		t.Errorf("the meaning vector index build started %d times, want once", n)
 	}
 }
@@ -198,7 +189,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 	p.awaitLoggedLine(t, made)
 	p.awaitLoggedLine(t, requeued)
 	p.awaitLinesQueuedSoFar(t)
-	gate := p.logIndex(logLine(gateOpenedMessage))
+	gate := p.logIndex(gateOpenedLine)
 	for _, want := range []lineWant{started, made, requeued} {
 		if at := p.logIndex(want); gate < 0 || at < gate {
 			t.Errorf("a line of %s is line %d of the log and the readiness gate opened at line %d; want it after the gate", want, at, gate)
@@ -217,7 +208,7 @@ func TestAStepOnProcessStartsItsAnnouncerOnceReady(t *testing.T) {
 		return altered, altered
 	})
 	altered := migrateRead[time.Time](t, db, `select min(at) `+ofRankOrders)
-	if opened := p.loggedLineAt(t, logLine(gateOpenedMessage)); altered.Before(opened) {
+	if opened := p.loggedLineAt(t, gateOpenedLine); altered.Before(opened) {
 		t.Errorf("project_rank_orders was altered at %s, before the readiness gate opened at %s", altered.Format(time.RFC3339Nano), opened.Format(time.RFC3339Nano))
 	}
 }

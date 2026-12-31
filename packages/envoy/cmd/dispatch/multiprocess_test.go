@@ -50,7 +50,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -67,7 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -496,6 +494,21 @@ func (s *testSession) reconnect(t *testing.T) error {
 	return s.connect(t)
 }
 
+func (s *testSession) receiveAllSent(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush session %s's connection: %v", s.id, err)
+	}
+	received := make(chan struct{})
+	if err := conn.Barrier(func() { close(received) }); err != nil {
+		t.Fatalf("wait for session %s's callbacks: %v", s.id, err)
+	}
+	testwait.Receive(t, "session "+s.id+" to finish its callbacks", received)
+}
+
 func (s *testSession) receive(msg *natsgo.Msg) {
 	at := time.Now()
 	var item contracts.Envelope
@@ -743,8 +756,6 @@ func collectEnvelopesThrough(t *testing.T, from <-chan contracts.Envelope, marke
 const (
 	takeOverWithin       = 10 * time.Second
 	outboxDeliveryWithin = 60 * time.Second
-	frozenFor            = 10 * time.Second
-	resumedQuiet         = 3 * time.Second
 	sceneWritesAtOnce    = 8
 
 	outboxLogPrefix = "dispatch outbox: "
@@ -2054,6 +2065,12 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	if released.reason != "NATS lost" {
 		t.Errorf("the publisher released the hold for %q after %s, want NATS lost: %s", released.reason, what, released.text)
 	}
+	s.deliverEightMore(t, stop)
+	s.requireOnceAndInOrder(t)
+}
+
+func (s *outboxScene) deliverEightMore(t *testing.T, stop func()) {
+	t.Helper()
 	written := s.writtenCount()
 	testwait.Until(t, "eight more comments written", func() (int, bool) {
 		count := s.writtenCount()
@@ -2061,7 +2078,6 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	})
 	stop()
 	s.waitDelivered(t)
-	s.requireOnceAndInOrder(t)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -2083,14 +2099,37 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
-	time.Sleep(time.Until(stopped.Add(frozenFor)))
-	stop()
-	scene.waitDelivered(t)
+	scene.deliverEightMore(t, stop)
 
+	tries := recordHoldTries(t, pair.database, outboxPublisherHold)
 	resumed := publisher.signal(t, syscall.SIGCONT)
 	lost := publisher.waitForOutboxLine(t, lostHold, resumed)
 	t.Logf("the resumed process logged that it lost the hold %v after it resumed", lost.at.Sub(resumed).Round(time.Millisecond))
-	time.Sleep(resumedQuiet)
+	testwait.Until(t, "the resumed process to try for the publisher hold again", func() (int, bool) {
+		made := tries(lost.instance)
+		return made, made > 0
+	})
+	reading := testwait.Context(t)
+	for process, want := range map[*dispatchProcess]bool{publisher: false, standby: true} {
+		report, err := process.readHealthReport(reading)
+		if err != nil || report.publishing() != want {
+			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
+		}
+	}
+	publisher.Terminate(t)
+	publisher.WaitExit(t, "its SIGTERM")
+	testwait.UntilPolling(t, 100*time.Millisecond, "NATS to finish the resumed process's outbox connection, which leaves one open, the standby's", func() (int, bool) {
+		open := 0
+		for _, connection := range pair.natsServer.Connections(t) {
+			if connection.Name == "dispatch-outbox" && connection.Stop == nil {
+				open++
+			}
+		}
+		return open, open == 1
+	})
+	for _, session := range scene.sessions() {
+		session.receiveAllSent(t)
+	}
 
 	for session, frames := range scene.framesSince(resumed) {
 		for _, frame := range frames {
@@ -2098,20 +2137,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
 	}
-	publisher.awaitLinesQueuedSoFar(t)
 	for _, line := range publisher.outboxLines(t) {
 		switch {
 		case line.message == sentBatch && line.started.After(stopped):
 			t.Errorf("the stopped publisher logged a batch started after it was stopped: %s", line.text)
 		case (line.message == tookHold || line.message == releasedHold) && !line.at.Before(resumed.Truncate(time.Millisecond)):
 			t.Errorf("the resumed process logged %q: %s", line.message, line.text)
-		}
-	}
-	reading := testwait.Context(t)
-	for process, want := range map[*dispatchProcess]bool{publisher: false, standby: true} {
-		report, err := process.readHealthReport(reading)
-		if err != nil || report.publishing() != want {
-			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
 	scene.requireOnceAndInOrder(t)
@@ -4777,32 +4808,6 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)
-	}
-}
-
-func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) {
-	t.Helper()
-	for drained := false; !drained; {
-		select {
-		case <-editor.Answers:
-		default:
-			drained = true
-		}
-	}
-	if err := editor.AskForDocument(); err != nil {
-		return "", fmt.Errorf("ask the room for its document: %w", err)
-	}
-	select {
-	case answer := <-editor.Answers:
-		doc, err := docspeer.AnswerDoc(answer)
-		if err != nil {
-			return "", fmt.Errorf("apply the room's document: %w", err)
-		}
-		return renderDocument(doc), nil
-	case <-editor.Ended:
-		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
-	case <-testwait.Context(t).Done():
-		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
 	}
 }
 
@@ -7816,10 +7821,19 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillLostHoldLine)
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 	t.Logf("the resumed process reported its hold lost and stood by %v after it resumed", time.Since(resumedAt).Round(time.Millisecond))
+	const hold = "search-text-versions-fill"
+	tries := recordHoldTries(t, database, hold)
 	var afterResume []int64
 	for range 6 {
 		afterResume = append(afterResume, writeKeywordFillComments(t, database, 5)...)
-		time.Sleep(textversions.ShortTestHoldRenewal / 2)
+		before := tries(frozenHolder)
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, duty.HoldReleasedChannel, hold); err != nil {
+			t.Fatalf("wake the processes that stand by for the hold: %v", err)
+		}
+		testwait.Until(t, "the resumed process to try for the hold after the comments", func() (int, bool) {
+			made := tries(frozenHolder)
+			return made, made > before
+		})
 	}
 	textversionstest.AwaitRowsUntil(t, database, afterResume, nil)
 
@@ -7867,6 +7881,31 @@ func recordKeywordFillWrites(t *testing.T, database *store.Store) func() []keywo
 			t.Fatalf("read the keyword fill's writes: %v", err)
 		}
 		return recorded
+	}
+}
+
+func recordHoldTries(t *testing.T, database *store.Store, hold string) func(holder string) int {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		create table hold_tries (holder uuid not null);
+		create function hold_try() returns trigger language plpgsql as $$
+		begin
+			insert into hold_tries (holder) values (new.holder);
+			return new;
+		end $$;
+		create trigger hold_try before insert on duty_holds
+			for each row when (new.name = `+store.QuoteLiteral(hold)+`) execute function hold_try();
+	`); err != nil {
+		t.Fatalf("record the tries for the hold %s: %v", hold, err)
+	}
+	reading := testwait.ReadingContext(t)
+	return func(holder string) int {
+		t.Helper()
+		var made int
+		if err := database.Pool.QueryRow(reading, `select count(*) from hold_tries where holder = $1::uuid`, holder).Scan(&made); err != nil {
+			t.Fatalf("read the tries for the hold %s: %v", hold, err)
+		}
+		return made
 	}
 }
 
