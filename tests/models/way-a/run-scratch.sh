@@ -2,9 +2,9 @@
 # Scratch runner for the joined core: the typecheck, the orders of the gap rule, and the scripts and planted faults of
 # the shared part. Never merged. Each row names the colour that it has to have, and each step counts the wrong rows.
 # Steps: types moves orders oldlog shared own rowtime start named recovered lossvalue known. Without a step it runs
-# "types". The model has eight positions of `PROGRESS`, and "by-start" is the rule. Each search runs the rule. The tables
+# "types". The model has seven positions of `PROGRESS`, and "own-copy" is the rule. Each search runs the rule. The tables
 # of "orders", "oldlog", "rowtime" and the older part of "lossvalue" were worked out by hand for "young-start", and run
-# there. OLD_AT=by-start runs them under the rule: then a wrong row is a question, and no verdict.
+# there. OLD_AT=own-copy runs them under the rule: then a wrong row is a question, and no verdict.
 # "trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]" is a step too: it prints one counterexample whole.
 set -uo pipefail
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/quint.XXXXXX")
@@ -62,17 +62,17 @@ work_off() { xargs -d '\n' -P "${P:-6}" -I{} bash -c 'item "$1"' _ {}; }
 why() { cat "$work"/out/"$1".* 2>/dev/null | awk '/^ +[0-9]+ (passing|failed)/{next} /^ +[0-9]+\) .*:$/{on = 1} on' | head -"${WHY:-160}"; }
 
 # copy FAULT LEAD_LOOK ASSUMPTION MODE SESSIONS TAG [PROGRESS]: the core with these values, and the near file beside it.
-# The core has "none", "off", false, "single-own", two sessions and "by-start". "as-is" leaves the position alone, for
+# The core has "none", "off", false, "single-own", two sessions and "own-copy". "as-is" leaves the position alone, for
 # a version of the model that has none.
 export OLD_AT=${OLD_AT:-young-start}
-case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy|by-start) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
-copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-by-start} x; [ "$5" = one ] && s='Set("s1")'
+case $OLD_AT in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy) ;; *) echo "no position $OLD_AT"; exit 2 ;; esac
+copy() { local dir="$work/v/$6" s='Set("s1", "s2")' at=${7:-own-copy} x; [ "$5" = one ] && s='Set("s1")'
   mkdir -p "$dir" && cp "$near" "$dir/" && sed "s/^  pure val FAULT = \"none\"\$/  pure val FAULT = \"$1\"/
     s/^  pure val LEAD_LOOK = \"off\"\$/  pure val LEAD_LOOK = \"$2\"/
     s/^  pure val LOSS_ONLY_WITH_LEAD_CHANGE = false\$/  pure val LOSS_ONLY_WITH_LEAD_CHANGE = $3/
     s/^  pure val MODE = \"single-own\"\$/  pure val MODE = \"$4\"/
     s/^  pure val SESSIONS = Set(\"s1\", \"s2\")\$/  pure val SESSIONS = $s/" "$m" > "$dir/way_a.qnt" || return 1
-  [ "$at" = as-is ] || sed -i "s/^  pure val PROGRESS = \"by-start\"\$/  pure val PROGRESS = \"$at\"/" "$dir/way_a.qnt" || return 1
+  [ "$at" = as-is ] || sed -i "s/^  pure val PROGRESS = \"own-copy\"\$/  pure val PROGRESS = \"$at\"/" "$dir/way_a.qnt" || return 1
   for x in "FAULT = \"$1\"" "LEAD_LOOK = \"$2\"" "LOSS_ONLY_WITH_LEAD_CHANGE = $3" "MODE = \"$4\"" "SESSIONS = $s" "PROGRESS = \"$at\""; do
     [ "$x" = 'PROGRESS = "as-is"' ] && continue
     [ "$(grep -cxF "  pure val $x" "$dir/way_a.qnt")" = 1 ] || { echo "BAD copy $6: not one line with $x"; return 1; }; done; }
@@ -130,7 +130,7 @@ full() { awk -v full="$FULL" '/^SEARCH / && / exit=0 / {n = "none"; for (i = 1; 
 # ended. So two seeds near each other give the same samples. Each start has three blocks of ROOM draws of its own, and a
 # search begins at the first draw of its block. A control has the blocks of its start, so it differs from the form by the
 # fault alone. The numbers lie far apart in their low 32 bits too.
-export ROOM=$((1 << 36)) STARTS="init startNoList startListStands startRefilled startLate startLateRead startGap startRecovers startBelowLimit startUsedAgain startValueBefore startValueSigned startValueBucket startValueAfter startValueTable startValueNoList startBehindWide startBehindNear startBehindPass startValueBetween startBehindOwed startBehindAged"
+export ROOM=$((1 << 36)) STARTS="init startNoList startListStands startRefilled startLate startLateRead startGap startRecovers startBelowLimit startUsedAgain startValueBefore startValueSigned startValueBucket startValueAfter startValueTable startValueNoList startBehindWide startBehindNear startBehindPass startValueBetween startBehindOwed"
 # seeds START: its three seeds.
 seeds() { local x i=0 k; for x in $STARTS; do [ "$x" = "$1" ] && { for k in 0 1 2; do printf '0x%x\n' $((0x91 + (3 * i + k) * (ROOM + (1 << 26)))); done; return 0; }; i=$((i + 1)); done; echo "BAD no seeds for $1" >&2; return 1; }
 # ends SEED FILE: the first and the last trace seed of a search. The tool names the last one only where a property broke.
@@ -428,7 +428,7 @@ rowtime() { local c; c=$(runs "$m" wayAReadService '^rs.*CaseTest$')
 # ---- The search for a lost message that a copy, a gap, a row or a list still names while nobody is told, by random steps
 # from four scripted starts. FAULT:START:PROPERTIES:SEED. "signed" counts the samples in which a takeover raised the sign.
 # A property counts as broken as in "moves_one". The search after a recovery has its own step, properties and number of
-# steps, and its "signed" counts the samples in which a sign stands after the recovered log has lost something. From
+# steps, and its "signed" counts the samples in which a sign stands after a loss at or below the limit. From
 # "startUsedAgain" it counts those in which the slice has passed the number that was given again. There "second" counts
 # the samples in which the log has lost its end twice. In the search near a loss value "signed" counts the samples that
 # went past the order of their start. Each count begins after the script, so it is the work of the random steps. Near the
@@ -450,11 +450,11 @@ BEHINDLOSS="AtLeastOnce SignOnlyAfterLoss PlaceReadLossTold"
 BETWEENLOSS="AtLeastOnceFromEnd LostKeyTold LostKeyNewOrOpen StoredReadLossTold NoNeedlessValue SignOnlyAfterLoss"
 export NAMEDLOSS RECOVEREDLOSS VALUELOSS BUCKETLOSS AFTERLOSS TABLELOSS LISTLOSS BEHINDLOSS BETWEENLOSS
 named_one() { local f st inv s out e bad="" w more="" two=- all=$NAMEDLOSS mod=wayALossNearNamed go=stepNamed seen=takeoverSignSeen len=60; IFS=: read -r f st inv s <<< "$1"
-  case $st in startRecovers|startBelowLimit) all=$RECOVEREDLOSS go=stepRecovered seen=recoveredSignSeen more=secondLossSeen len=80 ;;
+  case $st in startRecovers|startBelowLimit) all=$RECOVEREDLOSS go=stepRecovered seen=limitSignSeen more=secondLossSeen len=80 ;;
     startUsedAgain) all=$RECOVEREDLOSS go=stepRecovered seen=usedAgainSeen more=secondLossSeen len=80 ;;
     startBehind*) all=$BEHINDLOSS go=stepBehind seen=behindSignSeen more=secondTakeoverSeen len=80
-      # These scripts take 31 and 50 steps, and a third owner has to serve both sessions after them.
-      case $st in startBehindOwed|startBehindAged) len=100 ;; esac ;;
+      # This script takes 31 steps, and a third owner has to serve both sessions after it.
+      case $st in startBehindOwed) len=100 ;; esac ;;
     startValueBetween) mod=wayALossNearValue all=$BETWEENLOSS go=stepBetween seen=valueSeen more=staleKeySeen len=100 ;;
     startValue*) mod=wayALossNearValue go=stepValue seen=valueSeen len=80
       # After these two scripts the owner has some twenty steps to go before a kept value shows as a silent loss.
@@ -467,7 +467,7 @@ named_one() { local f st inv s out e bad="" w more="" two=- all=$NAMEDLOSS mod=w
     bad=$(grep -F '❌' "$out" | grep -oE "${all// /|}" | sort -u | tr '\n' ','); [ -n "$bad" ] || [[ $inv == *' '* ]] || bad=$inv; fi
   w=$(count $seen "$out"); [ -z "$more" ] || { two=$(count $more "$out"); two=${two:-none}; }
   echo "SEARCH $f $st seed=$s exit=$e broken=[${bad%,}] signed=${w:-none} second=$two old=$(met staleReadSeen "$out") oldpass=$(met staleInPassSeen "$out") stops=$(met needlessStopSeen "$out") samples=$(samples "$out") $(ends "$s" "$out") seconds=$((SECONDS-t))"
-  if [ -n "$bad" ] && [ "${f%@*}" = none ]; then tail -"${TRACE:-400}" "$out" | cut -c1-600
+  if [ -n "$bad" ] && [ "$f" = none ]; then tail -"${TRACE:-400}" "$out" | cut -c1-600
   elif [ $e -gt 1 ] || { [ $e = 1 ] && [ -z "$bad" ]; }; then tail -4 "$out" | cut -c1-300; fi; }
 export -f named_one
 # FAULT START PROPERTY: what each control has to break in at least one seed.
@@ -476,18 +476,14 @@ below-place-skipped startLate NamedLossNotPassed
 late-copy-not-read startLateRead NamedLossNotPassed
 gap-above-place-uncompared startGap NamedLossSigned'
 # The look after a recovery. The first start is wide, and the second one is near the two orders that come after the first
-# place. In the third one the log loses its end again before the value is drawn. Under "by-start" a recovery goes back
-# below the stored start, so the limit and the drawn value decide nothing there that the start does not. So these
-# faults run at "own-copy", where they show. The form runs under the rule alone.
-RECOVEREDFAULTS='place-time-anew@own-copy startRecovers RestoredLossNotPassed
-place-above-limit-skipped@own-copy startRecovers RestoredLossNotPassed
-limit-only-at-first-place@own-copy startBelowLimit NamedLossSigned
-limit-not-read@own-copy startBelowLimit RestoredLossNotPassed
-draw-from-standing-entry@own-copy startUsedAgain StoredReadLossTold'
-# search_copy FAULT[@POSITION]: the model for a search, under the rule where no position is named. A position in the
-# place of a fault is a control too.
-search_copy() { case $1 in free|young-start|stored-start|stored-sum|own-place|served-start|own-copy) copy none gap-copy true single-own two "search.$1" "$1" ;;
-    *@*) copy "${1%@*}" gap-copy true single-own two "search.$1" "${1#*@}" ;; *) copy "$1" gap-copy true single-own two "search.$1" ;; esac; }
+# place. In the third one the log loses its end again before the value is drawn.
+RECOVEREDFAULTS='place-time-anew startRecovers RestoredLossNotPassed
+place-above-limit-skipped startRecovers RestoredLossNotPassed
+limit-only-at-first-place startBelowLimit NamedLossSigned
+limit-not-read startBelowLimit RestoredLossNotPassed
+draw-from-standing-entry startUsedAgain StoredReadLossTold'
+# search_copy FAULT: the model for a search, under the rule. A position in the place of a fault is a control too.
+search_copy() { case $1 in free|young-start|stored-start|stored-sum|own-place|served-start) copy none gap-copy true single-own two "search.$1" "$1" ;; *) copy "$1" gap-copy true single-own two "search.$1" ;; esac; }
 # searches NAME FAULTS: three seeds of the form from each start, and three of each control.
 searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" bad=0
   for f in none $(cut -d' ' -f1 <<< "$2" | sort -u); do search_copy $f || return 1; done
@@ -508,9 +504,9 @@ searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" b
   echo "searches=$want"; return $bad; }
 # ---- Orders near the stored start: an old answer in a lead's first seconds, a session that is behind, and a place that
 # was written then. Each position has rows of its own, and so has each fault, at the position where nothing else finds the
-# same loss. "none.by-start" is the rule. The orders of the own position, of the judgement by each message's own copy and
-# of what the stored start decides (STARTNEW) have rows from "stored-sum" on.
-STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain)[A-Z]'
+# same loss. "none.own-copy" is the rule. The orders of the own position and of the judgement by each message's own copy
+# (STARTNEW) have rows from "stored-sum" on.
+STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone)[A-Z]'
 START_ALWAYS=rsUntoldReadNoStopOrder,rsOldReadNoLossOrder,rsRowBetweenToldOrder,rsPlaceCheckedSignedOrder,rsPlaceConfirmedSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,rsOldReadLowerSignedOrder,rsOldReadComparedSignedOrder,rsOldReadDueSignedOrder
 START_UNSEEN=rsPassOldOwnerUnseenOrder,rsPassMarkMovedUnseenOrder,rsPassTwoOwnersUnseenOrder
 START_TOLD=rsPassOldOwnerToldOrder,rsPassMarkMovedToldOrder,rsPassTwoOwnersToldOrder
@@ -528,13 +524,6 @@ LATE_UNSEEN=rsLateLandsUnseenOrder,rsShortCutUnseenOrder
 LATE_TOLD=rsLateLandsToldOrder,rsShortCutToldOrder
 TIME_SIGNED=rsLimitStartNextSignedOrder,rsSlowRecoverySignedOrder
 TIME_UNSEEN=rsLimitStartNextUnseenOrder,rsSlowRecoveryUnseenOrder
-# A recovery by the note alone passes a loss that only the stored list knows. By the start's time it tells of it.
-NOTE_UNTOLD=rsNoteStartUntoldOrder,rsNoteThirdUntoldOrder
-NOTE_SIGNED=rsNoteStartSignedOrder,rsNoteThirdSignedOrder
-# The log has aged past what a session, or the slice, still has to get.
-AGED_OLD=rsAgedPassUnseenOrder,rsAgedPlaceRowOrder
-AGED_TOLD=rsAgedPassToldOrder,rsAgedPlaceToldOrder
-START_RULE=$NOTE_SIGNED,$AGED_TOLD,rsLateOwedToldOrder,rsSlowRecoveryToldOrder,rsEndedToldOrder,rsMarkAgainSparedOrder
 # FAULT POSITION GREEN RED.
 STARTROWS="takeover-from-place stored-start rsPassNextOwnerUnseenOrder,$START_UNSEEN rsPassNextOwnerSignedOrder,$START_TOLD
 start-in-first-minute stored-start rsPassNextOwnerUnseenOrder,rsPassRunningUnseenOrder,rsPassReceivedUnseenOrder,$START_UNSEEN rsPassNextOwnerSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,$START_TOLD
@@ -564,43 +553,31 @@ look-leaves-start-out own-copy rsLimitStartUnseenOrder,rsLimitStartNextSignedOrd
 start-time-from-log own-copy rsLimitStartNextUnseenOrder,rsLimitStartSignedOrder rsLimitStartNextSignedOrder
 start-set-before-first-place own-copy rsSlowRecoveryUnseenOrder,rsLimitStartNextSignedOrder rsSlowRecoverySignedOrder
 no-restart-after-sum own-copy rsSecondReadStopOrder rsSecondReadToldOrder
-start-check-skipped own-copy rsStartGoneLaterOrder rsStartGoneSignedOrder
-draw-without-starts by-start $NOTE_UNTOLD,rsUndatedSignOrder,rsLateOwedUntoldOrder,rsSlowRecoverySignedOrder $NOTE_SIGNED,rsUntoldReadSignedOrder,rsLateOwedToldOrder,rsSlowRecoveryToldOrder
-mark-waits-for-pass by-start rsMarkAgainNeedlessOrder,rsEndedToldOrder rsMarkAgainSparedOrder
-copy-number-hides-age by-start rsAgedPassUnseenOrder,rsAgedPlaceOpenOrder $AGED_TOLD
-age-by-log-place by-start rsAgedPlaceOpenOrder,rsAgedPassToldOrder rsAgedPlaceToldOrder
-ended-sum-tells-nobody by-start rsEndedUntoldOrder,rsAgedPassToldOrder rsEndedToldOrder
-ended-sum-never-done by-start rsEndedStaysOrder,rsAgedPassToldOrder rsEndedToldOrder
-gap-forgotten by-start rsEndedTwiceOrder,rsAgedPassToldOrder rsEndedToldOrder"
+start-check-skipped own-copy rsStartGoneLaterOrder rsStartGoneSignedOrder"
 start_rows() { local mod=wayALossNearStartOrders all one two f at green red
   all=$(runs "$near" $mod 'Order$'); one=$(grep -vE "^rsSum|$STARTNEW" <<< "$all"); two=$(grep -v '^rsUntoldTwice' <<< "$one")
   want none.free $mod "$START_ALWAYS,rsUntoldReadUntoldOrder,rsPassNextOwnerUnseenOrder,$START_UNSEEN" $two || return 1
   want none.young-start $mod "$START_ALWAYS,rsUntoldReadUntoldOrder,rsPassNextOwnerSignedOrder,$START_UNSEEN" $two || return 1
   want none.stored-start $mod "$START_ALWAYS,rsUntoldReadUntoldOrder,rsUntoldTwiceUntoldOrder,rsPassNextOwnerSignedOrder,$START_TOLD" $one || return 1
-  want none.stored-sum $mod "$SUM_ALWAYS,rsSumAfterLookStopOrder,$OWED_UNSEEN,$BELOW_UNSEEN,$LATE_UNSEEN,$TIME_UNSEEN,rsGapNumberUnseenOrder,rsSignLateUnnotedOrder,rsSecondReadStopOrder,$NOTE_UNTOLD,$AGED_OLD,rsEndedSignedOrder" $all || return 1
-  want none.own-place $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_UNSEEN,$LATE_UNSEEN,$TIME_SIGNED,rsGapNumberUnseenOrder,rsSignLateUnnotedOrder,rsSecondReadToldOrder,$NOTE_UNTOLD,$AGED_OLD,rsEndedSignedOrder,rsMarkAgainSparedOrder" $all || return 1
-  want none.served-start $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_TOLD,$LATE_UNSEEN,$TIME_SIGNED,rsGapNumberCopiedOrder,rsSignLateUnnotedOrder,rsSecondReadToldOrder,$NOTE_UNTOLD,$AGED_OLD,rsEndedSignedOrder" $all || return 1
-  want none.own-copy $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_TOLD,$LATE_TOLD,$TIME_SIGNED,rsGapNumberToldOrder,rsSignLateNotedOrder,rsSecondReadToldOrder,$NOTE_UNTOLD,$AGED_OLD,rsEndedSignedOrder,rsMarkAgainSparedOrder" $all || return 1
-  want none.by-start $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_TOLD,$LATE_TOLD,rsLimitStartNextSignedOrder,rsGapNumberToldOrder,rsSignLateNotedOrder,rsSecondReadToldOrder,$START_RULE" $all || return 1
+  want none.stored-sum $mod "$SUM_ALWAYS,rsSumAfterLookStopOrder,$OWED_UNSEEN,$BELOW_UNSEEN,$LATE_UNSEEN,$TIME_UNSEEN,rsGapNumberUnseenOrder,rsSignLateUnnotedOrder,rsSecondReadStopOrder" $all || return 1
+  want none.own-place $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_UNSEEN,$LATE_UNSEEN,$TIME_SIGNED,rsGapNumberUnseenOrder,rsSignLateUnnotedOrder,rsSecondReadToldOrder" $all || return 1
+  want none.served-start $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_TOLD,$LATE_UNSEEN,$TIME_SIGNED,rsGapNumberCopiedOrder,rsSignLateUnnotedOrder,rsSecondReadToldOrder" $all || return 1
+  want none.own-copy $mod "$SUM_ALWAYS,rsSumAfterLookNoStopOrder,$OWED_TOLD,$BELOW_TOLD,$LATE_TOLD,$TIME_SIGNED,rsGapNumberToldOrder,rsSignLateNotedOrder,rsSecondReadToldOrder" $all || return 1
   while read -r f at green red; do want "$f.$at" $mod "$green" ${green//,/ } ${red//,/ } || return 1; done <<< "$STARTROWS"; }
 # FAULT START PROPERTY, as in "named". From "startBehindNear" the message that the place says was read is lost untold
 # without the sum. From "startBehindPass" the next owner begins behind an old message. From "startBehindOwed" the owner
-# still owes s2 the message at 3: "stored-sum" lets the start pass it, and each of the two other positions and of the
-# four faults lets a number stand in for its copy. From "startBehindAged" that message has ended by its age before the
-# pass of s2 went on. Without the starts a recovery passes a loss that only the stored list knows.
+# still owes s2 the message at 3: the two earlier positions let the start pass it, and each of the four faults lets a
+# number stand in for its copy.
 STARTFAULTS='place-without-look startBehindWide AtLeastOnce
 stored-start startBehindNear PlaceReadLossTold
 sum-ignored startBehindNear PlaceReadLossTold
 young-start startBehindPass AtLeastOnce
 stored-sum startBehindOwed AtLeastOnce
 own-place startBehindOwed AtLeastOnce
-served-start startBehindOwed AtLeastOnce
 pass-by-row-number startBehindOwed AtLeastOnce
 later-pass-by-row-number startBehindOwed AtLeastOnce
 pass-takes-short-cut startBehindOwed AtLeastOnce
-floor-by-number startBehindOwed AtLeastOnce
-draw-without-starts startBehindNear PlaceReadLossTold
-copy-number-hides-age startBehindAged AtLeastOnce'
+floor-by-number startBehindOwed AtLeastOnce'
 start() { local f bad=0; start_rows > "$work/start.want" || return 1
   for f in $(cut -f1 "$work/start.want" | sort -u); do copy "${f%%.*}" gap-copy true single-own two "$f" "${f#*.}" || return 1; done
   judge start strict || bad=1; searches start "$STARTFAULTS" || bad=1; return $bad; }
@@ -636,21 +613,21 @@ no-list-no-loss-gap valueNoListsSilentOrder,valueOneListSilentOrder $NOLISTS
 open-start-missing valueRenewedClosedOrder,valueKeptClosedOrder,valueRenewedTwiceClosedOrder,valueOlderMissedLateOrder valueRenewedOpenOrder,valueOlderMissedOpenOrder
 open-start-by-first-writing valueRenewedClosedOrder,valueKeptClosedOrder,valueRenewedTwiceClosedOrder,valueOlderMissedLateOrder valueRenewedOpenOrder,valueOlderMissedOpenOrder
 open-start-always valueKeptOpenOrder,valueRenewedOpenOrder,valueOlderMissedOpenOrder valueKeptClosedOrder,valueRenewedTwiceClosedOrder"
-# FAULT START PROPERTY, as in "named". Three of them show only where the start does not decide (RECOVEREDFAULTS).
+# FAULT START PROPERTY, as in "named".
 VALUEFAULTS='through-from-store-last startValueBefore LostAboveThrough
 through-from-store-last startValueSigned LostAboveThrough
 old-sign-counts startValueSigned OldSignEnds
-served-copy-settles-nothing@own-copy startValueBucket NoGapWithoutLogLoss
-look-without-later-copies@own-copy startValueBucket StoredReadLossTold
+served-copy-settles-nothing startValueBucket NoGapWithoutLogLoss
+look-without-later-copies startValueBucket StoredReadLossTold
 key-draws-always startValueBucket NoNeedlessValue
-look-without-later-copies@own-copy startValueAfter StoredReadLossTold
+look-without-later-copies startValueAfter StoredReadLossTold
 key-without-comparison startValueTable LostKeyNew
 copy-value-though-gone startValueTable StoredReadLossTold
 sign-after-key-value startValueTable SignOnlyAfterLoss
 no-list-no-loss-gap startValueNoList NoListRecoveryTold
 key-by-start startValueBetween LostKeyTold'
 # The orders that the rule brought: a loss between the start and the place, a stale answer to the key's table, and the
-# stop that nobody needed. They run at "own-copy" (".rule") and at "by-start" (".start"). FAULT GREEN RED.
+# stop that nobody needed. They run at the rule. FAULT GREEN RED.
 VALUERULE='^value(Between|KeyStale|OldRead|NoRead)[A-Z]'
 VALUERULEROWS="none valueBetweenToldOrder,valueKeyStaleSignedOrder,valueKeyStaleNextSignedOrder,valueOldReadNeedlessStopOrder,valueNoReadNoStopOrder valueBetweenUntoldOrder,valueKeyStaleUntoldOrder,valueKeyStaleNextUntoldOrder,valueNoReadNeedlessSignOrder
 key-by-start valueBetweenUntoldOrder valueBetweenToldOrder
@@ -661,19 +638,18 @@ value_rows() { local f green red mod=wayALossNearValueOrders
   want none $mod "$VALUEFORM" $(runs "$near" $mod '(Order|Counterexample)$' | grep -vE "$VALUERULE") || return 1
   while read -r f green red; do want $f $mod "$green" ${green//,/ } ${red//,/ } || return 1; done <<< "$VALUEROWS"
   [ "$(sed -n 1p <<< "$VALUERULEROWS" | cut -d' ' -f2- | tr ' ,' '\n\n' | sort)" = "$(runs "$near" $mod "$VALUERULE" | sort)" ] || { echo "BAD the rule's rows do not name each of its runs" >&2; return 1; }
-  while read -r f green red; do want $f.rule $mod "$green" ${green//,/ } ${red//,/ } && want $f.start $mod "$green" ${green//,/ } ${red//,/ } || return 1; done <<< "$VALUERULEROWS"; }
+  while read -r f green red; do want $f.rule $mod "$green" ${green//,/ } ${red//,/ } || return 1; done <<< "$VALUERULEROWS"; }
 lossvalue() { local f bad=0 at; value_rows > "$work/lossvalue.want" || return 1
-  for f in $(cut -f1 "$work/lossvalue.want" | sort -u); do at=$OLD_AT; case $f in *.rule) at=own-copy ;; *.start) at=by-start ;; esac
-    copy ${f%.*} gap-copy true single-own two $f $at || return 1; done
+  for f in $(cut -f1 "$work/lossvalue.want" | sort -u); do at=$OLD_AT; [[ $f == *.rule ]] && at=own-copy
+    copy ${f%.rule} gap-copy true single-own two $f $at || return 1; done
   judge lossvalue strict || bad=1; searches lossvalue "$VALUEFAULTS" || bad=1; return $bad; }
 
 # ---- The seeds at which a search broke version 5g or 5h, one sample each. None may break now. A version with other
-# steps or other scripts takes another way from the same seed, so this says less than an order of its own does. At
-# "own-copy" the steps are those of version 5j.
+# steps or other scripts takes another way from the same seed, so this says less than an order of its own does.
 KNOWN="startRecovers:0x398c6 startRecovers:0x61c54a startBelowLimit:0x5eb46f startUsedAgain:0x688431 startValueBefore:0x12e486e startValueSigned:0x12e486e startValueTable:0xa67628 startValueTable:0x49c5df startValueTable:0x133239f"
-known() { local x at bad=0 o="$work/known.search"; search_copy none && search_copy none@own-copy || return 1
-  for x in $KNOWN; do for at in none none@own-copy; do SAMPLES=1 named_one "$at:${x%:*}:all:${x#*:}"; done; done > "$o" 2>&1; cat "$o"
-  [ "$(grep -cE '^SEARCH none(@own-copy)? .* exit=0 broken=\[\] ' "$o")" = $((2 * $(wc -w <<< "$KNOWN"))) ] || { echo "WRONG a known seed broke the form, or gave no result"; bad=1; }
+known() { local x bad=0 o="$work/known.search"; search_copy none || return 1
+  for x in $KNOWN; do SAMPLES=1 named_one "none:${x%:*}:all:${x#*:}"; done > "$o" 2>&1; cat "$o"
+  [ "$(grep -cE '^SEARCH none .* exit=0 broken=\[\] ' "$o")" = "$(wc -w <<< "$KNOWN")" ] || { echo "WRONG a known seed broke the form, or gave no result"; bad=1; }
   return $bad; }
 
 # ---- trace:START:STEP:SEED:STEPS[:PROPERTY,...[:MODULE]]: one counterexample whole, each state of it, for a seed that a
