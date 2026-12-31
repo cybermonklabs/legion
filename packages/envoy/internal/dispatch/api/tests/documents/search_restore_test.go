@@ -4,7 +4,6 @@ package documents_test
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -24,14 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
-
-type upkeepStage struct {
-	name     string
-	first    int
-	complete func(*testing.T, *store.Store, *docs.Service)
-}
-
-var upkeepStages = []upkeepStage{{name: "schema-preparation", first: 20261230225000, complete: completeSchemaPreparation}}
 
 func completeSchemaPreparation(t *testing.T, db *store.Store, documents *docs.Service) {
 	t.Helper()
@@ -58,26 +49,16 @@ func openCurrent(t *testing.T) *store.Store { return storetest.Open(t) }
 func openBefore(version int) func(*testing.T) *store.Store {
 	return func(t *testing.T) *store.Store {
 		t.Helper()
-		before := storetest.MigrationBefore(t, version)
-		return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d, with the search indexes", before), func(databaseURL string) error {
-			ctx := context.Background()
-			earlier, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			storetest.WithBuildDeadline(earlier)
-			defer earlier.Pool.Close()
-			if err := earlier.MigrateThrough(ctx, before); err != nil {
-				return err
-			}
-			_, err = earlier.BuildSearchIndexes(ctx)
-			return err
-		})
+		earlier := storetest.OpenThrough(t, storetest.MigrationBefore(t, version))
+		if _, err := earlier.BuildSearchIndexes(t.Context()); err != nil {
+			t.Fatalf("build the search indexes of the schema before %d: %v", version, err)
+		}
+		return earlier
 	}
 }
 
 func upkeepSources() []upkeepSource {
-	sources := []upkeepSource{
+	return []upkeepSource{
 		{name: "expand", open: openCurrent},
 		{name: "contract", open: func(t *testing.T) *store.Store {
 			db := storetest.Open(t)
@@ -86,17 +67,9 @@ func upkeepSources() []upkeepSource {
 			}
 			return db
 		}},
+		{name: "schema-preparation/before", open: openBefore(20261230225000)},
+		{name: "schema-preparation/after", open: openCurrent, complete: completeSchemaPreparation},
 	}
-	for i, stage := range upkeepStages {
-		after := openCurrent
-		if i+1 < len(upkeepStages) {
-			after = openBefore(upkeepStages[i+1].first)
-		}
-		sources = append(sources,
-			upkeepSource{name: stage.name + "/before", open: openBefore(stage.first)},
-			upkeepSource{name: stage.name + "/after", open: after, complete: stage.complete})
-	}
-	return sources
 }
 
 func (s upkeepSource) serve(t *testing.T, embedder embed.Embedder) (*store.Store, http.Handler) {

@@ -22,25 +22,13 @@ import (
 
 func openWindowUpgradeDatabase(t *testing.T) *store.Store {
 	t.Helper()
-	before := storetest.MigrationBefore(t, 20261230225000)
-	return storetest.OpenFrom(t, "embedqueue: inherited window memberships before preparation", func(databaseURL string) error {
-		ctx := context.Background()
-		database, err := store.Open(ctx, databaseURL)
-		if err != nil {
-			return err
-		}
-		storetest.WithBuildDeadline(database)
-		defer database.Pool.Close()
-		if err := database.MigrateThrough(ctx, before); err != nil {
-			return err
-		}
-		queued, err := store.MigrationText(20261230225300)
-		if err != nil {
-			return err
-		}
-		_, err = database.Pool.Exec(ctx, queued)
-		return err
-	})
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20261230225000))
+	queued, err := store.MigrationText(20261230225300)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, database.Pool, queued)
+	return database
 }
 
 func TestWindowPreparationRepairsInheritedBlockMembershipWithoutASourceEdit(t *testing.T) {

@@ -255,17 +255,7 @@ func TestWindowPreparationAndRecordDownRestoreFunctionsTriggersRecordTableAndVer
 
 func TestWindowPreparationDownChangesNothingOnceSwitched(t *testing.T) {
 	t.Parallel()
-	for _, run := range psqlRuns {
-		t.Run(run.name, func(t *testing.T) {
-			t.Parallel()
-			store := openMigratedTestStore(t, upkeepSwitchedVersion)
-			switchExec(t, store.Pool, activateUpkeep)
-			before := readText(t, store, windowPreparationObjectsAndVersions)
-			requireSwitchDownRefused(t, windowPreparationFile, runDownScript(t, store, windowPreparationFile, run))
-			requireSwitchText(t, store.Pool, "the public functions, state triggers, record table and preparation versions after the refused down file",
-				before, windowPreparationObjectsAndVersions)
-		})
-	}
+	requireSwitchDownChangesNothing(t, windowPreparationFile, upkeepSwitchedVersion)
 }
 
 func TestWindowPreparationDownLetsAnOpenActivationCommitAndRefuses(t *testing.T) {
