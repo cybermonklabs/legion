@@ -45,6 +45,7 @@ func TestAControllerFeedIsRecordedExactlyWhereItsCauseIsMarked(t *testing.T) {
 					t.Fatalf("%s: %v", statement, err)
 				}
 			}
+			run(`select set_config('dispatch.viewer_sees', 'A1B,SRC', true), set_config('dispatch.viewer_open', 'true', true)`)
 			run(`set local role ` + RequestRole)
 			var id int64
 			if err := tx.QueryRow(ctx, `
