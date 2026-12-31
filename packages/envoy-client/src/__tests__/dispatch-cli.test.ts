@@ -3727,7 +3727,7 @@ describe("dispatch api", () => {
     ]);
   });
 
-  test("refuses a path outside /api/v1, naming it, exit 2, and sends nothing", async () => {
+  test("refuses a path that leaves /api/v1, naming it, exit 2, and sends nothing", async () => {
     const outside = ["/api/v1/%2E%2e/healthz", "/api/v1/issues\\..\\..\\healthz"];
     for (const path of outside) {
       const { code, stdout } = await run(["api", "--path", path], session);
