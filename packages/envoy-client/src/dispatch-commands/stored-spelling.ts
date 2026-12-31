@@ -215,27 +215,117 @@ function lineDifference(
   return `line ${line}${rebuiltLineClause(aligned)} ${wordDifference(words, lineWords(held, stored))}`;
 }
 
-function firstStoredDifference(given: string, stored: string): string {
-  const written = given.split("\n");
-  const holds = stored.split("\n");
-  for (let line = 0; line < Math.max(written.length, holds.length); line += 1) {
-    const wrote = written[line];
-    const held = holds[line];
-    if (wrote === held) continue;
-    if (wrote === undefined && held !== undefined) {
-      return `the store writes a line ${line + 1}, ${quotedStoredLine(Array.from(held), 0)}`;
+const ALIGNED_LINES = 256;
+const LEFT_AT_WINDOW_END = 0.5;
+const PAIR = 0;
+const DROP = 1;
+const WRITE = 2;
+
+function lineMoves(
+  written: readonly string[],
+  holds: readonly string[],
+  writtenGoesOn: boolean,
+  holdsGoesOn: boolean
+): Uint8Array {
+  const width = holds.length + 1;
+  const moves = new Uint8Array((written.length + 1) * width).fill(DROP);
+  moves.fill(WRITE, written.length * width);
+  const heldBlank = holds.map((held) => held.trim() === "");
+  const heldLeft = writtenGoesOn ? LEFT_AT_WINDOW_END : 1;
+  const writtenLeft = holdsGoesOn ? LEFT_AT_WINDOW_END : 1;
+  let below = Array.from({ length: width }, (_, column) => (holds.length - column) * heldLeft);
+  for (let row = written.length - 1; row >= 0; row -= 1) {
+    const wrote = written[row] as string;
+    const blank = wrote.trim() === "";
+    const costs = new Array<number>(width).fill((written.length - row) * writtenLeft);
+    for (let column = holds.length - 1; column >= 0; column -= 1) {
+      const change =
+        wrote === holds[column] ? 0 : blank === heldBlank[column] ? 1 : Number.POSITIVE_INFINITY;
+      const paired = (below[column + 1] as number) + change;
+      const dropped = (below[column] as number) + 1;
+      const cost = Math.min(paired, dropped, (costs[column + 1] as number) + 1);
+      costs[column] = cost;
+      moves[row * width + column] = cost === paired ? PAIR : cost === dropped ? DROP : WRITE;
     }
-    if (held === undefined && wrote !== undefined) {
-      return `the store drops line ${line + 1}, ${quotedStoredLine(Array.from(wrote), 0)}`;
+    below = costs;
+  }
+  return moves;
+}
+
+interface LinePair {
+  readonly givenLine: number;
+  readonly given: string | undefined;
+  readonly storedLine: number;
+  readonly stored: string | undefined;
+}
+
+function differingLines(givenText: string, storedText: string): LinePair[] {
+  const written = withoutFinalLineFeed(givenText).split("\n");
+  const holds = withoutFinalLineFeed(storedText).split("\n");
+  const pairs: LinePair[] = [];
+  let row = 0;
+  let column = 0;
+  while (row < written.length || column < holds.length) {
+    if (written[row] === holds[column]) {
+      row += 1;
+      column += 1;
+      continue;
     }
-    if (wrote !== undefined && held !== undefined) {
-      const givenOpener = headedOpener(wrote);
-      const storedOpener = headedOpener(held);
-      if (acceptedOpener(givenOpener, held, storedOpener) !== undefined) continue;
-      return lineDifference(line + 1, wrote, givenOpener, held, storedOpener);
+    const top = row;
+    const left = column;
+    const window = holds.slice(left, left + ALIGNED_LINES);
+    const moves = lineMoves(
+      written.slice(top, top + ALIGNED_LINES),
+      window,
+      top + ALIGNED_LINES < written.length,
+      left + ALIGNED_LINES < holds.length
+    );
+    while (
+      (row < written.length || column < holds.length) &&
+      Math.max(row - top, column - left) < ALIGNED_LINES / 2
+    ) {
+      const move = moves[(row - top) * (window.length + 1) + column - left];
+      const given = move === WRITE ? undefined : written[row];
+      const stored = move === DROP ? undefined : holds[column];
+      const accepted =
+        given === stored ||
+        (given !== undefined &&
+          stored !== undefined &&
+          acceptedOpener(headedOpener(given), stored, headedOpener(stored)) !== undefined);
+      if (!accepted) pairs.push({ givenLine: row + 1, given, storedLine: column + 1, stored });
+      if (move !== WRITE) row += 1;
+      if (move !== DROP) column += 1;
     }
   }
-  return "the stored text differs from the text given";
+  return pairs;
+}
+
+function pairDifference({ givenLine, given, storedLine, stored }: LinePair): string {
+  if (stored === undefined) {
+    return `the store drops line ${givenLine}, ${quotedStoredLine(Array.from(given ?? ""), 0)}`;
+  }
+  if (given === undefined) {
+    return `the store writes a line ${storedLine}, ${quotedStoredLine(Array.from(stored), 0)}`;
+  }
+  return lineDifference(givenLine, given, headedOpener(given), stored, headedOpener(stored));
+}
+
+function bothForms({ givenLine, given, storedLine, stored }: LinePair): string {
+  const wrote = Array.from(given ?? "");
+  const held = Array.from(stored ?? "");
+  let same = 0;
+  if (Math.max(wrote.length, held.length) > STORED_LINE_QUOTED) {
+    while (same < wrote.length && wrote[same] === held[same]) same += 1;
+  }
+  const from = Math.max(0, same - STORED_LINE_QUOTED / 2);
+  return [
+    given === undefined
+      ? "given: no line"
+      : `given line ${givenLine}: ${quotedStoredLine(wrote, from)}`,
+    stored === undefined
+      ? "stored: no line"
+      : `stored line ${storedLine}: ${quotedStoredLine(held, from)}`,
+  ].join("\n");
 }
 
 const STORED_TEXT_PRINTED = 2000;
@@ -247,7 +337,7 @@ function storedTextPrinted(stored: string): { readonly text: string; readonly cu
   const text = lastLineFeed === -1 ? head : head.slice(0, lastLineFeed + 1);
   return {
     text,
-    cut: ` The text below is cut after ${text.length} of its ${stored.length} characters: change the line named above and send the text again.`,
+    cut: `\nThe text below is cut after ${text.length} of its ${stored.length} characters: change the lines named above and send the text again.`,
   };
 }
 
@@ -256,9 +346,12 @@ function storedTextProblem(given: string, stored: string, name: string): string 
     ? ` To keep the text as you wrote it, send it as a file with ${PATH_KEEPS_BYTES}.`
     : "";
   const printed = storedTextPrinted(stored);
+  const differences = differingLines(given, stored);
   return [
-    `Dispatch stores this text under another spelling: ${firstStoredDifference(given, stored)}.`,
+    `Dispatch stores this text under another spelling: ${pairDifference(differences[0] as LinePair)}.`,
     ` Send the text Dispatch stores, which is between the two marker lines below.${asBytes}`,
+    "\nEach line that differs, as given and as Dispatch stores it:\n",
+    differences.map(bothForms).join("\n"),
     `${printed.cut}\n--- the text Dispatch stores ---\n${printed.text}`,
     "--- end of the text Dispatch stores ---",
   ].join("");

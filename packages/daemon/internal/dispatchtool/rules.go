@@ -110,12 +110,12 @@ func aimRefusal(argv []string, stdin string, place Place) string {
 
 func (p Place) aimedBy(command, field, value string) string {
 	switch {
-	case command == "comment" && field == "--reply-to-ask" && namesID(itemID(value, "ask"), p.Ask, true):
+	case command == "comment" && field == "--reply-to-ask" && namesID(itemID(value, "ask"), p.Ask):
 		return "on the thread of ask " + p.Ask
 	case command == "comment" && field == "--reply-to":
 		id := itemID(value, "comment")
 		for _, comment := range p.Comments {
-			if namesID(id, comment, false) {
+			if namesID(id, comment) {
 				return "in the thread of comment " + comment
 			}
 		}
@@ -138,7 +138,7 @@ func itemID(value, kind string) string {
 	return ref[at+len(kind)+2:]
 }
 
-func namesID(value, id string, prefixes bool) bool {
+func namesID(value, id string) bool {
 	if value == "" || id == "" {
 		return false
 	}
@@ -153,7 +153,7 @@ func namesID(value, id string, prefixes bool) bool {
 	if got, err := uuid.Parse(whole); err == nil {
 		return got == want
 	}
-	return prefixes && idPrefix.MatchString(value) && strings.HasPrefix(want.String(), strings.ToLower(value))
+	return idPrefix.MatchString(value) && strings.HasPrefix(want.String(), strings.ToLower(value))
 }
 
 var idPrefix = regexp.MustCompile(`^[0-9a-fA-F][0-9a-fA-F-]{7,}$`)

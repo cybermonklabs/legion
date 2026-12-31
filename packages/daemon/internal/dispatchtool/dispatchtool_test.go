@@ -646,12 +646,14 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 				onStdin(theAsk, "comment", "--issue", "ALP-8", "--reply-to-ask-file=-", "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to", theAskReply, "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to={"+theAskReply+"}", "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--reply-to", theAskReply[:35], "--body", "Plum."),
 			},
 			elsewhere: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", anotherAsk, "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", "urn:uuid:"+compact(anotherAsk), "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", "e10f5bb9", "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--reply-to", anotherComment, "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--reply-to", anotherComment[:35], "--body", "Plum."),
 				at("comment", "--issue", "ALP-8", "--body", "Plum."),
 				at("resolve-comment", "--comment", theAskReply),
 				at("comment", "--issue", "ALP-8", "--reply-to-ask", theAsk, "--body", "Plum.", "--help"),
@@ -711,6 +713,8 @@ func TestAWriteWhereTheLoopPostsTheAnswerIsRefused(t *testing.T) {
 			refused: []aimed{
 				at("comment", "--issue", "ALP-8", "--reply-to", theMessage, "--body", "Plum."),
 				at("comment", "--reply-to="+theMessage, "--body", "Plum."),
+				at("comment", "--issue", "ALP-8", "--reply-to", "D0000000", "--body", "Plum."),
+				at("comment", "--reply-to", "dispatch://ALP-8/comment/d0000000", "--body", "Plum."),
 				onStdin(theMessage, "comment", "--reply-to-file", "-", "--body", "Plum."),
 				onStdin(theMessage, "comment", "--reply-to-file=-", "--body", "Plum."),
 				at("comment", "--reply-to", "dispatch://ALP-8/comment/"+theMessage+"#b-b1", "--body", "Plum."),

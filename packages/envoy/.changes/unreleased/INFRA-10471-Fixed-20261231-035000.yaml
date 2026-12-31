@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The help that Dispatch serves for `dispatch comment` says what else `--reply-to` takes on the command
+  line: a unique start of a comment id, and a comment reference of an issue or of a project document,
+  with or without a block. It says that such a reference names the issue or the document when no
+  `--issue`, `--project` or `--ref` does.
+time: 2026-12-31T03:50:00Z
+custom:
+  Issue: INFRA-10471
