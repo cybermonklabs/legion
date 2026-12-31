@@ -2,6 +2,8 @@ internal/dispatch/api.(*checkStatesSettler).askWholeReads
 internal/dispatch/api.(*checkStatesSettler).dropRefused
 internal/dispatch/api.(*checkStatesSettler).recordCIExpiry
 internal/dispatch/api/core.(*Server).readCloseChecksUnderSchema
+internal/dispatch/api/core.(*Server).writeSessionUseBounded
+internal/dispatch/api/core.(*Server).writeSessionUseBriefly
 internal/dispatch/api/core.markCISupersession
 internal/dispatch/delivery.execDiscoveryWrite
 internal/dispatch/delivery.recordBranchComparison

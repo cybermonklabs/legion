@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -43,7 +44,7 @@ func NewRepairFixtureWith(t *testing.T, settle time.Duration, tracer pgx.QueryTr
 	if tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, tracer, nil)}
 	}
-	documentDeps := docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, TestHooks: true}
+	documentDeps := docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: settle, RoomIdleTimeout: apitest.RepairRoomsNeverIdleOut, TestHooks: true, Rooms: roombus.None()}
 	if documentClock != nil {
 		if settle != 0 {
 			t.Fatalf("newRepairFixtureWith sets settle %s beside a fake document clock: a fixture on a fake settle clock runs production's settle, so leave settle zero", settle)
