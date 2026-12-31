@@ -228,6 +228,16 @@ func (d *durableNames) opened(logical string) (done func()) {
 	}
 }
 
+func (d *durableNames) connection(physical string) *nats.Conn {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	open, ok := d.generations[physical]
+	if !ok {
+		return nil
+	}
+	return open.Conn()
+}
+
 func (d *durableNames) watch(context.Context) error { return nil }
 
 func (d *durableNames) close() {
@@ -450,4 +460,32 @@ func (s durableServer) Info(ctx context.Context, name string) (*jetstream.Consum
 
 func (s durableServer) Delete(_ context.Context, name string) (bool, error) {
 	return false, fmt.Errorf("delete consumer %s: the daemon's NATS grant has no consumer delete; `envoy-infra consumer-names cleanup` deletes a retired daemon name with the operator's credential", name)
+}
+
+type freshNaming struct {
+	*durableNames
+	fixed *fixedNaming
+}
+
+func (f freshNaming) owner(name string) consumerNaming {
+	if slices.Contains(f.fixed.always, name) {
+		return f.fixed
+	}
+	return f.durableNames
+}
+
+func (f freshNaming) open(ctx context.Context, config jetstream.ConsumerConfig) (jetstream.Consumer, error) {
+	return f.owner(config.Durable).open(ctx, config)
+}
+
+func (f freshNaming) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	return f.owner(name).info(ctx, name)
+}
+
+func (f freshNaming) again(ctx context.Context, physical string) (jetstream.Consumer, error) {
+	return f.owner(physical).again(ctx, physical)
+}
+
+func (f freshNaming) connection(physical string) *nats.Conn {
+	return f.owner(physical).connection(physical)
 }

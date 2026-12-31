@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const CallTimeout = 5 * time.Second
@@ -51,10 +52,10 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("agent-secrets: broker returned %d", e.Status)
 }
 
-// RefusalLogFields is the broker's status and, where it named one, its code, the fields a
-// refusal's log line holds of this error, and never the broker's body.
+// RefusalLogFields is the broker's status and its code when it has a code's shape, never
+// the broker's body or an unvalidated code string.
 func (e *Error) RefusalLogFields() []any {
-	if e.Code == "" {
+	if !apicode.IsValidCodeShape(e.Code) {
 		return []any{"upstream_status", e.Status}
 	}
 	return []any{"upstream_status", e.Status, "upstream_code", e.Code}

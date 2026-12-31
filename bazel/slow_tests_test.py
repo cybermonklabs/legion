@@ -742,6 +742,63 @@ class Limits(unittest.TestCase):
         head = [rule("//pkg:new_test"), rule("//pkg:new_test_shard_2"), rule("//pkg:new_test_shard_3")]
         self.assertEqual(self.check(head, base, {ROWS_FILE: rows}), [])
 
+    def test_a_moved_target_keeps_the_shard_count_of_the_target_it_moves_from(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        self.assertEqual(self.check([rule("//pkg:new_test", shards=4)], base, {ROWS_FILE: rows}), [])
+        problems = self.check([rule("//pkg:new_test", shards=5)], base, {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 4 to 5", problems[0])
+        problems = self.check([rule("//pkg:new_test", shards=4)], base)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4; each shard gets the whole limit, so use no "
+                      "more shards than the change base", problems)
+
+    def test_a_historical_move_cannot_supply_shards_to_a_returning_target(self):
+        old_test = rule("//pkg:old_test", shards=4)
+        new_test = rule("//pkg:new_test", "small", shards=4)
+        replacement = rule("//pkg:replacement_test", shards=4)
+        historical_row = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        old_row = "//pkg:old_test\t-\t-\tmoved from //pkg:replacement_test\n"
+        replacement_row = "//pkg:replacement_test\t-\t-\tmoved from //pkg:other_test\n"
+        rc = {".bazelrc": "test:ci --test_timeout=60,310,910,4300\n"}
+
+        first_base = {**rc, ROWS_FILE: replacement_row}
+        first_move = {**rc, ROWS_FILE: historical_row + replacement_row}
+        self.assertEqual(self.check([new_test, replacement], [old_test, replacement], first_move, first_base), [])
+
+        second_move = {**rc, ROWS_FILE: historical_row + old_row}
+        self.assertEqual(self.check([old_test], [new_test, replacement], second_move, first_move), [])
+
+        fresh_test = rule("//pkg:fresh_test", shards=4)
+        fresh_row = "//pkg:fresh_test\t-\t-\tmoved from //pkg:old_test\n"
+        for source, head, files in (
+            ("kept", [old_test, new_test], second_move),
+            ("moved again", [new_test, fresh_test], {**rc, ROWS_FILE: historical_row + fresh_row}),
+        ):
+            with self.subTest(source=source):
+                problems = self.check(head, [old_test], files, second_move)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
+
+    def test_only_one_new_destination_can_keep_the_sources_shards(self):
+        rows = ("//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+                "//pkg:second_test\t-\t-\tmoved from //pkg:old_test\n")
+        head = [rule("//pkg:new_test", shards=4), rule("//pkg:second_test", shards=4)]
+        problems = self.check(head, [rule("//pkg:old_test", shards=4)], {ROWS_FILE: rows})
+        self.assertEqual(len(problems), 2, problems)
+        self.assertTrue(any("//pkg:second_test: shard_count rose from 1 to 4" in problem for problem in problems))
+        self.assertTrue(any("//pkg:second_test - is a row added after the change base" in problem for problem in problems))
+
+    def test_a_shortened_source_can_transfer_shards_only_after_dropping_its_own(self):
+        rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
+        base = [rule("//pkg:old_test", shards=4)]
+        new_test = rule("//pkg:new_test", shards=4)
+        files = {**RC, ".bazelrc": "test:ci --test_timeout=60,310,910,4300\n", ROWS_FILE: rows}
+        self.assertEqual(self.check([rule("//pkg:old_test", "small"), new_test], base, files, files | {ROWS_FILE: ""}), [])
+        problems = self.check([rule("//pkg:old_test", "small", shards=4), new_test], base, files, files | {ROWS_FILE: ""})
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("//pkg:new_test: shard_count rose from 1 to 4", problems[0])
+
     def test_a_moved_target_row_covers_no_shard_beyond_what_the_change_removes(self):
         rows = "//pkg:new_test\t-\t-\tmoved from //pkg:old_test\n"
         kept, old, second = rule("//pkg:kept_test"), rule("//pkg:old_test"), rule("//pkg:old_test_shard_2")
@@ -1029,6 +1086,38 @@ class Limits(unittest.TestCase):
             findings = self.check([*base, json.dumps(native_rule(other))], base, defaults, defaults)
         self.assertEqual(len(findings), 1, findings)
         self.assertIn(f"{other}: a new test above 60 s", findings[0])
+
+
+class TargetlessRows(unittest.TestCase):
+    def refusals(self, rows, rules):
+        return slow_tests.targetless_rows(RuleGraph(rules), slow_tests.read_rows(rows, "rows"))
+
+    def test_a_row_whose_target_is_gone_is_refused(self):
+        rules = [rule("//pkg:go_test", "small")]
+        kept = "//pkg:go_test\t-\t-\tmoved from //pkg:old_test\n//pkg:go_test\tTestSlow\t75\tslow\n"
+        gone = "//pkg/search:access_plan_test\t-\t-\tmoved from //pkg:api_access_plan_test\n"
+        self.assertEqual(self.refusals(kept, rules), [])
+        self.assertEqual(self.refusals(kept + gone, rules), [
+            f"{ROWS_FILE}: //pkg/search:access_plan_test -: no test target is //pkg/search:access_plan_test "
+            "or one of its _shard_<n> parts; remove the row"])
+
+    def test_a_row_covers_the_shard_parts_its_target_splits_into(self):
+        parts = [rule("//pkg:split_test_shard_2", "small"), rule("//pkg:split_test_shard_3", "small")]
+        self.assertEqual(self.refusals("//pkg:split_test\tTestSlow\t75\tslow\n", parts), [])
+
+    def test_a_row_for_one_part_needs_that_part(self):
+        rules = [rule("//pkg:go_test", "small"), rule("//pkg:go_test_shard_2", "small")]
+        self.assertEqual(self.refusals("//pkg:go_test_shard_2\t-\t-\tmoved from //pkg:old_test\n", rules), [])
+        gone = "//pkg:go_test_shard_3"
+        for held, parts in (("go_test and go_test_shard_2", rules),
+                            ("go_test_shard_3_shard_2", [rule("//pkg:go_test_shard_3_shard_2", "small")])):
+            with self.subTest(held=held):
+                refusals = self.refusals(f"{gone}\t-\t-\tmoved from //pkg:old_test\n", parts)
+                self.assertEqual(refusals, [f"{ROWS_FILE}: {gone} -: no test target is {gone}; remove the row"])
+
+    def test_a_manual_test_keeps_its_row(self):
+        inner = rule("//pkg:inner_test", "small", tags=("manual", "ci-inner"))
+        self.assertEqual(self.refusals("//pkg:inner_test\tTestSlow\t75\tslow\n", [inner]), [])
 
 
 if __name__ == "__main__":

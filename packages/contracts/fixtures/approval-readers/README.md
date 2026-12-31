@@ -11,7 +11,7 @@ requires each file to be this build's answer byte for byte. Run it from `package
 test database in `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`

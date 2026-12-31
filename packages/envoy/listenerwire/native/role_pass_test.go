@@ -83,6 +83,9 @@ func TestARolePassRequestIsReadAroundAnUnknownKeyAndRefusedForAWrongValue(t *tes
 		_, err := native.DecodeRolePassRequest(changedRecord(t, body, map[string]json.RawMessage{row.path: json.RawMessage(row.value)}, nil))
 		require.ErrorContains(t, err, row.refusal, row.path)
 	}
+	subagent := json.RawMessage(`"subagent~c2VzX2E~Worker"`)
+	_, err = native.DecodeRolePassRequest(changedRecord(t, body, map[string]json.RawMessage{"caller.identity": subagent, "caller.session": subagent}, nil))
+	require.ErrorContains(t, err, "session does not match the caller's kind and identity", "a task subagent as the proven caller")
 	_, err = native.DecodeRolePassRequest(changedRecord(t, body, nil, []string{"protocol"}))
 	require.ErrorContains(t, err, "protocol is not a protocol version")
 	_, err = native.DecodeRolePassRequest([]byte("[]"))

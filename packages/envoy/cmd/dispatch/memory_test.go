@@ -19,6 +19,7 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -248,7 +249,7 @@ func TestColdReadCacheEvictionPlateaus(t *testing.T) {
 	var address string
 	var listening bool
 	testwait.Eventually(t, "the reader's line naming its profiler's address, or its exit", func() bool {
-		address, listening = pprofListeningAddress(reader.output.String())
+		address, listening = pprofListeningAddress(dispatchlog.ServerLines(reader.output.String()))
 		select {
 		case <-reader.exited:
 			return true
@@ -453,10 +454,19 @@ func quotedMemoryIssue(t *testing.T) memoryTemplate[createdIssue] {
 	})
 }
 
-// TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold holds three write-growth shapes, and
-// TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold holds the other four. Each Bazel part
-// that runs them has at most four leaves, one for each processor of CI's runner: a leaf that waits for a free slot ends
-// later, and the 60-second case cap counts from its test's first leaf to its last.
+const writeGrowthSpec = "Before sentinel.\n"
+
+func growthProse(bytes int) string { return strings.Repeat("word ", bytes/5) }
+
+type writeGrowthShape struct {
+	name, spec, after, chunk string
+	inserts                  int
+	byBytes                  bool
+}
+
+// TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold runs in a Bazel part of at most four leaves, one for each
+// processor of CI's runner. A fifth leaf would wait for a free slot while the others run, and the 60-second case cap
+// counts that wait.
 func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	requireWritesCannotGrowADocument(t, []writeGrowthShape{
@@ -466,6 +476,8 @@ func TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	})
 }
 
+// TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold runs in a Bazel part of at most
+// four leaves, for the reason TestAWriteCannotGrowADocumentPastWhatOneUploadMayHold gives.
 func TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUploadMayHold(t *testing.T) {
 	t.Parallel()
 	requireWritesCannotGrowADocument(t, []writeGrowthShape{
@@ -474,16 +486,6 @@ func TestHeadingsBreaksListItemsAndTableRowsCannotGrowADocumentPastWhatOneUpload
 		{"three thousand list items", writeGrowthSpec, "end", strings.Repeat("- a\n", 3_000), 6, false},
 		{"a thousand table rows", writeGrowthSpec + "\n| a | b |\n| - | - |\n| A10 | b |\n", "A10", strings.Repeat("| x | y |\n", 1_000), 8, false},
 	})
-}
-
-const writeGrowthSpec = "Before sentinel.\n"
-
-func growthProse(bytes int) string { return strings.Repeat("word ", bytes/5) }
-
-type writeGrowthShape struct {
-	name, spec, after, chunk string
-	inserts                  int
-	byBytes                  bool
 }
 
 func requireWritesCannotGrowADocument(t *testing.T, shapes []writeGrowthShape) {

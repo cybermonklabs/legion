@@ -14,8 +14,14 @@ ci_bazel_prepare() {
   ci_bazel_deadline=$((ci_bazel_started + deadline_seconds))
   ci_bazel_expired='' ci_bazel_outside=''
   # The build service's options when this job may sign in to it, else none (build-service.sh).
-  local remote
-  remote=$(bash "$script_dir/build-service.sh" sign-in) || return
+  local remote status=0
+  remote=$(bash "$script_dir/build-service.sh" sign-in) || status=$?
+  # Bazel writes its client's whole environment into each event file as --client_env options, and CI
+  # uploads those files as public artifacts, so they must hold no credential and no private value. Only
+  # the sign-in reads the OIDC request and BUILD_SERVICE, and no command of this step reads BUILD_SERVICE_TAILNET,
+  # so no later command of this step gets them.
+  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE BUILD_SERVICE_TAILNET
+  ((status == 0)) || return "$status"
   ci_bazel_remote=()
   if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
 }

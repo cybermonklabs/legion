@@ -248,7 +248,7 @@ func checkV2Body(body core.RequestBodyForAPI) error {
 		}
 		for name, arm := range body.Arms {
 			if name == "" || arm == nil || arm.Kind() == reflect.Pointer {
-				return fmt.Errorf("its arm %q names no value of a type, or a pointer", name)
+				return fmt.Errorf("its arm %q names no type, or a pointer", name)
 			}
 		}
 		if body.Optional {
@@ -420,6 +420,7 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		var spool *fs.PathError
+		var unread bodyReadFailure
 		switch {
 		case errors.As(err, &tooLarge):
 			return core.BodyLimitRefusal(limit)
@@ -427,6 +428,8 @@ func (d *v2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 			return core.Errorf(apicode.CapExceededTooLarge, "the upload's form fields are too large to read")
 		case errors.As(err, &spool):
 			return fmt.Errorf("spool a multipart upload: %w", err)
+		case errors.As(err, &unread):
+			return core.UnreadableBody(r, err)
 		}
 		return core.Errorf(apicode.InvalidBody, "invalid multipart body: %v", err)
 	}

@@ -393,6 +393,8 @@ release_targets() {
 }
 
 gather_assets() {
+  local usage="usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
+  [ $# -ge 3 ] || fail_error "$usage"
   local from=${1%/} to=${2%/} prefix=$3 file entry name index
   local -a templates=() targets=() dirs=() unexpected=() missing=() files sources=() gathered=()
   local -A wanted=()
@@ -401,8 +403,10 @@ gather_assets() {
     templates+=("$1")
     shift
   done
-  [ $# -gt 0 ] || fail_error "usage: release-push.sh gather-assets <from> <to> <artifact-prefix> <file>... -- <target>..."
+  [ $# -gt 0 ] || fail_error "$usage"
   shift
+  [ ${#templates[@]} -gt 0 ] || fail_error "no <file> comes before --; $usage"
+  [ $# -gt 0 ] || fail_error "no <target> follows --; $usage"
   targets=("$@")
   if [ -L "$from" ] || { [ -e "$from" ] && [ ! -d "$from" ]; }; then
     fail_error "$(quote_all "$from") is not a directory"

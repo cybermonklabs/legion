@@ -99,6 +99,17 @@ const ASK_OPTIONS_CONTRACT =
   "Offer only real choices within the constraints. Give each a label and consequence. Use no choices for a free-text question. " +
   "For a request for one action, you may offer Done and Can't as completion responses.";
 
+const ASK_BLOCK_FORM = `An ask block looks like this. The list at its end holds the options. Leave the list out if there are none.
+
+\`\`\`md
+:::ask{urgency="med"}
+The context, then the question.
+
+- First option: what it causes
+- Second option: what it causes
+:::
+\`\`\``;
+
 const RELEASE_ASK_OPTIONS = [
   {
     label: "Hold to Monday",
@@ -1243,20 +1254,29 @@ const DELIVERY_RANK_INPUT_RULE =
 
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
+
+const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
 export function isSessionMoveAPIPath(path: string): boolean {
-  return path === "/api/v2/session-moves";
+  return path === SESSION_MOVE_API_PATH;
 }
 
-const API_ROUTE_REWRITTEN = /["<>^`{}]/;
+export function isSessionMoveRoute(route: string): boolean {
+  const decoded = route
+    .replace(/%[0-9a-f]{2}/gi, (octet) => String.fromCharCode(Number.parseInt(octet.slice(1), 16)))
+    .replace(/\/+/g, "/");
+  return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
+}
+
+const API_ROUTE_REWRITTEN = /["<>^`{|}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1271,17 +1291,20 @@ function apiPathProblem(value: unknown): string | undefined {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
-    return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
+    return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
   }
   const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
-    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
+    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`;
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;
+  }
+  if (isSessionMoveRoute(route)) {
+    return `path ${named} is a session-move request this command does not send: it sends only ${SESSION_MOVE_API_PATH}, exactly so, with method POST.`;
   }
   return undefined;
 }
@@ -1568,6 +1591,7 @@ export {
   ARTIFACT_DOCUMENT_BYTES_ORDER,
   ARTIFACT_OWNER_AND_SOURCE_RULE,
   ARTIFACT_SOURCE_RULE,
+  ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
   ASK_OPTIONS_CONTRACT,
   ASK_QUESTION_CONTRACT,

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -117,7 +118,9 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	logger := harness.config.logger
 	client, delivery := startGrantedListener(t, cfg, logger)
 	delivery.now = now
-	private := privateProjectsFor(cfg, client, logger, func(string) (string, bool) { return "", false })
+	private := privateProjectsFor(cfg, false, client, logger, func(name string) (string, bool) {
+		return "a seed", cfg.NoSessionConsumerGrant && name == natscred.NkeySeedEnvVar
+	})
 	if private != nil {
 		private.now = now
 		private.refresh(testwait.Context(t))
@@ -249,8 +252,8 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			}
 			var backoff stateClock
 			l := startGrantedListenerWithRoutes(t, adminURL, config.Service{MachineID: besideDispatchMachine, NATSURLs: []string{besideURL}, NoSessionConsumerGrant: noGrant}, backoff.Now)
-			if noGrant && l.deps.privateProjects != nil {
-				t.Errorf("the listener beside envoy-dispatch reads the private projects; want no copy, since nothing it serves reads them")
+			if hasList := l.deps.privateProjects != nil; hasList == noGrant {
+				t.Errorf("with %s=%t the listener has a list of private projects: %t; want none under the static login alone, which may not read it", bus.NoSessionConsumerGrantEnvVar, noGrant, hasList)
 			}
 			if !noGrant {
 				testwait.Until(t, "today's relays to have the server refuse their list at the start", func() (string, bool) {
@@ -258,7 +261,19 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					return fmt.Sprintf("%d refused, %d before the start", refused, listed), refused > listed
 				})
 			}
-			lists("the ClickHouse durable's create", func() {
+			learns := func(what string, ask func()) {
+				refusedUntil := func() time.Time {
+					l.deps.consumers.grantMu.Lock()
+					defer l.deps.consumers.grantMu.Unlock()
+					return l.deps.consumers.noGrantUntil
+				}
+				before := refusedUntil()
+				ask()
+				if after := refusedUntil(); !noGrant && !after.After(before) {
+					t.Fatalf("%s left the listener refused until %s, as before; want it to ask the server and learn the refusal again", what, after)
+				}
+			}
+			learns("the ClickHouse durable's create", func() {
 				if asked, unread := ensureClickHouseDurable(ctx, slog.New(slog.DiscardHandler), nil, false, l.deps.consumers.holdsConsumerGrant, l.deps.client); asked || unread {
 					t.Errorf("the ClickHouse durable's create asked %t, read no grant %t; want neither", asked, unread)
 				}
@@ -333,11 +348,14 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			for _, caller := range callers {
 				backoff.advance(noGrantBackoff)
 				name := caller.name + " after the refusal backoff"
-				if caller.probes || caller.lists {
+				switch {
+				case caller.probes:
+					learns(name, func() { caller.ask(name) })
+				case caller.lists:
 					lists(name, func() { caller.ask(name) })
-					continue
+				default:
+					caller.ask(name)
 				}
-				caller.ask(name)
 			}
 
 			hooked, connected := l.deps.client.HookedConnectionEvents(), sessionConsumersConnections(t, granted)

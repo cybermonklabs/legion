@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleframe"
@@ -21,25 +21,34 @@ const withheldFrameUnread = "frame_unread"
 
 const mailProjectCheckLifetime = 9 * time.Minute
 
+const slackSubjectPrefix = "notifications.slack."
+
+const (
+	slackOrigin = "slack"
+	otherOrigin = "other"
+)
+
 func newPrivateWithheldCounter(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_private_frames_withheld_total",
-		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
+		"Frames the listener acknowledged undelivered to a session, by reason: private_project_not_named, a frame of a private project the token the session registered with does not name; project_not_held, a frame under a private subject that is no record's subject; ambiguous_key, prototype_key, frame_unread and dispatch_project_unread, a frame the listener cannot place in a project while a private project is one that token does not name, and at any time a frame under a private subject that is no valid record of its project; another_session_form, a copy on a per-session form that names another session or none; session_list, a session's list of topics and rights, the session's own included; forged_topic, a frame whose topic or role mark names what the subject it is stored on does not, or cannot be read, or whose envelope holds a doubled field; dispatch_project_unread too, a role.undelivered of an event whose projects it does not say or that token does not name")
 }
 
-func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
-	origin := bus.KeepOf(msg.Subject, msg.Header).Origin
-	record := privateSubject(msg.Subject, origin) != ""
+func (m *sessionRelays) privateCheckedWithholds(sessionID, origin string, frame copyrules.StoredFrame) frameVerdict {
+	if refusal := frame.Refusal(); refusal != "" {
+		return frameDrops(refusal)
+	}
+	record := privateSubject(frame.Subject(), origin) != ""
 	if m.private == nil && !record {
 		return framePasses()
 	}
 	held := m.privateScope(sessionID)
-	scope := copyScopeOf(sessionID, msg.Subject, origin, msg.Data)
+	scope := checkedCopyScope(sessionID, origin, frame)
 	if verdict, record := privateRecordVerdict(scope, held.receives); record {
 		return m.privateRecordAccess(held, verdict, func(reader *privateReader) frameVerdict {
 			return reader.cut(sessionID, scope.readableText())
 		})
 	}
-	return privateFrameVerdict(held, m.private.current, scope)
+	return privateFrameVerdict(held, m.private.current, m.private.present, scope)
 }
 
 func (m *sessionRelays) privateScope(sessionID string) mailAccess {
@@ -80,7 +89,54 @@ func (m *sessionRelays) privateRecordAccess(held mailAccess, verdict frameVerdic
 	return privateEventVerdict(held, private, readable, checkEvent)
 }
 
-func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
+func privateFrameVerdict(held mailAccess, current func() (private []string, readable bool), present func() bool, scope copyScope) frameVerdict {
+	if scope.refusal == "" {
+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), present); verdict.action != framePass {
+			return verdict
+		}
+	}
+	return privateNamedVerdict(held, current, scope)
+}
+
+func privateNamedVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
+	return privateCutVerdict(held, current, scope, func(reader *privateReader) frameprojects.Reader {
+		return reader.readerOf(scope.reader)
+	})
+}
+
+// handOffVerdict judges a message that a Legion daemon would get whole: it passes unless it holds
+// something of a private project. What a cut hides from every session but one, such as the other
+// session that a comment names, keeps nothing from the daemon.
+func (p *privateProjects) handOffVerdict(scope copyScope) frameVerdict {
+	if scope.refusal != "" {
+		return frameDrops(scope.refusal)
+	}
+	if verdict, record := privateRecordVerdict(scope, nil); record {
+		return verdict
+	}
+	current := func() ([]string, bool) { return nil, false }
+	if p != nil {
+		if verdict := privateListVerdict(privateOriginFamily(scope.origin), p.present); verdict.action != framePass {
+			return verdict
+		}
+		current = p.current
+	}
+	verdict := privateCutVerdict(mailAccess{known: true}, current, scope, func(reader *privateReader) frameprojects.Reader {
+		return frameprojects.Reader{
+			Sees: reader.sees, SeesUnplaced: func() bool { return true },
+			SeesUnknownQuote: reader.seesUnknownQuote, SeesCutReferences: reader.seesEveryProject,
+		}
+	})
+	if verdict.projected != nil {
+		return frameDrops(withheldPrivateProject)
+	}
+	return verdict
+}
+
+func privateCutVerdict(held mailAccess, current func() (private []string, readable bool), scope copyScope, readerOf func(*privateReader) frameprojects.Reader) frameVerdict {
 	named, text, err := privateFrameProjects(scope)
 	unread := ""
 	if err != nil {
@@ -90,8 +146,22 @@ func privateFrameVerdict(held mailAccess, current func() (private []string, read
 		return privateAccessVerdict(held, current, named, unread, nil)
 	}
 	return privateAccessVerdict(held, current, named, unread, func(reader *privateReader) frameVerdict {
-		return reader.cut(scope.reader, text)
+		return reader.cutAs(text, readerOf(reader))
 	})
+}
+
+func privateOriginFamily(origin string) string {
+	if channel, ok := strings.CutPrefix(origin, slackSubjectPrefix); ok && channel != "" {
+		return slackOrigin
+	}
+	return otherOrigin
+}
+
+func privateListVerdict(originFamily string, present func() bool) frameVerdict {
+	if originFamily != otherOrigin && !present() {
+		return frameGivesBack()
+	}
+	return framePasses()
 }
 
 func privateAccessVerdict(held mailAccess, current func() (private []string, readable bool), named []string, unread string, checkEvent func(*privateReader) frameVerdict) frameVerdict {
@@ -197,14 +267,26 @@ type privateReader struct {
 }
 
 func (r *privateReader) cut(sessionID string, text frameprojects.Text) frameVerdict {
-	r.owner = text.Owner
-	if verdict := r.undeliveredVerdict(undeliveredProjects(text)); verdict.action != framePass {
-		return verdict
-	}
-	return r.settled(cutFrame(text, frameprojects.Reader{
+	return r.cutAs(text, r.readerOf(sessionID))
+}
+
+func (r *privateReader) readerOf(sessionID string) frameprojects.Reader {
+	return frameprojects.Reader{
 		Session: sessionID, Sees: r.sees, SeesResult: r.seesResult,
 		SeesUnplaced: r.seesUnplaced, SeesUnknownQuote: r.seesUnknownQuote, SeesCutReferences: r.seesEveryProject,
-	}))
+	}
+}
+
+func (r *privateReader) cutAs(text frameprojects.Text, reader frameprojects.Reader) frameVerdict {
+	r.owner = text.Owner
+	sees := reader.SeesResult
+	if sees == nil {
+		sees = func(project string) bool { return reader.Sees(project) || project == "" && r.seesResult(project) }
+	}
+	if verdict := r.undeliveredVerdict(undeliveredProjects(text), sees); verdict.action != framePass {
+		return verdict
+	}
+	return r.settled(cutFrame(text, reader))
 }
 
 func (r *privateReader) sees(project string) bool {
@@ -257,9 +339,9 @@ func (r *privateReader) seesEveryProject() bool {
 	return r.held.known && !slices.ContainsFunc(r.private, func(project string) bool { return !slices.Contains(r.held.receives, project) })
 }
 
-func (r *privateReader) undeliveredVerdict(projects []string) frameVerdict {
+func (r *privateReader) undeliveredVerdict(projects []string, sees func(project string) bool) frameVerdict {
 	switch {
-	case !slices.ContainsFunc(projects, func(project string) bool { return !r.seesResult(project) }):
+	case !slices.ContainsFunc(projects, func(project string) bool { return !sees(project) }):
 		return framePasses()
 	case r.pending:
 		return frameGivesBack()
