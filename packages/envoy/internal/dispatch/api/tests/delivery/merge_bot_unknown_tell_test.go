@@ -42,8 +42,11 @@ func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {
 					t.Errorf("unknown notice invents blame %q: %s", text, body)
 				}
 			}
-			if strings.Contains(body, "held until a new head") != (count == 3) {
-				t.Errorf("wrong unknown hold notice: %s", body)
+			if strings.Contains(body, "held until a new head") {
+				t.Errorf("unknown notice names the removed hold after three unknown results: %s", body)
+			}
+			if first := "#2 at bbbbbbbbbbbb stays with the merge bot after staging " + notice.Staging.String() + " on acme/widgets.\n"; !strings.HasPrefix(body, first) || strings.Contains(body, " left ") {
+				t.Errorf("unknown notice does not open with %q, or says the pull request left: %s", first, body)
 			}
 			var rows int
 			if err := database.Pool.QueryRow(t.Context(), `select count(*) from merge_bot_staging_left`).Scan(&rows); err != nil || rows != 0 {
