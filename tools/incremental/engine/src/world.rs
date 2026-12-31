@@ -87,7 +87,7 @@ pub struct World {
     held: RefCell<BTreeMap<PathBuf, Held>>,
     /// How often [`World::moved`] was called.
     moves: Cell<u64>,
-    /// Whether what was read of such a file counts only where no unit ended since then ([`World::answer_after`]).
+    /// Whether no kept answer may rest on what was read of such a file, as for a unit that ended ([`World::answer_after`]).
     is_after: Cell<bool>,
     /// Of each file that nobody may write, by the path at which it was read: the first stamp that this process saw there and that
     /// still holds ([`Stamp::may_hold`]), and the most links that it saw the file with since then: the one that is left when the
@@ -2739,9 +2739,10 @@ impl World {
             }
             may = known_may;
         }
-        let is_good = |held: &&Held| {
-            held.stamp == stamp && self.shares.get() && (!self.is_after.get() || held.moves == self.moves.get())
-        };
+        // Only where no unit ended since it was read: one can have run while another program wrote through a map, which
+        // leaves the stamp, also for a unit that is decided after it.
+        let is_good =
+            |held: &&Held| held.stamp == stamp && self.shares.get() && held.moves == self.moves.get();
         if let Some(content) = self.held.borrow().get(path).filter(is_good).and_then(|held| held.content.clone()) {
             return Ok(content);
         }
