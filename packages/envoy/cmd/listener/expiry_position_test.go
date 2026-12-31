@@ -1203,7 +1203,17 @@ func TestAMessageThatAnotherListenerShowedAfterItWasWithheldIsTold(t *testing.T)
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
-			rig, standIn, frame := newReceivedRig(t, session.WithKnownSessionBucketWrap(probe.wrap))
+			var relay *relayRig
+			if row.ended {
+				// The deleted consumer can leave the relay waiting for its last pull to expire.
+				url := expiryURL(t)
+				client := relayRigClient(t, url, bus.WithKeepInterval(backgroundReadsHeld))
+				consumers := newSessionConsumerRigWithConnections(t, client, url, url, nil, []bus.ConnectOption{bus.WithPullExpires(6 * time.Second)})
+				relay = relayRigOver(t, consumers, url, relayPauseFirst, relayPauseMax, nil)
+			} else {
+				relay = expiryRelay(t)
+			}
+			rig, standIn, frame := receivedRigOn(t, relay, session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.ended {
 				rig.removeConsumer(t)
 				testwait.Eventually(t, "the run of the session's relay to end", func() bool {
