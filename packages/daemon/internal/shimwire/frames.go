@@ -141,6 +141,7 @@ type LauncherHello struct {
 	ActsAfterGiveUp    bool     `json:"actsAfterGiveUp,omitempty"`
 	Pool               bool     `json:"pool,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	SavedWaits         bool     `json:"savedWaits,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
@@ -208,9 +209,7 @@ type LauncherHelloAck struct {
 	// AgentRuns says that this daemon takes launcher_start_task, launcher_turn_ended and
 	// launcher_saved_report. A launcher sends none of them without it, because an unknown frame ends the
 	// connection.
-	AgentRuns bool `json:"agentRuns,omitempty"`
-	// DeclaredWaits says that this daemon takes the waits that an agent saved. Without it the launcher
-	// keeps each one and the runner goes on with the ends of its turns.
+	AgentRuns     bool `json:"agentRuns,omitempty"`
 	DeclaredWaits bool `json:"declaredWaits,omitempty"`
 }
 

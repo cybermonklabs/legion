@@ -20,7 +20,7 @@ import (
 )
 
 func (r *taskNoticeRig) says(turn, ended string) {
-	r.notices.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration,
+	r.notices.agents.Took(r.token, taskway.AgentState{Connection: 1, Generation: r.generation,
 		Session: startTaskSession, Conversation: startTaskSession, Turn: turn, Ended: ended})
 }
 
@@ -34,7 +34,7 @@ func (r *taskNoticeRig) savesEnd(turn string, change func(*shimwire.LauncherTurn
 	if change != nil {
 		change(&end)
 	}
-	_, _ = r.ends.SaveTurnEnd(context.Background(), r.token, shimwire.LauncherTurnEnded{Session: startTaskSession, End: end}, r.at)
+	_, _ = r.ends.SaveTurnEnd(context.Background(), r.token, shimwire.LauncherTurnEnded{Generation: r.generation, Session: startTaskSession, End: end}, r.at)
 	r.notices.shorten(r.token)
 }
 

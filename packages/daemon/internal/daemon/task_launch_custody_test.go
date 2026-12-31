@@ -811,6 +811,7 @@ type taskConfirmationTestClient struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
 	dispatch.TaskLaunchTextClient
+	dispatch.TaskWaitClient
 	team             string
 	acceptedRevision int64
 	confirmations    int

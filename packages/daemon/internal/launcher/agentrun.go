@@ -366,9 +366,9 @@ func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	return line
 }
 
-// SendReport gives the daemon a report that the agent saved, and returns the final answer to it.
-func (d *agentDaemon) SendReport(ctx context.Context, key string, report json.RawMessage) (int, string, error) {
-	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: report}
+// SendReport gives the daemon a report or a wait that the agent saved, and returns the final answer to it.
+func (d *agentDaemon) SendReport(ctx context.Context, key string, request json.RawMessage) (int, string, error) {
+	frame := shimwire.LauncherSavedReport{ID: randomID(), Generation: d.generation, Request: request}
 	answer, err := d.m.agentCall(ctx, frame.ID, frame)
 	if err != nil {
 		return 0, "", err
@@ -381,7 +381,7 @@ func (d *agentDaemon) SendReport(ctx context.Context, key string, report json.Ra
 		return 0, "", err
 	}
 	if said.Error != "" {
-		return 0, "", fmt.Errorf("the saved report has no final answer: %s", said.Error)
+		return 0, "", fmt.Errorf("the saved request has no final answer: %s", said.Error)
 	}
 	d.m.mu.Lock()
 	defer d.m.mu.Unlock()
@@ -396,15 +396,19 @@ func (d *agentDaemon) SendReport(ctx context.Context, key string, report json.Ra
 // the runner keeps the wait and lets the ends of turns go on; any other error holds them back.
 var errWaitNotTaken = agentrun.ErrWaitNotTaken
 
-// DeclareWait takes no wait in the first version.
-func (d *agentDaemon) DeclareWait(context.Context, launcherwire.SavedWait) (int, string, error) {
+// DeclareWait gives the daemon a wait that the agent saved, and returns the final answer to it.
+func (d *agentDaemon) DeclareWait(ctx context.Context, wait launcherwire.SavedWait) (int, string, error) {
 	d.m.mu.Lock()
 	takes := d.m.declaredWaits
 	d.m.mu.Unlock()
 	if !takes {
 		return 0, "", errWaitNotTaken
 	}
-	return 0, "", errors.New("this launcher has no line for a declared wait yet")
+	request, err := json.Marshal(wait)
+	if err != nil {
+		return 0, "", fmt.Errorf("write the saved wait %s: %w", wait.Key, err)
+	}
+	return d.SendReport(ctx, wait.Key, request)
 }
 
 // Opened takes the orders that the agent follows from now on.

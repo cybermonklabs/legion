@@ -3,10 +3,14 @@ package daemon
 import (
 	"context"
 	"errors"
+	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/launcherwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -156,7 +160,10 @@ func TestARunOrderedWithAnAgentProgramTakesNoDelivery(t *testing.T) {
 type readTextDispatch struct {
 	taskConfirmationTestClient
 	authority startTaskAuthority
-	workflow  dispatch.WorkflowSnapshot
+
+	mu       sync.Mutex
+	workflow dispatch.WorkflowSnapshot
+	ended    []string
 }
 
 func (d *readTextDispatch) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (dispatch.TaskLaunchWord, error) {
@@ -164,11 +171,50 @@ func (d *readTextDispatch) TaskLaunchText(ctx context.Context, launch claim.Task
 }
 
 func (d *readTextDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	return d.workflow, nil
 }
 
-func TestTheBootAsksAnIdleAgentForItsReportAndThenTellsItsArchitect(t *testing.T) {
-	t.Parallel()
+func (d *readTextDispatch) SubmitRunReportBody(context.Context, string, string, string, []byte) (dispatch.ReportAnswer, error) {
+	return dispatch.ReportAnswer{}, nil
+}
+
+func (d *readTextDispatch) DeclareTaskWait(_ context.Context, _, id string, in report.TaskWaitDeclaration) (report.TaskWait, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	wait := report.TaskWait{ID: id, Task: in.Task, Attempt: in.Attempt, Launch: in.Launch, Session: in.Session, WaitingOn: in.WaitingOn, WakeAt: in.WakeAt, Current: true}
+	d.workflow.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{TaskWait: &wait}}}
+	return wait, nil
+}
+
+func (d *readTextDispatch) EndTaskWait(_ context.Context, _, id string, _ report.TaskWaitProof) (report.TaskWait, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.workflow.People = &dispatch.WorkflowPeople{}
+	d.ended = append(d.ended, id)
+	return report.TaskWait{ID: id}, nil
+}
+
+func (d *readTextDispatch) endedWaits() []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Clone(d.ended)
+}
+
+type bootedAgent struct {
+	t      *testing.T
+	st     *store.Store
+	board  *readTextDispatch
+	runs   *taskwayRuns
+	worker claim.Token
+	claim  supervise.Claim
+	conn   *fake.Conn
+	sent   chan notify.Message
+}
+
+func bootWithAnAgent(t *testing.T) *bootedAgent {
+	t.Helper()
 	ctx := t.Context()
 	st := taskCustodyTestStore(t)
 	rig := newIssueRig(t)
@@ -202,43 +248,78 @@ func TestTheBootAsksAnIdleAgentForItsReportAndThenTellsItsArchitect(t *testing.T
 	registry.Ordered(worker, taskway.Run{Generation: c.Generation, PodUID: "pod-1"})
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, rig.sup.post, st, time.Now, quietLogger())
-	sent := make(chan notify.Message, 10)
+	b := &bootedAgent{t: t, st: st, runs: runs, worker: worker, claim: c, conn: conn, sent: make(chan notify.Message, 10),
+		board: &readTextDispatch{authority: startTaskAuthority{eligible: true, textRead: true, current: rows},
+			workflow: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt,
+				TaskKey: "build", TeamRun: take.TeamRun, Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: c.Session}}}}}}}
 	began := time.Now()
 	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: rig.project, releaseMark: &projectRelease{},
-		now: func() time.Time { return began.Add(20 * time.Since(began)) },
-		log: quietLogger(), dispatch: &readTextDispatch{authority: startTaskAuthority{eligible: true, textRead: true, current: rows},
-			workflow: dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Open: true, Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt,
-				TaskKey: "build", TeamRun: take.TeamRun, Current: true, Launches: []dispatch.WorkflowLaunch{{Number: 1, Session: c.Session}}}}}},
+		now: func() time.Time { return began.Add(20 * time.Since(began)) }, log: quietLogger(), dispatch: b.board,
 		outbox: &outbox{supervisor: rig.sup, reportSender: func(_ context.Context, msg notify.Message) error {
-			sent <- msg
+			b.sent <- msg
 			return nil
 		}}}
-	if err := decideAgentRuns(ctx, plan{agentRuns: runs}, rig.sup, w, st); err != nil {
+	if err := errors.Join(wireAgentReports(runs, b.board, st, quietLogger()), decideAgentRuns(ctx, plan{agentRuns: runs}, rig.sup, w, st)); err != nil {
 		t.Fatal(err)
 	}
-	turn := func(name string) {
-		t.Helper()
-		tell := func(turn, ended string) {
-			runs.AgentStateTold(worker, "pod-1", conn.Sequence(), shimwire.LauncherChild{Generation: c.Generation, PID: 42,
-				Agent: &shimwire.LauncherAgent{Session: c.Session, Conversation: c.Session, Turn: turn, Ended: ended}})
-		}
-		tell(name, "")
-		tell("", name)
-		if err := runs.TurnEnded(ctx, worker, "pod-1", shimwire.LauncherTurnEnded{ID: name, Generation: c.Generation, Session: c.Session,
-			End: shimwire.LauncherTurnEnd{Turn: name, Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Now()}}); err != nil {
-			t.Fatal(err)
-		}
+	return b
+}
+
+func (b *bootedAgent) turn(name string, saved ...string) {
+	b.t.Helper()
+	tell := func(turn, ended string) {
+		b.runs.AgentStateTold(b.worker, "pod-1", b.conn.Sequence(), shimwire.LauncherChild{Generation: b.claim.Generation, PID: 42,
+			Agent: &shimwire.LauncherAgent{Session: b.claim.Session, Conversation: b.claim.Session, Turn: turn, Ended: ended}})
 	}
-	turn("turn-1")
-	asked := testwait.Receive(t, "the idle agent is asked for its report", sent)
-	if asked.Target != c.Session || !strings.Contains(asked.Payload, "report-missing") {
-		t.Fatalf("the message %+v went out, want the question for a report to %s", asked, c.Session)
+	tell(name, "")
+	tell("", name)
+	if err := b.runs.TurnEnded(b.t.Context(), b.worker, "pod-1", shimwire.LauncherTurnEnded{ID: name, Generation: b.claim.Generation, Session: b.claim.Session,
+		End: shimwire.LauncherTurnEnd{Turn: name, Number: 1, Reason: launcherwire.EndReasonCompleted, At: time.Now(), Saved: saved}}); err != nil {
+		b.t.Fatal(err)
 	}
-	turn("turn-2")
+}
+
+func TestTheBootAsksAnIdleAgentForItsReportAndThenTellsItsArchitect(t *testing.T) {
+	t.Parallel()
+	b := bootWithAnAgent(t)
+	b.turn("turn-1")
+	asked := testwait.Receive(t, "the idle agent is asked for its report", b.sent)
+	if asked.Target != b.claim.Session || !strings.Contains(asked.Payload, "report-missing") {
+		t.Fatalf("the message %+v went out, want the question for a report to %s", asked, b.claim.Session)
+	}
+	b.turn("turn-2")
 	testwait.Eventually(t, "the architect hears of the idle agent", func() bool {
-		return len(noticesOfKind(t, st.Pool(), custodyTestIssue, "message-refused")) > 0
+		return len(noticesOfKind(t, b.st.Pool(), custodyTestIssue, "message-refused")) > 0
 	})
-	if notices := noticesOfKind(t, st.Pool(), custodyTestIssue, "message-refused"); len(notices) != 1 || !strings.Contains(notices[0].Reason, custodyTestAttempt) {
+	if notices := noticesOfKind(t, b.st.Pool(), custodyTestIssue, "message-refused"); len(notices) != 1 || !strings.Contains(notices[0].Reason, custodyTestAttempt) {
 		t.Errorf("the notices are %+v, want one that names the attempt", notices)
+	}
+}
+
+func TestTheBootHoldsASavedWaitUntilTheNextTurn(t *testing.T) {
+	t.Parallel()
+	b := bootWithAnAgent(t)
+	file := savedWaitFile(t, func(saved *launcherwire.SavedWait) { saved.Launch = 1 })
+	if status, body, err := b.runs.SendReport(t.Context(), b.worker, file); err != nil || status != http.StatusOK {
+		t.Fatalf("got the status %d, the body %q and the error %v, want that Dispatch took the wait", status, body, err)
+	}
+	runsOwnJob := func(want bool) func() bool {
+		return func() bool {
+			work, told, err := b.st.ClaimActivity(t.Context(), b.worker, b.claim.Generation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return told && work.Background == want
+		}
+	}
+	b.turn("turn-1", savedWaitKey)
+	testwait.Eventually(t, "the claim says that the agent waits for its own job", runsOwnJob(true))
+	if ended := b.board.endedWaits(); len(ended) != 0 {
+		t.Fatalf("the agent waits, and the daemon ended the waits %q", ended)
+	}
+	b.turn("turn-2")
+	testwait.Eventually(t, "the claim says that nothing of the agent runs", runsOwnJob(false))
+	if ended := b.board.endedWaits(); !slices.Equal(ended, []string{savedWaitKey}) {
+		t.Errorf("after the next turn the daemon ended the waits %q, want %s", ended, savedWaitKey)
 	}
 }

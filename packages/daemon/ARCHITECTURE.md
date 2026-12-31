@@ -103,6 +103,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   An agent that has its task and is idle for half a minute without a report or a declared wait gets one question for each attempt, and the architect hears of it after each later turn that leaves it idle in the same way.
   An architect is not asked, and nobody is told of it, because a notice would start its next turn.
   That question also reaches an agent that read its task and could not start then: Dispatch records only the first reading of a task's text, so nothing else says that such an agent has not begun.
+  A wait that an agent saved goes to Dispatch under its own ID, so a repeat is the same wait, and it ends at the agent's next turn, at its time, or when the agent declares another.
+  While an agent rests, the daemon puts on its claim whether it waits for a job of its own, in the record that the plugin's activity report writes for other agents, so the replacement, the release and the close of a pod read one fact for both.
+  Such a job ends with the process that ran it, so when that process was started again, the daemon tells the agent once that the job is gone and ends the wait.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   Retained news-only rows finish without starting that process; other retained starts keep their start record and omit their words with a warning.

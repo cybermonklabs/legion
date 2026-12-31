@@ -9,6 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/launcherwire"
+
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -101,5 +104,50 @@ func TestADaemonThatDoesNotKnowSavedReportsGetsNone(t *testing.T) {
 	}
 	if written.String() != "" {
 		t.Fatalf("the launcher sent %s to a daemon that ends the connection on an unknown line", written.String())
+	}
+}
+
+func TestASavedWaitGoesToADaemonThatTakesThem(t *testing.T) {
+	t.Parallel()
+	if !newRig(t).hello.SavedWaits {
+		t.Error("the launcher does not say that it sends saved waits, so the daemon takes none")
+	}
+	wait := launcherwire.SavedWait{Key: "wait-1", Body: `{"waiting_on": "<b>", "wake_at": "2026-12-31T09:00:00Z", "own_job": true}`, Issue: "LEG-7",
+		Attempt: "a1", Launch: 1, BindingID: "b", Session: "s", SavedAt: time.Date(2026, 12, 31, 7, 0, 0, 0, time.UTC)}
+	m := commandManager(t)
+	toDaemon, launcherWrites := io.Pipe()
+	t.Cleanup(func() { _ = toDaemon.Close() })
+	calls := &agentCalls{conn: launcherWrites, waits: map[string]chan shimwire.Frame{}}
+	m.mu.Lock()
+	m.writer, m.agentRuns, m.agentCalls = shimwire.NewWriter(launcherWrites), true, calls
+	m.mu.Unlock()
+	daemon := &agentDaemon{m: m, generation: 7}
+	if _, _, err := daemon.DeclareWait(t.Context(), wait); !errors.Is(err, agentrun.ErrWaitNotTaken) {
+		t.Fatalf("a daemon that takes no waits gave the error %v, want ErrWaitNotTaken: any other one holds the ends of turns back", err)
+	}
+
+	m.mu.Lock()
+	m.declaredWaits = true
+	m.mu.Unlock()
+	go func() {
+		defer m.agentCallsEnded(calls)
+		line, err := shimwire.NewReader(toDaemon).ReadLine()
+		if err != nil {
+			return
+		}
+		frame, err := shimwire.Decode(line)
+		sent, ok := frame.(shimwire.LauncherSavedReport)
+		if err != nil || !ok || sent.Generation != 7 {
+			t.Errorf("the daemon got %s (%v), want a saved request of the generation 7", line, err)
+			return
+		}
+		if got, err := launcherwire.DecodeSavedRequest(sent.Request); err != nil || got != launcherwire.SavedRequest(wait) {
+			t.Errorf("the daemon got the request %+v (%v), want the wait %+v", got, err, wait)
+		}
+		m.agentAnswerFrame(calls)(shimwire.LauncherSavedReportAnswer{ID: sent.ID, Status: 409, Body: `{"code":"RUN_REPORT_CONFLICT"}`})
+	}()
+	status, body, err := daemon.DeclareWait(t.Context(), wait)
+	if err != nil || status != 409 || body != `{"code":"RUN_REPORT_CONFLICT"}` {
+		t.Fatalf("got the status %d, the body %q and the error %v, want the daemon's final answer", status, body, err)
 	}
 }
