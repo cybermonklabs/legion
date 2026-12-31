@@ -360,7 +360,7 @@ var (
 			moved, _, err := ExcerptsMoved(ctx, q, fromID, version, held, excerpts)
 			return moved, err
 		},
-		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 	mainBuild = excerptBuild{
 		previous: true, record: mainRecordExcerpts, queueRecord: mainQueueRecordExcerpts,
@@ -369,9 +369,27 @@ var (
 	}
 	wholeBuild = excerptBuild{
 		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
-		clear: ClearExcerpts, stored: StoredExcerpts, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
 	}
 )
+
+func citingDocuments(ctx context.Context, q store.Queryer, toKind, toID string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct from_id from refs where to_kind = $1 and to_id = $2 and from_kind = 'artifact'
+	`, toKind, toID)
+	if err != nil {
+		return nil, fmt.Errorf("read the documents citing %s/%s: %w", toKind, toID, err)
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func storedExcerptsOfEveryCitingDocument(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+	documents, err := citingDocuments(ctx, q, toKind, toID)
+	if err != nil {
+		return nil, err
+	}
+	return StoredExcerptsOf(ctx, q, who, toKind, toID, documents)
+}
 
 type excerptSide struct {
 	name     string

@@ -896,7 +896,9 @@ func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool, again t
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated, again)
+		reply, err := refusedByContext(c, ctx, func() []string { return []string{msg.Subject} }, func(sends context.Context) (*nats.Msg, error) {
+			return c.requestConfirmedOn(sends, watch, msg, gated, again)
+		})
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedHeldOn(ctx, c.lockHeld(ctx), watch.conn, err)
 		}

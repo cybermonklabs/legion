@@ -114,6 +114,12 @@ func ConsumerRepairs() []string {
 // It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
+// It subscribes the listener's own reply prefix of each store account (ListenerAccountReplyPrefix),
+// whose words are storeWords: natslayout.StoreAccountWords, which this package cannot call, since
+// natslayout imports it. It names each word and never the prefix above them, because the role
+// service's replies to a listener lie below that prefix too (native.RoleServiceReplyPrefix), and a
+// listener whose own projects differ from its entry has to be refused those replies.
+//
 // No listener reads the Legion task bucket, and this grant holds no subject of it.
 // Listener, the listener variants built on it and Dispatch, whose user the listener beside it
 // connects as, publish session-access requests and subscribe to their replies: Edge on the subject
@@ -123,7 +129,7 @@ func ConsumerRepairs() []string {
 // Each of them but Edge reads the stored privacy answer on addresses under bus.PrivacyAnswerReplyPrefix, and Dispatch
 // writes it on them. Edge reads it on its own machine's inbox, and Host on the inbox that every host's user sees: a host's
 // sessions share its user, and who sees an address can answer on it.
-func Listener(machineID string) Permissions {
+func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.MSG.GET."+topology.CICopiesStream, jsAPI+"STREAM.INFO."+topology.CICopiesStream)
@@ -134,13 +140,14 @@ func Listener(machineID string) Permissions {
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
 	return built(grant)
 }
 
 const migrationNames = bus.StreamConsumerNamesSubject
 
-func ListenerHost(machineID string) Permissions {
-	grant := Listener(machineID)
+func ListenerHost(machineID string, storeWords []string) Permissions {
+	grant := Listener(machineID, storeWords)
 	grant.Subscribe = append(grant.Subscribe, bus.NotificationTopicPrefix+">")
 	return built(grant)
 }
@@ -375,7 +382,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
 	}
-	listener := Listener(machineID)
+	listener := Listener(machineID, nil)
 	for _, entry := range listener.Publish {
 		switch {
 		case slices.Contains(removed, entry), configuresStream(entry), entry == bus.DirectSendOriginSubject:
@@ -546,7 +553,8 @@ func DispatchOutboxInbox(machineID string) string {
 // so that start is refused the read of the first other consumer it lists, and returns the
 // refusal), the session-access replies and requests, the write of the privacy answer, and last the
 // control store's two leader reads (DispatchControlReads), allows with no deny beside them, so a
-// hub takes them by a reload and no deny digest changes. Subscribe: every session's agent stream
+// hub takes them by a reload and no deny digest changes. Subscribe: the account replies of the
+// listener beside envoy-dispatch, for storeWords as Listener takes them, every session's agent stream
 // frames, the document-room subjects, the session-access requests and replies, the server's answers
 // about the stored privacy answer, and every subject under Dispatch's reply prefix
 // (DispatchReplyPrefix).
@@ -590,16 +598,22 @@ func DispatchOutboxInbox(machineID string) string {
 // too (contracts.LegacyAgentSubject): Dispatch queues a person's targeted message there for a
 // session no store of the listener's holds (internal/dispatch/api/message_queue_publish.go).
 //
+// Dispatch may also publish private.*.notifications.dispatch.record.>, the private form of a
+// project's Legion records. NATS cannot require its first project token to equal the record's own,
+// so the publisher must enforce that equality.
+//
 // Dispatch may publish and subscribe on the document-room subjects (bus.RoomSubjectPrefix).
 // Replies stay under that prefix, so Dispatch needs neither allow_responses nor publish
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
-func Dispatch(machineID string) Permissions {
+func Dispatch(machineID string, storeWords []string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane, bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier)
 	listener = publishing(listener, githubLane)
+	listener.Subscribe = append(listener.Subscribe, accountReplies(machineID, storeWords)...)
 	publish := listener.Publish
 	publish = append(publish, bus.DirectSendOriginSubject)
+	publish = append(publish, contracts.PrivateSubject("*", contracts.DispatchRecordTopicPrefix+">"))
 	for _, durable := range DispatchDurables() {
 		publish = append(publish,
 			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
@@ -984,7 +998,27 @@ const ReplyRoot = "_INBOX_envoy"
 // exports only this one to the listeners' account, so a push consumer's deliveries reach a listener
 // only under that account's word. The account word is always the fourth token.
 func ListenerAccountReplyPattern(word string) string {
-	return ReplyRoot + ".listener.*." + word + ".>"
+	return accountReplyPrefix("*", word) + ".>"
+}
+
+// ListenerAccountReplyPrefix is ListenerAccountReplyPattern's prefix for the listener of machine
+// machineID alone, the machine id in the listener's spelling (bus.ListenerSpelling), so a dotted id
+// is one subject token. The listener's grant subscribes under it, so a connection of that listener
+// whose inboxes begin with it is within its grant.
+func ListenerAccountReplyPrefix(machineID, word string) string {
+	return accountReplyPrefix(bus.ListenerSpelling(machineID), word)
+}
+
+func accountReplyPrefix(listener, word string) string {
+	return ReplyRoot + ".listener." + listener + "." + word
+}
+
+func accountReplies(machineID string, storeWords []string) []string {
+	replies := make([]string, len(storeWords))
+	for i, word := range storeWords {
+		replies[i] = ListenerAccountReplyPrefix(machineID, word) + ".>"
+	}
+	return replies
 }
 
 const MeasureInbox = ReplyRoot + "._measure"

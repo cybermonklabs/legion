@@ -186,9 +186,9 @@ func newCICopyGrantRelayRigUnowned(t *testing.T, name string, denyInfo bool, res
 	case "unrestricted":
 		permissions = natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
 	case "Listener":
-		permissions = natsgrant.Listener(machine)
+		permissions = natsgrant.Listener(machine, storeWords)
 	case "ListenerHost":
-		permissions = natsgrant.ListenerHost(machine)
+		permissions = natsgrant.ListenerHost(machine, storeWords)
 	case "Edge":
 		var err error
 		permissions, err = natsgrant.Edge(machine, []string{"PRIV"})
