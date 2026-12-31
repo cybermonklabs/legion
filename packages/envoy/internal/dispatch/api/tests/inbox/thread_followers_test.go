@@ -5,6 +5,7 @@ package inbox_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -406,7 +407,7 @@ func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 	f := testserver.NewAnswersFixture(t)
 	ask := f.Ask(t, apitest.AnswersSession, "Which database backs the queue?")
 	comment := f.Comment(t, map[string]any{"body": "Which pool size?"}, "alice")
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		path string
 		want int
 	}{
@@ -415,11 +416,11 @@ func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 		{"/api/v1/comments/" + comment + "/followers/", http.StatusNoContent},
 		{"/api/v2/comments/" + comment + "/followers/", http.StatusOK},
 	} {
-		ok := apitest.KeyedRequest(t, f.Handler, http.MethodPut, tc.path+"run-holds%2Fexample", nil, "alice", "valid-follow")
+		ok := apitest.KeyedRequest(t, f.Handler, http.MethodPut, tc.path+"run-holds%2Fexample", nil, "alice", fmt.Sprintf("valid-follow-%d", i))
 		if ok.Code != tc.want {
 			t.Errorf("PUT %srun-holds%%2Fexample: %d %s, want %d", tc.path, ok.Code, ok.Body.String(), tc.want)
 		}
-		refused := apitest.KeyedRequest(t, f.Handler, http.MethodPut, tc.path+"TT.victim", nil, "alice", "invalid-follow")
+		refused := apitest.KeyedRequest(t, f.Handler, http.MethodPut, tc.path+"TT.victim", nil, "alice", fmt.Sprintf("invalid-follow-%d", i))
 		if refused.Code != http.StatusBadRequest || apitest.ResponseCode(t, refused) != "FOLLOWER_INPUT" {
 			t.Errorf("PUT %sTT.victim: %d %s, want 400 FOLLOWER_INPUT", tc.path, refused.Code, refused.Body.String())
 		}
