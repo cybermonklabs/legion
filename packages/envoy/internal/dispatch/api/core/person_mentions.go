@@ -55,6 +55,7 @@ func VisiblePersonMentions(ctx context.Context, q Queryer, write threads.Write, 
 }
 
 func queuePersonMentions(ctx context.Context, q Queryer, queue WriteQueue, write threads.Write, people, explicit []string, out *[]string) error {
+	*out = nil
 	people, err := VisiblePersonMentions(ctx, q, write, people, explicit)
 	if err != nil {
 		return err
