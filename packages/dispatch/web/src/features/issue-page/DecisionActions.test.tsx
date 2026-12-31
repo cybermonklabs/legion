@@ -9,7 +9,7 @@ import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
 import { realClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { focusedName } from "../../__tests__/held-press";
+import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
@@ -29,6 +29,7 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../api/types";
+import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -383,6 +384,59 @@ test("guard: Keep pressed by keyboard puts the focus on the decision's row at it
   }
 });
 
+test("Send change is refused with its reason while the box is blank: Tab passes it, and a press keeps the focus and sends nothing", async () => {
+  const posted = answerIssueComments();
+  const user = userEvent.setup();
+  const { unmount } = renderActions(read, DOCUMENT_TEXT, { page: true });
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    const box = screen.getByLabelText(CONTROL_LABELS.your_change);
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: CONTROL_LABELS.send_change,
+    });
+    expect(heldNotDisabled(send, CONTROL_LABELS.send_change)).toBe(true);
+    expect(send).toHaveAccessibleDescription(DECISION_ACT_WORDS.change_blank);
+    await user.type(box, "   ");
+    await user.tab();
+    expect(screen.getByRole("button", { name: CONTROL_LABELS.cancel })).toHaveFocus();
+    await user.click(send);
+    expect(send).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(send).toHaveFocus();
+    expect(posted).not.toHaveBeenCalled();
+
+    await user.type(box, "Use a queue.");
+    await user.tab();
+    expect(send, "Tab passes Send change once the box has words").toHaveFocus();
+    expect(send).not.toHaveAttribute("aria-disabled");
+    expect(send).not.toHaveAccessibleDescription();
+  } finally {
+    stopFocusFixup();
+    unmount();
+  }
+});
+
+test("Keep and Change have the colours of a decision, and the form's buttons those of the issue page", async () => {
+  const user = userEvent.setup();
+  const { unmount } = renderActions(read, DOCUMENT_TEXT, { page: true });
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    expect(
+      screen
+        .getAllByRole("button")
+        .map((button) => [button.textContent, button.getAttribute("data-palette")])
+    ).toEqual([
+      [CONTROL_LABELS.keep_decision, "page-decision"],
+      [CONTROL_LABELS.change_decision, "page-decision"],
+      [CONTROL_LABELS.send_change, "page"],
+      [CONTROL_LABELS.cancel, "page"],
+    ]);
+  } finally {
+    unmount();
+  }
+});
+
 test("Send change keeps the focus while its change is out, held rather than disabled, and a second press sends nothing", async () => {
   const createComment = answerIssueComments().mockImplementation(
     () => new Promise<never>(() => {})
@@ -453,6 +507,43 @@ test("unknown outcome: a kept Change's Send keeps the focus while its read is ou
           "the focus dropped to the page's body"
         ).toBe(true)
       );
+    } finally {
+      reread.resolve(artifactTextOf(DOCUMENT_TEXT));
+      stopFocusFixup();
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+test("unknown outcome: a kept Change's Discard is held while its Send reads the document, and a press keeps the focus and the kept Change", async () => {
+  answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    const stopFocusFixup = emulateChromiumFocusFixup();
+    const reread = Promise.withResolvers<ArtifactText>();
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
+        .parentElement as HTMLElement;
+      const discard = within(line).getByRole<HTMLButtonElement>("button", { name: DISCARD_LABEL });
+      documentText.mockImplementation(() => reread.promise);
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(heldNotDisabled(discard, DISCARD_LABEL)).toBe(true));
+      await user.click(discard);
+      await user.keyboard("{Enter}");
+      expect(discard, "a press of the held Discard dropped the focus").toHaveFocus();
+      expect(line, "the held Discard took the kept Change away").toBeInTheDocument();
+      expect(writes.rows()).toHaveLength(1);
     } finally {
       reread.resolve(artifactTextOf(DOCUMENT_TEXT));
       stopFocusFixup();

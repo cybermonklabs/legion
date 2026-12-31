@@ -17,6 +17,7 @@ import {
   CONTROL_LABELS,
   DECLARED_WORDS,
   PRESET_NAMES,
+  THREADS_WORDS,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
@@ -1291,11 +1292,18 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         .toBe(true);
       await filter.fill("");
       const send = panel.getByRole("button", { exact: true, name: SEND });
-      await expect(send, "Send is offered with no agent chosen").toBeDisabled();
+      const refusedFor = async (reason: string) => {
+        await expect(send, "Send is offered").toBeDisabled();
+        await expect(send).toHaveAccessibleDescription(reason);
+        await send.focus();
+        await page.keyboard.press("Enter");
+        await expect(send, "a refused Send takes no focus").toBeFocused();
+      };
+      await refusedFor(THREADS_WORDS.choose_first);
       const option = chooser.locator(`[data-thread-party="${party.target}"]`);
       await option.click();
       await expect(option).toHaveAttribute("aria-selected", "true");
-      await expect(send, "Send is offered with no words").toBeDisabled();
+      await refusedFor(THREADS_WORDS.write_first);
       await box.fill(words);
       await expect(send, "Send is not offered once an agent and words are there").toBeEnabled();
       expect(
@@ -1306,6 +1314,10 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
             (path) => path !== "/api/v1/agents" && path !== `/api/v1/issues/${key}/collaborators`
           ),
         "New thread's chooser reads what the @ picker does not"
+      ).toEqual([]);
+      expect(
+        reads.requests.filter((sent) => sent.path.startsWith(`/api/v1/issues/${key}/messages`)),
+        "a refused Send sends a message"
       ).toEqual([]);
 
       const answered = answerTo(page, "POST", `/api/v1/issues/${key}/messages`);

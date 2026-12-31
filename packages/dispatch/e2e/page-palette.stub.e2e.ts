@@ -6,10 +6,9 @@ import {
   pageHeaderControl,
   pagePaperBg,
   pageRowHoverBg,
-  pageSend,
   pageStateText,
 } from "../web/src/theme/classes";
-import { pageInkText, pageQuietText } from "../web/src/theme/shell-classes";
+import { pageInkFill, pageInkText, pageQuietText } from "../web/src/theme/shell-classes";
 
 const PARTS = ["popup", "control", "appPart", "card", "controlInCard"] as const;
 const CHOICE_BORDER = "border-choice";
@@ -39,10 +38,10 @@ async function readPalettes(page: Page): Promise<Palettes> {
     details: pageHeaderControl,
     failed: pageStateText.failed,
     field: `border ${pageField}`,
+    filled: pageInkFill,
     frame: `${pagePaperBg} ${pageInkText}`,
     passed: pageStateText.passed,
     quiet: pageQuietText,
-    send: pageSend,
   };
   const palettes = await page.evaluate(
     ({ classes, choiceRole }) => {
@@ -133,8 +132,8 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const field = getComputedStyle(part(issuePage, "input", classes.field));
       const quietInk = inkOf(part(issuePage, "span", classes.quiet));
       const failedInk = inkOf(part(issuePage, "span", classes.failed));
+      const filled = getComputedStyle(part(issuePage, "button", classes.filled));
       const passedInk = inkOf(part(issuePage, "span", classes.passed));
-      const send = getComputedStyle(part(issuePage, "button", classes.send));
       const action = part(issuePage, "button", classes.action);
       action.textContent = "Issue action";
       return {
@@ -149,8 +148,8 @@ async function readPalettes(page: Page): Promise<Palettes> {
           danger: failedInk,
           "empty-state": quietInk,
           link: inkOf(issuePage),
-          "on-primary": send.color,
-          primary: send.backgroundColor,
+          "on-primary": filled.color,
+          primary: filled.backgroundColor,
           success: passedInk,
           surface: details.backgroundColor,
           "surface-recessed": pageBackground,

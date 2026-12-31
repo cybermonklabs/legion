@@ -1,12 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type FormEvent, type MouseEvent, type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import type { Actor, DisplayTree } from "../../api/types";
 import { armHeldClick, refusedFor } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
-import { PAGE_LOOKS } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
 import type { PageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
@@ -74,12 +73,6 @@ const TONES = {
 } as const;
 
 export type CardPalette = keyof typeof TONES;
-
-const PAGE_BUTTONS = {
-  primary: PAGE_LOOKS.primary,
-  secondary: PAGE_LOOKS["secondary-compact"],
-  "secondary-compact": PAGE_LOOKS["secondary-compact"],
-} as const;
 
 export interface CardLink {
   readonly block_id: string;
@@ -378,7 +371,7 @@ export function DecisionCard({
 interface CardButtonProps {
   readonly children: string;
   readonly expanded?: boolean;
-  readonly look: keyof typeof PAGE_BUTTONS;
+  readonly look: "primary" | "secondary" | "secondary-compact";
   readonly marks: DecisionCardProps["marks"];
   readonly onClick: (event: MouseEvent<HTMLElement>) => void;
   readonly palette: CardPalette;
@@ -398,9 +391,9 @@ function CardButton({
   refused,
   type = "button",
 }: CardButtonProps): ReactNode {
-  if (palette === "main") {
-    const face = look === "secondary-compact" ? { variant: look } : { variant: look, wrap: true };
-    return (
+  const face = look === "secondary-compact" ? { variant: look } : { variant: look, wrap: true };
+  return (
+    <PaletteScope name={palette === "page" ? "page" : null}>
       <Button
         aria-expanded={expanded}
         onClick={onClick}
@@ -412,25 +405,7 @@ function CardButton({
       >
         {children}
       </Button>
-    );
-  }
-  return (
-    // biome-ignore lint/plugin/native-control: on the issue page Send change is 36 px high and grey while it cannot act, and no variant of the shared Button is
-    <button
-      aria-busy={pending || undefined}
-      aria-disabled={pending || undefined}
-      aria-expanded={expanded}
-      className={PAGE_BUTTONS[look]}
-      disabled={!pending && refused !== undefined}
-      onClick={pending ? undefined : onClick}
-      onKeyDown={(event) => {
-        if (event.repeat && event.key === "Enter") event.preventDefault();
-      }}
-      type={type}
-      {...marks?.pageChrome}
-    >
-      {children}
-    </button>
+    </PaletteScope>
   );
 }
 

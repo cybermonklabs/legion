@@ -3,7 +3,7 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -35,7 +35,6 @@ import type { AskUrgency } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress, refusedFor, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useFootInset } from "../../hooks/useFootInset";
@@ -46,7 +45,6 @@ import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   pageComposer,
-  pageComposerControl,
   pageFailedText,
   quoteAccentBorder,
   quoteBodyText,
@@ -177,6 +175,7 @@ import type { GoneReplyWords, KeptReplyWords } from "./KeptReply";
 import { MentionField, type MentionFieldChange, type MentionFieldHandle } from "./MentionField";
 import { OutlineKindChips } from "./OutlineKindChips";
 import { OutlineTargetLine } from "./OutlineTargetLine";
+import { PageSend } from "./PageSend";
 import { ReplyQuote } from "./ReplyQuote";
 import { useUnsentReply } from "./reply-delivery";
 import {
@@ -431,7 +430,6 @@ export interface OutlineLook {
   readonly discardDraft: string;
   readonly editing?: { readonly id: string };
   readonly end: () => void;
-  readonly endMark: string;
   readonly kept?: { readonly issue: string; readonly statement: string };
   readonly kinds: readonly OutlineKind[];
   readonly names?: OutlineNames;
@@ -491,19 +489,17 @@ function OutlineRefusal({
 }): ReactNode {
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${pageFailedText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm any-pointer-coarse:min-h-11 any-pointer-coarse:gap-y-4 ${pageFailedText}`}
       onMouseDown={keepFocusOnPress}
       role="alert"
     >
       <p>{message}</p>
       {onRetry === undefined ? null : (
-        <button
-          className={`font-medium underline refused:cursor-not-allowed refused:opacity-50 ${pageComposerControl}`}
-          {...heldPress(retrying, onRetry)}
-          type="button"
-        >
-          {retryLabel}
-        </button>
+        <PaletteScope name="page">
+          <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying}>
+            {retryLabel}
+          </Button>
+        </PaletteScope>
       )}
     </div>
   );
@@ -1370,6 +1366,7 @@ export function MentionComposer({
           inline={inline}
           kindSwitch={kindSwitch}
           optionLabelFields={optionLabelFields}
+          palette={palette}
           pills={pills}
           pillsHold={pillsHold}
           replacement={replacement}
@@ -1658,7 +1655,6 @@ function OutlineControls({
         <OutlineTargetLine
           clearLabel={outline.cancelReply}
           keepFocusOnPress={keepFocusOnPress}
-          mark={outline.endMark}
           onClear={endTarget}
         >
           {outline.target}
@@ -1705,23 +1701,23 @@ function OutlineControls({
             onKindChange={onKindChange}
           />
           {}
-          <RefusableButton
-            busy={controls.sendBusy}
-            look="page-send"
-            onRefusedPress={refusedPress}
-            refusal={submitReason ?? null}
-            refusalShownBy={
-              outlineReason !== undefined && submitReason === outlineReason
-                ? controls.footId
-                : pressedReason === undefined
-                  ? undefined
-                  : pressedReasonId
-            }
-            type="submit"
-            wordsMark={controls.sendMark}
-          >
-            {outline.send}
-          </RefusableButton>
+          <div className="ml-1 flex max-md:-my-1 max-[761px]:group-focus-within:my-0">
+            <PageSend
+              busy={controls.sendBusy}
+              mark={controls.sendMark}
+              onRefusedPress={refusedPress}
+              reason={submitReason}
+              reasonShownBy={
+                outlineReason !== undefined && submitReason === outlineReason
+                  ? controls.footId
+                  : pressedReason === undefined
+                    ? undefined
+                    : pressedReasonId
+              }
+            >
+              {outline.send}
+            </PageSend>
+          </div>
         </div>
       </div>
       {}
@@ -1889,6 +1885,7 @@ function ComposerControls({
   inline,
   kindSwitch,
   optionLabelFields,
+  palette,
   pills,
   pillsHold,
   replacement,
@@ -1911,6 +1908,7 @@ function ComposerControls({
   readonly inline: boolean;
   readonly kindSwitch: ReactNode;
   readonly optionLabelFields: RefObject<Array<MentionFieldHandle | null>>;
+  readonly palette: keyof typeof TONES;
   readonly pills: ComponentProps<typeof ComposerFoot>["pills"];
   readonly pillsHold: ComponentProps<typeof ComposerFoot>["pillsHold"];
   readonly replacement: string;
@@ -2034,6 +2032,7 @@ function ComposerControls({
             submitReason={submitReason}
           />
         }
+        palette={palette}
         pills={pills}
         pillsHold={pillsHold}
         sendBusy={controls.sendBusy}

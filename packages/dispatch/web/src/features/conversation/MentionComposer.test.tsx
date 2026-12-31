@@ -4866,7 +4866,6 @@ const hostLook: OutlineLook = {
   cancelReply: "Write on the issue",
   discardDraft: "Drop the draft",
   end: () => {},
-  endMark: "×",
   kinds: [],
   placeholder: "Write a comment",
   retry: "Try again",
@@ -4961,6 +4960,8 @@ test("the issue page's Send describes its actual refusal before a press, after i
     expect(describedLines(send())).toEqual([empty]);
     expect(send()).toHaveAccessibleDescription(empty);
     expect(shownText(view.container)).not.toContain(empty);
+
+    expect(send()).toHaveAttribute("data-palette", "page");
 
     await user.click(send());
     await waitFor(() => expect(shownText(view.container)).toContain(empty));
