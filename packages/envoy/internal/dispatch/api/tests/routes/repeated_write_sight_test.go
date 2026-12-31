@@ -131,49 +131,55 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			continue
 		}
 		t.Run(step.NameMethod(), func(t *testing.T) {
-			at := time.Now()
-			mark := func(phase string) {
-				now := time.Now()
-				elapsed := now.Sub(at)
+			mark := func(phase string, start time.Time) {
+				elapsed := time.Since(start)
 				totals[phase] += elapsed
 				t.Logf("repeat-phase %s=%s", phase, elapsed)
-				at = now
 			}
+			at := time.Now()
 			tour, request := step.SetupMethod(t, tour)
-			mark("step-setup")
+			mark("step-setup", at)
 			if request.As.Login == "" {
 				sentByAToken = append(sentByAToken, step.NameMethod())
 				return
 			}
 			key := uuid.NewString()
+			at = time.Now()
 			first := tour.Send(t, route, request, key)
+			mark("first-write", at)
 			requireWritten(t, "the first send", first, step.Status)
-			mark("first-write")
+			at = time.Now()
 			settleWrites(t, tour.Served)
-			mark("settle")
+			mark("settle", at)
 			var before []byte
+			at = time.Now()
 			if err := tour.Database.Pool.QueryRow(t.Context(),
 				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			mark("project-snapshot")
+			mark("project-snapshot", at)
 			restore := func() {
-				at = time.Now()
+				start := time.Now()
 				apitest.SeedExec(t, tour.Database, "every project as it was", `update projects p
 					set owner = held.value->>0, visibility = held.value->>1 from jsonb_each($1::jsonb) held where held.key = p.key`, string(before))
-				mark("restore")
+				mark("restore", start)
 			}
+			at = time.Now()
 			hidden := namesOfStoredRows(t, tour.Database)
-			mark("read-hidden-names")
+			mark("read-hidden-names", at)
+			at = time.Now()
 			written := countWritten(t, tour.Database)
-			mark("read-before-count")
+			mark("read-before-count", at)
+			at = time.Now()
 			apitest.SeedExec(t, tour.Database, "every project a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'`)
-			mark("hide")
+			mark("hide", at)
 			defer restore()
+			at = time.Now()
 			again := tour.Send(t, route, request, key)
-			mark("hidden-repeat")
+			mark("hidden-repeat", at)
+			at = time.Now()
 			after := countWritten(t, tour.Database)
-			mark("read-after-count")
+			mark("read-after-count", at)
 			if after != written {
 				t.Errorf("the repeat wrote: %s, before it %s", after, written)
 			}
@@ -186,8 +192,9 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 			fresh := again
 			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
+				at = time.Now()
 				fresh = tour.Send(t, route, request, uuid.NewString())
-				mark("fresh-write")
+				mark("fresh-write", at)
 				if fresh.Code < http.StatusBadRequest {
 					stillTaken = append(stillTaken, step.NameMethod())
 					return
@@ -200,8 +207,9 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 				}
 				restore()
+				at = time.Now()
 				back := tour.Send(t, route, request, key)
-				mark("visible-repeat")
+				mark("visible-repeat", at)
 				if !isKeptAnswer(back, step.Status) || first.Body.Len() != 0 && !apitest.JsonEqual(t,
 					apitest.WithoutMembers(t, back.Body.Bytes(), step.ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), step.ReplayMoves))) {
 					t.Errorf("once its caller sees the project again, the repeat answers %d %s\nwant the first answer: %d %s",
@@ -209,6 +217,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 				}
 				return
 			}
+			at = time.Now()
 			sending := tour.Request(t, route, request, key)
 			sent := sending.URL.String()
 			if sending.Body != nil {
@@ -223,7 +232,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 					t.Errorf("the repeat names %q of a project that its caller no longer sees: %d %s", name, again.Code, again.Body.String())
 				}
 			}
-			mark("check-hidden-names")
+			mark("check-hidden-names", at)
 		})
 	}
 	for _, phase := range slices.Sorted(maps.Keys(totals)) {
