@@ -947,12 +947,12 @@ listing that project, which reads F's check as the stack's row does. It takes no
 Dispatch URL, since nothing of the session half reads one.
 
 Dispatch's access writes cannot make this run's rows: `PUT /api/v1/projects/{key}/access`
-refuses a switch to private in this release (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
+refuses a switch to private here, where `DISPATCH_PRIVATE_SWITCH` names no project (`409 PRIVATE_SWITCH_UNAVAILABLE`), and its
 owner and list writes need the project's owner or an administrator (`DISPATCH_ADMINS`)
 signed in, which this run is not. So the run writes Dispatch's rows directly, reads them
 back, and says so on its output. The writes are two functions:
 `standin_put_access_private` makes PRIV private with carol its owner and bob on its
-list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this release
+list, what `PUT /api/v1/projects/PRIV/access {"visibility":"private"}`, which this Dispatch
 refuses, and `PUT /api/v1/projects/PRIV/access/persons/bob@example.com` would write; and,
 in the airlock row, `standin_put_access_owner` gives PRIV to bob, what `PUT
 /api/v1/projects/PRIV/access {"owner":"bob@example.com"}` writes. The rows need the access
@@ -1151,7 +1151,7 @@ duplicate-window hooks, which read that version's own fields, and the last-seque
 block helpers that `internal/lastseqfault` calls), and writes `server/zz_measure_digest.go`, the
 sha256 of the hooked source tree, which a run reads as `MeasureSourceDigest`, a restart keeping it.
 A hooked build links that copy and takes no stamp (`nats-server-stamp.sh`). It then runs
-`go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in the daemon module) with
+`go test -tags odatrace,testhooks -race -v -run '^TestForcedOrder'` (`-tags odatrace` alone in any other module) with
 nats-server replaced by the copy: for a module of the workspace, in a copy of `go.work` with
 absolute `use` paths, so every other module version is the one CI's own build links, except a
 module the hooked version requires at a later release (2.10.29 adds `go.uber.org/automaxprocs`);
@@ -1314,8 +1314,7 @@ delete of a consumer whose group has no leader.
 The v2.10.29 target runs `./consumernames/` alone. The session consumers and the listener refuse that server version.
 Its `GO_TEST_TIMEOUT` is 55 s, inside Bazel's 60 s: `testwait` keeps a quarter of it, so a wait that stalls gives up about 41 s after its test's process starts and names itself before Bazel stops the target.
 Every forced-order target runs race-test binaries built in a build action (`forced_order_binaries`, its `server` naming 2.10.29 for that suite) through `forced-order-run.sh`, which runs each test in a process of its own and fails a test that did not pass; it takes a skip only of a test that the target's `FORCED_ORDER_MAY_SKIP` names.
-`forced_order_intake_test` prebuilds the four daemon intake cases against the linked server. The three-replica shard for each collision order runs the fixed-name control. A separate `forced_order_intake_r3_treatment_*` target runs the fresh-name case for that order. The other topologies still run both cases in their existing shards.
-When `go.mod` moves to a nats-server with no hooks, the unversioned runs, envoy's and the daemon's, fail until the hooks are ported.
+When `go.mod` moves to a nats-server with no hooks, the unversioned runs fail until the hooks are ported.
 The log shows Go's verbose output. Only `go test -json` stdout goes into the events file.
 Each Bazel test that runs `forced-order.sh -binaries` or `forced-order-run.sh` writes its own `test.xml` from those events (`go-test-report.sh`), a case for each test and subtest that ran.
 It leaves the report to Bazel, whose one case fails with the target, where the run failed and each Go test passed or was skipped.
@@ -2162,9 +2161,9 @@ What it reads, all of it read-only:
   `listener-<machine>~<random>`, and the gate reads its machine from its metadata `envoy.logical`,
   which names the durable `listener-<machine>`, never from the name past its `~`; a fresh name
   whose `envoy.logical` is missing or names another durable than the one before its last `~` prints
-  `UNKNOWN` by its name, since no listener takes such a consumer. A Legion daemon's
-  `legion-go-<project>-dispatch` is read the same way under a fresh name. A listener container on
-  another bus that serves as the machine of a listener the reading read prints `UNKNOWN`, naming
+  `UNKNOWN` by its name, since no listener takes such a consumer.
+  A Legion daemon uses the fixed name `legion-go-<project>-dispatch`.
+  A listener container on another bus that serves as the machine of a listener the reading read prints `UNKNOWN`, naming
   both: that machine's durable can be either's, so the one read does not show what the other
   counted. So does one whose `ENVOY_MACHINE_ID` is no
   literal value (set through `valueFrom` or `envFrom`, holding a `$(VAR)` reference Kubernetes

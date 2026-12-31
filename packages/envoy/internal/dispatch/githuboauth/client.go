@@ -28,6 +28,16 @@ var (
 	ErrUnsent  = errors.New("the request did not reach GitHub")
 )
 
+type revocationRefusedError struct{ status int }
+
+func (e *revocationRefusedError) Error() string {
+	return fmt.Sprintf("GitHub's token revocation answered %d", e.status)
+}
+
+func (e *revocationRefusedError) RefusalLogFields() []any {
+	return []any{"upstream_status", e.status}
+}
+
 type Client struct {
 	clientID, clientSecret string
 	webOrigin, apiBase     string
@@ -198,7 +208,7 @@ func (c *Client) Revoke(ctx context.Context, accessToken string) error {
 		return err
 	}
 	if status != http.StatusNoContent {
-		return fmt.Errorf("GitHub's token revocation answered %d", status)
+		return &revocationRefusedError{status: status}
 	}
 	return nil
 }
