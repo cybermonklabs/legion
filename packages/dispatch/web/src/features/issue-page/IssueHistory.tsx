@@ -1,3 +1,4 @@
+import { Button } from "@legion/design/ui";
 import {
   replaceEqualDeep,
   type UseQueryResult,
@@ -40,7 +41,7 @@ import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useStepsCatchUp } from "../steps/steps-catch-up";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
-import { SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
+import { ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
 import { Entry, runKeys } from "./history-entries";
@@ -335,15 +336,13 @@ export function IssueHistory({
     }
   });
   const anchorRoot = useRef<HTMLElement | null>(null);
-  const scroller = useRef<HTMLElement | null>(null);
+  const [scroller] = useState(() => scrollerOf(anchorRoot));
   useLayoutEffect(() => {
-    if (listDrawn) scroller.current = scrollingAncestor(anchorRoot.current);
-  }, [listDrawn]);
-  useLayoutEffect(() => {
-    if (!listDrawn) return;
-    bodies.band.observeIn(scroller.current);
-    return () => bodies.band.stop();
+    if (listDrawn) return () => bodies.band.stop();
   }, [bodies.band, listDrawn]);
+  useLayoutEffect(() => {
+    if (listDrawn) bodies.band.observeIn(scroller.current);
+  });
   const holdsPlace = () => {
     const active = document.activeElement;
     const box = scroller.current;
@@ -601,42 +600,54 @@ export function IssueHistory({
       ) : null}
       {nextPageFailed ? failed : null}
       {listDrawn && (drawn.left > 0 || (log.hasNextPage && !nextPageFailed)) ? (
-        <button
-          aria-busy={readsPage || undefined}
-          className={`${SHOW_MORE_CONTROL} self-start`}
-          onClick={(event) => {
-            const control = event.currentTarget;
-            if (document.activeElement === control && pressed.held()?.control !== control) {
-              pressed.start(
-                { before: heldParts(), control, kind: "more", reads: pressReads },
-                (node) => control.contains(node)
-              );
-            }
-            keepEntryBeside("under");
-            if (pressReads) {
-              setAsked(true);
-              readOlderPage();
-            } else {
-              setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
-            }
-          }}
-          ref={more}
-          type="button"
-          {...pageChrome}
-        >
-          {readsPage ? (
-            ANSWER_LINES.loading_older
-          ) : (
-            <ShowMoreWords>
-              <span data-history-left="" {...authorText}>
-                {log.hasNextPage ? `${drawn.left}+` : drawn.left}
-              </span>
-            </ShowMoreWords>
-          )}
-        </button>
+        <div className="flex self-start">
+          <Button
+            onClick={(event) => {
+              const control = event.currentTarget;
+              if (document.activeElement === control && pressed.held()?.control !== control) {
+                pressed.start(
+                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  (node) => control.contains(node)
+                );
+              }
+              keepEntryBeside("under");
+              if (pressReads) {
+                setAsked(true);
+                readOlderPage();
+              } else {
+                setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
+              }
+            }}
+            pending={readsPage}
+            presentation="show-more"
+            ref={more}
+            variant="inline"
+            {...pageChrome}
+          >
+            {readsPage ? (
+              ANSWER_LINES.loading_older
+            ) : (
+              <ShowMoreWords>
+                <span data-history-left="" {...authorText}>
+                  {log.hasNextPage ? `${drawn.left}+` : drawn.left}
+                </span>
+              </ShowMoreWords>
+            )}
+          </Button>
+        </div>
       ) : null}
     </section>
   );
+}
+
+function scrollerOf(list: RefObject<HTMLElement | null>): RefObject<HTMLElement | null> {
+  let found: HTMLElement | null = null;
+  return {
+    get current() {
+      if (found === null || !found.contains(list.current)) found = scrollingAncestor(list.current);
+      return found;
+    },
+  };
 }
 
 interface HeldParts {
