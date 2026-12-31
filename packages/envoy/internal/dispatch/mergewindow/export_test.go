@@ -188,7 +188,7 @@ func ReplayedFacts(s Snapshot, a Answers, number int) []string {
 	for i, qs := range x.questions {
 		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
 	}
-	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false)
+	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false, true)
 	var names []string
 	for _, f := range inputs {
 		names = append(names, f.key.name)
