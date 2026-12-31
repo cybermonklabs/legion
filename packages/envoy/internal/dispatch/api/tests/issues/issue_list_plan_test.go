@@ -12,11 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -29,11 +30,10 @@ func TestABlockResolvesItsIssuesAlone(t *testing.T) {
 	const limit = 5
 	keys := fixture.keys[:limit]
 	most := limit
-	ctx := testserver.AsRequest(fixture.server)
-	if err := api.ServerInReadSnapshotForTest(fixture.server, ctx, func(tx pgx.Tx) error {
+	if err := api.ServerDepsForTest(fixture.server).Store.Pool.InSnapshot(t.Context(), func(tx pgx.Tx) error {
 		run, batch := api.NewIssueRunForTest(keys), &pgx.Batch{}
 		api.IssueRunQueueForTest(&run, batch)
-		err := tx.SendBatch(ctx, batch).Close()
+		err := tx.SendBatch(t.Context(), batch).Close()
 		for _, part := range api.IssueRunPartsForTest(&run) {
 			for _, facts := range part {
 				most = max(most, len(core.IssueFactRowsRowsForTest(&facts)))
@@ -221,7 +221,8 @@ func TestAnAdvancesListingAtACutStepsIntoChildrenOncePerLevel(t *testing.T) {
 func TestTheProjectListRunsNoSubqueryPerProject(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
-	plan, text := apitest.AnalyzePlan(t, fixture.database, api.ProjectListQueryForTest)
+	viewer := model.Viewer{Open: true, Sees: []string{"LIST", "OTHER"}}
+	plan, text := apitest.AnalyzePlan(t, fixture.database, api.ProjectListQueryForTest, access.VisibilityArgument(viewer))
 	for _, node := range plan.EveryNode() {
 		if node.Relationship == "SubPlan" {
 			t.Errorf("the project list runs %s as a subplan, want one grouped read for every project:\n%s", node.Name(), text)

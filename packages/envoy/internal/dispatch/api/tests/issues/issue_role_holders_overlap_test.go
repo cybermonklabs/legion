@@ -47,7 +47,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 	firstDeps.Store = firstStore
 	firstHandler := http.NewServeMux()
 	testcleanup.Add(t, api.Register(firstHandler, t.Context(), firstDeps).Wait)
-	if _, err := firstStore.Pool.Exec(ctx, `select pg_advisory_lock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()); err != nil {
+	if _, err := firstStore.Pool.Exec(ctx, `select pg_catalog.pg_advisory_lock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()); err != nil {
 		t.Fatalf("hold %s at session level on backend %d: %v", owner.LockKey(), firstPID, err)
 	}
 	held := true
@@ -57,7 +57,7 @@ func TestARoleHolderWriteThatWaitedForTheOwnerLockRecordsItsPairAfterTheWriteBef
 		}
 		held = false
 		var freed bool
-		if err := firstStore.Pool.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2::text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
+		if err := firstStore.Pool.QueryRow(ctx, `select pg_catalog.pg_advisory_unlock($1::pg_catalog.int4, pg_catalog.hashtext($2::pg_catalog.text))`, store.OwnerLockNamespace, owner.LockKey()).Scan(&freed); err != nil || !freed {
 			t.Errorf("let go of %s on backend %d: freed %t, %v", owner.LockKey(), firstPID, freed, err)
 			return false
 		}

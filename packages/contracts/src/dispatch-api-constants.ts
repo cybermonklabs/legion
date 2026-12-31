@@ -154,11 +154,7 @@ export const ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS = 20 * 60 * 1000;
  */
 export const ISSUE_TITLE_MAX = 1000;
 
-/**
- * The most blockers that the writer of an issue sees once a write has added one. A create names at
- * most this many, before duplicate keys are removed, and a patch names more only where its writer
- * sees each key among the issue's blockers.
- */
+/** Maximum entries in an issue's blocked_by input, before duplicate keys are removed. */
 export const MAX_ISSUE_BLOCKERS = 20;
 
 /**
@@ -523,10 +519,8 @@ export const REFERENCE_TARGETS_MAX = 256;
  * first answer's status with `IDEMPOTENCY_ANSWER_NOT_KEPT`, and where one of these routes answers a
  * repeat of an answer a delete so ended from what it made, that replay keeps none of the first
  * answer's other members, such as its `advice`. A post named only in a text, a citation, holds no
- * part of it and ends nothing. A stored refusal is replayed as it was while no project is private
- * or being made private, and after that where the caller can read each issue whose key is in it.
- * Otherwise the repeat keeps its status and `code`, and its `error` says only that it cannot be
- * shown. A replay leaves out each issue that the caller may not read now, and the stored
+ * part of it and ends nothing, and a stored refusal is replayed with its first status and code. A
+ * replay leaves out each issue that the caller may not read now, and the stored
  * `Dispatch-Token-Expires`: the answer names the expiry of the personal token that sent the repeat,
  * or none for another credential. Without the header there
  * is no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
@@ -662,8 +656,8 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  *   `duplicate`. Every live session is reached from that stored copy — by the relay of its own
  *   consumer — so the stream's check sits between the bus and each of them.
  * - Each host hands its agent at most one frame per such key inside this window, which catches a
- *   repeat the stream's own window no longer holds: an Oh My Pi session by the host records in its
- *   journal (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code or Codex session by
+ *   repeat the stream's own window no longer holds: an Oh My Pi or Codex session by its host records
+ *   (`repeats` in `@legion/envoy-client/host/identity`), a Claude Code session by
  *   `createDeliveryDedupe` in `@legion/envoy-client/delivery`. A frame the host answered with an
  *   error instead (under Oh My Pi, a BTW whose side turn failed) was never handed over, so it makes
  *   no later frame a repeat, though the stream still suppresses a re-send under that key inside its
@@ -673,10 +667,11 @@ export const IDEMPOTENCY_KEY_TTL_MS = 24 * 60 * 60 * 1000;
  * that keeps nothing else and restarts after the first frame landed has forgotten it, and a Retry
  * reaches that agent a second time; that is ordinary, not rare: `claude --resume` starts a new
  * channel process on the same conversation, and a Sandbox pod resumes its session in a new process.
- * Two plugins remember past a restart. pi-envoy, from the releases that carry
- * `@legion/envoy-client/host/records`, records each frame in the session's journal for as long as
- * the conversation lasts, and drops a Retry for 72 hours after its agent saw the message, unless
- * the words were corrected since. claude-envoy, from the releases that carry
+ * Two plugins remember past a restart. From the releases that carry
+ * `@legion/envoy-client/host/records`, pi-envoy records each frame in the session's journal, and
+ * claude-envoy each frame of a Codex session in a file of that session, for as long as the
+ * conversation lasts. Both drop a Retry for 72 hours after the agent saw the message, unless the
+ * words were corrected since. For a Claude Code session, claude-envoy, from the releases that carry
  * `@legion/envoy-client/delivery-ledger`, keeps a ledger of the frames its session was handed, in a
  * file per session id, for 72 hours and up to 20,000 frames. Only a crash between the hand-over and
  * that save still lets that Retry through. Older plugins still forget, and the dashboard cannot
@@ -861,9 +856,7 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
- *  and orders eligible candidates its own way. An answer already marked for its meaning half
- *  keeps that mark. */
+ *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -1153,8 +1146,8 @@ export async function retryNoRoute<T>(
 /**
  * Every event type Dispatch writes to its log, sorted: the members of the `DispatchEvent` union,
  * held to it by `EVENT_TYPE_MEMBERS`. `scripts/gen-go.ts` writes it into envoy's
- * `internal/contracts` as `DispatchEventTypes`, so a Go reader that sorts every type, as the
- * keyword fill's inventory test does, learns of a new one from the same list.
+ * `internal/contracts` as `DispatchEventTypes`, so a Go reader of every type learns of a new one
+ * from the same list.
  */
 export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
   Object.keys(EVENT_TYPE_MEMBERS) as EventType[]

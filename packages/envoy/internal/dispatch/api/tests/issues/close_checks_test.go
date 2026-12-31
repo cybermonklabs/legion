@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -444,8 +443,8 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 	for _, credential := range []string{apitest.LegionBrowserSignIn, apitest.LegionDaemonToken} {
 		t.Run(credential, func(t *testing.T) {
 			as := rig.Credential(t, credential)
-			for _, route := range testserver.ChildStatusRoutes {
-				t.Run(route.Name, func(t *testing.T) {
+			for _, route := range childStatusRoutes {
+				t.Run(route.name, func(t *testing.T) {
 					issue := rig.Issue(t, nil, "", "in_progress")
 					apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
 					number++
@@ -455,7 +454,7 @@ func TestEveryCloseRouteMeetsTheChecks(t *testing.T) {
 
 					answer := route.Write(t, rig, as, issue, "done", false)
 					apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, no_result)")
-					if route.Cascade && !route.State {
+					if route.cascade && !route.state {
 						closeCheckNoChanges(t, answer)
 					}
 					apitest.CloseCheckStatus(t, rig.Database, issue, "in_progress", false)
@@ -1138,22 +1137,6 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 	testserver.CloseCheckResult(t, handler, issue, "k1", "pass", fmt.Sprintf("%040d", 13))
 	apitest.RequireTaken(t, "close with each check passed at its compared head", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
 	apitest.CloseCheckStatus(t, database, issue, "done", true)
-}
-
-// copylockorder.OwnTransactionFunctions lists readVerifiedCloseChecks, so the rule does not count
-// the event append it reaches (comparisonReader.storeClaimed through delivery.StoreCommitPulls) as
-// held when closeIssue then calls writeIssue, which takes the copy lock. That holds only while
-// nothing of its caller's transaction reaches it: its writes go through the pool, each in a
-// transaction it commits before it returns. Any parameter beyond the context and the issue key
-// could carry a transaction (a pointer to one, a struct or a function holding one), and the
-// listing would then hide the deadlock the rule is for, so the test holds the read to that
-// signature.
-func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
-	t.Parallel()
-	read := reflect.TypeOf(api.ServerReadVerifiedCloseChecksForTest)
-	if read.NumIn() != 3 || read.In(1) != reflect.TypeFor[context.Context]() || read.In(2) != reflect.TypeFor[string]() {
-		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
-	}
 }
 
 func TestACloseUnderAParentAtTheDepthCapIsRefusedAsTheMoveIs(t *testing.T) {

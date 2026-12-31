@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -28,7 +27,7 @@ func (r *MarksRig) Settle(t *testing.T) []apitest.CheckStatesEvent {
 
 func (r *MarksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(r.Settler, poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), issue)
+	computed, err := api.CheckStatesSettlerComputeForTest(r.Settler, poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"fmt"
-
 	"net/http"
 	"slices"
 	"strings"
@@ -26,7 +25,8 @@ func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) 
 }
 
 func seenReferences(ctx context.Context, read refs.References) refs.References {
-	if !core.ViewerHidesRows(ctx) {
+	viewer, held := core.ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
 		return read
 	}
 	noProject := func(link model.ReferenceLink) bool { return link.Node.Project == "" }
@@ -50,10 +50,12 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 // RestrictedMember reports whether login is a restricted member, for the router's routes beside
 // the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
 func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
+	defer core.AuthTimeOf(ctx).Span()()
 	kind, err := access.MemberKind(ctx, database.Pool, login)
 	return kind == model.MemberRestricted, err
 }
 
+// check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
 func (s *server) holdToSight(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	held := s.refuseOwnerlessComment(route, s.holdToSightClass(route, next))
 	if holdsEveryCaller(route) {
@@ -184,16 +186,13 @@ func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*ht
 
 func (s *server) documentSocketViewer(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	reader, judged := r.Context().Value(documentSocketReaderKey{}).(documentSocketReader)
-	if !judged || s.Deps.System == nil {
+	if !judged || s.Deps.Store == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	epoch := s.SocketAccess.Epoch()
 	r = core.RequestWithViewer(r, reader.actor)
 	viewer, err := s.RequestViewer(r.Context())
 	if err != nil {
-		if ended := socketCheckEndOf(r); ended != nil && r.Context().Err() != nil {
-			return r, model.Viewer{}, false, socketCheckRefusal(ended)
-		}
 		return r, model.Viewer{}, false, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), liveSocketReadKey{}, core.LiveSocketRead{Epoch: epoch, Viewer: &viewer})), viewer, true, nil

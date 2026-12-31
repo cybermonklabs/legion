@@ -37,8 +37,7 @@ var upkeepCoverageComparisonTables = []string{
 }
 
 // WithCoverageClock opens fresh connections whose now() reads the committed comparison epoch,
-// or PostgreSQL's transaction time outside a comparison, for the owner's statements and for a
-// request's. Public remains the current schema.
+// or PostgreSQL's transaction time outside a comparison. Public remains the current schema.
 func WithCoverageClock(t testing.TB, database *store.Store) *store.Store {
 	t.Helper()
 	if database.Pool.Config().ConnConfig.RuntimeParams["search_path"] == coverageClockPath {
@@ -50,9 +49,7 @@ func WithCoverageClock(t testing.TB, database *store.Store) *store.Store {
 		insert into test_coverage_clock.epoch values (true, null);
 		create function test_coverage_clock.now() returns timestamptz language sql stable as $$
 			select coalesce(at, pg_catalog.now()) from test_coverage_clock.epoch where id
-		$$;
-		grant usage on schema test_coverage_clock to `+store.RequestRole+`;
-		grant select on test_coverage_clock.epoch to `+store.RequestRole); err != nil {
+		$$`); err != nil {
 		t.Fatalf("create the coverage comparison clock: %v", err)
 	}
 	return Reopened(t, database, func(config *pgxpool.Config) {

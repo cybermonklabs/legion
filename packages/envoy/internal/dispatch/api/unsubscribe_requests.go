@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -142,14 +141,10 @@ func (s *server) reportUnsubscribeRequest(ctx context.Context, session model.Act
 	if !requests[at].Open {
 		return nil, nil
 	}
-	var report model.Event
-	if err := store.AsOwner(ctx, tx, store.OwnerDerivesIssueEvents, func(tx pgx.Tx) error {
-		var err error
-		report, err = s.AppendEvent(ctx, tx, own.Event("subscription.removed", session, core.SubscriptionRemovedPayload{
-			SessionID: session.ID, By: session, Topics: requests[at].Topics, RequestEventID: requestID, Reported: true,
-		}))
-		return err
-	}); err != nil {
+	report, err := s.AppendEvent(ctx, tx, model.SubscriptionRemoved.New(own.Event("", session, nil), session, model.SubscriptionRemovedEventPayload{
+		SessionID: session.ID, By: session, Topics: requests[at].Topics, RequestEventID: requestID, Reported: true,
+	}))
+	if err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {

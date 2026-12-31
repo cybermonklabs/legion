@@ -11,16 +11,11 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules:             []store.OwnerRule{store.OwnerReadsGoingRunGrant, store.OwnerReadsIssueEligibility, store.OwnerReadsIssueInheritance, store.OwnerWalksIssueTree},
-		Method:                 http.MethodPut,
-		Pattern:                "/going-runs/{id}/plan-review",
-		Caller:                 core.CallerRule{Kind: core.CallerSignInApproveForAPI},
-		Versions:               core.OnlyV2ForAPI,
-		Sight:                  core.SightOwnForAPI,
-		Description:            "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
-		Handler:                (&server{Server: s}).reviewGoingPlan,
-		Resource:               "plan-review",
-		Kind:                   core.KindSingletonForAPI,
+		Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Caller: core.CallerRule{Kind: core.CallerSignInApproveForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight:       core.SightOwnForAPI,
+		OwnerRules:  []store.OwnerRule{store.OwnerReadsGoingRunGrant},
+		Description: "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
+		Handler:     (&server{Server: s}).reviewGoingPlan, Resource: "plan-review", Kind: core.KindSingletonForAPI,
 		Body:                   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: goingReviewInput{}},
 		Scope:                  core.ScopeDeploymentForAPI,
 		Shape:                  core.RouteShape{Status: http.StatusOK, Response: goingplan.Plan{}, Also: []core.RouteAnswer{{Status: http.StatusForbidden}}},

@@ -4,13 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
-		Method:     http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +

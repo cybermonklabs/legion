@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,12 +18,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 )
 
 const (
@@ -30,6 +34,14 @@ const (
 	issueStateSettleBudget     = 3 * time.Second
 	issueStateSettleRetryPause = 20 * time.Millisecond
 )
+
+func issueStateArms() map[string]reflect.Type {
+	arms := make(map[string]reflect.Type, len(model.IssueStatuses))
+	for _, status := range model.IssueStatuses {
+		arms[status] = reflect.TypeFor[issues.StateInput]()
+	}
+	return arms
+}
 
 func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
@@ -141,6 +153,7 @@ type issueStateDiscovery struct {
 }
 
 func (run *issueStateRun) write(ctx context.Context) (core.StatusChangeAnswer, error) {
+	core.MarkDependencyWrite(ctx)
 	preparation := &issueStatePreparation{
 		reading:  run.change.Status == "done",
 		failures: make(map[string]int), deadline: make(map[string]time.Time), checks: make(map[string]issueStateCheck),
@@ -259,11 +272,11 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	dependencies, err := run.lockDependencies(ctx, tx, preparation, read.Steps(change))
+	trees, err := run.lockDependencies(ctx, tx, preparation, read)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(dependencies) != 0 {
+	if trees != nil {
 		if read, err = core.ReadStatusChange(ctx, tx, run.key, change); err != nil {
 			return nil, nil, issueStateReadError(run.key, err)
 		}
@@ -272,7 +285,7 @@ func (run *issueStateRun) plan(
 	if err != nil {
 		return nil, nil, err
 	}
-	if err := core.LockIssueWriteOwners(ctx, tx, held); err != nil {
+	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return nil, nil, err
 	}
 	again, err := core.ReadStatusChange(ctx, tx, run.key, change)
@@ -288,20 +301,21 @@ func (run *issueStateRun) plan(
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
-	needed, err := run.dependencyProjects(ctx, tx, preparation, again.Steps(change))
+	needed, err := run.dependencyTrees(ctx, tx, preparation, again)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, project := range needed {
-		if _, locked := slices.BinarySearch(dependencies, project); !locked {
+	if len(needed.Exclusive) != 0 {
+		if trees == nil {
+			return nil, nil, core.ErrIssueStatePlanMoved
+		}
+		if held, err := trees.Covers(ctx, needed); err != nil {
+			return nil, nil, err
+		} else if !held {
 			return nil, nil, core.ErrIssueStatePlanMoved
 		}
 	}
 	named, err := s.LoadIssue(ctx, tx, run.key)
-	if err != nil {
-		return nil, nil, err
-	}
-	named, err = s.OwnerIssueRead(ctx, tx, named)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -352,7 +366,7 @@ func (run *issueStateRun) plan(
 	joined := &core.IssueWriteTransaction{
 		Plan: writes, Chains: chains, Owners: held,
 		Named: run.key, Reason: run.reason,
-		Dependencies: dependencies, ProvenSessions: provenSessions,
+		Trees: trees, ProvenSessions: provenSessions,
 	}
 	planned := &issueStatePlan{
 		plan: plan, joined: joined, checks: preparation.checks,
@@ -405,33 +419,17 @@ func issueStateReadError(key string, err error) error {
 	return err
 }
 
-func (run *issueStateRun) dependencyProjects(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
-) ([]string, error) {
+func (run *issueStateRun) dependencyTrees(
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
+) (treelocks.Write, error) {
 	if run.change.DryRun || preparation.reading {
-		return nil, nil
+		return treelocks.Write{}, nil
 	}
-	keys := make([]string, len(steps))
-	for i, step := range steps {
-		keys[i] = step.Key
-	}
-	rows, err := core.ReadIssueWriteRows(ctx, tx, keys)
+	steps, _, err := visibleStatusChangeSteps(ctx, tx, run.writer, read, read.Steps(run.change))
 	if err != nil {
-		return nil, err
+		return treelocks.Write{}, err
 	}
-	var projects []string
-	for _, step := range steps {
-		row, found := rows[step.Key]
-		if !found {
-			continue
-		}
-		open := row.Status != "done" && !row.Closed
-		if step.Reparent || step.StatusAfter != nil && core.StatusWriteLocksDependencies(row.Status, open, *step.StatusAfter) {
-			projects = append(projects, row.Project)
-		}
-	}
-	slices.Sort(projects)
-	return slices.Compact(projects), nil
+	return core.StatusChangeTrees(ctx, tx, steps)
 }
 
 func (run *issueStateRun) readProvenSessions(
@@ -463,25 +461,13 @@ func (run *issueStateRun) readProvenSessions(
 }
 
 func (run *issueStateRun) lockDependencies(
-	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, steps []core.StatusChangeStep,
-) ([]string, error) {
-	projects, err := run.dependencyProjects(ctx, tx, preparation, steps)
-	if err != nil || len(projects) == 0 {
+	ctx context.Context, tx pgx.Tx, preparation *issueStatePreparation, read core.StatusChangeRead,
+) (*treelocks.Trees, error) {
+	write, err := run.dependencyTrees(ctx, tx, preparation, read)
+	if err != nil || len(write.Exclusive) == 0 {
 		return nil, err
 	}
-	ordered, err := docs.ProjectsInLockOrder(ctx, tx, projects)
-	if err != nil {
-		return nil, err
-	}
-	for _, project := range ordered {
-		if err := core.LockProjectIssueDependencies(ctx, tx, project); err != nil {
-			return nil, err
-		}
-	}
-	if err := core.LockDeploymentIssueDependencies(ctx, tx); err != nil {
-		return nil, err
-	}
-	return projects, nil
+	return run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
 }
 
 func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChangeStep) ([]string, map[string][]string, error) {
@@ -577,7 +563,7 @@ func (run *issueStateRun) apply(
 	var applies []core.PreparedIssueWrite
 	opened := core.OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx}
 	adapter := &statusChangeRun{
-		server: s, key: run.key, project: planned.plan.named.Project, writer: run.writer, change: run.change, callerName: run.callerName,
+		server: s, key: run.key, writer: run.writer, change: run.change, callerName: run.callerName,
 		outliving: run.outliving, adviceRoute: run.adviceRoute, closeReads: make(map[string]*core.CloseCheckRead),
 	}
 	for _, step := range planned.plan.steps {
@@ -615,16 +601,9 @@ func (run *issueStateRun) apply(
 			return core.StatusChangeAnswer{}, err
 		}
 	}
-	if len(adapter.moved) > 0 {
-		keys := []string{run.key}
-		for _, move := range adapter.moved {
-			keys = append(keys, move.Key)
-		}
-		projects, err := core.ReadIssueProjects(ctx, tx, keys)
-		if err != nil {
-			return core.StatusChangeAnswer{}, err
-		}
-		planned.summary, err = s.PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, adapter.namedComment(projects))
+	if body := adapter.namedComment(); body != "" {
+		var err error
+		planned.summary, err = s.PrepareIssueComment(documentCtx, tx, core.IssueOwner(run.key), core.ParentStatusRuleActor, body)
 		if err != nil {
 			return core.StatusChangeAnswer{}, err
 		}
@@ -648,7 +627,7 @@ func (run *issueStateRun) apply(
 			})
 		}
 	}
-	eligibility, err := core.ReadEligibilityNotices(ctx, tx, planned.joined.Unblocked)
+	eligibility, err := events.IssueEligibilityNotices(ctx, tx, planned.joined.Unblocked, core.IssueEligibilityActor)
 	if err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -656,12 +635,12 @@ func (run *issueStateRun) apply(
 		if !planned.joined.HoldsOwner(*notice.IssueKey) {
 			return core.StatusChangeAnswer{}, core.ErrIssueStatePlanMoved
 		}
+		event, err := s.QueueEvent(ledger, notice)
+		if err != nil {
+			return core.StatusChangeAnswer{}, err
+		}
+		planned.appended = append(planned.appended, event)
 	}
-	noticed, err := s.QueueEligibilityNotices(ctx, tx, ledger, eligibility)
-	if err != nil {
-		return core.StatusChangeAnswer{}, err
-	}
-	planned.appended = append(planned.appended, noticed...)
 	if planned.summary != nil {
 		event, body, err := s.QueuePreparedIssueComment(documentCtx, tx, ledger, planned.summary)
 		if err != nil {
@@ -715,26 +694,19 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 	}
 	keys := slices.Sorted(maps.Keys(issues))
 	form := core.IssueRowFormAt(ctx, true)
-	read := func(b *store.WriteBatch) {
-		for _, key := range keys {
-			targets := issues[key]
-			b.Queue("read final atomic issue state", core.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
-				final, _, err := form.Scan(row)
-				if err != nil {
-					return err
-				}
-				for _, issue := range targets {
-					final.ExternalLinks = issue.ExternalLinks
-					*issue = final
-				}
-				return nil
-			})
-		}
-	}
-	if core.ViewerHidesRows(ctx) {
-		store.QueueAsOwner(b, store.OwnerRecordsIssueWrites, read)
-	} else {
-		read(b)
+	for _, key := range keys {
+		targets := issues[key]
+		b.Queue("read final atomic issue state", core.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
+			final, _, err := form.Scan(row)
+			if err != nil {
+				return err
+			}
+			for _, issue := range targets {
+				final.ExternalLinks = issue.ExternalLinks
+				*issue = final
+			}
+			return nil
+		})
 	}
 	return nil
 }
@@ -752,9 +724,9 @@ func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) 
 		s.StoreBodyDisplayTrees(ctx, key, bodies...)
 	}
 	for _, sweep := range planned.sweeps {
-		withdrawn := make([]model.Ask, 0, len(sweep.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(sweep.Withdrawn))
 		for _, id := range sweep.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
 	}

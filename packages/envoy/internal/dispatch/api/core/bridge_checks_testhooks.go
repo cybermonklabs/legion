@@ -90,6 +90,10 @@ type CheckStatesHooksFieldsForTest struct {
 	AfterMarks   func(issue string)
 }
 
+func CheckStatesHooksWaitingForTest(v *CheckStatesHooks) *func(at time.Time, ok bool) {
+	return &v.Waiting
+}
+
 func CheckStatesScheduleMinGapForTest(v *CheckStatesSchedule) time.Duration { return v.MinGap }
 
 var CheckWordsMemoCheckWordsMovedForTest = (*CheckWordsMemo).checkWordsMoved

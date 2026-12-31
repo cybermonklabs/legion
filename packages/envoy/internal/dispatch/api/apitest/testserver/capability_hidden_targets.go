@@ -18,22 +18,19 @@ import (
 
 func WithCallerTx(t *testing.T, rig *BrokerTokenRig, class apitest.CredentialClass, fn func(context.Context, pgx.Tx, core.RuleCallerForTest)) {
 	t.Helper()
+	ctx := t.Context()
+	tx, err := rig.Database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin read-only transaction for %s: %v", class.Name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	caller, err := CheckCaller(rig.Served, class.Request(t, http.MethodPost, apitest.CapabilityChecksPath, nil))
+	if err == nil {
+		caller, err = core.RuleCallerWithViewerForTest(caller, ctx, tx)
+	}
 	if err != nil {
 		t.Fatalf("resolve caller %s: %v", class.Name, err)
 	}
-	WithCheckTx(t, rig.Served, caller, fn)
-}
-
-// WithCheckTx runs fn in the transaction that the route begins for a check by caller: as the
-// server's request role, with the caller that fn takes holding what its person reads.
-func WithCheckTx(t *testing.T, served *api.ServerForTest, caller core.RuleCallerForTest, fn func(context.Context, pgx.Tx, core.RuleCallerForTest)) {
-	t.Helper()
-	ctx, tx, caller, err := api.ServerBeginCapabilityCheckForTest(served, api.ServerRequestContextForTest(served, t.Context()), caller)
-	if err != nil {
-		t.Fatalf("begin the check's transaction: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
 	fn(ctx, tx, caller)
 }
 

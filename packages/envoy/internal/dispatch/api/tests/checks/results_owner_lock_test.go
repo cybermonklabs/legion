@@ -47,7 +47,7 @@ func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, e
 	d.resolveOnce.Do(func() { resolve = true })
 	if resolve {
 		close(d.resolved)
-		if err := apitest.AwaitCheckGate(d.release, d.stop); err != nil {
+		if err := awaitCheckGate(d.release, d.stop); err != nil {
 			return "", err
 		}
 		return d.API.Text(ctx, artifactID)
@@ -56,7 +56,7 @@ func (d *heldCheckReads) Text(ctx context.Context, artifactID string) (string, e
 	d.readingOnce.Do(func() { reading = true })
 	if reading {
 		close(d.reading)
-		if err := apitest.AwaitCheckGate(d.reread, d.stop); err != nil {
+		if err := awaitCheckGate(d.reread, d.stop); err != nil {
 			return "", err
 		}
 	}
@@ -85,7 +85,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	defer reread()
 
 	issue := apitest.CreateInteractionIssue(t, handler, "RESL", "A check reworded under the write", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -97,7 +97,7 @@ func TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree(t *testing
 	}()
 
 	testwait.Receive(t, "the route's resolve to reach the check's words", reads.resolved)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecksReworded)
 	release()
 
 	testwait.Receive(t, "the results write to read the check's words again", reads.reading)
@@ -211,7 +211,7 @@ func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
 		func(_, _ string) (int, string) { return http.StatusOK, "identical" }, apitest.GitHubRoute{
 			Pattern: "GET /repos/" + repo + "/commits/" + apitest.HeadCommit,
 			Handler: func(w http.ResponseWriter, _ *http.Request) {
-				if apitest.OfferCheckRead(held, struct{}{}, stop) == nil && apitest.AwaitCheckGate(release, stop) == nil {
+				if offerCheckRead(held, struct{}{}, stop) == nil && awaitCheckGate(release, stop) == nil {
 					fmt.Fprintf(w, `{"sha":%q}`, apitest.HeadCommit)
 				}
 			},
@@ -219,7 +219,7 @@ func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := testserver.IssueInRepository(t, handler, "RESP", repo, "Pinned preview during an edit")
 	owner := "/api/v1/issues/" + issue.Key
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
 	body := apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)
 	delete(body, "negative_control")
@@ -232,7 +232,7 @@ func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
 	}()
 
 	testwait.Receive(t, "the preview to look up the commit after resolving the pin", held)
-	reworded := strings.Replace(apitest.SiblingChecksReworded, "#k1 ", `#k1 when="after_merge" `, 1)
+	reworded := strings.Replace(siblingChecksReworded, "#k1 ", `#k1 when="after_merge" `, 1)
 	apitest.UploadDocument(t, handler, owner, "verification.md", reworded)
 	close(release)
 	response := testwait.Receive(t, "the pinned preview to answer", done)
@@ -254,7 +254,7 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: reads})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Unrelated saves during a pinned result", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks).Artifact.ID
+	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
 	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
@@ -266,14 +266,14 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	}()
 
 	testwait.Receive(t, "the first result write to reach its owner lock", reads.held)
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks+"\nAn unrelated edit.\n")
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nAn unrelated edit.\n")
 	apitest.RequireIndexedAt(t, database, document, 2)
 	reads.release <- struct{}{}
 	var response *httptest.ResponseRecorder
 	select {
 	case response = <-done:
 	case <-reads.held:
-		apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks+"\nA second unrelated edit.\n")
+		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+"\nA second unrelated edit.\n")
 		apitest.RequireIndexedAt(t, database, document, 3)
 		reads.release <- struct{}{}
 		response = testwait.Receive(t, "the result after a second unrelated edit", done)
@@ -299,8 +299,8 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clock, Tracer: reads, DeferBlockIndexBlocks: blockBound})
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Two edits need their index", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks).Artifact.ID
-	large := apitest.SiblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
+	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
+	large := siblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
 	apitest.UploadDocument(t, handler, owner, "verification.md", large)
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v2"
 	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
@@ -312,7 +312,7 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	clock.Set(retryAt)
 	testwait.Receive(t, "the write to reach its owner lock after the wait", reads.held)
 
-	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	apitest.RequireIndexedAt(t, database, document, 3)
 	apitest.UploadDocument(t, handler, owner, "verification.md", large)
 	if indexed := apitest.BlockIndexVersion(t, database, document); indexed != nil {
@@ -354,10 +354,10 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	handler, database, _ := testserver.NewTestServer(t, options)
 	issue := apitest.CreateInteractionIssue(t, handler, "RESP", "Pinned result during an edit", "A spec\n")
 	owner := "/api/v1/issues/" + issue.Key
-	document := apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks).Artifact.ID
+	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
 	body := apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)
-	reworded := apitest.SiblingChecksReworded
+	reworded := siblingChecksReworded
 	large := "\n" + strings.Repeat("- A list item.\n", blockBound)
 	if deferIndex && !restoreBeforeRetry {
 		reworded += large
@@ -372,15 +372,15 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 		t.Fatal("the edited version should still owe its block index")
 	}
 	if restoreBeforeRetry {
-		apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks)
+		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks)
 	}
 	reads.release <- struct{}{}
 	wantStatus, wantCode := http.StatusBadRequest, "UNKNOWN_CHECK"
 	if restoreBeforeRetry {
 		testwait.Receive(t, "the retry to resolve the restored words", reads.held)
-		apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecksReworded)
+		apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecksReworded)
 		if deferIndex {
-			apitest.UploadDocument(t, handler, owner, "verification.md", apitest.SiblingChecks+large)
+			apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks+large)
 			wantStatus, wantCode = http.StatusConflict, "BLOCK_INDEX_OWED"
 		}
 		reads.release <- struct{}{}
@@ -410,8 +410,8 @@ type heldResultStatements struct {
 }
 
 func (h *heldResultStatements) Hold(ctx context.Context) {
-	if ctx.Value(heldCheckReadKey{}) != nil && apitest.OfferCheckRead(h.held, struct{}{}, h.stop) == nil {
-		_ = apitest.AwaitCheckGate(h.release, h.stop)
+	if ctx.Value(heldCheckReadKey{}) != nil && offerCheckRead(h.held, struct{}{}, h.stop) == nil {
+		_ = awaitCheckGate(h.release, h.stop)
 	}
 }
 
@@ -449,10 +449,10 @@ func (d *contendedCheckReads) Text(ctx context.Context, artifactID string) (stri
 	}
 	d.reads++
 	if d.reads <= core.ResolutionAttemptsForTest {
-		if err := apitest.OfferCheckRead(d.held, d.reads, d.stop); err != nil {
+		if err := offerCheckRead(d.held, d.reads, d.stop); err != nil {
 			return "", err
 		}
-		if err := apitest.AwaitCheckGate(d.let, d.stop); err != nil {
+		if err := awaitCheckGate(d.let, d.stop); err != nil {
 			return "", err
 		}
 	}
@@ -470,7 +470,7 @@ func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 	})
 
 	issue := apitest.CreateInteractionIssue(t, handler, "RESC", "A check reworded at every attempt", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -481,7 +481,7 @@ func TestAResultsWriteRefusesACheckRewordedAtEveryAttempt(t *testing.T) {
 		recorded <- testserver.RecordResult(t, marked, issue.Key, apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil))
 	}()
 
-	for _, words := range []string{apitest.SiblingChecksReworded, siblingChecksRewordedAgain} {
+	for _, words := range []string{siblingChecksReworded, siblingChecksRewordedAgain} {
 		testwait.Receive(t, "the route to reach its next read of the check's words", reads.held)
 		apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", words)
 		reads.let <- struct{}{}
@@ -597,8 +597,8 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 			handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
 				func(string, string) (int, string) { return http.StatusOK, "diverged" },
 				apitest.GitHubRoute{Pattern: "GET /repos/acme/widgets/commits/{sha}", Handler: func(w http.ResponseWriter, r *http.Request) {
-					if apitest.OfferCheckRead(checked, struct{}{}, t.Context().Done()) == nil &&
-						apitest.AwaitCheckGate(proceed, t.Context().Done()) == nil {
+					if offerCheckRead(checked, struct{}{}, t.Context().Done()) == nil &&
+						awaitCheckGate(proceed, t.Context().Done()) == nil {
 						fmt.Fprintf(w, `{"sha":%q}`, r.PathValue("sha"))
 					}
 				}})
@@ -771,15 +771,33 @@ func (d *restoredCheckReads) Text(ctx context.Context, artifactID string) (strin
 		return d.API.Text(ctx, artifactID)
 	}
 	close(d.resolving)
-	if err := apitest.AwaitCheckGate(d.moved, d.stop); err != nil {
+	if err := awaitCheckGate(d.moved, d.stop); err != nil {
 		return "", err
 	}
 	markdown, err := d.API.Text(ctx, artifactID)
 	close(d.read)
-	if gate := apitest.AwaitCheckGate(d.restored, d.stop); gate != nil {
+	if gate := awaitCheckGate(d.restored, d.stop); gate != nil {
 		return "", gate
 	}
 	return markdown, err
+}
+
+func awaitCheckGate(gate, stop <-chan struct{}) error {
+	select {
+	case <-gate:
+		return nil
+	case <-stop:
+		return fmt.Errorf("the test ended before it let the held read of the check's words go")
+	}
+}
+
+func offerCheckRead[T any](to chan<- T, value T, stop <-chan struct{}) error {
+	select {
+	case to <- value:
+		return nil
+	case <-stop:
+		return fmt.Errorf("the test ended before it took the handshake of the held read of the check's words")
+	}
 }
 
 func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *testing.T) {
@@ -799,7 +817,7 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 	})
 
 	issue := apitest.CreateInteractionIssue(t, handler, "RESA", "A check reworded and restored", "A spec\n")
-	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	verification := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	reads.artifactID = verification.Artifact.ID
 
 	marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -811,11 +829,11 @@ func TestAResultsWriteReadsTheCheckAgainWhenALaterVersionRestoredItsDigest(t *te
 	}()
 
 	testwait.Receive(t, "the route's resolve to reach the check's words", reads.resolving)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecksReworded)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecksReworded)
 	close(reads.moved)
 
 	testwait.Receive(t, "the route to read the reworded check's words", reads.read)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.SiblingChecks)
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", siblingChecks)
 	close(reads.restored)
 
 	response := testwait.Receive(t, "the results write to answer", recorded)

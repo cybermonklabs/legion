@@ -27,7 +27,7 @@ func QueuedAttempt(t *testing.T, database *store.Store, messageID string) model.
 
 func RelayOnce(t *testing.T, served *api.ServerForTest, database *store.Store, messageID string) error {
 	t.Helper()
-	intents, err := ReadDeliveryIntents(store.WithSystemWork(context.Background()), database.Pool, `post_id = $1::uuid and state = 'pending'`, messageID)
+	intents, err := ReadDeliveryIntents(context.Background(), database.Pool, `post_id = $1::uuid and state = 'pending'`, messageID)
 	if err != nil || len(intents) != 1 {
 		t.Fatalf("message %s's pending delivery intents = %+v (%v), want one", messageID, intents, err)
 	}

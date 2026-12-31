@@ -26,7 +26,7 @@ import (
 func TestTheHistoricalApprovalReadKeepsItsAnswer(t *testing.T) {
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "ACME")
-	database := api.ServerDepsForTest(world.Served).System
+	database := api.ServerDepsForTest(world.Served).Store
 	issue := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ACME", "title": "Approval history", "spec": "# Spec\n\nThe first version.\n",
 	})
@@ -190,7 +190,7 @@ func historicalApprovalRequests(t testing.TB, database *store.Store, statement s
 func TestTheHistoricalApprovalReadReadsOnlyMatchingAsks(t *testing.T) {
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "ACME")
-	database := api.ServerDepsForTest(world.Served).System
+	database := api.ServerDepsForTest(world.Served).Store
 	issue := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ACME", "title": "Approval lookup cost", "spec": "# Spec\n\nRead only its approval.\n",
 	})
@@ -278,7 +278,7 @@ func seedUnrelatedApprovalHistory(t testing.TB, database *store.Store, key strin
 func TestThePresentApprovalReadKeepsItsAnswerWithManyTargets(t *testing.T) {
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "ACME")
-	database := api.ServerDepsForTest(world.Served).System
+	database := api.ServerDepsForTest(world.Served).Store
 	issue := apitest.AsOfIssue(t, world.Handler, map[string]any{
 		"project": "ACME", "title": "Present approval membership", "spec": "# Spec\n\nReview this version.\n",
 	})

@@ -14,12 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-func dropSuccessorValues(r *http.Request) {
-	if holder, held := r.Context().Value(core.SuccessorValuesKey{}).(*core.SuccessorValues); held {
-		clear(holder.Values)
-	}
-}
-
 func withSuccessorValues(r *http.Request, headers http.Header) http.Header {
 	holder, held := r.Context().Value(core.SuccessorValuesKey{}).(*core.SuccessorValues)
 	if !held || len(holder.Values) == 0 {

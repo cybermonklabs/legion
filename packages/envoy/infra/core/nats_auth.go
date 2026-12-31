@@ -102,7 +102,8 @@ type Rules struct {
 // StreamsOperatorMade says that every program beside the hub but the topology Job, which signs in
 // through the auth service, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar), so
 // beside a callout each static user but the auth service's renders without a stream create, update,
-// delete or restore (renderedPublish).
+// delete or restore (renderedPublish), and the auth service's is refused a grant wider than the
+// auth service needs, since it renders as given.
 // Layout is the account layout step the render declares, natslayout.StepNone for the
 // single-account text, and EdgeMachines are the edge listeners' machine ids whose inbox prefixes
 // the step's delivery exports name, refused without Layout. Held renders the held render, which
@@ -117,18 +118,25 @@ type Rules struct {
 // refuses a whole reload that changes auth_users, so a server takes a level only when it starts. Nil
 // writes none of the three, and 0 writes them: a hub that has had a level is lowered to 0. No
 // aws:Authorization input and no gcp:NatsHub input sets it.
+//
+// PrivateProjectsDaemon names the one user, beside the auth service's, that PrivateProjects takes:
+// the login that daemons share until its key is gone. It holds at most a daemon's rights
+// (natsgrant.Daemon) and two that such a login has kept from earlier daemons, so it reads every
+// message, those of private projects too. Empty, PrivateProjects takes the auth service's user
+// alone. No aws:Authorization input and no gcp:NatsHub input sets it.
 type Authorization struct {
-	Users               []User          `json:"users"`
-	NoAuthUser          string          `json:"noAuthUser"`
-	StaticUsersTCPOnly  bool            `json:"-"`
-	Callout             *AuthCallout    `json:"callout"`
-	PrivateProjects     bool            `json:"privateProjects"`
-	StreamsOperatorMade bool            `json:"-"`
-	Layout              natslayout.Step `json:"-"`
-	EdgeMachines        []string        `json:"-"`
-	Held                bool            `json:"-"`
-	StaticPublishDeny   []string        `json:"-"`
-	LoginLevel          *int            `json:"-"`
+	Users                 []User          `json:"users"`
+	NoAuthUser            string          `json:"noAuthUser"`
+	StaticUsersTCPOnly    bool            `json:"-"`
+	Callout               *AuthCallout    `json:"callout"`
+	PrivateProjects       bool            `json:"privateProjects"`
+	PrivateProjectsDaemon string          `json:"-"`
+	StreamsOperatorMade   bool            `json:"-"`
+	Layout                natslayout.Step `json:"-"`
+	EdgeMachines          []string        `json:"-"`
+	Held                  bool            `json:"-"`
+	StaticPublishDeny     []string        `json:"-"`
+	LoginLevel            *int            `json:"-"`
 }
 
 var userName = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$`)
@@ -238,6 +246,9 @@ func (a Authorization) seedField() string {
 	}
 	if bus.HoldsSeed(a.NoAuthUser) {
 		return "noAuthUser"
+	}
+	if bus.HoldsSeed(a.PrivateProjectsDaemon) {
+		return "privateProjectsDaemon"
 	}
 	if a.Callout != nil {
 		return a.Callout.seedField()

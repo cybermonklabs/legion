@@ -207,8 +207,8 @@ func TestASearchWhoseDisplayTreesAreHeldAnswersWithinTheReadsBound(t *testing.T)
 	}
 	bounds.mu.Lock()
 	defer bounds.mu.Unlock()
-	if tree, sent := bounds.sent[treeRead]; !sent || tree.timeout <= 0 || tree.timeout > left {
-		t.Errorf("the read of the held display trees was sent = %t under a limit of %s, want it sent under more than 0 and at most the %s left", sent, tree.timeout, left)
+	if bound, sent := bounds.sent[treeRead]; !sent || bound <= 0 || bound > left {
+		t.Errorf("the read of the held display trees was sent = %t under a limit of %s, want it sent under more than 0 and at most the %s left", sent, bound, left)
 	}
 }
 
@@ -296,12 +296,7 @@ func requireTheFallbacksPagePastTheDeadline(t *testing.T, past bool) {
 	}
 }
 
-type batchSettingsKey struct{}
-
-type batchSettings struct {
-	timeout  time.Duration
-	readOnly bool
-}
+type batchTimeoutKey struct{}
 
 // readBounds records, for each statement that holds one of the fragments in reads, the
 // statement_timeout that its batch sets before it.
@@ -309,13 +304,13 @@ type readBounds struct {
 	*pageEndsPastTheDeadline
 	reads map[string]string
 	mu    sync.Mutex
-	sent  map[string]batchSettings
+	sent  map[string]time.Duration
 }
 
 func (p *readBounds) forget() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.sent = map[string]batchSettings{}
+	p.sent = map[string]time.Duration{}
 }
 
 var planHitReads = map[string]string{
@@ -324,26 +319,23 @@ var planHitReads = map[string]string{
 }
 
 func (p *readBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
-	return context.WithValue(ctx, batchSettingsKey{}, &batchSettings{})
+	return context.WithValue(ctx, batchTimeoutKey{}, new(time.Duration))
 }
 
 func (p *readBounds) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
-	settings, _ := ctx.Value(batchSettingsKey{}).(*batchSettings)
-	if settings == nil {
+	timeout, _ := ctx.Value(batchTimeoutKey{}).(*time.Duration)
+	if timeout == nil {
 		return
-	}
-	if strings.Contains(data.SQL, "set_config('transaction_read_only', 'on', true)") && data.Err == nil {
-		settings.readOnly = true
 	}
 	if strings.Contains(data.SQL, "set_config('statement_timeout'") && len(data.Args) > 0 {
 		if ms, err := strconv.Atoi(fmt.Sprint(data.Args[0])); err == nil {
-			settings.timeout = time.Duration(ms) * time.Millisecond
+			*timeout = time.Duration(ms) * time.Millisecond
 		}
 	}
 	for name, fragment := range p.reads {
 		if strings.Contains(data.SQL, fragment) {
 			p.mu.Lock()
-			p.sent[name] = *settings
+			p.sent[name] = *timeout
 			p.mu.Unlock()
 		}
 	}
@@ -353,9 +345,8 @@ func (p *readBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEnd
 
 // A plan hit takes two reads after its page: which of the plan's needs its reader sees, and the
 // headline of the text he may read. Each is sent under a statement_timeout of at most
-// searchAfterPageBound, now in the search's own read-only transaction and at a past time read-only in
-// one of its own, and a page that ends as the search's deadline passes (pageEndsPastTheDeadline) still
-// answers, its snippet without the need its reader may not see.
+// searchAfterPageBound, now and at a past time, and a page that ends as the search's deadline passes
+// (pageEndsPastTheDeadline) still answers, its snippet without the need its reader may not see.
 //
 //nolint:paralleltest // the document writer's staged schema setting is process-wide.
 func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
@@ -380,10 +371,7 @@ func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 	testserver.SettleServed(t, rig.Served)
 
 	const path = "/api/v1/search/results?q=orrery&kind=document&keywords_only=true"
-	for _, at := range []struct {
-		name, path   string
-		ownReadsOnly bool
-	}{{"now", path, false}, {"at a past time", testserver.WithAsOf(t, path, cut), true}} {
+	for _, at := range []struct{ name, path string }{{"now", path}, {"at a past time", testserver.WithAsOf(t, path, cut)}} {
 		t.Run(at.name, func(t *testing.T) {
 			reads.ahead.Store(0)
 			reads.forget()
@@ -399,12 +387,8 @@ func TestAPlanHitsReadsAfterItsPageAreBounded(t *testing.T) {
 				t.Errorf("the search answered %s, want the plan %s with its prose and without the need of %s", response.Body, plan.ID, producer)
 			}
 			for name := range planHitReads {
-				sent := reads.sent[name]
-				if sent.timeout <= 0 || sent.timeout > core.SearchAfterPageBoundForTest {
-					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, sent.timeout, core.SearchAfterPageBoundForTest)
-				}
-				if sent.readOnly != at.ownReadsOnly {
-					t.Errorf("the read of %s made its own transaction read-only: %t, want %t", name, sent.readOnly, at.ownReadsOnly)
+				if bound := reads.sent[name]; bound <= 0 || bound > core.SearchAfterPageBoundForTest {
+					t.Errorf("the read of %s was sent under a statement_timeout of %s, want one of at most %s", name, bound, core.SearchAfterPageBoundForTest)
 				}
 			}
 		})

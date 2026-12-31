@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestIssueDocumentsTakeTheirRoleFromTheirName(t *testing.T) {
@@ -243,7 +242,7 @@ func TestEachReadNamesAnIssuesVerificationAndPlan(t *testing.T) {
 		}
 		for reader, read := range map[string]func() (model.Artifact, bool, error){
 			"the results read": func() (model.Artifact, bool, error) {
-				artifact, held, _, err := api.ServerVerificationDocumentOfReadForTest(served, store.WithSystemWork(ctx), key)
+				artifact, held, _, err := api.ServerVerificationDocumentOfReadForTest(served, ctx, key)
 				return artifact, held, err
 			},
 			"the gates' read": func() (model.Artifact, bool, error) {

@@ -167,7 +167,7 @@ func TestConcurrentIssueCreatesResolveBothGitHubReferenceSpellings(t *testing.T)
 		shortRef = "acme/widgets#47"
 		pullURL  = "https://github.com/acme/widgets/pull/47"
 	)
-	firstRead := apitest.NewHeldStatement(t, "from issue_external_links l join issues i on")
+	firstRead := apitest.NewHeldStatement(t, "select distinct issue_key from issue_external_links")
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: firstRead})
 	apitest.WantStatus(t, "create the project", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": "RACE", "name": "Concurrent imports"}, "alice"), http.StatusCreated)

@@ -17,7 +17,7 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *dispatchwi
 	if !known {
 		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "view.kind must be timeline, measures, pipeline, legion or legion_issue")
 	}
-	if view.Project != nil && classes.Reads != ViewReadsLegion {
+	if view.Project != nil && classes.reads != viewReadsLegion {
 		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "only a legion view names a project")
 	}
 	spec := deliveryLiveSpec{kind: view.Kind}

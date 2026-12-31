@@ -37,8 +37,8 @@ func pickTerms(t *testing.T, srv *api.ServerForTest, project, text string, exclu
 
 func pickTitledTerms(t *testing.T, srv *api.ServerForTest, project, text, title string, exclude core.RelatedExclusionForTest) core.RelatedTermsForTest {
 	t.Helper()
-	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(srv, t.Context()), model.BrowserActor("alice"))
-	apitest.DrainSearchItems(t, ctx, api.ServerDepsForTest(srv).System)
+	ctx := context.Background()
+	apitest.DrainSearchItems(t, ctx, api.ServerDepsForTest(srv).Store)
 	picked, err := api.ServerPickRelatedTermsForTest(srv, ctx, api.ServerDepsForTest(srv).Store.Pool, project, text, title, exclude, model.Actor{}, apitest.EveryProjectViewer, core.DropUnheldTermsForTest)
 	if err != nil {
 		t.Fatalf("pick related terms: %v", err)
@@ -477,7 +477,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 
 func pickIn(t *testing.T, srv *api.ServerForTest, project, text string, exclude core.RelatedExclusionForTest, who model.Actor, drop bool) core.RelatedTermsForTest {
 	t.Helper()
-	picked, err := api.ServerPickRelatedTermsForTest(srv, testserver.AsRequest(srv), api.ServerDepsForTest(srv).Store.Pool, project, text, text, exclude, who, apitest.EveryProjectViewer, drop)
+	picked, err := api.ServerPickRelatedTermsForTest(srv, context.Background(), api.ServerDepsForTest(srv).Store.Pool, project, text, text, exclude, who, apitest.EveryProjectViewer, drop)
 	if err != nil {
 		t.Fatalf("pick the terms of %q in %s as %q: %v", text, project, who.ID, err)
 	}

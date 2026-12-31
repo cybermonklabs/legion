@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,41 +54,54 @@ func TestReadSnapshotSendsTheOpeningBatchThatItJudged(t *testing.T) {
 	}
 }
 
-func TestAReadSnapshotKeepsItsConnectionUntilItEnds(t *testing.T) {
+func TestATakenReadSnapshotKeepsItsConnectionUntilRelease(t *testing.T) {
 	t.Parallel()
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	})
-	last := &pgx.Batch{}
-	last.Queue("select 1")
-	for name, end := range map[string]func(context.Context, *ReadSnapshot) error{
-		"commit alone":              func(ctx context.Context, read *ReadSnapshot) error { return read.Commit(ctx, &pgx.Batch{}) },
-		"commit behind a last read": func(ctx context.Context, read *ReadSnapshot) error { return read.Commit(ctx, last) },
-		"rollback":                  func(ctx context.Context, read *ReadSnapshot) error { read.Rollback(ctx); return nil },
-	} {
+	for _, closing := range []bool{false, true} {
 		ctx := poolguard.WithTransactionTracking(t.Context())
-		read, err := database.Pool.ReadSnapshot(ctx, &pgx.Batch{})
+		read, err := database.Pool.TakeReadSnapshot(ctx, time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer read.Rollback(context.Background())
+		defer read.Release(context.Background())
+		before := read.Tx()
+		if BackendPID(before) != 0 || TxStatus(before) != 'I' || ConnClosed(before) {
+			t.Fatal("a Snapshot before Begin reports a connection")
+		}
+		if _, err := before.Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("before Begin: %v, want ErrTxClosed", err)
+		}
+		if !poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 1 {
+			t.Fatal("take acquired no marked connection")
+		}
+		if err := read.Begin(ctx, &pgx.Batch{}); err != nil {
+			t.Fatal(err)
+		}
 		tx := read.Tx()
-		if !poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 1 || BackendPID(tx) == 0 {
-			t.Fatalf("%s: the open snapshot holds no marked connection", name)
+		last := &pgx.Batch{}
+		if closing {
+			last.Queue("select 1")
 		}
-		if err := end(ctx, read); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if err := read.Commit(ctx, last); err != nil {
+			t.Fatal(err)
 		}
+		if _, err := tx.Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("after Commit: %v, want ErrTxClosed", err)
+		}
+		if !poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 1 {
+			t.Fatal("commit returned the connection before Release")
+		}
+		read.Release(ctx)
 		if poolguard.HoldsPooledConnection(ctx) || database.Pool.Stat().AcquiredConns() != 0 {
-			t.Fatalf("%s kept the connection", name)
+			t.Fatal("Release kept the connection")
 		}
-		for held, ended := range map[string]pgx.Tx{"the transaction taken before the end": tx, "the snapshot's transaction": read.Tx()} {
-			if _, err := ended.Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
-				t.Fatalf("%s, %s: %v, want ErrTxClosed", name, held, err)
-			}
+		if _, err := read.Tx().Exec(ctx, "select 1"); !errors.Is(err, pgx.ErrTxClosed) {
+			t.Fatalf("after Release: %v, want ErrTxClosed", err)
 		}
 		if ended := read.Tx(); BackendPID(ended) != 0 || TxStatus(ended) != 'I' || ConnClosed(ended) {
-			t.Fatalf("%s: the ended snapshot reports a connection", name)
+			t.Fatal("a Snapshot after Release reports a connection")
 		}
 	}
 }

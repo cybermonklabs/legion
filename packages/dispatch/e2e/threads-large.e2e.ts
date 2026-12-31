@@ -165,6 +165,12 @@ function drawnRows(page: Page): Promise<string[]> {
     );
 }
 
+async function hasMoreToShow(page: Page): Promise<boolean> {
+  const button = list(page).locator("[data-issue-threads-more]");
+  await expect(button.filter({ hasText: /^Loading/u })).toHaveCount(0);
+  return (await button.count()) > 0;
+}
+
 async function watchHeldFrames(page: Page): Promise<void> {
   await list(page).evaluate((ul) => {
     window.__threadsHeldFrames = 0;
@@ -275,11 +281,11 @@ async function threadsHoldTheLargestIssue(
     const pressBytes = await watch.bytesFrom(pressIndex);
     const pressPages = (await watch.pages()).slice(pagesBefore);
 
-    const more = list(page).getByRole("button", { name: "Show more threads" });
+    const more = list(page).getByRole("button", { name: /^Show more/u });
     const moved: number[] = [];
     await watchHeldFrames(page);
     const clicks: number[] = [];
-    while ((await more.count()) > 0) {
+    while (await hasMoreToShow(page)) {
       const drawn = await list(page).locator("[data-inbox-row]").count();
       await more.scrollIntoViewIfNeeded();
       await nextFrames(page);

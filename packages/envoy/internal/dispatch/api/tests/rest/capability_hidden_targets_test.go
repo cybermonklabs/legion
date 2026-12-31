@@ -349,9 +349,9 @@ func requireHiddenPairFixtures(t *testing.T, rig testserver.CapabilityRig, class
 			if err != nil {
 				t.Fatalf("read hidden target kind %d (%s) as %s: %v", kind, pair.hidden, class.Name, err)
 			}
-			if policed := kind == core.ProjectPathIssueForTest; found == policed || sees {
-				t.Fatalf("hidden target kind %d (%s) for %s: found=%t sees=%t, want found=%t sees=false",
-					kind, pair.hidden, class.Name, found, sees, !policed)
+			if !found || sees {
+				t.Fatalf("hidden target kind %d (%s) for %s: found=%t sees=%t, want found=true sees=false",
+					kind, pair.hidden, class.Name, found, sees)
 			}
 			missingFound, missingSees, err := core.ReadSightRowForTest(ctx, tx, kind, core.StepPathForTest{key: pair.missing}, core.RuleCallerViewerForTest(&caller))
 			if err != nil {
@@ -896,7 +896,7 @@ func planPairStep(t *testing.T, served *api.ServerForTest, class apitest.Credent
 	if !named {
 		actor = class.Actor()
 	}
-	steps, gaps, err := api.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, cleaned, session)
+	steps, gaps, err := api.GoingStepsForTest(api.ServerCapabilityRoutesForTest(served), entry, apitest.GoingArguments(t, cleaned), session)
 	if err != nil {
 		t.Fatalf("plan %s for %s %s: %v", tool, route.Method, route.Pattern, err)
 	}
@@ -917,7 +917,11 @@ func withPairActor(t *testing.T, step api.PlannedStepForTest, actor any) api.Pla
 	if actor == nil {
 		return step
 	}
-	body, err := api.WithStepActorForTest(step, actor)
+	named, err := json.Marshal(actor)
+	if err != nil {
+		t.Fatalf("encode the acting session: %v", err)
+	}
+	body, err := api.WithStepActorForTest(step, named)
 	if err != nil {
 		t.Fatalf("attach actor to %s %s: %v", api.PlannedStepRouteForTest(&step).Method, api.PlannedStepRouteForTest(&step).Pattern, err)
 	}

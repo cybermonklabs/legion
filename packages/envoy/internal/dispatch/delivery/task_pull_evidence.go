@@ -39,13 +39,9 @@ func (a *Attributor) ReadOriginalTaskPull(ctx context.Context, pool *store.Pool,
 	}
 	headRepo := headRepositoryOf(payload, repository)
 	facts := payloadFacts(repository, payload)
-	var attributed headAttributionResult
-	err = store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
-		attributed, err = a.attributeHead(ctx, a.waits, slog.Default(), q, client,
-			func(context.Context) (string, error) { return token, nil }, nil,
-			headCommitRead{at: payloadCommitHead(payload)}, facts, headRepo, repository, number)
-		return err
-	})
+	attributed, err := a.attributeHead(ctx, a.waits, slog.Default(), pool, client,
+		func(context.Context) (string, error) { return token, nil }, nil,
+		headCommitRead{at: payloadCommitHead(payload)}, facts, headRepo, repository, number)
 	if err != nil {
 		return PullRequestHead{}, err
 	}
@@ -66,11 +62,7 @@ func TaskPullAttributedTo(ctx context.Context, tx pgx.Tx, head PullRequestHead, 
 	if check == nil {
 		return false, nil
 	}
-	var attributed headAttributionResult
-	err := store.AsOwnerIn(ctx, tx, store.OwnerStoresPullRequestHeads, func(q store.Queryer) (err error) {
-		attributed, err = check.attributor.headAttribution(ctx, silentLog, q, check.facts, check.headRepo)
-		return err
-	})
+	attributed, err := check.attributor.headAttribution(ctx, silentLog, tx, check.facts, check.headRepo)
 	if err != nil {
 		return false, err
 	}
@@ -88,10 +80,8 @@ func RecordObservedTaskPullHead(ctx context.Context, tx pgx.Tx, head PullRequest
 	head.AttributionComplete = false
 	head.CheckedAt = nil
 	head.attributionCheck = nil
-	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		_, err := upsertPullRequestHeadInTx(ctx, tx, nil, head)
-		return err
-	})
+	_, err := upsertPullRequestHeadInTx(ctx, tx, nil, head)
+	return err
 }
 
 // ReadOpeningGitHubKind distinguishes a GitHub issue from a pull at a native import's repository and number.
@@ -133,13 +123,8 @@ func (a *Attributor) ReadOpeningGitHubKind(ctx context.Context, client *githubap
 const taskPullAttributionReason = "the selected plan binds this pull request to its original task"
 
 // RecordTaskPullAttribution records the binding's source while the selecting transaction holds the pull and issue locks.
+// It preserves the head's checked read and captured read inputs.
 func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string) error {
-	return store.AsOwner(ctx, tx, store.OwnerStoresPullRequestHeads, func(tx pgx.Tx) error {
-		return recordTaskPullAttribution(ctx, tx, broker, repo, number, issue)
-	})
-}
-
-func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Broker, repo string, number int, issue string) error {
 	left, found, err := headIssueBefore(ctx, tx, repo, number)
 	if err != nil {
 		return err
@@ -155,7 +140,7 @@ func recordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 		repo, number, issue, head.AttributionSource).Scan(&head.URL, &head.State); err != nil {
 		return err
 	}
-	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, broker != nil && left == nil); err != nil {
+	if _, err := writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, false, broker != nil && left == nil); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, followHeadIssue, repo, number, issue)

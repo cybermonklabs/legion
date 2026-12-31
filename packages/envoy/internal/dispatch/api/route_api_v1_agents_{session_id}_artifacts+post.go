@@ -4,13 +4,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var routePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerJudgesSpecForm, store.OwnerWalksIssueTree, store.OwnerWritesTextReferences},
-	Method:     http.MethodPost,
-	Pattern:    "/api/v1/agents/{session_id}/artifacts", ProjectOf: core.ProjectPathSessionForAPI,
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: core.ProjectPathSessionForAPI,
 	Caller: core.CallerRule{Kind: core.CallerOwnSessionForAPI},
 	Sight:  core.SightPathForAPI,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +

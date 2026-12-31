@@ -284,7 +284,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		handler, _ := testserver.NewComponentTreeServer(t)
 		apitest.CreateTestProject(t, handler, "OTHER")
 		seed := testserver.SeedResolvedPriorities(t, handler, "CORE", "OTHER")
-		apitest.RequireTaken(t, "attach M0c to the daemon component", apitest.PatchComponents(t, handler, seed.M0c, map[string]any{"mode": "explicit", "ids": []string{"daemon"}}), http.StatusOK)
+		apitest.RequireTaken(t, "attach M0c to the daemon component", patchComponents(t, handler, seed.M0c, map[string]any{"mode": "explicit", "ids": []string{"daemon"}}), http.StatusOK)
 		component := treeComponent(t, readTree(t, handler), "daemon")
 		index := slices.IndexFunc(component.Issues, func(issue model.ArchitectureTreeIssue) bool { return issue.Key == seed.M0c })
 		if index < 0 {

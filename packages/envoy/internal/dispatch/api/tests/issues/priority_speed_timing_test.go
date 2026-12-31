@@ -134,7 +134,7 @@ func speedPlanRuns(t *testing.T, corpus speedCorpusShape) map[speedPrepared]spee
 	t.Helper()
 	ctx := context.Background()
 	prepared := map[speedPrepared]speedPreparedRuns{}
-	for _, connection := range api.ServerDepsForTest(corpus.server).Store.Pool.AcquireAllIdleForTest(ctx) {
+	for _, connection := range api.ServerDepsForTest(corpus.server).Store.Pool.AcquireAllIdle(ctx) {
 		rows, err := connection.Query(ctx,
 			`select pg_backend_pid(), name, generic_plans + custom_plans, left(regexp_replace(statement, '\s+', ' ', 'g'), 100) from pg_prepared_statements`,
 			pgx.QueryExecModeSimpleProtocol)

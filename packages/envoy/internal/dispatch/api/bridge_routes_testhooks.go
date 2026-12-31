@@ -15,6 +15,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var ApplyRefusalFormsForTest = applyRefusalForms
+
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
 const AsOfCallerRowForTest = asOfCallerRow
@@ -26,8 +28,6 @@ const AsOfMemberReadsRowForTest = asOfMemberReadsRow
 const AsOfMemberReadsV2RowForTest = asOfMemberReadsV2Row
 
 const AsOfUnsetForTest = asOfUnset
-
-const BodyNoneForTest = bodyNone
 
 type BoundaryMaskFieldsForTest struct {
 	Boundary []byte
@@ -62,11 +62,6 @@ var CallerRuleAlternativeForTest = callerRuleAlternative
 
 var CallerRuleRefusalsForTest = callerRuleRefusals
 
-type CommentThreadOptionsFieldsForTest struct {
-	IncludeBlocks bool
-	V2            bool
-}
-
 var ComposedRoutesForTest = composedRoutes
 
 const DocumentOwnerNoneForTest = documentOwnerNone
@@ -80,6 +75,8 @@ const GitHubRequestsMetricForTest = gitHubRequestsMetric
 const HorizonLagSecondsForTest = horizonLagSeconds
 
 const HorizonObserveEveryForTest = horizonObserveEvery
+
+type InboxScopeFiltersForTest = inboxScopeFilters
 
 const IncludedPageMaxForTest = includedPageMax
 
@@ -105,10 +102,6 @@ func NewBoundaryMaskForTest(f BoundaryMaskFieldsForTest) *boundaryMask {
 	return &boundaryMask{boundary: f.Boundary, w: f.W}
 }
 
-func NewCommentThreadOptionsForTest(f CommentThreadOptionsFieldsForTest) *commentThreadOptions {
-	return &commentThreadOptions{includeBlocks: f.IncludeBlocks, v2: f.V2}
-}
-
 var NewOpenAPIEmitterForTest = newOpenAPIEmitter
 
 func NewRouteLayerForTest(f RouteLayerFieldsForTest) *routeLayer {
@@ -127,6 +120,8 @@ var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
 
+var ParseInboxScopeFiltersForTest = parseInboxScopeFilters
+
 type PersonNodesV2QueryForTest = personNodesV2Query
 
 func PersonNodesV2QueryPageQueryForTest(v *personNodesV2Query) core.PageQuery { return v.PageQuery }
@@ -142,8 +137,6 @@ type RawFieldForTest = rawField
 type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
-
-const ReadAttemptsForTest = readAttempts
 
 type ReadWritesForTest = readWrites
 
@@ -179,6 +172,8 @@ type RouteLayerFieldsForTest struct {
 
 type RouteLayerForTest = routeLayer
 
+var RouteRefusalPolicyForTest = routeRefusalPolicy
+
 var ServeAtCutForTest = serveAtCut
 
 var ServerAdmittedCallerForTest = (*server).AdmittedCaller
@@ -209,23 +204,11 @@ var ServerJudgeCallerScopesForTest = (*server).judgeCallerScopes
 
 var ServerJudgeRulesForTest = (*server).judgeRules
 
-func ServerListInboxFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return v.listInbox
-}
-
-func ServerListMyRepliesFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return v.listMyReplies
-}
-
 var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
 type ServerProcessForTest = serverProcess
-
-var ServerReadAgainWhereGrantsChangedForTest = (*server).readAgainWhereGrantsChanged
-
-var ServerReadCommentThreadForTest = (*server).readCommentThread
 
 var ServerReadEventsForTest = (*server).ReadEvents
 
@@ -240,8 +223,6 @@ var ServerServedOpenAPIRoutesForTest = (*server).servedOpenAPIRoutes
 var ServerSettleRequestKeyForTest = (*server).settleRequestKey
 
 var ServerThroughLayersForTest = (*server).throughLayers
-
-var ServerTransactionViewerForTest = (*server).TransactionViewer
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return v.undecidableWrites
@@ -269,16 +250,18 @@ var TakeSuccessorValuesForTest = takeSuccessorValues
 
 var UndecidedIDRoutesForTest = undecidedIDRoutes
 
+type UserStateForTest = userState
+
 var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
+
+var WithMountForTest = withMount
+
+var WithinHandlerScopeForTest = withinHandlerScope
 
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
-
-func ServerGetAskFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return v.askRoutes().Get
-}
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites

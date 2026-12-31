@@ -381,7 +381,7 @@ func TestAnAnswerRunsSearchWaitsForItsEmbeddingPastTheBudget(t *testing.T) {
 	searched := make(chan answerRunSearch, 1)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	ctx := testserver.AsRequest(f.served)
+	ctx := core.WithRequestViewerForTest(context.Background(), model.BrowserActor("alice"))
 	viewer, err := api.ServerRequestViewerForTest(f.served, ctx)
 	if err != nil {
 		t.Fatalf("the answer run's viewer: %v", err)

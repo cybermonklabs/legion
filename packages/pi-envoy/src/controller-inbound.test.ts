@@ -320,3 +320,21 @@ describe("what a Legion controller is told", () => {
     expect(controllerInbound(rendered)).toEqual({ kind: "deliver" });
   });
 });
+
+test("a controller renders a quiet private record through the shared renderer", () => {
+  const record = dispatchEvent("plan.recorded", { body: "the controller's private plan" }, agent);
+  record.topic = "private.ACME.notifications.dispatch.record.ACME.ACME-7.plan.recorded";
+  record.payload = JSON.stringify({
+    ...JSON.parse(record.payload ?? "{}"),
+    project: "ACME",
+    quiet: true,
+    notify: false,
+  });
+  expect(renderInbound(JSON.stringify(record), SESSION, record.topic).skip).toBe(true);
+  const rendered = renderInbound(JSON.stringify(record), SESSION, record.topic, undefined, {
+    skipNothing: true,
+  });
+  expect(controllerInbound(rendered)).toEqual({ kind: "deliver" });
+  expect(rendered.skip).toBe(false);
+  expect(rendered.content).toContain("the controller's private plan");
+});

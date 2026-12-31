@@ -5,13 +5,11 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueInheritance},
-		Method:     http.MethodGet, Pattern: "/priorities", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
+		Method: http.MethodGet, Pattern: "/priorities", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/priorities"),
 		Description: fmt.Sprintf("The live priorities, in rank order: id, title, description (markdown of any "+

@@ -28,7 +28,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -404,31 +403,6 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
 		require.NotZero(t, code)
 		require.Contains(t, out, "permission denied to create role")
-	})
-
-	t.Run("migrate and start without role creation privileges", func(t *testing.T) {
-		system, err := store.Open(t.Context(), strings.Replace(login.url, "@pg:", "@127.0.0.1:", 1))
-		require.NoError(t, err)
-		defer system.Pool.Close()
-		_, err = system.Pool.Exec(t.Context(), `create table public.projects (key text primary key, visibility text not null); insert into public.projects values ('PUB', 'public'), ('PRIV', 'private');
-			create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
-			create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
-		require.NoError(t, err)
-		requestRole := []int{20261225163000, 20261225163001, 20261225163005, 20261225194950}
-		applied, err := system.MigrateVersions(t.Context(), nil, requestRole)
-		require.NoError(t, err)
-		require.Equal(t, requestRole, applied)
-		request, err := store.OpenRequestPool(t.Context(), system.Pool)
-		require.NoError(t, err)
-		outsider := store.WithViewer(t.Context(), store.Viewer{Sees: []string{"PUB"}})
-		var keys []string
-		require.NoError(t, system.Pool.QueryRow(t.Context(), `select array_agg(key order by key) from public.issues`).Scan(&keys))
-		require.Equal(t, []string{"PRIV-1", "PUB-1"}, keys)
-		require.NoError(t, request.QueryRow(outsider, `select array_agg(key order by key) from public.issues`).Scan(&keys))
-		require.Equal(t, []string{"PUB-1"}, keys)
-		_, err = request.Exec(outsider, `insert into public.issues values ('PRIV-2', 'PRIV')`)
-		require.True(t, store.ReadSQLState(err).Is("42501"), "%v", err)
-		require.ErrorIs(t, request.QueryRow(t.Context(), `select 1`).Scan(new(int)), store.ErrNoViewer)
 	})
 
 	for _, role := range []string{"dispatch_app", "dispatch_open"} {

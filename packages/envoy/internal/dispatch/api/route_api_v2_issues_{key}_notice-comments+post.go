@@ -6,13 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerFiltersIssueKeys, store.OwnerWritesTextReferences},
-		Method:     http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: core.CallerRule{Kind: core.CallerNoticeDaemonForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
+		Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Caller: core.CallerRule{Kind: core.CallerNoticeDaemonForAPI}, Versions: core.OnlyV2ForAPI, TargetsPathIssue: true,
 		Sight: core.SightPathForAPI,
 		Description: "Post one raw queued notice as an ordinary root issue comment, including on a closed issue. " +
 			"Only a credential proving legion-daemon:<PROJECT> for the issue's project may call it, with that exact actor; legion-status is not required. " +

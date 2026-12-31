@@ -54,28 +54,21 @@ type SaidReply struct {
 // SaidIssue is the issue of an ask. Project is "" where the issue's row is gone.
 type SaidIssue struct{ Key, Title, Project string }
 
-func saidItem(hidesRows bool) string {
-	return rows.OwnRoute + ` as ref,
+var saidItem = rows.OwnRoute + ` as ref,
 			       a.question, a.kind, a.row_state, a.row_answer, a.node_answer, a.edited_at,
 			       a.issue_key, a.issue_title, a.document_project, a.document_slug, a.document_name, a.person as waiting_on_person,
-			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)", hidesRows) + `,
+			       a.project_key, ` + refs.TopIssueOf("coalesce(a.issue_key, a.document_issue)") + `,
 			       ` + readerScope(`$4`) + `,
 			       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
-}
 
 // SaidByUnchecked reads a page of what who said to asks, newest first, and how many there are, also
 // where the page is past the last. It checks nobody against the asks: a person reads their own words.
-// It leaves out those on an issue that the database shows them no row of.
 // A token has the scopes that its act recorded, and ScopeTokens reads the others.
 func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ownhistory.Filters, page Page) ([]Said, int, error) {
 	args := []any{model.CanonicalLogin(who.ID), page.Limit, page.Offset, refs.VisibilityArg(who)}
-	hidesRows, seen := r.HidesRows(ctx), ""
-	if hidesRows {
-		seen = ` and (mine.issue_key is null or exists (select from issues i where i.key = mine.issue_key))`
-	}
 	mine := `
 			from person_answers mine
-			where mine.login = $1` + seen + filters.Where(&args, ownhistory.Columns{
+			where mine.login = $1` + filters.Where(&args, ownhistory.Columns{
 		Project: "mine.project_key", Issue: "coalesce(mine.issue_key, mine.document_issue_key)",
 		ActRecorded: "mine.act_recorded", TokenName: "mine.token_name", At: "mine.at",
 	}, refs.IssuesUnder)
@@ -103,7 +96,7 @@ func (r *Reads) SaidByUnchecked(ctx context.Context, who model.Actor, filters ow
 			       c.deleted_at, c.deleted_by,
 			       case when m.event_id is null then c.author->'act'
 			            else coalesce(nullif(e.actor->'act', 'null'::jsonb), e.payload->'answer'->'act') end as act,
-			       `+saidItem(hidesRows)+`
+			       `+saidItem+`
 			from page m
 			left join events e on e.id = m.event_id
 			left join comments c on c.id = m.reply_id

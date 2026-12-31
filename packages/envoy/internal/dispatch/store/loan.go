@@ -106,7 +106,7 @@ func (c *JudgedConn) Query(ctx context.Context, sql string, args ...any) (pgx.Ro
 func (c *JudgedConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	sent, err := c.send(sql, args)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	defer sent()
 	return classedRow{c.conn.QueryRow(ctx, sql, args...)}

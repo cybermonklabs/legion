@@ -44,7 +44,7 @@ func (s *server) relayIntent(
 			relayed.Unsent = true
 		}
 	}()
-	ctx = store.OnRelayPool(store.WithSystemWork(ctx))
+	ctx = store.OnRelayPool(ctx)
 	earlier := core.Deref(intent.LastError)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence, false, &sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {

@@ -952,7 +952,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 	spelledPairRig := func(t *testing.T, check, older, newer string, links func(t *testing.T, rig *discoveryRig)) *discoveryRig {
 		t.Helper()
 		rig := newDiscoveryRig(t, appKey, "FDT")
-		rig.Upload(t, apitest.SiblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
+		rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
 		storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 		links(t, rig)
 		rig.recordOfLinked(t, olderAtLinked, check, linkedUnheadedCommit)
@@ -1018,7 +1018,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig := newDiscoveryRig(t, appKey, "FDL")
-			rig.Upload(t, apitest.SiblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
+			rig.Upload(t, siblingChecks+"\n"+apitest.AfterMergeAndDefaultChecks)
 			storeParityHead(t, rig.stack.rig.Database, 41, apitest.HeadCommit, rig.issue, rig.clock.Now().Add(-time.Hour))
 			rig.linksTools(t)
 			rig.Record(t, trunkAtLinked, "k5", "pass", linkedUnheadedCommit)
@@ -1545,7 +1545,7 @@ func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
 	t.Helper()
 	rig := newDiscoveryRig(t, appKey, "FDQ")
-	rig.Upload(t, apitest.SiblingChecks)
+	rig.Upload(t, siblingChecks)
 	head := fmt.Sprintf("pull request 41 at %.7s", apitest.HeadCommit)
 	if merged {
 		apitest.WriteKnownMergeOnBase(t, rig.stack.rig.Database, parityRepo, 51, apitest.HeadCommit, rig.issue, "main", apitest.MergeCommit)

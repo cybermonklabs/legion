@@ -34,8 +34,8 @@ var commentListVariants = []apitest.ListReadOptions{{Trees: true, Gzip: true}, {
 
 func wholeCommentList(t *testing.T, served *api.ServerForTest, who model.Actor, owner core.OwnerForTest, filter string, trees bool) []byte {
 	t.Helper()
-	ctx := core.AsServerForTest(store.WithSystemWork(context.Background()))
-	comments, err := api.ServerLoadOwnerCommentsForTest(served, ctx, api.ServerDepsForTest(served).System.Pool, core.EveryReaderForTest, who, owner, filter)
+	ctx := context.Background()
+	comments, err := api.ServerLoadOwnerCommentsForTest(served, ctx, api.ServerDepsForTest(served).Store.Pool, core.EveryReaderForTest, who, owner, filter)
 	if err != nil {
 		t.Fatalf("read the list whole: %v", err)
 	}
@@ -115,7 +115,7 @@ func requireBrowserListBuilt(t *testing.T, world *testserver.AsOfThreadWorld, wh
 func claimCommentDelivery(t *testing.T, served *api.ServerForTest, issue, comment string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := api.ServerDepsForTest(served).System.Pool.Begin(ctx)
+	tx, err := api.ServerBeginForTest(served, ctx)
 	if err != nil {
 		t.Fatalf("open the claim's transaction: %v", err)
 	}
@@ -147,7 +147,7 @@ func TestAKeptCommentListAnswersWhatTheWholeBuildAnswers(t *testing.T) {
 	t.Parallel()
 	world, _ := testserver.NewAsOfThreadWorld(t, "KEPTL")
 	handler, served := world.Handler, world.Served
-	database := api.ServerDepsForTest(served).System
+	database := api.ServerDepsForTest(served).Store
 	target := apitest.CommentListOf(world.Issue)
 	parent := world.Comment(t, map[string]any{"body": "Alpha & <omega>.\n\nBeta."})
 	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks", map[string]any{
@@ -275,7 +275,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	if err != nil {
 		t.Fatalf("the visibility of a document reserved for alice: %v", err)
 	}
-	apitest.SetScopedDocumentVisibility(t, api.ServerDepsForTest(served).System, private.Artifact.RefKey, reserved)
+	apitest.SetScopedDocumentVisibility(t, api.ServerDepsForTest(served).Store, private.Artifact.RefKey, reserved)
 	world.Settle(t)
 
 	target := apitest.CommentListOf(world.Issue)
@@ -324,7 +324,7 @@ func TestAKeptCommentListAnswersEachReaderTheDocumentsTheReaderResolvesAgainst(t
 	fourth := read("bob", "null", "after alice's second")
 	requireBuiltFrom(third, fourth, "bob's read after alice's second")
 
-	apitest.SetScopedDocumentVisibility(t, api.ServerDepsForTest(served).System, private.Artifact.RefKey, graphstore.VisibilityProject)
+	apitest.SetScopedDocumentVisibility(t, api.ServerDepsForTest(served).Store, private.Artifact.RefKey, graphstore.VisibilityProject)
 	opened := read("bob", private.Artifact.ID, "once the document opened to him")
 	requireBuiltFrom(fourth, opened, "bob's read once the document opened to him")
 }
@@ -333,11 +333,11 @@ func freezeCommentListRows(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	ctx := context.Background()
 	testwait.Until(t, "every row of comment_list_marks and comment_watermarks frozen", func() (int64, bool) {
-		if _, err := api.ServerDepsForTest(served).System.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
+		if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(ctx, `vacuum (freeze) comment_list_marks, comment_watermarks`); err != nil {
 			t.Fatalf("freeze the comment lists' rows: %v", err)
 		}
 		var unfrozen int64
-		if err := api.ServerDepsForTest(served).System.Pool.QueryRow(ctx, `
+		if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(ctx, `
 			select (select count(*) from comment_list_marks m, pg_class c
 			        where c.oid = 'comment_list_marks'::regclass and age(m.xmin) <= age(c.relfrozenxid))
 			     + (select count(*) from comment_watermarks w, pg_class c
@@ -419,7 +419,7 @@ type commentListHistory struct {
 func readCommentListHistory(t *testing.T, served *api.ServerForTest, list restoredCommentList) commentListHistory {
 	t.Helper()
 	var history commentListHistory
-	if err := api.ServerDepsForTest(served).System.Pool.QueryRow(context.Background(), `
+	if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(context.Background(), `
 		select coalesce((select seq from comment_watermarks where `+list.column+` = $1), 0),
 		       coalesce((select array_agg(comment_id::text order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
 		       coalesce((select array_agg(seq order by seq) from comment_list_marks where `+list.column+` = $1), '{}'),
@@ -434,7 +434,7 @@ func restoreCommentList(t *testing.T, served *api.ServerForTest, list restoredCo
 	also ...func(exec func(statement string, args ...any))) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := api.ServerDepsForTest(served).System.Pool.Begin(ctx)
+	tx, err := api.ServerDepsForTest(served).Store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("open the restore of %s: %v", list.target, err)
 	}
@@ -643,7 +643,7 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 				read[index] = comment.ID
 			}
 			var stored []string
-			if err := api.ServerDepsForTest(served).System.Pool.QueryRow(context.Background(), `
+			if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(context.Background(), `
 				select coalesce(array_agg(id::text order by created_at, id), '{}') from comments where `+list.column+` = $1
 			`, list.value).Scan(&stored); err != nil {
 				t.Fatalf("read the comments of %s: %v", list.target, err)
@@ -657,14 +657,14 @@ func TestARestoreThatBringsACommentListsCountersBackChangesItsV2Validator(t *tes
 
 func plainExec(t *testing.T, served *api.ServerForTest, statement string, args ...any) {
 	t.Helper()
-	if _, err := api.ServerDepsForTest(served).System.Pool.Exec(context.Background(), statement, args...); err != nil {
+	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(context.Background(), statement, args...); err != nil {
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
 func execAs(served *api.ServerForTest, role, statement string, args ...any) error {
 	ctx := context.Background()
-	tx, err := api.ServerDepsForTest(served).System.Pool.Begin(ctx)
+	tx, err := api.ServerDepsForTest(served).Store.Pool.Begin(ctx)
 	if err != nil {
 		return err
 	}
@@ -912,7 +912,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 				run  func() error
 			}{
 				{"an SQL edit", func() error {
-					_, err := api.ServerDepsForTest(world.Served).System.Pool.Exec(context.Background(),
+					_, err := api.ServerDepsForTest(world.Served).Store.Pool.Exec(context.Background(),
 						`update comments set body = 'Edited in SQL once the watermark fell below its mark.' where id = $1`, highest)
 					return err
 				}},
@@ -925,7 +925,7 @@ func TestACommentWrittenAgainAfterItsWatermarkFellBelowItsMarkGoesThrough(t *tes
 					return nil
 				}},
 				{"a mention", func() error {
-					_, err := api.ServerDepsForTest(world.Served).System.Pool.Exec(context.Background(), `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+					_, err := api.ServerDepsForTest(world.Served).Store.Pool.Exec(context.Background(), `insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
 						values ($1, 'session:s1', 'steer', 's1')`, highest)
 					return err
 				}},
@@ -963,7 +963,7 @@ func TestTheMarkingTriggersRunWithAnEmptySearchPath(t *testing.T) {
 	world.Settle(t)
 	before := readCommentListHistory(t, world.Served, list).watermark
 	ctx := context.Background()
-	tx, err := api.ServerDepsForTest(world.Served).System.Pool.Begin(ctx)
+	tx, err := api.ServerDepsForTest(world.Served).Store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -991,9 +991,8 @@ func TestReadOwnerCommentsAmongEmptyIDsReadsNoCommentList(t *testing.T) {
 	list.comment("Not selected by any set.")
 	id := list.comment("Selected by its own id.")
 	world.Settle(t)
-	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(world.Served, t.Context()), model.BrowserActor("alice"))
 	for _, ids := range [][]string{nil, {}, {id}} {
-		comments, err := core.ReadOwnerCommentsAmongForTest(ctx, api.ServerDepsForTest(world.Served).Store.Pool, list.owner, "", ids)
+		comments, err := core.ReadOwnerCommentsAmongForTest(t.Context(), api.ServerDepsForTest(world.Served).Store.Pool, list.owner, "", ids)
 		if err != nil {
 			t.Fatal(err)
 		}

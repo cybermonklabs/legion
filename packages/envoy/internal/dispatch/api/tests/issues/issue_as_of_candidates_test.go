@@ -28,7 +28,7 @@ import (
 var issueRowWithProgressStatementAtCut = core.IssueRowStatements[core.IssueRowForm{Progress: true, AtCut: true}]
 
 func issueRowAtCutSelect(progress string) string {
-	return core.IssueRowCTEsStartForTest + core.IssueRowSelectForTest(`select $1::text as key`, ``, `i.key = $1`, core.PrioritiesLiveAtCutTermForTest+`,
+	return core.IssueRowSelectForTest(`select $1::text as key`, ``, `i.key = $1`, core.PrioritiesLiveAtCutTermForTest+`,
 		`+core.IssueAdvancesTermsAtCutForTest, core.IssueComponentsTermsAtCutForTest, progress, true)
 }
 

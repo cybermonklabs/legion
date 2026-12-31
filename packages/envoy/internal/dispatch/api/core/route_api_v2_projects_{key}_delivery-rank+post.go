@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -14,7 +16,7 @@ import (
 const DeliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
 func DeliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor, named ...string) (deliveryrank.Readable, error) {
-	_, viewer, err := SnapshotViewerOf(WithRequestViewer(ctx, actor), tx)
+	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
 		return deliveryrank.Readable{}, err
 	}

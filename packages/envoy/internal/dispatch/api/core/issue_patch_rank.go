@@ -8,12 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const rankMoveAttempts = 3
@@ -31,61 +29,9 @@ type closeLockRetry struct {
 	stop context.CancelFunc
 }
 
-type firstIssueRead struct {
-	done, foldUnseen bool
-	absent           map[string]bool
-}
-
-func (first *firstIssueRead) once(ctx context.Context, q Queryer, writer IssueWriter, read *issueWriteRead) error {
-	if !first.done {
-		if err := first.look(ctx, q, writer, *read); err != nil {
-			return err
-		}
-	}
-	read.waits.absent, read.targets.absent = first.absent, first.absent
-	read.parentAbsent = first.absent[read.parentKey]
-	if read.fold != nil {
-		read.fold.unseen = first.foldUnseen
-	}
-	return nil
-}
-
-func (first *firstIssueRead) look(ctx context.Context, q Queryer, writer IssueWriter, read issueWriteRead) error {
-	if read.fold != nil {
-		sees, err := read.fold.seesTarget(ctx, q, writer)
-		if err != nil {
-			return err
-		}
-		first.foldUnseen = !sees
-	}
-	keys := read.targets.targets
-	if read.parentKey != "" {
-		keys = append([]string{read.parentKey}, keys...)
-	}
-	named, err := readDependencyKeys(ctx, q, keys)
-	if err != nil {
-		return err
-	}
-	first.absent = map[string]bool{}
-	for _, issue := range named {
-		if issue.project == "" {
-			first.absent[issue.key] = true
-		}
-	}
-	first.done = true
-	return nil
-}
-
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	ctx = MarkDependencyWrites(ctx)
 	call.firstRead = &firstIssueRead{}
-	if namesLongBlockerList(call) {
-		if err := s.ReadIssueWritePreflight(ctx, func(q Queryer) (err error) {
-			call.seenBlockers, err = seenBlockersForLongLists(ctx, q, call)
-			return err
-		}); err != nil {
-			return IssueWriteResult{}, err
-		}
-	}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
 		call.closeRetry = retry
@@ -99,16 +45,11 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 		written, err := s.writeIssueWithRank(ctx, call)
 		switch {
 		case errors.Is(err, errCloseLocksContended):
-			delay := s.Clock().NewTimer(closeLockRetryDelay)
-			select {
-			case <-delay.C():
-			case <-retry.ctx.Done():
-			}
-			delay.Stop()
+			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
 		case errors.Is(err, ErrStaleCloseChecks):
 			changed++
 		default:
-			return written, err
+			return written, s.RefuseWriteConflict(ctx, err)
 		}
 		call.CloseRead = nil
 	}
@@ -196,12 +137,7 @@ func (s *Server) appendRankRunEvents(
 	for i, issue := range rewritten {
 		keys[i] = issue.Key
 	}
-	var payloads map[string]model.IssueEventPayload
-	err := store.AsOwnerIn(ctx, tx, store.OwnerRecordsIssueWrites, func(q store.Queryer) error {
-		var err error
-		payloads, err = loadIssueEventPayloads(ctx, q, keys)
-		return err
-	})
+	payloads, err := loadIssueEventPayloads(ctx, tx, keys)
 	if err != nil {
 		return nil, err
 	}
@@ -213,55 +149,11 @@ func (s *Server) appendRankRunEvents(
 		payload.Changed = []string{"rank"}
 		payload.Cause = &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: moved}
 		markParkUnchanged(&payload)
-		event, err := s.queueDerivedIssueEvent(ctx, tx, ledger, IssueOwner(key).Event("issue.updated", actor, payload))
+		event, err := s.QueueEvent(ledger, model.IssueUpdated.New(IssueOwner(key).Event("", actor, nil), actor, payload))
 		if err != nil {
 			return nil, err
 		}
-		if event != nil {
-			appended = append(appended, event)
-		}
+		appended = append(appended, event)
 	}
 	return appended, nil
-}
-
-func namesLongBlockerList(call IssueWriteCall) bool {
-	longest := len(call.Fields.Waits.targets)
-	for _, list := range []*[]string{call.Fields.NeedsAdd, call.Fields.NeedsRemove} {
-		if list != nil {
-			longest = max(longest, len(*list))
-		}
-	}
-	return longest > contracts.MaxIssueBlockers
-}
-
-func seenBlockersForLongLists(ctx context.Context, q Queryer, call IssueWriteCall) ([]string, error) {
-	rows, err := q.Query(ctx, `select target_key from issue_links where issue_key = $1 and kind = 'blocked_by'`, call.Key)
-	if err != nil {
-		return nil, err
-	}
-	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, err
-	}
-	seen, err := visibleBlockers(ctx, q, call.Writer.CallerProject, held)
-	if err != nil || len(seen) <= contracts.MaxIssueBlockers {
-		return nil, err
-	}
-	return seen, nil
-}
-
-func (s *Server) ReadIssueWritePreflight(ctx context.Context, read func(Queryer) error) error {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return err
-	}
-	if AdmittedIssueWriteProject(ctx) == "" {
-		return read(pool)
-	}
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	return read(tx)
 }

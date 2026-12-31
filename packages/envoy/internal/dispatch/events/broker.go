@@ -35,16 +35,38 @@ func (b *Broker) LockOwners(ctx context.Context, tx pgx.Tx, owners ...model.Even
 	if b == nil {
 		return fmt.Errorf("event broker required")
 	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	return store.LockOwners(ctx, tx, locks...)
+}
+
+// QueueLockOwners validates every event owner before queuing the primary locks.
+// what prefixes identified lock execution errors, as store.QueueLockOwners describes.
+func (b *Broker) QueueLockOwners(batch *store.WriteBatch, what string, owners ...model.Event) error {
+	if b == nil {
+		return fmt.Errorf("event broker required")
+	}
+	locks, err := eventOwnerLocks(owners)
+	if err != nil {
+		return err
+	}
+	store.QueueLockOwners(batch, what, locks...)
+	return nil
+}
+
+func eventOwnerLocks(owners []model.Event) ([]store.Owner, error) {
 	locks := make([]store.Owner, 0, len(owners))
 	for _, owner := range owners {
 		if _, err := eventOwnerKey(owner); err != nil {
-			return err
+			return nil, err
 		}
 		if lock, ok := eventOwnerLock(owner); ok {
 			locks = append(locks, lock)
 		}
 	}
-	return store.LockOwners(ctx, tx, locks...)
+	return locks, nil
 }
 
 func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []string, actor model.Actor) ([]model.Event, error) {
@@ -63,8 +85,8 @@ func IssueEligibilityNotices(ctx context.Context, db store.Queryer, blockers []s
 		if err := row.Scan(&key); err != nil {
 			return model.Event{}, err
 		}
-		return model.Event{IssueKey: &key, Type: model.IssueEligibilityChangedEventType, Actor: actor,
-			Payload: model.IssueEligibilityChangedEventPayload{Key: key}}, nil
+		return model.IssueEligibilityChanged.New(model.Event{IssueKey: &key}, actor,
+			model.IssueEligibilityChangedEventPayload{Key: key}), nil
 	})
 }
 
@@ -148,10 +170,9 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		return fmt.Errorf("encode event payload: %w", err)
 	}
 	var opened model.AskEventPayload
-	if e.Type == "ask.opened" {
-		var ok bool
-		if opened, ok = e.Payload.(model.AskEventPayload); !ok {
-			return fmt.Errorf("ask.opened payload must be model.AskEventPayload")
+	if e.Type == model.AskOpened.Type() {
+		if opened, err = model.AskOpened.Payload(e); err != nil {
+			return err
 		}
 	}
 	event := &e
@@ -202,70 +223,63 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			from (select ` + store.IssueUnmetBlockersOf("$1") + ` as unmet offset 0) stood)`
 		storedUnmet = `payload->'unmet_blockers'`
 	}
-	insert := func(batch *store.WriteBatch) {
-		batch.Queue("", `
-			with appended as (
-				insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
-				values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
-					case when $8::boolean then now() end)
-				returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
-					`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
-			), issue as (
-				update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
-					updated_at = greatest(issues.updated_at, appended.created_at)
-				from appended where issues.key = $1
-				returning issues.key, issues.project_key, appended.id
-			), issue_last as (
-				insert into issue_last_event as stored (key, project_key, last_event_id)
-				select issue.key, issue.project_key, greatest(coalesce(
-					(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
-				from issue
-				`+store.IssueLastEventOnConflict("stored")+`
-			), artifact as (
-				update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
-			), project as (
-				update projects set last_seq = appended.seq from appended where projects.key = $3
-			)
-			select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
-		`, args...).QueryRow(func(row pgx.Row) error {
-			var threadLogins []string
-			var closedAt *time.Time
-			var rankRevision *int64
-			var unmet []string
-			if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
-				return fmt.Errorf("insert event: %w", err)
+	batch.Queue("", `
+		with appended as (
+			insert into events (issue_key, artifact_id, project_key, seq, type, actor, payload, notify, published_at)
+			values ($1, $2, $3, `+nextOwnerSeq+`, $4, $5, `+storedPayload+`, $7,
+				case when $8::boolean then now() end)
+			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
+				`+storedRankRevision+` as rank_revision, `+storedUnmet+` as unmet_blockers
+		), issue as (
+			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
+				updated_at = greatest(issues.updated_at, appended.created_at)
+			from appended where issues.key = $1
+			returning issues.key, issues.project_key, appended.id
+		), issue_last as (
+			insert into issue_last_event as stored (key, project_key, last_event_id)
+			select issue.key, issue.project_key, greatest(coalesce(
+				(select s.last_event_id from issue_last_event s where s.key = issue.key), `+issueRowNewestEvent+`), issue.id)
+			from issue
+			`+store.IssueLastEventOnConflict("stored")+`
+		), artifact as (
+			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
+		), project as (
+			update projects set last_seq = appended.seq from appended where projects.key = $3
+		)
+		select id, seq, created_at, thread_logins, closed_at, rank_revision, unmet_blockers from appended
+	`, args...).QueryRow(func(row pgx.Row) error {
+		var threadLogins []string
+		var closedAt *time.Time
+		var rankRevision *int64
+		var unmet []string
+		if err := row.Scan(&event.ID, &event.Seq, &event.CreatedAt, &threadLogins, &closedAt, &rankRevision, &unmet); err != nil {
+			return fmt.Errorf("insert event: %w", err)
+		}
+		if logins != nil {
+			withLogins, err := withThreadLogins(event.Payload, threadLogins)
+			if err != nil {
+				return err
 			}
-			if logins != nil {
-				withLogins, err := withThreadLogins(event.Payload, threadLogins)
-				if err != nil {
-					return err
-				}
-				event.Payload = withLogins
-				opened.ThreadLogins = threadLogins
-			}
-			if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
-				event.Payload = carrier.WithOwnerLastSeq(event.Seq)
-			}
-			if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
-				event.Payload = carrier.WithRankRevision(rankRevision)
-			}
-			if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
-				event.Payload = carrier.WithOwnerClosedAt(closedAt)
-			}
-			if takesEligibility {
-				event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
-			}
-			if event.Type != "ask.opened" {
-				appended(*event)
-			}
-			return nil
-		})
-	}
-	if takesEligibility {
-		store.QueueAsOwnerWithin(batch, store.OwnerRecordsIssueWrites, store.OwnersOfIssueEvents, insert)
-	} else {
-		insert(batch)
-	}
+			event.Payload = withLogins
+			opened.ThreadLogins = threadLogins
+		}
+		if carrier, ok := event.Payload.(ownerLastSeqPayload); ok {
+			event.Payload = carrier.WithOwnerLastSeq(event.Seq)
+		}
+		if carrier, ok := event.Payload.(ownerRankRevisionPayload); ok {
+			event.Payload = carrier.WithRankRevision(rankRevision)
+		}
+		if carrier, ok := event.Payload.(ownerClosedAtPayload); ok && takesClosedAt {
+			event.Payload = carrier.WithOwnerClosedAt(closedAt)
+		}
+		if takesEligibility {
+			event.Payload = event.Payload.(ownerEligibilityPayload).WithEligibility(unmet)
+		}
+		if event.Type != "ask.opened" {
+			appended(*event)
+		}
+		return nil
+	})
 	if e.Type == "ask.opened" {
 		batch.Queue("record ask.opened event identity", `
 			update events set payload = jsonb_set(payload, '{opened_event_id}', to_jsonb(id))
@@ -353,10 +367,6 @@ func recordOwnerKey(eventType, want, issue string) (string, error) {
 func agentEventSessionID(e model.Event) (string, error) {
 	var target string
 	switch payload := e.Payload.(type) {
-	case model.Message:
-		if payload.Target != nil {
-			target = *payload.Target
-		}
 	case model.MessageEventPayload:
 		if payload.Target != nil {
 			target = *payload.Target
@@ -428,10 +438,12 @@ func ReachesNobody(eventType string, payload []byte) bool {
 	case "message.withdrawn":
 		return true
 	case "subscription.removed":
-		var removal struct {
-			Reported bool `json:"reported"`
+		stored, err := model.DecodeEventPayload(eventType, payload)
+		if err != nil {
+			return false
 		}
-		return json.Unmarshal(payload, &removal) == nil && removal.Reported
+		removal, err := model.SubscriptionRemoved.Payload(model.Event{Type: eventType, Payload: stored})
+		return err == nil && removal.Reported
 	}
 	return false
 }
@@ -441,7 +453,7 @@ func Quiet(e model.Event) bool {
 		return true
 	}
 	if e.Type == "message.created" || e.Type == "message.answered" {
-		if targetedMessage(e.Payload) {
+		if targetedMessage(model.DecodedEventPayload(e)) {
 			return true
 		}
 	}
@@ -449,12 +461,8 @@ func Quiet(e model.Event) bool {
 	case "references.published":
 		return true
 	case "issue.updated":
-		if resolvedPriorityOnly(e.Payload) {
-			return true
-		}
-		if rankCaused(e.Payload) {
-			return true
-		}
+		update, err := model.IssueUpdated.Payload(e)
+		return err == nil && (resolvedPriorityOnly(update) || rankCaused(update))
 	case "project.updated":
 		return rankOrderOnly(e)
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
@@ -470,19 +478,21 @@ func Quiet(e model.Event) bool {
 		model.StepRecordedEventType, model.PlanRecordedEventType, model.IssueEligibilityChangedEventType:
 		return true
 	case "ask.edited":
-		if quietAskEdit(e.Payload) {
-			return true
-		}
+		edit, err := model.AskEdited.Payload(e)
+		return err == nil && edit.Quiet
 	case "ask.resolved":
-		if quietAskResolution(e.Payload) {
-			return true
-		}
+		resolution, err := model.AskResolved.Payload(e)
+		return err == nil && resolution.Quiet
 	case model.CheckStateChangedEventType:
-		if quietCheckState(e.Payload) {
+		if quietCheckState(e) {
 			return true
 		}
+	case model.NodeChangedEventType:
+		changed, err := model.NodeChanged.Payload(e)
+		return err == nil && !changed.ByPerson
 	case "artifact.version":
-		return !namedVersion(e.Payload)
+		added, err := model.ArtifactVersion.Payload(e)
+		return err == nil && !added.Version.Named
 	}
 	return false
 }
@@ -500,31 +510,10 @@ func (b *Broker) Notify(e model.Event) bool {
 	return e.Actor.Kind == "user"
 }
 
-func namedVersion(payload any) bool {
-	values, ok := payload.(map[string]any)
-	if !ok {
-		return false
-	}
-	switch version := values["version"].(type) {
-	case model.Version:
-		return version.Named
-	case *model.Version:
-		return version != nil && version.Named
-	case map[string]any:
-		named, _ := version["named"].(bool)
-		return named
-	default:
-		return false
-	}
-}
-
 func targetedMessage(payload any) bool {
 	switch message := payload.(type) {
 	case model.MessageEventPayload:
 		return message.Target != nil
-	case map[string]any:
-		_, targeted := message["target"].(string)
-		return targeted
 	case model.UndecodedEventPayload:
 		return model.StoredPayloadString(message, "target") != ""
 	default:
@@ -532,81 +521,22 @@ func targetedMessage(payload any) bool {
 	}
 }
 
-func quietAskEdit(payload any) bool {
-	switch edit := payload.(type) {
-	case model.AskEditEventPayload:
-		return edit.Quiet
-	case map[string]any:
-		quiet, _ := edit["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
+func quietCheckState(e model.Event) bool {
+	state, err := model.CheckStateChanged.Payload(e)
+	return err == nil && state.Quiet
 }
 
-func quietAskResolution(payload any) bool {
-	switch resolution := payload.(type) {
-	case model.AskEventPayload:
-		return resolution.Quiet
-	case map[string]any:
-		quiet, _ := resolution["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
-}
-
-func quietCheckState(payload any) bool {
-	switch state := payload.(type) {
-	case model.CheckStateChangedEventPayload:
-		return state.Quiet
-	case map[string]any:
-		quiet, _ := state["quiet"].(bool)
-		return quiet
-	default:
-		return false
-	}
-}
-
-func resolvedPriorityOnly(payload any) bool {
-	switch update := payload.(type) {
-	case model.IssueEventPayload:
-		if len(update.Changed) == 0 {
+func resolvedPriorityOnly(update model.IssueEventPayload) bool {
+	for _, field := range update.Changed {
+		if !resolvedPriorityField(field) {
 			return false
 		}
-		for _, field := range update.Changed {
-			if !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
-	case map[string]any:
-		names, _ := update["changed"].([]any)
-		if len(names) == 0 {
-			return false
-		}
-		for _, name := range names {
-			if field, _ := name.(string); !resolvedPriorityField(field) {
-				return false
-			}
-		}
-		return true
-	default:
-		return false
 	}
+	return len(update.Changed) > 0
 }
 
-func rankCaused(payload any) bool {
-	switch update := payload.(type) {
-	case model.IssueEventPayload:
-		return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
-	case map[string]any:
-		cause, _ := update["cause"].(map[string]any)
-		kind, _ := cause["kind"].(string)
-		return kind == model.IssueEventCauseRank
-	default:
-		return false
-	}
+func rankCaused(update model.IssueEventPayload) bool {
+	return update.Cause != nil && update.Cause.Kind == model.IssueEventCauseRank
 }
 
 func rankOrderOnly(e model.Event) bool {
@@ -626,8 +556,6 @@ func resolvedPriorityField(field string) bool {
 }
 
 func (b *Broker) Subscribe() (<-chan model.Event, func()) { return b.stream.Subscribe(brokerBuffer) }
-
-func (b *Broker) SubscriberCount() int { return b.stream.SubscriberCount() }
 
 // CommittedMetric is the counter of the events this process committed, by type.
 const CommittedMetric = "envoy_dispatch_events_committed_total"
@@ -670,5 +598,3 @@ func (b *Broker) Publish(e model.Event) {
 	b.Committed(e)
 	b.stream.Publish(e)
 }
-
-func (b *Broker) CloseAll() { b.stream.CloseAll() }

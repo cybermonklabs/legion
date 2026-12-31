@@ -1,12 +1,9 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -38,13 +35,22 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "command is required")
 		return
 	}
-	ctx, tx, caller, err := s.beginCapabilityCheck(r.Context(), caller)
+	pool, err := s.ReadyPool()
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-
+	ctx := store.WithRun(r.Context(), "")
+	tx, err := pool.Snapshot(asof.WithoutCut(ctx))
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("begin the capability check's transaction: %w", err))
+		return
+	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if caller, err = caller.WithViewer(ctx, tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	planned, gaps, err := s.planCapabilitySteps(caller, request)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -73,24 +79,6 @@ func (s *server) postCapabilityCheck(w http.ResponseWriter, r *http.Request) {
 	}
 	answer.Decision = capabilityDecision(answer.Steps, len(gaps) > 0)
 	core.WriteJSON(w, http.StatusOK, answer)
-}
-
-func (s *server) beginCapabilityCheck(ctx context.Context, caller core.RuleCaller) (context.Context, pgx.Tx, core.RuleCaller, error) {
-	pool, err := s.ReadyPool()
-	if err != nil {
-		return nil, nil, core.RuleCaller{}, err
-	}
-	ctx = core.WithRequestViewer(store.WithRun(ctx, ""), caller.Actor)
-	tx, err := pool.Snapshot(asof.WithoutCut(ctx))
-	if err != nil {
-		return nil, nil, core.RuleCaller{}, fmt.Errorf("begin the capability check's transaction: %w", err)
-	}
-	judging, viewer, err := core.SnapshotViewerOf(ctx, tx)
-	if err != nil {
-		return nil, nil, core.RuleCaller{}, errors.Join(err, tx.Rollback(ctx))
-	}
-	caller.Viewer = viewer
-	return judging, tx, caller, nil
 }
 
 func stepAnswerOf(step plannedStep, verdict core.CapabilityStepAnswer) core.CapabilityStepAnswer {

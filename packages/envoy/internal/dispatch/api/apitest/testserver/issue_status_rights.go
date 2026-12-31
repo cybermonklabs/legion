@@ -4,11 +4,8 @@ package testserver
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -22,41 +19,6 @@ func ProvenSessionsRigOn(t *testing.T, serving TestServerOptions) *LegionStatusR
 	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPut,
 		"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
 	return rig
-}
-
-type ChildStatusRoute struct {
-	Name, Method, Version, Suffix string
-	Cascade, Marked, State        bool
-}
-
-var ChildStatusRoutes = []ChildStatusRoute{
-	{Name: "v1 patch", Method: http.MethodPatch, Version: "v1"},
-	{Name: "v2 patch", Method: http.MethodPatch, Version: "v2"},
-	{Name: "v1 cascade", Method: http.MethodPost, Version: "v1", Suffix: "/status-change", Cascade: true},
-	{Name: "v2 cascade", Method: http.MethodPatch, Version: "v2", Cascade: true},
-	{Name: "v1 marked write", Method: http.MethodPost, Version: "v1", Suffix: "/status-writes", Marked: true},
-	{Name: "v2 marked write", Method: http.MethodPost, Version: "v2", Suffix: "/status-writes", Marked: true},
-	{Name: "v2 state", Method: http.MethodPut, Version: "v2", Suffix: "/state", State: true},
-	{Name: "v2 state cascade", Method: http.MethodPut, Version: "v2", Suffix: "/state", State: true, Cascade: true},
-}
-
-func (route ChildStatusRoute) Write(t *testing.T, rig *LegionStatusRig, as apitest.LegionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
-	t.Helper()
-	body := map[string]any{"status": status}
-	if route.State {
-		body = map[string]any{"state": status}
-	}
-	if route.Cascade {
-		body["include_children"] = true
-		if dryRun {
-			body["dry_run"] = true
-		}
-	}
-	if route.Marked {
-		body["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, key)
-		body["write_id"] = uuid.NewString()
-	}
-	return as.Send(t, route.Method, "/api/"+route.Version+"/issues/"+key+route.Suffix, body)
 }
 
 func SetChildStatusAsPerson(t *testing.T, rig *LegionStatusRig, key, status string) {

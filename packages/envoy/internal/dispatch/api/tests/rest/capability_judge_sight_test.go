@@ -83,7 +83,7 @@ func TestTheSightJudgePassesUnreadEachCallerTheGatePasses(t *testing.T) {
 				request.Header.Set("Authorization", "Bearer sight-probe")
 			}
 			request = core.AdmitCallerForTest(request, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: row.actor, Human: row.human}))
-			request = request.WithContext(core.WithHeldViewerForTest(api.ServerRequestContextForTest(served, request.Context()), row.viewer))
+			request = request.WithContext(core.WithHeldViewerForTest(request.Context(), row.viewer))
 			gatePasses := false
 			response := httptest.NewRecorder()
 			api.ServerHoldToSightClassForTest(served, row.route, func(http.ResponseWriter, *http.Request) { gatePasses = true })(response, request)

@@ -21,7 +21,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -32,7 +31,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -81,6 +79,7 @@ type ResultsView struct {
 	Standing      bool   `json:"-" dispatch:"private"`
 	Check         string `json:"-" dispatch:"private"`
 	NoComparisons bool   `json:"-" dispatch:"private"`
+	QueueWriters  bool   `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssueChecksView(ctx context.Context, issueKey, at string, readOnly bool, gate *CiGate, trees *texttrees.Reader, view ResultsView) (IssueCheckResults, *ComparisonReader, error) {
@@ -151,7 +150,15 @@ func (s *Server) discoverIssueChecks(
 	}
 	var reader *ComparisonReader
 	if !atCut {
+		var finishLearning func()
 		if s.Deps.ResultsGitHubForAPI() != nil {
+			if view.QueueWriters && at == NoCommitNamed && !readOnly {
+				finishLearning, err = s.takeResultsLearning(ctx, issueKey)
+				if err != nil {
+					return IssueCheckResults{}, nil, err
+				}
+				defer finishLearning()
+			}
 			if err := s.TakeResultsRead(ctx); err != nil {
 				return IssueCheckResults{}, nil, err
 			}
@@ -165,13 +172,14 @@ func (s *Server) discoverIssueChecks(
 			reader.gateHeads = gate.Heads
 		}
 		reader.learn(ctx, checks)
+		if finishLearning != nil {
+			finishLearning()
+		}
 		headCI, err := s.DeriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {
 			return IssueCheckResults{}, nil, err
 		}
 		reader.headCI = headCI
-	}
-	if !atCut {
 		for index := range checks {
 			if err := reader.answer(ctx, &checks[index]); err != nil {
 				return IssueCheckResults{}, reader, err
@@ -188,14 +196,14 @@ func (s *Server) discoverIssueChecks(
 	}
 	for index := range checks {
 		check := &checks[index]
-		ciAtCut := atCut && ValidCICheck(*check, HasOrdinaryResult(check.Results))
-		if view.Standing && atCut {
-			keepResultsThatMayStand(check)
+		if atCut {
+			ci := ValidCICheck(*check, HasOrdinaryResult(check.Results))
+			if view.Standing {
+				keepResultsThatMayStand(check)
+			}
+			checkAtTheCut(ctx, check, index, ci)
 		} else if view.Standing {
 			keepStandingResults(check)
-		}
-		if atCut {
-			checkAtTheCut(ctx, check, index, ciAtCut)
 		}
 		if view.NoComparisons {
 			check.ComparedWith = check.ComparedWith[:0]
@@ -367,25 +375,8 @@ var verificationDocumentOfReadQuery = `
 	) issue_repo (own, resolved, too_deep) on true`, "$1", model.ArtifactRoleVerification) + RoleHolderFirst
 
 func (s *Server) VerificationDocumentOfRead(ctx context.Context, issueKey string) (model.Artifact, bool, RepositoryAnswer, error) {
-	var artifact model.Artifact
 	var repo repoScan
-	var err error
-	read := func(q store.Queryer) error {
-		artifact, err = docs.ScanArtifact(q.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
-		return err
-	}
-	listed := AdmittedIssueWriteProject(ctx)
-	if listed == "" || access.HidesIssue(ctx, issueKey) {
-		err = read(s.Deps.Store.Pool)
-	} else {
-		var project string
-		project, _, err = listedIssueProject(ctx, s.Deps.Store.Pool, issueKey, listed)
-		if err == nil && project == listed {
-			err = store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerWalksIssueTree, read)
-		} else if err == nil {
-			err = read(s.Deps.Store.Pool)
-		}
-	}
+	artifact, err := docs.ScanArtifact(s.Deps.Store.Pool.QueryRow(ctx, verificationDocumentOfReadQuery, issueKey), repo.targets()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, RepositoryAnswer{}, nil
 	}
@@ -498,7 +489,11 @@ func lineWordsFor(keys []string, origins text.Origins) LineWords {
 }
 
 func (w LineWords) drops(word string) bool {
-	return !plainWord(word, w.punctuation) || w.holds(word) || w.holds(norm.NFKC.String(word))
+	if !plainWord(word, w.punctuation) || w.holds(word) {
+		return true
+	}
+	normal := norm.NFKC.String(word)
+	return normal != word && w.holds(normal)
 }
 
 func (w LineWords) holds(word string) bool {

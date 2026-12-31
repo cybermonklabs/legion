@@ -439,7 +439,7 @@ func TestAnAuthorsCountPutsTheReadsSettingsBack(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			parameters := authorSearch("lantern keeper", "bob")
 			(*core.SearchParametersBuiltinForTest(&parameters)) = tt.builtin
-			ctx := core.WithHeldViewer(context.Background(), parameters.Viewer)
+			ctx := asSearcher(w.served.Server, t.Context())
 			tx, err := api.ServerBeginKeywordReadForTest(w.served, ctx, parameters, time.Minute)
 			if err != nil {
 				t.Fatal(err)

@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
@@ -146,6 +147,15 @@ cipher_reference(
     name = "broker_reference",
     srcs = _BROKER_SRCS,
     deps = _BROKER_COMMANDS,
+)
+
+# cipher-refgen stops on what the reference cannot describe, such as a setting with no comment. Only
+# the medium :build reads the reference, so this small test builds it for the required ci, which
+# .github/scripts/ci-required.py selects for a change under packages/envoy.
+build_test(
+    name = "broker_reference_test",
+    size = "small",
+    targets = [":broker_reference"],
 )
 
 cipher_refusals_test(

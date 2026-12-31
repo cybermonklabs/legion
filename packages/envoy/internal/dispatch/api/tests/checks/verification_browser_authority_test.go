@@ -118,7 +118,7 @@ func TestBrowserVerificationDisplayAndMergeAuthorityBeforePersistence(t *testing
 			}
 			read := apitest.ReadResults(t, handler, issue.Key)
 			check := apitest.CheckOf(t, read, checkID)
-			gate := api.NewGateReader((*api.ServerDepsForTest(served)), nil)
+			gate := api.NewGateReaderForTest(api.GateReaderFieldsForTest{S: served})
 			result, err := gate.ResultsAt(t.Context(), issue.Key, apitest.HeadCommit, repo, apitest.HeadCommit, 7)
 			if err != nil {
 				t.Fatal(err)

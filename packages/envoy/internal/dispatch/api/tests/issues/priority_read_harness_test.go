@@ -83,7 +83,6 @@ const prioritiesReadWarmReads = 10
 type prioritiesReadServer struct {
 	plan    prioritiesReadPlan
 	handler http.Handler
-	server  *api.ServerForTest
 	store   *store.Store
 	trace   *testserver.SpeedTrace
 	calls   map[int64]int64
@@ -98,17 +97,16 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &testserver.SpeedTrace{}
-	handler, served, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: held, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
-	ctx, requests := testserver.AsRequest(server), api.ServerDepsForTest(server).Store.Pool
-	requireReadCorpusJITOff(t, ctx, requests, "the one connection the reads under "+plan.called+" run on")
+	handler, served, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: held, Tracer: trace, Identity: apitest.HeaderIdentity(database)})
+	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
-	if err := requests.QueryRow(ctx, "show plan_cache_mode").Scan(&mode); err != nil {
+	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
 		t.Fatalf("show plan_cache_mode on the connection of %s: %v", plan.called, err)
 	}
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
-	return prioritiesReadServer{plan: plan, handler: handler, server: server, store: served, trace: trace, calls: map[int64]int64{}}
+	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace, calls: map[int64]int64{}}
 }
 
 func (s prioritiesReadServer) counted(t *testing.T, target string) (*httptest.ResponseRecorder, []apitest.SpeedStatement, int) {
@@ -205,11 +203,11 @@ func prioritiesReadStatements(sent []apitest.SpeedStatement) []prioritiesReadSta
 
 func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []prioritiesReadStatement, runs int) {
 	t.Helper()
-	ctx := testserver.AsRequest(s.server)
+	ctx := context.Background()
 	for _, statement := range statements {
 		var generic, custom int64
 		var parameters int
-		err := api.ServerDepsForTest(s.server).Store.Pool.QueryRow(ctx,
+		err := s.store.Pool.QueryRow(ctx,
 			`select generic_plans, custom_plans, cardinality(parameter_types) from pg_prepared_statements where statement = $1`,
 			statement.Sql).Scan(&generic, &custom, &parameters)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -236,7 +234,7 @@ func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement pri
 		t.Fatalf("the connection of %s holds no prepared statement of %s, which the read sent with no value bound, so plan_cache_mode does not decide its plan", s.plan.called, statement.name)
 	}
 	var mode string
-	if err := api.ServerDepsForTest(s.server).Store.Pool.QueryRow(testserver.AsRequest(s.server), "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
+	if err := s.store.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
 		t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
 	}
 	ids := prioritiesReadQueryIDs(t, s.store, []prioritiesReadStatement{statement})
@@ -246,21 +244,15 @@ func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement pri
 }
 
 type prioritiesStatementPlan struct {
-	milliseconds, planning float64
-	hit, read              float64
-	walks                  int
-	walkMilliseconds       float64
-	walkBuffers            float64
-	eventProbes            float64
-	parts                  []prioritiesPlanPart
-	indexOnlyScans         []prioritiesIndexOnlyScan
-	text                   string
+	hit, read      float64
+	parts          []prioritiesPlanPart
+	indexOnlyScans []prioritiesIndexOnlyScan
+	text           string
 }
 
 type prioritiesPlanPart struct {
-	name, node            string
-	loops                 float64
-	milliseconds, buffers float64
+	name    string
+	buffers float64
 }
 
 type prioritiesIndexOnlyScan struct {
@@ -268,40 +260,12 @@ type prioritiesIndexOnlyScan struct {
 	heapFetches int64
 }
 
-func (p prioritiesStatementPlan) partsRead() string {
-	if len(p.parts) == 0 {
-		return "no subplan"
-	}
-	described := make([]string, 0, len(p.parts))
-	for _, part := range p.parts {
-		described = append(described, fmt.Sprintf("%s (%s, %.0f loops) %.1f ms, %.0f shared buffers",
-			part.name, part.node, part.loops, part.milliseconds, part.buffers))
-	}
-	return strings.Join(described, "; ")
-}
-
 func (p prioritiesStatementPlan) buffers() float64 { return p.hit + p.read }
-
-func (p prioritiesStatementPlan) walk() string {
-	if p.walks == 0 {
-		return "the statement holds no walk"
-	}
-	return fmt.Sprintf("%d walk of %.1f ms (%.0f%% of %.1f) and %.0f shared buffers (%.0f%% of %.0f)",
-		p.walks, p.walkMilliseconds, percentOf(p.walkMilliseconds, p.milliseconds), p.milliseconds,
-		p.walkBuffers, percentOf(p.walkBuffers, p.buffers()), p.buffers())
-}
-
-func percentOf(part, whole float64) float64 {
-	if whole == 0 {
-		return 0
-	}
-	return 100 * part / whole
-}
 
 func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStatement) prioritiesStatementPlan {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := beginAsRequest(s.server)
+	tx, err := s.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin on the connection of %s: %v", s.plan.called, err)
 	}
@@ -319,34 +283,18 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		t.Fatalf("explain %s under %s: %v", statement.name, s.plan.called, err)
 	}
 	var plans []struct {
-		Plan          prioritiesPlanNode `json:"Plan"`
-		Planning      float64            `json:"Planning Time"`
-		ExecutionTime float64            `json:"Execution Time"`
+		Plan prioritiesPlanNode `json:"Plan"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the plan of %s under %s: %d plans, %v", statement.name, s.plan.called, len(plans), err)
 	}
 	top := plans[0].Plan
-	reading := prioritiesStatementPlan{
-		milliseconds: plans[0].ExecutionTime, planning: plans[0].Planning,
-		hit: top.SharedHitBlocks, read: top.SharedReadBlocks,
-	}
+	reading := prioritiesStatementPlan{hit: top.SharedHitBlocks, read: top.SharedReadBlocks}
 	var visit func(node prioritiesPlanNode, part string)
 	visit = func(node prioritiesPlanNode, part string) {
-		if node.SubplanName == newestEventWalkCTE {
-			reading.walks++
-			reading.walkMilliseconds += node.TotalTime * node.Loops
-			reading.walkBuffers += node.SharedHitBlocks + node.SharedReadBlocks
-		}
 		if node.SubplanName != "" {
 			part = node.SubplanName
-			reading.parts = append(reading.parts, prioritiesPlanPart{
-				name: node.SubplanName, node: node.NodeType, loops: node.Loops,
-				milliseconds: node.TotalTime * node.Loops, buffers: node.SharedHitBlocks + node.SharedReadBlocks,
-			})
-		}
-		if node.IndexName == newestEventIndex {
-			reading.eventProbes += node.Loops
+			reading.parts = append(reading.parts, prioritiesPlanPart{name: node.SubplanName, buffers: node.SharedHitBlocks + node.SharedReadBlocks})
 		}
 		if node.NodeType == "Index Only Scan" {
 			reading.indexOnlyScans = append(reading.indexOnlyScans, prioritiesIndexOnlyScan{

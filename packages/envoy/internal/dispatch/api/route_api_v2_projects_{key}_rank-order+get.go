@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/projects/{key}/rank-order", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight:      core.SightPathForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueEligibility, store.OwnerReadsProjectRankOrder},
+		OwnerRules: []store.OwnerRule{store.OwnerReadsProjectRankOrder},
 		Read:       core.ReadNoHistory,
 		Description: "The committed delivery-rank order of the project, computed at the read from one snapshot: keys, its " +
 			"issues whose status is not done, triage, icebox or backlog, in delivery-rank order, and revision, the " +

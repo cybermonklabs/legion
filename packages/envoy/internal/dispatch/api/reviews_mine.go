@@ -50,12 +50,8 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
 		ActRecorded: "coalesce(review.actor->'act', 'null'::jsonb) <> 'null'::jsonb", TokenName: "review.actor->'act'->>'token_name'",
 		At: "review.created_at",
 	}, refs.IssuesUnder)
-	hidesRows := core.ViewerHidesRows(r.Context())
-	if hidesRows {
-		where += ` and (ar.issue_key is null or exists (select from issues i where i.key = ar.issue_key))`
-	}
 	ownDocument := ""
-	if hidesRows || filters.ByPlace() {
+	if filters.ByPlace() {
 		ownDocument = "join artifacts ar on ar.id = review.artifact_id"
 	}
 	rows, err := s.Deps.Store.Pool.Query(r.Context(), `
@@ -80,7 +76,7 @@ func (s *server) readMyReviews(r *http.Request, caller model.Actor, limit, offse
         review.kind, review.carries_version, review.actor, review.reason, review.ask_id::text, review.created_at,
         review.content_sha256, review.content_sha256_source, review.parent_issue_key,
         ar.project_key, ar.slug, ar.name, ar.issue_key,
-        `+refs.TopIssueOf("ar.issue_key", hidesRows)+`, (select count(*) from mine)
+        `+refs.TopIssueOf("ar.issue_key")+`, (select count(*) from mine)
  from mine
  join artifact_reviews review on review.id = mine.id
  join artifacts ar on ar.id = review.artifact_id

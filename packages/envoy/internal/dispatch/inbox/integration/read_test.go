@@ -291,6 +291,13 @@ func (s *statements) argsOf(at int) []any {
 	return s.args[at]
 }
 
+// TestReadIsTwoStatementsOverOneSnapshot: with 499 asks and 2,002 threads, the list sends two
+// statements of the Inbox over one snapshot, with and without trees, in each of its two shapes,
+// each forced: where the importer holds its connection first (inbox.WithImportFirst), two
+// repeatable-read transactions, the second importing the snapshot the first exports, eight
+// statements in all; on a pool of one connection, which the exporter holds, the exporter's own
+// transaction reads both, five statements in all. The counts alone send the two counting
+// statements side by side and no transaction at all.
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -313,17 +320,12 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		config.ConnConfig.Tracer = recorded
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 	}).Pool
-	requestPool, err := store.OpenRequestPoolForTest(t.Context(), shared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	requestCtx := store.WithViewer(t.Context(), store.Viewer{Person: alice, Sees: []string{"CORE"}, Open: true})
 	// Each pool opens its connections on a read before the counted ones, so no connection's setup
 	// is counted as the read's.
 	for _, warm := range []struct {
 		ctx  context.Context
 		pool *store.Pool
-	}{{inbox.WithImportFirst(t.Context()), shared}, {t.Context(), single}, {inbox.WithImportFirst(requestCtx), requestPool}} {
+	}{{inbox.WithImportFirst(t.Context()), shared}, {t.Context(), single}} {
 		if _, err := inbox.Read(warm.ctx, warm.pool, request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)); err != nil {
 			t.Fatal(err)
 		}
@@ -336,8 +338,7 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 		exports, imports, begins, statements int
 	}
 	for _, want := range []shape{
-		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 7},
-		{"request import", requestPool, inbox.WithImportFirst(requestCtx), false, 1, 1, 2, 7},
+		{"import", shared, inbox.WithImportFirst(t.Context()), false, 1, 1, 2, 8},
 		{"one connection", single, t.Context(), false, 1, 0, 1, 5},
 		{"counts", shared, t.Context(), true, 0, 0, 0, 2},
 	} {
@@ -357,14 +358,13 @@ func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
 					reads++
 				case statement == "select pg_export_snapshot()":
 					exports++
+				case strings.HasPrefix(statement, "set transaction snapshot '"):
+					imports++
 				case strings.HasPrefix(statement, "begin isolation level repeatable read read only"):
 					begins++
 					if strings.Contains(statement, "; set transaction snapshot '") {
 						imports++
 					}
-				}
-				if strings.Contains(statement, "set transaction snapshot '") {
-					imports++
 				}
 			}
 			if reads != 2 || exports != want.exports || imports != want.imports || begins != want.begins || len(sent) != want.statements {

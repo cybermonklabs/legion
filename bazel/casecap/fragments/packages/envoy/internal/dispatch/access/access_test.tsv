@@ -4,7 +4,7 @@
 ["TestAProjectWriteTakesTheOwnerLockBeforeTheRow"]	900
 ["TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished"]	900
 ["TestASharedSlackChannelNamesItsProjectOnlyToACallerWhoSeesIt"]	900
-["TestATokensTieAndListedReachAnnounceThemselves"]	900
+["TestATokensTieAnnouncesItself"]	900
 ["TestAccessWritesRefuseWhatTheRuleCannotHold"]	900
 ["TestAnExpiredListenerRecordListsNoProjectsForTheContentRule"]	900
 ["TestAnExpiredListenerRecordStillRecordsTheProjectsItReached"]	900
@@ -40,4 +40,5 @@
 ["TestTheMembershipAnswerReadsTheRule"]	900
 ["TestTheReadsNameWhoHasNotSignedInYet"]	900
 ["TestTheRuleFunctionsReadTheirTablesWhateverTheCallersSearchPath"]	900
+["TestTheRuleOverTheSeededCallers"]	900
 ["TestTheSlackChannelsColumnRefusesABadList"]	900

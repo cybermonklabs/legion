@@ -172,7 +172,7 @@ var treeIssuesQuery = `
 	`
 
 func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]treeIssue, error) {
-	rows, err := q.Query(ctx, core.PriorityStatement(ctx, treeIssuesQuery), project)
+	rows, err := q.Query(ctx, treeIssuesQuery, project)
 	if err != nil {
 		return nil, err
 	}

@@ -200,7 +200,7 @@ func documentsTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				plan := tour.IssueDocument(t, tour.Issue(t).Key, "plan.md", "# Plan\n\nThe tour's plan.\n")
 				return TourRequest{
-					Path: map[string]string{"id": plan.ID}, Body: map[string]any{"version": tour.LatestVersion(t, plan.ID)}, As: alice,
+					Path: map[string]string{"id": plan.ID}, Body: map[string]any{"version": tour.latestVersion(t, plan.ID)}, As: alice,
 				}
 			},
 			Missing: documentMissing,
@@ -234,7 +234,7 @@ func documentsTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/artifacts/{id}/reviews", Name: "guarded by the version read", Status: http.StatusCreated,
 			Setup: onSpec(nil, func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) any {
-				return map[string]any{"state": "changes_requested", "reason": "The tour wants more.", "version": tour.LatestVersion(t, issue.Document)}
+				return map[string]any{"state": "changes_requested", "reason": "The tour wants more.", "version": tour.latestVersion(t, issue.Document)}
 			}),
 			Missing: documentMissing,
 		},
@@ -362,7 +362,7 @@ func documentsTourSteps() []TourStep {
 func tourVersion(query url.Values) func(*testing.T, *RouteTour) TourRequest {
 	return func(t *testing.T, tour *RouteTour) TourRequest {
 		issue := tour.Issue(t)
-		number := strconv.Itoa(tour.LatestVersion(t, issue.Document))
+		number := strconv.Itoa(tour.latestVersion(t, issue.Document))
 		return TourRequest{Path: map[string]string{"id": issue.Document, "number": number}, Query: query, As: TourPerson("alice")}
 	}
 }
@@ -429,7 +429,7 @@ func (tour *RouteTour) DocumentComment(t *testing.T, document string) {
 	}
 }
 
-func (tour *RouteTour) LatestVersion(t *testing.T, artifact string) int {
+func (tour *RouteTour) latestVersion(t *testing.T, artifact string) int {
 	t.Helper()
 	var number int
 	if err := tour.Database.Pool.QueryRow(t.Context(), `select max(number) from artifact_versions where artifact_id = $1`, artifact).Scan(&number); err != nil {

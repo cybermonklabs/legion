@@ -3,7 +3,6 @@
 package delivery_test
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -21,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -82,7 +81,7 @@ func deploysLimitedToken() testserver.LimitedToken {
 func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
 	var declared []string
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if route.DeploysScope {
 			declared = append(declared, route.Method+" "+route.Pattern)
 		}
@@ -97,12 +96,12 @@ func TestEveryRowTheDeploysListDoesNotNameRefusesADeploysTokenBeforeItsHandler(t
 	if !slices.Equal(declared, want) {
 		t.Fatalf("declared deploy operation inventory = %v, want %v; caller introspection must not add DeploysScope", declared, want)
 	}
-	testserver.WalkEveryChainWith(t, deploysLimitedToken())
+	testserver.WalkEveryChainWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
 }
 
 func TestTheMountedServerServesADeploysTokenOnTheDeploysListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, deploysLimitedToken())
+	testserver.WalkTheMountedServerWith(t, deploysLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable())
 }
 
 func TestDeployRecorderPolicyRefusesInvalidAndDuplicateRows(t *testing.T) {
@@ -219,6 +218,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 	if route == nil {
 		t.Fatal("POST /api/v2/deploys is not mounted")
 	}
+	contract, checksRoute := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/me/capability-checks")
 	countRows := func() int {
 		t.Helper()
 		var count int
@@ -277,15 +277,19 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				body[key] = value
 			}
 			beforeRows, beforeGitHub := countRows(), len(github.Requests())
-			var mounted *apitest.CapabilityStepForTest
+			var mounted *core.CapabilityStepAnswerForTest
 			if each.mountedAdvice {
 				response := rig.Serve(presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token,
-					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: body}))
+					api.CapabilityCheckRequestForTest{Command: "dispatch_deploy", Policy: apitest.GoingArguments(t, body)}))
 				if response.Code != http.StatusOK {
 					t.Fatalf("mounted capability advice = %d %s, want 200", response.Code, response.Body)
 				}
-				answer := apitest.DecodeBody[apitest.CapabilityAnswerForTest](t, response)
-				step := apitest.OneStep(t, each.name, answer)
+				contract.Hold(t, checksRoute, response)
+				answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, response)
+				if len(answer.Steps) != 1 {
+					t.Fatalf("%s: %d steps, want one: %+v", each.name, len(answer.Steps), answer)
+				}
+				step := answer.Steps[0]
 				wantDecision := "denied"
 				if each.status == http.StatusCreated {
 					wantDecision = "at-call"
@@ -298,7 +302,12 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			}
 			request := presenter.Presenting(t, http.MethodPost, apitest.CapabilityChecksPath, token, nil)
 			api.WithAPIVersionForTest(core.ApiV2ForTest, func(_ http.ResponseWriter, versioned *http.Request) { request = versioned })(httptest.NewRecorder(), request)
-			advice := func() (judged core.CapabilityStepAnswerForTest) {
+			advice := func() core.CapabilityStepAnswerForTest {
+				tx, err := rig.Database.Pool.BeginTx(t.Context(), pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = tx.Rollback(t.Context()) }()
 				caller, err := testserver.CheckCaller(rig.Served, request)
 				if err != nil {
 					t.Fatal(err)
@@ -307,19 +316,22 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 					core.RuleCallerActorForTest(&caller).Service == nil || *core.RuleCallerActorForTest(&caller).Service != service || core.RuleCallerCredentialForTest(&caller) == nil || !core.RuleCallerCredentialForTest(&caller).DeploysOnly {
 					t.Fatalf("resolved caller = %+v, want verified deploy recorder %s for %s", caller, session, service)
 				}
+				caller, err = core.RuleCallerWithViewerForTest(caller, t.Context(), tx)
+				if err != nil {
+					t.Fatal(err)
+				}
 				encoded, err := json.Marshal(body)
 				if err != nil {
 					t.Fatal(err)
 				}
-				testserver.WithCheckTx(t, rig.Served, caller, func(ctx context.Context, tx pgx.Tx, caller core.RuleCallerForTest) {
-					if judged, err = api.ServerJudgeStepForTest(rig.Served, ctx, tx, request, caller,
-						*api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern])); err != nil {
-						t.Fatal(err)
-					}
-				})
+				judged, err := api.ServerJudgeStepForTest(rig.Served, t.Context(), tx, request, caller,
+					*api.NewPlannedStepForTest(api.PlannedStepFieldsForTest{Route: route, Path: route.Pattern, Values: core.StepPathForTest{}, Body: encoded}), core.JudgedRouteJudgeOfForTest(core.JudgedRoutesForTest[route.Method+" "+route.Pattern]))
+				if err != nil {
+					t.Fatal(err)
+				}
 				return judged
 			}()
-			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != string(advice.Reason) ||
+			if mounted != nil && (mounted.Verdict != advice.Verdict || mounted.Reason != advice.Reason ||
 				mounted.Code != advice.Code || mounted.Message != advice.Message) {
 				t.Errorf("mounted advice %+v differs from the shared-predicate judgment %+v", *mounted, advice)
 			}
@@ -338,12 +350,13 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 			if response.Code != each.status {
 				t.Fatalf("mounted deploy write = %d %s, want %d", response.Code, response.Body, each.status)
 			}
+			contract.HoldStatusOrDefault(t, *route, response)
 			if each.status != http.StatusCreated {
-				if refusal := apitest.GateRefusalOf(response); refusal.Code != each.code || refusal.Error != each.message {
+				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+				if refusal.Code != each.code || refusal.Error != each.message {
 					t.Errorf("mounted deploy refusal = %+v, want %s %q", refusal, each.code, each.message)
 				}
 				if mounted != nil {
-					refusal := apitest.GateRefusalOf(response)
 					if mounted.Code != refusal.Code || mounted.Message != refusal.Error || mounted.Message == *api.ServerDeploysRefusalForTest(rig.Served) {
 						t.Errorf("mounted advice %+v, twin write %s; want the distinct recorder refusal", *mounted, response.Body)
 					}
@@ -353,7 +366,7 @@ func TestDeployJudgeSharesRecorderGrantWithTheMountedWrite(t *testing.T) {
 				}
 				return
 			}
-			deploy := apitest.DecodeBody[displaymodel.Deploy](t, response)
+			deploy := apitest.DecodeBody[model.Deploy](t, response)
 			if deploy.Repo != repo || deploy.Program != "worker" || deploy.Commit != apitest.AfterMergeC1 ||
 				deploy.RecordedBy.Kind != "session" || deploy.RecordedBy.ID != session || deploy.RecordedBy.Service == nil ||
 				*deploy.RecordedBy.Service != service || countRows() != beforeRows+1 {

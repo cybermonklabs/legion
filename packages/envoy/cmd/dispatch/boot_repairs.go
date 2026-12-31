@@ -54,7 +54,7 @@ var bootRepairJobs = [...]bootRepairJob{
 		return err == nil && (failed == 0 || !deps.canRevoke)
 	}},
 	{name: "fill-review-content-hashes", run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		result, err := docs.FillReviewContentHashes(ctx, deps.System.Pool)
+		result, err := docs.FillReviewContentHashes(ctx, deps.Store.Pool)
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},

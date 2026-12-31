@@ -223,7 +223,7 @@ func TestTaskCarryLocksTheChildWhoseReadyResultItsJoinUses(t *testing.T) {
 		}
 		callStore, pid := apitest.OneConnectionStoreOn(t, r.tour.Database.Pool.Config())
 		deps := (*api.ServerDepsForTest(r.tour.Served))
-		deps.System = callStore
+		deps.Store = callStore
 		gate := api.NewGateReader(deps, nil)
 		answered := make(chan error, 1)
 		go func() {

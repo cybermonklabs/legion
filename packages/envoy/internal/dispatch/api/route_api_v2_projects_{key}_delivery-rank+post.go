@@ -1,10 +1,10 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/http"
+
 	"strings"
 	"time"
 
@@ -14,20 +14,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
+
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		OwnerRules: []store.OwnerRule{store.OwnerComputesAdmittedDeliveryRank, store.OwnerReadsIssueEligibility},
-		Method:     http.MethodPost,
-		Pattern:    "/projects/{key}/delivery-rank",
-		Caller:     core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight:      core.SightPathForAPI,
-		Resource:   "delivery-rank",
-		Kind:       core.KindComputationForAPI, DelegationRead: true,
+		Method: http.MethodPost, Pattern: "/projects/{key}/delivery-rank", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Sight:    core.SightPathForAPI,
+		Resource: "delivery-rank", Kind: core.KindComputationForAPI, DelegationRead: true,
 		NoRequestKey: true,
 		Description:  fmt.Sprintf("Read the delivery rank of up to %d entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. rank_order is always board_rank_alone, and a line that holds a key is one band, all: its returned keys in their request order, then its starting keys in rank order. "+core.DeliveryRankRule+" first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. The read takes inputs only from projects that the caller may see, by Dispatch's project access rule. An issue of any other project lends no rank and is absent from read_set. hidden_inputs is always false. An unreadable project answers as a project that does not exist does. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      (&server{Server: s}).postDeliveryRank,
@@ -35,8 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Body:         core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: deliveryRankRequest{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: deliveryRankDecision{},
 			Also: []core.RouteAnswer{{Status: http.StatusOK, Body: deliveryRankUnread{}}}},
-		Scope:     core.ScopeProjectForAPI,
-		ProjectOf: core.ProjectPathProjectForAPI, OwnProjectOnly: true,
+		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI, OwnProjectOnly: true,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ValuePastBoundRefusal,
 			{Condition: apicode.DeliveryRankBodyInvalid, Code: apicode.InvalidBody},
@@ -106,7 +101,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := core.WithRequestViewer(r.Context(), actor)
+	ctx := r.Context()
 	var named []string
 	if scoped && access.CredentialCovers(core.ListedCredential(ctx, caller), key, true) {
 		named = []string{key}
@@ -131,7 +126,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	loaded, err := loadProjectDeliveryRank(ctx, tx, key, request, readable, len(named) != 0)
+	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, readable)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -153,19 +148,6 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		decision.First = &answer.First
 	}
 	core.WriteJSON(w, http.StatusOK, decision)
-}
-
-func loadProjectDeliveryRank(ctx context.Context, tx pgx.Tx, project string, request deliveryRankRequest, readable deliveryrank.Readable, listed bool) (deliveryrank.Loaded, error) {
-	if !listed {
-		return deliveryrank.Load(ctx, tx, project, request.Returned, request.Starting, request.Holding, readable)
-	}
-	var loaded deliveryrank.Loaded
-	err := store.AsOwner(ctx, tx, store.OwnerComputesAdmittedDeliveryRank, func(tx pgx.Tx) error {
-		var err error
-		loaded, err = deliveryrank.Load(ctx, tx, project, request.Returned, request.Starting, request.Holding, readable)
-		return err
-	})
-	return loaded, err
 }
 
 func (request deliveryRankRequest) validate() error {

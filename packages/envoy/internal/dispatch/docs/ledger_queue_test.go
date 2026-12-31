@@ -3,18 +3,23 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
@@ -33,60 +38,6 @@ func TestADiscardedLedgerRefusesAWrite(t *testing.T) {
 	}
 	if err := ledger.AfterWrites(step); !errors.Is(err, writequeue.ErrSealed) {
 		t.Fatalf("a step queued after the writes, after Discard: %v, want ErrSealed", err)
-	}
-}
-
-func TestARepairsDeferredWriteKeepsItsOwnerRule(t *testing.T) {
-	t.Parallel()
-	for name, deferWrite := range map[string]func(ctx context.Context, tx pgx.Tx, ledger *Ledger, step writequeue.Step) error{
-		"a queued write": func(_ context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
-			return ledger.Queue(step)
-		},
-		"a write after the queue": func(_ context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
-			return ledger.AfterWrites(step)
-		},
-		"a write of the document's own code": func(ctx context.Context, tx pgx.Tx, _ *Ledger, step writequeue.Step) error {
-			return write(ctx, tx, step)
-		},
-		"a write of the asks, which hold the same queue": func(ctx context.Context, _ pgx.Tx, ledger *Ledger, step writequeue.Step) error {
-			return ledger.writes.Write(ctx, step)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			service, artifactID := newTestService(t)
-			var issue string
-			if err := service.store.Pool.QueryRow(t.Context(), `select issue_key from artifacts where id = $1`, artifactID).Scan(&issue); err != nil {
-				t.Fatalf("read the document's issue: %v", err)
-			}
-			ctx := store.WithViewer(context.Background(), store.Viewer{})
-			ctx = store.WithOwnerRules(ctx, "the test's route", []store.OwnerRule{store.OwnerRepairsIssueTree})
-			tx, err := storetest.Request(t, service.store).Pool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin: %v", err)
-			}
-			defer tx.Rollback(ctx)
-			joined, ledger := service.Join(ctx, tx)
-			defer ledger.Discard()
-			if err := ledger.AsOwner(store.OwnerRepairsIssueTree, false, func() error {
-				return deferWrite(joined, tx, ledger, func(b *store.WriteBatch) error {
-					b.Queue("", `update issues set title = 'repaired' where key = $1`, issue)
-					return nil
-				})
-			}); err != nil {
-				t.Fatalf("defer the repair's write: %v", err)
-			}
-			if err := ledger.Commit(ctx); err != nil {
-				t.Fatalf("commit: %v", err)
-			}
-			var title string
-			if err := service.store.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, issue).Scan(&title); err != nil {
-				t.Fatalf("read the repaired issue: %v", err)
-			}
-			if title != "repaired" {
-				t.Errorf("the title of an issue that the caller does not see is %q after its repair, want %q", title, "repaired")
-			}
-		})
 	}
 }
 
@@ -181,7 +132,7 @@ func TestPendingSiblingSourcesKeepTheirOwnerAndRetractionRules(t *testing.T) {
 	}
 	block := askBlock{id: "same-block", question: "Ship it?", urgency: "med", options: []model.AskOption{}}
 	author := model.Actor{Kind: "user", ID: "alice"}
-	var queued []model.Ask
+	var queued []asks.Ask
 	for _, document := range []string{first, second, other} {
 		ask, err := openBlockAsk(ctx, tx, service.events, document, block, author)
 		if err != nil {
@@ -257,7 +208,6 @@ func TestAJoinedDocumentWriteHoldsNoTransactionIDUntilCommit(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -303,5 +253,126 @@ func TestOwnPendingAppendsKeepTheRoomAtTheHead(t *testing.T) {
 	}
 	if after := head(); after != before+2 {
 		t.Fatalf("head after the transaction = %d, want %d: its two appends as consecutive versions", after, before+2)
+	}
+}
+
+func TestALedgerForgetsATakeWhoseCommitStepRolledBack(t *testing.T) {
+	t.Parallel()
+	errStopped := errors.New("the rebuild's commit step failed")
+	stop := func(context.Context, pgx.Tx) error { return errStopped }
+	commit := func(_ *testing.T, ctx context.Context, ledger *Ledger) error { return ledger.Commit(ctx) }
+	commitAborted := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			var refused *pgconn.PgError
+			if _, err := tx.Exec(ctx, `select 1/0`); !errors.As(err, &refused) {
+				return fmt.Errorf("the statement that aborts the rebuild's transaction answered %v", err)
+			}
+			return nil
+		})
+	}
+	commitRefused := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		return ledger.CommitReading(ctx, func(ctx context.Context, tx pgx.Tx) error {
+			for _, statement := range []string{
+				`create temporary table refused_commit (id int unique deferrable initially deferred) on commit drop`,
+				`insert into refused_commit values (1), (1)`,
+			} {
+				if _, err := tx.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("make PostgreSQL refuse the rebuild's COMMIT: %w", err)
+				}
+			}
+			return nil
+		})
+	}
+	commitCanceled := func(_ *testing.T, ctx context.Context, ledger *Ledger) error {
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		return ledger.CommitReading(ctx, func(context.Context, pgx.Tx) error {
+			cancel()
+			return nil
+		})
+	}
+	commitAfterItsClientLeft := func(t *testing.T, _ context.Context, ledger *Ledger) error {
+		written := make(chan struct{})
+		request := aborttest.Serve(t, func(ctx context.Context) error {
+			return ledger.CommitReading(ctx, func(ctx context.Context, _ pgx.Tx) error {
+				close(written)
+				<-ctx.Done()
+				return nil
+			})
+		})
+		testwait.Receive(t, "the rebuild to have only its COMMIT left", written)
+		request.End()
+		return request.Answer(t, "the rebuild whose client left")
+	}
+	unwrapped := func(tx pgx.Tx) pgx.Tx { return tx }
+	for _, test := range []struct {
+		name     string
+		step     store.BeforeCommit
+		wrap     func(pgx.Tx) pgx.Tx
+		commit   func(*testing.T, context.Context, *Ledger) error
+		answered func(error) bool
+		keeps    bool
+	}{
+		{name: "its commit step failed", step: stop, wrap: unwrapped, commit: commit, answered: func(err error) bool {
+			var failed *store.BeforeCommitError
+			return errors.As(err, &failed) && errors.Is(err, errStopped)
+		}},
+		{name: "its COMMIT rolled back", wrap: unwrapped, commit: commitAborted, answered: func(err error) bool {
+			return errors.Is(err, pgx.ErrTxCommitRollback)
+		}},
+		{name: "PostgreSQL refused its COMMIT", wrap: unwrapped, commit: commitRefused, answered: func(err error) bool {
+			return store.ReadSQLState(err).Is(pgerrcode.UniqueViolation) && !pgconn.SafeToRetry(err)
+		}},
+		{name: "its COMMIT was never sent", wrap: unwrapped, commit: commitCanceled, answered: func(err error) bool {
+			return errors.Is(err, context.Canceled) && errors.As(err, new(*store.CommitNotSentError))
+		}},
+		{name: "its client left before its COMMIT", step: func(context.Context, pgx.Tx) error { return nil }, wrap: unwrapped, commit: commitAfterItsClientLeft, answered: func(err error) bool {
+			return errors.As(err, new(*store.CommitNotSentError)) && !pgconn.SafeToRetry(err)
+		}},
+		{name: "its COMMIT's answer was lost", wrap: func(tx pgx.Tx) pgx.Tx { return lostCommitAnswerTx{Tx: tx} }, commit: commit, answered: func(err error) bool {
+			return errors.Is(err, errCommitAnswerLost)
+		}, keeps: true},
+		{name: "it committed", wrap: unwrapped, commit: commit, answered: func(err error) bool { return err == nil }, keeps: true},
+	} {
+		for _, owned := range []bool{false, true} {
+			name := test.name + ", new ownership"
+			if owned {
+				name = test.name + ", preexisting ownership"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				service, room := unloadableDocument(t, owned)
+				ctx := testwait.Context(t)
+				want, err := roomowner.Read(ctx, service.store.Pool, room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.keeps && !owned {
+					want.Owner, want.Fence = service.processID, want.Fence+1
+				}
+				tx, err := service.store.Pool.Begin(store.WithBeforeCommit(ctx, test.step))
+				if err != nil {
+					t.Fatalf("begin the rebuild: %v", err)
+				}
+				defer tx.Rollback(context.Background())
+				joined, ledger := service.Join(ctx, test.wrap(tx))
+				defer ledger.Discard()
+				if _, _, err := service.RebuildDocument(joined, room, nil, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+					t.Fatalf("rebuild before its commit: %v", err)
+				}
+				if err := test.commit(t, ctx, ledger); !test.answered(err) {
+					t.Fatalf("Commit answered %v, which is not the outcome under test", err)
+				}
+				if after, err := roomowner.Read(ctx, service.store.Pool, room); err != nil || after != want {
+					t.Fatalf("the commit left the ownership %+v (%v), want %+v", after, err, want)
+				}
+				owns := owned || test.keeps
+				if got := service.roomOwners.Owns(room); got != owns {
+					t.Errorf("after the commit, Owns answered %t, want %t", got, owns)
+				}
+				ledger.Discard()
+				requireOwnership(t, service, want, owns)
+			})
+		}
 	}
 }

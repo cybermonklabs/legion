@@ -550,7 +550,7 @@ func testRoundTripMissingRoots(t *testing.T, rig testserver.ReadWireRig, n int, 
 				response, read := rig.Request(t, fixture.target, false)
 				measurement := measureRead(t, names, descriptions, read)
 				reportReadResponse(t, table, row.label()+" (missing root)", n, when, "1", response, measurement, http.StatusNotFound, "")
-				requireReadStages(t, measurement, slices.Concat(apitest.SightGateStages, apitest.OnRequestPool(row.missingRootStages()...)))
+				requireReadStages(t, measurement, slices.Concat(apitest.SightGateStages, row.missingRootStages()))
 			})
 		}
 	}
@@ -615,7 +615,7 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 		t.Fatalf("routed ask without replies: reach=%+v replies=%+v", emptyRead.AskReach, emptyRead.Replies)
 	}
 	requireReadStages(t, measureRead(t, names, descriptions, emptySent),
-		slices.Concat(apitest.SightGateStages, apitest.OnRequestPool(roundTripRoutes[0].stages[0], apitest.ReadStage{"routeRosterQuery"})))
+		slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}))
 	plain := apitest.CreateInteractionIssue(t, seed, "RPLAIN", "No route", "No route.").Key
 	testserver.OpenAskAs(t, seed, plain, "s1", "Question without a route?")
 	requireRefusedLastReadLeavesTheAsks(t, database, noListener, listener.URL, []routedRead{
@@ -638,10 +638,10 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	unknown := apitest.DispatchRequest(t, noListener, http.MethodGet, target, nil, "alice")
 	apitest.RequireRoundTripSeedResponse(t, unknown, http.StatusOK, "read the route without a configured listener")
 	rig := testserver.NewReadWireRig(t, database, 2, testserver.TestServerOptions{EnvoyURL: listener.URL})
-	rig.Acquire(t).Release(t)
-	stages := withRouteLookup(slices.Concat(apitest.SightGateStages, apitest.OnRequestPool(roundTripRoutes[0].stages...)))
-	stagesAfterARefusal := slices.Concat(apitest.SightGateStages, apitest.OnRequestPool(roundTripRoutes[0].stages[:1]...),
-		[]apitest.ReadStage{{"routeRosterQuery"}}, apitest.OnRequestPool(roundTripRoutes[0].stages[1:]...))
+	conn := rig.Acquire(t)
+	conn.Release()
+	stages := withRouteLookup(slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages))
+	stagesAfterARefusal := slices.Concat(apitest.SightGateStages, roundTripRoutes[0].stages[:1], []apitest.ReadStage{{"routeRosterQuery"}}, roundTripRoutes[0].stages[1:])
 	var live int
 	for _, roster := range []string{"fresh roster", "unreadable roster"} {
 		if roster == "unreadable roster" {
@@ -656,10 +656,13 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 		}
 		for i := range 2 {
 			response, read := rig.Request(t, target, false)
+			unprepared := roster == "unreadable roster" && i == 1
+			if roster == "unreadable roster" && !unprepared {
+				read.Trips = withoutTheCloseAtRelease(t, read.Trips)
+			}
 			measurement := measureRead(t, names, descriptions, read)
 			label := roundTripRoutes[0].label() + " (" + roster + ")"
 			reportReadResponse(t, table, label, n, "present", fmt.Sprint(i+1), response, measurement, http.StatusOK, "")
-			unprepared := roster == "unreadable roster" && i == 1
 			if !unprepared {
 				requireReadStages(t, measurement, stages)
 			} else if !slices.EqualFunc(measurement.stages, stagesAfterARefusal, apitest.SameReadStage) {
@@ -685,14 +688,20 @@ func testRoundTripRoster(t *testing.T, database *store.Store, seed, noListener h
 	}
 }
 
+func withoutTheCloseAtRelease(t *testing.T, trips []storetest.RoundTrip) []storetest.RoundTrip {
+	t.Helper()
+	last := len(trips) - 1
+	if last < 0 || trips[last].Closes == 0 || len(trips[last].Statements)+len(trips[last].Prepared)+len(trips[last].Refused) != 0 {
+		t.Errorf("the request's last exchange does not only close what the refused statements left prepared: %+v", trips)
+		return trips
+	}
+	return trips[:last]
+}
+
 func runDisplayTreeRow(t *testing.T, rig testserver.ReadWireRig, table *strings.Builder, row roundTripRoute, target string, n int,
 	when string, names map[string]string, descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	stages, status, code := row.expected(when)
-	treeStages := []apitest.ReadStage{{"texttrees.ReadStatement"}}
-	if when == "present" {
-		treeStages = apitest.OnRequestPool(treeStages...)
-	}
 	pmdoc.ForgetDisplayTreesForTest()
 	rig.Request(t, target, true)
 	for _, cache := range []string{"cold", "warm"} {
@@ -700,7 +709,7 @@ func runDisplayTreeRow(t *testing.T, rig testserver.ReadWireRig, table *strings.
 		if cache == "cold" {
 			pmdoc.ForgetDisplayTreesForTest()
 			if status == http.StatusOK && !routesThatReadNoStoredTree[row.pattern] {
-				want = slices.Concat(stages, treeStages)
+				want = append(slices.Clone(stages), apitest.ReadStage{"texttrees.ReadStatement"})
 			}
 		}
 		response, sent := rig.Request(t, target, true)

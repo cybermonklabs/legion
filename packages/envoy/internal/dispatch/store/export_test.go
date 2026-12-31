@@ -55,5 +55,5 @@ func InnerTxForTest(tx pgx.Tx) pgx.Tx { return tx.(*classedTx).inner }
 
 // FailedTxResultsForTest is what a transaction answers for a batch that it could not send for err.
 func FailedTxResultsForTest(err error) pgx.BatchResults {
-	return refusingResults(errBatchResults{err: err})
+	return refusingResults(pgx.FailedBatchResults(&pgx.Batch{}, err))
 }

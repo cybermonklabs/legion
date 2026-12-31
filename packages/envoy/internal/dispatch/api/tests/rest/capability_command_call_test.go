@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -108,36 +109,6 @@ func requireCommandFormsJudged(t *testing.T, rig testserver.CapabilityRig, forms
 
 func wantInputNotResolved(input string) apitest.MatrixWant {
 	return apitest.MatrixWant{Verdict: "at-call", Reason: "INPUT_NOT_RESOLVED", Input: input, Status: http.StatusCreated}
-}
-
-func TestACheckByATokenForAProjectItsPersonDoesNotReadAnswersAsItsCall(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCapabilityRig(t, testserver.TestServerOptions{})
-	hidden := testserver.UnseenCredentialClass(t, apitest.PrivateTestProject, rig.Check, rig.Call)
-	named, elsewhere := apitest.CapabilityPrivateIssue, apitest.CapabilityTitled
-	comments := func(issue, body string) commandRequest {
-		return commandRequest{method: http.MethodPost, path: "/api/v2/issues/" + issue + "/comments", body: map[string]any{"body": body}}
-	}
-	filed := map[string]any{"project": apitest.PrivateTestProject, "title": "Filed by its project's token", "force": true}
-	title := map[string]any{"title": "Renamed by its project's token"}
-	renamed := wantTargetWritable()
-	renamed.Status = http.StatusOK
-	requireCommandFormsJudged(t, rig, []commandForm{
-		{name: "a title in the project it names", command: "dispatch_issue_update", class: hidden,
-			targets: map[string]string{"issue": named}, policy: title, want: renamed,
-			sent: commandRequest{method: http.MethodPatch, path: "/api/v2/issues/" + named, body: title}},
-		{name: "a comment in the project it names", command: "dispatch_comment", class: hidden,
-			targets: map[string]string{"issue": named}, policy: map[string]any{"body": "By its project's token."},
-			want: apitest.WantDenied("PROJECT_SCOPE"), sent: comments(named, "By its project's token.")},
-		{name: "a reply in the project it names, to an ask the check cannot resolve", command: "dispatch_comment", class: hidden,
-			targets: map[string]string{"issue": named}, policy: map[string]any{"body": "To an ask.", "reply_to_ask": "deadbeef"},
-			want: apitest.WantDenied("PROJECT_SCOPE"), sent: comments(named, "To an ask.")},
-		{name: "a reply in another project, to an ask the check cannot resolve", command: "dispatch_comment", class: hidden,
-			targets: map[string]string{"issue": elsewhere}, policy: map[string]any{"body": "To an ask.", "reply_to_ask": "deadbeef"},
-			want: wantInputNotResolved("reply_to_ask"), sent: comments(elsewhere, "To an ask.")},
-		{name: "an issue in the project it names", command: "dispatch_issue", class: hidden, policy: filed, want: wantTargetNotReadable(),
-			sent: commandRequest{method: http.MethodPost, path: "/api/v2/issues", body: filed}},
-	})
 }
 
 func pictureOf(issue string) string {
@@ -597,7 +568,7 @@ func TestATargetIDIsShownInTheSpellingItsRouteReads(t *testing.T) {
 	for given, want := range map[string]string{id: id, digits: id, strings.ToUpper(id): id, "{" + id + "}": id, "urn:uuid:" + id: id,
 		"urn:uuid:" + digits: "urn:uuid:" + digits, id[:13]: id[:13]} {
 		for _, kind := range []string{"ask", "comment", "message"} {
-			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, map[string]any{kind: given}); api.CommandCallTextForTest(&sent, kind) != want {
+			if sent := api.CommandCallOfForTest("dispatch_edit_"+kind, goingtools.Arguments{kind: goingtools.ArgumentString(given)}); api.CommandCallTextForTest(&sent, kind) != want {
 				t.Errorf("the %s %q is sent as %q, want %s", kind, given, api.CommandCallTextForTest(&sent, kind), want)
 			}
 		}
@@ -616,7 +587,7 @@ func TestTheLinksOfAnUpdateTakeTimeThatGrowsWithTheirNumber(t *testing.T) {
 		for index := range links {
 			links[index] = fmt.Sprintf("https://a.b/%05d", index)
 		}
-		arguments := map[string]any{"issue": apitest.CapabilityTitled, "external_links": links}
+		arguments := apitest.GoingArguments(t, map[string]any{"issue": apitest.CapabilityTitled, "external_links": links})
 		return cputest.Again(func() { api.CommandCallOfForTest("dispatch_issue_update", arguments) })
 	}
 	growth, small, large := cputest.Growth(3, scale, read(full/scale), read(full))

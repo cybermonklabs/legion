@@ -35,7 +35,6 @@ type PlanBackend struct {
 	issues     map[string]model.Issue
 	Holders    map[string]PlanHolder `json:"-" dispatch:"private"`
 	Unjudged   []PlanClaim           `json:"-" dispatch:"private"`
-	inherits   bool
 }
 
 type PlanHolder struct {
@@ -69,23 +68,12 @@ func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.A
 	if credential == nil || credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly {
 		return nil, goingplan.Refusal{Reason: "the run credential does not permit changes"}
 	}
-	b, err := s.GoingPlanReader(ctx, q, person)
-	if err != nil {
-		return nil, err
-	}
-	b.inherits = !access.SeesEveryRow(b.viewer)
-	return b, nil
+	return s.GoingPlanReader(ctx, q, person)
 }
 
 func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
 	credential := person.Credential
-	var viewer model.Viewer
-	var err error
-	if carried, ok := ctx.Value(RequestViewerKey{}).(*LazyViewer); ok && !access.ResolvesAlike(carried.Caller, person) {
-		viewer, err = access.Resolve(ctx, q, person)
-	} else {
-		_, viewer, err = SnapshotViewerOf(WithRequestViewer(ctx, person), q)
-	}
+	viewer, err := access.Resolve(ctx, q, person)
 	if err != nil {
 		return nil, err
 	}
@@ -97,7 +85,6 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 }
 
 func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
-	ctx = WithHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -386,7 +373,10 @@ func (b *PlanBackend) ReleaseForAPI(ctx context.Context, plan *goingplan.Plan) e
 }
 
 func (b *PlanBackend) ReleaseRow(ctx context.Context, row *goingplan.Row) error {
-	if err := goingplan.CheckVisibility(ctx, b.Lookups, *row); err != nil {
+	stop := AuthTimeOf(ctx).Span()
+	err := goingplan.CheckVisibility(ctx, b.Lookups, *row)
+	stop()
+	if err != nil {
 		var refused goingplan.Refusal
 		if errors.As(err, &refused) {
 			return PlanTargetRefusal()
@@ -476,6 +466,7 @@ func (b *PlanBackend) read(ctx context.Context, kind, ref string) (json.RawMessa
 }
 
 func (b *PlanBackend) project(ctx context.Context, ref string) (string, error) {
+	defer AuthTimeOf(ctx).Span()()
 	var key string
 	err := b.Q.QueryRow(ctx, `select p.key from projects p where p.key = $1 and `+access.ProjectClause("p.key", "$2"),
 		strings.ToUpper(strings.TrimSpace(ref)), b.visibility).Scan(&key)
@@ -486,6 +477,7 @@ func (b *PlanBackend) project(ctx context.Context, ref string) (string, error) {
 }
 
 func (b *PlanBackend) VisibleIssues(ctx context.Context, keys []string) (map[string]bool, error) {
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := b.Q.Query(ctx, `select candidate.key from unnest($1::text[]) as candidate(key) where `+
 		access.IssueProjectClause("candidate.key", "$2"), keys, b.visibility)
 	if err != nil {
@@ -509,9 +501,6 @@ var goingPlanIssueRow = issueRowCTEsStart + `select $1::text as key),
 	issueRowColumnsAfterProgress + `, ` + IssueRowLinksColumn + issueRowFrom + issueRowJoins +
 	`i.key = $1 and ` + access.IssueProjectClause("i.key", "$2") + "\n\t"
 
-var goingPlanIssueRowVisible = issueRowCTEsStart + issueRowSelectWithInheritance(`select $1::text as key`, `, `+IssueRowLinksColumn,
-	`i.key = $1 and `+access.IssueProjectClause("i.key", "$2"), IssueComponentsTerms, ``, false)
-
 func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue, error) {
 	if issue, ok := b.issues[ref]; ok {
 		return issue, nil
@@ -525,14 +514,8 @@ func (b *PlanBackend) IssueForAPI(ctx context.Context, ref string) (model.Issue,
 	}
 	var issue model.Issue
 	for _, key := range keys {
-		var row pgx.Row
-		if b.inherits {
-			row = b.Q.QueryRow(ctx, goingPlanIssueRowVisible, key, b.visibility)
-		} else {
-			row = b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility)
-		}
 		var links []byte
-		next, _, err := ScanIssueRow(row, &links)
+		next, _, err := ScanIssueRow(b.Q.QueryRow(ctx, goingPlanIssueRow, key, b.visibility), &links)
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}
@@ -573,6 +556,7 @@ func (b *PlanBackend) ask(ctx context.Context, ref string) (goingPlanAsk, error)
 		}
 		id = candidate.ID
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var ask goingPlanAsk
 	err := b.Q.QueryRow(ctx, `select a.id::text, a.issue_key from `+askrows.Seen("$2", askrows.ID, askrows.IssueKey)+` a
 		where a.id = $1::uuid`, id, b.visibility).Scan(&ask.ID, &ask.IssueKey)

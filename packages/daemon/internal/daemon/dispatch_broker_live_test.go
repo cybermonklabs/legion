@@ -2166,6 +2166,13 @@ func (r *dispatchBrokerRig) daemonTaskScript(client *dispatch.HTTPClient, daemon
 			}
 			return err
 		})
+		call("TaskLaunchText", true, func() error {
+			word, err := client.TaskLaunchText(ctx, launch, session, proof)
+			if err == nil && !word.Eligible {
+				return fmt.Errorf("Dispatch does not call %s's exact confirmed launch eligible beside its text", refs.issue)
+			}
+			return err
+		})
 		call("PutTaskLaunchExecution", false, func() error {
 			return client.PutTaskLaunchExecution(ctx, refs.issue, grant.Attempt, 1, report.LaunchExecution{
 				TeamRun: team, BindingID: proof.BindingID, ExecutionModel: new("anthropic/claude-opus-5-5"),

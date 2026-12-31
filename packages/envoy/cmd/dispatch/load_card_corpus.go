@@ -35,7 +35,8 @@ writes, holds one JSON object a line, in the order they are written:
   {"version": {"artifact_id": ..., "number": ..., "markdown": ..., "created_at": ...}}
                            a document version, written through the version accessor's writer
                            with that number and time and the schema version its text needs;
-                           the plan's statements write no version and no form row themselves
+                           the plan's statements write no version and no form row, themselves or
+                           through a trigger
 
 It migrates the database first and installs the store's block schema, as the server does at boot.
 
@@ -133,6 +134,7 @@ func readLoadPlan(path string) ([]loadPlanStep, error) {
 
 func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int, error) {
 	statements, versions := 0, 0
+	var inserts dispatchversions.TransactionInserts
 	added := make(map[string]int)
 	for index, step := range steps {
 		if step.SQL != nil {
@@ -153,7 +155,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 		if err != nil {
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, err)
 		}
-		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+		if err := inserts.Exec(ctx, tx, statement, args...); err != nil {
 			return 0, 0, fmt.Errorf("step %d, version %d of %s: %w", index+1, version.Number, version.ArtifactID, stepFailed(err))
 		}
 		versions++
@@ -161,7 +163,7 @@ func runLoadPlan(ctx context.Context, tx pgx.Tx, steps []loadPlanStep) (int, int
 			added[version.ArtifactID] = version.Number
 		}
 	}
-	if err := dispatchversions.CheckTransactionInserts(ctx, tx, versions); err != nil {
+	if err := inserts.Check(ctx, tx); err != nil {
 		return 0, 0, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(added)) {

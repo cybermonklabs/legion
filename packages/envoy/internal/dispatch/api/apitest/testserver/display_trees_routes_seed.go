@@ -363,9 +363,8 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		t.Fatalf("load the ask before its seeded rewrite: %v", err)
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
-	ctx := core.WithRequestViewerForTest(api.ServerRequestContextForTest(w.Rig.Served, t.Context()), model.BrowserActor(person.ID))
 	run := uuid.NewString()
-	original, err := core.EncodeJSONForTest(asks.WordingOf(ask))
+	original, err := core.EncodeJSONForTest(asks.WordingOf(asks.Ask(ask)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,23 +377,23 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		values ($1, $2, 'rewriting', $3, $4)`, id, run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
-	tx, err := api.ServerBeginForTest(w.Rig.Served, ctx)
+	tx, err := api.ServerBeginForTest(w.Rig.Served, t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(ctx)
-	_, err = api.ServerAppendEventForTest(w.Rig.Served, ctx, tx, core.OwnerEventForTest(core.OwnerOfForTest(ask.IssueKey, ask.ArtifactID),
+	defer tx.Rollback(t.Context())
+	_, err = api.ServerAppendEventForTest(w.Rig.Served, t.Context(), tx, core.OwnerEventForTest(core.OwnerOfForTest(ask.IssueKey, ask.ArtifactID),
 		"ask.rewriting", person, model.AskRewriteEventPayload{
 			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Rewrite: model.TextRewrite{
 				State: model.RewriteRewriting, By: model.RewriteByPerson,
-				At: time.Now().UTC(), Original: asks.WordingOf(ask),
+				At: time.Now().UTC(), Original: asks.WordingOf(asks.Ask(ask)),
 			},
 		}))
 	if err != nil {
 		t.Fatalf("seed the rewriting event: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
+	if err := tx.Commit(t.Context()); err != nil {
 		t.Fatalf("commit the rewriting event: %v", err)
 	}
 	subject, err := reviewer.AskSubject(t.Context(), w.Raw, id)
@@ -403,7 +402,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, ctx, api.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
+	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), api.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

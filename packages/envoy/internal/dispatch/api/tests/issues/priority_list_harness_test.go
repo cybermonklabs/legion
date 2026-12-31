@@ -21,8 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var listingStatements = slices.Concat(statements(*api.ListingTextsNowForTest(&api.ListingTextsV1ForTest)), statements(*api.ListingTextsRoutedForTest(&api.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest)}, priorityPageStatements,
-	statements(*api.ListingTextsNowForTest(&api.ListingTextsV1LimitedForTest)), statements(*api.ListingTextsRoutedForTest(&api.ListingTextsV1LimitedForTest)), []string{api.PriorityListingTextsKeysForTest(&api.PriorityListingsLimitedForTest), api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsLimitedForTest), api.PriorityListingTextsAfterForTest(&api.PriorityListingsLimitedForTest)})
+var listingStatements = slices.Concat(statements(*api.ListingTextsNowForTest(&api.ListingTextsV1ForTest)), statements(*api.ListingTextsRoutedForTest(&api.ListingTextsV1ForTest)), plainV2KeysTexts(), []string{api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest)}, priorityPageStatements)
 
 var priorityPageStatements = []string{api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest), api.PriorityListingTextsAfterForTest(&api.PriorityListingsForTest)}
 
@@ -41,7 +40,7 @@ var listingReadStatements = slices.Concat(listingStatements, slices.Collect(maps
 func plainV2KeysTexts() []string {
 	var texts []string
 	for key, text := range core.V2IssueListBuiltByKeyForTest {
-		if !core.V2IssueFilterSetHasFilterForTest(*core.V2IssueListTextKeyFiltersForTest(&key)) && !core.V2IssueListTextKeyCountForTest(&key) && !core.V2IssueListTextKeyRoutesForTest(&key) {
+		if !core.V2IssueFilterSetHasFilterForTest(core.V2IssueListTextKeyFiltersForTest(&key)) && !core.V2IssueListTextKeyCountForTest(&key) && !core.V2IssueListTextKeyRoutesForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
@@ -51,7 +50,7 @@ func plainV2KeysTexts() []string {
 func plainV2CountTexts() []string {
 	var texts []string
 	for key, text := range core.V2IssueListBuiltByKeyForTest {
-		if !core.V2IssueFilterSetHasFilterForTest(*core.V2IssueListTextKeyFiltersForTest(&key)) && core.V2IssueListTextKeyCountForTest(&key) {
+		if !core.V2IssueFilterSetHasFilterForTest(core.V2IssueListTextKeyFiltersForTest(&key)) && core.V2IssueListTextKeyCountForTest(&key) {
 			texts = append(texts, text)
 		}
 	}
@@ -126,34 +125,17 @@ func archivePriorityMembers(t *testing.T, database *store.Store, priority string
 type forcedPlan struct {
 	mode    string
 	handler http.Handler
-	server  *api.ServerForTest
+	store   *store.Store
 	trace   *testserver.SpeedTrace
 }
 
 func newForcedPlan(t *testing.T, database *store.Store, mode string) forcedPlan {
 	t.Helper()
 	trace := &testserver.SpeedTrace{}
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+	handler, served, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Store: apitest.PlanCacheStore(t, database, mode, 1), Tracer: trace, Identity: apitest.HeaderIdentity(database),
 	})
-	return forcedPlan{mode: mode, handler: handler, server: served, trace: trace}
-}
-
-func beginAsRequest(served *api.ServerForTest) (pgx.Tx, error) {
-	return api.ServerDepsForTest(served).Store.Pool.Begin(testserver.AsRequest(served))
-}
-
-func requestBackend(t *testing.T, served *api.ServerForTest) uint32 {
-	t.Helper()
-	tx, err := beginAsRequest(served)
-	if err != nil {
-		t.Fatalf("begin on the one connection the server's requests run on: %v", err)
-	}
-	backend := store.BackendPID(tx)
-	if err := tx.Rollback(context.Background()); err != nil {
-		t.Fatalf("give the one connection the server's requests run on back: %v", err)
-	}
-	return backend
+	return forcedPlan{mode: mode, handler: handler, store: served, trace: trace}
 }
 
 func (p forcedPlan) Read(t *testing.T, target string) *httptest.ResponseRecorder {
@@ -176,9 +158,9 @@ type forcedPlanReading struct {
 func (p forcedPlan) explain(t *testing.T, statement apitest.SpeedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := beginAsRequest(p.server)
+	tx, err := p.store.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
+		t.Fatalf("begin on the forced plan's connection: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var reading forcedPlanReading
@@ -203,9 +185,9 @@ func (p forcedPlan) explain(t *testing.T, statement apitest.SpeedStatement, runs
 
 func (p forcedPlan) explainPlanted(t *testing.T, statement apitest.SpeedStatement) forcedPlanReading {
 	t.Helper()
-	tx, err := beginAsRequest(p.server)
+	tx, err := p.store.Pool.Begin(context.Background())
 	if err != nil {
-		t.Fatalf("begin on the one connection the forced plan's requests run on: %v", err)
+		t.Fatalf("begin on the forced plan's connection: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	reading := forcedPlanReading{mode: p.mode}

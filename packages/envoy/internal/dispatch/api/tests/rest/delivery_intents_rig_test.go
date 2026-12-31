@@ -21,7 +21,7 @@ func relayUntilStopped(t *testing.T, deps core.Deps) func() {
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.System, Broker: deps.Events, Listen: deps.System.Pool.Listener,
+			Store: deps.Store, Broker: deps.Events, Listen: deps.Store.Pool.Listener,
 			Intents: testserver.RelayOf(deps),
 		}).Run(ctx)
 	}()

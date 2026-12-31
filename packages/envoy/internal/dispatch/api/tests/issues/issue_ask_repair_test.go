@@ -43,7 +43,7 @@ func newRepairFixtureOn(t *testing.T, settle time.Duration, tracer pgx.QueryTrac
 func closeWithoutWithdrawing(t *testing.T, f testserver.RepairFixture, issue string, actor *model.Actor, closedAt time.Time) {
 	t.Helper()
 	handled := testserver.HandledIssueWakes(t, f, issue)
-	ctx := poolguard.WithTransactionTracking(store.WithSystemWork(context.Background()))
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	if _, err := f.Database.Pool.Exec(ctx, `update issues set status = 'done', closed_at = $2, updated_at = now() where key = $1`, issue, closedAt); err != nil {
 		t.Fatalf("close %s: %v", issue, err)
 	}
@@ -642,38 +642,6 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	if got := apitest.EventCount(t, f.Database, issue.Key); got != events {
 		t.Fatalf("the second repair appended %d events", got-events)
 	}
-}
-
-func TestIssueAskRepairWorkerNeedsNoRequestViewer(t *testing.T) {
-	t.Parallel()
-	f := newRepairFixture(t)
-	f.Deps.Store = storetest.Request(t, f.Database)
-	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Closed by an older release", "Context")
-	ask := apitest.CreateSessionAsk(t, f.Handler, issue.Key, "Which region?")
-	closer := apitest.RepairActor("session-older-closer")
-	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
-	callers, err := f.Database.Pool.Leases()
-	if err != nil {
-		t.Fatal(err)
-	}
-	leases, err := callers.For("issue ask repair")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(testwait.Context(t))
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		api.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
-	}()
-	defer func() {
-		cancel()
-		testwait.Receive(t, "the issue ask repair worker to stop", stopped)
-	}()
-	testwait.Eventually(t, "the startup worker to withdraw the ask with separate request and system stores", func() bool {
-		return testserver.ReadBlockAsk(t, f.Handler, ask).State == "resolved"
-	})
-	testserver.RequireWithdrawn(t, f.Handler, issue.Key, ask, closer)
 }
 
 // An issue that an older build reopened without its asks can get a newer request for a document

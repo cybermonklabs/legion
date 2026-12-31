@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-const requestPoolName = "requests"
+const requestPoolName = "request"
 
 type requestPart struct {
 	system *Pool
@@ -91,7 +91,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	}
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
-		request: &requestPart{system: system, form: form},
+		turns: system.turns, request: &requestPart{system: system, form: form},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()
@@ -456,7 +456,7 @@ func (r *viewedRows) Err() error {
 func (p *Pool) queryRowViewed(ctx context.Context, settings *viewerSettings, sql string, args []any) pgx.Row {
 	rows, err := p.queryViewed(ctx, settings, sql, args)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return batchRow{rows: rows}
 }
@@ -475,14 +475,14 @@ func (p *Pool) execViewed(ctx context.Context, settings *viewerSettings, sql str
 
 func (p *Pool) sendBatchViewed(ctx context.Context, settings *viewerSettings, batch *pgx.Batch) pgx.BatchResults {
 	if err := requireBatchRules(ctx, batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if batch.Len() == 0 {
 		return &unnamedResults{}
 	}
 	results, err := p.sendViewed(ctx, settings, batch.QueuedQueries)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return results
 }

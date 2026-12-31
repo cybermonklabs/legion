@@ -24,7 +24,6 @@ func (s *server) warmCommentLists(ctx context.Context, plan commentListWarmPlan)
 	if s.CommentLists == nil || s.Deps.Store == nil {
 		return
 	}
-	ctx = core.AsServer(ctx)
 	clock := s.Clock()
 	if plan.spread > 0 && clock.Sleep(ctx, rand.N(plan.spread)) != nil {
 		return

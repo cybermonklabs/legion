@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
@@ -31,14 +30,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	admitted, _, ok := core.AdmittedCallerOf(r)
-	if !ok {
-		s.WriteHandlerError(w, r, core.ErrNoAdmittedCaller)
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	ctx := r.Context()
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
-	asks, err := s.readInboxAsks(ctx, caller, admitted, project, assignee, unassigned, texttrees.Wanted(r), reader)
+	asks, err := s.readInboxAsks(ctx, caller, credential, project, assignee, unassigned, texttrees.Wanted(r), reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -61,17 +60,14 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, asks)
 }
 
-func (s *server) readInboxAsks(ctx context.Context, caller, admitted model.Actor, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {
-	credential, err := access.CredentialArgument(admitted)
-	if err != nil {
-		return nil, err
-	}
+func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, credential []byte, project string, assignee *string, unassigned, trees bool, reader *texttrees.Reader) ([]core.InboxAsk, error) {
 	at := asof.ElementsOf("")
 	var gates map[string][]displaymodel.ApprovalGateLine
 	uses, waiting := s.AskUses(), asks.Waiting(credential, project, assignee, unassigned)
-	shown, err := uses.Snapshot(ctx, admitted, func(ctx context.Context, tx pgx.Tx, _ model.Viewer, refused error) (asking.Shown, error) {
+	shown, err := uses.Snapshot(ctx, func(tx pgx.Tx, withoutRoutes bool) (asking.Shown, error) {
+		gates = nil
 		return uses.Show(ctx, tx, asks.Reader{Who: caller, Snoozes: caller.ID}, waiting, asking.Showing{
-			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, Refused: refused,
+			Threads: true, AskAt: at, ThreadAt: func(index int) string { return at(index) + "/thread" }, Trees: trees, WithoutRoutes: withoutRoutes,
 			Beside: func(b *pgx.Batch, answer *asks.Answer) {
 				var issueKeys []string
 				for _, ask := range answer.Asks {
@@ -102,7 +98,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller, admitted model.Actor
 
 func inboxAskOf(read asks.Shown) core.InboxAsk {
 	var ask core.InboxAsk
-	ask.Ask, ask.LastReply = read.Ask, read.LastReply
+	ask.Ask, ask.LastReply = read.Wire(), read.LastReply
 	if read.SnoozedUntil != nil {
 		ask.SnoozedUntil = new(apiform.Timestamp(*read.SnoozedUntil))
 	}

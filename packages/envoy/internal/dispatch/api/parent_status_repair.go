@@ -3,17 +3,23 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-const parentStatusRepairRoute = "parent-status-repair"
+const (
+	parentStatusRepairRoute    = "parent-status-repair"
+	parentStatusRepairAttempts = 10
+)
 
 func RunParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) error {
 	_, err := runParentStatusRepairAtBoot(ctx, deps)
@@ -24,13 +30,13 @@ func runParentStatusRepairAtBoot(ctx context.Context, deps core.Deps) (*server, 
 	if !deps.ParentStatusRule.On() {
 		return nil, nil
 	}
-	s := &server{Server: &core.Server{Deps: deps.SystemWork()}}
+	s := &server{Server: &core.Server{Deps: deps}}
 	return s, s.repairParentStatuses(ctx)
 }
 
 type parentStatusRepair struct {
-	key, open, openProject string
-	distance               int
+	key, open string
+	distance  int
 }
 
 func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.ParentStatusRule) ([]parentStatusRepair, error) {
@@ -43,7 +49,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 			from up join issues i on i.key = up.key
 			where i.parent_key is not null and up.distance < $1
 		)
-		select distinct on (i.key) i.key, up.open_key, o.project_key, up.distance
+		select distinct on (i.key) i.key, up.open_key, up.distance
 		from up join issues i on i.key = up.key
 		join issues o on o.key = up.open_key
 		where i.status = 'done' and i.project_key = any($2)
@@ -54,7 +60,7 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 	}
 	repairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (parentStatusRepair, error) {
 		var repair parentStatusRepair
-		err := row.Scan(&repair.key, &repair.open, &repair.openProject, &repair.distance)
+		err := row.Scan(&repair.key, &repair.open, &repair.distance)
 		return repair, err
 	})
 	if err != nil {
@@ -67,7 +73,6 @@ func readParentStatusRepairs(ctx context.Context, q core.Queryer, rule core.Pare
 }
 
 func (s *server) repairParentStatuses(ctx context.Context) error {
-	ctx = core.AsServer(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return err
@@ -78,7 +83,7 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	}
 	reopened, failed := 0, 0
 	for _, repair := range repairs {
-		written, err := s.WriteIssue(ctx, repair.call(ctx))
+		written, err := s.repairParentStatus(ctx, repair)
 		if err != nil {
 			failed++
 			s.Log().Error("dispatch: the parent status repair could not reopen an issue; the next run tries it again",
@@ -97,6 +102,23 @@ func (s *server) repairParentStatuses(ctx context.Context) error {
 	return nil
 }
 
+func (s *server) repairParentStatus(ctx context.Context, repair parentStatusRepair) (core.IssueWriteResult, error) {
+	for attempt := 1; ; attempt++ {
+		written, err := s.WriteIssue(ctx, repair.call(ctx))
+		refusal, refused := errors.AsType[*apicode.Refused](err)
+		if !refused || refusal.Code != apicode.WriteConflict || attempt == parentStatusRepairAttempts {
+			return written, err
+		}
+		delay := s.Clock().NewTimer(time.Duration(refusal.RetryAfter) * time.Second)
+		select {
+		case <-delay.C():
+		case <-ctx.Done():
+			delay.Stop()
+			return written, ctx.Err()
+		}
+	}
+}
+
 func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 	inProgress := "in_progress"
 	open := repair.open
@@ -107,7 +129,7 @@ func (repair parentStatusRepair) call(ctx context.Context) core.IssueWriteCall {
 		AdviceRoute: parentStatusRepairRoute,
 		Comment: &core.IssueComment{Author: core.ParentStatusRuleActor, Words: func(before model.Issue) string {
 			return fmt.Sprintf("Dispatch moved this issue from `%s` to `in_progress` when it started, because %s below it is open. %s",
-				before.Status, core.IssueBelowForComment(before.Project, repair.openProject, open), core.StatusChangeRuleSentence)
+				before.Status, core.IssueBelowForComment(before.Project, open), core.StatusChangeRuleSentence)
 		}},
 		Step: &core.IssueWriteCallStep{Leaves: func(ctx context.Context, q core.Queryer, before model.Issue) (bool, error) {
 			if before.ClosedAt == nil {

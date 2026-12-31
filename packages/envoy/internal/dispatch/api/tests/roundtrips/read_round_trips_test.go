@@ -121,7 +121,7 @@ func myRepliesStages(count, agent bool) []apitest.ReadStage {
 	if agent {
 		page = append(page, "myAgentPageQuery")
 	}
-	return []apitest.ReadStage{{apitest.BeginSnapshot}, page, {"inboxsql.MyReplyAnswers", "resolveSessionTitlesQuery"}, {apitest.CommitRead}}
+	return []apitest.ReadStage{{apitest.BeginSnapshot}, {"access.VisibleProjectsSQL"}, page, {"inboxsql.MyReplyAnswers", "resolveSessionTitlesQuery"}, {apitest.CommitRead}}
 }
 
 func inboxStages() []apitest.ReadStage {
@@ -349,7 +349,7 @@ func (r roundTripRoute) expected(when string) (stages []apitest.ReadStage, statu
 		status, code, stages = r.atCut()
 		return stages, status, code
 	}
-	return slices.Concat(apitest.SightGateStages, apitest.OnRequestPool(r.stages...)), http.StatusOK, ""
+	return slices.Concat(apitest.SightGateStages, r.stages), http.StatusOK, ""
 }
 
 func (r roundTripRoute) requireStages(t *testing.T, read readMeasurement, when string, status int, stages []apitest.ReadStage) {
@@ -386,11 +386,8 @@ func requireCutStages(t *testing.T, read readMeasurement, gate, want []apitest.R
 	for _, stage := range want {
 		opens := apitest.SameReadStage(stage, apitest.ReadStage{apitest.BeginSnapshot})
 		sent := []apitest.ReadStage{stage}
-		switch {
-		case opens:
-			sent = apitest.SnapshotStages
-		case snapshot < 0:
-			sent = []apitest.ReadStage{{apitest.BeginRead, apitest.ReaderSettings}, stage, {apitest.RollbackRead}}
+		if snapshot < 0 && !opens {
+			sent = []apitest.ReadStage{{apitest.BeginRead}, stage, {apitest.RollbackRead}}
 		}
 		end := at + len(sent)
 		if end > len(stages) || !slices.EqualFunc(stages[at:end], sent, apitest.SameReadStage) {
@@ -480,7 +477,7 @@ func runRoundTripRead(t *testing.T, rig testserver.ReadWireRig, table *strings.B
 	descriptions map[string]bool, counts map[string]readCounts) {
 	t.Helper()
 	held := rig.Acquire(t)
-	defer func() { held.Release(t) }()
+	defer func() { held.Release() }()
 	seen := map[int]bool{}
 	for lap := range 2 {
 		for lane := range 2 {
@@ -489,8 +486,8 @@ func runRoundTripRead(t *testing.T, rig testserver.ReadWireRig, table *strings.B
 			m := measureRead(t, names, descriptions, read)
 			gotCode := reportReadResponse(t, table, label, n, when, pass, response, m, status, code)
 			requireRoundTripListed(t, row, n, response)
-			for _, trip := range read.Trips {
-				seen[trip.Connection] = true
+			if len(read.Trips) != 0 {
+				seen[read.Trips[0].Connection] = true
 			}
 			requireStagesBehind(t, m, when, status, gate, stages)
 			if when == "present" && len(read.Unprepared) != 0 {
@@ -516,16 +513,12 @@ func runRoundTripRead(t *testing.T, rig testserver.ReadWireRig, table *strings.B
 				}
 			}
 			next := rig.Acquire(t)
-			held.Release(t)
+			held.Release()
 			held = next
 		}
 	}
-	lanes := 2
-	if status == http.StatusOK {
-		lanes = 4
-	}
-	if len(seen) != lanes && (status == http.StatusOK || len(stages) != 0) {
-		t.Errorf("reads used %d connections, want %d: both of the system pool, and both of the request pool where the gate lets them by", len(seen), lanes)
+	if len(seen) != 2 && (status == http.StatusOK || len(stages) != 0) {
+		t.Errorf("read used %d request connections, want both", len(seen))
 	}
 }
 

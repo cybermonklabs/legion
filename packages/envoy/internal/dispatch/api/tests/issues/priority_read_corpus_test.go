@@ -247,10 +247,10 @@ func withJITOff(t *testing.T, database *store.Store) *store.Store {
 	})
 }
 
-func requireReadCorpusJITOff(t *testing.T, ctx context.Context, pool *store.Pool, what string) {
+func requireReadCorpusJITOff(t *testing.T, database *store.Store, what string) {
 	t.Helper()
 	var jit string
-	if err := pool.QueryRow(ctx, "show jit").Scan(&jit); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), "show jit").Scan(&jit); err != nil {
 		t.Fatalf("show jit on the connections of %s: %v", what, err)
 	}
 	t.Logf("jit = %s on the connections of %s (show jit)", jit, what)
@@ -436,28 +436,6 @@ func readCorpusCensusOf(t *testing.T, database *store.Store) readCorpusCensus {
 	}
 	c.fieldsDiffering = int(members.FieldsDiffering)
 	return c
-}
-
-func readCorpusLargestProjects(t *testing.T, database *store.Store, n int) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(context.Background(),
-		`select project_key from issues group by project_key order by count(*) desc, project_key limit $1`, n)
-	if err != nil {
-		t.Fatalf("read the largest projects: %v", err)
-	}
-	defer rows.Close()
-	projects := []string{}
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			t.Fatalf("read a project: %v", err)
-		}
-		projects = append(projects, project)
-	}
-	if err := rows.Err(); err != nil || len(projects) != n {
-		t.Fatalf("read %d of the %d largest projects: %v", len(projects), n, err)
-	}
-	return projects
 }
 
 func readCorpusAnswerFaults(body displaymodel.Priorities, summary bool) []string {

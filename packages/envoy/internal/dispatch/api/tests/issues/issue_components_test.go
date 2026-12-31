@@ -27,6 +27,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
+func patchComponents(t *testing.T, handler http.Handler, key string, components any) *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"components": components}, "alice")
+}
+
 func readTree(t *testing.T, handler http.Handler) model.ArchitectureTree {
 	t.Helper()
 	response := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/architecture", nil, "agent-token")
@@ -78,7 +83,7 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+done.Key, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
-	if attached := apitest.PatchComponents(t, handler, done.Key, map[string]any{"mode": "explicit", "ids": []string{"workspace", "daemon", "daemon"}}); attached.Code != http.StatusOK {
+	if attached := patchComponents(t, handler, done.Key, map[string]any{"mode": "explicit", "ids": []string{"workspace", "daemon", "daemon"}}); attached.Code != http.StatusOK {
 		t.Fatalf("attach closed issue: status=%d body=%s", attached.Code, attached.Body.String())
 	} else if got := apitest.DecodeBody[model.Issue](t, attached); got.Status != "done" || !reflect.DeepEqual(got.Components.IDs, []string{"daemon", "workspace"}) || got.Components.InheritedFrom != nil {
 		t.Fatalf("closed issue after attach = %+v", got.Components)
@@ -207,7 +212,7 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 		t.Fatalf("affects edges after retire = %+v", edges.Edges)
 	}
 
-	if reset := apitest.PatchComponents(t, handler, done.Key, nil); reset.Code != http.StatusOK {
+	if reset := patchComponents(t, handler, done.Key, nil); reset.Code != http.StatusOK {
 		t.Fatalf("reset components: status=%d body=%s", reset.Code, reset.Body.String())
 	} else if got := apitest.DecodeBody[model.Issue](t, reset).Components; got.Mode != "explicit" || !reflect.DeepEqual(got.IDs, []string{"legion"}) || got.InheritedFrom == nil || *got.InheritedFrom != root.Key {
 		t.Fatalf("components after reset = %+v, want legion inherited from %s", got, root.Key)
@@ -226,7 +231,7 @@ func TestIssueComponentsFromEverySource(t *testing.T) {
 	testserver.SyncComponentTree(t, handler, "acme/infra")
 
 	parent := apitest.CreateComponentIssue(t, handler, "Both sources", nil, nil)
-	attached := apitest.PatchComponents(t, handler, parent.Key, map[string]any{"mode": "explicit", "ids": []string{"deploy", "daemon"}})
+	attached := patchComponents(t, handler, parent.Key, map[string]any{"mode": "explicit", "ids": []string{"deploy", "daemon"}})
 	if attached.Code != http.StatusOK {
 		t.Fatalf("attach a component of each source: status=%d body=%s", attached.Code, attached.Body.String())
 	}
@@ -251,7 +256,7 @@ func TestIssueComponentsFromEverySource(t *testing.T) {
 		"external in the first source":  {[]string{"deploy", "github"}, "external components cannot be attached: github"},
 		"in neither source":             {[]string{"deploy", "web"}, "CORE has no component web"},
 	} {
-		refused := apitest.PatchComponents(t, handler, parent.Key, map[string]any{"mode": "explicit", "ids": tc.ids})
+		refused := patchComponents(t, handler, parent.Key, map[string]any{"mode": "explicit", "ids": tc.ids})
 		if body := refused.Body.String(); refused.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"COMPONENTS_INPUT"`) || !strings.Contains(body, tc.message) {
 			t.Fatalf("%s: status=%d body=%s, want COMPONENTS_INPUT naming %q", name, refused.Code, body, tc.message)
 		}
@@ -325,7 +330,7 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 		"unknown mode":       {map[string]any{"mode": "maybe"}, "mode must be inherit, explicit, or none"},
 		"not an object":      {"legion", "components must be null or an object"},
 	} {
-		response := apitest.PatchComponents(t, handler, issue.Key, tc.components)
+		response := patchComponents(t, handler, issue.Key, tc.components)
 		body := response.Body.String()
 		if response.Code != http.StatusBadRequest || !strings.Contains(body, `"code":"COMPONENTS_INPUT"`) {
 			t.Fatalf("%s: status=%d body=%s", name, response.Code, body)
@@ -351,10 +356,10 @@ func TestIssueComponentsInputValidation(t *testing.T) {
 	}, "alice"); refused.Code != http.StatusConflict || apitest.DecodeBody[map[string]string](t, refused)["code"] != "ISSUE_CLOSED" {
 		t.Fatalf("components beside a title on a closed issue: status=%d body=%s", refused.Code, refused.Body.String())
 	}
-	if accepted := apitest.PatchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "process"}); accepted.Code != http.StatusOK {
+	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "process"}); accepted.Code != http.StatusOK {
 		t.Fatalf("none on a closed issue: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
-	if accepted := apitest.PatchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "\uFEFF"}); accepted.Code != http.StatusOK {
+	if accepted := patchComponents(t, handler, issue.Key, map[string]any{"mode": "none", "reason": "\uFEFF"}); accepted.Code != http.StatusOK {
 		t.Fatalf("none with a U+FEFF reason: status=%d body=%s", accepted.Code, accepted.Body.String())
 	}
 }

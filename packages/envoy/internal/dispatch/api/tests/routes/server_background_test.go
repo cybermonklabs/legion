@@ -69,7 +69,7 @@ func TestTheBackgroundWaitHoldsForAnOpenLiveSocket(t *testing.T) {
 func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	t.Parallel()
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestTheBackgroundWaitHoldsForTheEventStreamRelay(t *testing.T) {
 	horizontest.PollInProcess(t, "the subscription subscribes to the relay", database, func() bool {
 		return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 1
 	})
-	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "core.(*EventStreamRelay).Wait", func() {
+	requireBackgroundWaitHoldsUntilTheSubscriberLeaves(t, served, "the event stream relay", "events.(*EventStreamRelay).Wait", func() {
 		testwait.Returns(t, "the events subscription's goroutine to return once stopped", running.Stop)
 		apitest.WaitUntil(t, "the stopped subscription leaves the relay", func() bool {
 			return testserver.RelaySubscribers((*api.ServerEventRelayForTest(served))) == 0

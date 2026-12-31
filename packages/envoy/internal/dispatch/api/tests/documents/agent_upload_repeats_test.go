@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -225,7 +224,7 @@ func TestAgentUploadRepeatKeepsItsInFlightDecision(t *testing.T) {
 			}
 			var run string
 			if test.refusedRun {
-				recorded, err := api.ServerRecordGoingRequestForTest(rig.Served, store.WithSystemWork(t.Context()), model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, "", "Upload a file for this run.")
+				recorded, err := api.ServerRecordGoingRequestForTest(rig.Served, t.Context(), model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, "", "Upload a file for this run.")
 				if err != nil {
 					t.Fatalf("record the browser's going run: %v", err)
 				}
@@ -840,7 +839,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							owner := apitest.BrokerTestPerson
 							author = model.Actor{Kind: "session", ID: apitest.AgentSession, Owner: &owner}
 						}
-						recorded, err := api.ServerRecordGoingRequestForTest(rig.Served, store.WithSystemWork(t.Context()), author, "", "Upload a file for this run.")
+						recorded, err := api.ServerRecordGoingRequestForTest(rig.Served, t.Context(), author, "", "Upload a file for this run.")
 						if err != nil {
 							t.Fatalf("record the refused upload's run: %v", err)
 						}
@@ -883,7 +882,7 @@ func TestAgentUploadParserErrorsDoNotHideHeldKeyMismatch(t *testing.T) {
 							t.Fatalf("keep the browser's saved success: rows=%d err=%v", tag.RowsAffected(), err)
 						}
 						if state.saved {
-							held, found, err := api.ServerReadHeldRequestKeyForTest(rig.Served, store.WithSystemWork(t.Context()), apitest.BrokerTestPerson, key)
+							held, found, err := api.ServerReadHeldRequestKeyForTest(rig.Served, t.Context(), apitest.BrokerTestPerson, key)
 							if err != nil || !found {
 								t.Fatalf("read the stored success without recovery: found=%v err=%v", found, err)
 							}

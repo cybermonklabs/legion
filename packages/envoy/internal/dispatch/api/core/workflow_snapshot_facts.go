@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func WorkflowAdmissionEligible(open, handedOver bool, status string, unmet []*string) bool {
-	return open && handedOver && len(unmet) == 0 &&
+func WorkflowAdmissionEligible(open, handedOver bool, status string, blockedBy []string) bool {
+	return open && handedOver && len(blockedBy) == 0 &&
 		(status == "todo" || slices.Contains(model.IssueStatusesInFlight, status))
 }
 
@@ -27,11 +27,11 @@ func checkIssueAdmission(ctx context.Context, q Queryer, call IssueWriteCall, is
 	if !call.Writer.ProvesProjectDaemon(issue.Project) {
 		return Errorf(apicode.StatusWriteNotPermitted, "only the issue project's daemon can check admission for a slot")
 	}
-	var unmet []*string
-	if err := q.QueryRow(ctx, `select `+store.RequestUnmetBlockersOf("$1"), issue.Key).Scan(&unmet); err != nil {
+	var blockedBy []string
+	if err := q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
 		return err
 	}
-	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, unmet) {
+	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, carriesLegion(issue.Labels), issue.Status, blockedBy) {
 		return Errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
 	}
 	return nil

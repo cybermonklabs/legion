@@ -12,7 +12,6 @@ package, which they share.
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
 load("//bazel/tools:defs.bzl", "merge_data")
-load(":request_role_parts.bzl", "REQUEST_ROLE_PARTS")
 
 _ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
 
@@ -167,6 +166,11 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "board_visibility_test": _part(
+        ["board_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,
@@ -200,6 +204,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
+    "dependency_kinds_test": _part(
+        ["dependency_kinds"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_tree_limit_test": _part(
+        ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
+    ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
         limit = _limit("small", "moderate", 60),
@@ -231,15 +243,21 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
-    # Package routes' tests that render the OpenAPI documents themselves: most of the time of its
-    # tests that use no database, which cannot all run inside 60 s beside the other tests of a CI run.
+    # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
+    # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
+    # run.
     "openapi_documents_test": _part(["openapi_documents"], **_NO_DATABASE),
+    "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
+        check = _SKIPS_CHECK,
+    ),
+    "reference_guards_test": _part(
+        ["reference_guards"],
         check = _SKIPS_CHECK,
     ),
     "references_access_test": _part(
@@ -275,9 +293,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
-    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
-    # about a third of the package's test time, which its go_test's two shards cannot also run inside
-    # their deadline. The tests need the go_test's tools and memory.
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests run
+    # in a part of their own, beside the go_test's shards. The tests need the go_test's tools and memory.
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
@@ -378,6 +395,12 @@ _PARTS = {
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
     ),
+    "issue_list_native_steps_test": _part(
+        ["issue_list_native_steps"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "issue_list_reads_test": _part(
         ["issue_list_reads"],
         check = _SKIPS_CHECK,
@@ -436,6 +459,7 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_RECORD_BASE",
             "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",
@@ -448,14 +472,6 @@ _PARTS = {
             "ci-excluded",
             "manual",
         ],
-    ),
-    "pg_stat_test": _part(
-        ["pg_stat"],
-        check = _SKIPS_CHECK,
-        env = {"DISPATCH_TEST_DATABASE_URL_FROM": "DISPATCH_PG_STAT_DATABASE_URL"},
-        env_inherit = ["DISPATCH_BENCH_TIMING"],
-        plain = True,
-        services = ["postgres_pg_stat"],
     ),
     "round_trips_at_a_cut_test": _part(
         ["round_trips_at_a_cut"],
@@ -486,28 +502,6 @@ _PARTS = {
     ),
 }
 
-_REQUEST_ROLE_SOURCES = [
-    "rls_listed_writes_test.go",
-    "rls_write_compatibility_test.go",
-]
-
-_COMPARES_BOTH_POOLS = ("request_public_writes_", "request_session_writes_", "request_listed_writes_")
-
-def _reads_its_source(name):
-    return name.startswith(("request_public_writes_", "request_session_writes_", "request_write_parts_"))
-
-_PARTS.update({
-    name: _part(
-        [name.removesuffix("_test")],
-        limit = _SHORT,
-        check = _SKIPS_CHECK,
-        data = _REQUEST_ROLE_SOURCES if _reads_its_source(name) else [],
-        services = ["postgres"],
-        tags = _MEMORY + (["manual"] if name.startswith(_COMPARES_BOTH_POOLS) else []),
-    )
-    for name in REQUEST_ROLE_PARTS
-})
-
 # These parts add a build, a server or a setting to a test, or hold one that the race build leaves
 # out, so the package's go_test keeps the test. A test of every other group leaves it.
 _KEPT_BY_THE_GO_TEST = [
@@ -517,7 +511,6 @@ _KEPT_BY_THE_GO_TEST = [
     "edit_time_rig",
     "either_ranker",
     "norace",
-    "pg_stat",
     "snapshot_grants",
     "source_guards",
     "term_list_walks",

@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -37,8 +39,43 @@ func childStatusRigOn(t *testing.T, serving testserver.TestServerOptions) *tests
 	return testserver.ProvenSessionsRigOn(t, serving)
 }
 
-func cascadingStatusRoutes() []testserver.ChildStatusRoute {
-	return slices.DeleteFunc(slices.Clone(testserver.ChildStatusRoutes), func(route testserver.ChildStatusRoute) bool { return !route.Cascade })
+type childStatusRoute struct {
+	name, method, version, suffix string
+	cascade, marked, state        bool
+}
+
+var childStatusRoutes = []childStatusRoute{
+	{name: "v1 patch", method: http.MethodPatch, version: "v1"},
+	{name: "v2 patch", method: http.MethodPatch, version: "v2"},
+	{name: "v1 cascade", method: http.MethodPost, version: "v1", suffix: "/status-change", cascade: true},
+	{name: "v2 cascade", method: http.MethodPatch, version: "v2", cascade: true},
+	{name: "v1 marked write", method: http.MethodPost, version: "v1", suffix: "/status-writes", marked: true},
+	{name: "v2 marked write", method: http.MethodPost, version: "v2", suffix: "/status-writes", marked: true},
+	{name: "v2 state", method: http.MethodPut, version: "v2", suffix: "/state", state: true},
+	{name: "v2 state cascade", method: http.MethodPut, version: "v2", suffix: "/state", state: true, cascade: true},
+}
+
+func cascadingStatusRoutes() []childStatusRoute {
+	return slices.DeleteFunc(slices.Clone(childStatusRoutes), func(route childStatusRoute) bool { return !route.cascade })
+}
+
+func (route childStatusRoute) Write(t *testing.T, rig *testserver.LegionStatusRig, as apitest.LegionCredential, key, status string, dryRun bool) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"status": status}
+	if route.state {
+		body = map[string]any{"state": status}
+	}
+	if route.cascade {
+		body["include_children"] = true
+		if dryRun {
+			body["dry_run"] = true
+		}
+	}
+	if route.marked {
+		body["expected_sequence"] = apitest.IssueLastSeq(t, rig.Database, key)
+		body["write_id"] = uuid.NewString()
+	}
+	return as.Send(t, route.method, "/api/"+route.version+"/issues/"+key+route.suffix, body)
 }
 
 type childStatusSnapshot struct {
@@ -96,7 +133,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 			"holders": []core.IssueRoleHolderSetEntryForTest{holder, {Role: "architect", Session: "ses-z-other-architect"}},
 		}), http.StatusOK)
 
-	patch := testserver.ChildStatusRoutes[1]
+	patch := childStatusRoutes[1]
 	child := rig.Issue(t, nil, legacyRoot, "triage")
 	apitest.RequireTaken(t, "shared-token row still qualifies while proven sessions are off",
 		patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
@@ -144,7 +181,7 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	}
 	child := rig.Issue(t, nil, root, "triage")
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-	requireChildStatusRefusal(t, testserver.ChildStatusRoutes[1].Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
+	requireChildStatusRefusal(t, childStatusRoutes[1].Write(t, rig, architect, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "daemon must republish "+strings.ToLower(root))
 }
 
 func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T) {
@@ -157,7 +194,7 @@ func TestAnArchitectCanRequestBlockedWorkBeforeAPersonStopsTheChild(t *testing.T
 	blocker := rig.Issue(t, nil, "", "todo")
 	child := rig.Issue(t, []string{"legion"}, parent, "triage")
 	path := "/api/v2/issues/" + child
-	patch := testserver.ChildStatusRoutes[1]
+	patch := childStatusRoutes[1]
 	apitest.RequireTaken(t, "the person places the child with an open dependency in backlog", person.Send(t, http.MethodPatch, path,
 		map[string]any{"status": "backlog", "blocked_by": []string{blocker}}), http.StatusOK)
 
@@ -221,11 +258,11 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	unrelated := rig.ProvenSession(t, "ses-architect-of-other-tree")
 	other := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	rig.PublishRoles(t, other, testserver.ArchitectOf("ses-architect-of-other-tree"))
-	for _, route := range testserver.ChildStatusRoutes {
-		t.Run(route.Name, func(t *testing.T) {
+	for _, route := range childStatusRoutes {
+		t.Run(route.name, func(t *testing.T) {
 			child := rig.Issue(t, nil, root, "triage")
 			before := childStatusSnapshotOf(t, rig, root, child)
-			if route.Cascade {
+			if route.cascade {
 				requireChildStatusRefusal(t, route.Write(t, rig, unrelated, child, "todo", true), "STATUS_WRITE_NOT_PERMITTED", "architect")
 			}
 			requireChildStatusRefusal(t, route.Write(t, rig, unrelated, child, "todo", false), "STATUS_WRITE_NOT_PERMITTED", "architect")
@@ -238,7 +275,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 				where issue_key = $1 and type = 'issue.updated' order by seq desc limit 1`, child).Scan(&authorized); err != nil || !authorized {
 				t.Errorf("%s todo lacks the status_rights event fact: %v", child, err)
 			}
-			if !route.Marked {
+			if !route.marked {
 				after := childStatusSnapshotOf(t, rig, root, child)
 				apitest.RequireTaken(t, "the same todo is a no-op", route.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 				requireChildStatusUnchanged(t, rig, after, root, child)
@@ -246,7 +283,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		})
 	}
 
-	patch := testserver.ChildStatusRoutes[0]
+	patch := childStatusRoutes[0]
 	for _, row := range []struct{ prior, current, reason string }{
 		{"", "icebox", "paused"}, {"", "in_progress", "started"},
 		{"in_progress", "triage", "started"}, {"todo", "triage", "paused"}, {"todo", "backlog", "paused"},
@@ -261,10 +298,10 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 	}
 
 	t.Run("a child a person put in backlog before anyone asked for its work", func(t *testing.T) {
-		for _, route := range testserver.ChildStatusRoutes {
+		for _, route := range childStatusRoutes {
 			child := rig.Issue(t, nil, root, "backlog")
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "backlog", root)
-			apitest.RequireTaken(t, route.Name+": the managing architect sets a never-run child in initial backlog to todo",
+			apitest.RequireTaken(t, route.name+": the managing architect sets a never-run child in initial backlog to todo",
 				route.Write(t, rig, architect, child, "todo", false), http.StatusOK)
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", root)
 		}
@@ -303,7 +340,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			stored := testserver.RuleRig{Database: rig.Database}
 			stored.RequireIssue(t, child, "backlog", root)
 			apitest.RequireTaken(t, "the managing architect sets the edited child to todo",
-				testserver.ChildStatusRoutes[1].Write(t, rig, architect, child, "todo", false), http.StatusOK)
+				childStatusRoutes[1].Write(t, rig, architect, child, "todo", false), http.StatusOK)
 			stored.RequireIssue(t, child, "todo", root)
 		})
 	}
@@ -319,7 +356,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 			stored := testserver.RuleRig{Database: rig.Database}
 			stored.RequireIssue(t, child, "backlog", root)
 			before := childStatusSnapshotOf(t, rig, child, root)
-			v2 := testserver.ChildStatusRoutes[1]
+			v2 := childStatusRoutes[1]
 			requireChildStatusRefusal(t, v2.Write(t, rig, architect, child, "todo", false),
 				"STATUS_WRITE_NOT_PERMITTED", "legion label was removed")
 			requireChildStatusUnchanged(t, rig, before, child, root)
@@ -456,7 +493,7 @@ func TestChildTodoRequiresTheCurrentManagingArchitectAndAnUnstartedUnpausedChild
 		}
 
 		child := rig.Issue(t, nil, target, "triage")
-		apitest.RequireTaken(t, "controller sets child to todo", testserver.ChildStatusRoutes[1].Write(t, rig, controller, child, "todo", false), http.StatusOK)
+		apitest.RequireTaken(t, "controller sets child to todo", childStatusRoutes[1].Write(t, rig, controller, child, "todo", false), http.StatusOK)
 		expectEvent(child, "todo", "controller", "true")
 
 		person := apitest.LegionCredential{Send: rig.Bearer(testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson),
@@ -658,7 +695,7 @@ func TestAReplacedManagersStatusWriteCommitsNothing(t *testing.T) {
 	requireChildStatusRefusal(t, testwait.Receive(t, "the replaced manager's status response", answered), "STATUS_WRITE_NOT_PERMITTED", "architect")
 	requireChildStatusUnchanged(t, rig, before, parent, child)
 	fresh := rig.ProvenSession(t, successor)
-	apitest.RequireTaken(t, "the new manager moves the same child", testserver.ChildStatusRoutes[1].Write(t, rig, fresh, child, "todo", false), http.StatusOK)
+	apitest.RequireTaken(t, "the new manager moves the same child", childStatusRoutes[1].Write(t, rig, fresh, child, "todo", false), http.StatusOK)
 	(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, "todo", parent)
 }
 

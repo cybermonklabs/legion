@@ -356,7 +356,7 @@ func (m *treeModel) cases(e treeEvent, want treeOutcome) []string {
 	return met
 }
 
-func (m *treeModel) Apply(e treeEvent, created string) {
+func (m *treeModel) apply(e treeEvent, created string) {
 	switch e.kind {
 	case treeCreate:
 		m.issues[created] = treeModelIssue{project: e.project, status: model.IssueStatusTriage, parent: e.parent}
@@ -610,11 +610,11 @@ func (run *treeRun) step(e treeEvent) []string {
 		}
 		cases := m.cases(e, want)
 		if want.taken {
-			m.Apply(e, "")
+			m.apply(e, "")
 		}
 		return cases
 	case treeProjectMove:
-		response := run.Send(patchOf(e.key, map[string]any{"project": e.project}))
+		response := run.Send(apitest.PatchOf(e.key, map[string]any{"project": e.project}))
 		if response.Code >= http.StatusInternalServerError {
 			run.Fail("status=%d body=%.400s", response.Code, response.Body.String())
 		}
@@ -635,7 +635,7 @@ func (run *treeRun) step(e treeEvent) []string {
 		if e.parent != "" {
 			parent = e.parent
 		}
-		write = patchOf(e.key, map[string]any{"parent": parent})
+		write = apitest.PatchOf(e.key, map[string]any{"parent": parent})
 	}
 	want := m.outcome(e)
 	response := run.Send(write)
@@ -664,7 +664,7 @@ func (run *treeRun) step(e treeEvent) []string {
 			run.Fail("the create took the key %q, which an issue holds or held, or which is not of project %s", answer.Key, e.project)
 		}
 	}
-	m.Apply(e, answer.Key)
+	m.apply(e, answer.Key)
 	return cases
 }
 

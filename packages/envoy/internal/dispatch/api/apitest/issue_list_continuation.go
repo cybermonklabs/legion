@@ -3,13 +3,10 @@
 package apitest
 
 import (
-	"context"
 	"net/http/httptest"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
@@ -41,51 +38,6 @@ func NextLinkOf(t testing.TB, resp *httptest.ResponseRecorder) (string, continua
 		t.Fatalf("Link target %q names no page token that decodes: %v", target, err)
 	}
 	return next[0], token
-}
-
-type storedContinuation struct {
-	Owner, Route, Path, Filters string
-	Projects                    []string
-	Total                       int
-	CreatedAt, ExpiresAt        time.Time
-	Chunks                      [][]string
-}
-
-func ReadStoredContinuation(t testing.TB, database *store.Store, id uuid.UUID) storedContinuation {
-	t.Helper()
-	ctx := context.Background()
-	var stored storedContinuation
-	if err := database.Pool.QueryRow(ctx, `
-		select owner, route, path, filters, projects, total, created_at, expires_at
-		from issue_continuations where id = $1::uuid
-	`, id.String()).Scan(&stored.Owner, &stored.Route, &stored.Path, &stored.Filters, &stored.Projects, &stored.Total,
-		&stored.CreatedAt, &stored.ExpiresAt); err != nil {
-		t.Fatalf("read the continuation %s: %v", id, err)
-	}
-	rows, err := database.Pool.Query(ctx, `select chunk, keys from issue_continuation_keys where continuation_id = $1::uuid order by chunk`, id.String())
-	if err != nil {
-		t.Fatalf("read the key rows of %s: %v", id, err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var chunk int
-		var keys []string
-		if err := rows.Scan(&chunk, &keys); err != nil {
-			t.Fatalf("scan a key row of %s: %v", id, err)
-		}
-		if chunk != len(stored.Chunks) {
-			t.Fatalf("the key rows of %s skip from chunk %d to %d", id, len(stored.Chunks)-1, chunk)
-		}
-		stored.Chunks = append(stored.Chunks, keys)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the key rows of %s: %v", id, err)
-	}
-	return stored
-}
-
-func (stored storedContinuation) KeptKeys() []string {
-	return slices.Concat(stored.Chunks...)
 }
 
 func NextTargetOf(t testing.TB, resp *httptest.ResponseRecorder) (string, continuation.Token) {

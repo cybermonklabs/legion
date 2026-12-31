@@ -64,8 +64,6 @@ var scopedReadCostsGoldenMu sync.Mutex
 // no function of another name. Of the listed functions it checks only the names, not the bodies: a
 // listed function that does not call runScopedReadCostsPart does not by itself make it fail, so it
 // does not show that any part's reads are measured.
-type scopedCostColdConnection struct{}
-
 func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 	t.Parallel()
 	inventory := scopedReadInventory()
@@ -427,20 +425,6 @@ func newScopedCostRig(t *testing.T, database *store.Store) *scopedCostRig {
 	recorded := storetest.SentStore(t, database, sent, storetest.SentStoreWithMaxConns(1), func(config *pgxpool.Config) {
 		config.MinConns, config.MinIdleConns = 0, 0
 		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
-		prepare, beforeAcquire := config.PrepareConn, config.BeforeAcquire
-		config.PrepareConn = func(ctx context.Context, conn *pgx.Conn) (bool, error) {
-			if retire, _ := ctx.Value(scopedCostColdConnection{}).(*bool); retire != nil && *retire {
-				*retire = false
-				return false, nil
-			}
-			if prepare != nil {
-				return prepare(ctx, conn)
-			}
-			if beforeAcquire != nil {
-				return beforeAcquire(ctx, conn), nil
-			}
-			return true, nil
-		}
 		tracers := []pgx.QueryTracer{guard}
 		if config.ConnConfig.Tracer != nil {
 			tracers = []pgx.QueryTracer{config.ConnConfig.Tracer, guard}
@@ -571,7 +555,7 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		}
 	}
 	closeIdle(r.pool)
-	for _, open := range []func() (store.SeparatePool, error){r.pool.Rooms, r.pool.Compaction} {
+	for _, open := range []func() (store.SeparatePool, error){r.pool.Rooms, r.pool.DocumentChecks, r.pool.Compaction} {
 		separate, err := open()
 		if err != nil {
 			t.Fatalf("open a separate pool of the counted store: %v", err)
@@ -604,19 +588,6 @@ func (r *scopedCostRig) coldConnections(t *testing.T) {
 		t.Fatalf("dial the counted connection: %v", err)
 	}
 	conn.Release()
-	requests := api.ServerDepsForTest(r.served).Store.Pool
-	retire := requests.Stat().TotalConns() != 0
-	dial := context.WithValue(store.WithViewer(ctx, store.Viewer{}), scopedCostColdConnection{}, &retire)
-	tx, err := requests.BeginTx(dial, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatalf("dial the cold counted request connection: %v", err)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatalf("give the cold counted request connection back: %v", err)
-	}
-	if retire {
-		t.Fatal("the request pool kept its warm connection")
-	}
 }
 
 func readScopedReadCostsGolden(t *testing.T) map[string]map[string]scopedReadCount {

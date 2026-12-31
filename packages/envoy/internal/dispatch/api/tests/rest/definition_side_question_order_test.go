@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -33,7 +32,7 @@ func TestADefinitionsExpiredSideQuestionClaimCannotSettleItsSuccessor(t *testing
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, question := rig.SentSideQuestion(askID)
 	rig.OweSideQuestion(defined.ID)
-	ctx := store.WithSystemWork(t.Context())
+	ctx := t.Context()
 	first, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
 	if err != nil || api.SideQuestionClaimAtForTest(&first).IsZero() {
 		t.Fatalf("the first worker claims the question: %v, %v", first, err)
@@ -71,7 +70,7 @@ func TestADefinitionRecoveryAndDeliverySweepSendOneSideQuestion(t *testing.T) {
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, _ := rig.SentSideQuestion(askID)
 	before := len(rig.DefinitionFrames(defined.ID))
-	ctx, cancel := context.WithTimeout(store.WithSystemWork(t.Context()), 4*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	if _, err := rig.Database.Pool.Exec(ctx, `
 		update definitions set created_at = now() - interval '20 seconds',
@@ -123,7 +122,7 @@ func TestAnOwedSideQuestionWhoseWaitEndedBeforeItsSendIsNotSent(t *testing.T) {
 	rig := testserver.NewRewriteRig(t, []string{"btw", "steer"})
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, _ := rig.SentSideQuestion(askID)
-	ctx := store.WithSystemWork(context.Background())
+	ctx := context.Background()
 	rig.OweSideQuestion(defined.ID)
 	rig.EndSideQuestionWait(defined.ID)
 	if err := api.ServerResumeSideQuestionForTest(rig.Served, ctx, defined.ID); err != nil {
@@ -195,7 +194,7 @@ func TestAClearWhoseWriteWaitedBehindASideQuestionSendKeepsTheSentQuestion(t *te
 	askID := rig.Ask(apitest.RewriteQuestion + " The store holds it.")
 	defined, question := rig.SentSideQuestion(askID)
 	rig.OweSideQuestion(defined.ID)
-	ctx := store.WithSystemWork(context.Background())
+	ctx := context.Background()
 	claim, err := api.ServerClaimSideQuestionForTest(rig.Served, ctx, defined.ID)
 	if err != nil || api.SideQuestionClaimAtForTest(&claim).IsZero() {
 		t.Fatalf("claim the side question: %v, %v", claim, err)

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -107,8 +106,8 @@ func FirstDependencyFault(members IssueDependencyMembers, body []byte, decodeErr
 	return decodeErr
 }
 
-func resolveIssueWaits(input IssueWaitsInput, seenBlockers ...string) (IssueWaitsInput, error) {
-	targets, err := boundedIssueKeys(input.code(), input.field, input.targets, seenBlockers)
+func resolveIssueWaits(input IssueWaitsInput) (IssueWaitsInput, error) {
+	targets, err := boundedIssueKeys(input.code(), input.field, input.targets)
 	if err != nil {
 		return input, err
 	}
@@ -116,12 +115,10 @@ func resolveIssueWaits(input IssueWaitsInput, seenBlockers ...string) (IssueWait
 	return input, nil
 }
 
-func boundedIssueKeys(code apicode.Code, field string, keys, seenBlockers []string) ([]string, error) {
-	unseen := func(key string) bool { return !slices.Contains(seenBlockers, key) }
-	if len(keys) > contracts.MaxIssueBlockers && slices.ContainsFunc(keys, unseen) {
+func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string, error) {
+	if len(keys) > contracts.MaxIssueBlockers {
 		return nil, apiform.CountExceeded(code, field, len(keys), contracts.MaxIssueBlockers)
 	}
-	keys = slices.Clone(keys)
 	slices.Sort(keys)
 	return slices.Compact(keys), nil
 }

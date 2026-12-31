@@ -26,7 +26,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 
 	judge := func(ctx context.Context) (int, error) {
 		named := []model.AskApprovalDocument{{ArtifactID: broken.ID, Name: broken.Name, Version: 1}}
-		result, err := core.SpecFormSpecFormOfForTest(served, ctx, tree.Database.Pool, named, core.ActReadForTest)
+		result, err := core.SpecFormSpecFormOfForTest(served, ctx, tree.Database.Pool, core.TermsUnheld(), named, core.ActReadForTest)
 		if err != nil {
 			return 0, err
 		}
@@ -34,7 +34,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 	}
 	t.Run("the findings it answers", func(t *testing.T) {
 		t.Parallel()
-		findings, err := judge(core.AsServerForTest(context.Background()))
+		findings, err := judge(context.Background())
 		if err != nil {
 			t.Fatalf("judge the broken document: %v", err)
 		}
@@ -56,7 +56,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 	})
 	t.Run("a context that ends", func(t *testing.T) {
 		t.Parallel()
-		inner, cancel := context.WithCancel(core.AsServerForTest(context.Background()))
+		inner, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ctx := &cancelAtPoll{Context: inner, cancel: cancel, poll: int64(statements / 2)}
 		_, err := judge(ctx)

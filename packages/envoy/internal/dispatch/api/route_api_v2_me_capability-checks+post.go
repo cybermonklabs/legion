@@ -1,21 +1,20 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/me/capability-checks", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:      core.SightOwnForAPI,
-		OwnerRules: []store.OwnerRule{store.OwnerReadsIssueEligibility},
-		Resource:   "capability-checks", Kind: core.KindComputationForAPI, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
+		Sight:    core.SightOwnForAPI,
+		Resource: "capability-checks", Kind: core.KindComputationForAPI, CallerIntrospection: true, NoRequestKey: true, NoSession: true,
 		Description: "Ask whether this request's credential may make one command's call. command is a tool spec's " +
 			"name (dispatch_issue_update) or a route's command binding path (a path with a space); targets maps the " +
 			"call's arguments that name an object to the reference the caller would send, unresolved; policy maps its " +
@@ -66,14 +65,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type capabilityCheckRequest struct {
-	Command string            `json:"command" required:"true"`
-	Targets map[string]string `json:"targets,omitempty" nullable:"false"`
-	Policy  map[string]any    `json:"policy,omitempty" nullable:"false"`
+	Command string                     `json:"command" required:"true"`
+	Targets map[string]string          `json:"targets,omitempty" nullable:"false"`
+	Policy  map[string]json.RawMessage `json:"policy,omitempty" nullable:"false"`
 }
 
 func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
 	type plain capabilityCheckRequest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	return decoder.Decode((*plain)(request))
+	err := json.Unmarshal(data, (*plain)(request))
+	var mistyped *json.UnmarshalTypeError
+	if errors.As(err, &mistyped) && mistyped.Type == reflect.TypeFor[map[string]json.RawMessage]() {
+		mistyped.Type = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
+	}
+	return err
 }

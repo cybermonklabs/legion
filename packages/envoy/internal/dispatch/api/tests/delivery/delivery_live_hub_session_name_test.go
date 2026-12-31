@@ -45,8 +45,8 @@ func hubSessionTitles(t *testing.T, body json.RawMessage) map[string]string {
 
 func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	t.Parallel()
-	var pause *testserver.NotePause
-	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = testserver.PauseNotes(hub) })
+	var pause *notePause
+	rig := testserver.NewStillHubRig(t, func(hub *core.DeliveryHubForTest) { pause = pauseNotes(hub) })
 	apitest.SeedHubSettings(t, rig.Database)
 	testserver.CreateHubIssue(t, rig.Handler, map[string]any{"title": "Hold the project"})
 
@@ -96,7 +96,7 @@ func TestTheLiveHubKeepsASessionsNameWhenAnEventCarriesNoTitle(t *testing.T) {
 	if heard := sessionsHeardWhileReading(t, rig); len(heard) != 0 {
 		t.Fatalf("the held read heard %v, want nothing recorded for a write that carries no title", heard)
 	}
-	point.Proceed()
+	point.proceed()
 
 	again := conn.Delta(t, "t")
 	if title, changed := liveMapValues(t, again, "session_titles")[named]; changed && title != "Release sender" {

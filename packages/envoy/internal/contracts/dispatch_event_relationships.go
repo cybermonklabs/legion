@@ -6,8 +6,8 @@ import (
 )
 
 // DispatchEventRelationships selects what the event routes of Dispatch hide: the issues outside the reader's projects that the
-// event of an issue, a check result, a comment, a plan or a document names, and the agents of such projects in the event of a
-// document. The listener applies DispatchEventProjection, which covers more kinds and more names.
+// event of an issue, a check result, a comment or a plan names, and the agents of such projects in the event of a document. The
+// listener applies DispatchEventProjection, which covers more kinds and more names.
 type DispatchEventRelationships string
 
 func ProjectableDispatchRelationships(kind string) DispatchEventRelationships {
@@ -47,14 +47,8 @@ func (relationships DispatchEventRelationships) Apply(stored json.RawMessage, pa
 	case kind == dispatchPlanRecorded:
 		changed, err = projectDispatchPlanEvent(payload, sees)
 	case dispatchArtifactAttributionEvent(kind):
-		named := stored
-		if namesHidden = redactNamedReferences(payload, sees); namesHidden {
-			if named, err = EncodeInStoredOrder(stored, payload); err != nil {
-				return nil, err
-			}
-		}
-		shown, hidden, err := RedactDispatchActors(named, source, sees, func(string) bool { return true })
-		if err != nil || !hidden && !namesHidden {
+		shown, hidden, err := RedactDispatchActors(stored, source, sees, func(string) bool { return true })
+		if err != nil || !hidden {
 			return nil, err
 		}
 		return shown, nil

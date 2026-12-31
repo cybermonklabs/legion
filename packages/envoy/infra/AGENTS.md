@@ -2,7 +2,7 @@
 
 The Go module `github.com/sjawhar/envoy/infra`, whose Pulumi components deploy Envoy.
 Read [ARCHITECTURE.md](ARCHITECTURE.md) for the module's boundaries, dependency rules and component contracts.
-Operators read [README.md](README.md), which links the development commands and tests, and [docs/nats-hub.md](docs/nats-hub.md) for how the NATS hubs run.
+Operators read [README.md](README.md), and [docs/nats-hub.md](docs/nats-hub.md) for how the NATS hubs run.
 
 ## Rules
 

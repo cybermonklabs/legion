@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // BeforeCommit is a step that a transaction takes just before COMMIT, inside that transaction. What
@@ -28,7 +29,7 @@ type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 // back and its COMMIT was never sent, so nothing it wrote is stored. Err is the step's own failure,
 // which errors.Is and errors.As reach and whose message it keeps. A step the caller's deadline
 // ended is still a COMMIT that never ran, though pgx reports the step's statement as sent. A caller
-// that must tell a write that may have landed from one that did not asks CommitWasNotSent.
+// that must tell a write that may have landed from one that did not asks CommitStoredNothing.
 type BeforeCommitError struct {
 	Err error
 }
@@ -47,15 +48,28 @@ func (e *CommitNotSentError) Error() string { return e.Err.Error() }
 
 func (e *CommitNotSentError) Unwrap() error { return e.Err }
 
-// CommitWasNotSent reports whether a Commit error proves that COMMIT was never sent.
-// Use it only on a returned COMMIT error, not an arbitrary statement error: a BeforeCommit
-// step can send SQL and still fail before COMMIT. Cancellation alone proves nothing about
-// whether COMMIT reached the server, and this proof does not authorize a retry. A COMMIT that
-// PostgreSQL received and refused stores nothing either, and is not reported here.
-func CommitWasNotSent(err error) bool {
+// CommitStoredNothing reports whether a Commit error proves that nothing of its transaction is
+// stored: COMMIT was never sent, or PostgreSQL answered it with an ERROR that can only come before it
+// records the commit: a deferred constraint or trigger that refuses the transaction, a serialization
+// failure, a deadlock, a lock_timeout or a cancel. A cancel proves it only because Commit answers no
+// error once PostgreSQL has answered COMMIT, since PostgreSQL can raise one after that answer. Every
+// other error leaves the outcome unknown, since this list names only errors that are known to come
+// before the commit's record: a session ended while it waits for a synchronous standby has committed
+// already, and a cancellation without PostgreSQL's answer says nothing.
+// Use it only on an error of Commit, or of a COMMIT whose tag was read the same way (AnsweredCommit),
+// not on an arbitrary statement error, whose transaction can still commit. The proof does not
+// authorize a retry.
+func CommitStoredNothing(err error) bool {
 	var notSent *CommitNotSentError
 	var stepFailed *BeforeCommitError
-	return errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err)
+	if errors.As(err, &notSent) || errors.As(err, &stepFailed) || pgconn.SafeToRetry(err) {
+		return true
+	}
+	state := ReadSQLState(err)
+	refused := state.PgError()
+	return refused != nil && refused.SeverityUnlocalized == "ERROR" &&
+		(state.IntegrityConstraintViolation() || state.TransactionRollback() || state.ObjectNotInPrerequisiteState() ||
+			pgerrcode.IsPLpgSQLError(refused.Code) || state.Is(pgerrcode.QueryCanceled))
 }
 
 type beforeCommitKey struct{}
@@ -112,10 +126,10 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 // Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
 // write of a deposed daemon is refused too. It can commit before the request's own: if it marked the
 // request's key, a crash between the two would answer the repeat KEY_COMMITTED for a write nobody
-// made. A transaction that keeps the request's own books alone needs no such context, since its record
-// holds no write.
+// made. Nor does it end the limit on the request's waits for its turn (WithTurnRequest). A transaction
+// that keeps the request's own books alone needs no such context, since its record holds no write.
 func AsideFromRequest(ctx context.Context) context.Context {
-	ctx = context.WithValue(ctx, beforeRequestWriteCommitKey{}, BeforeCommit(nil))
+	ctx = context.WithValue(WithoutTurnRequest(ctx), beforeRequestWriteCommitKey{}, BeforeCommit(nil))
 	return context.WithValue(ctx, beforeCommitKey{}, BeforeCommit(nil))
 }
 
@@ -141,6 +155,8 @@ type transactionState struct {
 	active        *classedTx
 	fenceStep     BeforeCommit
 	beforeCommit  BeforeCommit
+	turnRequest   *turnRequest
+	forget        func()
 	release       func()
 	releaseConn   func()
 	readOnly      bool
@@ -196,6 +212,9 @@ func (s *transactionState) send() (sent func()) {
 
 func (s *transactionState) end() {
 	s.root.closed = true
+	if s.forget != nil {
+		s.forget()
+	}
 	s.release()
 	s.releaseConn()
 }
@@ -228,6 +247,12 @@ func (t *classedTx) Begin(ctx context.Context) (pgx.Tx, error) {
 	return savepoint, nil
 }
 
+// Commit runs the transaction's steps (BeforeCommit) and sends its COMMIT. Once PostgreSQL has answered
+// that COMMIT, it answers nil whatever error follows, since the transaction is stored: PostgreSQL raises
+// a cancel that came during the commit after that answer, where it logs the statement's duration, and
+// the session or the connection can end there too. pgx gives the error alone, so the answer is read
+// where the connection's tracer sees it (argumentReleaser), which open sets on the server's pools. A
+// pool whose tracer a test replaced answers the error.
 func (t *classedTx) Commit(ctx context.Context) error {
 	if err := t.open(); err != nil {
 		return err
@@ -252,8 +277,36 @@ func (t *classedTx) Commit(ctx context.Context) error {
 			return &BeforeCommitError{Err: err}
 		}
 	}
-	err := t.inner.Commit(ctx)
+	if err := t.readyToCommit(ctx); err != nil {
+		_ = t.Rollback(ctx)
+		return &CommitNotSentError{Err: err}
+	}
+	var stored bool
+	err := t.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))
+	if stored {
+		err = nil
+	}
+	if wrote && t.state.turnRequest != nil && !storedNothing(err) {
+		t.state.turnRequest.noteCommit()
+	}
 	t.state.end()
+	return err
+}
+
+func storedNothing(err error) bool {
+	return CommitStoredNothing(err) || errors.Is(err, pgx.ErrTxCommitRollback)
+}
+
+// readyToCommit clears what the transaction's statements left on the connection (ClearArguments), which
+// pgx would do just before the COMMIT, and then refuses the COMMIT once ctx has ended canceled. pgx sends
+// none on an ended context and closes the connection for its open transaction, so a statement that ended
+// with its result as its client left would cost the connection that its cancel left usable. A cancellation
+// after that answers pgx's own error, which alone does not say whether COMMIT reached the server.
+func (t *classedTx) readyToCommit(ctx context.Context) error {
+	err := clearConnection(ctx, t.inner.Conn(), 'T')
+	if ctx.Err() == context.Canceled {
+		return ctx.Err()
+	}
 	return err
 }
 
@@ -468,7 +521,7 @@ func admittedClass(sql string, args []any) (Class, error) {
 		return class.class, &RefusedMethodError{Method: "a DO block"}
 	}
 	for _, arg := range args {
-		if _, rewrites := arg.(pgx.QueryRewriter); rewrites {
+		if _, rewrites := arg.(pgx.QueryRewriter); rewrites && !advisorystore.OwnRewriter(arg) {
 			return class.class, &RefusedMethodError{Method: "a pgx.QueryRewriter"}
 		}
 	}
@@ -497,7 +550,7 @@ func (t *classedTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 func (t *classedTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	sent, err := t.record(ctx, sql, args)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	defer sent()
 	return classedRow{t.inner.QueryRow(ctx, sql, args...)}

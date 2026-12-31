@@ -34,29 +34,6 @@ func seedPastIssues(t *testing.T, database *store.Store) {
 	}
 }
 
-func oneTripIssues(send func(*pgx.Batch) pgx.BatchResults) ([]string, error) {
-	var keys []string
-	batch := &pgx.Batch{}
-	batch.Queue(pastIssues).Query(func(rows pgx.Rows) error {
-		var err error
-		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
-	err := send(batch).Close()
-	return keys, err
-}
-
-func inOneTripOf(pool *store.Pool, options pgx.TxOptions) func(context.Context) ([]string, error) {
-	return func(ctx context.Context) ([]string, error) {
-		tx, err := pool.BeginTx(ctx, options)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = tx.Rollback(context.Background()) }()
-		return oneTripIssues(func(batch *pgx.Batch) pgx.BatchResults { return pool.SendTxBatchInOneTrip(ctx, tx, batch) })
-	}
-}
-
 // PUB-1 and PRIV-1 stand at the cut, and PUB-2 came after it. An outsider sees no private issue at the
 // cut with or without a viewer on its connection, since the request role starts with no project, so the
 // row of the named member is the one that fails where a read at a cut loses its reader.
@@ -107,13 +84,8 @@ func TestARequestReadsThePastAsItsReader(t *testing.T) {
 				defer results.Close()
 				return keys(results.Query())
 			},
-			"SendBatchInOneTrip": func(ctx context.Context) ([]string, error) {
-				return oneTripIssues(func(batch *pgx.Batch) pgx.BatchResults { return request.SendBatchInOneTrip(ctx, batch) })
-			},
-			"a transaction":                                       inTransaction(pgx.TxOptions{}),
-			"a transaction with one snapshot":                     inTransaction(pgx.TxOptions{IsoLevel: pgx.RepeatableRead}),
-			"a one-trip batch in a transaction":                   inOneTripOf(request, pgx.TxOptions{}),
-			"a one-trip batch in a transaction with one snapshot": inOneTripOf(request, pgx.TxOptions{IsoLevel: pgx.RepeatableRead}),
+			"a transaction":                   inTransaction(pgx.TxOptions{}),
+			"a transaction with one snapshot": inTransaction(pgx.TxOptions{IsoLevel: pgx.RepeatableRead}),
 		} {
 			if got, err := read(reader.ctx); err != nil || !slices.Equal(got, reader.want) {
 				t.Errorf("%s reads %v at the cut by %s (%v), want %v", who, got, way, err, reader.want)
@@ -186,74 +158,3 @@ func TestATransactionAtACutKeepsItsReaderAndItsOwnerReads(t *testing.T) {
 	}
 	read("the savepoint with another reader", savepoint, "PUB-1")
 }
-
-func TestAOneTripBatchIsHeldToItsRequestsReaderAndRules(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	seedPastIssues(t, database)
-	request := storetest.Request(t, database).Pool
-	present := store.WithOwnerRules(t.Context(), "GET /batched", nil)
-	for _, when := range []struct {
-		name             string
-		ctx              context.Context
-		outsider, member []string
-	}{
-		{"now", present, []string{"PUB-1", "PUB-2"}, []string{"PRIV-1", "PUB-1", "PUB-2"}},
-		{"at a cut", asof.WithCut(present, mustCut(t, "2026-11-10T00:00:00Z")), []string{"PUB-1"}, []string{"PRIV-1", "PUB-1"}},
-	} {
-		for way, send := range map[string]func(context.Context, *pgx.Batch) error{
-			"on the pool": func(ctx context.Context, batch *pgx.Batch) error {
-				return request.SendBatchInOneTrip(ctx, batch).Close()
-			},
-			"in a transaction": func(ctx context.Context, batch *pgx.Batch) error {
-				return pgx.BeginTxFunc(ctx, request, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-					return request.SendTxBatchInOneTrip(ctx, tx, batch).Close()
-				})
-			},
-		} {
-			for who, reader := range map[string]struct{ sees, want []string }{
-				"an outsider": {[]string{"PUB"}, when.outsider}, "a named member": {[]string{"PRIV", "PUB"}, when.member},
-			} {
-				ctx := store.WithViewer(when.ctx, store.Viewer{Person: "reader@example.com", Sees: reader.sees})
-				got, err := oneTripIssues(func(batch *pgx.Batch) pgx.BatchResults { return closedWith(send(ctx, batch)) })
-				if err != nil || !slices.Equal(got, reader.want) {
-					t.Errorf("%s reads %v %s by a batch %s (%v), want %v", who, got, when.name, way, err, reader.want)
-				}
-			}
-			ctx := store.WithViewer(when.ctx, store.Viewer{Sees: []string{"PUB"}})
-			undeclared := &pgx.Batch{}
-			undeclared.Queue(pastIssues)
-			undeclared.Queue("select key from issues where false and exists (select from dispatch_issue_inherited_values(array['PUB-1'], null))")
-			if err := send(ctx, undeclared); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-				t.Errorf("a batch %s %s with a statement of an undeclared owner rule: %v, want %v", way, when.name, err, store.ErrOwnerRuleNotDeclared)
-			}
-		}
-		ctx := store.WithViewer(when.ctx, store.Viewer{Sees: []string{"PUB"}})
-		tx, err := request.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-		if err != nil {
-			t.Fatal(err)
-		}
-		savepoint, err := tx.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := oneTripIssues(func(batch *pgx.Batch) pgx.BatchResults {
-			return request.SendTxBatchInOneTrip(ctx, savepoint, batch)
-		})
-		if err != nil || !slices.Equal(got, when.outsider) {
-			t.Errorf("a batch in a savepoint %s reads %v (%v), want %v", when.name, got, err, when.outsider)
-		}
-		if err := tx.Rollback(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-type closedBatch struct {
-	pgx.BatchResults
-	err error
-}
-
-func closedWith(err error) pgx.BatchResults { return closedBatch{err: err} }
-
-func (c closedBatch) Close() error { return c.err }

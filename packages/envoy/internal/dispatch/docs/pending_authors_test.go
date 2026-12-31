@@ -678,6 +678,8 @@ type refusedCommitTx struct {
 	pgx.Tx
 }
 
+func (tx refusedCommitTx) Unwrapped() pgx.Tx { return tx.Tx }
+
 func (tx refusedCommitTx) Commit(ctx context.Context) error {
 	if err := tx.Tx.Rollback(ctx); err != nil {
 		return err

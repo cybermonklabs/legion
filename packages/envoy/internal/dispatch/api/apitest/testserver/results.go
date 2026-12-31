@@ -445,7 +445,7 @@ func (s ReadThroughStandIn) Process(t *testing.T, database *store.Store) (http.H
 func ForgetCommitPullReads(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	(*api.ServerCommitPullsForTest(served)) = delivery.CommitPullReads{}
-	if _, err := api.ServerDepsForTest(served).System.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
+	if _, err := api.ServerDepsForTest(served).Store.Pool.Exec(t.Context(), `delete from commit_pull_reads`); err != nil {
 		t.Fatalf("forget the answered reads every process holds: %v", err)
 	}
 }

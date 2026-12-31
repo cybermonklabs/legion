@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/poolguard"
 )
 
 type SightClass int
@@ -56,32 +54,11 @@ func (class SightClass) String() string {
 	return "sightUnset"
 }
 
-func ViewerFrom(ctx context.Context) model.Viewer {
-	return viewerOrNobody(ctx, true)
+func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
+	return cachedViewerFrom(ctx, true)
 }
 
-func viewerOrNobody(ctx context.Context, includeWriteScope bool) model.Viewer {
-	viewer, carried := CarriedViewer(ctx, includeWriteScope)
-	if !carried {
-		reportLostReader(ctx)
-		return model.Viewer{Restricted: true}
-	}
-	return viewer
-}
-
-func CarriedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
-	if viewer, resolved := ResolvedViewer(ctx, includeWriteScope); resolved {
-		return viewer, true
-	}
-	resolve, ok := ctx.Value(viewerResolverKey{}).(func(context.Context))
-	if !ok || poolguard.HoldsPooledConnection(ctx) {
-		return model.Viewer{}, false
-	}
-	resolve(ctx)
-	return ResolvedViewer(ctx, includeWriteScope)
-}
-
-func ResolvedViewer(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
 	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
 	if !carried || !lazy.Read.Load() {
 		return model.Viewer{}, false
@@ -111,48 +88,36 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 }
 
 func ListedCredential(ctx context.Context, caller string) access.Credential {
-	viewer := ViewerFrom(ctx)
+	viewer, _ := ViewerFrom(ctx)
 	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
 }
 
 func ViewerHidesRows(ctx context.Context) bool {
-	return !access.SeesEveryRow(ViewerFrom(ctx))
-}
-
-func PriorityStatement(ctx context.Context, statement string) string {
-	if ViewerHidesRows(ctx) {
-		return refs.ReadPastHiddenParents(statement)
-	}
-	return statement
+	viewer, held := ViewerFrom(ctx)
+	return held && !access.SeesEveryRow(viewer)
 }
 
 func ProjectSeen(ctx context.Context) func(project string) bool {
-	viewer := ViewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
-	if len(keys) == 0 {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
 		return keys, nil
 	}
-	viewer := ViewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
-		return keys, nil
-	}
-	var seen []string
-	err := store.AsOwnerIn(ctx, q, store.OwnerFiltersIssueKeys, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
-		if err != nil {
-			return err
-		}
-		seen, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	})
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
 	}
@@ -160,10 +125,11 @@ func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 }
 
 func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	viewer := ViewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
 		return true, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var sees bool
 	err := q.QueryRow(ctx, `select a.sees from `+askrows.Sight("$2")+` a where a.id::text = $1`,
 		id, access.VisibilityArgument(viewer)).Scan(&sees)
@@ -181,6 +147,7 @@ func AsksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []s
 	if len(ids) == 0 {
 		return seen, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
 		where a.sees`, ids, access.VisibilityArgument(reader))
 	if err != nil {
@@ -212,6 +179,7 @@ func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (b
 	if access.SeesEveryRow(reader) {
 		return false, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	var every bool
 	if err := q.QueryRow(ctx, `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(reader)).Scan(&every); err != nil {
 		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
@@ -266,7 +234,8 @@ func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *s
 	if len(ids) == 0 {
 		return root, findings, list, nil
 	}
-	viewer := ViewerFrom(ctx)
+	defer AuthTimeOf(ctx).Span()()
+	viewer, _ := ViewerFrom(ctx)
 	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
@@ -298,22 +267,12 @@ func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 	return hidden, nil
 }
 
-func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func(string) bool {
-	hidden, err := HiddenIssueKeys(ctx, q, keys)
-	if err != nil {
-		slog.WarnContext(ctx, "dispatch: omit unverified issue keys from an answer", "route", RouteName(ctx), "error", err)
-	}
-	return func(key string) bool { return err != nil || hidden[key] }
-}
-
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
-	if len(descendants) == 0 {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
 		return descendants, nil
 	}
-	viewer := ViewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
-		return descendants, nil
-	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `
 		with recursive seen as (
 			select c.key, 1 as depth from issues c where c.parent_key = $1 and `+access.IssueProjectClause("c.key", "$3")+`
@@ -337,8 +296,8 @@ func seenDescendants(ctx context.Context, q store.Queryer, root string, descenda
 }
 
 func ReferenceSeen(ctx context.Context) func(project string) bool {
-	viewer := ViewerFrom(ctx)
-	if access.SeesEveryRow(viewer) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
 		return func(string) bool { return true }
 	}
 	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
@@ -351,7 +310,7 @@ func (s *Server) RequestViewerOf(r *http.Request) (*http.Request, model.Viewer, 
 		}
 		return r, lazy.Viewer, true, nil
 	}
-	if s.Deps.System == nil || s.Deps.System.Pool == nil {
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
 		return r, model.Viewer{}, false, nil
 	}
 	actor, _, ok := AdmittedCallerOf(r)
@@ -437,7 +396,7 @@ type sightRow struct {
 func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 	row, held := SightRows[of]
 	if !held {
-		return apicode.NotFound, "not found"
+		return apicode.NotFound, "row not found"
 	}
 	code, message := row.code, row.noun+" not found"
 	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
@@ -450,6 +409,7 @@ func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
 }
 
 func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
 	read, held := SightRows[of]
 	if !held {
 		return false, false, fmt.Errorf("api: no sight rule for row kind %d", of)

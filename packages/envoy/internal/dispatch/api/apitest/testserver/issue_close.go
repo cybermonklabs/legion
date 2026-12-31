@@ -29,18 +29,13 @@ type CloseRig struct {
 
 func NewCloseRig(t *testing.T, project string) CloseRig {
 	t.Helper()
-	return NewCloseRigOn(t, project, map[string]bool{apitest.CloseRepo: true}, nil)
-}
-
-func NewCloseRigOn(t *testing.T, project string, repos, held map[string]bool, routes ...apitest.GitHubRoute) CloseRig {
-	t.Helper()
 	broker := ciphertokentest.NewStubBroker(t)
-	options := ResultsGitHubOptions(t, repos, held, "main", func(base, head string) (int, string) {
+	options := ResultsGitHubOptions(t, map[string]bool{apitest.CloseRepo: true}, nil, "main", func(base, head string) (int, string) {
 		if base == "main" && head == apitest.MergeCommit {
 			return http.StatusOK, "behind"
 		}
 		return http.StatusOK, "diverged"
-	}, routes...)
+	})
 	options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
 	handler, database, _, served := NewRegisteredTestServer(t, options)
 	tour := &RouteTour{Handler: handler, Database: database, Served: served, BrokerTokens: broker}
@@ -56,8 +51,13 @@ func NewCloseRigOn(t *testing.T, project string, repos, held map[string]bool, ro
 
 func (rig CloseRig) Close(t *testing.T, caller TourCaller, request string, revision int) *httptest.ResponseRecorder {
 	t.Helper()
+	return rig.CloseWith(t, caller, map[string]any{"request_id": request, "expected_revision": revision})
+}
+
+func (rig CloseRig) CloseWith(t *testing.T, caller TourCaller, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
 	route := *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/issues/" + rig.Issue + "/close"}})
-	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: map[string]any{"request_id": request, "expected_revision": revision}}, ""))
+	return rig.Serve(rig.Request(t, route, TourRequest{As: caller, Body: body}, ""))
 }
 
 func (rig CloseRig) Revision(t *testing.T) int {

@@ -59,8 +59,8 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			for _, route := range testserver.ChildStatusRoutes {
-				t.Run(route.Name, func(t *testing.T) {
+			for _, route := range childStatusRoutes {
+				t.Run(route.name, func(t *testing.T) {
 					waiting := rig.Issue(t, nil, parent, "todo")
 					before := childStatusSnapshotOf(t, rig, waiting, parent)
 					waitingBefore := childStatusAndSeq(t, rig, waiting)
@@ -76,7 +76,7 @@ func TestManagingParentCannotParkAnUnadmittedChild(t *testing.T) {
 					activeAfter := childStatusAndSeq(t, rig, active)
 					t.Logf("MANAGING_PARK_ADMISSION_COMPARISON listed=%t proven_sessions=true parent=%s principal=%s route=%s "+
 						"waiting=%s wait_http=%d wait_code=%s wait_before=%s wait_after=%s active=%s active_http=%d active_before=%s active_after=%s",
-						len(project.Serving.ParentStatusRuleProjects) > 0, parent, apitest.ChildStatusArchitect, route.Name,
+						len(project.Serving.ParentStatusRuleProjects) > 0, parent, apitest.ChildStatusArchitect, route.name,
 						waiting, refused.Code, apitest.DecodeBody[apitest.RefusalAnswer](t, refused).Code, waitingBefore, waitingAfter,
 						active, taken.Code, activeBefore, activeAfter)
 					apitest.RequireTaken(t, "the same architect parks an active child under the same parent", taken, http.StatusOK)
@@ -100,7 +100,7 @@ func TestManagingParentCannotParkAChildRequeuedAfterItStarted(t *testing.T) {
 			parent := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, parent, testserver.ArchitectOf(apitest.ChildStatusArchitect))
 			architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
-			patch := testserver.ChildStatusRoutes[1]
+			patch := childStatusRoutes[1]
 			for _, requeue := range []struct {
 				name string
 				send func(t *testing.T, child string)

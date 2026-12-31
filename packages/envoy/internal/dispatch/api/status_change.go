@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -71,7 +72,6 @@ func (s *server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 	}
 	var ran []core.StatusChangeEntry
 	if err == nil {
-		run.project = plan.named.Project
 		ran, err = run.steps(ctx, plan.steps)
 	}
 	run.answer(w, r, ran, err)
@@ -103,6 +103,7 @@ func (plan statusChangePlan) dryRunAnswer() core.StatusChangeAnswer {
 func (s *server) planStatusChange(
 	ctx context.Context, key string, change core.StatusChange, writer core.IssueWriter, resumed *core.StatusChangeRecovery,
 ) (statusChangePlan, error) {
+	core.MarkDependencyWrite(ctx)
 	pool, err := s.ReadyPool()
 	if err != nil {
 		return statusChangePlan{}, err
@@ -132,7 +133,7 @@ func (s *server) planStatusChangeUnderLocks(
 	}
 	defer tx.Rollback(ctx)
 	held := issueWriteLocks(read.Steps(change))
-	if err := core.LockIssueWriteOwners(ctx, tx, held); err != nil {
+	if err := lockIssueWriteOwners(ctx, tx, held); err != nil {
 		return statusChangePlan{}, nil, err
 	}
 	return s.planStatusChangeOn(ctx, tx, key, change, writer, held, resumed, nil)
@@ -155,10 +156,6 @@ func (s *server) planStatusChangeOn(
 		}
 	}
 	named, err := s.LoadIssue(ctx, q, key)
-	if err != nil {
-		return statusChangePlan{}, nil, err
-	}
-	named, err = s.OwnerIssueRead(ctx, q, named)
 	if err != nil {
 		return statusChangePlan{}, nil, err
 	}
@@ -202,8 +199,8 @@ func visibleStatusChangeSteps(
 ) ([]core.StatusChangeStep, core.IssueWritePlan, error) {
 	callerProject := writer.CallerProject
 	credential := core.ListedCredential(ctx, callerProject)
-	viewer := core.ViewerFrom(ctx)
-	hides := !access.SeesEveryRow(viewer)
+	viewer, _ := core.ViewerFrom(ctx)
+	hides := core.ViewerHidesRows(ctx)
 	var keys []string
 	if callerProject != "" || hides {
 		keys = read.Walked()
@@ -279,7 +276,6 @@ func (s *server) judgeStatusChangePlan(
 type statusChangeRun struct {
 	server      *server
 	key         string
-	project     string
 	adviceRoute string
 	change      core.StatusChange
 	writer      core.IssueWriter
@@ -377,9 +373,9 @@ func (run *statusChangeRun) sweep() {
 	case run.named.Closed:
 		s.SweepClosedIssueAsks(run.outliving, run.key, run.named.Withdrawn, run.writer.Actor)
 	case run.resumed.Closes(run.key):
-		withdrawn := make([]model.Ask, 0, len(run.resumed.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(run.resumed.Withdrawn))
 		for _, id := range run.resumed.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, run.key, withdrawn, run.writer.Actor)
 	}
@@ -394,7 +390,7 @@ func (run *statusChangeRun) because(named string, options ...string) string {
 		run.callerName, named, strings.Join(options, "` and `"), core.StatusChangeRuleSentence)
 }
 
-func (run *statusChangeRun) namedComment(projects map[string]string) string {
+func (run *statusChangeRun) namedComment() string {
 	var moves []core.StatusChangeMove
 	if run.resumed != nil {
 		moves = append(moves, run.resumed.Moved...)
@@ -413,7 +409,7 @@ func (run *statusChangeRun) namedComment(projects map[string]string) string {
 	var lines strings.Builder
 	units, left := 0, 0
 	for index, move := range moves {
-		line := "\n" + move.Line(run.key, projects)
+		line := "\n" + move.Line(run.key)
 		bound := contracts.DispatchBlockUnits
 		if index < len(moves)-1 {
 			bound -= room
@@ -432,16 +428,8 @@ func (run *statusChangeRun) namedComment(projects map[string]string) string {
 
 func (run *statusChangeRun) finish(issue model.Issue) error {
 	s, ctx := run.server, run.outliving
-	keys := []string{run.key}
-	if run.resumed != nil {
-		for _, move := range run.resumed.Moved {
-			keys = append(keys, move.Key)
-		}
-	}
-	for _, move := range run.moved {
-		keys = append(keys, move.Key)
-	}
-	if len(keys) == 1 && !run.pointed {
+	body := run.namedComment()
+	if body == "" && !run.pointed {
 		return nil
 	}
 	tx, err := s.Begin(ctx)
@@ -449,14 +437,6 @@ func (run *statusChangeRun) finish(issue model.Issue) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	var body string
-	if len(keys) > 1 {
-		projects, err := core.ReadIssueProjects(ctx, tx, keys)
-		if err != nil {
-			return err
-		}
-		body = run.namedComment(projects)
-	}
 	if body == "" {
 		if err := markStatusChangeFinished(ctx, tx, issue); err != nil {
 			return err
@@ -505,7 +485,9 @@ func (run *statusChangeRun) call(step core.StatusChangeStep, fence *core.IssueWr
 		return call
 	}
 	call.Comment = &core.IssueComment{Author: core.ParentStatusRuleActor}
+	named := core.IssueBelowForComment(core.LegionProjectOf(step.Key), run.key)
 	status := run.change.Status
+	because := run.because(named, step.Option)
 	call.Step.Moved = func(before model.Issue) core.StatusChangeMove {
 		move := core.StatusChangeMove{Key: step.Key, Option: step.Option}
 		if !step.Reparent {
@@ -519,13 +501,11 @@ func (run *statusChangeRun) call(step core.StatusChangeStep, fence *core.IssueWr
 			return core.StatusGroup(before.Status) == core.GroupDone || core.StatusGroup(before.Status) == core.StatusGroup(status), nil
 		}
 		call.Comment.Words = func(before model.Issue) string {
-			named := core.IssueBelowForComment(before.Project, run.project, run.key)
-			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, run.because(named, step.Option))
+			return fmt.Sprintf("Dispatch moved this issue from `%s` to `%s` with %s, %s", before.Status, status, named, because)
 		}
 	case core.OptionUnlinkChildren:
-		call.Comment.Words = func(before model.Issue) string {
-			named := core.IssueBelowForComment(before.Project, run.project, run.key)
-			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, run.because(named, step.Option))
+		call.Comment.Words = func(model.Issue) string {
+			return fmt.Sprintf("Dispatch removed this issue from %s, %s", named, because)
 		}
 	}
 	return call

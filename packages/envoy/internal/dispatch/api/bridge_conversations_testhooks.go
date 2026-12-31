@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -36,6 +35,15 @@ func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConve
 	return v.agentConversationMessage
 }
 
+func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyForTest {
+	stored := v.stored()
+	copies := make([]RecordedCopyForTest, len(stored))
+	for index, held := range stored {
+		copies[index] = RecordedCopyForTest{Subject: held.subject, MsgID: held.msgID, Envelope: held.envelope}
+	}
+	return copies
+}
+
 const AgentStreamBufferBytesForTest = agentStreamBufferBytes
 
 func AgentStreamReplayStateForTest(v *agentStreamReplay) replayAnswer { return v.state }
@@ -46,22 +54,19 @@ var AnswerReplyForTest = answerReply
 
 func AttemptClaimClaimedAtForTest(v *attemptClaim) *time.Time { return &v.claimedAt }
 
+var CommentPostAttemptsReadForTest = commentPostAttempts.read
+
 type CommentBodyBlockV2ForTest = commentBodyBlockV2
 
-var CommentPostAttemptsReadForTest = commentPostAttempts.read
+type CommentListWarmPlanFieldsForTest struct {
+	Active      time.Duration
+	Lists       int
+	MinComments int
+}
 
 const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
 
 func DeliveryTargetTitleForTest(v *deliveryTarget) string { return v.title }
-
-func EventStreamRelayServerForTest(v *core.EventStreamRelay) *server {
-	return func(state *core.Server) *server {
-		if state == nil {
-			return nil
-		}
-		return &server{Server: state}
-	}(v.Server)
-}
 
 type HandoffRedirectFieldsForTest struct {
 	KeepForRole    string
@@ -117,6 +122,10 @@ var MyRepliesInboxPageQueryForTest = myRepliesInboxPageQuery
 
 type MyThreadsV2ForTest = myThreadsV2
 
+func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *commentListWarmPlan {
+	return &commentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
+}
+
 func NewHandoffRedirectForTest(f HandoffRedirectFieldsForTest) *handoffRedirect[ResolvedMention] {
 	return &handoffRedirect[ResolvedMention]{keepForRole: f.KeepForRole, listenerAnswer: f.ListenerAnswer}
 }
@@ -133,6 +142,10 @@ func NewPressTimeForTest(f PressTimeFieldsForTest) *pressTime {
 
 func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelivery {
 	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
+}
+
+func NewSystemFrameForTest(f SystemFrameFieldsForTest) systemFrame {
+	return systemFrame{id: f.ID, body: f.Body, writer: f.Writer, key: f.Key, mode: f.Mode}
 }
 
 var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
@@ -154,6 +167,11 @@ var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
 
 const ReceiptTimeoutTextForTest = receiptTimeoutText
 
+type RecordedCopyForTest struct {
+	Subject, MsgID string
+	Envelope       contracts.Envelope
+}
+
 type ReplayAnswerForTest = replayAnswer
 
 const ReplayUnansweredForTest = replayUnanswered
@@ -169,6 +187,8 @@ type ResolvedDeliveryFieldsForTest struct {
 	Target         ResolvedMention
 	Wanted         contracts.ExpectsReply
 }
+
+func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
 
 type ResolvedDeliveryForTest = resolvedDelivery
 
@@ -212,9 +232,15 @@ var ServerReplayAgentStreamForTest = (*server).replayAgentStream
 
 var ServerSendResolvedDeliveryForTest = (*server).sendResolvedDelivery
 
+var ServerSendSystemFrameForTest = (*server).sendSystemFrame
+
 var ServerStartAgentSubscriptionForTest = (*server).startAgentSubscription
 
 var ServerWaitForAgentStopForTest = (*server).waitForAgentStop
+
+var ServerWarmCommentListsForTest = (*server).warmCommentLists
+
+var SideQuestionFrameForTest = sideQuestionFrame
 
 const StopAnswerWaitForTest = stopAnswerWait
 
@@ -223,5 +249,9 @@ const StopPressTimeQueryForTest = stopPressTimeQuery
 const StoreUnconfirmedTextForTest = storeUnconfirmedText
 
 const SubscriptionSessionColumnForTest = subscriptionSessionColumn
+
+type SystemFrameFieldsForTest struct {
+	ID, Body, Writer, Key, Mode string
+}
 
 var WithAfterForTest = withAfter

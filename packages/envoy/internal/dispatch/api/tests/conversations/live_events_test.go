@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -191,7 +190,7 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			head := apitest.SeedEvents(t, rig.Database, issue, 1, 0)
 			encoded := func() int {
 				t.Helper()
-				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, core.AsServerForTest(store.WithSystemWork(t.Context())), model.Actor{}, since, head, api.MaxLiveReplayForTest)
+				backlog, err := api.ServerReadEventsAfterIDForTest(rig.Served, t.Context(), model.Actor{}, since, head, api.MaxLiveReplayForTest)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
@@ -309,7 +308,7 @@ func TestTheEventFeedResumeCursorOrdersConcurrentEventCommits(t *testing.T) {
 func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveSocketClock: clocktest.Held()}, nil)
-	fake := newRelayClock(t, (*api.ServerEventRelayForTest(rig.Served)))
+	fake := newRelayClock(t, (*api.ServerEventRelayForTest(rig.Served)), rig.Database)
 	issue := testserver.CreatePlainIssue(t, rig.Handler, "TEST")
 
 	testserver.SubscribeEvents(t, rig.Dial(t, apitest.WithBearer("agent-token")), "cold", nil)
@@ -331,7 +330,7 @@ func TestTheEventFeedDoesNotResendAnEventAtOrBelowItsSince(t *testing.T) {
 		case got = <-arrived:
 			return true
 		default:
-			fake.stepOwn()
+			fake.StepOwn()
 			return false
 		}
 	})
@@ -499,7 +498,7 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -548,7 +547,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -620,13 +619,13 @@ func TestAnEventsSubscriptionWhoseReadFailsEndsAsBehind(t *testing.T) {
 	records := &logtest.Recorder{}
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Logger: slog.New(records)})
 	testwait.Returns(t, "every connection of the server's pool to come back, so the pool closes", database.Pool.Close)
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
 	stream := testserver.NewGatedStream()
 	close(stream.Gate)
-	retry := fake.Now().Add(core.EventRelayRetryForTest)
+	retry := fake.Now().Add(events.EventRelayRetry)
 	running := api.ServerStartEventsSubscriptionForTest(served, ctx, stream, "feed", nil)
 	stopOnCleanup(t, "events", running)
 	fake.AwaitArmedAt(t, "the failed subscription's retry", retry)
@@ -658,7 +657,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	hold := newCatchUpHold(t)
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: hold})
 	issue := testserver.CreatePlainIssue(t, handler, "TEST")
-	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(core.AsServerForTest(t.Context())))
+	ctx, err := poolguard.ForConcurrentRead(poolguard.WithTransactionTracking(t.Context()))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -787,10 +786,7 @@ func TestAnEventsViewNamesOnlyItsKindAndItsSinceIsAnEventID(t *testing.T) {
 		t.Fatalf("after every refused events view: the socket ended (%v)", client.Err)
 	}
 	relay := (*api.ServerEventRelayForTest(rig.Served))
-	core.EventStreamRelayMuForTest(relay).Lock()
-	starting := core.EventStreamRelayStartingForTest(relay) != nil
-	core.EventStreamRelayMuForTest(relay).Unlock()
-	if starting {
+	if relay.StateForTest().Starting {
 		t.Fatal("the relay is starting a generation after every events view was refused")
 	}
 	if subscribers := testserver.RelaySubscribers(relay); subscribers != 0 {
@@ -847,7 +843,7 @@ func TestAnEventFrameCarriesTheEventsOwnBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the event: %v", err)
 	}
-	frame := api.LiveEventFrameForTest("events-1", core.RelayedEventForTest{Event: event, Encoded: encoded})
+	frame := api.LiveEventFrameForTest("events-1", events.RelayedEvent{Event: event, Encoded: encoded})
 	if frame.Type != "event" || frame.Sub != "events-1" || frame.ID != "42" {
 		t.Fatalf("frame = %+v, want events-1's event 42", frame)
 	}

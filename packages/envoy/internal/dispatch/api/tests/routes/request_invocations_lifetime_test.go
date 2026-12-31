@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -178,7 +177,7 @@ func TestInvocationExpiryLeavesItsOwedDeliveryRecoverable(t *testing.T) {
 		t.Fatal(err)
 	}
 	api.MaintenancePassForTest(t.Context(), database.Pool)
-	if err := api.ServerSettleOwedDeliveriesForTest(served, store.WithSystemWork(t.Context())); err != nil {
+	if err := api.ServerSettleOwedDeliveriesForTest(served, t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, EnvoyURL: listener.URL, Relay: true})

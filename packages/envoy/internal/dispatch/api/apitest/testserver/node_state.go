@@ -12,12 +12,12 @@ import (
 )
 
 func (r ReasoningRig) WriteState(address, state string) api.NodeStateWrittenForTest {
-	r.T.Helper()
-	response := apitest.WriteStateAs(r.T, r.Handler, r.Issue, address, state, "alice")
+	r.t.Helper()
+	response := apitest.WriteStateAs(r.t, r.Handler, r.Issue, address, state, "alice")
 	if response.Code != http.StatusOK {
-		r.T.Fatalf("write %s on %s as alice: status=%d body=%s", state, address, response.Code, response.Body.String())
+		r.t.Fatalf("write %s on %s as alice: status=%d body=%s", state, address, response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[api.NodeStateWrittenForTest](r.T, response)
+	return apitest.DecodeBody[api.NodeStateWrittenForTest](r.t, response)
 }
 
 func ProposedRefs(read api.IssueProposedForTest) []string {

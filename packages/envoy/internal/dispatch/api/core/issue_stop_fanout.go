@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // A stop of an issue reaches its open descendants at every depth, across projects (R36). Each
@@ -59,17 +58,6 @@ var stopFanoutWalkStatement = `
 	)
 	select key from reached where is_open order by key`
 
-// stopNotice is the payload of a stop notification. BySeq is not set here: the event insert fills
-// it from the stopped issue's row inside the same statement batch, after the stopping event has
-// moved that row's sequence (events.stopSourceSeqPayload).
-type stopNotice struct {
-	By    string `json:"by"`
-	Cause string `json:"cause"`
-	BySeq int64  `json:"by_seq"`
-}
-
-func (n stopNotice) StopSourceIssue() string { return n.By }
-
 // stopCauseOf names the stop a write makes of its issue, if it makes one: a status move into the
 // backlog, a close as cancelled, or a removal of the legion label from a labelled issue. A write
 // that does none of those stops nothing and notifies nobody.
@@ -92,42 +80,34 @@ func isBacklogStatus(status string) bool {
 // stopFanoutRecipients reads the keys in the same order before and after locking
 // so the patch can compare the lists directly.
 func StopFanoutRecipients(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	var recipients []string
-	if err := store.AsOwnerIn(ctx, tx, store.OwnerWalksIssueTree, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, stopFanoutWalkStatement, key)
-		if err != nil {
-			return err
-		}
-		recipients, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		return err
-	}); err != nil {
+	rows, err := tx.Query(ctx, stopFanoutWalkStatement, key)
+	if err != nil {
+		return nil, fmt.Errorf("walk the open descendants of %s: %w", key, err)
+	}
+	recipients, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return nil, fmt.Errorf("walk the open descendants of %s: %w", key, err)
 	}
 	return recipients, nil
 }
 
 // queueDescendantStops uses the stopping event's ledger so the notices commit
-// with the stop or roll back with it. It returns the notices on the descendants the caller sees.
+// with the stop or roll back with it.
 func (s *Server) queueDescendantStops(
-	ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, actor model.Actor, stopped, cause string, recipients []string,
+	ledger *docs.Ledger, actor model.Actor, stopped, cause string, recipients []string,
 ) ([]*model.Event, error) {
 	if !contracts.IsDispatchStopCause(cause) {
 		return nil, fmt.Errorf("queue the stop of %s: unknown cause %q", stopped, cause)
 	}
-	seen, err := SeenIssues(ctx, tx, recipients)
-	if err != nil {
-		return nil, err
-	}
 	queued := make([]*model.Event, 0, len(recipients))
 	for _, recipient := range recipients {
-		event, err := s.queueOwnerEvent(ledger, IssueOwner(recipient).Event(contracts.DispatchIssueStopped, actor,
-			stopNotice{By: stopped, Cause: cause}))
+		event, err := s.QueueEvent(ledger, model.IssueStopped.New(
+			IssueOwner(recipient).Event("", actor, nil), actor, model.IssueStoppedEventPayload{By: stopped, Cause: cause},
+		))
 		if err != nil {
 			return nil, fmt.Errorf("queue the stop of %s on %s: %w", stopped, recipient, err)
 		}
-		if seen[recipient] {
-			queued = append(queued, event)
-		}
+		queued = append(queued, event)
 	}
 	return queued, nil
 }

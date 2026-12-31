@@ -160,7 +160,7 @@ func TestTheQueueDrainWaitsForTheSearchItemsLockAndWritesTheNewerRead(t *testing
 	})
 	holder := holdTheSearchItemsLock(t, database)
 
-	drain, drainPID := testserver.OneConnectionStore(t, core.Deps{System: database})
+	drain, drainPID := testserver.OneConnectionStore(t, core.Deps{Store: database})
 	type drained struct {
 		taken int
 		err   error
@@ -194,7 +194,7 @@ func TestTheQueueDrainWaitsForTheSearchItemsLockAndWritesTheNewerRead(t *testing
 // and that drain waits for the search items lock whoever holds it, so the search reads every write
 // committed before its drain took the lock, as the live tables hold it then. The test's
 // transaction holds the lock. A keyword search for a word no item holds yet, sent through a handler
-// whose system pool has one connection, queues behind that transaction rather than answer. While it waits, an edit
+// of one connection, queues behind that transaction rather than answer. While it waits, an edit
 // gives a comment that word; once the test commits, the search answers 200 and finds the comment
 // by it.
 //
@@ -210,12 +210,7 @@ func TestASearchWaitsForTheSearchItemsLockAndFindsTheNewerRead(t *testing.T) {
 	comment := w.searchAtCutWorld.Comment(t, "The comment the search waits to read.")
 	holder := holdTheSearchItemsLock(t, w.database)
 
-	deps := (*api.ServerDepsForTest(w.served))
-	var pid uint32
-	deps.System, pid = testserver.OneConnectionStore(t, deps)
-	deps.Notices = nil
-	handler := http.NewServeMux()
-	testcleanup.Add(t, api.Register(handler, t.Context(), deps).Wait)
+	handler, pid := testserver.OneConnectionHandler(t, (*api.ServerDepsForTest(w.served)))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() { answered <- apitest.SearchRequestOn(t, handler, "/api/v1/search", w.query("platypus", "true")) }()
 	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {

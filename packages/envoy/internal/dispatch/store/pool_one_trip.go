@@ -18,13 +18,13 @@ import (
 // statement of a batch whose callback fails.
 func (p *Pool) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := p.guard(ctx); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if err := refuseOneTripOptions(batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if err := refuseBareBatch(batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return p.conn.SendBatchInOneTrip(ctx, batch)
 }
@@ -41,14 +41,14 @@ func (c baseConn) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.
 // saw.
 func (p *Pool) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if err := refuseOneTripOptions(batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return p.conn.SendTxBatchInOneTrip(ctx, tx, batch)
 }
 
 func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	if _, ok := tx.(*classedTx); !ok {
-		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
+		return pgx.FailedBatchResults(batch, fmt.Errorf("store: a %T sends no one-trip batch", tx))
 	}
 	results, prepared := keepOwnErrors(batch)
 	results.BatchResults = tx.SendBatch(ctx, prepared)
@@ -61,15 +61,15 @@ func (c baseConn) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pg
 func (c baseConn) SendTxBatchUnnamed(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
 	opened, ok := tx.(*classedTx)
 	if !ok {
-		return errBatchResults{err: fmt.Errorf("store: a %T sends no one-trip batch", tx)}
+		return pgx.FailedBatchResults(batch, fmt.Errorf("store: a %T sends no one-trip batch", tx))
 	}
 	recorded, sent, err := opened.recordBatch(ctx, batch, true)
 	if err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	defer sent()
 	if err := opened.inner.SendBatch(ctx, &pgx.Batch{}).Close(); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	if recorded.Len() == 0 {
 		return &unnamedResults{}

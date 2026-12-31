@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,7 +38,7 @@ func TestAThreadReadItsReaderLeavesGivesItsConnectionBack(t *testing.T) {
 	}
 
 	var backend uint32
-	if err := api.ServerDepsForTest(served).Store.Pool.QueryRow(store.WithViewer(t.Context(), store.Viewer{Open: true}), `select pg_backend_pid()`).Scan(&backend); err != nil {
+	if err := single.Pool.QueryRow(t.Context(), `select pg_backend_pid()`).Scan(&backend); err != nil {
 		t.Fatalf("read the one connection's backend: %v", err)
 	}
 	holder, err := database.Pool.Begin(t.Context())
@@ -68,7 +67,7 @@ func TestAThreadReadItsReaderLeavesGivesItsConnectionBack(t *testing.T) {
 	leave()
 	testwait.Receive(t, "the reader to leave", left)
 	testwait.Until(t, "the server's one connection to come back from the read whose reader left", func() (int32, bool) {
-		acquired := api.ServerDepsForTest(served).Store.Pool.Stat().AcquiredConns()
+		acquired := single.Pool.Stat().AcquiredConns()
 		return acquired, acquired == 0
 	})
 	if err := holder.Rollback(t.Context()); err != nil {

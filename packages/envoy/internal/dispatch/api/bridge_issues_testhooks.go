@@ -51,8 +51,6 @@ const IssueAskRepairTimeoutForTest = issueAskRepairTimeout
 
 func IssueBlockActorsForTest(v *issueBlock) core.ActorDecodeCache { return v.actors }
 
-type IssueBlockerEvidenceForTest = issueBlockerEvidence
-
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
 var IssueBlocksStatementForTest = issueBlocksStatement
@@ -60,6 +58,8 @@ var IssueBlocksStatementForTest = issueBlocksStatement
 var IssueChildrenStatementAtCutForTest = issueChildrenStatementAtCut
 
 var IssueChildrenStatementForTest = issueChildrenStatement
+
+type IssueCollaboratorsForTest = issueCollaborators
 
 const IssueCommentCountStatementForTest = issueCommentCountStatement
 
@@ -75,12 +75,6 @@ var IssueFactsQueryForTest = issueFactsQuery
 
 const IssueGatedStepsStatementForTest = issueGatedStepsStatement
 
-type IssueKeySightForTest = issueKeySight
-
-var IssueKeySightHideForTest = issueKeySight.hide
-
-const IssueKeysSeenQueryForTest = issueKeysSeenQuery
-
 const IssueListFiltersForTest = issueListFilters
 
 const IssueListFiltersParametersForTest = issueListFiltersParameters
@@ -88,6 +82,12 @@ const IssueListFiltersParametersForTest = issueListFiltersParameters
 const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
+
+var IssueListReadBeginForTest = (*issueListRead).begin
+
+var IssueListReadReleaseForTest = (*issueListRead).release
+
+var IssueListReadSendForTest = (*issueListRead).send
 
 const IssueListRowColumnsForTest = issueListRowColumns
 
@@ -161,8 +161,6 @@ func IssueStreamReaderForTest(v *issueStream) *issueBlock { return v.reader }
 
 var IssueSummaryJoinsForTest = issueSummaryJoins
 
-var IssueSummaryReadForTest = issueSummaryRead
-
 type IssueTreeQueryForTest = issueTreeQuery
 
 var LayoutIssueMapForTest = layoutIssueMap
@@ -173,13 +171,17 @@ type LensReadKindForTest = lensReadKind
 
 type ListUsersResponseForTest = listUsersResponse
 
+const ListingChainAtCutForTest = listingChainAtCut
+
+func ListingReadsAdvancesTermsForTest(v *listingReads) string { return v.advancesTerms }
+
 var ListingReadsAtCutForTest = listingReadsAtCut
 
 func ListingReadsFilterTermsForTest(v *listingReads) string { return v.filterTerms }
 
-func ListingReadsValuesForTest(v *listingReads) core.ListingValues { return v.values }
+func ListingReadsValueTermsForTest(v *listingReads) string { return v.valueTerms }
 
-func ListingReadsWalkForTest(v *listingReads) *string { return &v.walk }
+func ListingReadsValuesForTest(v *listingReads) core.ListingValues { return v.values }
 
 func ListingTextCountForTest(v *listingText) string { return v.count }
 
@@ -210,10 +212,6 @@ func ListingTextsPagedAtCutForTest(v *listingTexts) string { return v.pagedAtCut
 func ListingTextsRoutedForTest(v *listingTexts) *listingTextPair { return &v.routed }
 
 var ListingTextsV1ForTest = listingTextsV1
-
-var ListingTextsV1LimitedForTest = listingTextsV1Limited
-
-var LoadProjectDeliveryRankForTest = loadProjectDeliveryRank
 
 var LoadTreeIssuesForTest = loadTreeIssues
 
@@ -289,8 +287,6 @@ func PriorityListingTextsKeysForTest(v *priorityListingTexts) string { return v.
 
 var PriorityListingsForTest = priorityListings
 
-var PriorityListingsLimitedForTest = priorityListingsLimited
-
 const PriorityNewestEventTermForTest = priorityNewestEventTerm
 
 const PriorityNoneWrittenForTest = priorityNoneWritten
@@ -319,6 +315,8 @@ var PriorityReadSelectForTest = priorityReadSelect
 
 var PrioritySummaryQueryForTest = prioritySummaryQuery
 
+type ProjectControllerRecordForTest = projectControllerRecord
+
 var ProjectListQueryForTest = projectListQuery
 
 type PutNewIssueSettingsInputForTest = putNewIssueSettingsInput
@@ -343,8 +341,6 @@ func ReplayRecoveredForTest[T core.RecoveryPoint](
 
 var RunParentStatusRepairAtBootForTest = runParentStatusRepairAtBoot
 
-var ServerConversationWriteAdmittedForTest = (*server).conversationWriteAdmitted
-
 var ServerAskUsesForTest = (*server).AskUses
 
 var ServerConfiguredNewIssueForTest = (*server).configuredNewIssue
@@ -361,13 +357,7 @@ func ServerGetNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter,
 	return v.getNewIssueSettings
 }
 
-var ServerInContinuationSnapshotForTest = (*server).InContinuationSnapshot
-
 var ServerInPlainReadSnapshotForTest = (*server).InPlainReadSnapshot
-
-var ServerInReadSnapshotForTest = (*server).InReadSnapshot
-
-var ServerIssueChildBranchForTest = (*server).issueChildBranch
 
 func ServerIssueStreamBeforeFetchForTest(v *server) *func(ctx context.Context, fetch int, tx pgx.Tx) error {
 	return &v.IssueStreamBeforeFetch
@@ -389,14 +379,9 @@ var ServerLoadIssueForTest = (*server).LoadIssue
 
 var ServerLoadIssueWithProgressForTest = (*server).LoadIssueWithProgress
 
-var ServerOpenIssueListReadForTest = (*server).openIssueListRead
-
-var ServerOwnerIssueReadForTest = (*server).OwnerIssueRead
-
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.PriorityPageOff }
 
 var ServerPublishPendingRankOrderForTest = (*server).publishPendingRankOrder
-var ServerProjectStatusChangeKeysForTest = (*server).projectStatusChangeKeys
 
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
 	return v.putNewIssueSettings
@@ -411,8 +396,6 @@ var ServerReadIssuePageByKeysForTest = (*server).readIssuePageByKeys
 var ServerReadIssuePageForTest = (*server).readIssuePage
 
 var ServerReadRouteRosterForTest = (*server).ReadRouteRoster
-
-var ServerReadVerifiedCloseChecksForTest = (*server).ReadVerifiedCloseChecks
 
 var ServerRepairIssueAsksOnTickForTest = (*server).repairIssueAsksOnTick
 
@@ -429,6 +412,8 @@ var ServerScanIssueSummariesForTest = (*server).scanIssueSummaries
 var ServerShapeComponentsReasonsForTest = (*server).shapeComponentsReasons
 
 var ServerSinceHorizonForTest = (*server).SinceHorizon
+
+var ServerTakeIssueListReadForTest = (*server).takeIssueListRead
 
 var ServerWriteIssueForTest = (*server).WriteIssue
 
@@ -447,15 +432,9 @@ func StatusChangeRunResumedForTest(v *statusChangeRun) *core.StatusChangeRecover
 
 type StoredVersionAnswerForTest = storedVersionAnswer
 
-const TestEventArtifactRemovedForTest = testEventArtifactRemoved
-
 var TreeCursorEncodeForTest = treeCursor.encode
 
 type TreeCursorForTest = treeCursor
-
-var WorkflowChangesStatementForTest = workflowChangesStatement
-
-var WorkflowRecordVisibilitySQLForTest = workflowRecordVisibilitySQL
 
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON
 

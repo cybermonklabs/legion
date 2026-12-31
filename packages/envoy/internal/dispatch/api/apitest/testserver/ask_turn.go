@@ -29,7 +29,7 @@ func OpenTurnAsk(t *testing.T, handler http.Handler, issueKey, question string) 
 
 func OneConnectionHandler(t *testing.T, deps core.Deps) (http.Handler, uint32) {
 	t.Helper()
-	_, handler, pid := OneConnectionServerOn(t, deps, deps.System.Pool.Config())
+	_, handler, pid := OneConnectionServerOn(t, deps, deps.Store.Pool.Config())
 	return handler, pid
 }
 

@@ -112,7 +112,7 @@ func readWorkflowApprovalDocuments(ctx context.Context, tx pgx.Tx, ids []string)
 		and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 	args := []any{ids}
 	if core.ViewerHidesRows(ctx) {
-		viewer := core.ViewerFrom(ctx)
+		viewer, _ := core.ViewerFrom(ctx)
 		query += ` and ` + access.DocumentClause("artifacts", "$2")
 		args = append(args, access.VisibilityArgument(viewer))
 	}

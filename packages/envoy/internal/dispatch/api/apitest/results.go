@@ -43,20 +43,6 @@ const AfterMergeAndDefaultChecks = ":::check{#k4 when=\"after_merge\"}\n" +
 	"The trunk answers at the merged commit.\n" +
 	":::\n"
 
-const SiblingChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
-	"The server records a result against a check.\n" +
-	":::\n\n" +
-	":::check{#k3 surface=\"cli\" run=\"go test ./...\"}\n" +
-	"A sibling check nobody reworded.\n" +
-	":::\n"
-
-const SiblingChecksReworded = ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\n" +
-	"The server records a result against a check, named by its block id.\n" +
-	":::\n\n" +
-	":::check{#k3 surface=\"cli\" run=\"go test ./...\"}\n" +
-	"A sibling check nobody reworded.\n" +
-	":::\n"
-
 const (
 	HeadCommit        = "1111111111111111111111111111111111111111"
 	NewHeadCommit     = "2222222222222222222222222222222222222222"

@@ -3,9 +3,11 @@
 package api
 
 import (
+	"context"
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // What the tests of access alone borrow of this package's private parts. Each goes when the code it
@@ -13,9 +15,11 @@ import (
 
 const AnswerEndedQueryForTest = answerEndedQuery
 
-const AuthSecondsMetricForTest = authSecondsMetric
+func CheckStatesSettlerRunFuncForTest(v *checkStatesSettler) func(ctx context.Context, wake <-chan struct{}) {
+	return v.run
+}
 
-var CheckStatesSettlerRunForTest = (*checkStatesSettler).run
+type DefineInputForTest = defineInput
 
 var DeploysOnlyRefusalForTest = deploysOnlyRefusal
 
@@ -25,9 +29,9 @@ type DocumentSocketReaderForTest = documentSocketReader
 
 type DocumentSocketReaderKeyForTest = documentSocketReaderKey
 
-const KeyedClaimTriesForTest = keyedClaimTries
+var FindWrittenNodeForTest = findWrittenNode
 
-const MaxTokenProjectsForTest = maxTokenProjects
+const KeyedClaimTriesForTest = keyedClaimTries
 
 const MeInboxChunkEntriesForTest = meInboxChunkEntries
 
@@ -47,8 +51,6 @@ func PremortemCheckNodeOfForTest(v premortemCheck) model.GraphNode { return v.no
 
 var PremortemChecksForTest = premortemChecks
 
-type ProjectV2ForTest = projectV2
-
 var RefuseRetractionOfUncoveredCheckForTest = refuseRetractionOfUncoveredCheck
 
 var RefuseUncoveredCheckForTest = refuseUncoveredCheck
@@ -57,12 +59,12 @@ var RegisterAuthSecondsForTest = registerAuthSeconds
 
 var RouteFactsOfForTest = routeFactsOf
 
-var ServerAgentOpenAskCountsForTest = (*server).agentOpenAskCounts
-
-func ServerBetweenPersonPageReadsForTest(v *server) *func() { return &v.BetweenPersonPageReads }
+func ServerAuthSecondsForTest(v *server) **metrics.Histogram { return &v.AuthSeconds }
+func ServerBetweenPersonPageReadsForTest(v *server) *func()  { return &v.BetweenPersonPageReads }
 
 var ServerChangeIssueStatusForTest = (*server).changeIssueStatus
 
+var ServerDefineSubjectForTest = (*server).defineSubject
 var ServerDocumentSocketStillReadsRoomForTest = (*server).documentSocketStillReadsRoom
 
 var ServerHiddenDocumentAnswerForTest = (*server).hiddenDocumentAnswer
@@ -79,21 +81,17 @@ func ServerLiveChecksAwaitingUpgradeForTest(v *server) *atomic.Int64 {
 	return &v.LiveChecksAwaitingUpgrade
 }
 
-var ServerRefuseLimitedTokenForTest = (*server).RefuseLimitedToken
-
 func ServerSearchLogKeyForTest(v *server) []byte { return v.SearchLogKey }
 
-var ServerSignInLoginForTest = (*server).SignInLogin
+var ServerRecheckBrokerWriterForTest = (*server).recheckBrokerWriter
 
-var ServerTimeAuthForTest = (*server).timeAuth
+var ServerSignInLoginForTest = (*server).SignInLogin
 
 var ServerWhileCallerResolvesForTest = (*server).whileCallerResolves
 
 var ServerWriteMeInboxForTest = (*server).writeMeInbox
 
 var ServerWriteMemberOwnsForTest = (*server).writeMemberOwns
-
-var ServerWriteRecipientsForTest = (*server).WriteRecipients
 
 type SessionMoveAnswerForTest = sessionMoveAnswer
 

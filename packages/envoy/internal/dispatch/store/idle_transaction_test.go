@@ -39,10 +39,6 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(registry.Close)
-	requests, err := OpenRequestPoolAsOwnerForTest(ctx, database.Pool)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, end := range []struct {
 		name string
 		pool interface {
@@ -56,7 +52,6 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 		{"rooms", rooms, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"outbox", outbox, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"registry", registry, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
-		{"requests", requests, sitIdle, pgerrcode.IdleInTransactionSessionTimeout, true},
 		{"shared, ended by an operator", database.Pool, func(t *testing.T, _ pgx.Tx, pid uint32) {
 			t.Helper()
 			if _, err := watcher.Pool.Exec(ctx, `select pg_terminate_backend($1)`, int64(pid)); err != nil {
@@ -64,7 +59,7 @@ func TestAStoreReportsEachSessionEndedForSittingIdle(t *testing.T) {
 			}
 		}, pgerrcode.AdminShutdown, false},
 	} {
-		tx, err := end.pool.Begin(WithViewer(ctx, Viewer{}))
+		tx, err := end.pool.Begin(ctx)
 		if err != nil {
 			t.Fatalf("%s: begin: %v", end.name, err)
 		}

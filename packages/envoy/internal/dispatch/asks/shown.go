@@ -1,6 +1,7 @@
 package asks
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,11 +48,6 @@ type Settings struct {
 	// the read of whom they may see. What it returns says so of a person that an ask waits on, once
 	// the batch has closed. For any other request it returns nil.
 	QueueNamed func(ctx context.Context, b *pgx.Batch, ids []string) func(askID, person string) bool
-	// HidesRows says that the request's reader may not see every issue, so that the database shows no
-	// row of an issue that is hidden from them.
-	HidesRows func(ctx context.Context) bool
-	// InSnapshot gives a request of caller that reads in a snapshot what caller may see there.
-	InSnapshot func(ctx context.Context, tx store.Tx, caller model.Actor) (context.Context, model.Viewer, error)
 }
 
 // NewReads returns the reads of a server's pool.
@@ -71,15 +67,9 @@ func (r *Reads) InRead(tx store.Tx) *Reads {
 	}}
 }
 
-// Snapshot runs read over one snapshot of the database, with what caller may see there.
-func (r *Reads) Snapshot(ctx context.Context, caller model.Actor, read func(ctx context.Context, tx store.Tx, viewer model.Viewer) error) error {
-	return r.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		inside, viewer, err := r.InSnapshot(ctx, tx, caller)
-		if err != nil {
-			return err
-		}
-		return read(inside, tx, viewer)
-	})
+// Snapshot runs read over one snapshot of the database, which its first statement takes.
+func (r *Reads) Snapshot(ctx context.Context, read func(tx store.Tx) error) error {
+	return r.pool.InSnapshot(ctx, read)
 }
 
 // SnapshotTime is the statement that QueueSnapshotTime queues.
@@ -143,6 +133,9 @@ type Answer struct {
 	// Total counts the asks of a case that takes a Page, over all its pages, and OnHuman and OnAgent
 	// the open ones of Across by whose turn it is.
 	Total, OnHuman, OnAgent int
+	// Viewer is the access that Across or Waiting chose the asks by. It is nil where there are none,
+	// and for the other cases.
+	Viewer *model.Viewer
 	// Undecoded are the asks that OpenQuestions leaves out, since a stored value of each cannot be
 	// read. Every other case fails on such an ask.
 	Undecoded []*UndecodableError
@@ -480,7 +473,7 @@ var (
 )
 
 func (s *statement) list(reader Reader, c Case, atCut bool) string {
-	priority, snoozed, scope := `null::int, null::text`, `null::timestamptz`, `null::text`
+	priority, snoozed, scope, viewer := `null::int, null::text`, `null::timestamptz`, `null::text`, cmp.Or(s.viewer, `null::jsonb`)
 	if s.resolved {
 		priority = refs.IssuePriorityColumns
 	}
@@ -494,7 +487,7 @@ func (s *statement) list(reader Reader, c Case, atCut bool) string {
 	if c.page != nil {
 		s.pick(c.page)
 	}
-	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope +
+	return s.with + wholeSelect + priority + `, ` + snoozed + `, ` + scopeDocument + `, ` + scope + `, ` + viewer +
 		s.from(slices.Clone(wholeColumns)) + scopeJoin + s.joins + s.filter() + `
 	order by ` + s.order
 }
@@ -576,19 +569,24 @@ func (r *Reads) Queue(ctx context.Context, b *pgx.Batch, reader Reader, c Case) 
 	}
 	_, atCut := asof.CutFrom(ctx)
 	statement := s.list(reader, c, atCut)
-	if s.resolved && r.HidesRows(ctx) {
-		statement = refs.ReadPastHiddenParents(statement)
-	}
 	b.Queue(statement, s.args...).Query(func(found pgx.Rows) error {
 		for found.Next() {
 			var holder, scope *string
-			shown, err := ScanShown(found, &holder, &scope)
+			var viewer []byte
+			shown, err := ScanShown(found, &holder, &scope, &viewer)
 			if undecodable, ok := errors.AsType[*UndecodableError](err); ok && c.lenient {
 				answer.Undecoded = append(answer.Undecoded, undecodable)
 				continue
 			}
 			if err != nil {
 				return err
+			}
+			if viewer != nil && answer.Viewer == nil {
+				chosenBy, err := access.ArgumentViewer(viewer)
+				if err != nil {
+					return err
+				}
+				answer.Viewer = &chosenBy
 			}
 			if s.open && shown.State != rows.StateOpen || atCut && c.waits && shown.WaitingOnPerson == "" {
 				continue

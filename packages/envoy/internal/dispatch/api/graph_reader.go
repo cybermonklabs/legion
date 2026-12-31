@@ -16,7 +16,9 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return r, false
 	}
+	stop := core.AuthTimeOf(r.Context()).Span()
 	project, _, err := resolve(asof.WithoutCut(r.Context()), s.Deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return r, false
@@ -37,17 +39,8 @@ func (s *server) readsDocumentProjectOf(w http.ResponseWriter, r *http.Request, 
 	return r, true
 }
 
-func (s *server) viewRequest(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if caller, _, admitted := core.AdmittedCallerOf(r); admitted && caller.Credential != nil {
-			r = core.RequestWithViewer(r, caller)
-		}
-		next(w, r)
-	}
-}
-
 func boundReader(ctx context.Context, caller model.Actor, viewer model.Viewer) model.Actor {
-	if held, resolved := core.ResolvedViewer(ctx, true); resolved {
+	if held, carried := core.ViewerFrom(ctx); carried {
 		viewer = held
 	}
 	caller.Viewer = &viewer

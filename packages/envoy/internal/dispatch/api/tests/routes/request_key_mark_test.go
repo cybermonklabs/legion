@@ -205,7 +205,7 @@ func TestTheAdmissionOfAConditionalEditMarksNoKey(t *testing.T) {
 	const document = "7f3b1c5e-0a2d-4c69-9e47-5d8b6a1f2c30"
 	var rig *testserver.KeyedRig
 	rig = testserver.NewKeyedRig(t, func(run int32, w http.ResponseWriter, r *http.Request) {
-		release, err := api.ServerDepsForTest(rig.Server).Docs.AcquireConditionalEdit(r.Context(), document)
+		_, release, err := api.ServerDepsForTest(rig.Server).Docs.LoadBeforeLock(r.Context(), document, true)
 		if err != nil {
 			t.Errorf("admit a conditional edit: %v", err)
 			return

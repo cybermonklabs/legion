@@ -57,6 +57,10 @@ func lockExternalIssueCreation(ctx context.Context, tx pgx.Tx, reference string)
 }
 
 func (s *Server) answerExistingExternalCreate(w http.ResponseWriter, r *http.Request, input CreateIssueInput, external issueCreationExternal, existingKey string, actor model.Actor) {
+	if err := externalProjectRefusal(r.Context(), s.Deps.Store.Pool, input.External, existingKey, input.Project); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var opening *model.OpeningGitHubReference
 	if repository, number, explicitPull := external.opening(); repository != "" {
 		var err error
@@ -74,8 +78,7 @@ func (s *Server) answerExternalCreateRace(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repository, number, _ := strings.Cut(external.reference, "#")
-	existingKey, err := externalIssueForImport(r.Context(), s.Deps.Store.Pool, input.External, input.Project, repository, number)
+	existingKey, err := s.ResolveIssueRef(r.Context(), external.reference)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
