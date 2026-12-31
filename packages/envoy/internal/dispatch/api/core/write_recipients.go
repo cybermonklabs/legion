@@ -579,7 +579,9 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 	return err
 }
 
-func (s *Server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
+// RefreshWriteRecipients is a kept answer whose top-level write_recipients holds whom its events reach now, in place of
+// whom they reached when it was kept; an answer without that member is answered as it is.
+func (s *Server) RefreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := TopLevelMember(body, "write_recipients")
 	if !found {
 		return body

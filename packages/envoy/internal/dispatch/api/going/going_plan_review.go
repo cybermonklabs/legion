@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -113,11 +114,62 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	case cut || told:
+		answer, err := keptReviewCut(body, plan)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		s.WriteRefreshed(w, r, http.StatusOK, body, plan)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		if _, err := w.Write(s.RefreshWriteRecipients(r.Context(), answer)); err != nil {
+			s.Log().Warn("dispatch: write a cut review of a run's plan", "error", err)
+		}
 		return false
 	}
 	return true
+}
+
+func keptReviewCut(stored []byte, plan goingplan.Plan) ([]byte, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &members); err != nil {
+		return nil, fmt.Errorf("decode a kept review: %w", err)
+	}
+	var rows []json.RawMessage
+	if err := json.Unmarshal(members["rows"], &rows); err != nil {
+		return nil, fmt.Errorf("decode the rows of a kept review: %w", err)
+	}
+	for i, row := range plan.Rows {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(rows[i], &fields); err != nil {
+			return nil, fmt.Errorf("decode a row of a kept review: %w", err)
+		}
+		fields["before"], fields["after"] = row.Before, row.After
+		delete(fields, "reason")
+		if row.Reason != "" {
+			fields["reason"], _ = json.Marshal(row.Reason)
+		}
+		cut, err := contracts.EncodeInStoredOrder(rows[i], fields)
+		if err != nil {
+			return nil, err
+		}
+		rows[i] = cut
+	}
+	var err error
+	if members["rows"], err = json.Marshal(rows); err != nil {
+		return nil, err
+	}
+	delete(members, "titles")
+	if len(plan.Titles) != 0 {
+		if members["titles"], err = json.Marshal(plan.Titles); err != nil {
+			return nil, err
+		}
+	}
+	answer, err := contracts.EncodeInStoredOrder(stored, members)
+	if err != nil {
+		return nil, err
+	}
+	return append(answer, stored[bytes.LastIndexByte(stored, '}')+1:]...), nil
 }
 
 func (s *Server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
