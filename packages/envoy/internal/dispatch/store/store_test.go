@@ -1307,11 +1307,12 @@ func applyAboveWith(t *testing.T, store *Store, migrations []pgmigrate.Migration
 	// The runner's own table (prepareVersionTable), bigint and identity columns included: a test
 	// that created the table as an integer would make the runner widen it, which is not what these
 	// tests are about.
-	if _, err := store.prepareVersionTable(ctx, migrations); err != nil {
+	recorded, err := store.prepareVersionTable(ctx, migrations)
+	if err != nil {
 		t.Fatalf("prepare schema migrations table: %v", err)
 	}
 	for _, migration := range migrations {
-		if migration.Version <= after {
+		if migration.Version <= after || recorded[migration.Version] {
 			continue
 		}
 		if migration.Version > maxVersion {
