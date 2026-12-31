@@ -1,6 +1,8 @@
 package codex
 
 import (
+	"errors"
+	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -9,6 +11,8 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/rows"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 type row struct {
@@ -66,9 +70,27 @@ func (c *Codex) Place(id string, sought agentrun.Sought) (agentrun.Place, error)
 }
 
 func (c *Codex) files(id string) ([]string, error) {
-	files, err := filepath.Glob(filepath.Join(c.settings.Home, "sessions", "*", "*", "*", "rollout-*-"+id+"*.jsonl"))
-	slices.Sort(files)
-	return files, err
+	paths := []string{filepath.Join(c.settings.Home, "sessions")}
+	for range []string{"year", "month", "day", "file"} {
+		var below []string
+		for _, path := range paths {
+			names, err := rolefile.ReadNames(path)
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range names {
+				below = append(below, filepath.Join(path, name))
+			}
+		}
+		paths = below
+	}
+	return slices.DeleteFunc(paths, func(path string) bool {
+		name := filepath.Base(path)
+		return !strings.HasPrefix(name, "rollout-") || !strings.Contains(name, "-"+id) || !strings.HasSuffix(name, ".jsonl")
+	}), nil
 }
 
 func (r row) isMessage() bool {

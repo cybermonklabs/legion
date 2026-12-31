@@ -100,7 +100,7 @@ func withTablesTriggersOff(t *testing.T, database *store.Store, tables []string,
 	}
 }
 
-func mustExec(t *testing.T, q querier, sql string, args ...any) {
+func mustExec(t testing.TB, q querier, sql string, args ...any) {
 	t.Helper()
 	if _, err := q.Exec(context.Background(), sql, args...); err != nil {
 		t.Fatalf("%s: %v", strings.TrimSpace(sql), err)
@@ -245,7 +245,7 @@ func cover(t *testing.T, deps Deps) {
 	}
 }
 
-func coverage(t *testing.T, database *store.Store, identity string) (items, current, lacking, failed int64, oldest *int64) {
+func coverage(t testing.TB, database *store.Store, identity string) (items, current, lacking, failed int64, oldest *int64) {
 	t.Helper()
 	report, err := Coverage(context.Background(), database, identity)
 	if err != nil {
@@ -602,7 +602,7 @@ func TestTheCoverageLoopRepairsAnIssueItSkippedOnceItsOwnerLockIsLetGo(t *testin
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, ctx, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	loop.start(t, ctx, withBeforeCoverageWait(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)}, closeOnceSettled(parked)))
 	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	loop.rest(t, "the scan loop to rest after the boot pass")
 	const want = "Old title\n\nWhat the skipped issue's spec says"
@@ -904,13 +904,12 @@ func TestCoverLeavesAnotherIdentitysRowsUntilTheEmbedderAnswers(t *testing.T) {
 	requireOneCanary("a pass while the deployment is missing")
 
 	reported := make(chan bool, 1)
-	running := deps
-	running.coverageParked = func(awaitingAnswer bool) {
+	running := withBeforeCoverageWait(t, deps, func(awaitingAnswer bool) {
 		select {
 		case reported <- awaitingAnswer:
 		default:
 		}
-	}
+	})
 	stop := runQueue(t, running)
 	if !testwait.Receive(t, "Run's coverage loop to park after its boot pass", reported) {
 		t.Fatal("Run's coverage loop settled with nothing owed while the deployment is missing: it took the failed canary for proof")
@@ -1042,7 +1041,7 @@ func TestTheIdentityRecheckDropsAVectorTheOldConfigurationCommitsAfterTheBootPas
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	loop.start(t, context.Background(), withBeforeCoverageWait(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)}, closeOnceSettled(parked)))
 	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	loop.rest(t, "the scan loop to rest once the boot pass's rows are embedded")
 	if one, two := modelOf(t, database, "ROLL-1"), modelOf(t, database, "ROLL-2"); one != configuredIdentity || two != configuredIdentity {
@@ -1064,7 +1063,7 @@ func TestTheIdentityRecheckDropsAVectorCommittedAfterAPassThatFoundNone(t *testi
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity), coverageParked: closeOnceSettled(parked)})
+	loop.start(t, context.Background(), withBeforeCoverageWait(t, Deps{Store: database, Embedder: newSyncEmbedder(configuredIdentity)}, closeOnceSettled(parked)))
 	testwait.Receive(t, "the coverage loop to park after its boot pass", parked)
 	loop.rest(t, "the scan loop to rest once the boot drain is done")
 	if model := modelOf(t, database, "CLEAN-1"); model != configuredIdentity {
@@ -1099,12 +1098,12 @@ func TestTheIdentityStepsRunOnceTheQueueFirstEmbeds(t *testing.T) {
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parks := make(chan coveragePark, 4)
-	loop.start(t, ctx, Deps{Store: database, Embedder: embedder, coverageParked: func(awaitingAnswer bool) {
+	loop.start(t, ctx, withBeforeCoverageWait(t, Deps{Store: database, Embedder: embedder}, func(awaitingAnswer bool) {
 		select {
 		case parks <- coveragePark{awaitingAnswer: awaitingAnswer, now: fake.Now()}:
 		default:
 		}
-	}})
+	}))
 
 	if park := testwait.Receive(t, "the coverage loop to park after its boot pass", parks); !park.awaitingAnswer {
 		t.Fatal("the coverage loop settled with nothing owed while the embedder does not answer: its boot pass did not skip the identity steps")

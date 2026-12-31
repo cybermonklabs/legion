@@ -14,7 +14,17 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).absolute().parents[2]
-STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
+# A step that runs a script of .github/scripts/ci-steps runs that script in place of a run: block.
+STEP_SCRIPT = re.compile(r"exec bash -e (\.github/scripts/ci-steps/[\w.-]+\.sh)")
+
+
+def step_script(run):
+    found = STEP_SCRIPT.fullmatch(run or "")
+    return (ROOT / found[1]).read_text() if found else run
+
+
+STEPS = {step.get("name"): step_script(step.get("run"))
+         for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
 COLD_STREAM = Path(__file__).with_name("testdata") / "bazel-cold-test-start.jsonl"
 COLD_LABEL = "//:check_ci_workflow_steps\n"
 HEAD = "a" * 40

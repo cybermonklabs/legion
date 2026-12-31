@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -16,7 +17,7 @@ func TestARetiredScanWaitDoesNotEndTheReadsWaitForItsNewestRecord(t *testing.T) 
 	t.Parallel()
 	_, kv := bucket(t, testnats.URL(t))
 	now := newClock()
-	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatch.WithStreamProbeInterval(0), kvwatch.WithNow(now.Now)}})
+	r := startHeldRead(t, kv, heldReadSetup{options: []kvwatch.Option{kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(now.Now)}})
 	if r.w.Following() {
 		t.Fatal("the read completed at its scan's end, before its watcher delivered the record stored after its create")
 	}

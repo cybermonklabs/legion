@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -67,7 +68,7 @@ func (r *runner) prompt(t *turn) {
 	session := r.session
 	if t.sent {
 		writer := legionacp.ActorLegion
-		if t.message != "" {
+		if t.message != "" && !strings.HasPrefix(t.message, refusalMessage("")) {
 			writer = ""
 		}
 		r.hub.Message(t.messageID(), writer, t.blocks)
