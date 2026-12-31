@@ -53,6 +53,9 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 		return unchanged
 	})
 	if err != nil {
+		if prior != nil {
+			return nil
+		}
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
 	if unchanged {
@@ -64,6 +67,9 @@ func (c *HTTPClient) requireDurableReportRoute(ctx context.Context) error {
 		} `json:"paths"`
 	}
 	if err := decodeResponse(http.MethodGet, path, payload, &catalogue); err != nil {
+		if prior != nil {
+			return nil
+		}
 		return fmt.Errorf("could not confirm Dispatch supports durable run reports: %v", err)
 	}
 	if catalogue.Paths[durableReportRoute].Put == nil {
