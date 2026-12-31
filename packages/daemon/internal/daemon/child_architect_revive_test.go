@@ -272,7 +272,7 @@ func testHistoricalChildArchitectRetry(t *testing.T, settleBeforeReopen bool) {
 		}
 	}
 
-	fillSlotsWithOtherTrees(rig)
+	others := fillSlotsWithOtherTrees(rig)
 	rig.apply("root-todo", rootMoved(rig, doorRoot, "root", "U", "todo"))
 	wantSlot(rig, doorRoot, false)
 	if root := readIssue(t, rig.pool, doorRoot); root.Lingers() || !root.MembersOwed {
@@ -298,6 +298,10 @@ func testHistoricalChildArchitectRetry(t *testing.T, settleBeforeReopen bool) {
 		return
 	}
 
+	closeRigRoot(rig, others[0], others[0], "W")
+	closeRigRoot(rig, others[1], others[1], "X")
+	wantSlot(rig, doorChild, true)
+
 	var endPending bool
 	if err := rig.pool.QueryRow(rig.ctx, `select exists (
 		select 1 from outbox where issue = $1 and kind = 'supervise'
@@ -313,8 +317,13 @@ func testHistoricalChildArchitectRetry(t *testing.T, settleBeforeReopen bool) {
 	if launches := launchesSince(rig.rt, failed.Token, called); len(launches) != 0 {
 		t.Fatalf("the retry launched %+v while the suspension was still queued, want no launch", launches)
 	}
-	if attempts := architectStartAttempts(rig); attempts != 1 {
-		t.Fatalf("the retry has %d attempts, want one attempt held by the pending suspension", attempts)
+	var attempts int
+	if err := rig.pool.QueryRow(rig.ctx, `select attempts from outbox where id = $1`, retry.row.ID).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("the queued retry after delivery has %d attempts (%v), want one attempt held by the pending suspension", attempts, err)
+	}
+	if got := machine.Claim(); got.State != supervise.StateFailed || got.Generation != failed.Generation || got.LastStartRow != failed.LastStartRow {
+		t.Fatalf("the architect while its suspension is queued = %s at launch %d, start row %d, want failed at launch %d with start row %d",
+			got.State, got.Generation, got.LastStartRow, failed.Generation, failed.LastStartRow)
 	}
 	drainChildArchitectRetry(rig, clock, clock.Now().Add(time.Minute))
 	wantChildArchitectResume(rig, failed, called)
