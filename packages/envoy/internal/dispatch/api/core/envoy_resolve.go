@@ -16,7 +16,8 @@ func ResolveThenLock[R, T any](
 	stale error,
 ) (T, error) {
 	var zero T
-	for range ResolutionAttempts {
+	for round := range ResolutionAttempts {
+		ctx := context.WithValue(ctx, resolutionRoundKey{}, round)
 		resolved, err := resolve(ctx)
 		if err != nil {
 			return zero, err
