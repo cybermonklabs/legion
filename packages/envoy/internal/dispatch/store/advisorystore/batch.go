@@ -220,7 +220,7 @@ func (p *sentPart) callback(fn func(pgx.BatchResults) error) func(pgx.BatchResul
 			_, err := results.Exec()
 			return err
 		}
-		p.fail(fn(results))
+		p.fail(fn(watchedResults{results, p}))
 		return nil
 	}
 }
