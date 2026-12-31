@@ -526,4 +526,29 @@ func TestARefusalAndAWritesAnswerNameAHiddenAgentWithoutItsOrigin(t *testing.T) 
 			"/api/v1/comments/"+rig.comments[agentOfBoth]+"/"+state.write, map[string]any{}, apitest.UnlistedPerson),
 			http.StatusOK, "", "author", agentOfBoth, state.hidden)
 	}
+	for _, caller := range []struct {
+		name, token string
+		hidden      bool
+	}{
+		{"by an outsider's agent", rig.NamingTokenOf(apitest.UnlistedPerson), true},
+		{"by a member's agent", rig.NamingTokenOf(apitest.ListedPerson), false},
+	} {
+		issue, comment := "/api/v1/issues/"+rig.issue, "/api/v1/comments/"+rig.comments[agentOfBoth]
+		for _, request := range []struct {
+			name, method, path      string
+			body                    map[string]any
+			status                  int
+			holder, member, session string
+		}{
+			{"a read of the comment", http.MethodGet, comment, nil, http.StatusOK, "comment", "author", agentOfBoth},
+			{"a resolve of the comment", http.MethodPost, comment + "/resolve", map[string]any{}, http.StatusOK, "", "author", agentOfBoth},
+			{"a reopen of the comment", http.MethodPost, comment + "/reopen", map[string]any{}, http.StatusOK, "", "author", agentOfBoth},
+			{"a refused claim", http.MethodPost, issue + "/claim", map[string]any{}, http.StatusConflict, "claim", "actor", agentNamingPrivate},
+			{"a read of the issue", http.MethodGet, issue, nil, http.StatusOK, "claim", "actor", agentNamingPrivate},
+			{"a new title", http.MethodPatch, issue, map[string]any{"title": "Rebuild the quay " + caller.name}, http.StatusOK, "claim", "actor", agentNamingPrivate},
+		} {
+			require(request.name+" "+caller.name, rig.Send(t, caller.token, request.method, request.path, request.body),
+				request.status, request.holder, request.member, request.session, caller.hidden)
+		}
+	}
 }
