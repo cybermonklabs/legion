@@ -196,6 +196,34 @@ func TestEachRoleBootsAloneOnItsOwnPoolsAndCallers(t *testing.T) {
 			t.Errorf("unexpected connection %q; allowed names: %v", name, allowed)
 		}
 	}
+
+	feeds := make(map[string]*liveFrames)
+	var writer *dispatchProcess
+	for i, setting := range settings {
+		if setting.set&apiRole == 0 {
+			continue
+		}
+		writer = processes[i]
+		feed := writer.openLiveFrames(t)
+		feed.subscribe(t, "events", map[string]any{"kind": "events"})
+		feed.await(t, fmt.Sprintf("the start of the feed of DISPATCH_ROLES=%q", setting.value), func(frame liveFrame) bool { return frame.sub == "events" })
+		feeds[setting.value] = feed
+	}
+	project := uniqueProjectKey(t, "RL")
+	writer.createProject(t, project, "Roles")
+	issue, _ := writer.createIssueIn(t, project, "On every feed", "one paragraph")
+	for value, feed := range feeds {
+		feed.await(t, fmt.Sprintf("the new issue on the feed of DISPATCH_ROLES=%q", value), func(frame liveFrame) bool {
+			return frame.event.Type == "issue.created" && frame.event.IssueKey == issue
+		})
+	}
+	if listeners := eventLogListeners(t, database); len(listeners) != 0 {
+		t.Errorf("with a feed open on each process that serves one, these connections listen on %s, want none: %q", events.EventsChannel, listeners)
+	}
+	for _, feed := range feeds {
+		_ = feed.conn.Close()
+	}
+
 	for i, p := range processes {
 		fault := logLineStarting("dispatch: could not open the event horizon's pool")
 		if settings[i].set == roomsRole {
@@ -250,7 +278,7 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 			name = "dispatch-health"
 		case "health retirement":
 			continue
-		case "GitHub bulk GraphQL", "GitHub targeted GraphQL":
+		case "GitHub bulk GraphQL", "GitHub targeted GraphQL", "listener: event relay":
 			continue
 		case "registry":
 			name = "dispatch-registry"
@@ -285,8 +313,6 @@ func rolePoolNames(t *testing.T, set roles.Set, tag, id string) []string {
 		case "listener: hub":
 			names = append(names, store.ListenerApplicationPrefix+id)
 			continue
-		case "listener: event relay":
-			name = store.RelayListenerApplicationName
 		case "listener: outbox LISTEN":
 			name = store.OutboxListenerApplicationName
 		default:
@@ -316,6 +342,23 @@ func roleConnectionCounts(t *testing.T, database *store.Store) map[string]int {
 		t.Fatalf("read process connections: %v", err)
 	}
 	return counts
+}
+
+func eventLogListeners(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(testwait.Context(t), `
+		select application_name || ': ' || query from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid()
+			and (query ~* ('listen ' || $1::text || '\M') or strpos(application_name, $2::text) > 0)
+	`, events.EventsChannel, store.RelayListenerApplicationName)
+	if err != nil {
+		t.Fatalf("query the connections that listen on %s: %v", events.EventsChannel, err)
+	}
+	listeners, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the connections that listen on %s: %v", events.EventsChannel, err)
+	}
+	return listeners
 }
 
 //nolint:paralleltest // it runs before the package's parallel tests, so main's 60 s case cap measures its own processes and not its wait for the binary's Dispatch process slots.
