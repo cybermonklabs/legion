@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,7 +31,7 @@ func logsTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/events", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := tour.Issue(t).Key
-				tour.writeEventsOfEachType(t)
+				tour.writeEventsOfEachType(t, key)
 				return TourRequest{As: alice, Holds: tourHoldsEventOf(key, nil)}
 			},
 		},
@@ -223,11 +224,13 @@ func (tour *RouteTour) openAsksOfEachType(t *testing.T) {
 	tour.DocumentAsk(t, tour.Document(t))
 }
 
-// writeEventsOfEachType writes, on objects of its own, an event of each type that the route tour's
-// steps before GET /events write: it sends those steps, and opens asks and writes the file and the
-// run step they make.
-func (tour *RouteTour) writeEventsOfEachType(t *testing.T) {
+func (tour *RouteTour) writeEventsOfEachType(t *testing.T, key string) {
 	t.Helper()
+	tour.DocumentComment(t, tour.Document(t))
+	tour.issueFile(t, key)
+	tour.broadcast(t)
+	project, _, _ := strings.Cut(key, "-")
+	SetDefaultRepository(t, tour.Handler, project, "acme/widgets")
 	tour.SendTourSteps(t,
 		"DELETE /api/v2/artifacts/{id}",
 		"DELETE /api/v2/artifacts/{id}/subscribers/{session_id}",
