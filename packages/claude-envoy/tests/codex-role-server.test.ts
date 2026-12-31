@@ -635,6 +635,7 @@ test("the marked parent attaches its Envoy role when the bridge publishes the re
       async rememberRole(role) {
         held.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       stopping: () => false,
     },
     signal: new AbortController().signal,
@@ -731,6 +732,7 @@ test("the Codex server's stop cancels an outstanding Envoy role request", async 
       async rememberRole(role) {
         held.push(role)
       },
+      whileClaiming: (_role, claim) => claim(),
       stopping: () => false,
     },
     signal: stopping.signal,
@@ -774,6 +776,7 @@ test("a Codex thread whose session cannot register until after the attachment de
       async rememberRole() {
         steps.push("remember")
       },
+      whileClaiming: (_role, claim) => claim(),
       stopping: () => false,
     },
     signal: new AbortController().signal,
@@ -803,6 +806,7 @@ test("a Codex thread whose role an earlier process of it holds says that it wait
     session: {
       ensureRegistered: async () => undefined,
       rememberRole: async () => undefined,
+      whileClaiming: (_role, claim) => claim(),
       stopping: () => false,
     },
     signal: new AbortController().signal,
@@ -843,6 +847,7 @@ async function claimThatWaits(whileItWaits: (thread: { id: string; ended: boolea
       async rememberRole() {
         steps.push("remember")
       },
+      whileClaiming: (_role, claim) => claim(),
       stopping: () => false,
     },
     signal: new AbortController().signal,

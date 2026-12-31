@@ -59,7 +59,8 @@ claude-envoy is the same design for Claude Code.
   If Oh My Pi cannot give the branch at that moment, the last note in the whole session file counts until the branch can be read, so the relay does not wait for it.
   A refusal ends these topics as the end of a role does, and a grant makes them the role's with the noted time.
   A process that holds a role by any other way than that restore leaves a note it did not write alone, since the writer may still run.
-  The role of a Legion worker or controller gets no note, since the Legion plugin claims it only after it has registered with the daemon, and does both again after a restart.
+  A claim of the Legion plugin writes and ends the same note where the session has a role to leave or an open note.
+  It writes none otherwise, since no role can be left over and the Legion plugin claims again at each start.
 
 - A role that a move leaves is handed back only once the session has the new one, and in the name of the process that held it when it made the move.
   Where another process may hold it, as with two terminals on one session, the pass first claims it softly and hands it back once that is granted: the listener grants it only when no process has renewed the claim in its live window.

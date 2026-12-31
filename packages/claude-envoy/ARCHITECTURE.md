@@ -37,7 +37,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   In such a session the server names the record of a card or a notice to the mod (`recordName` in `hooks/mod-protocol.ts`), and a card without that name is one of a session without records.
   A person's message has its attribution token instead, and a status line has neither.
 
-- A role that the agent asks for is noted before the request (`askedRoleFile`), beside the record of the role that the session has (`roleStateFile`), and the note goes with the answer.
+- A role that the agent or Legion asks for is noted before the request (`askedRoleFile`), beside the record of the role that the session has (`roleStateFile`), and the note goes with the answer.
+  Until then the role counts as wanted, so no heartbeat gives it back between the listener's grant and the record.
   A process that starts after a kill claims the noted role first, and softly.
   Once the session has it, the process gives the recorded role back and tells the agent of both; a refusal that names the session itself means that the killed process got the role, so it counts as having it.
   If another session holds the noted role, the process tells the agent so and restores the recorded role.

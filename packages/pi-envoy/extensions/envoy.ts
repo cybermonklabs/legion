@@ -9021,7 +9021,8 @@ function installReconcile(
   const claimNotedRole = async (
     handle: TaskHandle,
     host: string,
-    role: string
+    role: string,
+    options?: Parameters<TaskHandle["claimRole"]>[1]
   ): Promise<{ readonly released: string | undefined; readonly warnings: readonly string[] }> => {
     handle.check();
     const context = vars.activeSessionContext;
@@ -9043,7 +9044,7 @@ function installReconcile(
           );
         });
       }
-      const claimed = await handle.claimRole(role).catch((error: unknown) => {
+      const claimed = await handle.claimRole(role, options).catch((error: unknown) => {
         if (roleClaimMayLand(error)) {
           owed = [
             ...left.filter((each) => listenerRoleKey(each.role) !== listenerRoleKey(role)),
@@ -9064,6 +9065,24 @@ function installReconcile(
     } finally {
       closeRoleNote(host, owed);
     }
+  };
+
+  const claimForLegion = async (
+    handle: TaskHandle,
+    host: string,
+    role: string,
+    options: Parameters<TaskHandle["claimRole"]>[1]
+  ): Promise<void> => {
+    const branch = branchOrWholeJournal(vars.activeSessionContext);
+    const mayLeaveRole =
+      roleToLeave(host, branch, role) !== undefined ||
+      openNote(host, branch, holdsOwnRole()) !== undefined;
+    if (mayLeaveRole) {
+      await claimNotedRole(handle, host, role, options);
+      return;
+    }
+    await handle.claimRole(role, options);
+    await registerRoleTopics(handle, host);
   };
 
   const recordsRole = (context: SessionContext, host: string, role: string): boolean => {
@@ -9290,7 +9309,7 @@ function installReconcile(
     return { decided: true, role: desired };
   };
 
-  return { recordedRole, noteMove, reconcile, reconcileNow, registerRoleTopics, claimNotedRole };
+  return { recordedRole, noteMove, reconcile, reconcileNow, claimForLegion, claimNotedRole };
 }
 
 type ReconcilePart = ReturnType<typeof installReconcile>;
@@ -9320,7 +9339,7 @@ function installRoleClaimBridge(
     registrationState,
     registerSession,
     reconcile,
-    registerRoleTopics,
+    claimForLegion,
   } = scope;
   const establishForBridge = (context: SessionContext): Promise<void> =>
     reconcile(context).then(
@@ -9358,11 +9377,10 @@ function installRoleClaimBridge(
     const claimed = await registrationState.roleMoves.run(
       async (handle) => {
         handle.actFor(targetSessionID);
-        await handle.claimRole(role, {
+        await claimForLegion(handle, targetSessionID, role, {
           previousSessionID: replaces,
           ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
         });
-        await registerRoleTopics(handle, targetSessionID);
         return true;
       },
       (refusal) => {

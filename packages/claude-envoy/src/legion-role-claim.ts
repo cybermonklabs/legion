@@ -31,7 +31,7 @@ export async function claimLegionRole(deps: {
   readonly retryState: RoleClaimRetryState
   readonly client: Pick<EnvoyClient, "setRole">
   readonly clientInstanceID: string
-  readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole">
+  readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole" | "whileClaiming">
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly claiming?: () => boolean
@@ -43,41 +43,43 @@ export async function claimLegionRole(deps: {
   if (!claiming()) return false
   legionRoles.set(deps.session, role)
   await deps.session.ensureRegistered()
-  const deadline = Date.now() + waitMs
-  let waited = false
-  while (claiming()) {
-    const result = await deps.client.setRole({
-      sessionID,
-      role,
-      soft: true,
-      retryUnansweredConditionally: true,
-      retryState: deps.retryState,
-      clientInstanceID: deps.clientInstanceID,
-      signal: deps.signal,
-      ...(replaces ? { previousSessionID: replaces } : {}),
-    })
-    if (!claiming()) return false
-    if (result.claimed) {
-      logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
-      await deps.session.rememberRole(role)
-      return true
+  return await deps.session.whileClaiming(role, async () => {
+    const deadline = Date.now() + waitMs
+    let waited = false
+    while (claiming()) {
+      const result = await deps.client.setRole({
+        sessionID,
+        role,
+        soft: true,
+        retryUnansweredConditionally: true,
+        retryState: deps.retryState,
+        clientInstanceID: deps.clientInstanceID,
+        signal: deps.signal,
+        ...(replaces ? { previousSessionID: replaces } : {}),
+      })
+      if (!claiming()) return false
+      if (result.claimed) {
+        logRoleClaimWarnings(deps.log, role, sessionID, result.warnings)
+        await deps.session.rememberRole(role)
+        return true
+      }
+      if (result.holder !== sessionID) {
+        throw new Error(`Envoy role ${role} is held by live session ${result.holder}`)
+      }
+      const left = deadline - Date.now()
+      if (left <= 0) {
+        throw new Error(
+          `Envoy role ${role} is still claimed under this session by another process after ${waitMs} ms of asking`,
+        )
+      }
+      if (!waited) {
+        waited = true
+        deps.log(
+          `Envoy role ${role} is claimed under this session by the process this pane replaced; asking again every ${retryMs} ms for up to ${waitMs} ms, until nobody has answered for that claim inside the listener's live window`,
+        )
+      }
+      await delay(Math.min(retryMs, left), undefined, { signal: deps.signal })
     }
-    if (result.holder !== sessionID) {
-      throw new Error(`Envoy role ${role} is held by live session ${result.holder}`)
-    }
-    const left = deadline - Date.now()
-    if (left <= 0) {
-      throw new Error(
-        `Envoy role ${role} is still claimed under this session by another process after ${waitMs} ms of asking`,
-      )
-    }
-    if (!waited) {
-      waited = true
-      deps.log(
-        `Envoy role ${role} is claimed under this session by the process this pane replaced; asking again every ${retryMs} ms for up to ${waitMs} ms, until nobody has answered for that claim inside the listener's live window`,
-      )
-    }
-    await delay(Math.min(retryMs, left), undefined, { signal: deps.signal })
-  }
-  return false
+    return false
+  })
 }

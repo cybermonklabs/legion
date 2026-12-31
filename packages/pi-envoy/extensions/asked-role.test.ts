@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { ROLE_TOPIC_PREFIX } from "@legion/contracts";
 import { LATE_ROLE_CLAIM_MS } from "@legion/envoy-client/transport";
+import { lastCustomEntry } from "@legion/pi-shared/custom-entry";
 import { claimEnvoyRole } from "@legion/pi-shared/role-claim-bridge";
 import { settled } from "@legion/test-fixtures/wait";
 import { lastRoleNote, type RoleAsked } from "../src/asked-role";
@@ -170,6 +171,8 @@ async function startProcess(query: string, { session = SESSION, onSave }: Proces
     setRole: (role: string) => setRole.execute("", { role }),
     nextPass: () => moveTo("resume", session),
     lastNote: () => lastRoleNote(context.sessionManager.getEntries()),
+    lastRecord: () =>
+      lastCustomEntry(context.sessionManager.getEntries(), "envoy-role-claim", (data) => data),
     saveNote: (note: RoleAsked) => fixture.pi.appendEntry(ROLE_ASKED_ENTRY, note),
     told: (role: string) => fixture.messages.filter((message) => message.includes(role)),
   };
@@ -181,13 +184,11 @@ interface KillOptions {
   readonly hasLanded?: boolean;
 }
 
-async function killedWhileAsking(
-  query: string,
+async function killedInClaim(
   listener: Listener,
-  { held, asked = "reviewer", hasLanded = false }: KillOptions = {}
+  asks: () => Promise<unknown>,
+  { asked = "reviewer", hasLanded = false }: KillOptions = {}
 ) {
-  const killed = await startProcess(`${query}-killed`);
-  if (held !== undefined) await killed.setRole(held);
   const arrived = Promise.withResolvers<void>();
   const release = Promise.withResolvers<Response>();
   listener.before = () => {
@@ -198,7 +199,7 @@ async function killedWhileAsking(
     arrived.resolve();
     return release.promise;
   };
-  const asking = killed.setRole(asked);
+  const asking = asks().catch(() => undefined);
   await settled("the killed process's claim to reach the listener", arrived.promise);
   listener.before = () => undefined;
   listener.claims.length = 0;
@@ -209,6 +210,13 @@ async function killedWhileAsking(
       await settled("the killed process's claim to end", asking);
     },
   };
+}
+
+async function killedWhileAsking(query: string, listener: Listener, options: KillOptions = {}) {
+  const { held, asked = "reviewer" } = options;
+  const killed = await startProcess(`${query}-killed`);
+  if (held !== undefined) await killed.setRole(held);
+  return killedInClaim(listener, () => killed.setRole(asked), options);
 }
 
 async function killedWhileGivingBack(listener: Listener, gives: () => Promise<unknown>) {
@@ -662,6 +670,93 @@ test(
 
     expect((await worker.setRole("implementer")).details).toEqual({ role: "implementer" });
     expect([...listener.holders]).toEqual([["implementer", ELSEWHERE]]);
+  })
+);
+
+for (const { query, moment, recorded, kill } of [
+  {
+    query: "legion-granted",
+    moment: "before the session file names Legion's role",
+    recorded: "architect",
+    kill: (listener: Listener, claims: () => Promise<unknown>) =>
+      killedInClaim(listener, claims, { hasLanded: true }),
+  },
+  {
+    query: "legion-giving",
+    moment: "after that and before the older role is given back",
+    recorded: "reviewer",
+    kill: killedWhileGivingBack,
+  },
+]) {
+  test(
+    `a kill during Legion's claim, ${moment}, leaves the next process with Legion's role alone`,
+    inRow(async () => {
+      const listener = standInListener();
+      const worker = await startProcess(query);
+      await worker.setRole("architect");
+      const killed = await kill(listener, () =>
+        claimEnvoyRole(SESSION, "reviewer", worker.context)
+      );
+      expect(worker.lastRecord()).toMatchObject({ role: recorded });
+
+      const next = await startProcess(`${query}-next`);
+      expect([...listener.holders]).toEqual([["reviewer", SESSION]]);
+      expect(listener.releases).toEqual([{ role: "architect", process: killed.process }]);
+      expect(next.told("architect")).toEqual([MOVED]);
+
+      await claimEnvoyRole(SESSION, "reviewer", next.context);
+      expect([...listener.holders]).toEqual([["reviewer", SESSION]]);
+      expect(listener.processes.get("reviewer")).not.toBe(killed.process);
+      expect(listener.releases).toHaveLength(1);
+      await killed.end();
+    })
+  );
+}
+
+test(
+  "a claim of Legion that the listener refused leaves the older role, and the next process asks for that role alone",
+  inRow(async () => {
+    const listener = standInListener();
+    const worker = await startProcess("legion-refused");
+    await worker.setRole("architect");
+    listener.before = ({ role }) => (role === "reviewer" ? heldBy(role, OTHER) : undefined);
+    await expect(claimEnvoyRole(SESSION, "reviewer", worker.context)).rejects.toThrow(OTHER);
+    listener.before = () => undefined;
+    expect([...listener.holders]).toEqual([["architect", SESSION]]);
+    expect(worker.lastNote()).toMatchObject({ asked: null, left: [] });
+
+    listener.claims.length = 0;
+    await startProcess("legion-refused-next");
+    expect(listener.claims).toEqual([softClaim("architect")]);
+    expect(listener.releases).toEqual([]);
+  })
+);
+
+test(
+  "Legion's claim gives back the role that a killed process asked for, in a session with no other role",
+  inRow(async () => {
+    const listener = standInListener();
+    const killed = await killedWhileAsking("legion-third", listener, { hasLanded: true });
+    listener.before = ({ role }) => (role === "reviewer" ? unanswered() : undefined);
+    const next = await startProcess("legion-third-next");
+    listener.before = () => undefined;
+
+    await claimEnvoyRole(SESSION, "implementer", next.context);
+    listener.lapsed.add(killed.process);
+    await next.nextPass();
+    expect([...listener.holders]).toEqual([["implementer", SESSION]]);
+    await killed.end();
+  })
+);
+
+test(
+  "Legion's claim in a session that has no role to leave writes no note",
+  inRow(async () => {
+    const listener = standInListener();
+    const worker = await startProcess("legion-alone");
+    await claimEnvoyRole(SESSION, "reviewer", worker.context);
+    expect([...listener.holders]).toEqual([["reviewer", SESSION]]);
+    expect(worker.lastNote()).toBeUndefined();
   })
 );
 

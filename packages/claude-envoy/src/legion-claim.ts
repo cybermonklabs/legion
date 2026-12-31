@@ -122,7 +122,10 @@ export function startLegionClaim(deps: {
   readonly daemon: LegionDaemonClient
   readonly client: Pick<EnvoyClient, "setRole">
   readonly clientInstanceID: string
-  readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole" | "onRoleRegained">
+  readonly session: Pick<
+    ChannelSession,
+    "ensureRegistered" | "rememberRole" | "whileClaiming" | "onRoleRegained"
+  >
   readonly signal: AbortSignal
   readonly log: (line: string) => void
   readonly stop: () => void

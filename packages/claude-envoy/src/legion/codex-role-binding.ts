@@ -84,7 +84,10 @@ export interface CodexRoleAttachmentDeps {
   readonly ended: () => boolean
   readonly client: Pick<EnvoyClient, "setRole">
   readonly clientInstanceID: string
-  readonly session: Pick<ChannelSession, "ensureRegistered" | "rememberRole" | "stopping">
+  readonly session: Pick<
+    ChannelSession,
+    "ensureRegistered" | "rememberRole" | "whileClaiming" | "stopping"
+  >
   readonly signal: AbortSignal
   readonly timeoutMs?: number
   readonly log: (line: string) => void
