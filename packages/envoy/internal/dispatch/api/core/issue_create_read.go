@@ -74,8 +74,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 			if err != nil {
 				return issueCreate{}, err
 			}
-			credential := access.Credential{Listed: []string{callerProject}, Restricted: viewer.Restricted}
-			if !found || !access.CredentialCovers(credential, input.Project, private) {
+			if !found || !access.CredentialCovers(access.CredentialOf(caller.Credential, viewer, callerProject), input.Project, private) {
 				return issueCreate{}, pgx.ErrNoRows
 			}
 		}
