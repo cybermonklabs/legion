@@ -36,6 +36,7 @@ import {
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { afterPress, holdEnter } from "./held-press";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -138,6 +139,7 @@ import {
 } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
 import {
   type ApiRequest,
@@ -2523,6 +2525,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     const second = await alice.newPage();
     await second.setViewportSize({ height: 900, width: 1440 });
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
@@ -2544,6 +2547,55 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
   } finally {
     await alice.close();
   }
+});
+
+async function seedClosings(): Promise<{ key: string; twelfth: string }> {
+  await createProject({ key: "CLOSE", name: "Closed threads" });
+  const { key } = await createIssue({ project: "CLOSE", title: "Threads the reader closes" });
+  const ids: string[] = [];
+  for (let index = 1; index <= 15; index += 1) {
+    ids.push((await createComment(key, { body: `Thread ${index}.` })).id);
+  }
+  return { key, twelfth: ids.at(-12) ?? "" };
+}
+
+// SLOW(>=2s): fifteen threads seeded, then Threads read at two widths.
+test("a thread the reader closes by key gives the focus to its entry in the list", async ({
+  browser,
+}) => {
+  await phase(browser, seedClosings, async (page, { key, twelfth }) => {
+    const entry = threadRow(page, twelfth).getByRole("link");
+    const open = async () => {
+      await gotoIssue(page, threadsPath(key));
+      await entry.click();
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", twelfth);
+    };
+    const expectOnEntry = async (what: string) => {
+      await expect(openedRecord(page), `${what}: the thread closes`).toHaveCount(0);
+      await afterPress(page);
+      await expect(entry, `${what}: the entry of the thread has the focus`).toBeFocused();
+      await expect(entry, `${what}: the entry is whole in the window`).toBeInViewport({ ratio: 1 });
+    };
+    for (const width of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+      await page.setViewportSize(viewportAt(width));
+      if (width === PHONE_WIDTH) {
+        await open();
+        await holdEnter(page, backToList(page));
+        await expectOnEntry("Back to the list");
+        const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+        await newThread.press("Enter");
+        await holdEnter(page, backToList(page));
+        await afterPress(page);
+        await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
+      }
+      await open();
+      await openedRecord(page)
+        .getByRole("button", { exact: true, name: REPLY })
+        .first()
+        .press("Escape");
+      await expectOnEntry(`Escape at ${width} px`);
+    }
+  });
 });
 
 async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void> {
