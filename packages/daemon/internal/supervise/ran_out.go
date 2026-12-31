@@ -33,10 +33,11 @@ func SessionConflicted(failure string) bool {
 
 // restartCounts answers whether retry is the workflow's start of a root architect whose claim failed for a cause no
 // failure budget counts. The workflow starts such an architect again wherever its root stands, so each such start
-// counts toward the claim's launch budget, as does each run of the same start again after its launch failed the
-// claim: once the starts spent it, each further start is a launch failure of the hour, and the architect is held as
-// one at the launch limit is (exhausts keeps architects), instead of starting again at once forever. A re-admission
-// starts the claim on a new budget.
+// is a failed launch of the hour, as is each run of the same start again after its launch failed the claim: once
+// the hour holds the launch failure limit, the start is held as an architect at the launch limit is, until the
+// oldest of them is an hour old, instead of starting again at once forever. The start charges no launch failure,
+// so it tells the issue nothing past the failure's own notice. A start that brings the architect to ready clears
+// the hour, and a re-admission starts the claim on a new budget.
 func (m *Machine) restartCounts(retry RequestRetry) bool {
 	return retry.Row != 0 && !retry.OneAttemptLeft && retry.Readmission.Issue == "" && m.claim.State == StateFailed &&
 		m.claim.treeRoot() && !BudgetRanOut(m.claim.Failure)
