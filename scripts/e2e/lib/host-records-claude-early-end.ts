@@ -3665,20 +3665,73 @@ function serverStanding(pid: number): Standing | null {
 }
 const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
 
-/**
- * The person types `/clear`, and later the plugin's server dies. They start it again from `/mcp`, so Claude Code itself starts the new
- * server. The part of the plugin inside Claude Code has lived on since before the `/clear`. A message that comes while no server runs and
- * one that comes after it reach the agent once.
- */
-async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: number): Promise<void> {
-  const { model, relay, rig } = scenarios;
-  const host = scenarios.host(join(dir, `away-for-${awayMs / 1_000}-seconds`), true);
+type Moved = "a-clear" | "a-resume" | "two-clears";
+
+/** The person asks Claude Code for its MCP servers again, unless it has started the plugin's by itself. */
+async function serverStartedAgain(host: Host): Promise<{ cameByItself: boolean; isStarted: boolean }> {
+  const cameByItself = serversOf(host).length > 0;
+  if (!cameByItself) {
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
+    await soon(() => serversOf(host).length > 0, HEARS_MS);
+  }
+  return { cameByItself, isStarted: serversOf(host).length > 0 };
+}
+
+async function registered({ rig }: Scenarios, session: string): Promise<Json | null> {
+  const answer = await fetch(`${rig.listener}/v1/registry/${session}`, { signal: AbortSignal.timeout(10_000) });
+  return answer.ok ? ((await answer.json()) as Json) : null;
+}
+
+/** A terminal whose session is another one than that in which its process began. `host` has the process, `next` is its session now. */
+async function terminalThatMoved(
+  scenarios: Scenarios,
+  dir: string,
+  moved: Moved
+): Promise<{ host: Host; next: Host; first: Standing[]; tookMailBetween: boolean | null }> {
+  const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serverStandings(host);
   const next = await sessionAfterClear(scenarios, host);
   await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+  if (moved === "a-clear") return { host, next, first, tookMailBetween: null };
+  if (moved === "two-clears") {
+    await killServers(host);
+    await serverStartedAgain(host);
+    const tookMailBetween = await soon(
+      async () => ((await registered(scenarios, next.id))?.capabilities ?? []).includes("steer"),
+      COMES_WITHIN_MS
+    );
+    const last = await sessionAfterClear(scenarios, host);
+    await orRefuse("The session after the second /clear stays busy", async () => !(await isBusy(host)));
+    return { host, next: last, first, tookMailBetween };
+  }
+  await host.kill();
+  await next.start(true);
+  await answered(scenarios, next, `before-the-resume-${randomUUID()}`);
+  const ofTheNext = serverStandings(next);
+  await next.prompt(`/resume ${host.id}`);
+  await Bun.sleep(QUIET_MS);
+  await orRefuse("The listener does not list the resumed session", async () => (await registered(scenarios, host.id)) !== null);
+  await orRefuse("The resumed session stays busy", async () => !(await isBusy(next)));
+  return { host: next, next: host, first: ofTheNext, tookMailBetween: null };
+}
+
+/**
+ * The terminal's session changes, by `/clear` or `/resume`, and later the plugin's server dies. The person starts it again from `/mcp`, so
+ * Claude Code itself starts the new server. The part of the plugin inside Claude Code has lived on since before the change. A message that
+ * comes while no server runs and one that comes after it reach the agent once.
+ */
+async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number): Promise<void> {
+  const { model, relay } = scenarios;
+  const { host, next, first, tookMailBetween } = await terminalThatMoved(
+    scenarios,
+    join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`),
+    moved
+  );
   const asked = model.requests.length;
   const hasIt = (which: string): boolean => {
     const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
@@ -3711,21 +3764,14 @@ async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: 
   };
   const isTakenBefore = await soon(() => isTaken("before"), COMES_WITHIN_MS);
   if (isTakenBefore) await comes("before", Date.now());
-  await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+  await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
   const afterTheClear = serverStandings(host);
   await killServers(host);
   const killedAt = Date.now();
   await isTaken("meanwhile");
   await Bun.sleep(Math.max(0, killedAt + awayMs - Date.now()));
-  const cameByItself = serversOf(host).length > 0;
-  if (!cameByItself) {
-    await host.press("-l", "/mcp reconnect all");
-    await Bun.sleep(1_000);
-    await host.press("Enter");
-    await soon(() => serversOf(host).length > 0, HEARS_MS);
-  }
+  const { cameByItself, isStarted } = await serverStartedAgain(host);
   const backAt = Date.now();
-  const isStarted = serversOf(host).length > 0;
   await Bun.sleep(SETTLE_MS);
   const second = serverStandings(host);
   await host.capture("the-server-is-back");
@@ -3739,10 +3785,6 @@ async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: 
   await Bun.sleep(QUIET_MS);
   await host.capture("after-the-last-message");
   const atTheEnd = serverStandings(host);
-  const registered = async (session: string): Promise<Json | null> => {
-    const answer = await fetch(`${rig.listener}/v1/registry/${session}`, { signal: AbortSignal.timeout(10_000) });
-    return answer.ok ? ((await answer.json()) as Json) : null;
-  };
   const look = async (): Promise<Json> => {
     const seen: Json = {};
     for (const name of Object.keys(ids) as Name[])
@@ -3755,12 +3797,14 @@ async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: 
   };
   const inTheSession = await look();
   const seen: Json = {
+    moved,
+    tookMailBetween,
     awayMs: backAt - killedAt,
     cameByItself,
     isStarted,
     sessions: { before: host.id, next: next.id },
     servers: { first, afterTheClear, second, atTheEnd },
-    registry: { before: await registered(host.id), next: await registered(next.id) },
+    registry: { before: await registered(scenarios, host.id), next: await registered(scenarios, next.id) },
     notSent,
     takesMailAfterMs,
     cameAfterMs,
@@ -3777,9 +3821,9 @@ async function serverAwayAfterAClear(scenarios: Scenarios, dir: string, awayMs: 
   record(evidence, { at: Date.now(), words, ...seen });
   await next.capture("final");
   const { registry: _, ...rest } = seen;
-  const said = JSON.stringify(rest);
+  const said = `${moved}: ${JSON.stringify(rest)}`;
   assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
-  assert(isTakenBefore && cameAfterMs.before !== null, `The session after a /clear gets no message: ${said}`);
+  assert(isTakenBefore && cameAfterMs.before !== null, `The session gets no message before its server dies: ${said}`);
   assert(ids.after !== undefined, `The session takes no message after its server is back: ${said}`);
   assert(inTheSession.after.isRead, `A message does not reach the session whose server is back: ${said}`);
   if (ids.meanwhile !== undefined)
@@ -4065,8 +4109,15 @@ export async function claudeServerAwayAfterAClear(
 ): Promise<void> {
   onlyInATerminal(isTerminal);
   await sideBySide(
-    [10_000, FIRST_SEARCH_MS].map((awayMs) => () => serverAwayAfterAClear(scenarios, dir, awayMs)),
-    1
+    (
+      [
+        ["a-clear", 10_000],
+        ["a-clear", FIRST_SEARCH_MS],
+        ["a-resume", 10_000],
+        ["two-clears", 10_000],
+      ] as const
+    ).map(([moved, awayMs]) => () => serverAwayAfterAMove(scenarios, dir, moved, awayMs)),
+    2
   );
 }
 
