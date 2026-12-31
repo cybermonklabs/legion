@@ -180,7 +180,7 @@ func CallerKindFactsRefusesForTest(v *CallerKindFacts) CallerRefusal { return v.
 
 func CallerKindFactsRefusesUnlistedForTest(v *CallerKindFacts) bool { return v.RefusesUnlisted }
 
-type CallerKindForTest = callerKind
+type CallerKindForTest = CallerKind
 
 const CallerFenceRaiserForTest = CallerFenceRaiserForAPI
 
@@ -1214,8 +1214,6 @@ func RosterCacheTimeoutForTest(v *RosterCache) *time.Duration { return &v.timeou
 func RosterCacheTtlForTest(v *RosterCache) *time.Duration { return &v.Ttl }
 
 type RouteAnswerForTest = RouteAnswer
-
-var RouteDeclBodyLimitForTest = RouteDecl.BodyLimitForAPI
 
 type RouteDeclForTest = RouteDecl
 

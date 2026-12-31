@@ -64,20 +64,19 @@ import {
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
-import { TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
 import { capabilitiesForTarget, ResendModes, takesMode } from "./TargetedMessageCard";
 import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
-const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
+const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap)";
 
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
   if (!unread) return null;
   const mark = (
     <span
-      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs leading-none font-semibold ${surfaceMutedBg} ${linkText}`}
+      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs font-semibold ${surfaceMutedBg} ${linkText}`}
     >
       New
     </span>
@@ -92,21 +91,15 @@ export function TurnPin({ onPin, pinned }: { onPin: () => void; pinned: boolean 
 }
 
 export function AvatarTurn({
-  actions,
-  author,
   children,
   current,
   id,
   register,
-  under,
 }: {
-  actions: ReactNode;
-  author: Actor;
   children: ReactNode;
   current: boolean;
   id: string;
   register?: DwellRef;
-  under?: ReactNode;
 }): ReactNode {
   return (
     <li
@@ -115,14 +108,28 @@ export function AvatarTurn({
       data-turn={id}
       ref={register}
     >
-      <div className="flex gap-3">
-        <Avatar actor={author} />
-        <div className="min-w-0 flex-1">{children}</div>
-        <TurnActions>{actions}</TurnActions>
-      </div>
-      {under}
+      {children}
     </li>
   );
+}
+
+export function AvatarTurnLine({
+  author,
+  children,
+}: {
+  author: Actor;
+  children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex gap-3">
+      <Avatar actor={author} />
+      {children}
+    </div>
+  );
+}
+
+export function AvatarTurnText({ children }: { children: ReactNode }): ReactNode {
+  return <div className="min-w-0 flex-1">{children}</div>;
 }
 
 function replyToReplyTarget(

@@ -4,6 +4,8 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
+
+import { disarm } from "../../__tests__/armed-press";
 import { movedMessage } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -18,6 +20,7 @@ import {
   REFUSED_NOTE,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
@@ -587,8 +590,13 @@ for (const kind of ["comment", "message"] as const) {
       });
       expect((await itemView(item).findByRole("status")).textContent).toContain(BODY);
       expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
-      expect(itemView(item).getByRole("button", { name: "Discard my draft" })).toBeTruthy();
+      const discard = itemView(item).getByRole("button", { name: "Discard my draft" });
+      await page.user.click(discard);
+      expect(discard.isConnected).toBe(false);
+      await afterFrameAndTasks();
+      expect(screen.getByTestId(itemId(item)).contains(document.activeElement)).toBe(true);
     } finally {
+      disarm();
       page.unmount();
     }
   });
