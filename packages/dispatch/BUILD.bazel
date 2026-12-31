@@ -786,7 +786,6 @@ filegroup(
     srcs = [
         "e2e/agents.ts",
         "e2e/api.ts",
-        "e2e/archive-clock.ts",
         "e2e/build-retirement.ts",
         "e2e/configurations.ts",
         "e2e/conversation-option.ts",
