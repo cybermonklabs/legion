@@ -420,6 +420,52 @@ func TestBuildWorkersWatchGivesUpOnAnAnswerWithNoHeaders(t *testing.T) {
 	}
 }
 
+func TestBuildWorkersWatchGivesUpOnAnErrorBodyThatStalls(t *testing.T) {
+	t.Parallel()
+	for _, held := range []bool{false, true} {
+		name := "body_in_time"
+		if held {
+			name = "body_held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			release := make(chan struct{})
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				if !held {
+					_, _ = io.WriteString(w, `{"kind":"Status","code":503,"reason":"ServiceUnavailable","message":"the API server is starting"}`)
+					return
+				}
+				w.(http.Flusher).Flush()
+				select {
+				case <-release:
+				case <-r.Context().Done():
+				}
+			}))
+			t.Cleanup(srv.Close)
+			t.Cleanup(func() { close(release) })
+			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+			k, err := newKube(Endpoint{Server: srv.URL, CAData: ca}, "builds", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "t"}), time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			query := mergebot.BuildWatchQuery{Resource: mergebot.BuildWatchPods, Label: "test.example/attempt"}
+			guard, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+			defer cancel()
+			err = k.Watch(guard, query, "cursor", func(batch mergebot.BuildWatchBatch) error {
+				t.Errorf("a watch answered 503 delivered %+v", batch)
+				return nil
+			})
+			if !errors.Is(err, mergebot.ErrBuildWatchNotOpened) || guard.Err() != nil {
+				t.Fatalf("a watch answered 503 with its body held %t returned %v with the test's guard %v; want that it did not open, within its own limit", held, err, guard.Err())
+			}
+			if !held && !strings.Contains(err.Error(), "the API server is starting") {
+				t.Fatalf("a watch answered 503 with its body in time returned %v; want the status text in the error", err)
+			}
+		})
+	}
+}
+
 func TestBuildWorkersWatchReportsExpiredCursor(t *testing.T) {
 	t.Parallel()
 	query := mergebot.BuildWatchQuery{
