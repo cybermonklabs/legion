@@ -655,8 +655,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const standing: WatchedRow[] = []
     for (const [uuid, row] of [...watched]) {
       if (row.isLeft !== true) continue
-      if ((await engine?.rowStands(uuid)) !== false) {
-        standing.push(row)
+      const stands = await engine?.rowStands(uuid)
+      if (stands !== false) {
+        if (stands === true || !claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)) standing.push(row)
         continue
       }
       row.isLeft = false

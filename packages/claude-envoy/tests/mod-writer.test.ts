@@ -140,6 +140,9 @@ function rig(claudeVersion: string, attribute?: Attribute) {
     keepRows: (...uuids: string[]) => {
       standing = uuids
     },
+    loseLookups: () => {
+      standing = undefined
+    },
     refuseAppends: (count: number) => {
       refusals = count
     },
@@ -562,7 +565,9 @@ test("a card for a stopped session is held out of the conversation, and a turn t
 test.each(["names", "cannot say"] as const)(
   "a row that Claude Code keeps across an Escape ends with the next request and is written no second time, where it %s which rows stand",
   async (says) => {
-    const { appends, card, events, keepRows, person, stop, writer } = rig(LAST_BEFORE_TURN_PROMPTS)
+    const { appends, card, events, keepRows, person, stop, writer } = rig(
+      says === "names" ? LAST_BEFORE_TURN_PROMPTS : MOD_MIN_CLAUDE_VERSION,
+    )
     const ends = () => events.flatMap((event) => (event.kind === "rows-read" ? event.uuids : []))
     const interrupt = async (turnId: string) => {
       await writer.turnEnded(turnId, "aborted")
@@ -801,6 +806,25 @@ test.each(["drops the prompt", "keeps the prompt"] as const)(
     expect(appends).toEqual([])
   },
 )
+
+test("a card whose row Claude Code could not look up is read only by a request that finds it", async () => {
+  const { card, events, keepRows, loseLookups, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  writer.stepRequested()
+  await card("The build is green.")
+  keepRows("row-1")
+  await writer.turnEnded("turn", "aborted")
+  loseLookups()
+  writer.turnStarted("next")
+  writer.stepRequested()
+  await settled()
+  expect(readRows(events)).toEqual([])
+
+  keepRows("row-1")
+  writer.stepRequested()
+  await settled()
+  expect(readRows(events)).toEqual(["row-1"])
+})
 
 test.each([
   "an Escape in the session before",
