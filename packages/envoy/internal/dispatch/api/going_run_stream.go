@@ -244,7 +244,7 @@ func (s *server) rereadStoppedGoingRun(w http.ResponseWriter, r *http.Request, _
 	if !ok {
 		return false
 	}
-	_, hides, err := s.viewerHidingRows(r, caller)
+	_, hides, err := s.viewerHidingRows(r, s.RequestReader(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
