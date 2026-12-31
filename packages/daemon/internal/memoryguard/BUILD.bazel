@@ -1,4 +1,22 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The live test drives the guard on the memory of the machine that runs it (live_test.go), so it
+# runs on demand alone: memoryguard_test leaves it out, and memoryguard_live runs it.
+# keep
+LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
+
+# The live test's judges (live_judge_test.go) run in memoryguard_live_judge_test, a small part.
+# keep
+LIVE_JUDGE_TESTS = [
+    "TestTheLiveV2JudgeFailsAGrowerTheGuardDidNotEnd",
+    "TestTheLiveV2JudgeFailsAProcessesLineItCannotRead",
+    "TestTheLiveV2JudgeFailsARunWithNoProcessesLineAfterTheKill",
+    "TestTheLiveV2JudgePassesAGuardThatEndsTheGrowerAtTheMarkAndNamesItsProcesses",
+    "TestTheLiveV7JudgeFailsAGrowerTheGuardDidNotEnd",
+    "TestTheLiveV7JudgeFailsARunWithNoGiveUp",
+    "TestTheLiveV7JudgePassesAGuardThatGivesUpAndThenEndsTheGrowerSinceTheStop",
+]
 
 go_library(
     name = "memoryguard",
@@ -36,6 +54,7 @@ go_test(
         "guest_linux_test.go",
         "guest_processes_test.go",
         "guest_test.go",
+        "live_judge_test.go",
         "live_test.go",
         "memoryguard_sim_test.go",
         "memoryguard_test.go",
@@ -43,6 +62,10 @@ go_test(
         "wake_linux_test.go",
         "warmup_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(LIVE_TESTS + LIVE_JUDGE_TESTS),
+    ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
     embed = [":memoryguard"],
@@ -60,4 +83,30 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# A pull request's ci runs small tests alone, and memoryguard_test is medium.
+go_test_part(
+    name = "memoryguard_live_judge_test",
+    size = "small",
+    timeout = "short",
+    of = "memoryguard_test",
+    args = [
+        "-test.run",
+        anchored(LIVE_JUDGE_TESTS),
+    ],
+    deadline = 60,
+    tags = ["x86_64"],
+)
+
+# On demand: TestMemoryGuardLiveSandbox reads the cgroup v1 memory limit and the AnonPages of the
+# container it runs in, so it needs a gVisor pod with a memory limit and python3, and its scenario's
+# settings in LEGION_MEMORY_GUARD_LIVE_* (live_test.go); no test target can give it those. Run it
+# in such a pod with `bazel run //packages/daemon/internal/memoryguard:memoryguard_live`, or run
+# memoryguard_live_binary there. Its judges run in memoryguard_live_judge_test (live_judge_test.go).
+# keep
+go_test_by_hand(
+    name = "memoryguard_live",
+    of = "memoryguard_test",
+    tests = LIVE_TESTS,
 )

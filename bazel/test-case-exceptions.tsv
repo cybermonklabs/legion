@@ -4396,7 +4396,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheLargestAtTheMarkAndTheNextAfterAFall"]	300	-
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardEndsTheLargestNewProcessAfterAKillBeforeALargerIdleOneOrAGrowerAndTheLargestWhereNoneApplies"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestControllerPodMemoryGuardGoesOnForAGrowerItCouldNotReadAtAReadingAfterTheKill"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardLiveSandbox"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestControllerPodMemoryGuardLiveSandbox"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizesTheDecisionRead"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestControllerPodMemoryGuardMeasuresGrowthSinceAKillOnHeldSizesFromTheSizesTheDecisionRead"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_3","go",["TestControllerPodMemoryGuardNamesInItsStoppedLineEachProcessItCouldNotReadAndEndsNone"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestControllerPodMemoryGuardNeverEndsItsOwnProcessesEvenWhereOneIsTheLargest"]]
@@ -4429,7 +4428,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/launcher:launcher_test	go	["TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_4","go",["TestEveryTrimmerPathIsAnAbsoluteCleanPathOfThePodsVolume"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestGuardReapsAHeldGroupsOrphanPIDOneHelper"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestGuardReapsAHeldGroupsOrphanPIDOneHelper"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_2","go",["TestIssuePodMemoryGuardEndsTheCodeGraphWarmUpBeforeNewCommands"]]
-//packages/daemon/internal/launcher:launcher_test	go	["TestIssuePodMemoryGuardLiveSandbox"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_7","go",["TestIssuePodMemoryGuardLiveSandbox"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestIssuePodMemoryGuardSuppressesWarmUpReports"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_3","go",["TestIssuePodMemoryGuardSuppressesWarmUpReports"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestLauncherChild"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_5","go",["TestLauncherChild"]]
 //packages/daemon/internal/launcher:launcher_test	go	["TestLauncherPIDOneHelper"]	300	["//packages/daemon/internal/launcher:launcher_test_shard_6","go",["TestLauncherPIDOneHelper"]]
@@ -5273,7 +5271,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardLeavesOutAtTheMarkAProcessWhoseNewParentItDidNotRead"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardLetsGoOfALargeSmapsBufferOnAPanic"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardLinesCarryTheirFieldsAndTheExecutableWithNoArgument"]	300	-
-//packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardLiveSandbox"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardMeasuresFromNothingAForkThatRunsAnotherProgramAfterTheKillsReading"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardMeasuresGrowthSinceAKillAcrossAReadingThatCouldNotReadTheProcess"]	300	-
 //packages/daemon/internal/memoryguard:memoryguard_test	go	["TestMemoryGuardMeasuresGrowthSinceAKillAllocatingNothingForAProcessReadBefore"]	300	-

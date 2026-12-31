@@ -30,7 +30,6 @@ import (
 )
 
 const (
-	liveEnv            = "LEGION_MEMORY_GUARD_LIVE"
 	liveGuardEnv       = "LEGION_MEMORY_GUARD_LIVE_GUARD"
 	liveSettingsEnv    = "LEGION_MEMORY_GUARD_LIVE_SETTINGS"
 	liveRunEnv         = "LEGION_MEMORY_GUARD_LIVE_RUN"
@@ -99,12 +98,11 @@ while True:
     time.sleep(3600)
 `
 
+// TestMemoryGuardLiveSandbox runs on demand alone, by memoryguard_live (BUILD.bazel): it drives the
+// guard on this machine's own memory. memoryguard_test leaves it out.
 func TestMemoryGuardLiveSandbox(t *testing.T) {
 	if os.Getenv(liveHolderEnv) == "1" {
 		holdMemory()
-	}
-	if os.Getenv(liveEnv) != "1" {
-		t.Skip("the live test runs only where " + liveEnv + "=1: it drives the guard on this machine's own memory")
 	}
 	out := &liveLog{}
 	r := &liveRun{t: t, out: out}
@@ -808,6 +806,7 @@ type guardWatch struct {
 	act    int
 	notify chan struct{}
 	keep   bool
+	now    func() time.Time
 
 	mu        sync.Mutex
 	last      time.Time
@@ -867,9 +866,13 @@ func (w *guardWatch) line(text string) {
 	if !w.keep {
 		return
 	}
+	at := time.Now()
+	if w.now != nil {
+		at = w.now()
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.lines = append(w.lines, liveGuardLine{text: text, reading: len(w.readings) - 1, at: time.Now()})
+	w.lines = append(w.lines, liveGuardLine{text: text, reading: len(w.readings) - 1, at: at})
 	w.poke()
 }
 

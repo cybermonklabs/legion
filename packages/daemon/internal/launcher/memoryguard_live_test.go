@@ -32,7 +32,6 @@ import (
 )
 
 const (
-	memoryGuardLiveEnv        = "LEGION_MEMORY_GUARD_LIVE"
 	controllerLiveScenarioEnv = "LEGION_CONTROLLER_LIVE_SCENARIO"
 	controllerLiveEnv         = "LEGION_CONTROLLER_LIVE_TEST"
 	controllerLiveDirEnv      = "LEGION_CONTROLLER_LIVE_DIR"
@@ -45,7 +44,7 @@ const (
 func init() {
 	mainHelpers[controllerLiveEnv] = controllerLiveHelper
 	mainHelpers[issueLiveEnv] = issueLiveHelper
-	guardKeep = append(guardKeep, memoryGuardLiveEnv, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
+	guardKeep = append(guardKeep, controllerLiveScenarioEnv, controllerLiveSizesEnv, issueLiveAgentKillsEnv, issueLiveGrowCapEnv, issueLiveScenarioEnv)
 }
 
 const (
@@ -267,11 +266,12 @@ print("probe: done", flush=True)
 	controllerLiveLateGo      = "late-go"
 )
 
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
+// TestControllerPodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs
+// the controller pod's guard on this machine's own memory, as the container's first process.
+// launcher_test leaves it out.
+//
+//nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestControllerPodMemoryGuardLiveSandbox(t *testing.T) {
-	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs the controller pod's guard on this machine's own memory, as the container's first process")
-	}
 	out := &controllerLiveLog{}
 	judged := false
 	defer func() {
@@ -2176,11 +2176,12 @@ const (
 	issueLiveSandbox             = "legion-legion-legion-208"
 )
 
-//nolint:paralleltest // the gated live test runs the guard on the whole machine's memory as the container's first process.
+// TestIssuePodMemoryGuardLiveSandbox runs on demand alone, by launcher_live (BUILD.bazel): it runs an
+// issue pod's guard on this machine's own memory, as the container's first process. launcher_test
+// leaves it out.
+//
+//nolint:paralleltest // the live test runs the guard on the whole machine's memory as the container's first process.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
-	if os.Getenv(memoryGuardLiveEnv) != "1" {
-		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
-	}
 	out := &controllerLiveLog{}
 	judged := false
 	defer func() {
