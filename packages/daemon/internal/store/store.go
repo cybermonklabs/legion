@@ -220,3 +220,5 @@ func boots(ctx context.Context, tx pgx.Tx, project string) (int, time.Time, erro
 	}
 	return count, *firstBootAt, nil
 }
+
+// Evidence for the pull-request daemon rollback check (INFRA-10310). Do not merge.
