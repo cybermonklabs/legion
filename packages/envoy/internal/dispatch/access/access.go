@@ -550,6 +550,9 @@ func visibilityCredentialOf(actor model.Actor) (visibilityCredential, error) {
 	if actor.Kind == "session" && actor.ID != "" {
 		credential.Session = &actor.ID
 	}
+	if credential.Person != nil {
+		credential = visibilityCredential{Person: credential.Person, Session: credential.Session}
+	}
 	return credential, nil
 }
 
