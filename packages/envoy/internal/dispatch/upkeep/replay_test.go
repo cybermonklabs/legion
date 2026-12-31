@@ -29,7 +29,7 @@ func TestAPausedWorkerRecordsEachWriteUnderItsOwnTransaction(t *testing.T) {
 					where id = $1`, destination.PrimaryArtifactID)
 			}
 			drain(t, w, f)
-			exec(t, f.Pool, `delete from search_upkeep_enqueues`)
+			exec(t, f.Pool, `delete from enqueues`)
 			var want []audit
 			add := func(key string) { want = append(want, queuedWrite(t, f, key)) }
 			if scenario[0] == 'a' || scenario == "b truncate" {
@@ -172,7 +172,7 @@ func TestAVersionWriteWaitingOnASlotFollowsItsPrimaryArtifact(t *testing.T) {
 		t.Fatalf("the issue's text is %q, want that of its new primary document", want)
 	}
 	requireQueue(t, f, issue.Key, want)
-	if n := number(t, f, `select count(*) from search_upkeep_enqueues
+	if n := number(t, f, `select count(*) from enqueues
 		where id = $1 and write_xid = $2::text::xid8 and content_hash = $3 and outcome = 'queued'`,
 		issue.Key, xid, hash(want)); n != 1 {
 		t.Fatalf("the version write queued the issue's new text %d times under its own transaction, want 1", n)
