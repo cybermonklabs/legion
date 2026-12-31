@@ -14,7 +14,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -244,7 +245,7 @@ func TestAnApprovalRouteTakesAStatementOfTwoSentencesOfTwentyFiveWords(t *testin
 	}
 }
 
-func requireScope(t *testing.T, read api.SpecFormReadForTest, scope string, root *string) {
+func requireScope(t *testing.T, read documents.SpecFormReadForTest, scope string, root *string) {
 	t.Helper()
 	if read.Scope != scope || !reflect.DeepEqual(read.Root, root) {
 		t.Fatalf("read = scope %q, root %v; want %q, %v", read.Scope, apitest.PtrText(read.Root), scope, apitest.PtrText(root))
@@ -364,7 +365,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 	before := readFormState(t, tree.Database, issue.Key)
 	read := testserver.SpecFormReadOf(t, tree.Handler, issue.PrimaryArtifactID)
 	read.FindingLines = nil
-	want := api.SpecFormReadForTest{
+	want := documents.SpecFormReadForTest{
 		ArtifactID: issue.PrimaryArtifactID, Name: "spec.md", Version: 1,
 		InScope: true, Scope: "covered", Plays: "spec", Root: new("ACME-1"),
 		Texts: map[specform.Kind]int{

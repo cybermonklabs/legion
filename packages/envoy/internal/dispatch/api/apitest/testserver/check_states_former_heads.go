@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -27,13 +27,13 @@ func (r *MarksRig) Settle(t *testing.T) []apitest.CheckStatesEvent {
 
 func (r *MarksRig) subjects(t *testing.T, issue string) map[string][]int {
 	t.Helper()
-	computed, err := api.CheckStatesSettlerComputeForTest(r.Settler, poolguard.WithTransactionTracking(t.Context()), issue)
+	computed, err := delivery.CheckStatesSettlerComputeForTest(r.Settler, poolguard.WithTransactionTracking(t.Context()), issue)
 	if err != nil {
 		t.Fatalf("compute the states of %s: %v", issue, err)
 	}
 	subjects := map[string][]int{}
-	for _, head := range api.CheckStatesComputedHeadsForTest(&computed) {
-		subjects[api.HeadStatesHeadForTest(&head)] = (*api.HeadStatesPullRequestsForTest(&head))
+	for _, head := range delivery.CheckStatesComputedHeadsForTest(&computed) {
+		subjects[delivery.HeadStatesHeadForTest(&head)] = (*delivery.HeadStatesPullRequestsForTest(&head))
 	}
 	return subjects
 }
