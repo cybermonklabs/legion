@@ -588,7 +588,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	handed := observation.HandedOver
 	if observation.LabelledTriageRoot() {
 		if observation.LabelSetByPerson() {
-			if err := a.queuePersonHandover(ctx, tx, observation.Key, "triage", "event"); err != nil {
+			if err := a.queuePersonHandover(ctx, tx, observation.Key, observation.Seq, "triage", "event"); err != nil {
 				return nil, nil, err
 			}
 		} else if err := a.enqueue(ctx, tx, observation.Key, record.ControllerNotice{Kind: record.TriageNotice}, a.now()); err != nil {
@@ -764,9 +764,13 @@ func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record
 	return err
 }
 
-func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, observedStatus, source string) error {
+func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key string, seq int64, observedStatus, source string) error {
 	pending, err := a.store.PersonHandoverPending(ctx, tx, key)
 	if err != nil || pending {
+		return err
+	}
+	landed, err := a.ownTodoLanded(ctx, tx, key, seq, source)
+	if err != nil || landed {
 		return err
 	}
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
@@ -1250,7 +1254,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	handed := summary.HandedOver
 	if stored == nil {
 		if summary.LabelledTriageRoot() && summary.LabelSetByPerson() {
-			return a.queuePersonHandover(ctx, tx, summary.Key, "triage", "listing")
+			return a.queuePersonHandover(ctx, tx, summary.Key, summary.Seq, "triage", "listing")
 		}
 		if summaryCancelsUnderParent(summary) {
 			_, err := a.engine.Apply(ctx, tx, summary)
@@ -1293,7 +1297,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	readmitted, proven := summary.ReadmissionSeq()
 	status := stored.Status
 	moves := summary.Status != stored.Status || summary.Status == record.DoneStatus &&
-		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0)
+		(summary.CancelledCloseSeq > 0 || summary.FoldedCloseSeq > 0) || workflow.ParkNotTaken(*stored, summary)
 	if moves && stored.Behind(summary.Seq) {
 		if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 			return fmt.Errorf("apply engine transition for %s: %w", summary.Key, err)
@@ -1430,6 +1434,19 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 		return false, fmt.Errorf("read how far the daemon has applied the issue facts of %s: %w", summary.Key, err)
 	}
 	return a.summaryOutdated(summary, applied), nil
+}
+
+func (a *Admission) ownTodoLanded(ctx context.Context, tx pgx.Tx, key string, seq int64, source string) (bool, error) {
+	covered, err := record.OwnWriteLanded(ctx, a.store, tx, key, "todo", seq)
+	if err != nil {
+		return false, fmt.Errorf("read the daemon's own status writes of %s: %w", key, err)
+	}
+	if !covered {
+		return false, nil
+	}
+	a.log.Debug("admission: the daemon's own todo write of the issue read it at or after this reading; it queues no handover",
+		"issue", key, "source", source, "seq", seq)
+	return true, nil
 }
 
 func (a *Admission) summaryOutdated(summary intake.DispatchIssue, applied int64) bool {
