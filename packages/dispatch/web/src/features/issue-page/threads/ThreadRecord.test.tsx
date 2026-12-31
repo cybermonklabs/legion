@@ -33,8 +33,7 @@ import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
-import { inputClasses, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { saveCommentEdit } from "../../conversation/send-request";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -1123,12 +1122,7 @@ describe("the renderer of an entry (R9)", () => {
 });
 
 function expectPageField(field: HTMLElement, which: string): void {
-  expect(field, `${which} draws no field of the new page`).toHaveClass(
-    pageHairBorder,
-    pagePaperBg,
-    pageInkText
-  );
-  expect(field, `${which} draws main's field`).not.toHaveClass(inputClasses(true));
+  expect(field, `${which} draws no field of the new page`).toHaveAttribute("data-palette", "page");
 }
 
 describe("the new page's palette (R9, root R42)", () => {

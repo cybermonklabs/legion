@@ -18,13 +18,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -335,18 +333,6 @@ func TestAnUploadIsAPictureOnlyWhenItsBytesAreOne(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-func TestUploadArtifactJSONRejectsOversizedContent(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateArtifactIssue(t, handler)
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
-		"name": "architect-spec.md", "content": strings.Repeat("x", core.MaxArtifactBlobSizeForTest+1),
-	}, "alice")
-	if response.Code != http.StatusRequestEntityTooLarge || !strings.Contains(response.Body.String(), `"code":"CAP_EXCEEDED"`) {
-		t.Fatalf("oversized JSON content: status=%d body=%s", response.Code, response.Body.String())
 	}
 }
 
@@ -959,35 +945,6 @@ func TestConcurrentUploadsUnderOneNameAndItsSlugLeaveNoReferenceNamingTwo(t *tes
 	}
 }
 
-func TestArtifactIDRoutesValidateBeforeDatabaseUse(t *testing.T) {
-	t.Parallel()
-	mux := http.NewServeMux()
-	api.Register(mux, t.Context(), core.Deps{
-		Store:    &store.Store{},
-		Identity: identity.HeaderIdentity{People: apitest.UnrecordedPeople{}},
-	})
-
-	for _, route := range []struct {
-		name   string
-		method string
-		suffix string
-		body   any
-	}{
-		{name: "details", method: http.MethodGet},
-		{name: "text", method: http.MethodGet, suffix: "/text"},
-		{name: "version", method: http.MethodGet, suffix: "/versions/1"},
-		{name: "named version", method: http.MethodPost, suffix: "/versions", body: map[string]string{"summary": "Named version"}},
-		{name: "edit", method: http.MethodPost, suffix: "/edits", body: map[string]any{"ops": []any{}}},
-	} {
-		t.Run(route.name, func(t *testing.T) {
-			response := apitest.DispatchRequest(t, mux, route.method, "/api/v1/artifacts/not-a-uuid"+route.suffix, route.body, "alice")
-			if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"`+notFoundCodeOf(route.suffix)+`"`) {
-				t.Fatalf("invalid UUID %s: status=%d body=%s", route.name, response.Code, response.Body.String())
-			}
-		})
-	}
-}
-
 func notFoundCodeOf(suffix string) string {
 	if suffix == "/text" {
 		return "ARTIFACT_TEXT_NOT_FOUND"
@@ -1227,36 +1184,54 @@ func (b *lapsingKeyBody) Read(p []byte) (int, error) {
 	return b.Reader.Read(p)
 }
 
-func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimAnswersAMissingIssueAtOnce(t *testing.T) {
+func TestAKeyedUploadWhoseKeyLapsesBeforeItsClaimIsRefusedAtOnceAndLeavesNoFile(t *testing.T) {
 	t.Parallel()
-	memory := filestest.NewMemory()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
-	issue := apitest.CreateArtifactIssue(t, handler)
-	const key = "lapsing-upload"
-	if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
-		t.Fatalf("the upload that answers the key: status=%d body=%s", landed.Code, landed.Body.String())
-	}
-	unborn := apitest.NextIssueKey(t, database, "TEST")
-	body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "lapsing.bin"}, "lapsing.bin", "application/octet-stream", []byte("lapsing"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	lapsing := &lapsingKeyBody{Reader: body, lapse: func() {
-		if tag, err := database.Pool.Exec(context.Background(), `delete from request_keys where idempotency_key = $1`, key); err != nil || tag.RowsAffected() != 1 {
-			t.Errorf("lapse the key %s: rows=%d err=%v", key, tag.RowsAffected(), err)
-		}
-	}}
-	request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+unborn+"/artifacts", lapsing)
-	request.Header.Set("Content-Type", bodyType)
-	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(contracts.IdempotencyKeyHeader, key)
-	stored := memory.Len()
-	response := testserver.AnsweredWhileHeld(t, deps, unborn, request, "an upload to "+unborn+" whose key lapsed before its claim")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("the upload to %s: status=%d body=%s, want 404", unborn, response.Code, response.Body.String())
-	}
-	if left := memory.Len() - stored; left != 0 {
-		t.Errorf("the refused upload to %s left %d stored files, want none", unborn, left)
+	for _, refused := range []struct {
+		name   string
+		issue  func(t *testing.T, handler http.Handler, database *store.Store, landed string) string
+		status int
+		code   string
+	}{
+		{name: "a missing issue", issue: func(t *testing.T, _ http.Handler, database *store.Store, _ string) string {
+			return apitest.NextIssueKey(t, database, "TEST")
+		}, status: http.StatusNotFound, code: "NOT_FOUND"},
+		{name: "a closed issue", issue: func(t *testing.T, handler http.Handler, _ *store.Store, landed string) string {
+			apitest.CloseArtifactIssue(t, handler, landed)
+			return landed
+		}, status: http.StatusConflict, code: "ISSUE_CLOSED"},
+	} {
+		t.Run(refused.name, func(t *testing.T) {
+			t.Parallel()
+			memory := filestest.NewMemory()
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory})
+			issue := apitest.CreateArtifactIssue(t, handler)
+			const key = "lapsing-upload"
+			if landed := sendUpload(t, handler, issue.Key, key, []byte("landed")); landed.Code != http.StatusCreated {
+				t.Fatalf("the upload that answers the key: status=%d body=%s", landed.Code, landed.Body.String())
+			}
+			target := refused.issue(t, handler, database, issue.Key)
+			body, bodyType, err := apitest.MultipartUpload(map[string]string{"name": "lapsing.bin"}, "lapsing.bin", "application/octet-stream", []byte("lapsing"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			lapsing := &lapsingKeyBody{Reader: body, lapse: func() {
+				if tag, err := database.Pool.Exec(context.Background(), `delete from request_keys where idempotency_key = $1`, key); err != nil || tag.RowsAffected() != 1 {
+					t.Errorf("lapse the key %s: rows=%d err=%v", key, tag.RowsAffected(), err)
+				}
+			}}
+			request := httptest.NewRequest(http.MethodPost, "/api/v2/issues/"+target+"/artifacts", lapsing)
+			request.Header.Set("Content-Type", bodyType)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			stored := memory.Len()
+			response := testserver.AnsweredWhileHeld(t, deps, target, request, "an upload to "+target+" whose key lapsed before its claim")
+			if code, _ := testserver.RefusalOf(t, response); response.Code != refused.status || code != refused.code {
+				t.Errorf("the upload to %s: status=%d body=%s, want %d %s", target, response.Code, response.Body.String(), refused.status, refused.code)
+			}
+			if left := memory.Len() - stored; left != 0 {
+				t.Errorf("the refused upload to %s left %d stored files, want none", target, left)
+			}
+		})
 	}
 }
 

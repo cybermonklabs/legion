@@ -480,7 +480,12 @@ func closeProductionChecks(workflow *workflowstore.TaskWorkflow, failed, pending
 		if merge == nil || revision == "" {
 			continue
 		}
-		attempt := workflow.TaskResultAttempt(check)
+		// After a reopen the check of a merge an earlier generation delivered stays that
+		// generation's (MergeProductionCheck), and it is named by its own slot.
+		attempt := workflow.MergeProductionCheck(key, merge.ID)
+		if attempt != nil {
+			key = attempt.TaskKey
+		}
 		checksMerge := attempt != nil && attempt.Report != nil && attempt.Report.Commit == revision &&
 			slices.ContainsFunc(attempt.Inputs, func(input workflowstore.AttemptInput) bool { return input.Attempt == merge.ID })
 		switch {
@@ -676,6 +681,7 @@ type verifiedCloseCheckRead struct {
 	inputs       closeCheckInputs
 	comparisons  closeCheckComparisons
 	exactCommits map[[3]string]delivery.BranchAnswer
+	confirmed    map[[3]string]bool
 	checks       []displaymodel.CheckBlock
 }
 
@@ -695,11 +701,12 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	if artifact.ID == "" || (inputs.approvalRequired && inputs.approvedVersion == 0) {
 		return read, nil
 	}
+	var projection *IssueStateVerification
 	var checks []displaymodel.CheckBlock
 	if inputs.approvedVersion != 0 {
 		checks, err = ApprovedCheckBlocks(ctx, pool, artifact.ID, inputs.approvedVersion, "", nil)
-	} else {
-		checks, err = LiveCheckBlocks(ctx, pool, s.Deps.Docs, artifact.ID, nil)
+	} else if projection, err = liveVerification(ctx, s.Deps.Docs, artifact.ID); err == nil {
+		checks, err = projectedCheckBlocks(ctx, pool, projection, nil)
 	}
 	if err != nil || len(checks) == 0 {
 		return read, err
@@ -737,6 +744,10 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	ctx = store.WithoutBeforeCommit(ctx)
 	reader := NewComparisonReader(s, NoCommitNamed, true, map[string]RepositoryAnswer{issueKey: {Repo: repo, answered: true}})
+	reader.shareGitHubFacts(ctx)
+	if err := seedPreparedCheckWords(reader, projection, checks); err != nil {
+		return nil, err
+	}
 	reader.learn(ctx, checks)
 	reader.headCI, err = s.DeriveCIResults(ctx, reader, issueKey, checks, nil)
 	if err != nil {
@@ -749,7 +760,7 @@ func (s *Server) ReadVerifiedCloseChecks(ctx context.Context, issueKey string) (
 	}
 	read.checks = checks
 	read.comparisons = closeCheckComparisonsOf(reader, checks)
-	read.exactCommits = reader.exactCommits
+	read.exactCommits, read.confirmed = reader.exactCommits, reader.exactConfirmed
 	return read, nil
 }
 
@@ -764,6 +775,9 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
 	for key, before := range read.exactCommits {
+		if read.confirmed[key] {
+			continue
+		}
 		after := delivery.BranchUnknown
 		if contains, err := s.ExactResultCommitOnBranch(ctx, key[0], key[1], key[2]); err == nil {
 			after = delivery.BranchDoesNotCarry
@@ -774,6 +788,7 @@ func (s *Server) confirmVerifiedCloseExactBranches(ctx context.Context, read *ve
 		if after != before {
 			return ErrStaleCloseChecks
 		}
+		read.confirmed[key] = true
 	}
 	return nil
 }

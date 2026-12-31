@@ -416,9 +416,9 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 		}
 		s.reply(msg, bus.RelayReplyReceived)
 		s.reply(msg, bus.RelayReplyDone)
-		s.answeredDone(sessionID, msg.Header)
+		seq := s.answeredDone(sessionID, msg.Header)
 		taken := time.Now()
-		s.took(sessionID, event, taken)
+		s.took(sessionID, event, seq, taken)
 		s.journal.receipt(mpReceipt{session: sessionID, event: event, at: taken, answer: mpFrameTaken, relay: relay})
 	}
 	if nth == 1 {
@@ -426,19 +426,20 @@ func (s *mpNATSSession) receive(msg *natsgo.Msg) {
 	}
 }
 
-func (s *mpNATSSession) answeredDone(sessionID string, header natsgo.Header) {
+func (s *mpNATSSession) answeredDone(sessionID string, header natsgo.Header) uint64 {
 	streamID := header.Get(bus.RelayHeaderStreamID)
 	seq, err := strconv.ParseUint(header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err != nil || streamID == "" {
 		s.unexpected = append(s.unexpected, fmt.Sprintf("a frame to %s that names no stream position: %v", sessionID, header))
-		return
+		return 0
 	}
 	if last, known := s.resumes[sessionID]; known && last.StreamID == streamID && *last.Seq > seq {
-		return
+		return seq
 	}
 	s.resumes[sessionID] = listenerwire.SubscribeResume{StreamID: streamID, Seq: &seq}
+	return seq
 }
 
 func (s *mpNATSSession) resumePoint(sessionID string) (listenerwire.SubscribeResume, bool) {
