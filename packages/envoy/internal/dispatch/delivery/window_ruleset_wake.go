@@ -63,6 +63,16 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 		source.wakes, mergewindow.RulesetWakeFenceID); err != nil {
 		return err
 	}
+	// The release before this one also stored a row for each ruleset delivered to it, under the
+	// ruleset's own id and with the ruleset's rules whole, and fails each of its reads where those
+	// rules are not the rules GitHub applies now: after a roll back, a rule changed since such a row
+	// was stored (the change this wake follows, or one no delivery reported) leaves every pull
+	// request of the repository unread. This build reads only the time of the rows, and the wake's
+	// own row is the latest, so the wake deletes every other row of its repositories.
+	if _, err := tx.Exec(ctx, `delete from merge_window_readiness_policy_fences where repo = any($1::text[]) and ruleset_id <> $2`,
+		source.wakes, mergewindow.RulesetWakeFenceID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(ctx, `update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
 		source.wakes)
 	return err

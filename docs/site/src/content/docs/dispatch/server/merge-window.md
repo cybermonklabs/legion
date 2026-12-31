@@ -54,14 +54,27 @@ A `repository_ruleset` delivery of the webhook of the merge window's App (`ENVOY
 GitHub sends that event only to an App with Administration read, of the repository or of the organization ([GitHub's webhook events](https://docs.github.com/en/webhooks/webhook-events-and-payloads#repository_ruleset)); the Envoy App's manifest (`scripts/github-apps/envoy.json`) asks for both and subscribes to the event.
 Without the event, a changed rule reaches the next decision that the window makes for another reason, and the readiness census reads each candidate's facts again within its 5-minute interval.
 Each `repository_ruleset` delivery records the repository's wake in `merge_window_readiness_policy_fences`, with the ruleset id 9223372036854775807 and the witness `{"action":"deleted","id":9223372036854775807}`; this build reads only the time of that row.
-A release before this one (legion-envoy-v67.4.1) reads each row of that table as a ruleset that GitHub delivered, and reads the row of a wake as a deleted ruleset that no effective rule names, so after a roll back it reads each pull request's facts as it does where no wake was recorded.
-If, after a roll back, that release logs `a pull request's facts are left unread` with `effective branch rules do not show the delivered policy of ruleset 9223372036854775807`, delete that row once for the repository in the log line:
+A release before this one (legion-envoy-v67.4.1) reads each row of that table as a ruleset that GitHub delivered, and reads the row of a wake as a deleted ruleset that no effective rule names, so after a roll back it reads each pull request's facts over that row as it does where no wake was recorded.
+That release also stores a row of its own for each ruleset delivered to it, under the ruleset's id and with the ruleset's rules, and fails each read of the repository where those rules are not the rules GitHub applies now: after a roll back, a rule changed since such a row was stored leaves every pull request of the repository unread.
+So each wake also deletes every other row of the repositories it wakes, in its own transaction.
+In production that covers the row of ruleset 30826390 that the release before recorded at 2026-12-31 01:34:44Z, the table's only row when read at 10:50:55Z.
+
+A rule can change with no wake after it: a delivery can be lost, and a change can come from where no delivery reports it.
+So before you roll back to that release after a ruleset edit, read the time of each window repository's last wake:
 
 ```sql
-delete from merge_window_readiness_policy_fences where repo = '<owner/name>' and ruleset_id = 9223372036854775807;
+select recorded_at from merge_window_readiness_policy_fences where repo = '<owner/name>' and ruleset_id = 9223372036854775807;
 ```
 
-If the error comes back after that delete, do not delete again: roll forward to a build that has the fix.
+Where it answers no row, or a time before the edit, no wake has run since the edit: delete every row of that repository, before the roll back.
+
+```sql
+delete from merge_window_readiness_policy_fences where repo = '<owner/name>';
+```
+
+The delete takes every row of the repository, not only a wake's, since that release refuses the row of any ruleset whose rules changed after it stored them.
+If you did not run it before the roll back, and that release logs `a pull request's facts are left unread` with `effective branch rules do not show the delivered policy of ruleset <id>`, run it for the repository in the log line.
+Run it once only: if the error comes back after the delete, do not delete again, and roll forward to a build that has the fix.
 
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
