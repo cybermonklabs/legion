@@ -725,7 +725,6 @@ func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, rt *fake.Runti
 		}
 		if !d.registered && len(resumesOf(rt, architect)) == 1 {
 			d.registered = true
-			d.registerSpec(t, sup, root, architect, todo)
 			return false
 		}
 		tick()
