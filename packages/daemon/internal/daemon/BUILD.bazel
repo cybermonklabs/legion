@@ -172,10 +172,12 @@ exports_files(
 )
 
 _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
+    ":go_files",  # keep
     "//packages/contracts:files_all",  # keep
     "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     "//packages/contracts:files_fixtures_hash_gate_all",  # keep
     "//packages/contracts:fixtures/capability-redaction.json",  # keep
+    "//packages/daemon/internal/api:go_files",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_readback_any",  # keep
     "//packages/daemon/internal/intake:files_testdata_dispatch_resolved_any",  # keep
     "//packages/daemon/internal/intake:testdata/dispatch/issue-updated.json",  # keep
