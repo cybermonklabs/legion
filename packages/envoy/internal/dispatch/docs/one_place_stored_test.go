@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/provider/websocket"
 	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -156,6 +157,33 @@ func TestADocumentStoredWithTwoPlacesIsSettledBeforeItsFirstEdit(t *testing.T) {
 			stored.settle(t)
 			stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | Other. | Tail.", quote: "blue"})
 		})
+	}
+}
+
+func TestAnEditIsComparedWithTheDocumentAfterItsMarksArePlaced(t *testing.T) {
+	t.Parallel()
+	stored, _ := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	open := stored.anchors[0]
+	const drawn = "A blue sky. | Intro. | A [blue] sky. | Other. | Tail."
+	var write batchWrite
+	err := joinedWrite(stored.service, func(ctx context.Context) error {
+		return stored.service.applyLiveOperation(ctx, stored.artifactID, model.Actor{Kind: "user", ID: "alice"}, write.options(),
+			func(_ *crdt.Doc, current pmdoc.ValidDocument, _ func(func(*crdt.Transaction))) error {
+				if got := drawPlaces(current.Node(), open.mark, open.id); got != drawn {
+					t.Errorf("the edit starts at %q, want %q", got, drawn)
+				}
+				before, err := write.previous()
+				if err != nil {
+					return err
+				}
+				if got := drawPlaces(before.Tree, open.mark, open.id); got != drawn {
+					t.Errorf("the edit is compared with %q, want %q", got, drawn)
+				}
+				return nil
+			})
+	})
+	if !errors.Is(err, websocket.ErrNoChanges) {
+		t.Fatalf("an edit that writes nothing: %v, want %v", err, websocket.ErrNoChanges)
 	}
 }
 
