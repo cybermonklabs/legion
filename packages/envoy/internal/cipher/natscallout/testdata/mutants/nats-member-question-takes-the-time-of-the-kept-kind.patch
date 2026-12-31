@@ -1,0 +1,16 @@
+# nats-member-question-takes-the-time-of-the-kept-kind: the question for the kind may take all the time that is left, so the kept kind is not read after a Dispatch that hangs and a slow hold row.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheKindLeavesTimeForThePathAndTheList/after_a_hold_row_that_takes_long
+# must fail: TestTheKindLeavesTimeForThePathAndTheList/after_a_hold_row_that_leaves_time_for_the_kept_kind_alone
+# must fail: TestTheKindLeavesTimeForThePathAndTheList/after_a_hold_row_that_is_read_at_the_end_of_its_limit
+--- a/packages/envoy/internal/cipher/natscallout/rights_member.go
++++ b/packages/envoy/internal/cipher/natscallout/rights_member.go
+@@ -32,7 +32,7 @@
+ 	}
+ 	whole, cancel := deps.clock().WithTimeout(ctx, left)
+ 	defer cancel()
+-	asking, cancel := deps.clock().WithTimeout(whole, min(memberLimit, left-keptKindNeeded))
++	asking, cancel := deps.clock().WithTimeout(whole, min(memberLimit, left))
+ 	defer cancel()
+ 	found, err := deps.Member(projectaccess.KeptKindWithin(asking, whole), valid.answer.Person)
+ 	if err != nil {

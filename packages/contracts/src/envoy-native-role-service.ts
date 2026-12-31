@@ -92,7 +92,9 @@ export function roleServiceOnBehalfOf(
   return `${kind}:${identity}`;
 }
 
-/** A direct caller's scope, or a listener's ceiling with the caller that it delegates, if any. */
+/** A direct caller's scope, or a listener's ceiling with the caller that it delegates, if any. A
+ *  listener's authority holds no `member`, in neither of the two: its context id covers none, so
+ *  nothing would prove the word. */
 export type RoleRequestAuthority =
   | { readonly scope: CanonicalScope }
   | { readonly ceiling: CanonicalScope; readonly delegated?: VerifiedDelegatedCaller };
@@ -201,10 +203,16 @@ function authorityValue(r: RecordReader): RoleRequestAuthority {
     return { scope: scopeValue(r.object("scope")) };
   }
   if (!r.has("ceiling")) r.fail("missing field scope or ceiling");
-  return {
-    ceiling: scopeValue(r.object("ceiling")),
-    ...(r.has("delegated") ? { delegated: delegatedValue(r.object("delegated")) } : {}),
-  };
+  const ceiling = scopeValue(r.object("ceiling"));
+  refuseMember(r, ceiling);
+  if (!r.has("delegated")) return { ceiling };
+  const delegated = delegatedValue(r.object("delegated"));
+  refuseMember(r, delegated.scope);
+  return { ceiling, delegated };
+}
+
+function refuseMember(r: RecordReader, scope: CanonicalScope): void {
+  if (scope.member !== undefined) r.fail("a listener's authority states member");
 }
 
 function checkedEncode(value: object, decode: (body: string) => object): string {
@@ -232,11 +240,13 @@ export function roleScopeMaySend(scope: CanonicalScope): boolean {
 /**
  * A listener's context id: the lowercase hex SHA-256 of the JSON array [ROLE_LISTENER_CONTEXT_DOMAIN,
  * id, scope, read_only, approve_only, projects, owner, binding_generation, on_behalf_of], whose
- * domain keeps it apart from every session's context id.
+ * domain keeps it apart from every session's context id. It refuses a ceiling with a `member`.
  */
 export function listenerContextId(identity: string, ceiling: CanonicalScope): string {
   if (!isSubjectToken(identity)) throw new Error("a listener's identity is not one subject token");
-  const scope = scopeValue(RecordReader.of("listener ceiling", ceiling));
+  const r = RecordReader.of("listener ceiling", ceiling);
+  const scope = scopeValue(r);
+  refuseMember(r, scope);
   return sha256Hex(
     textBytes(
       JSON.stringify([
