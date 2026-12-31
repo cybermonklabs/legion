@@ -265,7 +265,9 @@ type callerFile struct {
 func (rw *rewriter) callerText(caller *callerPackage, parsed *ast.File, src []byte) ([]byte, error) {
 	c := callerFile{
 		rewriter: rw, caller: caller, parsed: parsed,
-		render:  fileRenderer{file: &file{ast: parsed, src: src}, positions: rw.fset.File(parsed.Package)},
+		render: fileRenderer{
+			file: &file{ast: parsed, src: src}, positions: rw.fset.File(parsed.Package), own: repositoryPath(rw.p.path),
+		},
 		inserts: map[token.Pos]string{}, at: map[string][]token.Pos{}, released: map[*ast.Ident]bool{}, aliases: map[string]string{},
 	}
 	ast.Inspect(parsed, func(n ast.Node) bool {

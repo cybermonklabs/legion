@@ -299,6 +299,23 @@ var sample = value{n: 1}
 	}
 }
 
+// The API stands in a module of its own or deep in the one of the repository; its imports form the
+// last group either way.
+func TestNewImportsGroupThoseOfTheRepositoryLast(t *testing.T) {
+	for _, module := range []string{"example.com/team/envoy", "example.com/team/all/packages/envoy"} {
+		r := fileRenderer{own: repositoryPath(module + "/internal/dispatch/api/core")}
+		got := r.newImports([]renderImport{
+			{alias: "context", path: "context"},
+			{alias: "chi", path: "example.org/chi"},
+			{alias: "store", path: module + "/internal/dispatch/store"},
+		})
+		want := "\"context\"\n\nchi \"example.org/chi\"\n\n\"" + module + "/internal/dispatch/store\"\n"
+		if got != want {
+			t.Errorf("imports of module %s:\n%swant:\n%s", module, got, want)
+		}
+	}
+}
+
 func TestRewriteKeepsPromotedFieldWhenExportingMethod(t *testing.T) {
 	const path = "example.com/fixture/internal/dispatch/api"
 	const source = `package api
