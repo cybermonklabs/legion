@@ -45,15 +45,13 @@ const typelessVersionAtACut = ", a newest version at the cut that stores no mark
 	"GET /api/v2/artifacts/{id}/versions/{number} refuses it: 500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured. " +
 	"A read that asks for neither text nor blocks reads no version's text, and answers 200."
 
-const roleDocumentAtACut = "An issue's plan.md or verification.md that was a file or an image then, and that a Markdown upload made a document later, has its present kind and role. "
-
 const documentAtACut = "At a cut the route reads the artifact as it stood at the cut: its name, its versions made by then, which latest_version and version_count count, " +
-	"and a document's approval at the cut. It carries " + contracts.DispatchDocumentRetiredHeader + " and retired only where the document was retired by then. " + roleDocumentAtACut +
+	"and a document's approval at the cut. It carries " + contracts.DispatchDocumentRetiredHeader + " and retired only where the document was retired by then. " +
 	"include=text answers the markdown and the token of the document's newest version at the cut, and include=blocks the blocks of that version. " +
 	"With include=text or include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentAtACut
 
 const documentListAtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
-	"and include=blocks gives each document the blocks of its newest version at the cut. " + roleDocumentAtACut + "With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
+	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
 	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
 func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {

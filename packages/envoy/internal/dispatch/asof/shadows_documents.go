@@ -1,5 +1,15 @@
 package asof
 
+import "github.com/sjawhar/envoy/internal/dispatch/model"
+
+func fileKindAtTheCut(cut string) string {
+	return `(select case when v.content is null and v.sha256 is null then null
+				when v.mime in ` + sqlList(model.PictureMediaTypes) + ` then 'image' else 'file' end
+			from public.artifact_versions v
+			where v.artifact_id = a.id and v.created_at <= ` + cut + `
+			order by v.number desc limit 1)`
+}
+
 func artifactsShadow(cut string) string {
 	return `select a.id as id,
 		a.issue_key as issue_key,
@@ -9,7 +19,7 @@ func artifactsShadow(cut string) string {
 			where r.type = 'artifact.renamed' and r.payload->'artifact'->>'id' = a.id::text
 				and r.created_at > ` + cut + `
 			order by r.id limit 1), a.name) as name,
-		a.kind as kind,
+		case when a.kind = 'doc' then coalesce(` + fileKindAtTheCut(cut) + `, a.kind) else a.kind end as kind,
 		a.is_primary as is_primary,
 		a.created_by as created_by,
 		a.created_at as created_at,
@@ -19,6 +29,7 @@ func artifactsShadow(cut string) string {
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
 		case
+			when ` + fileKindAtTheCut(cut) + ` is not null then null
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
 			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `

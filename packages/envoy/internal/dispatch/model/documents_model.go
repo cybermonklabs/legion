@@ -25,6 +25,10 @@ func RoleOfDocumentSlug(slug string) string {
 	return ""
 }
 
+// PictureMediaTypes are the media types of an artifact of the kind image. An upload is one by what its bytes are,
+// and its version stores that type.
+var PictureMediaTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
+
 // ArtifactApproval is a document's approval state as of its latest version:
 // draft (never reviewed or requested), awaiting (an approval ask is open),
 // approved (approved at the latest version), stale (approved at an older
@@ -353,6 +357,12 @@ func (p *EditPrecondition) WithRemoval(rule RemovalRule) *EditPrecondition {
 // does nil. One that names nothing at all does, so the write refuses it for naming neither token.
 func (p *EditPrecondition) ChecksContent() bool {
 	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil && p.Removal == RemovalNeedsNoToken)
+}
+
+// RefusesUnquotedRemoval reports whether p refuses an operation that removes text it does not quote,
+// since the edit names no content that its caller read.
+func (p *EditPrecondition) RefusesUnquotedRemoval() bool {
+	return p != nil && p.Removal == RemovalNeedsToken && !p.ChecksContent()
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.
