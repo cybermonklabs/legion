@@ -104,10 +104,10 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 			}
 			runSetup(t, next.Dir, "jj", "describe", "-m", "work not pushed", "-R", next.Dir)
 			at := commitOf(t, next.Dir, "@")
-			if err := SnapshotTaskWorkingCopies(runIn, jj, next.Dir, "WIDGETS-42", nil); err != nil {
+			if err := snapshotTaskCopies(runIn, jj, next.Dir, "WIDGETS-42"); err != nil {
 				t.Fatal(err)
 			}
-			head, _, work, err := ReadWork(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir(), nil)
+			head, _, work, err := readWorkOf(func(args ...string) (string, error) { return runIn(next.Dir, args...) }, jj, next.Dir, t.TempDir())
 			if err != nil {
 				t.Fatalf("the release's read of the checkout's work: %v", err)
 			}

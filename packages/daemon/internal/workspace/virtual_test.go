@@ -936,10 +936,10 @@ func TestUnpushedWorkCheckOnVirtualWorkspace(t *testing.T) {
 			}
 			return strings.TrimSpace(string(out)), nil
 		}
-		if err := SnapshotTaskWorkingCopies(runIn, jj, dir, "WIDGETS-42", nil); err != nil {
+		if err := snapshotTaskCopies(runIn, jj, dir, "WIDGETS-42"); err != nil {
 			t.Fatal(err)
 		}
-		head, changed, work, err := ReadWork(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, t.TempDir(), nil)
+		head, changed, work, err := readWorkOf(func(args ...string) (string, error) { return runIn(dir, args...) }, jj, dir, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
