@@ -9,7 +9,7 @@ func (d ValidDocument) BlockRemoval(blockID string, held map[string]struct{}) ([
 	if d.doc == nil {
 		return nil, wantsDocument("BlockRemoval")
 	}
-	path, _, ok := findBlock(d.doc, blockID)
+	path, _, ok := d.findBlock(blockID)
 	if !ok {
 		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
@@ -23,7 +23,7 @@ func (d ValidDocument) TextblockRemoval(r Range) ([]int, error) {
 	if d.doc == nil {
 		return nil, wantsDocument("TextblockRemoval")
 	}
-	removePath, hoistNested, found, err := textblockRemoval(d.doc, r)
+	removePath, hoistNested, found, err := d.textblockRemoval(r)
 	if err != nil || !found {
 		return nil, err
 	}

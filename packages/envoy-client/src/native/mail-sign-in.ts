@@ -1,4 +1,5 @@
 import type { NativeClock } from "./clock";
+import { repeatPause } from "./wait";
 
 export class SignInRequests {
   readonly #waiting: (() => void)[] = [];
@@ -47,9 +48,9 @@ export class SignInRequests {
         } catch (error) {
           if (this.#closed) break;
           this.warn(error);
-          const ms = Math.min(5000 * 2 ** Math.min(tries++, 3), 30000) * (1 + this.random() / 4);
+          tries += 1;
           const { promise, resolve } = Promise.withResolvers<void>();
-          const cancel = this.clock.setTimer(ms, resolve);
+          const cancel = this.clock.setTimer(repeatPause(tries, this.random), resolve);
           this.#cancel = () => {
             cancel();
             resolve();

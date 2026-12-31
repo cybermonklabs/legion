@@ -428,7 +428,7 @@ func openBefore(t *testing.T, first int) *store.Store {
 		}
 		storetest.WithBuildDeadline(database)
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, before)
+		return storetest.MigrateThrough(ctx, database, before)
 	})
 }
 
