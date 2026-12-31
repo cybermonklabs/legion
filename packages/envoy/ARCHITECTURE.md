@@ -216,8 +216,8 @@ The four share one module, which pins their dependency versions, and one image; 
   It leaves an inserted suggestion on all its marks, because a reject finds the parts to remove by them.
   It leaves the row of a decided suggestion where the decision left it, but for the id of a block that is gone, and takes off a mark of it that comes back.
   The accept of a replace or a delete is always refused where something stands between the marked words that no quote shows: a picture, a footnote reference, HTML, a divider or a typed block without text.
-  The reject of an insert leaves the same things in the document.
   Where text without the mark stands there, it is refused unless all the text from the first marked word to the last is the quote.
+  The reject of an insert leaves the same things in the document.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
   An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
   For an inserted suggestion it never looks for the quote.
