@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A stopped child resumes once when its listing shows a move to Todo and the daemon
+  temporarily cannot read the child's history or the stored move. The daemon retries
+  the admission read or the exact event and keeps the stop in force until the move
+  can be verified.
+time: 2026-12-31T04:03:15Z
+custom:
+    Issue: INFRA-3570
