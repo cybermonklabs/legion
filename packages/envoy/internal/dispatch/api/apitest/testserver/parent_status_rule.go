@@ -58,7 +58,7 @@ func (rig RuleRig) FileIn(t *testing.T, project, title, status, parent string) s
 	if parent != "" {
 		body["parent"] = parent
 	}
-	created := rig.Send(t, apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v1/issues", Body: body})
+	created := rig.Send(t, apitest.RuleWrite{Method: http.MethodPost, Path: "/api/v2/issues", Body: body})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("file %q in %s: status=%d body=%s", title, project, created.Code, created.Body.String())
 	}

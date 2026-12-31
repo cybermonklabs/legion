@@ -94,7 +94,7 @@ func (p *projects) Named(ctx context.Context) ([]string, error) {
 
 func (p *projects) whole(ctx context.Context) (bus.SubjectRead, error) {
 	synced, err := p.read(ctx, bus.PrivateProjectsSyncedKey)
-	if err == nil && (!synced.Listed || synced.Marker || synced.FromServer) {
+	if err == nil && !bus.PrivateProjectsMarkerCounts(synced.Value, synced.FromServer) {
 		err = errListNotWhole
 	}
 	return synced, err
