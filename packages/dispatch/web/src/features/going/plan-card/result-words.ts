@@ -10,7 +10,7 @@ const UNDO_UNREAD = "Undo sent. Dispatch did not say what it reversed.";
 
 export type Reversal = "kept" | "part" | "undone" | "unknown" | undefined;
 
-export function ownFields(line: UndoLine | undefined): UndoLine["fields"] {
+export function ownFields(line: UndoLine | undefined): NonNullable<UndoLine["fields"]> {
   return (line?.fields ?? []).filter((field) => field.beside !== true);
 }
 
