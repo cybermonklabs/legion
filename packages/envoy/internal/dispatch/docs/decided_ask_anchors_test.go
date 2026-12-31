@@ -22,22 +22,27 @@ func anchorTableOf(kind MarkKind) string {
 
 func anchorOn(t *testing.T, service *Service, document string, kind MarkKind, quote string, occurrence int) (blockID string) {
 	t.Helper()
+	return anchorWithID(t, service, document, anchorRowID, kind, quote, occurrence)
+}
+
+func anchorWithID(t *testing.T, service *Service, document, id string, kind MarkKind, quote string, occurrence int) (blockID string) {
+	t.Helper()
 	ctx, alice := context.Background(), model.Actor{Kind: "user", ID: "alice"}
-	anchored, err := joinedMarkQuote(service, document, MarkSpec{Kind: kind, ID: anchorRowID, By: alice}, quote, &occurrence)
+	anchored, err := joinedMarkQuote(service, document, MarkSpec{Kind: kind, ID: id, By: alice}, quote, &occurrence)
 	if err != nil {
 		t.Fatal(err)
 	}
-	insertAnchorRow(t, service, document, map[MarkKind]string{MarkAsk: "ask", MarkComment: "comment", MarkSuggestion: "suggestion"}[kind], anchorRowID, anchorRowID, quote)
+	insertAnchorRow(t, service, document, map[MarkKind]string{MarkAsk: "ask", MarkComment: "comment", MarkSuggestion: "suggestion"}[kind], id, id, quote)
 	table := anchorTableOf(kind)
 	var stored []byte
 	if err := service.store.Pool.QueryRow(ctx,
 		"update "+table+" set anchor = jsonb_set(anchor, '{block_id}', coalesce(to_jsonb(nullif($2, '')), 'null')) where id = $1 returning anchor",
-		anchorRowID, anchored.BlockID).Scan(&stored); err != nil {
+		id, anchored.BlockID).Scan(&stored); err != nil {
 		t.Fatalf("name the block of the anchor: %v", err)
 	}
 	if kind == MarkAsk {
 		if _, err := service.store.Pool.Exec(ctx,
-			`update events set payload = jsonb_set(payload, '{anchor}', $2) where type = 'ask.opened' and payload->>'id' = $1`, anchorRowID, stored); err != nil {
+			`update events set payload = jsonb_set(payload, '{anchor}', $2) where type = 'ask.opened' and payload->>'id' = $1`, id, stored); err != nil {
 			t.Fatalf("record the anchor of the opened ask: %v", err)
 		}
 		return anchored.BlockID
@@ -52,7 +57,7 @@ func anchorOn(t *testing.T, service *Service, document string, kind MarkKind, qu
 	}
 	defer tx.Rollback(ctx)
 	if _, err := service.events.Append(ctx, tx, model.CommentCreated.New(model.Event{IssueKey: new("DOC-1")}, alice,
-		model.CommentEventPayload{Comment: model.Comment{ID: anchorRowID, Author: alice, Anchor: &anchor}})); err != nil {
+		model.CommentEventPayload{Comment: model.Comment{ID: id, Author: alice, Anchor: &anchor}})); err != nil {
 		t.Fatalf("append the comment's event: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
