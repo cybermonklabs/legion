@@ -789,16 +789,15 @@ test("keyed recovery never replays a legacy claim with a matching key but no sav
   const first = fixture({ onPost: () => ({ status: "in_flight" }) });
   await followWorker(make(first), "pending");
   const claim = records.at(-1);
-  if (!claim) throw new Error("No original keyed send");
+  if (!claim || typeof claim.action_key !== "string" || typeof claim.mark !== "string")
+    throw new Error("No original keyed send");
   delete claim.action_body;
   const source = fixture();
   const runtime = {
     ...make(source, "2026-12-20T17:00:00.000Z"),
     readDispatch: (path: string) => source.read(config, path),
   };
-  expect((await runtime.inspect(question, String(claim.mark))).action?.write?.key).toBe(
-    claim.action_key
-  );
+  expect((await runtime.inspect(question, claim.mark)).action?.write?.key).toBe(claim.action_key);
   await expect(followWorker(runtime, claim.id)).resolves.toMatchObject({ state: "unknown" });
   expect(source.reads.at(-1)).toBe(`/api/v1/asks/${askId}`);
   expect(source.operations).toEqual([]);
