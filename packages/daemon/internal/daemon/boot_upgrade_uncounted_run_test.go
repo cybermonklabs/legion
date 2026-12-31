@@ -60,6 +60,16 @@ func TestAnUpgradeKeepsTheUncountedRunOfTheReleaseBeforeAndGivesItsSessionTheTas
 		where issue = $1 and claim_token = $2`, r.key, string(token)); !slices.Equal(got, []string{want + " " + recorded + " 1"}) {
 		t.Fatalf("at %s the task custody of %s is %q, want attempt %s in the recorded session %s at generation 1", mark, token, got, want, recorded)
 	}
+	r.meet(claim.RoleReviewer)
+	restarted := workflow.StepID(r.key, 1, record.StepPlace{Task: r.left.task, Kind: "step", Place: r.left.place}, 1)
+	split := testwait.Until(t, "the reviewer relaunch to end the imported run and open its successor", func() ([]string, bool) {
+		runs := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, record->>'id') from step_starts
+			where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3 order by (attempt).starts`,
+			r.key, r.left.task, r.left.place)
+		return runs, slices.Equal(runs, []string{"0 ended " + want, "1 open " + restarted})
+	})
+	t.Logf("the reviewer relaunch ended the imported run before the assertion: %q", split)
+
 	if got := textRows(t, pool, `select concat_ws(' ', (attempt).starts::text, run, claim, record->>'id', entry::text) from step_starts
 		where issue = $1 and task = $2 and kind = 'step' and (attempt).place = $3`, r.key, r.left.task, r.left.place); !slices.Equal(got, []string{
 		"0 open " + string(token) + " " + want + " 1"}) {
