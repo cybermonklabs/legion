@@ -1227,12 +1227,23 @@ func TestAStoreOfRecordsThatIsAwayAtTheStartIsReadOnceItIsBack(t *testing.T) {
 
 type limitsClock struct {
 	clock.Clock
+	mu     sync.Mutex
 	limits []time.Duration
 }
 
 func (c *limitsClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.mu.Lock()
 	c.limits = append(c.limits, d)
+	c.mu.Unlock()
 	return c.Clock.WithTimeout(ctx, d)
+}
+
+func (c *limitsClock) take() []time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	limits := c.limits
+	c.limits = nil
+	return limits
 }
 
 func TestARestartAsksASilentStoreOfRecordsOnceAndBriefly(t *testing.T) {
@@ -1240,7 +1251,7 @@ func TestARestartAsksASilentStoreOfRecordsOnceAndBriefly(t *testing.T) {
 	rig, waits := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), &limitsClock{Clock: clock.Real()}
 	records := followMovesOn(t, rig.sessionConsumerRig, waits)
 	sessions := rig.subscribeMany(t, 3)
-	waits.limits = nil
+	waits.take()
 	records.reads.fail.Store(true)
 	for _, session := range sessions {
 		_, pull, _ := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: session, resume: make(chan uint64, 1)})
@@ -1249,8 +1260,9 @@ func TestARestartAsksASilentStoreOfRecordsOnceAndBriefly(t *testing.T) {
 		}
 		pull.Stop()
 	}
-	if want := []time.Duration{2 * time.Second, 200 * time.Millisecond, 200 * time.Millisecond}; !slices.Equal(waits.limits, want) {
-		t.Fatalf("the restarts waited for the records for at most %v, want %v", waits.limits, want)
+	limits, want := waits.take(), []time.Duration{2 * time.Second, 200 * time.Millisecond, 200 * time.Millisecond}
+	if !slices.Equal(limits, want) {
+		t.Fatalf("the restarts waited for the records for at most %v, want %v", limits, want)
 	}
 }
 
