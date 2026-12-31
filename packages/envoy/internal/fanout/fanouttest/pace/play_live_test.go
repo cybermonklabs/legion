@@ -229,14 +229,21 @@ func moveLead(ctx context.Context, urls []string, stream, to string) error {
 		return err
 	}
 	for {
-		if info, err := js.StreamInfo(stream, nats.Context(ctx)); err == nil && info.Cluster.Leader == to {
+		info, err := js.StreamInfo(stream, nats.MaxWait(time.Second))
+		if err == nil && info.Cluster.Leader == to {
 			return nil
 		}
-		_, _ = conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, []byte(`{"placement":{"preferred":"`+to+`"}}`), time.Second)
+		answer, asked := conn.Request("$JS.API.STREAM.LEADER.STEPDOWN."+stream, []byte(`{"placement":{"preferred":"`+to+`"}}`), time.Second)
 		select {
 		case <-time.After(100 * time.Millisecond):
 		case <-ctx.Done():
-			return ctx.Err()
+			if info != nil {
+				err = errors.Join(err, fmt.Errorf("%s leads, with %+v", info.Cluster.Leader, info.Cluster.Replicas))
+			}
+			if answer != nil {
+				asked = fmt.Errorf("the last answer is %s", answer.Data)
+			}
+			return errors.Join(ctx.Err(), fmt.Errorf("%s does not get the lead of %s", to, stream), err, asked)
 		}
 	}
 }

@@ -284,6 +284,7 @@ go_control_run_test(
         ("text-within-the-limit-counts-as-too-large", "TestTheKindOfACopyIsThatOfItsTextsLength/at_the_limit_stored_as_too_large", "failures [], want [\"2 of 400 copies were not stored\" \"2 of 400 stored copies are owed to nobody\"]"),
         ("topic-counts-as-direct-mail", "TestReadWindowOwesDirectMailToEachSessionButOneWhoseOwnEndCameBeforeTheLoad/mail_on_a_topic_after_its_own_end_before_the_load", "the load owes the message to [], with 0 and 0 signs of rest, want [0]"),
         ("unanswered-quiet-copy-counts-nothing", "TestAQuietCopyWithoutAnAnswerCountsWithTheTimeUntilTheProgramsEnd", "two quiet copies, one of them without an answer:"),
+        ("unanswered-request-holds-the-leads", "TestALeadThatMovedWithoutAnAnswerIsSeen", "a lead that moved without an answer is not seen:"),
         ("unowed-copy-is-only-counted", "TestACopyThatNobodyIsOwedFailsEachLoadThatAMissingOneFails", "failures [], want \"1 of 401 stored copies are owed to nobody\" alone"),
     ]
 ]
@@ -422,6 +423,7 @@ control_run_inventory_test(
         ":control_text_within_the_limit_counts_as_too_large",
         ":control_topic_counts_as_direct_mail",
         ":control_unanswered_quiet_copy_counts_nothing",
+        ":control_unanswered_request_holds_the_leads",
         ":control_unowed_copy_is_only_counted",
         ":control_window_sessions_share_a_block",
     ],
