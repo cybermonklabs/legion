@@ -72,6 +72,41 @@ func TestAnInterestChangeOnlyTakesTopicsOffARecordWithNoScope(t *testing.T) {
 	}
 }
 
+func TestTopicsStoredAgainReturnOnlyToARecordOfTheEntrysProjects(t *testing.T) {
+	t.Parallel()
+	const kept, returned = "notifications.team.kept", "notifications.team.returned"
+	const principal = "person:ada@example.com"
+	scope := func(project string) *KnownScope {
+		return NewKnownScope(principal, TokenProjects{Named: []string{project}})
+	}
+	both := []string{kept, returned}
+	for _, row := range []struct {
+		name      string
+		scope     *KnownScope
+		row, want []string
+	}{
+		{"a record of the entry's projects", scope("PUB"), both, both},
+		{"a record of another project", scope("INFRA"), both, []string{kept}},
+		{"a record with no scope", nil, both, []string{kept}},
+		{"a row that lost the topic again", scope("PUB"), []string{kept}, []string{kept}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			known, ctx := openKnown(t, stillNow()), testwait.Context(t)
+			const sessionID = "ses_topics_stored_again"
+			if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{kept}, Principal: principal, Scope: row.scope}); err != nil {
+				t.Fatalf("record the registration: %v", err)
+			}
+			if err := known.ReconcileTopicsWithin(ctx, sessionID, registrationNaming("PUB"), false, func(context.Context) ([]string, bool, error) { return row.row, true, nil }, nil, returned); err != nil {
+				t.Fatalf("complete the record after the topic was stored again: %v", err)
+			}
+			if got := storedRecord(t, known, sessionID).Topics; !slices.Equal(got, row.want) {
+				t.Errorf("the record holds topics %v, want %v", got, row.want)
+			}
+		})
+	}
+}
+
 func TestAnUnsubscribeWhileARegistrationsWriteIsHeldBringsNoRecordPastTheRetentionBack(t *testing.T) {
 	t.Parallel()
 	const kept, left = "notifications.team.kept", "notifications.team.left"

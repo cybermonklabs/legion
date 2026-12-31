@@ -399,7 +399,7 @@ func TestAReapATouchAClaimAndAStopWriteNothingOverARecordPastTheRetention(t *tes
 					t.Fatalf("write the record: %v", err)
 				}
 				registration := SessionEntry{MachineID: "test-machine", Title: "a later registration's", Capabilities: []string{"steer"}, Projects: []string{"PUB"},
-					AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli()}
+					AdmissionToken: "admission-a", BrokerToken: true, UpdatedAt: clock.UnixMilli(), CredentialAt: clock.UnixMilli(), ClaimedAt: clock.UnixMilli()}
 				if err := writer.write(ctx, known, registration); err != nil {
 					t.Fatalf("the %s write: %v", writer.name, err)
 				}

@@ -831,11 +831,11 @@ func TestAnInterestChangeOverADamagedRecordKeepsItsRegistrationKeyAndPrincipalAn
 				}
 			})
 			t.Run("another principal presenting another key and no proof is refused before the clear", func(t *testing.T) {
-				_, err := known.AdmitRegistration(ctx, sessionID, another, nil, func(held Admission) error {
+				_, err := known.AdmitRegistration(ctx, sessionID, another, nil, func(held Admission) (StandingEntry, error) {
 					if stored, _, allowed, _ := held.RegistrationKey("another-key", "", false); stored != "" && !allowed {
-						return errContinuity
+						return nil, errContinuity
 					}
-					return nil
+					return nil, nil
 				})
 				if !errors.Is(err, errContinuity) {
 					t.Errorf("the admission as %s answered %v; want it refused before the clear, %v", another, err, errContinuity)

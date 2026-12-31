@@ -142,23 +142,23 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				}
 				refused := errors.New("continuity refused")
 				var holder string
-				checkEve := func(a Admission) error {
+				checkEve := func(a Admission) (StandingEntry, error) {
 					holder = a.KeyPrincipal()
 					if _, _, allowed, _ := a.RegistrationKey("eve-new-key", "", a.KeyPrincipal() == eve); !allowed {
-						return refused
+						return nil, refused
 					}
-					return nil
+					return nil, nil
 				}
 				if _, err := known.AdmitRegistration(ctx, id, eve, nil, checkEve); !errors.Is(err, refused) || holder != "" {
 					t.Fatalf("control: the earlier build's head must name no holder and refuse Eve's new key, got holder %q, %v", holder, err)
 				}
 				proveAndFail := func() {
 					t.Helper()
-					if _, err := known.AdmitRegistration(ctx, id, ada, nil, func(a Admission) error {
+					if _, err := known.AdmitRegistration(ctx, id, ada, nil, func(a Admission) (StandingEntry, error) {
 						if _, _, allowed, _ := a.RegistrationKey(key, "", false); !allowed {
-							return refused
+							return nil, refused
 						}
-						return nil
+						return nil, nil
 					}); err != nil {
 						t.Fatalf("control: the current key could not clear the record: %v", err)
 					}
@@ -182,7 +182,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 				case "scope rewrite":
 					claim := ClaimRegistration{AdmissionToken: "admission-holder", UpdatedAt: 1000}
 					holds := func(context.Context) (SessionEntry, bool, error) {
-						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
+						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt}, true, nil
 					}
 					if err := known.RecordClaimScopeWithin(ctx, id, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 						t.Fatal(err)
@@ -233,9 +233,9 @@ func TestAPrincipalClearKeepsTheKeyHolderAnEarlierBuildLeftUnnamed(t *testing.T)
 		t.Fatalf("fixture: write the earlier build's record: %v", err)
 	}
 	var holder string
-	readHolder := func(a Admission) error {
+	readHolder := func(a Admission) (StandingEntry, error) {
 		holder = a.KeyPrincipal()
-		return nil
+		return nil, nil
 	}
 	cleared, err := known.AdmitRegistration(ctx, id, ada, nil, readHolder)
 	if err != nil || !cleared.ClearTried() || holder != eve {
@@ -253,7 +253,7 @@ func TestAPrincipalClearKeepsTheKeyHolderAnEarlierBuildLeftUnnamed(t *testing.T)
 	}
 	holder = ""
 	var rekey string
-	if _, err := known.AdmitRegistration(ctx, id, eve, nil, func(a Admission) error {
+	if _, err := known.AdmitRegistration(ctx, id, eve, nil, func(a Admission) (StandingEntry, error) {
 		_, _, _, rekey = a.RegistrationKey("eve-new-key", "", true)
 		return readHolder(a)
 	}); err != nil {

@@ -143,7 +143,7 @@ func TestAWriteFromAnOlderCopyKeepsWhatTheExpiryWalkRecorded(t *testing.T) {
 					Principal: principal, Scope: NewKnownScope(principal, TokenProjects{Named: []string{"INFRA"}})}
 			}
 			claim := ClaimRegistration{AdmissionToken: "admission-a", UpdatedAt: 7}
-			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
+			entry := SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt, ClaimedAt: claim.UpdatedAt, Projects: []string{"PRIV"}, BrokerToken: true}
 			for _, writer := range []struct {
 				name, sessionID string
 				write           func(sessionID string) error
@@ -1089,12 +1089,12 @@ func TestADamagedPrincipalClearKeepsMissingTopicHistoryAcrossExpiryRetries(t *te
 
 			clearing := openKnownOn(t, conn, func() time.Time { return at })
 			base := clearing.watch().KV()
-			admission, err := clearing.AdmitRegistration(ctx, sessionID, nextPrincipal, nil, func(admitted Admission) error {
+			admission, err := clearing.AdmitRegistration(ctx, sessionID, nextPrincipal, nil, func(admitted Admission) (StandingEntry, error) {
 				key, _, issueProof, rekey := admitted.RegistrationKey(nextKey, oldProof, false)
 				if !issueProof || rekey != RekeyByProof || key != nextKey {
-					return fmt.Errorf("old proof did not authorize rekey: key %q, issueProof %t, rekey %q", key, issueProof, rekey)
+					return nil, fmt.Errorf("old proof did not authorize rekey: key %q, issueProof %t, rekey %q", key, issueProof, rekey)
 				}
-				return nil
+				return nil, nil
 			})
 			if err != nil || !admission.ClearTried() {
 				t.Fatalf("admit %s with old proof: clearTried %t, %v", nextPrincipal, admission.ClearTried(), err)

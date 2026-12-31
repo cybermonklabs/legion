@@ -30,14 +30,15 @@ const (
 type knownWrite struct {
 	kind         knownWriteKind
 	registration SessionEntry
-	read         bool
 	record       KnownSession
+	replaces     string
 	admission    *Admission
 	scope        *KnownScope
 	moveSeen     bool
 	seen         func(held, now int64) (int64, bool)
 	rows         func(context.Context) ([]string, bool, error)
 	rowChanged   bool
+	restored     []string
 }
 
 func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSession, write bool) {
@@ -57,7 +58,7 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSes
 		return next, true
 	case w.kind == knownUnadmitted:
 		next = held.record
-		next.unrecordPrincipal()
+		next.unrecordPrincipal(w.replaces)
 		return next, true
 	case !held.found:
 		return KnownSession{}, false
@@ -66,7 +67,7 @@ func (w knownWrite) next(held knownHeld, expired bool, now int64) (next KnownSes
 	case expired:
 		return KnownSession{}, false
 	case w.kind == knownScope:
-		return w.rescoped(held.record, now)
+		return w.rescoped(held.record, now), true
 	case !held.record.covers(w.registration):
 		return KnownSession{}, false
 	}
@@ -86,6 +87,11 @@ func entryScope(entry SessionEntry) *KnownScope {
 	return registrationScope(entry.TokenProjects(), entry.BrokerToken, entry.AdmissionToken)
 }
 
+func entryScopeWrite(entry SessionEntry, found bool) (knownWrite, bool) {
+	scope := entryScope(entry)
+	return knownWrite{kind: knownScope, registration: entry, scope: scope}, found && (scope != nil || entry.BrokerToken)
+}
+
 func registrationScope(projects TokenProjects, brokerToken bool, registration string) *KnownScope {
 	scope := NewKnownScope("", projects).WithCredential(brokerToken)
 	scope.registration = registration
@@ -95,11 +101,24 @@ func registrationScope(projects TokenProjects, brokerToken bool, registration st
 func (w knownWrite) reconciled(held knownHeld, expired bool, now int64) (KnownSession, bool) {
 	next := held.record
 	next.Topics = slices.DeleteFunc(slices.Clone(held.record.Topics), func(topic string) bool { return !slices.Contains(held.rowTopics, topic) })
+	changed := w.rowChanged || held.damaged || len(next.Topics) < len(held.record.Topics)
+	if len(w.restored) > 0 && held.full && w.sameScope(held.record) {
+		topics := slices.DeleteFunc(slices.Clone(held.rowTopics), func(topic string) bool {
+			return !slices.Contains(next.Topics, topic) && !slices.Contains(w.restored, topic)
+		})
+		if len(topics) > len(next.Topics) {
+			next.Topics, changed = topics, true
+		}
+	}
 	seen := (w.rowChanged || now-held.record.LastSeen >= KnownSessionRefreshAge.Milliseconds()) && !expired && next.ScopeRecorded() && next.covers(w.registration)
 	if seen {
 		next.LastSeen = now
 	}
-	return next, w.rowChanged || seen || held.damaged || len(next.Topics) < len(held.record.Topics)
+	return next, changed || seen
+}
+
+func (w knownWrite) sameScope(held KnownSession) bool {
+	return held.ScopeRecorded() && w.registration.ScopeRecorded() && held.tokenProjects().Same(w.registration.TokenProjects())
 }
 
 func storedWithinRefresh(stored, written KnownSession, unknown map[string]json.RawMessage, now int64) bool {
@@ -115,32 +134,30 @@ func storedWithinRefresh(stored, written KnownSession, unknown map[string]json.R
 	return err == nil && bytes.Equal(writtenBytes, storedBytes)
 }
 
-func (w knownWrite) rescoped(held KnownSession, now int64) (KnownSession, bool) {
+func (w knownWrite) rescoped(held KnownSession, now int64) KnownSession {
+	next := held
+	next.Scope = nil
+	if w.moveSeen {
+		next.LastSeen = now
+	}
+	if w.scope == nil {
+		return next
+	}
 	scope := *w.scope
 	scope.principal = held.Principal
-	if held.Scope != nil && held.Scope.principal == scope.principal && held.Scope.registration == scope.registration && held.Scope.credential == scope.credential && held.tokenProjects().Same(scope.tokenProjects()) {
-		return KnownSession{}, false
-	}
-	next := held
 	next.Scope = &scope
-	switch {
-	case !w.sameRegistration(next.ScopeRecorded(), scope.projects, held):
-		next.Title, next.Capabilities, next.Topics = "", nil, nil
-		if w.read {
-			next.Title, next.Capabilities = w.registration.Title, slices.Clone(w.registration.Capabilities)
-		}
-		next.LastSeen = now
-	case w.moveSeen:
+	if !w.sameRegistration(next.ScopeRecorded(), scope.projects, held) {
+		next.Title, next.Capabilities, next.Topics = w.registration.Title, slices.Clone(w.registration.Capabilities), nil
 		next.LastSeen = now
 	}
-	return next, true
+	return next
 }
 
 func (w knownWrite) sameRegistration(scoped bool, projects []string, held KnownSession) bool {
 	if scoped != held.ScopeRecorded() || scoped && !slices.Equal(projects, held.Scope.projects) {
 		return false
 	}
-	return !w.read || held.Title == w.registration.Title && slices.Equal(held.Capabilities, w.registration.Capabilities)
+	return held.Title == w.registration.Title && slices.Equal(held.Capabilities, w.registration.Capabilities)
 }
 
 type knownHeld struct {
