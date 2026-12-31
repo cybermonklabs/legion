@@ -137,7 +137,7 @@ done
 
 required=()
 [[ -n "$archive" && -n "$node_modules" ]] || required+=(git)
-[[ -z "$previous_release" ]] || required+=(gh jq)
+[[ -z "$previous_release" ]] || required+=(gh)
 if [[ -z "$resolve" ]]; then
   required+=(tar bun sha256sum)
   [[ -n "$web_only" ]] || required+=(go)

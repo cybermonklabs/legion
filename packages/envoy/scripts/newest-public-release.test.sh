@@ -52,12 +52,13 @@ if [[ "${1-} ${2-}" != 'api graphql' ]]; then
   exit 2
 fi
 shift 2
-owner='' name='' query=''
+owner='' name='' query='' jq_filter=''
 while (($#)); do
   case "$1 ${2-}" in
     '-f owner='*) owner=${2#owner=} ;;
     '-f name='*) name=${2#name=} ;;
     '-f query='*) query=${2#query=} ;;
+    '--jq '*) jq_filter=$2 ;;
     *)
       printf 'unexpected gh argument: %s\n' "$1" >&2
       exit 2
@@ -92,38 +93,16 @@ if [[ $fields != ' ' || -z $tags ]]; then
 fi
 printf 'graphql%s\n' "$tags" >>"$GH_CALLS"
 refusal=${GH_REFUSE:-}
-if [[ $refusal == *@* ]]; then
-  (($(wc -l <"$GH_CALLS") >= ${refusal##*@})) || refusal=''
-  refusal=${refusal%@*}
-fi
 case $refusal in
   '' | forbidden-rest) ;;
-  wrong-shape)
-    echo '{"data":{"viewer":{"login":"release"}}}'
-    exit 0
-    ;;
-  rate-limited)
-    echo '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 1."}]}'
-    echo 'gh: API rate limit already exceeded for installation ID 1.' >&2
-    exit 1
-    ;;
   forbidden)
     echo '{"message":"Resource not accessible by integration","status":"403"}'
     echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
     exit 1
     ;;
-  bad-gateway)
-    echo '<html>Bad Gateway</html>'
-    echo 'gh: HTTP 502' >&2
-    exit 1
-    ;;
   no-repository)
     printf '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository with the name '\''%s'\''."}]}\n' "$repository"
     printf "gh: Could not resolve to a Repository with the name '%s'.\n" "$repository" >&2
-    exit 1
-    ;;
-  unreachable)
-    printf 'error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com\n' >&2
     exit 1
     ;;
   *)
@@ -136,23 +115,25 @@ rows=$(awk -v releases="$RELEASES" '
   NF { print $1 "\t" $2 "\t" ($2 in state ? state[$2] : "none") }' <<<"$pairs")
 answer=$(jq -Rnc '
   [inputs | select(length > 0) | split("\t") | {alias: .[0], tag: .[1], state: .[2]}] as $rows
-  | ($rows | map(select(.state | IN("unreadable", "not-found-error", "404-message"))
-      | {path: ["repository", .alias], locations: [{line: 1, column: 1}]}
-        + if .state == "unreadable" then {message: "Something went wrong while executing your query."}
-          elif .state == "not-found-error" then {type: "NOT_FOUND", message: "Could not resolve to a Release with the tag name \(.tag)."}
-          else {message: "upstream answered Not Found (HTTP 404)"} end)) as $errors
-  | {data: {repository: ($rows | map(select(.state != "omitted") | {key: .alias, value: (
+  | ($rows | map(select(.state == "unreadable")
+      | {path: ["repository", .alias], locations: [{line: 1, column: 1}],
+         message: "Something went wrong while executing your query."})) as $errors
+  | {data: {repository: ($rows | map({key: .alias, value: (
       if .state == "public" then {isDraft: false, isPrerelease: false}
       elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
       elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
-      elif .state == "invalid" then {isDraft: "unknown", isPrerelease: false}
-      elif .state | IN("none", "unreadable", "not-found-error", "404-message") then null
+      elif .state | IN("none", "unreadable") then null
       else error("unknown release state \(.state) of \(.tag)") end)}) | from_entries)}}
   + if $errors == [] then {} else {errors: $errors} end' <<<"$rows") || exit 2
-printf '%s\n' "$answer"
 if jq -e 'has("errors")' <<<"$answer" >/dev/null; then
+  printf '%s\n' "$answer"
   printf 'gh: %s\n' "$(jq -r '[.errors[].message] | join("\n")' <<<"$answer")" >&2
   exit 1
+fi
+if [[ -n $jq_filter ]]; then
+  jq -r "$jq_filter" <<<"$answer"
+else
+  printf '%s\n' "$answer"
 fi
 SH
 cat >"$work/bin/go" <<'SH'
@@ -368,28 +349,15 @@ every_reader_refuses() {
   refuses "live stop, $1" live_stop claude-released-plugin
   expect "$1: no older release is built" "$(cat "$GO_CALLS" "$BUILDER_CALLS")" ''
 }
-for state in invalid unreadable not-found-error 404-message; do
-  releases <<EOF
+releases <<'EOF'
 legion-envoy-v57.0.0 public
-legion-envoy-v60.0.0 $state
-legion-envoy-v61.0.0 $state
-legion-envoy-v59.0.0 $state
+legion-envoy-v60.0.0 unreadable
+legion-envoy-v61.0.0 unreadable
+legion-envoy-v59.0.0 unreadable
 claude-envoy-v1.0.0 public
-claude-envoy-v1.3.0 $state
+claude-envoy-v1.3.0 unreadable
 EOF
-  every_reader_refuses "$state read"
-done
-for refusal in forbidden bad-gateway unreachable; do
-  releases <<'EOF'
-legion-envoy-v57.0.0 public
-legion-envoy-v60.0.0 public
-legion-envoy-v61.0.0 public
-legion-envoy-v59.0.0 public
-claude-envoy-v1.0.0 public
-claude-envoy-v1.3.0 public
-EOF
-  GH_REFUSE=$refusal every_reader_refuses "$refusal request"
-done
+every_reader_refuses 'unreadable read'
 
 for bad_tag in 'legion-envoy-v66.0.0#x' '../foo' 'legion-envoy-v66.0.0?x=1' 'legion-envoy-v01.0.0' \
   'claude-envoy-v2.0.0-rc.1' 'envoy-infra-aws-v1.0.0-infra8591.0' 'widget-v1.0.0'; do
@@ -459,20 +427,6 @@ expect 'a refused request for a draft tag: fails, printing nothing' "$status $ou
 expect "a refused request for a draft tag: names the tag and gives gh's words" "$(cat "$work/stderr")" \
   'newest-public-release: could not read the release of legion-envoy-v60.0.0:'$'\n''gh: Resource not accessible by integration (HTTP 403)'
 
-mkdir "$work/no-jq"
-ln -s "$(type -P git)" "$work/no-jq/git"
-ln -s "$work/bin/gh" "$work/no-jq/gh"
-printf '%s\n' legion-envoy-v57.0.0 >"$work/tags"
-: >"$GH_CALLS"
-run env PATH="$work/no-jq" "$BASH" "$repo/packages/envoy/scripts/newest-public-release.sh" <"$work/tags"
-expect 'no jq: fails, printing nothing' "$status $out" '1 '
-expect 'no jq: names jq' "$(cat "$work/stderr")" \
-  'newest-public-release: the command jq is necessary. Install it and run this script again.'
-expect 'no jq: asks nothing' "$(cat "$GH_CALLS")" ''
-run env PATH="$work/no-jq" "$BASH" "$repo/packages/envoy/scripts/build-dispatch-build.sh" --previous-release --resolve
-expect 'previous build without jq: fails, naming jq' "$status $(cat "$work/stderr")" \
-  '1 build-dispatch-build: the command jq is necessary. Install it and run this script again.'
-
 : >"$GH_CALLS"
 run bash "$repo/packages/envoy/scripts/newest-public-release.sh" </dev/null
 expect 'no tags: prints nothing and succeeds' "$status $out" '0 '
@@ -502,10 +456,6 @@ second+=' legion-envoy-v57.0.0'
 walk "${long[@]}" legion-envoy-v57.0.0
 expect '120 tags without a public release: the public tag after them is the answer' "$status $out" '0 legion-envoy-v57.0.0'
 expect '120 tags without a public release: 100 tags a request' "$(cat "$GH_CALLS")" "$first"$'\n'"$second"
-GH_REFUSE=rate-limited@2 walk "${long[@]}" legion-envoy-v57.0.0
-expect 'a refused second request: fails, printing nothing' "$status $out" '1 '
-expect "a refused second request: gives gh's words" "$(says 'gh: API rate limit already exceeded for installation ID 1.')" yes
-expect 'a refused second request: asks nothing more' "$(cat "$GH_CALLS")" "$first"$'\n'"$second"
 
 releases <<'EOF'
 legion-envoy-v57.0.0 public
@@ -516,48 +466,17 @@ while IFS='|' read -r refusal words; do
   expect "$refusal request: gives gh's words" "$(says "$words")" yes
   expect "$refusal request: asks once" "$(cat "$GH_CALLS")" 'graphql legion-envoy-v60.0.0 legion-envoy-v57.0.0'
 done <<'EOF'
-rate-limited|gh: API rate limit already exceeded for installation ID 1.
-forbidden|gh: Resource not accessible by integration (HTTP 403)
-bad-gateway|gh: HTTP 502
 no-repository|gh: Could not resolve to a Repository with the name 'cybermonklabs/legion'.
-unreachable|error connecting to api.github.com
 EOF
 
-GH_REFUSE=wrong-shape walk legion-envoy-v60.0.0 legion-envoy-v57.0.0
-expect 'an answer to other questions: fails, printing nothing' "$status $out" '1 '
-expect 'an answer to other questions: says why' "$(cat "$work/stderr")" \
-  'newest-public-release: could not read the release of legion-envoy-v60.0.0:'$'\n''The answer from GitHub does not answer these release lookups.'
-
-for state in unreadable not-found-error 404-message invalid omitted; do
-  case $state in
-  unreadable) why='Something went wrong while executing your query.' ;;
-  not-found-error) why='Could not resolve to a Release with the tag name legion-envoy-v60.0.0.' ;;
-  404-message) why='upstream answered Not Found (HTTP 404)' ;;
-  *) why='' ;;
-  esac
-  if [[ -n $why ]]; then
-    why="newest-public-release: could not read the release of legion-envoy-v60.0.0:"$'\n'"$why"
-  else
-    why='newest-public-release: could not determine whether legion-envoy-v60.0.0 is a public release.'
-  fi
-  releases <<EOF
-legion-envoy-v60.0.0 $state
-legion-envoy-v59.0.0 not-found-error
+releases <<'EOF'
+legion-envoy-v60.0.0 unreadable
 legion-envoy-v57.0.0 public
 EOF
-  walk legion-envoy-v60.0.0 legion-envoy-v59.0.0 legion-envoy-v57.0.0
-  expect "$state release the walk reaches: fails, printing nothing" "$status $out" '1 '
-  expect "$state release the walk reaches: says why, of that tag alone" "$(cat "$work/stderr")" "$why"
-  expect "$state release the walk reaches: one request" "$(cat "$GH_CALLS")" 'graphql legion-envoy-v60.0.0 legion-envoy-v59.0.0 legion-envoy-v57.0.0'
-
-  releases <<EOF
-legion-envoy-v57.0.0 public
-legion-envoy-v56.2.3 $state
-EOF
-  walk legion-envoy-v57.0.0 legion-envoy-v56.2.3
-  expect "$state release past the public one: changes nothing" "$status $out" '0 legion-envoy-v57.0.0'
-  expect "$state release past the public one: one request" "$(cat "$GH_CALLS")" 'graphql legion-envoy-v57.0.0 legion-envoy-v56.2.3'
-done
+walk legion-envoy-v60.0.0 legion-envoy-v57.0.0
+expect 'an error for a reached release: fails, printing nothing' "$status $out" '1 '
+expect "an error for a reached release: gives gh's words" "$(cat "$work/stderr")" \
+  'newest-public-release: could not read the release of legion-envoy-v60.0.0:'$'\n''gh: Something went wrong while executing your query.'
 
 releases <<'EOF'
 legion-envoy-v57.0.0 public

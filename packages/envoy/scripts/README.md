@@ -2484,10 +2484,8 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 
 `--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
 `newest-public-release.sh` walks the tags newest first and stops at the first public release; it asks GitHub about up to 100 tags in each `gh api graphql` request, and skips absent releases, drafts and prereleases.
-When GraphQL answers a draft for a tag, the script asks the REST route `releases/tags/<tag>`, which answers only a published release, about that tag alone, so a draft beside a published release does not hide it.
 Any other failed read ends the script rather than selecting an older release.
 Bare reservation tags therefore never become comparison builds.
-The script needs `jq`, and `--previous-release` checks for it with `gh`.
 `GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
 `--commit` reads no release.
 `--commit HEAD` builds the current branch the same way.
