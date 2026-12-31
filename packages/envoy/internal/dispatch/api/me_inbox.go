@@ -146,7 +146,7 @@ func (s *server) listMyInboxV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteJSON(w, http.StatusOK, body)
 		return
 	}
-	s.writeMeInbox(w, r, body)
+	s.writeMeInbox(w, r.WithContext(ctx), body)
 }
 
 const meInboxChunkEntries = 32
@@ -394,13 +394,10 @@ func (s *server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 	if atCut {
 		beside.Mentions = nil
 	} else {
-		beside.Parts = make([]refs.AskIDs, len(shown))
+		beside.Parts = parts.IDs
 	}
 	for index := range shown {
 		pointers[index] = &shown[index].Ask
-		if beside.Parts != nil {
-			beside.Parts[index] = parts.IDs(shown[index].Wire())
-		}
 	}
 	if err := beside.Give(pointers); err != nil {
 		return nil, nil, err

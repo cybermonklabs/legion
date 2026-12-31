@@ -50,6 +50,10 @@ func (sight AgentSight) HidesActor(actor model.Actor) bool {
 	return sight.Hides(actor.ID) && !(actsForViewer && sight.unplaced[actor.ID])
 }
 
+func (sight AgentSight) hidesProject(project string) bool {
+	return !sight.everyone && !sight.viewer.Reads(project)
+}
+
 func (sight AgentSight) digest() string {
 	hash := sha256.New()
 	for _, session := range slices.Sorted(maps.Keys(sight.reads)) {
@@ -58,12 +62,16 @@ func (sight AgentSight) digest() string {
 	return hex.EncodeToString(hash.Sum(nil))
 }
 
+var toldSessionsQuery = `select told.id from (` + access.RosterSessionsSQL + `) told
+	where told.id = $2::jsonb->>'session' or not exists (select from public.agent_sessions stored
+		where stored.id = told.id and stored.project_key is not null and not ` + access.ProjectClause("stored.project_key", "$2") + `)`
+
 var agentSightQuery = `select asked.id, seen.id is not null,
 		seen.id is not null and coalesce(` + access.SessionContentClause("seen.id", "$2") + `, false),
 		not exists (select from public.session_projects placed where placed.session_id = asked.id)
 			and not exists (select from public.agent_sessions own where own.id = asked.id and own.project_key is not null)
 			and coalesce((select projects -> asked.id from public.route_roster_session_projects where id), '[]') = '[]'
-	from unnest($1::text[]) asked(id) left join (` + access.RosterSessionsSQL + `) seen on seen.id = asked.id`
+	from unnest($1::text[]) asked(id) left join (` + toldSessionsQuery + `) seen on seen.id = asked.id`
 
 // ReadAgentSight reads what viewer may be told of each agent of sessions, with one statement for all
 // of them and with none for a viewer who sees every row.
@@ -74,6 +82,7 @@ func ReadAgentSight(ctx context.Context, q Queryer, viewer model.Viewer, session
 	if len(sessions) == 0 {
 		return AgentSight{}, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, agentSightQuery, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return AgentSight{}, fmt.Errorf("read what the caller may be told of agents: %w", err)
@@ -102,7 +111,8 @@ func VisibleSessions(ctx context.Context, q Queryer, viewer model.Viewer, sessio
 		}
 		return seen, nil
 	}
-	rows, err := q.Query(ctx, access.RosterSessionsSQL, sessions, access.VisibilityArgument(viewer))
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, toldSessionsQuery, sessions, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
@@ -135,6 +145,7 @@ func HiddenRoles(ctx context.Context, q Queryer, viewer model.Viewer, roles []st
 	if len(projects) == 0 {
 		return nil, nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, hiddenRoleProjectsQuery, projects, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which roles name a hidden project: %w", err)

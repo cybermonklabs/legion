@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -41,7 +40,8 @@ type textSpan struct{ start, end int }
 
 type attemptMember struct {
 	textSpan
-	text *string
+	text   *string
+	number bool
 }
 
 func (member attemptMember) held() bool { return member.end != 0 }
@@ -122,7 +122,7 @@ func (r *attemptReader) members() error {
 			return err
 		}
 	}
-	attempt := members[memberAttempt].held() && (r.ofEvent || members[memberEnvelope].held())
+	attempt := members[memberAttempt].number && (r.ofEvent || members[memberEnvelope].held())
 	mention := members[memberTarget].held() && members[memberDelivery].held() && !members[memberAttempt].held()
 	if !members[memberSession].held() || !attempt && !mention {
 		return nil
@@ -148,7 +148,7 @@ func (r *attemptReader) member() (attemptMember, error) {
 		return attemptMember{}, err
 	}
 	end := int(r.InputOffset())
-	member := attemptMember{textSpan: textSpan{end - len(value), end}}
+	member := attemptMember{textSpan: textSpan{end - len(value), end}, number: value.Kind() == '0'}
 	if value.Kind() == '"' {
 		member.text = new(string)
 		err = json.Unmarshal(value, member.text)
@@ -178,6 +178,7 @@ func readMessageTargets(ctx context.Context, q Queryer, attempts []attemptPlace,
 	if len(messages) == 0 {
 		return nil
 	}
+	defer AuthTimeOf(ctx).Span()()
 	rows, err := q.Query(ctx, `select id::text, coalesce(target, '') from messages where id = any($1::uuid[])`, messages)
 	if err != nil {
 		return fmt.Errorf("read the targets of messages: %w", err)
@@ -253,7 +254,11 @@ func attemptsShown(encoded []byte, attempts []attemptPlace, sight AgentSight, vi
 }
 
 func (s *Server) requestAgentSight(r *http.Request, agents []string) AgentSight {
-	_, viewer, _, err := s.RequestViewerOf(r)
+	viewer, read := newestViewer(r.Context())
+	var err error
+	if !read {
+		_, viewer, _, err = s.RequestViewerOf(r)
+	}
 	var sight AgentSight
 	if err == nil {
 		sight, err = ReadAgentSight(r.Context(), s.Deps.Store.Pool, viewer, agents)
@@ -267,7 +272,7 @@ func (s *Server) requestAgentSight(r *http.Request, agents []string) AgentSight 
 // AnswerShown leaves out of a JSON answer what its caller may not be told of the agents that its
 // delivery attempts, its mentions and the holder of a refused claim name.
 func (s *Server) AnswerShown(r *http.Request, status int, encoded []byte) []byte {
-	if viewer, read := ViewerFrom(r.Context()); read && access.SeesEveryRow(viewer) {
+	if viewer, read := newestViewer(r.Context()); read && access.SeesEveryRow(viewer) {
 		return encoded
 	}
 	if status >= http.StatusBadRequest {
@@ -316,8 +321,6 @@ func (s *Server) ShowAgentsByCaller(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-var _ routing.JSONWriter = (*agentsByCaller)(nil)
-
 type agentsByCaller struct {
 	http.ResponseWriter
 	server  *Server
@@ -328,7 +331,7 @@ type agentsByCaller struct {
 }
 
 func (w *agentsByCaller) seesEveryRow() bool {
-	viewer, read := ViewerFrom(w.request.Context())
+	viewer, read := newestViewer(w.request.Context())
 	return read && access.SeesEveryRow(viewer)
 }
 
@@ -377,15 +380,6 @@ func (w *agentsByCaller) sendRefusal() {
 	if _, err := w.ResponseWriter.Write(shown); err != nil {
 		slog.Warn("dispatch: write json failed", apirefusal.LogFields(err)...)
 	}
-}
-
-func (w *agentsByCaller) WriteJSON(status int, body any) {
-	if status >= http.StatusBadRequest {
-		WriteJSON(struct{ http.ResponseWriter }{w}, status, body)
-		return
-	}
-	w.begun = true
-	WriteJSON(w.ResponseWriter, status, w.answerShown(status, body))
 }
 
 func (w *agentsByCaller) answerShown(status int, body any) any {

@@ -111,7 +111,7 @@ type IssueClaimLiveness struct {
 type DuplicateCandidate struct {
 	Key         string `json:"key"`
 	Title       string `json:"title"`
-	Status      string `json:"status"`
+	Status      string `json:"status" closedset:"issue_status"`
 	Snippet     string `json:"snippet"`
 	SharedTerms int    `json:"shared_terms"`
 	Href        string `json:"href"`
@@ -195,7 +195,7 @@ type NearCopyChecksPage struct {
 type IssueChild struct {
 	Key           string          `json:"key"`
 	Title         string          `json:"title"`
-	Status        string          `json:"status"`
+	Status        string          `json:"status" closedset:"issue_status"`
 	SubtreeDone   int             `json:"subtree_done"`
 	SubtreeTotal  int             `json:"subtree_total"`
 	ActiveAt      time.Time       `json:"active_at"`
@@ -210,7 +210,7 @@ type IssueChild struct {
 type IssueBlocker struct {
 	Key    string `json:"key"`
 	Title  string `json:"title"`
-	Status string `json:"status"`
+	Status string `json:"status" closedset:"issue_status"`
 }
 
 // IssuePlanNeed is one qualified plan need from a waiting task to another issue or a task of it.

@@ -81,7 +81,7 @@ func (s *Server) RefuseKeyed(w http.ResponseWriter, r *http.Request, route Keyed
 
 type keyedReread func(s *Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte)
 
-var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people"}
+var replayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people", "under"}
 
 func (s *Server) WriteRefreshed(w http.ResponseWriter, r *http.Request, status int, stored []byte, fresh any) {
 	encoded, err := json.Marshal(fresh)
@@ -467,7 +467,7 @@ func HoldRequestKeyUntilBound(ctx context.Context, tx pgx.Tx) error {
 	if !keyed {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, `
+	tag, err := store.ExecLockWaitTag(ctx, tx, `
 		select 1 from request_keys
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
 		for no key update

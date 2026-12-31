@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -101,7 +101,7 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		}
 	}
 
-	if viewer, _ := socketViewer(readerCtx); !access.SeesEveryRow(viewer) {
+	if !access.SeesEveryRow(socketViewer(readerCtx)) {
 		if readerCtx, epoch, err = s.renewedSocketView(ctx, stream); err != nil {
 			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not resolve the socket's viewer", err: err})
 			return
@@ -113,15 +113,13 @@ func (s *server) feedEvents(ctx context.Context, stream core.LiveStreamer, sub s
 		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read the event log", err: err, through: &through, lag: replay.lag})
 		return
 	}
-	viewer, held := socketViewer(readerCtx)
-	var losses access.Losses
-	if held {
-		if losses, err = access.LossesSince(ctx, s.Deps.Store.Pool, viewer, replay.start); err != nil {
-			s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
-			return
-		}
-		replay.complete = replay.complete && !losses.Any
+	viewer := socketViewer(readerCtx)
+	losses, err := access.LossesSince(ctx, s.Deps.Store.Pool, viewer, replay.start)
+	if err != nil {
+		s.endEventsAfterFailure(ctx, stream, sub, since, eventsEnd{reason: "could not read whether the reader lost a project", err: err, lag: replay.lag})
+		return
 	}
+	replay.complete = replay.complete && !losses.Any
 	if stream.SendWait(ctx, liveEventsStart(sub, replay.start, replay.complete)) != nil {
 		return
 	}
@@ -199,7 +197,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	var agents core.AgentSight
 	var seesUnknownReplySource func() bool
 	var judgedEpoch <-chan struct{}
-	var judged, resolved bool
+	var resolved bool
 	for index, event := range events {
 		if !d.refresh(ctx) {
 			return false
@@ -208,13 +206,13 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 		if !ok {
 			return false
 		}
-		if !judged || again || judgedEpoch != d.epoch {
+		if index == 0 || again || judgedEpoch != d.epoch {
 			var err error
 			if hidden, err = d.hiddenEvents(events[index:]); err != nil {
 				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the reader sees", err: err})
 				return false
 			}
-			judged, judgedEpoch, resolved = true, d.epoch, false
+			judgedEpoch, resolved = d.epoch, false
 		}
 		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
 			after = event.Event.ID
@@ -255,11 +253,14 @@ func liveEventNeedsProjection(kind string) bool {
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
 
-var liveEventVisibleSQL = `(case when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
+var liveEventOfEveryProjectSQL = access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
+	access.EveryProjectClause(liveEventReaderSQL) + `)`
+
+var liveEventVisibleSQL = `(case when ` + store.UnjudgedEventTypeSQL("e.type") + ` then ` + liveEventOfEveryProjectSQL + `
+	when e.type in ` + workflowRecordTypesSQL + ` then ` + workflowRecordVisibleSQL + `
 	when e.type = '` + model.UserAgentStateUpdatedEventType + `' then ` + access.SessionClause(`e.payload->>'session_id'`, liveEventReaderSQL) + `
 	when ` + directConversationEventSQL + ` and ` + directConversationSessionSQL + ` is not null then ` + access.SessionContentClause(directConversationSessionSQL, liveEventReaderSQL) + `
-	else ` + access.OpenClause(liveEventReaderSQL) + ` and (not ` + access.ViewerFlag(liveEventReaderSQL, "private") + ` or ` +
-	access.EveryProjectClause(liveEventReaderSQL) + `) end)`
+	else ` + liveEventOfEveryProjectSQL + ` end)`
 
 func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, error) {
 	caller, _ := model.SocketReader(d.ctx)
@@ -269,15 +270,14 @@ func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, e
 	var written []time.Time
 	for _, relayed := range page {
 		event := relayed.Event
-		sees, known := true, true
+		sight := eventSeen
 		if !seesAll {
-			sees, known = seesEvent(caller, d.viewer, event)
+			sight = seesEvent(caller, d.viewer, event)
 		}
 		switch {
-		case !sees:
+		case sight == eventHidden:
 			hidden = append(hidden, event.ID)
-		case !known, slices.Contains(model.RecordEventTypes, event.Type),
-			personJudged && event.IssueKey == nil && strings.HasPrefix(event.Type, "message."):
+		case sight == eventAsked, slices.Contains(model.RecordEventTypes, event.Type), personJudged && directConversationEvent(event):
 			asked, written = append(asked, event.ID), append(written, event.CreatedAt)
 		}
 	}
@@ -318,56 +318,82 @@ func (d *socketEventDelivery) hiddenEvents(page []core.RelayedEvent) ([]int64, e
 	return hidden, nil
 }
 
-func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) (sees, known bool) {
-	stored, _ := event.Payload.(json.RawMessage)
+type eventSight int
+
+const (
+	eventHidden eventSight = iota
+	eventSeen
+	eventAsked
+)
+
+var personalEventTypes = []string{model.UserStateUpdatedEventType, model.UserThreadStateUpdatedEventType}
+
+func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) eventSight {
+	if !store.JudgesEventType(event.Type) {
+		return eventAsked
+	}
 	switch event.Type {
 	case wireevents.GitHubRepositoryInvalidatedEvent:
-		return true, true
+		return eventSeen
 	case model.PriorityUpdatedEventType:
-		return viewer.Open, true
+		return seenIf(viewer.Open)
 	case model.RoleUndeliveredEventType:
-		return true, false
+		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
-		var mark model.UserAgentStateEventPayload
-		return true, caller.Credential.Holds(model.ScopePerson) && json.Unmarshal(stored, &mark) == nil &&
-			viewer.Person != "" && model.CanonicalLogin(mark.Login) == viewer.Person
+		if caller.Credential.Holds(model.ScopePerson) && markOf(viewer.Person, event) {
+			return eventSeen
+		}
+		return eventAsked
 	}
-	if event.Project == "" {
-		return true, false
-	}
-	if !viewer.Reads(event.Project) {
-		return false, true
+	switch {
+	case event.Project == "":
+		return eventAsked
+	case !viewer.Reads(event.Project):
+		return eventHidden
+	case !viewer.Open && slices.Contains(personalEventTypes, event.Type):
+		return seenIf(markOf(viewer.Person, event))
 	}
 	field := contracts.DispatchSecondIssueField(event.Type)
 	if field == "" {
-		return true, true
+		return eventSeen
 	}
-	var payload map[string]any
-	if json.Unmarshal(stored, &payload) != nil {
-		return true, false
-	}
+	payload, _ := storedPayload[map[string]any](event)
 	key, _ := payload[field].(string)
-	second, known := contracts.IssueProject(key)
-	return !known || viewer.Reads(second), known
+	second, named := contracts.IssueProject(key)
+	if !named {
+		return eventAsked
+	}
+	return seenIf(viewer.Reads(second))
+}
+
+func seenIf(sees bool) eventSight {
+	if sees {
+		return eventSeen
+	}
+	return eventHidden
+}
+
+func markOf(person string, event model.Event) bool {
+	mark, read := storedPayload[struct {
+		Login string `json:"login"`
+	}](event)
+	return read && person != "" && model.CanonicalLogin(mark.Login) == person
+}
+
+func storedPayload[T any](event model.Event) (T, bool) {
+	var none, payload T
+	stored, ok := event.Payload.(json.RawMessage)
+	if !ok || json.Unmarshal(stored, &payload) != nil {
+		return none, false
+	}
+	return payload, true
 }
 
 func (d *socketEventDelivery) eventProjection(events iter.Seq[model.Event]) (model.Viewer, core.AgentSight, func() bool, error) {
-	viewer, held := core.ViewerFrom(d.ctx)
-	caller, socket := model.SocketReader(d.ctx)
-	if socket {
-		if caller.Viewer != nil {
-			viewer, held = *caller.Viewer, true
-		}
-	} else if request, ok := d.ctx.Value(core.RequestViewerKey{}).(*core.LazyViewer); ok {
-		caller = request.Caller
-	}
-	if !held || viewer.All {
-		return viewer, core.AgentSight{}, nil, nil
-	}
-	if caller.Credential != nil {
+	viewer := d.viewer
+	if caller, _ := model.SocketReader(d.ctx); caller.Credential != nil && !viewer.All {
 		var err error
-		viewer, err = d.server.ViewerOf(d.ctx, caller)
-		if err != nil {
+		if viewer, err = d.server.ViewerOf(d.ctx, caller); err != nil {
 			return model.Viewer{}, core.AgentSight{}, nil, err
 		}
 	}

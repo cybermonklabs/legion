@@ -39,7 +39,7 @@ type LiveSocket struct {
 	Cancel       context.CancelFunc   `json:"-" dispatch:"private"`
 	Credential   *model.Credential    `json:"-" dispatch:"private"`
 	Caller       model.Actor          `json:"-" dispatch:"private"`
-	ReadMu       sync.Mutex           `json:"-" dispatch:"private"`
+	Reading      chan struct{}        `json:"-" dispatch:"private"`
 	Read         LiveSocketRead       `json:"-" dispatch:"private"`
 	Queue        chan any             `json:"-" dispatch:"private"`
 	Stream       chan LiveStreamFrame `json:"-" dispatch:"private"`
@@ -69,13 +69,6 @@ func (socket *LiveSocket) holds(scope string) bool {
 type LiveSocketRead struct {
 	Epoch  <-chan struct{} `json:"-" dispatch:"private"`
 	Viewer *model.Viewer   `json:"-" dispatch:"private"`
-}
-
-// ForgetReader makes the socket's next read of its reader ask the database.
-func (socket *LiveSocket) ForgetReader() {
-	socket.ReadMu.Lock()
-	defer socket.ReadMu.Unlock()
-	socket.Read = LiveSocketRead{}
 }
 
 func (socket *LiveSocket) Send(frame any) bool {

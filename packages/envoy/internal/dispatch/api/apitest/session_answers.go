@@ -14,9 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/roles"
-	"github.com/sjawhar/envoy/internal/session"
-	envoystore "github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -28,30 +26,30 @@ func AnswersActor(session string) map[string]any {
 	return map[string]any{"kind": "session", "id": session}
 }
 
-type UnclaimedRoles struct{ roles.Windows }
+type UnclaimedRoles struct{ roleresolution.Windows }
 
-func (UnclaimedRoles) RoleClaim(context.Context, string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{}, nil
+func (UnclaimedRoles) RoleClaim(context.Context, string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{}, nil
 }
 
 // Holder is read only for a claimed role, so here it answers that no record stands.
-func (UnclaimedRoles) Holder(context.Context, string) (session.SessionEntry, error) {
-	return session.SessionEntry{}, natsgo.ErrKeyNotFound
+func (UnclaimedRoles) Holder(context.Context, string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{}, natsgo.ErrKeyNotFound
 }
 
 func (UnclaimedRoles) LastSeen(string) int64 { return 0 }
 
 type HeldRoles struct {
-	roles.Windows
+	roleresolution.Windows
 	Holders map[string]string
 }
 
-func (h HeldRoles) RoleClaim(_ context.Context, role string) (envoystore.RoleClaim, error) {
-	return envoystore.RoleClaim{HolderSessionID: h.Holders[role]}, nil
+func (h HeldRoles) RoleClaim(_ context.Context, role string) (roleresolution.RoleClaim, error) {
+	return roleresolution.RoleClaim{HolderSessionID: h.Holders[role]}, nil
 }
 
-func (HeldRoles) Holder(_ context.Context, id string) (session.SessionEntry, error) {
-	return session.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
+func (HeldRoles) Holder(_ context.Context, id string) (roleresolution.SessionEntry, error) {
+	return roleresolution.SessionEntry{SessionID: id, UpdatedAt: time.Now().UnixMilli()}, nil
 }
 
 func (HeldRoles) LastSeen(string) int64 { return 0 }

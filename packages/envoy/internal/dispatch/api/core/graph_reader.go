@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -49,7 +50,9 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
+	stop := AuthTimeOf(r.Context()).Span()
 	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -120,7 +123,9 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 	if err != nil {
 		return ctx, model.Viewer{}, err
 	}
-	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
+	request := cmp.Or(lazy.request, lazy)
+	request.newest.Store(&read)
+	next := &LazyViewer{Caller: lazy.Caller, Viewer: read, request: request}
 	if listed := lazy.listed.Load(); listed != nil {
 		HoldListed(next, read, *listed)
 	}
@@ -138,6 +143,9 @@ type LazyViewer struct {
 	Err    error        `json:"-" dispatch:"private"`
 	hold   atomic.Pointer[model.Viewer]
 	listed atomic.Pointer[string]
+
+	request *LazyViewer
+	newest  atomic.Pointer[model.Viewer]
 }
 
 var ErrNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
@@ -155,7 +163,9 @@ func WithRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 }
 
 func WithHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
-	return withReadViewer(ctx, &LazyViewer{Viewer: viewer, held: true})
+	held := &LazyViewer{Viewer: viewer, held: true}
+	held.newest.Store(&held.Viewer)
+	return withReadViewer(ctx, held)
 }
 
 func withReadViewer(ctx context.Context, held *LazyViewer) context.Context {
@@ -177,9 +187,24 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 	}
 	lazy.once.Do(func() {
 		lazy.Viewer, lazy.Err = s.ViewerOf(ctx, lazy.Caller)
+		if lazy.Err == nil {
+			lazy.newest.Store(&lazy.Viewer)
+		}
 		lazy.Read.Store(true)
 	})
 	return lazy.Viewer, lazy.Err
+}
+
+func newestViewer(ctx context.Context) (model.Viewer, bool) {
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !carried {
+		return model.Viewer{}, false
+	}
+	newest := cmp.Or(lazy.request, lazy).newest.Load()
+	if newest == nil {
+		return model.Viewer{}, false
+	}
+	return *newest, true
 }
 
 func (s *Server) RequestReader(r *http.Request) model.Actor {

@@ -5,6 +5,7 @@ package conversations_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"slices"
@@ -180,12 +181,53 @@ func (rig *lostProjectRig) write(t *testing.T, what string, change func(tx pgx.T
 	})
 }
 
-func (rig *lostProjectRig) hideVault(t *testing.T) {
+func (rig *lostProjectRig) setVisibility(t *testing.T, project, visibility string) {
 	t.Helper()
-	rig.write(t, "make VAULT private", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-		_, _, err := access.SetVisibility(t.Context(), tx, broker, "VAULT", model.ProjectPrivate, by)
+	rig.write(t, "make "+project+" "+visibility, func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.SetVisibility(t.Context(), tx, broker, project, visibility, by)
 		return err
 	})
+}
+
+func (rig *lostProjectRig) hideVault(t *testing.T) {
+	t.Helper()
+	rig.setVisibility(t, "VAULT", model.ProjectPrivate)
+}
+
+func (rig *lostProjectRig) list(t *testing.T, kind, principal string) {
+	t.Helper()
+	rig.write(t, "list "+principal+" on VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.AddPrincipal(t.Context(), tx, broker, "VAULT", kind, principal, by)
+		return err
+	})
+}
+
+func (rig *lostProjectRig) unlist(t *testing.T, kind, principal string) {
+	t.Helper()
+	rig.write(t, "take "+principal+" off VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, broker, "VAULT", kind, principal, by)
+		return err
+	})
+}
+
+func (rig *lostProjectRig) setMemberKind(t *testing.T, login string, kind model.MemberKind) {
+	t.Helper()
+	rig.write(t, "make "+login+" a member of the kind "+string(kind), func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
+		_, err := access.SetMemberKind(t.Context(), tx, login, kind)
+		return err
+	})
+}
+
+func (rig *lostProjectRig) storeEvent(t *testing.T, project, kind, payload string) int64 {
+	t.Helper()
+	var id int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		insert into events (project_key, seq, type, actor, payload, notify)
+		values ($1, 1000, $2, '{"kind": "user", "id": "alice"}', $3::text::jsonb, false) returning id
+	`, project, kind, payload).Scan(&id); err != nil {
+		t.Fatalf("store a %s of %s: %v", kind, project, err)
+	}
+	return id
 }
 
 func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
@@ -199,20 +241,10 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		}
 	}
 	listed := func(kind, principal string) func(*testing.T, *lostProjectRig) {
-		return func(t *testing.T, rig *lostProjectRig) {
-			rig.write(t, "list "+principal+" on VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-				_, _, err := access.AddPrincipal(t.Context(), tx, broker, "VAULT", kind, principal, by)
-				return err
-			})
-		}
+		return func(t *testing.T, rig *lostProjectRig) { rig.list(t, kind, principal) }
 	}
 	unlisted := func(kind, principal string) func(*testing.T, *lostProjectRig) {
-		return func(t *testing.T, rig *lostProjectRig) {
-			rig.write(t, "take "+principal+" off VAULT", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-				_, _, err := access.RemovePrincipal(t.Context(), tx, broker, "VAULT", kind, principal, by)
-				return err
-			})
-		}
+		return func(t *testing.T, rig *lostProjectRig) { rig.unlist(t, kind, principal) }
 	}
 	owner := func(login string) func(*testing.T, *lostProjectRig) {
 		return func(t *testing.T, rig *lostProjectRig) {
@@ -223,12 +255,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		}
 	}
 	hidden := func(t *testing.T, rig *lostProjectRig) { rig.hideVault(t) }
-	limited := func(t *testing.T, rig *lostProjectRig) {
-		rig.write(t, "make bob a limited member", func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
-			_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberRestricted)
-			return err
-		})
-	}
+	limited := func(t *testing.T, rig *lostProjectRig) { rig.setMemberKind(t, bob, model.MemberRestricted) }
 	for _, tc := range []struct {
 		name     string
 		seen     []func(*testing.T, *lostProjectRig)
@@ -340,12 +367,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 			}
 		})
 	}
-	hiddenLater := func(t *testing.T, rig *lostProjectRig) {
-		rig.write(t, "make LATER private", func(tx pgx.Tx, broker *events.Broker, by model.Actor) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, broker, "LATER", model.ProjectPrivate, by)
-			return err
-		})
-	}
+	hiddenLater := func(t *testing.T, rig *lostProjectRig) { rig.setVisibility(t, "LATER", model.ProjectPrivate) }
 	for name, lost := range map[string]struct {
 		before, take func(*testing.T, *lostProjectRig)
 	}{
@@ -354,7 +376,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		", by a limit": {
 			before: func(t *testing.T, rig *lostProjectRig) {
 				testserver.SeedMember(t, rig.Database, *api.ServerDepsForTest(rig.Served), bob, "full", "OPEN")
-				listed(access.PrincipalPerson, bob)(t, rig)
+				rig.list(t, access.PrincipalPerson, bob)
 			},
 			take: func(t *testing.T, rig *lostProjectRig) {
 				limited(t, rig)
@@ -389,7 +411,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		if _, err := rig.Database.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'VAULT'`); err != nil {
 			t.Fatal(err)
 		}
-		listed(access.PrincipalPerson, carol)(t, rig)
+		rig.list(t, access.PrincipalPerson, carol)
 		page.through(t, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
 		if page.ends != 1 || page.names("VAULT") {
 			t.Errorf("the subscription ended %d times and named VAULT: %t, want once and never: %s", page.ends, page.names("VAULT"), page.frames)
@@ -430,10 +452,7 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 		limited(t, rig)
 		rig.passAccessRefresh(t)
 		page.subscribe(t, &since)
-		rig.write(t, "make bob a full member", func(tx pgx.Tx, _ *events.Broker, _ model.Actor) error {
-			_, err := access.SetMemberKind(t.Context(), tx, bob, model.MemberFull)
-			return err
-		})
+		rig.setMemberKind(t, bob, model.MemberFull)
 		rig.passAccessRefresh(t)
 		resume()
 		page.through(t, apitest.SeedEvents(t, rig.Database, rig.public, 1, 0))
@@ -442,19 +461,84 @@ func TestALostProjectTellsThePageToReadAgain(t *testing.T) {
 				page.ends, page.rereads, page.names("VAULT"))
 		}
 	})
-	t.Run("a change of access that nobody can read", func(t *testing.T) {
+}
+
+func TestAViewGoesOnPastAChangeOfAccessThatNobodyCanRead(t *testing.T) {
+	t.Parallel()
+	const unreadable = `{"visibility": 1}`
+	for name, private := range map[string]bool{"while everything is public": false, "beside a private project": true} {
+		t.Run("an open view "+name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLostProjectRig(t, true)
+			if private {
+				rig.hideVault(t)
+			}
+			page := rig.open(t, bob)
+			page.subscribe(t, nil)
+			page.forget()
+			change := rig.storeEvent(t, "OPEN", model.ProjectAccessChangedEventType, unreadable)
+			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+			if got := page.through(t, last); !slices.Equal(got, []int64{change, last}) || page.ends != 0 {
+				t.Errorf("bob got the events %v and the view ended %d times, want %d, %d and no end", got, page.ends, change, last)
+			}
+		})
+		t.Run("a view that starts again from before it "+name, func(t *testing.T) {
+			t.Parallel()
+			rig := newLostProjectRig(t, true)
+			if private {
+				rig.hideVault(t)
+			}
+			since := apitest.EventHead(t, rig.Database)
+			change := rig.storeEvent(t, "OPEN", model.ProjectAccessChangedEventType, unreadable)
+			page := rig.open(t, bob)
+			page.subscribe(t, &since)
+			last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+			if got := page.through(t, last); !slices.Equal(got, []int64{change, last}) || page.ends != 0 || page.rereads != 0 {
+				t.Errorf("bob got the events %v, the view ended %d times and told the page %d times to read again, want %d, %d and neither",
+					got, page.ends, page.rereads, change, last)
+			}
+		})
+	}
+	t.Run("a reader who lost a project at that moment", func(t *testing.T) {
 		t.Parallel()
-		rig := newLostProjectRig(t, false)
+		rig := newLostProjectRig(t, true)
 		page := rig.open(t, bob)
 		page.subscribe(t, nil)
-		apitest.SeedExec(t, rig.Database, "write a change of access whose payload is not one", `
-			insert into events (project_key, seq, type, actor, payload, notify)
-			values ('OPEN', 1000, $1, '{"kind": "user", "id": "alice"}', '{"visibility": 1}', false)
-		`, model.ProjectAccessChangedEventType)
-		if reason := page.client.EndedAs(t, "events"); reason != api.LiveEndedBehindForTest {
-			t.Errorf("the subscription ended as %q, want %q", reason, api.LiveEndedBehindForTest)
+		page.forget()
+		apitest.SeedExec(t, rig.Database, "hide VAULT by a statement alone", `update projects set visibility = 'private' where key = 'VAULT'`)
+		change := rig.storeEvent(t, "OPEN", model.ProjectAccessChangedEventType, unreadable)
+		apitest.SeedEvents(t, rig.Database, rig.vault, 1, 0)
+		last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+		if got := page.through(t, last); !slices.Equal(got, []int64{change, last}) || page.ends != 1 || page.names("VAULT") {
+			t.Errorf("bob got the events %v, the view ended %d times and named VAULT: %t, want %d and %d after one end, and never: %s",
+				got, page.ends, page.names("VAULT"), change, last, page.frames)
 		}
 	})
+}
+
+func TestAProjectMadeAgainAsPrivateShowsNothingToAnOutsider(t *testing.T) {
+	t.Parallel()
+	rig := newLostProjectRig(t, true)
+	outsider, owner := rig.open(t, bob), rig.open(t, "alice")
+	for _, page := range []*feedPage{outsider, owner} {
+		page.subscribe(t, nil)
+		page.forget()
+	}
+	rig.write(t, "make GONE again", func(tx pgx.Tx, broker *events.Broker, _ model.Actor) error {
+		restored, err := access.RestorePrivate(t.Context(), tx, broker, access.LostPrivacy{Project: "GONE", Revision: 1, State: "committed"}, []string{"alice"})
+		if err == nil && restored.Event.Type != model.ProjectCreatedEventType {
+			return fmt.Errorf("the restore answered %+v, want a %s", restored, model.ProjectCreatedEventType)
+		}
+		return err
+	})
+	rig.storeEvent(t, "GONE", "project.updated", `{"name": "GONE"}`)
+	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
+	if got := outsider.through(t, last); !slices.Equal(got, []int64{last}) || outsider.ends != 0 {
+		t.Errorf("bob got the events %v and the view ended %d times, want %d alone and no end: %s", got, outsider.ends, last, outsider.frames)
+	}
+	if got := owner.through(t, last); len(got) != 3 || owner.events[0].Type != model.ProjectCreatedEventType {
+		t.Errorf("the owner of GONE got the events %v, want its creation, its change and %d: %s", got, last, owner.frames)
+	}
 }
 
 func TestARemovedMembersFeedNamesNothingOfTheProject(t *testing.T) {
