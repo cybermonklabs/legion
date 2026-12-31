@@ -354,7 +354,13 @@ func BenchmarkCopies(b *testing.B) {
 	round := 0
 	for _, sessions := range []int{1, 100, 1000} {
 		b.Run(strconv.Itoa(sessions), func(b *testing.B) {
-			w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1})
+			started := time.Now()
+			w := New(js, Config{MailboxID: "mailbox", QuietOpen: 1, Owned: func(string) error {
+				if time.Since(started) > time.Minute {
+					return errors.New("no server answered in the minute that a round has")
+				}
+				return nil
+			}})
 			round++
 			session := func(i int) string { return fmt.Sprintf("r%d-%d", round, i%sessions) }
 			for i := range sessions {
@@ -370,7 +376,7 @@ func BenchmarkCopies(b *testing.B) {
 				w.Send(c, m, func(r Result) {
 					if r.Answer.Outcome != Stored {
 						mu.Lock()
-						failed = errors.New("copy not stored")
+						failed = fmt.Errorf("copy not stored: %w", r.Err)
 						mu.Unlock()
 					}
 					wg.Done()
