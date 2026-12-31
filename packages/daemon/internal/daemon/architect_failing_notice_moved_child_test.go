@@ -14,11 +14,14 @@ import (
 
 // TestAMovedChildArchitectsFailureReachesOnlyItsCurrentParentOnceItFailsAgain: LEGION-3's
 // architect fails three launches beneath LEGION-2, and the notice of that crossing reaches
-// LEGION-2's architect. LEGION-3 then moves beneath LEGION-1. Its failure goes on to six launches,
-// but LEGION-3's architect starts again before the outbox takes that notice, so the notice is
-// finished unsent: the running child ended its premise. LEGION-3's architect then fails three
-// launches again, and that notice reaches LEGION-1's architect alone, its parent now; LEGION-2,
-// its parent when its first notice opened, is told nothing more.
+// LEGION-2's architect. Its failure goes on to six launches while it is still beneath LEGION-2,
+// and LEGION-3 moves beneath LEGION-1 before the outbox takes that notice, so the notice reaches
+// LEGION-1's architect alone: the parent it has when the notice is sent, not the parent it had
+// when the notice was queued. Its failure goes on to nine launches, but LEGION-3's architect
+// starts again before the outbox takes that notice, so the notice is finished unsent: the running
+// child ended its premise. LEGION-3's architect then fails three launches again, and that notice
+// reaches LEGION-1's architect alone, its parent now; LEGION-2, its parent when its first notice
+// opened, is told nothing more.
 func TestAMovedChildArchitectsFailureReachesOnlyItsCurrentParentOnceItFailsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -69,12 +72,14 @@ func TestAMovedChildArchitectsFailureReachesOnlyItsCurrentParentOnceItFailsAgain
 
 	crossing(3)
 	run("the first crossing, LEGION-3 beneath LEGION-2", "LEGION-2")
+	crossing(6)
 	root := "LEGION-1"
 	putOutboxIssue(t, pool, records, record.Issue{Key: "LEGION-3", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: root, Parent: &root, Title: "Grandchild", Phase: phase.Testing, Generation: 1, Status: "testing"})
-	crossing(6)
+	run("the crossing at six, queued beneath LEGION-2 and taken after the move", "LEGION-1")
+	crossing(9)
 	runner.supervisor = running
-	run("the crossing at six after the move, LEGION-3's architect running again before the outbox took it")
+	run("the crossing at nine after the move, LEGION-3's architect running again before the outbox took it")
 	runner.supervisor = failing
 	crossing(3)
 	run("the next crossing after LEGION-3's architect failed again", "LEGION-1")
