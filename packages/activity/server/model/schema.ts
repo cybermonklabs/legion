@@ -567,6 +567,14 @@ const surfaceHistoryReplicaProof: Migration = {
     WHERE g.replica_recovery_generation_id = g.id AND p.surface IN ('pulls', 'experiment');`,
 };
 
+// The check of a withheld session looks up its memberships by host and session; without this
+// index each check reads every membership, so a read that checks every session it lists slows
+// with the square of the model's size while any hold is recorded.
+const membershipsBySession: Migration = {
+  id: "core.040",
+  sql: "CREATE INDEX memberships_session ON memberships (host, session_id, issue_key);",
+};
+
 export function migrate(db: Database, migrations: readonly Migration[] = []): void {
   const registered = [
     core,
@@ -611,6 +619,7 @@ export function migrate(db: Database, migrations: readonly Migration[] = []): vo
     replicaRecovery,
     replicaRecoveryOwnership,
     surfaceHistoryReplicaProof,
+    membershipsBySession,
     ...migrations,
   ];
   const ids = new Set<string>();

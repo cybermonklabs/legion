@@ -10,6 +10,7 @@ import {
   issueTimelineProjects,
   issueTimelineReplayVisibility,
   issueTimelineVisibility,
+  sessionKey,
   type WholeIssueScope,
 } from "../../model/issue-timeline";
 import { captureIssueEvents, type IssueEvent } from "./replay";
@@ -86,6 +87,11 @@ export type ReadResult = {
   results: Record<string, Rows>;
   /** The query scope, evidence identities and withdrawal metadata read in one snapshot. */
   issueEventsProof?: IssueEventsProof;
+  /**
+   * The sessions whose title the read returned, or copied for model SQL that reads a title, and
+   * the withdrawal revision of all projects in the same snapshot.
+   */
+  shown?: { sessions: { host: string; sessionId: string }[]; revision: string };
   explore?: Rows & {
     columns: string[];
     counts: Record<string, number>;
@@ -460,6 +466,19 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       const query = model.db.query<Record<string, unknown>, [Record<string, Value>]>(statement.sql);
       results[statement.name] = bounded(query.iterate(statement.params), statement.limit);
     }
+    // A session whose title an answer shows has it withheld once a hold covers one of its issues;
+    // the main process then refuses the answer, so the read names each one it shows.
+    const revision = issueTimelineVisibility(model.db).revision;
+    const shown = new Map<string, { host: string; sessionId: string }>();
+    const show = (host: unknown, sessionId: unknown) => {
+      if (typeof host === "string" && typeof sessionId === "string")
+        shown.set(sessionKey(host, sessionId), { host, sessionId });
+    };
+    for (const { rows } of Object.values(results))
+      for (const row of rows)
+        if (row.title !== null && row.title !== undefined)
+          show(row.host, row.sessionId ?? row.session_id);
+    const shownSessions = () => ({ sessions: [...shown.values()], revision });
     const counts: Record<string, number> = {};
     memory.run("BEGIN");
     for (const table of request.explore?.tables ?? []) {
@@ -491,7 +510,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
       results,
       ...(visibilityProof && { issueEventsProof: visibilityProof }),
     };
-    if (!explore) return base;
+    if (!explore) return { ...base, shown: shownSessions() };
     memory.run("PRAGMA query_only = ON");
     const tables = [...explore.rows, ...built];
     let answer: Rows & { columns: string[] };
@@ -499,6 +518,18 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     try {
       const admitted = admit(model, explore.tables, tables, explore.sql);
       needsIssue = admitted.tables.includes("issue_session_time");
+      // Model SQL that reads a copied session title may show any of them.
+      for (const [name, columns] of admitted.columns) {
+        const declared = admitted.declared.get(name) ?? [];
+        if (!columns.has("title") || !declared.includes("host") || !declared.includes("session_id"))
+          continue;
+        for (const row of memory
+          .query<{ host: unknown; session_id: unknown }, []>(
+            `SELECT DISTINCT host, session_id FROM ${quote(name)} WHERE title IS NOT NULL`
+          )
+          .iterate())
+          show(row.host, row.session_id);
+      }
       const query = memory.query<Record<string, unknown>, []>(admitted.sql);
       answer = {
         columns: query.columnNames,
@@ -511,6 +542,7 @@ export function readModel(model: ReadModel, request: ReadRequest): ReadResult {
     const sessionCoverage = readSessionCoverage(model, memory, explore, tables, needsIssue);
     return {
       ...base,
+      shown: shownSessions(),
       explore: {
         ...answer,
         counts,

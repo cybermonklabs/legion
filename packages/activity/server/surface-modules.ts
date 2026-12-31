@@ -5,6 +5,7 @@ import type { Migration, ReadModel, RefreshStep } from "./model";
 import type {
   IssueTimelineReplayProof,
   IssueTimelineReplayVisibility,
+  ShownSessions,
 } from "./model/issue-timeline";
 import type { StoreReader } from "./sources/store";
 import type { Sources } from "./sources/types";
@@ -47,6 +48,10 @@ export type MainRouteDependencies = {
   /** Whether a recorded hold withdraws a project of `scope`, as the handler checks a request. It
    * throws when the holds cannot be read. */
   scopeHeld?(scope: Scope): boolean;
+  /** Whether an Ask answer that showed `shown` would now show a session whose title and
+   * transcript a recorded hold withholds, or can no longer tell (`answerWithholds`). It throws
+   * when the holds cannot be read. */
+  answerWithholds?(shown: ShownSessions): boolean;
   /** Requests a surface process from the service's entry file. The service stops it on shutdown,
    * including launches still in progress. */
   spawnSurface(name: string, receive: (message: unknown) => void): SurfaceChild;

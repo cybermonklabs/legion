@@ -158,6 +158,7 @@ export type QueryRun = {
   onReading: () => void;
   onPlanRefusal?: (reason: string) => void;
   onIssueEventsRead?: (proof: IssueEventsProof) => void;
+  onSessionsShown?: StoreContext["onSessionsShown"];
 };
 
 type Reader = (model: ReadModel, request: ReadRequest) => ReadResult;
@@ -309,6 +310,11 @@ export function createQuery({
           }),
         });
         if (result.issueEventsProof) run.onIssueEventsRead?.(result.issueEventsProof);
+        if (result.shown)
+          run.onSessionsShown?.(result.shown.sessions, {
+            revision: result.shown.revision,
+            generation: result.generation,
+          });
         return { read, result, built };
       } catch (cause) {
         if (cause instanceof ReaderError && cause.code === "stale_generation" && attempt === 0)
@@ -449,6 +455,7 @@ export function createQuery({
       sources: run.sources,
       traces: run.traces,
       signal: run.signal,
+      onSessionsShown: run.onSessionsShown,
     };
     const pullFilter = () => ({
       issueKeys: allIssues(run) ? ("all" as const) : keysOf(results.keys),
@@ -696,6 +703,7 @@ export function createQuery({
         sources: run.sources,
         traces: run.traces,
         signal: run.signal,
+        onSessionsShown: run.onSessionsShown,
       };
       return { ...answer, ctx, explore };
     };
@@ -805,6 +813,11 @@ export function createQuery({
         explored = readResult.explore;
         if (!explored) throw new Error("The exploratory read returned no result.");
         if (readResult.issueEventsProof) run.onIssueEventsRead?.(readResult.issueEventsProof);
+        if (readResult.shown)
+          run.onSessionsShown?.(readResult.shown.sessions, {
+            revision: readResult.shown.revision,
+            generation: readResult.generation,
+          });
       } catch (cause) {
         // A publish during the model call or the pull request read replaces the snapshot that
         // the copy must come from; read the new one once instead of failing the question.

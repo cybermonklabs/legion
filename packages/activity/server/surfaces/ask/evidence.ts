@@ -160,6 +160,14 @@ export type StoreContext = {
   sources: Sources;
   traces: StoreTrace[];
   signal: AbortSignal;
+  /**
+   * Told the sessions whose title or transcript a read shows, with the withdrawal revision and
+   * generation of the read model snapshot when the read was of the model.
+   */
+  onSessionsShown?: (
+    sessions: readonly { host: string; sessionId: string }[],
+    snapshot?: { revision: string; generation: string }
+  ) => void;
 };
 
 export const shown = 20;
@@ -624,12 +632,16 @@ export async function transcriptEvidence(
   const { read, sources, signal } = ctx;
   const { host, sessionId, title } = session;
   // A session that links to an issue a hold withdraws keeps its transcript unread and its title
-  // unnamed.
-  if (withheldSessions(ctx.db, [{ host, sessionId }]).size > 0)
-    return {
-      coverage: [],
-      text: `The transcript of session ${sessionId} on ${host} is withheld because ${withheldWords}.`,
-    };
+  // unnamed, also when the hold lands while the store reads it.
+  const withheld = () =>
+    withheldSessions(ctx.db, [{ host, sessionId }]).size > 0
+      ? {
+          coverage: [],
+          text: `The transcript of session ${sessionId} on ${host} is withheld because ${withheldWords}.`,
+        }
+      : undefined;
+  const before = withheld();
+  if (before) return before;
   const issueKey = "issueKey" in session ? session.issueKey : null;
   const group = "experimentId" in session ? session.experimentId : session.issueKey;
   const first = ctx.traces.length;
@@ -645,6 +657,9 @@ export async function transcriptEvidence(
       );
     });
   const trace = traced(ctx, first);
+  const after = withheld();
+  if (after) return after;
+  ctx.onSessionsShown?.([{ host, sessionId }]);
   const page = entries.slice(0, shown);
   const search = selectionParams({
     scope: issueKey === null ? read.receipt.scope : { kind: "roots", roots: [issueKey] },

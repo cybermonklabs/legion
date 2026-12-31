@@ -2613,7 +2613,9 @@ test("a saved answer without a read proof is refused once a hold covers its scop
   expect((await status(handle, id)).status).toBe("complete");
 });
 
-// Fails if a question whose scope a hold covers while it runs still ends with its answer.
+// Fails if a question whose scope a hold covers while it runs still ends with its answer. The
+// status read is kept as the route answers it, so an answer that the saved check then refuses
+// fails here too, at this test's own assertion.
 test("a question that a hold covers while it runs ends with access_denied", async () => {
   const release = Promise.withResolvers<void>();
   const reading = Promise.withResolvers<void>();
@@ -2629,8 +2631,18 @@ test("a question that a hold covers while it runs ends with access_denied", asyn
   await reading.promise;
   holdScope(true);
   release.resolve();
-  const ended = await settle(handle, id);
-  expect(ended).toMatchObject({ status: "failed", error: { code: "access_denied" } });
+  let ended: { status: number; job: unknown } = { status: 0, job: undefined };
+  for (let reads = 0; reads < 50; reads++) {
+    const response = await handle(request(`/status?id=${id}`, alice));
+    ended = { status: response.status, job: await response.json() };
+    const job = askJobSchema.safeParse(ended.job);
+    if (!job.success || (job.data.status !== "planning" && job.data.status !== "reading")) break;
+    await Promise.resolve();
+  }
+  expect(ended).toMatchObject({
+    status: 200,
+    job: { status: "failed", error: { code: "access_denied" } },
+  });
 });
 
 // Fails if "Show the transcript." after a scoped count carries the count's issue into a verified

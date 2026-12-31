@@ -17,11 +17,15 @@ import {
 } from "./access-hold.fixture";
 import { createHandler, defineRoute } from "./http";
 import { accessOptions } from "./index";
+import { openReadModel } from "./model";
 import {
   holdIssueTimelineVisibility,
   restoreIssueTimelineVisibility,
 } from "./model/issue-timeline";
-import { runQuery } from "./surfaces/ask/query";
+import { withSelection } from "./selection";
+import { createSources } from "./sources";
+import { type StoreTrace, transcriptEvidence } from "./surfaces/ask/evidence";
+import { createQuery, runQuery } from "./surfaces/ask/query";
 import { fixtureCut, fixtureQuery, fixtureSince } from "./surfaces/overview/claims-fixture";
 import { workGroups } from "./surfaces/overview/work/contract";
 
@@ -886,6 +890,247 @@ test("an experiment question that a hold covers while the Ask child answers it e
   } finally {
     service.answerAsk(undefined);
     restoreIssueTimelineVisibility(service.db, ["OTHER"]);
+  }
+});
+
+const holdDemo = () => holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+
+async function startAsk(query: Record<string, string>, body: object) {
+  const started = await call("/api/ask", { ...window, ...query }, body);
+  expect(started.status).toBe(200);
+  return JSON.parse(started.text).id as string;
+}
+
+/** The Ask job's last status, once it has ended or a read of it is refused. The child and the
+ * main routes pass messages in microtasks, so the job ends within them. */
+async function settleAsk(id: string) {
+  for (let attempt = 0; attempt < 2_000; attempt++) {
+    const answer = await call("/api/ask/status", { id });
+    const job = JSON.parse(answer.text);
+    if (answer.status !== 200 || job.status === "complete" || job.status === "failed")
+      return { status: answer.status, job, text: answer.text };
+    await Promise.resolve();
+  }
+  throw new Error(`The Ask job ${id} did not end.`);
+}
+
+/** Records the DEMO hold as the next store read starts, once. */
+function holdDuringStoreRead() {
+  const state = { landed: false };
+  service.duringStoreRead(() => {
+    if (state.landed) return;
+    state.landed = true;
+    holdDemo();
+  });
+  return state;
+}
+
+/**
+ * Ask with a stand-in model that plans an exploratory read and writes `sql`; its answer lists the
+ * rows, and `onRows` runs as the model is given them.
+ */
+function exploreWith(sql: string, onRows?: () => void) {
+  return createQuery({
+    complete: async (system, input) => {
+      const payload = JSON.parse(input) as { rows?: unknown };
+      if (Array.isArray(payload.rows)) {
+        onRows?.();
+        return { text: `Rows: ${JSON.stringify(payload.rows)}` };
+      }
+      return /sql/i.test(system) ? { reports: "other", sql } : { read: "explore" };
+    },
+  });
+}
+const exploratory = { question: "List the linked sessions with their titles.", mode: "exploratory" };
+const titlesWithPulls =
+  "SELECT l.issue_key, l.host, l.session_id, l.title, count(p.number) AS pulls FROM session_links l LEFT JOIN pull_request_events p ON p.issue_key = l.issue_key GROUP BY l.issue_key, l.host, l.session_id, l.title ORDER BY l.session_id";
+
+const freeTitle = "Free run title";
+const freeRun = { experiment: "exp-free" };
+const freeRunQuestion = { question: "What did session free-run do?" };
+/** Links the session of exp-free also to an issue of no known project, which withholds it while
+ * any hold is recorded; returns the clean-up. */
+function linkFreeRunToGhost() {
+  service.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'GHOST-9', host, session_id, title, role, started_at, ended_at, evidence
+     FROM memberships WHERE session_id = 'free-run'`
+  );
+  return () =>
+    service.db.run("DELETE FROM memberships WHERE issue_key = 'GHOST-9' AND session_id = 'free-run'");
+}
+
+// Fails if status, cancel or a follow-up still serves a saved Ask answer that names a session's
+// title once a hold withholds that session, in a scope that no hold covers. The answer was built
+// before the hold, so the main process checks the sessions it shows on each read of it. An answer
+// that names no withheld session is still served, and the first is served again after a release.
+test("a saved Ask answer that names a session is refused in a scope without the hold once a hold withholds that session", async () => {
+  const unlink = linkFreeRunToGhost();
+  try {
+    service.answerAsk(runQuery);
+    const named = await startAsk(freeRun, freeRunQuestion);
+    const before = await settleAsk(named);
+    expect(before).toMatchObject({ status: 200, job: { status: "complete" } });
+    expect(before.text).toContain(freeTitle);
+    const counted = await startAsk(freeRun, { question: "How many sessions ran?" });
+    expect(await settleAsk(counted)).toMatchObject({ status: 200, job: { status: "complete" } });
+    holdDemo();
+    const reads = [
+      await call("/api/ask/status", { id: named }),
+      await call("/api/ask/cancel", { id: named }, {}),
+      await call(
+        "/api/ask",
+        { ...window, ...freeRun },
+        { question: "Show the transcript.", previous: named }
+      ),
+    ];
+    for (const read of reads) {
+      expect({ status: read.status, code: JSON.parse(read.text).error?.code }).toEqual({
+        status: 409,
+        code: "stale_generation",
+      });
+      expect(read.text).not.toContain(freeTitle);
+    }
+    expect(await settleAsk(counted)).toMatchObject({ status: 200, job: { status: "complete" } });
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    expect(await settleAsk(named)).toMatchObject({ status: 200, job: { status: "complete" } });
+  } finally {
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    unlink();
+  }
+});
+
+// Fails if an Ask answer that names a session's title still ends complete when a hold that
+// withholds the session is recorded while the answer reads the store, after it read the title: the
+// main process checks the sessions the answer shows when the answer arrives.
+test("an Ask answer that names a session ends stale when a hold withholds that session while it reads", async () => {
+  const unlink = linkFreeRunToGhost();
+  const landed = holdDuringStoreRead();
+  try {
+    service.answerAsk(runQuery);
+    const ended = await settleAsk(await startAsk(freeRun, freeRunQuestion));
+    expect(landed.landed).toBe(true);
+    expect(ended).toMatchObject({
+      status: 200,
+      job: { status: "failed", error: { code: "stale_generation" } },
+    });
+    expect(ended.text).not.toContain(freeTitle);
+  } finally {
+    service.duringStoreRead(undefined);
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    unlink();
+  }
+});
+
+// Fails if Ask's transcript evidence shows a session's transcript or title when a hold that
+// withholds the session is recorded while the store reads that transcript: it checks again after
+// the read. Without the hold, the same read shows both and reports the session as shown.
+test("a hold recorded while Ask reads a transcript withholds that transcript", async () => {
+  const model = openReadModel(service.db.filename);
+  try {
+    const read = withSelection(
+      model,
+      { scope: { kind: "project", project: "OTHER" }, window },
+      (resolved) => resolved
+    );
+    const store = () => (async function* () {})();
+    const transcript = async (holdDuringRead: boolean) => {
+      const shown: { host: string; sessionId: string }[] = [];
+      const traces: StoreTrace[] = [];
+      const evidence = await transcriptEvidence(
+        {
+          read,
+          db: model.db,
+          store,
+          sources: {
+            ...createSources({}, store),
+            async transcript() {
+              if (holdDuringRead) holdDemo();
+              traces.push({ sql: "SELECT planted transcript", params: {}, queryId: "planted" });
+              return [{ at: windowMs.to - 60_000, id: "entry-1", kind: "message", text: "Planted entry" }];
+            },
+          },
+          traces,
+          signal: new AbortController().signal,
+          onSessionsShown: (sessions) => shown.push(...sessions),
+        },
+        { host: "gamma", sessionId: "shared-run", title: sharedTitle, experimentId: "exp-shared" },
+        () => []
+      );
+      return { text: JSON.stringify(evidence), shown };
+    };
+    const free = await transcript(false);
+    expect(free.text).toContain(sharedTitle);
+    expect(free.text).toContain("Planted entry");
+    expect(free.shown).toEqual([{ host: "gamma", sessionId: "shared-run" }]);
+    const raced = await transcript(true);
+    expect(raced.text).toContain("is withheld because");
+    expect(raced.text).not.toContain(sharedTitle);
+    expect(raced.text).not.toContain("Planted entry");
+    expect(raced.shown).toEqual([]);
+  } finally {
+    model.close();
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+  }
+});
+
+// Fails if an exploratory answer copies a session's title when a hold that withholds the session
+// is recorded during Ask's pull request read, after the copy's SQL was built: the copy decides by
+// the holds of its own read. Without the hold, the same question shows the title.
+test("an exploratory answer copies no title of a session that a hold recorded during its store read withholds", async () => {
+  let landed = { landed: false };
+  try {
+    service.answerAsk(exploreWith(titlesWithPulls));
+    const before = await settleAsk(await startAsk({ project: "OTHER" }, exploratory));
+    expect(before).toMatchObject({ status: 200, job: { status: "complete" } });
+    expect(before.text).toContain(sharedTitle);
+    landed = holdDuringStoreRead();
+    const raced = await settleAsk(await startAsk({ project: "OTHER" }, exploratory));
+    expect(landed.landed).toBe(true);
+    expect(raced).toMatchObject({ status: 200, job: { status: "complete" } });
+    expect(raced.text).not.toContain(sharedTitle);
+    const rows = (raced.job.answer.queries as { rows: Record<string, unknown>[] }[]).flatMap(
+      ({ rows }) => rows
+    );
+    expect(rows).toContainEqual(expect.objectContaining({ session_id: "shared-run", title: null }));
+  } finally {
+    service.duringStoreRead(undefined);
+    service.answerAsk(undefined);
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+  }
+});
+
+// Fails if an exploratory answer whose model SQL read session titles still ends complete when a
+// hold that withholds one of them is recorded after the copy, while the model writes the answer.
+// An answer whose SQL reads no title ends complete under the same hold.
+test("an exploratory answer that read a withheld session's title ends stale, and one that read no title completes", async () => {
+  for (const [sql, status] of [
+    ["SELECT issue_key, host, session_id, title FROM session_links ORDER BY session_id", "failed"],
+    ["SELECT issue_key, host, session_id FROM session_links ORDER BY session_id", "complete"],
+  ] as const) {
+    let landed = false;
+    try {
+      service.answerAsk(
+        exploreWith(sql, () => {
+          landed = true;
+          holdDemo();
+        })
+      );
+      const ended = await settleAsk(await startAsk({ project: "OTHER" }, exploratory));
+      expect({ sql, landed, status: ended.status, job: ended.job.status }).toEqual({
+        sql,
+        landed: true,
+        status: 200,
+        job: status,
+      });
+      if (status === "failed") expect(ended.job.error.code).toBe("stale_generation");
+      expect(ended.text).not.toContain(sharedTitle);
+    } finally {
+      service.answerAsk(undefined);
+      restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    }
   }
 });
 

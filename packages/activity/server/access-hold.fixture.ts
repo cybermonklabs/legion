@@ -226,6 +226,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
   const main = routeRunner(
     registry.mainRoutes({
       scopeHeld: access.scopeHeld,
+      answerWithholds: access.answerWithholds,
       issueTimelineVisibility(projects, saved) {
         using metadata = new Database(dbPath, { readonly: true });
         return metadata.transaction(() =>

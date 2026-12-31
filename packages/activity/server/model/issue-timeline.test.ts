@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
@@ -13,7 +14,12 @@ import { routes } from "../surfaces/timeline";
 import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel, openReadModel } from "./index";
-import { IssueTimelineReadError, issueTimelineReplayVisibility } from "./issue-timeline";
+import {
+  IssueTimelineReadError,
+  issueTimelineReplayVisibility,
+  withheldSessionSql,
+} from "./issue-timeline";
+import { migrate } from "./schema";
 
 async function expectMarkerDenial(response: Response) {
   expect(response.status).toBe(403);
@@ -1053,4 +1059,27 @@ test("a saved project hold preserves exact marker origins through a withdrawal s
   } finally {
     upgraded.close();
   }
+});
+
+// Fails if the check of a withheld session reads every membership for each session it checks,
+// which slows a read that lists many sessions with the square of the model's size while a hold is
+// recorded: each check looks up the session's own memberships.
+test("the check of a withheld session looks up that session's memberships by host and session", () => {
+  using db = new Database(":memory:");
+  migrate(db);
+  db.run(
+    "INSERT INTO issue_timeline_project_holds (project, withdrawal, active) VALUES ('DEMO', 'w', 1)"
+  );
+  const plan = db
+    .query<{ detail: string }, []>(
+      `EXPLAIN QUERY PLAN SELECT q.host FROM (SELECT 'alpha' AS host, 'one' AS session_id) q
+       WHERE ${withheldSessionSql(db, "q.host", "q.session_id")}`
+    )
+    .all()
+    .map(({ detail }) => detail);
+  expect(plan).toContainEqual(
+    expect.stringMatching(
+      /^SEARCH held_link USING COVERING INDEX memberships_session \(host=\? AND session_id=\?\)/
+    )
+  );
 });

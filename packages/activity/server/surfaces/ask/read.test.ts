@@ -38,7 +38,7 @@ function failure(read: () => unknown): ReaderError {
 }
 
 // Fails if the read ignores `limit`, reports `truncated` at exactly `limit` rows, or refuses a
-// parameter that a statement does not use.
+// parameter that a statement does not use. Statements that read no title show no session.
 test("statements return at most limit rows and say when more rows exist", () => {
   const model = fixture();
   const sql = "SELECT issue_key FROM issues WHERE project = $project ORDER BY issue_key";
@@ -56,6 +56,7 @@ test("statements return at most limit rows and say when more rows exist", () => 
       first: { rows: [{ issue_key: "DEMO-1" }], truncated: true },
       exact: { rows: [{ issue_key: "DEMO-1" }, { issue_key: "DEMO-2" }], truncated: false },
     },
+    shown: { sessions: [], revision: expect.any(String) },
   });
 });
 

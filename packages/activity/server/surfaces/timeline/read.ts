@@ -446,9 +446,9 @@ export class TimelineRead {
       });
     }
     // A session that links to an issue a hold withdraws stays in the row's counts, which say how
-    // many of them are withheld.
+    // many of them are withheld. While no hold is recorded no session is withheld.
     const withheld = withheldSessionSql(this.db, "p.host", "p.session_id");
-    if (withheld !== "0")
+    if (issueTimelineVisibility(this.db).held)
       for (const { rowKey, count } of this.all<{ rowKey: string; count: number }>(
         `${base} SELECT rowKey, count(*) AS count
         FROM (SELECT DISTINCT rowKey, host, session_id FROM population WHERE ${inWindow}) p

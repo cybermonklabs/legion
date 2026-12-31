@@ -16,6 +16,7 @@ import { refreshSecondsSetting } from "./freshness";
 import { createHandler, type HandlerOptions, routeRunner, warmingHandler } from "./http";
 import { openReadModel } from "./model";
 import {
+  answerWithholds,
   issueTimelineReplayVisibility,
   issueTimelineRequestVisibility,
 } from "./model/issue-timeline";
@@ -26,7 +27,12 @@ import { selfCommand } from "./self-command";
 import { createSources } from "./sources";
 import { createReader, refreshRetryDelaysMs, surfaceRetryDelaysMs } from "./sources/store";
 import { runSurfaceLauncher, spawnSurfaceChild, surfaceLauncherMode } from "./surface-child";
-import { loadSurfaceModules, type SurfaceChild, type SurfaceModule } from "./surface-modules";
+import {
+  loadSurfaceModules,
+  type MainRouteDependencies,
+  type SurfaceChild,
+  type SurfaceModule,
+} from "./surface-modules";
 import { registerSurfaces } from "./surface-registry";
 import { warmFile } from "./warm";
 import { superviseWriter } from "./writer-process";
@@ -84,6 +90,7 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
       dispatchOrigin: settings.ACTIVITY_DISPATCH_URL,
       currentGrant: entry?.currentGrant,
       scopeHeld: access.scopeHeld,
+      answerWithholds: access.answerWithholds,
       issueTimelineVisibility(projects, saved) {
         using metadata = new Database(dbPath, { readonly: true });
         metadata.run("PRAGMA busy_timeout = 0");
@@ -215,12 +222,14 @@ export async function start(env: NodeJS.ProcessEnv = process.env, entry?: Servic
 
 /**
  * The handler's access checks: the configured current grant, and the holds the writer records in
- * the model file at `dbPath`, read again for each request.
+ * the model file at `dbPath`, read again for each request; and the check of a saved Ask answer's
+ * sessions against those holds.
  */
 export function accessOptions(
   dbPath: string,
   currentGrant?: CurrentGrant
-): Pick<HandlerOptions, "currentGrant" | "timelineAccessRevision" | "scopeHeld"> {
+): Pick<HandlerOptions, "currentGrant" | "timelineAccessRevision" | "scopeHeld"> &
+  Required<Pick<MainRouteDependencies, "answerWithholds">> {
   function readHolds<T>(read: (metadata: Database) => T): T {
     try {
       using metadata = new Database(dbPath, { readonly: true, strict: true });
@@ -238,6 +247,7 @@ export function accessOptions(
       return visibility.revision;
     },
     scopeHeld: (scope) => readHolds((metadata) => scopeHeld(metadata, scope)),
+    answerWithholds: (shown) => readHolds((metadata) => answerWithholds(metadata, shown)),
   };
 }
 

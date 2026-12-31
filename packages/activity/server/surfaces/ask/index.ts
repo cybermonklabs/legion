@@ -8,10 +8,15 @@ import {
   askJobSchema,
   askTranscriptSchema,
 } from "../../../shared/ask";
-import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
+import {
+  type Scope,
+  type Selection,
+  selectionParams,
+  withheldWords,
+} from "../../../shared/contract";
 import { accessDenied, accessUnavailable, grantRevision, transcriptWithheld } from "../../access";
 import { defineRoute, HttpError, transcriptWithheldFailure } from "../../http";
-import { withheldSessions } from "../../model/issue-timeline";
+import { type ShownSessions, withheldSessions } from "../../model/issue-timeline";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
 import { StoreUnavailableError } from "../../sources/store";
@@ -71,6 +76,8 @@ type Job = {
   /** Whether "Show the evidence." or "Show the transcript." may follow this job's answer. */
   followable: boolean;
   issueEventsProof?: IssueEventsProof;
+  /** What the complete answer shows of sessions, checked against the holds on each read of it. */
+  shown?: ShownSessions;
   replayCheck?: z.infer<typeof replayResultSchema>;
   child?: SurfaceChild;
   timer?: Timer;
@@ -298,6 +305,20 @@ export function mainRoutes(deps: MainRouteDependencies) {
     }
   }
 
+  /**
+   * The refusal of an answer that shows the title or transcript of a session that a recorded hold
+   * now withholds, in any scope: its text was built before the hold. `stale` is the error for the
+   * answer; 503 when the holds cannot be read.
+   */
+  function shownRefusal(shown: ShownSessions | undefined, stale: () => HttpError) {
+    if (!shown || !deps.answerWithholds) return undefined;
+    try {
+      return deps.answerWithholds(shown) ? stale() : undefined;
+    } catch {
+      return accessUnavailable();
+    }
+  }
+
   async function withSavedJob<T>(
     id: string | null,
     caller: string,
@@ -307,7 +328,10 @@ export function mainRoutes(deps: MainRouteDependencies) {
     const job = ownedJob(id, caller);
     if (deps.currentGrant) await checkJobGrant(job, caller, signal);
     // Status, cancel and a follow-up read the saved answer, also one that recorded no read proof.
-    const refused = job.state.status === "complete" ? scopeRefusal(job.selection.scope) : undefined;
+    const refused =
+      job.state.status === "complete"
+        ? (scopeRefusal(job.selection.scope) ?? shownRefusal(job.shown, staleAnswer))
+        : undefined;
     if (refused) throw refused;
     const proof = job.issueEventsProof;
     if (!proof) return use(job);
@@ -422,10 +446,27 @@ export function mainRoutes(deps: MainRouteDependencies) {
         job.state = { status: "reading" };
         return;
       case "complete": {
-        // A hold recorded while the question ran ends it, as a refused read in the job does.
-        const refused = scopeRefusal(job.selection.scope);
+        // A hold recorded while the question ran ends it, as a refused read in the job does: one
+        // that covers its scope, or one that withholds a session whose title or transcript the
+        // answer shows.
+        const refused =
+          scopeRefusal(job.selection.scope) ??
+          shownRefusal(
+            update.shown,
+            () =>
+              new HttpError(
+                409,
+                "stale_generation",
+                `Access changed while Ask answered: a session the answer names is now withheld because ${withheldWords}. Ask again.`
+              )
+          );
         if (refused) {
-          const code = refused.status === 403 ? "access_denied" : "access_unverified";
+          const code =
+            refused.status === 403
+              ? "access_denied"
+              : refused.status === 503
+                ? "access_unverified"
+                : "stale_generation";
           finish(job, { status: "failed", error: { code, message: refused.message } });
           return;
         }
@@ -434,6 +475,7 @@ export function mainRoutes(deps: MainRouteDependencies) {
         job.sessionHost = update.sessionHost;
         job.followable = update.followable;
         job.issueEventsProof = update.issueEventsProof;
+        job.shown = update.shown;
         finish(job, { status: "complete", answer: update.answer });
         return;
       }

@@ -15,6 +15,7 @@ import {
 } from "../../../shared/contract";
 import { HttpError } from "../../http";
 import type { ReadModel } from "../../model";
+import { type ShownSessions, sessionKey, shownSessionLimit } from "../../model/issue-timeline";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
 import type { StoreReader } from "../../sources/store";
@@ -88,6 +89,11 @@ export const replayResultSchema = z.strictObject({
   state: z.enum(["held", "confirmed", "unverified"]),
 });
 
+const shownSessionsSchema = z.union([
+  z.strictObject({ sessions: z.array(z.tuple([z.string(), z.string()])) }),
+  z.strictObject({ revision: z.string(), generation: z.string() }),
+]);
+
 export const updateSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("ready") }),
   z.strictObject({ type: z.literal("reading") }),
@@ -98,6 +104,8 @@ export const updateSchema = z.discriminatedUnion("type", [
     sessionHost: z.string().min(1).nullable(),
     followable: z.boolean(),
     issueEventsProof: issueEventsProofSchema.optional(),
+    /** What the answer shows of sessions, which the main process checks against later holds. */
+    shown: shownSessionsSchema,
   }),
   z.strictObject({
     type: z.literal("failed"),
@@ -202,6 +210,7 @@ export async function answer(
   sessionHost: string | null;
   followable: boolean;
   issueEventsProof?: IssueEventsProof;
+  shown: ShownSessions;
 }> {
   const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()));
   const asked = parseQuestion(
@@ -239,6 +248,10 @@ export async function answer(
     );
   };
   let issueEventsProof: IssueEventsProof | undefined;
+  // Each session whose title or transcript a read shows, up to one past the limit, and the
+  // withdrawal revision and generation of the first read of the model.
+  const shown = new Map<string, [string, string]>();
+  let firstRead: { revision: string; generation: string } | undefined;
   const result = await query({
     deps,
     input,
@@ -255,6 +268,13 @@ export async function answer(
     onIssueEventsRead: (proof) => {
       issueEventsProof = proof;
     },
+    onSessionsShown: (sessions, snapshot) => {
+      firstRead ??= snapshot;
+      for (const { host, sessionId } of sessions) {
+        if (shown.size > shownSessionLimit) break;
+        shown.set(sessionKey(host, sessionId), [host, sessionId]);
+      }
+    },
   });
   const checked = askResultSchema.safeParse(result);
   if (!checked.success) {
@@ -264,12 +284,16 @@ export async function answer(
     );
     throw new HttpError(500, "answer_unavailable", "Ask could not build a valid answer.");
   }
+  if (shown.size > shownSessionLimit && !firstRead)
+    throw new HttpError(500, "answer_unavailable", "Ask could not record what this answer shows.");
   return {
     answer: checked.data,
     sessions: parsed.sessions,
     sessionHost: parsed.sessionHost,
     followable: checked.data.kind === "verified" && canBeFollowed(parsed, prior),
     issueEventsProof,
+    shown:
+      shown.size > shownSessionLimit && firstRead ? firstRead : { sessions: [...shown.values()] },
   };
 }
 

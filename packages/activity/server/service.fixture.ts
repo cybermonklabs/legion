@@ -139,6 +139,9 @@ const probe: SurfaceModule = {
           otherDependencies: z.array(z.string()),
           held: z.boolean(),
           scopeHeld: z.boolean().nullable(),
+          /** The saved answer check of an answer that showed no session, and of one whose read
+           * snapshot the model never had, so it can no longer tell. */
+          answerWithholds: z.tuple([z.boolean(), z.boolean()]).nullable(),
           witnessIssue: z.string().nullable(),
         }),
         handle({ url }) {
@@ -147,6 +150,13 @@ const probe: SurfaceModule = {
           readDependency("currentGrant");
           const visibility = readDependency("issueTimelineVisibility")([project]);
           const scopeHeld = readDependency("scopeHeld")?.({ kind: "project", project }) ?? null;
+          const answerWithholds = readDependency("answerWithholds");
+          const withholds = answerWithholds
+            ? ([
+                answerWithholds({ sessions: [] }),
+                answerWithholds({ revision: "unknown", generation: "unknown" }),
+              ] as [boolean, boolean])
+            : null;
           return {
             pid: process.pid,
             hasDispatchOrigin: Object.hasOwn(deps, "dispatchOrigin"),
@@ -155,6 +165,7 @@ const probe: SurfaceModule = {
             otherDependencies: Object.keys(deps).filter((key) => !usedDependencies.has(key)),
             held: visibility.held,
             scopeHeld,
+            answerWithholds: withholds,
             witnessIssue: visibility.witnesses?.[0]?.issueKey ?? null,
           };
         },

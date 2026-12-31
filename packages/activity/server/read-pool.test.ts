@@ -172,7 +172,7 @@ test("main routes take no read model, sources or store in their dependency type"
 const dispatchOrigin = "http://dispatch.example.test";
 
 processRowWithSetup(
-  "the service gives main routes only their configured origin, current grant check, visibility lookup, scope hold check and child launcher",
+  "the service gives main routes only their configured origin, current grant check, visibility lookup, scope hold check, saved answer check and child launcher",
   async () => {
     const directory = temp();
     mkdirSync(join(directory, "data"), { recursive: true });
@@ -245,6 +245,7 @@ processRowWithSetup(
             otherDependencies: [],
             held: project === "DEMO",
             scopeHeld: project === "DEMO",
+            answerWithholds: [false, true],
             witnessIssue: project === "OPEN" ? "OPEN-1" : null,
           },
         });

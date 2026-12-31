@@ -108,33 +108,27 @@ export function withdrawnIssues(db: Database, keys: readonly string[]): Set<stri
 /**
  * SQL that is true for a session, named by the `host` and `session` expressions, that links in
  * `memberships` to an issue that a recorded hold withdraws, as `withdrawnIssues` decides: its
- * title and transcript are withheld in every scope. It is `0` while no hold is recorded.
+ * title and transcript are withheld in every scope. The SQL reads the holds itself, so it decides
+ * by the holds of the read that runs it, also when it was built before a hold was recorded; while
+ * no hold is recorded it reads no membership.
  */
 export function withheldSessionSql(db: Database, host: string, session: string): string {
-  if (!issueTimelineVisibility(db).held) return "0";
-  const legacy = hasModelObject(db, "issue_timeline_visibility_hold")
-    ? db
-        .query<{ active: number }, []>(
-          `SELECT g.id IS NOT NULL AS active
-           FROM issue_timeline_visibility_hold h LEFT JOIN generation g ON g.id = h.generation_id`
-        )
-        .get()?.active === 1
-    : false;
-  const projects = hasModelObject(db, "issue_timeline_project_holds")
-    ? db
-        .query<{ project: string }, []>(
-          "SELECT DISTINCT project FROM issue_timeline_project_holds WHERE active = 1"
-        )
-        .all()
-        .map(({ project }) => project)
-    : [];
-  const heldProject = legacy
-    ? "1"
-    : `held_issue.project IN (SELECT value FROM json_each('${JSON.stringify(projects).replaceAll("'", "''")}'))`;
-  return `EXISTS (SELECT 1 FROM memberships held_link
+  const legacy = hasModelObject(db, "issue_timeline_visibility_hold");
+  const projectHolds = hasModelObject(db, "issue_timeline_project_holds");
+  if (!legacy && !projectHolds) return "0";
+  const legacyHeld = legacy
+    ? "EXISTS (SELECT 1 FROM issue_timeline_visibility_hold h JOIN generation g ON g.id = h.generation_id)"
+    : "0";
+  const anyHeld = projectHolds
+    ? `(${legacyHeld} OR EXISTS (SELECT 1 FROM issue_timeline_project_holds WHERE active = 1))`
+    : legacyHeld;
+  const heldProject = projectHolds
+    ? "held_issue.project IN (SELECT project FROM issue_timeline_project_holds WHERE active = 1)"
+    : "0";
+  return `(CASE WHEN ${anyHeld} THEN EXISTS (SELECT 1 FROM memberships held_link
     LEFT JOIN issues held_issue ON held_issue.issue_key = held_link.issue_key
     WHERE held_link.host = ${host} AND held_link.session_id = ${session}
-      AND (held_issue.project IS NULL OR ${heldProject}))`;
+      AND (held_issue.project IS NULL OR ${legacyHeld} OR ${heldProject})) ELSE 0 END)`;
 }
 
 /** The `title` of the session rows aliased `alias`, null for a session whose title is withheld. */
@@ -159,6 +153,32 @@ export function withheldSessions(
       .all(JSON.stringify(sessions.map(({ host, sessionId }) => [host, sessionId])))
       .map(({ host, sessionId }) => sessionKey(host, sessionId))
   );
+}
+
+/**
+ * The sessions whose title or transcript an Ask answer shows, listed when there are at most
+ * `shownSessionLimit` of them. Past that, the answer keeps only its first read's withdrawal
+ * `revision` (of all projects) and `generation`, so any later hold, release or publication counts
+ * as a change that may withhold one of them.
+ */
+export type ShownSessions =
+  | { sessions: [host: string, sessionId: string][] }
+  | { revision: string; generation: string };
+
+export const shownSessionLimit = 10_000;
+
+/** True when an answer that showed `shown` would now show a session whose title and transcript a
+ * recorded hold withholds, or when that can no longer be told from what the answer kept. */
+export function answerWithholds(db: Database, shown: ShownSessions): boolean {
+  if ("sessions" in shown)
+    return (
+      withheldSessions(
+        db,
+        shown.sessions.map(([host, sessionId]) => ({ host, sessionId }))
+      ).size > 0
+    );
+  const generation = db.query<{ id: string | null }, []>("SELECT id FROM generation").get()?.id;
+  return generation !== shown.generation || issueTimelineVisibility(db).revision !== shown.revision;
 }
 
 /** The key of a session in the set `withheldSessions` returns. */
