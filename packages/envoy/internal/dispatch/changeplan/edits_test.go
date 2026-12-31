@@ -153,6 +153,30 @@ func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) 
 	}
 }
 
+func TestABlockThatHoldsTheWholeDocumentGetsNoQuestionOfWhereItMoves(t *testing.T) {
+	t.Parallel()
+	source := hearing(documentedAs(checklistMarkdown, specEntry), "")
+	source.choices["edit:how"] = "move"
+	source.odds = map[string]map[string]float64{
+		"edit:block": {"block:3": 0.75, "block:0": 0.2, none: 0.05},
+		"edit:to:0":  {"end": 1},
+		"edit:to:3":  {"before:2": 0.9, "end": 0.1},
+	}
+	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
+	rows := filledRows(t, source, Request{Words: "suggest moving the changelog step before the version bump", Issue: "DEMO-7", Project: "DEMO"})
+	if len(rows) != 2 || !strings.Contains(rows[0], `"quote":"Write the changelog."`) {
+		t.Fatalf("rows = %s, want the changelog step moved", rows)
+	}
+	for _, questions := range *source.asked {
+		for id, question := range questions {
+			var offered map[string]string
+			if question.Type == "choice" && (json.Unmarshal(question.Criteria, &offered) != nil || len(offered) == 0) {
+				t.Errorf("%s is a choice with no option: %s", id, question.Criteria)
+			}
+		}
+	}
+}
+
 func TestAMovedSectionIsItsHeadingWithItsWordsAndLeavesItsPlaceFirst(t *testing.T) {
 	t.Parallel()
 	source := hearing(documentedAs("# Back-links\n\n## Summary\n\nShort.\n\n## Back-link\n\nPart of DEMO-3.\n", specEntry), "")

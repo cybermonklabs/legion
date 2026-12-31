@@ -307,6 +307,9 @@ func moveOf(asks chooser, called string, found answers, hows, to map[string]stri
 				options[place] = label
 			}
 		}
+		if len(options) == 0 {
+			continue
+		}
 		offered[n] = slices.Sorted(maps.Keys(options))
 		questions[editTo+strconv.Itoa(n)] = choice(options, "%sThe person moves block %d of %s: %s%s. Where does `request` ask "+
 			"it to go: right before which block, or at the end of the document?", askedOn, n+1, called, shownBlock(blocks[n]),
