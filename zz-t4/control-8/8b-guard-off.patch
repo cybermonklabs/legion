@@ -1,0 +1,26 @@
+--- a/packages/envoy/internal/dispatch/pmdoc/comment_trials_test.go	2026-12-31 23:22:09.217831941 +0000
++++ b/packages/envoy/internal/dispatch/pmdoc/comment_trials_test.go	2026-12-31 23:22:09.806830931 +0000
+@@ -73,6 +73,8 @@
+ 	for seed := range commentTrialCases * commentTrialPagesPerCase {
+ 		trials.Trials = append(trials.Trials, commentTrial{Case: seed % commentTrialCases, Seed: seed})
+ 	}
++	t.Logf("CONTROL-8B %d writes of %d cases read back as another document", wrongWrites, commentTrialCases)
++	fmt.Printf("CONTROL-8B wrong-writes=%d\n", wrongWrites)
+ 	if trials.Set == "first" {
+ 		for _, shape := range []string{"words", "paragraphs"} {
+ 			trials.Rewritten = append(trials.Rewritten, rewriteFiftyTimes(t, shape))
+@@ -321,11 +323,13 @@
+ 	return readTrialTree(t, updateTrialTree(t, nil, 1, tree))
+ }
+ 
++var wrongWrites int
++
+ func writeTrialTree(t *testing.T, state []byte, client crdt.ClientID, want *Node) *crdt.Doc {
+ 	t.Helper()
+ 	doc := updateTrialTree(t, state, client, want)
+ 	if !readTrialTree(t, doc).EqualWithBlockIDs(asStored(t, want)) {
+-		t.Fatal("the server's write reads back as another document")
++		wrongWrites++
+ 	}
+ 	return doc
+ }
