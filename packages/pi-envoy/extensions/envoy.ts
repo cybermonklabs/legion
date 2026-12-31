@@ -8875,7 +8875,7 @@ function installReconcile(
     try {
       return sessionManager.getBranch?.() ?? [];
     } catch {
-      return sessionManager.getEntries();
+      return [];
     }
   };
 
