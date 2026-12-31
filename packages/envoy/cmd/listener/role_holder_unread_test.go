@@ -173,13 +173,13 @@ func TestAnAnswerOfAClaimThatDidNotFinishNamesTheRoleAlone(t *testing.T) {
 	}{
 		{"the claimant's credential", func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue) {
 			swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, unreadOnceClaimed)
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "credential was not recorded", "", natsgo.ErrTimeout},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "credential was not recorded", listenerwire.CodeBusUnanswered, natsgo.ErrTimeout},
 		{"the claimant's scope", func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue) {
 			swapWatcherHandle(t, rig.deps.known, unreadOnceClaimed)
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "scope was not recorded on its known-session record", "", natsgo.ErrTimeout},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "scope was not recorded on its known-session record", listenerwire.CodeBusUnanswered, natsgo.ErrTimeout},
 		{"the role's topic, lost to other writes", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
 			raceInterestWrites(t, rig.deps.registry, 0)
-		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, "", store.ErrInterestTopicsNotMerged},
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, listenerwire.CodeStoreConflict, store.ErrInterestTopicsNotMerged},
 		{"the role's topic, too large to store", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
 			failInterestUpdates(t, rig.deps.registry, natsgo.ErrMaxPayload)
 		}, http.StatusRequestEntityTooLarge, unfinished + ": a stored value would be too large", "", bus.ErrTooLarge},
