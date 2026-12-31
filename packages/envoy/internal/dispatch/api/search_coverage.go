@@ -28,7 +28,7 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !everyProject {
+	if !everyProject || !(viewer.Open || viewer.All) {
 		writeNoSearchCoverage(w, r)
 		return
 	}
