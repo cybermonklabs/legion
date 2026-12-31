@@ -237,7 +237,7 @@ Give each commit a `LOADTEST_ROOT` of its own.
 
 - `loadgen server-latency` reduces Dispatch's request lines by route and judges each at p95 ≤ 300 ms, p99 ≤ 1,000 ms and at most one 5xx in 1,000; with `summary.json` it holds each listed route's 200s to its schedule, and with `window-requests.txt` it reads the step's own requests alone and counts a 429 as an error.
 
-- `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass ([fixtures](testdata/route-cost/README.md)).
+- `loadgen route-cost` writes `route-cost.json`, the server's p95 and status counts of seven reads over the requests that started in the window; a row with no request is missing, never a pass, and `not_read` counts the request lines of each route that it does not read.
 
 - `loadgen accesslog` reports each route against what the generator offered; `-judge` holds each to p95 ≤ 300 ms, p99 ≤ 1,000 ms, one 5xx in 1,000 and 95% of its offer completed, and fails a route that served nothing or refused a request.
   `-v1-forms` judges a mix of `whole` lines rule by rule.

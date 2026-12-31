@@ -11,10 +11,10 @@ import (
 func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 	mix, err := parseRouteMix("seed", `# comment
 
-5 browser person GET /api/v1/issues/{key}
+5 browser person GET /api/v2/issues/{key}
 1 browser person GET /api/v1/issues?project={project}
-2 pod agent GET /api/v1/artifacts/{artifact_id}/text
-3 cli agent GET /api/v1/references?to={key_ref}`)
+2 pod agent GET /api/v2/artifacts/{artifact_id}?include=text
+3 cli agent GET /api/v2/references?to={key_ref}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,10 +23,10 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 		path   string
 		person bool
 	}{
-		"browser GET /api/v1/issues/{key}":             {"/api/v1/issues/LGA-7", true},
-		"browser GET /api/v1/issues?project={project}": {"/api/v1/issues?project=LGB", true},
-		"pod GET /api/v1/artifacts/{artifact_id}/text": {"/api/v1/artifacts/artifact-1/text", false},
-		"cli GET /api/v1/references?to={key_ref}":      {"/api/v1/references?to=dispatch%3A%2F%2FLGA-7", false},
+		"browser GET /api/v2/issues/{key}":                     {"/api/v2/issues/LGA-7", true},
+		"browser GET /api/v1/issues?project={project}":         {"/api/v1/issues?project=LGB", true},
+		"pod GET /api/v2/artifacts/{artifact_id}?include=text": {"/api/v2/artifacts/artifact-1?include=text", false},
+		"cli GET /api/v2/references?to={key_ref}":              {"/api/v2/references?to=dispatch%3A%2F%2FLGA-7", false},
 	}
 	for _, route := range mix.Routes {
 		path := route.render(issue, "LGB", rand.New(rand.NewPCG(1, 2)), "")
@@ -43,18 +43,18 @@ func TestRouteMixRendersEachPlaceholder(t *testing.T) {
 
 func TestRouteMixRefusalsNameTheirLine(t *testing.T) {
 	for name, line := range map[string]string{
-		"write":               "1 cli agent POST /api/v1/issues/{key}/comments",
-		"unknown option":      "1 cli agent GET-IF /api/v1/projects tree",
-		"extra option":        "1 cli agent GET-IF /api/v1/projects trees trees",
-		"unknown placeholder": "1 cli agent GET /api/v1/issues/{issue}",
+		"write":               "1 cli agent POST /api/v2/issues/{key}/comments",
+		"unknown option":      "1 cli agent GET-IF /api/v2/projects tree",
+		"extra option":        "1 cli agent GET-IF /api/v2/projects trees trees",
+		"unknown placeholder": "1 cli agent GET /api/v2/issues/{issue}",
 		"missing field":       "1 cli agent GET",
-		"zero weight":         "0 cli agent GET /api/v1/projects",
-		"negative weight":     "-2 cli agent GET /api/v1/projects",
-		"unknown identity":    "1 cli robot GET /api/v1/projects",
+		"zero weight":         "0 cli agent GET /api/v2/projects",
+		"negative weight":     "-2 cli agent GET /api/v2/projects",
+		"unknown identity":    "1 cli robot GET /api/v2/projects",
 	} {
 		t.Run(name, func(t *testing.T) {
 			const source = "custom-routes.txt"
-			_, err := parseRouteMix(source, "# header\n1 other agent GET /api/v1/projects\n"+line+"\n2 cli agent GET /api/v1/agents\n")
+			_, err := parseRouteMix(source, "# header\n1 other agent GET /api/v2/projects\n"+line+"\n2 cli agent GET /api/v2/agents\n")
 			var lineErr *routeMixError
 			if !errors.As(err, &lineErr) || lineErr.Source != source || lineErr.Line != 3 {
 				t.Fatalf("refused %q with %v, want %s line 3", line, err, source)
@@ -94,13 +94,13 @@ func TestSpecLoopRouteMixParses(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]int{
-		"GET /api/v1/issues/{key}/comments":                             137,
-		"GET /api/v1/search?q={search_term}&project={project}":          137,
-		"GET /api/v1/search?q={status_term}&project={project}":          136,
-		"GET /api/v1/artifacts/{review_page_artifact_id}/text":          240,
-		"GET /api/v1/issues/{key}/comments?artifact={part_artifact_id}": 210,
-		"GET /api/v1/artifacts/{review_index_artifact_id}/text":         100,
-		"GET /api/v1/issues/{key}/artifacts/{part_slug}/text":           30,
+		"GET /api/v2/issues/{key}/comments?limit=200":                             137,
+		"GET /api/v2/search-results?q={search_term}&project={project}":            137,
+		"GET /api/v2/search-results?q={status_term}&project={project}":            136,
+		"GET /api/v2/artifacts/{review_page_artifact_id}?include=text":            240,
+		"GET /api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200": 210,
+		"GET /api/v2/artifacts/{review_index_artifact_id}?include=text":           100,
+		"GET /api/v2/issues/{key}/artifacts?slug={part_slug}&include=text":        30,
 	}
 	const draws = 990
 	counts := make(map[string]int, len(want))
@@ -143,13 +143,13 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string][]string{
-		"/api/v1/issues/{key}/comments":                             {"/api/v1/issues/LOOP-1/comments"},
-		"/api/v1/search?q={search_term}&project={project}":          {"/api/v1/search?q=alpha+beta&project=LOOP", "/api/v1/search?q=beta&project=LOOP", "/api/v1/search?q=gamma&project=LOOP"},
-		"/api/v1/search?q={status_term}&project={project}":          {"/api/v1/search?q=resolved&project=LOOP", "/api/v1/search?q=needs+review&project=LOOP"},
-		"/api/v1/artifacts/{review_page_artifact_id}/text":          {"/api/v1/artifacts/review-page/text", "/api/v1/artifacts/review-page-2/text"},
-		"/api/v1/issues/{key}/comments?artifact={part_artifact_id}": {"/api/v1/issues/LOOP-1/comments?artifact=part-1", "/api/v1/issues/LOOP-1/comments?artifact=part-2"},
-		"/api/v1/artifacts/{review_index_artifact_id}/text":         {"/api/v1/artifacts/review-index/text"},
-		"/api/v1/issues/{key}/artifacts/{part_slug}/text":           {"/api/v1/issues/LOOP-1/artifacts/intro.md/text", "/api/v1/issues/LOOP-1/artifacts/details.md/text"},
+		"/api/v2/issues/{key}/comments?limit=200":                             {"/api/v2/issues/LOOP-1/comments?limit=200"},
+		"/api/v2/search-results?q={search_term}&project={project}":            {"/api/v2/search-results?q=alpha+beta&project=LOOP", "/api/v2/search-results?q=beta&project=LOOP", "/api/v2/search-results?q=gamma&project=LOOP"},
+		"/api/v2/search-results?q={status_term}&project={project}":            {"/api/v2/search-results?q=resolved&project=LOOP", "/api/v2/search-results?q=needs+review&project=LOOP"},
+		"/api/v2/artifacts/{review_page_artifact_id}?include=text":            {"/api/v2/artifacts/review-page?include=text", "/api/v2/artifacts/review-page-2?include=text"},
+		"/api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200": {"/api/v2/issues/LOOP-1/comments?artifact=part-1&limit=200", "/api/v2/issues/LOOP-1/comments?artifact=part-2&limit=200"},
+		"/api/v2/artifacts/{review_index_artifact_id}?include=text":           {"/api/v2/artifacts/review-index?include=text"},
+		"/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text":        {"/api/v2/issues/LOOP-1/artifacts?slug=intro.md&include=text", "/api/v2/issues/LOOP-1/artifacts?slug=details.md&include=text"},
 	}
 	for _, route := range mix.Routes {
 		expected, found := want[route.Template]
@@ -184,12 +184,12 @@ func TestLoopRouteMixRendersEachPlaceholder(t *testing.T) {
 
 func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 	for hole, path := range map[string]string{
-		"part_artifact_id":         "/api/v1/issues/{key}/comments?artifact={part_artifact_id}",
-		"part_slug":                "/api/v1/issues/{key}/artifacts/{part_slug}/text",
-		"review_page_artifact_id":  "/api/v1/artifacts/{review_page_artifact_id}/text",
-		"review_index_artifact_id": "/api/v1/artifacts/{review_index_artifact_id}/text",
-		"search_term":              "/api/v1/search?q={search_term}",
-		"status_term":              "/api/v1/search?q={status_term}",
+		"part_artifact_id":         "/api/v2/issues/{key}/comments?artifact={part_artifact_id}&limit=200",
+		"part_slug":                "/api/v2/issues/{key}/artifacts?slug={part_slug}&include=text",
+		"review_page_artifact_id":  "/api/v2/artifacts/{review_page_artifact_id}?include=text",
+		"review_index_artifact_id": "/api/v2/artifacts/{review_index_artifact_id}?include=text",
+		"search_term":              "/api/v2/search-results?q={search_term}",
+		"status_term":              "/api/v2/search-results?q={status_term}",
 	} {
 		t.Run(hole, func(t *testing.T) {
 			mix, err := parseRouteMix("loop", "1 loop agent GET "+path)
@@ -223,7 +223,7 @@ func TestLoopRouteMixIsRefusedWithoutALoopSeed(t *testing.T) {
 }
 
 func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
-	mix, err := parseRouteMix("loop", "1 pod agent GET /api/v1/artifacts/{artifact_id}/text")
+	mix, err := parseRouteMix("loop", "1 pod agent GET /api/v2/artifacts/{artifact_id}?include=text")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +231,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	if err := checkRouteMixSeed(mix, nil); err != nil {
 		t.Fatalf("issue seed should suffice for {artifact_id}: %v", err)
 	}
-	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", rand.New(rand.NewPCG(1, 2)), ""); got != "/api/v1/artifacts/issue-artifact/text" {
+	if got := route.render(seedIssue{ArtifactID: "issue-artifact"}, "LOOP", rand.New(rand.NewPCG(1, 2)), ""); got != "/api/v2/artifacts/issue-artifact?include=text" {
 		t.Fatalf("issue request path = %q", got)
 	}
 	seed := routeLoopSeed()
@@ -243,7 +243,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 	}
 	rng := rand.New(rand.NewPCG(5, 11))
 	for _, draw := range []float64{0, 0.5, 0.99} {
-		if got := route.renderLoop(seed, seed.pick(route.need, draw), rng, ""); got != "/api/v1/artifacts/part-1/text" {
+		if got := route.renderLoop(seed, seed.pick(route.need, draw), rng, ""); got != "/api/v2/artifacts/part-1?include=text" {
 			t.Fatalf("draw %g picked request path %q, want the proposal with a part", draw, got)
 		}
 	}
@@ -255,7 +255,7 @@ func TestArtifactIDIsDrawnForAPartUnderALoopSeed(t *testing.T) {
 }
 
 func TestRouteNeedsOneRecordOfItsProposal(t *testing.T) {
-	_, err := parseRouteMix("loop", "1 loop agent GET /api/v1/artifacts/{review_page_artifact_id}/text?part={part_artifact_id}")
+	_, err := parseRouteMix("loop", "1 loop agent GET /api/v2/artifacts/{review_page_artifact_id}?include=text&part={part_artifact_id}")
 	var lineErr *routeMixError
 	if !errors.As(err, &lineErr) || lineErr.Line != 1 || !strings.Contains(lineErr.Reason, "different records") {
 		t.Fatalf("conflicting record types: %v, want a refusal on line 1 naming the conflict", err)
@@ -263,8 +263,8 @@ func TestRouteNeedsOneRecordOfItsProposal(t *testing.T) {
 }
 
 func TestAMixLineNamesAPollsSource(t *testing.T) {
-	const question = "/api/v1/references/questions?kind="
-	const answers = "/api/v1/agents/"
+	const question = "/api/v2/asks?source="
+	const answers = "/api/v2/agents/"
 	seed := &pollsSeed{
 		QmapDocBlocks:       []string{"doc-blocks-1"},
 		QmapDocCopies:       []string{"doc-copy-1"},
@@ -279,12 +279,12 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 		hole, template, want string
 		person               bool
 	}{
-		{"qmap_doc_blocks", question + "artifact&id={qmap_doc_blocks}", question + "artifact&id=doc-blocks-1", true},
-		{"qmap_doc_copies", question + "artifact&id={qmap_doc_copies}", question + "artifact&id=doc-copy-1", true},
-		{"qmap_doc_plain", question + "artifact&id={qmap_doc_plain}", question + "artifact&id=doc-plain-1", true},
-		{"qmap_ask", question + "ask&id={qmap_ask}", question + "ask&id=ask-1", true},
-		{"qmap_comment", question + "comment&id={qmap_comment}", question + "comment&id=comment-1", true},
-		{"qmap_message", question + "message&id={qmap_message}", question + "message&id=message-1", true},
+		{"qmap_doc_blocks", question + "artifact:{qmap_doc_blocks}", question + "artifact:doc-blocks-1", true},
+		{"qmap_doc_copies", question + "artifact:{qmap_doc_copies}", question + "artifact:doc-copy-1", true},
+		{"qmap_doc_plain", question + "artifact:{qmap_doc_plain}", question + "artifact:doc-plain-1", true},
+		{"qmap_ask", question + "ask:{qmap_ask}", question + "ask:ask-1", true},
+		{"qmap_comment", question + "comment:{qmap_comment}", question + "comment:comment-1", true},
+		{"qmap_message", question + "message:{qmap_message}", question + "message:message-1", true},
 		{"answers_session_empty", answers + "{answers_session_empty}/answers?max_chars=8000", answers + "ses-lg-0001/answers?max_chars=8000", false},
 		{"answers_session_full", answers + "{answers_session_full}/answers?max_chars=8000", answers + "ses-lg-0000/answers?max_chars=8000", false},
 	} {
@@ -319,17 +319,17 @@ func TestAMixLineNamesAPollsSource(t *testing.T) {
 
 func TestRouteMixKeepsConditionalAndTreeModes(t *testing.T) {
 	t.Parallel()
-	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events trees\n1 browser person GET /api/v1/issues/{key}/events trees")
+	mix, err := parseRouteMix("test", "1 browser person GET-IF /api/v2/issues/{key}/events trees\n1 browser person GET /api/v2/issues/{key}/events trees")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, want := range []string{"browser GET-IF /api/v1/issues/{key}/events", "browser GET /api/v1/issues/{key}/events"} {
+	for i, want := range []string{"browser GET-IF /api/v2/issues/{key}/events", "browser GET /api/v2/issues/{key}/events"} {
 		rt := mix.Routes[i]
 		if rt.Name != want || !rt.Trees || rt.Conditional != (i == 0) {
 			t.Errorf("route %+v, want %s with trees and conditional=%t", rt, want, i == 0)
 		}
 	}
-	if _, err := parseRouteMix("test", "1 browser person GET-IF /api/v1/issues/{key}/events\n1 browser person GET-IF /api/v1/issues/{key}/events trees"); err == nil {
+	if _, err := parseRouteMix("test", "1 browser person GET-IF /api/v2/issues/{key}/events\n1 browser person GET-IF /api/v2/issues/{key}/events trees"); err == nil {
 		t.Fatal("one route name with different tree headers is accepted twice")
 	}
 }
