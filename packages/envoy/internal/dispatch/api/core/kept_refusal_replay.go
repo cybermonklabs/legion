@@ -37,7 +37,8 @@ func (s *Server) projectKeptRefusal(ctx context.Context, status int, body []byte
 		return nil, fmt.Errorf("decode a kept refusal: %w", err)
 	}
 	refusal.Error = keptRefusalText
-	return json.Marshal(refusal)
+	alone, err := json.Marshal(refusal)
+	return append(alone, '\n'), err
 }
 
 func ReplayedBody(form apirefusal.Form, status int, stored []byte) []byte {

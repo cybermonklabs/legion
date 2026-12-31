@@ -73,17 +73,19 @@ func TestAKeptRefusalKeepsItsCodeAloneForWhoMissesAProject(t *testing.T) {
 		{"names nothing", "no rule holds here", http.StatusConflict, false},
 		{"names a public issue", "see " + under.Key, http.StatusConflict, false},
 		{"names a hidden project", "see THIRD", http.StatusConflict, false},
+		{"names a hidden issue", "see THIRD-1", http.StatusConflict, false},
 		{"names a project that isn't there", "see GUESS", http.StatusConflict, false},
+		{"names an issue that isn't there", "see GUESS-1", http.StatusConflict, false},
 		{"says that a row isn't there", "no comment " + uuid.NewString(), http.StatusNotFound, true},
 	} {
-		kept, want := `{"code":"SPEC_FORM","error":"`+planted.words+`","next_step":"say more","findings":[],"steps":[]}`, `{"code":"SPEC_FORM","error":"`+wordsOfAnyKeptRefusal+`"}`
+		kept, want := `{"code":"SPEC_FORM","error":"`+planted.words+`","next_step":"say more","findings":[],"steps":[]}`+"\n", `{"code":"SPEC_FORM","error":"`+wordsOfAnyKeptRefusal+`"}`+"\n"
 		if planted.whole {
 			want = kept
 		}
 		apitest.SeedExec(t, f.Rig.Database, "a kept refusal that "+planted.says,
 			`update request_keys set status = $2, response = convert_to($3, 'UTF8') where idempotency_key = $1`, keys[0], planted.status, kept)
-		if again := byThePerson(0); again.Code != planted.status || strings.TrimSpace(again.Body.String()) != want {
-			t.Errorf("a kept refusal that %s comes back as %d %s, want %s", planted.says, again.Code, again.Body.String(), want)
+		if again := byThePerson(0); again.Code != planted.status || again.Body.String() != want {
+			t.Errorf("a kept refusal that %s comes back as %d %q, want %q", planted.says, again.Code, again.Body.String(), want)
 		}
 	}
 }
@@ -117,5 +119,8 @@ func TestAKeptApprovalRequestNamesNoRootThatItsReaderDoesNotSee(t *testing.T) {
 	if !apitest.Replayed(repeated) || repeated.Code != http.StatusCreated || strings.Contains(repeated.Body.String(), "spec_form") ||
 		strings.Contains(repeated.Body.String(), apitest.SightHidden) || !strings.Contains(repeated.Body.String(), `"ask"`) {
 		t.Errorf("an agent of the person with a token for SEEN repeats: %d %s, want the kept request without spec_form", repeated.Code, repeated.Body.String())
+	}
+	if body := first.Body.String(); !strings.HasSuffix(repeated.Body.String(), body[strings.LastIndexByte(body, '}'):]) {
+		t.Errorf("the repeat without spec_form ends with %q, want the end of the first answer, %q", repeated.Body.String()[repeated.Body.Len()-2:], body[len(body)-2:])
 	}
 }
