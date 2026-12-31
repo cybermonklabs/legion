@@ -25,6 +25,28 @@ func (s *server) stopRefusal(request string) string {
 	return request + " refused: the daemon is stopping; ask again once it is back"
 }
 
+// ProjectReleaseHeldSentence: a daemon left running does not wait for the next boot. The finish
+// asks the task roster to read every issue again, and that read starts the task of each claim the
+// release stopped whose task is owed, in this cluster, on the session it kept; the controller
+// keeper starts the controller again too. That start clears the claim's mark, so no boot starts the
+// claim a second time. A delivery to a claim the release stopped still waits for that claim's next
+// start.
+//
+// A pause once the release has finished is taken, and the release's finish has already ended its
+// hold of the project's starts: a finished release reads, asks, stops and deletes nothing more, and
+// every claim it stopped is stored queued over the session it kept, with claims.release_stopped
+// set, until the read of the task roster that the finish asks for starts it again where its task is
+// owed; the pause stops each claim that read started, and the next boot comes up paused, holding
+// the start of each claim still marked as a held start row until the resume (the controller gets no
+// boot start and no pause hold, so the controller keeper starts the controller again once the
+// release has finished, paused or not).
+//
+// Without role_service, a row of the daemon's own messages to a role that a project release holds
+// waits unrun until the release finishes and spends no attempt, and nothing ends it while the
+// release holds it. From then, a row for a role the release stopped waits for that role's next
+// start, which the finish's read of the task roster or the daemon's next boot gives, until its
+// session holds the role again; the hour cannot end it while that start is coming, and then runs
+// from that session's ready.
 const ProjectReleaseHeldSentence = "the project release holds every start until it finishes"
 
 const projectReleased = "PROJECT_RELEASED"
