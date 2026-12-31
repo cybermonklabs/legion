@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
@@ -56,6 +58,29 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 		select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_followers where session_id = $1)
 	`, past); rows != 0 {
 		t.Errorf("the refused requests left %d rows, want none", rows)
+	}
+
+	person := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token
+	if answered := apitest.AnswerAsToken(t, handler, ask, person, past, map[string]any{"text": "Ship it."}); answered.Code != http.StatusOK {
+		t.Fatalf("a person's answer through a session of 1025 bytes: status=%d body=%.400s, want 200", answered.Code, answered.Body.String())
+	}
+	held := map[string]string{}
+	for _, fact := range []string{"answer_state", "answered_by", "answer_act"} {
+		var value string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select to_id from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = $2 order by seq desc limit 1
+		`, ask, fact).Scan(&value); err != nil {
+			t.Fatalf("read %s of the question's node: %v", fact, err)
+		}
+		held[fact] = value
+	}
+	var act model.ActorAct
+	if err := json.Unmarshal([]byte(held["answer_act"]), &act); err != nil {
+		t.Fatalf("answer_act holds %.400s: %v", held["answer_act"], err)
+	}
+	if held["answer_state"] != "answered" || held["answered_by"] != "alice" || act.Session != past {
+		t.Errorf("the question's node holds state %q, answered by %q, through a session of %d bytes; want answered, alice and the whole id of 1025 bytes",
+			held["answer_state"], held["answered_by"], len(act.Session))
 	}
 
 	reads := apitest.SessionRequest(t, handler, http.MethodGet, "/api/v2/agents/"+past+"/unsubscribe-requests", nil)

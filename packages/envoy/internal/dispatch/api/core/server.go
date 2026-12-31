@@ -936,7 +936,7 @@ func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, s
 	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
 	if err == nil && !graphstore.AddressFits(actor.ID) {
 		return model.Actor{}, Errorf(apicode.ActorKind,
-			"actor.id is %d bytes, past the %d bytes the id of a session that writes may hold",
+			"actor.id is %d bytes, past the %d bytes the id of a session that writes in its own name may hold",
 			len(actor.ID), graphstore.MaxAddressBytes)
 	}
 	return actor, err
