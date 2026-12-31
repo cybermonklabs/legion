@@ -103,6 +103,40 @@ func TestTheStepsSmallBuildsShareOneBudget(t *testing.T) {
 	}
 }
 
+func TestASmallBuildWhoseCallerLeavesIsNotRecorded(t *testing.T) {
+	t.Parallel()
+	store, _ := openStepTestStore(t)
+	store.budget = time.Hour
+	set := fstest.MapFS{"migrations/0001_tables.up.sql": {Data: []byte("create table t1 (k integer)")}}
+	if err := store.migrate(t.Context(), set); err != nil {
+		t.Fatalf("migrate through 0001: %v", err)
+	}
+	set["migrations/0002_t1_k.up.sql"] = &fstest.MapFile{Data: markedBuildText("t1_k", "t1 (k)")}
+	end, _ := holdSnapshot(t, store)
+	caller, leave := context.WithCancel(t.Context())
+	defer leave()
+	migrated := make(chan error, 1)
+	go func() { migrated <- store.migrate(caller, set) }()
+	testwait.UntilBeforeAnswer(t, "the build to wait for the snapshot", "the migration", migrated, func() (int, bool) {
+		var waiting int
+		if err := store.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_progress_create_index
+			where datname = current_database() and phase like 'waiting for%'`).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting, waiting == 1
+	})
+	leave()
+	if err := testwait.Receive(t, "the migration to end with its caller", migrated); err == nil {
+		t.Error("a migration whose caller left during its build answered no error")
+	}
+	if err := end(); err != nil {
+		t.Fatalf("end the snapshot: %v", err)
+	}
+	if got := recordedVersions(t, store); !slices.Equal(got, []int{1}) {
+		t.Errorf("schema_migrations records %v, want [1]: nobody spent the build's budget", got)
+	}
+}
+
 // A store opened without WithIndexBuildBudget builds each small marked build in the step, however
 // long it waits: three builds wait for H, which commits 4 s after the run starts, and Migrate
 // returns after that commit with all three valid. The control is a runner that gives every store
