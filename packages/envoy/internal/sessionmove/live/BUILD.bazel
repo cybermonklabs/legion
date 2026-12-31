@@ -1,8 +1,18 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 _COMMAND = "//packages/envoy/cmd/envoy-admin"
 
 _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
+
+_WHOLE_MOVES = anchored([
+    "TestAMoveTakesThePlaceAndTheTopics",
+    "TestAMoveEndsThoughTheAnswerToTheDeleteIsLost",
+    "TestARestartThatHangsDuringAMoveMakesNoConsumer",
+    "TestAMoveAfterThreeDaysWithoutMail",
+    "TestAMoveSkipsNoMessageThatAServersCopyLacks",
+    "TestAKilledMoveGoesOn",
+    "TestAMoveGoesOnThoughTheFirstDeleteFails",
+])
 
 go_library(
     name = "live",
@@ -44,6 +54,7 @@ go_test(
         "signin_test.go",
         "stand_test.go",
     ],
+    args = ["-test.run=" + _WHOLE_MOVES],  # keep
     data = [
         _COMMAND,  # keep
         _LISTENER,  # keep
@@ -86,4 +97,14 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# keep
+go_test_part(
+    name = "live_reads_test",
+    size = "small",
+    of = "live_test",
+    args = ["-test.skip=" + _WHOLE_MOVES],
+    deadline = 55,
+    shared = True,
 )

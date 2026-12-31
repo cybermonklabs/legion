@@ -34,8 +34,9 @@ So first upgrade each daemon that writes to it, and then wait until its messages
 ## Several moves at the same time
 
 Move at most three sessions at the same time, each with its own run of the command.
-While a move is open, the session's client goes on asking the listener for its old path, and each time the listener refuses it with `path_elsewhere`.
-That is about 27 refusals in 10 minutes for one session, and the alarm `envoy_registration_refused` fires above 100 for one cause: three moves stay below it, and four do not.
+A session counts from the start of its move until its program has changed to the new path, which can be later than the end of the move.
+For that long the session's client goes on asking the listener for its old path, and each time the listener refuses it with `path_elsewhere`.
+That is about 27 refusals in 10 minutes for one session, and the alarm `envoy_registration_refused` fires above 100 for one cause: three sessions stay below it, and four do not.
 
 ## A move
 
