@@ -90,6 +90,8 @@ type TaskLaunchNoticeReceipt struct {
 	NoticeKey     string `json:"notice_key"`
 	DeliveryState string `json:"delivery_state" enum:"pending,sent,queued,failed"`
 	DeliveryError string `json:"delivery_error,omitempty"`
+
+	RetryWindowEnded bool `json:"retry_window_ended,omitempty"`
 }
 
 const (

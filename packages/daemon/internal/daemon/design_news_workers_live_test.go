@@ -555,3 +555,162 @@ func (r *taskWorkerNewsLive) terminalDeliveryAfterRestart() {
 	}
 	r.note("the listener stored %v, repeated v5 as event %s, and the original launch recorded 6", stored, duplicateID)
 }
+
+//nolint:paralleltest // fixtureenv.Live uses the operator's test process environment.
+func TestATaskWorkerCatchesUpAfterAMissedNoticeLive(t *testing.T) {
+	proveExpiredWorkerNotice(t, false, 5)
+}
+
+//nolint:paralleltest // fixtureenv.Live uses the operator's test process environment.
+func TestATaskWorkerCatchesUpAfterALostNoticeReplyLive(t *testing.T) {
+	proveExpiredWorkerNotice(t, true, 6)
+}
+
+func proveExpiredWorkerNotice(t *testing.T, originalStored bool, latest int) {
+	t.Helper()
+	fixtureenv.Live(t)
+	r := startTaskWorkerNews(t)
+	r.cfg.Gates.Design = config.DesignGateRootIssues.Steps()
+	r.open()
+	r.plannerIsTold()
+	r.implementerStartsFromTheNewVersion()
+	r.downDaemonTellsLater()
+	r.expiredNoticeCatchUp(originalStored, latest)
+}
+
+func (r *taskWorkerNewsLive) expiredNoticeCatchUp(originalStored bool, latest int) {
+	t := r.t
+	t.Helper()
+	ctx := t.Context()
+	worker := r.implementer
+	oldKey := "design-news:" + worker.task.BindingID + ":spec@5"
+	streamPrefix := "agent." + worker.session + ".design-news:" + worker.task.BindingID + ":"
+	oldStreamKey := streamPrefix + "spec@5"
+	db, err := pgx.Connect(ctx, r.dispatch.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close(context.Background()) })
+	status, body, err := dispatchExchange(pollClient, r.listener.base, http.MethodPost, "/v1/interests/subscribe", listenerwire.SubscribeRequest{
+		SessionID: worker.session, Topics: []string{}, Capabilities: []string{"aside"}, SelfSubscribed: true,
+		Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: uuid.NewString()},
+	}, func(*http.Request) {})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("register the exact worker at the real listener: %d %s (%v)", status, body, err)
+	}
+	version := func() int {
+		var v int
+		err := r.st.Pool().QueryRow(ctx, `select (design_versions->>'spec')::int from task_agent_launches
+			where issue = $1 and attempt = $2 and launch = $3 and binding_id = $4 and session = $5 and ended_at is null`,
+			r.key, worker.task.Run, worker.task.Launch, worker.task.BindingID, worker.session).Scan(&v)
+		if err != nil {
+			t.Fatalf("read design credit for the exact active launch: %v", err)
+		}
+		return v
+	}
+	original := func() workerNewsAttempt {
+		var a workerNewsAttempt
+		err := db.QueryRow(ctx, `select d.attempt, d.state, i.state, coalesce(i.last_error, '') <> ''
+			from messages m join message_deliveries d on d.message_id = m.id
+			join delivery_intents i on i.post_kind = 'message' and i.post_id = m.id and i.attempt = d.attempt
+			where m.issue_key = $1 and m.target = $2 and i.target = $2 and i.dedupe_id = $3
+			order by d.attempt desc limit 1`, r.key, "session:"+worker.session, oldKey).Scan(&a.number, &a.state, &a.intentState, &a.tried)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
+		return a
+	}
+	readStored := func() []listenerwire.Envelope {
+		var notices []listenerwire.Envelope
+		for _, msg := range (&rigNATS{t: t, js: r.js}).storedOn("notifications.agent." + worker.session) {
+			var envelope listenerwire.Envelope
+			if err := json.Unmarshal(msg.data, &envelope); err != nil {
+				t.Fatalf("read the stored worker notice: %v", err)
+			}
+			if strings.HasPrefix(envelope.DedupeKey, streamPrefix) {
+				notices = append(notices, envelope)
+			}
+		}
+		return notices
+	}
+	await := func(what string, test func() bool) {
+		testwait.WithinPolling(t, 30*time.Second, testwait.Poll, what, test)
+	}
+	live := r.messages.live
+	live.unavailable.Store(!originalStored)
+	live.loseReply.Store(originalStored)
+	live.enabled.Store(true)
+	r.edit(5)
+	r.approve(5)
+	await("the old approval's first delivery attempt to lose its reply", func() bool {
+		a := original()
+		return a.number == 1 && a.tried
+	})
+	r.d.stop()
+	var rowID int64
+	err = r.st.Pool().QueryRow(ctx, `update outbox
+		set created_at = created_at - interval '73 hours', next_at = next_at - interval '73 hours',
+		    lease_until = lease_until - interval '73 hours'
+		where issue = $1 and kind = 'supervise' and first_publish->>'dedupe_key' = $2
+		returning id`, r.key, oldKey).Scan(&rowID)
+	if err != nil {
+		t.Fatalf("age the same daemon's retained offer and its lease: %v", err)
+	}
+	r.note("aged daemon row %d for the expired approval on the same launch", rowID)
+	tag, err := db.Exec(ctx, `update delivery_intents i
+		set created_at = now() - interval '73 hours', first_tried_at = now() - interval '73 hours', next_attempt_at = now()
+		from messages m where m.id = i.post_id and m.issue_key = $1 and m.target = $2
+		and i.dedupe_id = $3 and i.attempt = 1 and i.state = 'pending'`, r.key, "session:"+worker.session, oldKey)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age the exact first attempt beyond the duplicate window: %v, %v", tag, err)
+	}
+	await("the original attempt to become a terminal failure in Dispatch", func() bool {
+		a := original()
+		return a.number == 1 && a.state == "failed" && a.intentState == "failed"
+	})
+	before := readStored()
+	if originalStored && (len(before) != 1 || before[0].DedupeKey != oldStreamKey) || !originalStored && len(before) != 0 {
+		t.Fatalf("original stored=%t, JetStream held %+v", originalStored, before)
+	}
+	if v := version(); v != 4 {
+		t.Fatalf("the expired original attempt advanced the exact launch to %d, want 4", v)
+	}
+	if latest == 6 {
+		r.edit(6)
+		r.approve(6)
+	}
+	live.unavailable.Store(false)
+	live.loseReply.Store(true)
+	restart := func() {
+		rebindHeldPorts(t, &r.cfg)
+		r.boot()
+	}
+	restart()
+	r.awaitGate(latest)
+	var catchUp listenerwire.Envelope
+	await("a distinct catch-up for the same worker after the old retry window ended", func() bool {
+		notices := readStored()
+		if len(notices) != len(before)+1 {
+			return false
+		}
+		catchUp = notices[len(before)]
+		return catchUp.DedupeKey != oldStreamKey
+	})
+	wantText := fmt.Sprintf("version %d, since version 4,", latest)
+	if !strings.Contains(catchUp.Payload, wantText) || version() != 4 {
+		t.Fatalf("catch-up %q must show %q and await listener credit", catchUp.Payload, wantText)
+	}
+	r.d.stop()
+	live.loseReply.Store(false)
+	restart()
+	await("the same active binding to record the accepted catch-up", func() bool { return version() == latest })
+	after := readStored()
+	if len(after) != len(before)+1 || after[len(before)].EventID != catchUp.EventID || original().number != 1 {
+		t.Fatalf("the old identity or catch-up appeared again: before=%+v after=%+v original=%+v", before, after, original())
+	}
+	if len(before) == 1 && before[0].EventID != after[0].EventID {
+		t.Fatalf("the original stored event changed from %s to %s", before[0].EventID, after[0].EventID)
+	}
+	r.note("expired %s had one failed attempt and %d stored events; catch-up %s reached the same worker once and confirmed version %d",
+		oldKey, len(before), catchUp.EventID, latest)
+}

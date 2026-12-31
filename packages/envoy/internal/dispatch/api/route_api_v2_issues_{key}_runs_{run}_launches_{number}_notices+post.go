@@ -114,12 +114,12 @@ func (s *server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 	}
 	if _, err := authorizeCurrentTaskLaunch(ctx, write.tx, workflow, write.RunReportTarget, number, input.Task, write.writer, r.Header); err != nil {
 		if existing && (errors.Is(err, core.ErrReportStale) || errors.Is(err, errReportMissing)) {
-			return receipt, nil
+			return s.retryTaskLaunchNotice(ctx, write, receipt, target, mode, deliveryAttempt, false)
 		}
 		return nil, err
 	}
 	if existing {
-		return s.retryTaskLaunchNotice(ctx, write, receipt, target, mode, deliveryAttempt)
+		return s.retryTaskLaunchNotice(ctx, write, receipt, target, mode, deliveryAttempt, true)
 	}
 	exact := launchNoticeWrite{id: id, requester: write.writer.Actor}
 	notice := taskNoticeMessage{session: launch.Session, body: text, dedupeID: input.NoticeKey, launch: &exact}
@@ -138,7 +138,7 @@ func (s *server) acceptTaskLaunchNotice(write *runReportWrite) (any, error) {
 }
 
 func (s *server) retryTaskLaunchNotice(ctx context.Context, write *runReportWrite, receipt report.TaskLaunchNoticeReceipt,
-	target, mode string, previous int) (report.TaskLaunchNoticeReceipt, error) {
+	target, mode string, previous int, holdsTask bool) (report.TaskLaunchNoticeReceipt, error) {
 	tx := write.tx
 	var eventID *int64
 	var eventSeq int64
@@ -163,8 +163,12 @@ func (s *server) retryTaskLaunchNotice(ctx context.Context, write *runReportWrit
 		}
 		if !now.Before(replayBy) {
 			receipt.DeliveryError = taskLaunchNoticeReplayExpired
+			receipt.RetryWindowEnded = true
 			return receipt, nil
 		}
+	}
+	if !holdsTask {
+		return receipt, nil
 	}
 	message := model.Message{ID: receipt.MessageID, IssueKey: &receipt.Issue, Target: &target}
 	resolved := ResolvedMention{Target: target, Delivery: mode, attemptSessionID: receipt.Session}

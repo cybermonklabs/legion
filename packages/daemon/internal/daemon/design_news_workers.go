@@ -128,7 +128,7 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		if err := json.Unmarshal([]byte(row.FirstPublish.Payload), &tellings); err != nil {
 			return true, fmt.Errorf("decode the worker news retained by row %d: %w", row.ID, err)
 		}
-		return true, r.sendWorkerTellings(ctx, row, tellings)
+		return true, r.sendWorkerTellings(ctx, row, payload, tellings)
 	}
 	token, _, err := claim.ResolveSlot(r.project, row.Issue, payload.Role, payload.Claim)
 	if err != nil {
@@ -146,6 +146,9 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		}
 		held = true
 		for _, worker := range workers {
+			if recovery := payload.WorkerNewsRecovery; recovery != nil && recovery.ExpiredNotices[worker.BindingID] == "" {
+				continue
+			}
 			telling, owed, err := r.readWorkerTelling(ctx, tx, worker)
 			if err != nil {
 				return err
@@ -162,6 +165,9 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read the news owed to the task worker %s: %w", token, err)
+	}
+	if payload.WorkerNewsRecovery != nil && len(tellings) == 0 {
+		return true, nil
 	}
 	if !held || len(tellings) == 0 && stepsOwed {
 		return false, nil
@@ -205,6 +211,10 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 		telling.Message = notify.Message{Target: news.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
 			Text:           workflow.RenderTaskNews(telling.Tree, news.Issue, news.Task, telling.gates, changes),
 			IdempotencyKey: "design-news:" + news.BindingID + ":" + newsVersions(news.Items), LiveOnly: true}
+		if recovery := payload.WorkerNewsRecovery; recovery != nil {
+			telling.Message.IdempotencyKey = "design-news:" + news.BindingID + ":after:" +
+				recovery.ExpiredNotices[news.BindingID] + ":" + newsVersions(news.Items)
+		}
 		if first.DedupeKey == "" {
 			first.Message, first.DedupeKey = telling.Message.Text, telling.Message.IdempotencyKey
 		}
@@ -219,16 +229,42 @@ func (r *outbox) tellTaskWorker(ctx context.Context, row record.OutboxRow, paylo
 			return r.tellTaskWorker(ctx, row, payload)
 		}
 	}
-	return true, r.sendWorkerTellings(ctx, row, tellings)
+	return true, r.sendWorkerTellings(ctx, row, payload, tellings)
 }
 
-func (r *outbox) sendWorkerTellings(ctx context.Context, row record.OutboxRow, tellings []workerTelling) error {
+type expiredWorkerNotice struct {
+	messageID string
+}
+
+func (e *expiredWorkerNotice) Error() string {
+	return fmt.Sprintf("the listener's retry window ended for task launch notice %s", e.messageID)
+}
+
+func (r *outbox) sendWorkerTellings(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, tellings []workerTelling) error {
+	var recovery record.WorkerNewsRecovery
 	for _, telling := range tellings {
-		if err := r.sendWorkerNews(ctx, row, telling); err != nil {
+		err := r.sendWorkerNews(ctx, row, telling)
+		var expired *expiredWorkerNotice
+		if errors.As(err, &expired) {
+			if recovery.ExpiredNotices == nil {
+				recovery.ExpiredNotices = make(map[string]string)
+			}
+			recovery.ExpiredNotices[telling.News.BindingID] = expired.messageID
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
-	return nil
+	if len(recovery.ExpiredNotices) == 0 {
+		return nil
+	}
+	payload.WorkerNewsRecovery = &recovery
+	successor, err := record.NewOutboxRow(row.Issue, payload, r.now().UTC())
+	if err != nil {
+		return err
+	}
+	return &finishedWith{successor: successor}
 }
 
 func (r *outbox) readWorkerTelling(ctx context.Context, tx pgx.Tx, worker record.TaskWorker) (workerTelling, bool, error) {
@@ -315,6 +351,9 @@ func (r *outbox) sendWorkerNews(ctx context.Context, row record.OutboxRow, telli
 			return wait.Errorf("the design news of %s's %s waits for the listener to accept message %s", news.Issue, news.Task, receipt.MessageID)
 		case report.TaskNoticeSent, report.TaskNoticeQueued:
 		case report.TaskNoticeFailed:
+			if receipt.RetryWindowEnded {
+				return &expiredWorkerNotice{messageID: receipt.MessageID}
+			}
 			return fmt.Errorf("listener delivery of task launch notice %s failed: %s", receipt.MessageID, receipt.DeliveryError)
 		default:
 			return fmt.Errorf("unexpected delivery state %q of task launch notice %s", receipt.DeliveryState, receipt.MessageID)

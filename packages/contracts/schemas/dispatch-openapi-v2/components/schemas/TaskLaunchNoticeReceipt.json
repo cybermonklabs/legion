@@ -29,6 +29,9 @@
     "notice_key": {
       "type": "string"
     },
+    "retry_window_ended": {
+      "type": "boolean"
+    },
     "run": {
       "type": "string"
     },

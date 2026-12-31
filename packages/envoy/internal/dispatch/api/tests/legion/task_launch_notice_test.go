@@ -315,3 +315,59 @@ func checkTaskLaunchNoticeExpiredReplay(t *testing.T) {
 		t.Fatalf("after the earlier send aged out, got receipt %+v, %d listener sends and intents %+v", replay, sends.Load(), intents)
 	}
 }
+
+func TestLaunchNoticeCatchUpRequiresTheCurrentBinding(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*testing.T, launchNoticeRig)
+	}{
+		{name: "reported", change: func(t *testing.T, rig launchNoticeRig) {
+			apitest.WantStatus(t, "complete the task before the catch-up", rig.Serve(rig.reportRequest(t)), http.StatusOK)
+		}},
+		{name: "replaced", change: func(t *testing.T, rig launchNoticeRig) {
+			path := "/runs/" + rig.attempt + "/launches/"
+			apitest.WantStatus(t, "retire the old launch", rig.Call(t, http.MethodDelete, path+"1?cancel=true", rig.Daemon, nil), http.StatusOK)
+			successor := rig.Worker(t, "session-fedcba9876543210")
+			apitest.WantStatus(t, "bind the replacement launch", rig.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind,
+				rig.Daemon, report.Binding{TeamRun: rig.team, Session: successor.Token, BindingID: uuid.NewString(),
+					ReadinessRevision: rig.LaunchRevision(t, rig.attempt)}), http.StatusOK)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newLaunchNoticeRig(t)
+			const key, text = "spec@5", "The approved design changed."
+			var sends atomic.Int32
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				core.WriteJSON(w, http.StatusOK, map[string]string{"event_id": "wrong-replay", "recipient": rig.worker.Token, "state": "stopped"})
+			}))
+			defer listener.Close()
+			token := apitest.AccountTokenFile(t, "header.eyJleHAiOjQxMDI0NDQ4MDB9.signature")
+			api.ServerDepsForTest(rig.Served).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(token))
+			first := apitest.DecodeBody[report.TaskLaunchNoticeReceipt](t, apitest.WantStatus(t, "accept the original notice",
+				rig.Serve(rig.notice(t, key, text)), http.StatusOK))
+			if first.MessageID == "" || first.DeliveryState != report.TaskNoticePending || first.RetryWindowEnded {
+				t.Fatalf("original notice receipt = %+v, want pending with its retry window open", first)
+			}
+			tag, err := rig.Database.Pool.Exec(t.Context(), `update delivery_intents
+				set first_tried_at = now() - interval '73 hours', created_at = now() - interval '73 hours'
+				where post_id = $1 and attempt = 1`, first.MessageID)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("age the original delivery intent: %v, %v", tag, err)
+			}
+			testserver.RelaySeededIntents(t, rig.Served, rig.Database, first.MessageID)
+			tc.change(t, rig)
+			replayed := apitest.DecodeBody[report.TaskLaunchNoticeReceipt](t, apitest.WantStatus(t, "read the original receipt",
+				rig.Serve(rig.notice(t, key, text)), http.StatusOK))
+			if replayed.MessageID != first.MessageID || replayed.DeliveryState != report.TaskNoticeFailed || !replayed.RetryWindowEnded {
+				t.Fatalf("the original receipt became %+v, want the same failed message with its retry window closed", replayed)
+			}
+			recoveryKey := "after:" + first.MessageID + ":spec@6"
+			wantNoticeRefusal(t, rig.Serve(rig.notice(t, recoveryKey, "Catch up to the next approved design.")), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			if sends.Load() != 0 {
+				t.Fatalf("the listener got %d sends after the retry window closed", sends.Load())
+			}
+			rig.checkRows(t, 1)
+		})
+	}
+}
