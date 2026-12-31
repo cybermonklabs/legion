@@ -96,6 +96,10 @@ func (s *Store) FillIssueLastEventIDs(ctx context.Context) (int64, error) {
 	return issueLastEventIDFillInForce.run(ctx, s)
 }
 
+func (f issueLastEventIDFill) backoff() *duty.Backoff {
+	return &duty.Backoff{First: f.initialWait, Max: f.maxWait}
+}
+
 func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) {
 	owed, err := issueLastEventIDsOwed(ctx, s)
 	if err != nil || !owed {
@@ -134,7 +138,7 @@ func (f issueLastEventIDFill) run(ctx context.Context, s *Store) (int64, error) 
 		progress("dispatch: issue_last_event fill reads older events", len(newest))
 	}
 
-	backoff := duty.Backoff{First: f.initialWait, Max: f.maxWait}
+	backoff := f.backoff()
 	waitingSince := time.Now()
 	for len(newest) > 0 {
 		held := len(newest)

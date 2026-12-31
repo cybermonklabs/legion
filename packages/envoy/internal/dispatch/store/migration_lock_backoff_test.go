@@ -4,8 +4,6 @@ import (
 	"slices"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 func TestTheMigrationLockPollKeepsItsSchedule(t *testing.T) {
@@ -29,8 +27,7 @@ func TestTheIssueLastEventFillKeepsItsSchedule(t *testing.T) {
 		100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond, 800 * time.Millisecond,
 		1600 * time.Millisecond, 2 * time.Second, 2 * time.Second,
 	}
-	fill := issueLastEventIDFillInForce
-	backoff := duty.Backoff{First: fill.initialWait, Max: fill.maxWait}
+	backoff := issueLastEventIDFillInForce.backoff()
 	var got []time.Duration
 	for range want {
 		got = append(got, backoff.Next())

@@ -18,7 +18,7 @@ func TestTheDeliveryRetriesKeepTheirSchedules(t *testing.T) {
 		r := (&Reconcile{}).TickEvery(tick)
 		return func(attempt int) time.Duration { return r.owedBackoff(int64(attempt)) }
 	}
-	taken := func(backoff duty.Backoff) func(int) time.Duration {
+	taken := func(backoff *duty.Backoff) func(int) time.Duration {
 		return func(int) time.Duration { return backoff.Next() }
 	}
 	for _, row := range []struct {
@@ -53,14 +53,14 @@ func TestTheDeliveryRetriesKeepTheirSchedules(t *testing.T) {
 		},
 		{
 			name:  "a CI record watch that is not attached",
-			waits: taken(recordWatchBackoff),
+			waits: taken(recordWatchBackoff()),
 			want: []time.Duration{
 				time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second,
 			},
 		},
 		{
 			name:  "a mark of the issues with an open head",
-			waits: taken(markOpenHeadsBackoff),
+			waits: taken(markOpenHeadsBackoff()),
 			want: []time.Duration{
 				time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second,
 			},

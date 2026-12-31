@@ -30,7 +30,9 @@ const (
 	recordWatchLastRetry  = 30 * time.Second
 )
 
-var recordWatchBackoff = duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+func recordWatchBackoff() *duty.Backoff {
+	return &duty.Backoff{First: recordWatchFirstRetry, Max: recordWatchLastRetry}
+}
 
 const recordWatchForgetEvery = time.Hour
 
@@ -42,7 +44,7 @@ type recordWatch struct {
 }
 
 func (w *recordWatch) run(ctx context.Context) {
-	backoff := recordWatchBackoff
+	backoff := recordWatchBackoff()
 	wait := backoff.Next()
 	failing := ""
 	for {

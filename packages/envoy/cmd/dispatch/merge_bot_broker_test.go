@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -702,20 +701,12 @@ func TestMergeBotStartStopsWaitingForTheBrokerWithItsProcess(t *testing.T) {
 
 func firstBrokerWait(t *testing.T, logged string) time.Duration {
 	t.Helper()
-	for line := range strings.Lines(logged) {
-		var said struct {
-			Message string        `json:"msg"`
-			RetryIn time.Duration `json:"retry_in"`
-		}
-		if err := json.Unmarshal([]byte(line), &said); err != nil {
-			t.Fatalf("read the log line %q: %v", line, err)
-		}
-		if said.Message == brokerWaitLine {
-			return said.RetryIn
-		}
+	line, found := logtest.LineWhere(logtest.JSONLines(t, logged), func(line map[string]any) bool { return line["msg"] == brokerWaitLine })
+	wait, isNumber := line["retry_in"].(float64)
+	if !found || !isNumber {
+		t.Fatalf("the log names no wait for the broker: %s", logged)
 	}
-	t.Fatalf("the log names no wait for the broker: %s", logged)
-	return 0
+	return time.Duration(wait)
 }
 
 func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {
@@ -723,7 +714,7 @@ func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {
 	want := []time.Duration{
 		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
 	}
-	backoff := brokerWait
+	backoff := brokerBackoff()
 	var got []time.Duration
 	for range want {
 		got = append(got, backoff.Next())
