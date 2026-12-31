@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/aborttest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -379,6 +380,32 @@ func TestTheNextWriterGoesHoweverATurnEnds(t *testing.T) {
 			process.requireNobodyLeft()
 		})
 	}
+}
+
+//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
+func TestAWriterInLineEndsWithItsClientAndTheNextGoes(t *testing.T) {
+	database, issues := openTestStore(t), turnIssues(1)
+	process := newTurnProcess(t, database, "turn-client-leaves", defaultTurnLimits)
+	release := holdOutside(t, database, issues[0])
+	request := aborttest.Serve(t, func(ctx context.Context) error {
+		tx, err := process.pool.BeginInTurn(WithTurnRequest(ctx), lockEach(issues[0]))
+		if err == nil {
+			err = errors.Join(errors.New("the writer got its turn"), tx.Rollback(context.Background()))
+		}
+		return err
+	})
+	testwait.Eventually(t, "Postgres to hold the writer's statement at the lock", func() bool {
+		return backendsAtAnAdvisoryLock(t, database, process.name) == 1
+	})
+	next := process.start(turnRequestContext(t), "the next writer", lockEach(issues[0]))
+	process.awaitCounts("the next writer behind the one in line", turnCounts{inMemory: 1, inLine: 1})
+	request.End()
+	if err := request.Answer(t, "the writer whose client left"); !cancelRequested(err) {
+		t.Errorf("the writer whose client left the line answered %v, want the cancel of its statement", err)
+	}
+	release()
+	requireTurnCommit(t, process.granted(next, "the next writer"))
+	process.requireNobodyLeft()
 }
 
 func TestWritersOfSeveralLocksNeverStopEachOther(t *testing.T) {
