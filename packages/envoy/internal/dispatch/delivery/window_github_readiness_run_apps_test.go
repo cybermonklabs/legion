@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -102,5 +103,43 @@ func TestAPassLogsEachDistinctCauseOfAnUnreadFact(t *testing.T) {
 	first, _ := earlier["1"].(map[string]any)
 	if len(earlier) != 1 || first["cause"] != "could not read the Apps of 3 readiness head check runs" || first["error_types"] == nil {
 		t.Errorf("the line keeps %v as the earlier causes, want only the first, with its error's fields", earlier)
+	}
+}
+
+// TestAPassKeepsEachDistinctErrorOfAnUnreadFactOnce: one pass leaves #7's head checks unread
+// twice in a row with the same text and errors of different kinds, then on the bound of lookups,
+// and then the same three again. The pass's log line keeps the last cause and, as earlier causes,
+// each of the two errors once, oldest first, so an error with the same text does not hide an
+// earlier one and a repeated cause does not fill the bounded list. Fails when a cause with the same
+// text replaces a different error, or when a cause is kept twice.
+func TestAPassKeepsEachDistinctErrorOfAnUnreadFactOnce(t *testing.T) {
+	t.Parallel()
+	var logs logtest.Buffer
+	r := &WindowReconcile{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	var cost windowPassCost
+	const fact = "github_readiness_head_checks"
+	const looked, bound = "could not read the Apps of 3 readiness head check runs",
+		"could not read the Apps of 3 readiness head check runs, 3 of them past the bound of 20 lookups a pass"
+	for range 2 {
+		for _, err := range []error{errors.New("lookup failed"), fmt.Errorf("lookup failed: %w", context.DeadlineExceeded)} {
+			cost.leftUnreadError("acme/widgets", 7, looked, err, fact)
+		}
+		cost.leftUnread("acme/widgets", 7, bound, fact)
+	}
+	r.logUnread(&cost)
+	lines := logtest.JSONLines(t, logs.Lines("dispatch: merge window reconcile: a pull request's facts are left unread"))
+	if len(lines) != 1 {
+		t.Fatalf("the pass logged %d unread lines, want 1", len(lines))
+	}
+	unread, _ := lines[0]["unread"].(map[string]any)
+	if got := unread[fact]; got != bound {
+		t.Errorf("the line's %s is %v, want %q", fact, got, bound)
+	}
+	earlier, _ := unread[fact+"_earlier"].(map[string]any)
+	first, _ := earlier["1"].(map[string]any)
+	second, _ := earlier["2"].(map[string]any)
+	if len(earlier) != 2 || first["cause"] != looked || first["sentinels"] != nil ||
+		second["cause"] != looked || fmt.Sprint(second["sentinels"]) != "[context.DeadlineExceeded]" {
+		t.Errorf("the line keeps %v as the earlier causes, want the plain lookup error and then the deadline error, each once", earlier)
 	}
 }

@@ -3,12 +3,14 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -141,13 +143,91 @@ func TestEveryRouteOfANewerChecksRecordDropsTheReadinessHeadChecks(t *testing.T)
 	}
 }
 
-// TestAChecksWriterWaitsForTheCensusStoringTheFirstReadinessObservation: #7 has no facts row yet.
-// A readiness census has inserted the row with its first observation, whose head checks show ci-ok
-// run 1, and has not committed (storeReadinessSubject). A route that records a newer run of h1 then
-// waits for that census instead of finding no observation to drop, and drops the observation's
-// head checks once the census commits. Fails when the route commits before the census, which then
-// keeps the head checks the newer run makes stale.
+// TestAChecksWriterWaitsForTheCensusStoringTheFirstReadinessObservation: a readiness census is
+// storing #7's first observation, whose head checks show ci-ok run 1 at h1, and has not committed
+// (storeReadinessSubject). Where #7 had no facts row, the census has inserted it; where the row
+// names an older head h0, which the window read before, the census has locked and updated it. A
+// route that records a newer run of h1 then waits for that census instead of finding no
+// observation to drop, and drops the observation's head checks once the census commits. Fails when
+// the route commits before the census, which then keeps the head checks the newer run makes stale.
 func TestAChecksWriterWaitsForTheCensusStoringTheFirstReadinessObservation(t *testing.T) {
+	t.Parallel()
+	for _, route := range windowChecksRoutes() {
+		for _, row := range []struct {
+			name  string
+			older bool
+		}{
+			{"with no facts row", false},
+			{"with a facts row of an older head", true},
+		} {
+			t.Run(route.name+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				pool, ctx := deliveryTestPool(t)
+				if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
+					t.Fatal(err)
+				}
+				if row.older {
+					if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha) values ('acme/widgets', 7, 'h0')`); err != nil {
+						t.Fatal(err)
+					}
+				}
+				want := 0
+				if row.older {
+					want = 1
+				}
+				var facts int
+				if err := pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
+					where repo = 'acme/widgets' and number = 7 and github_readiness is null`).Scan(&facts); err != nil || facts != want {
+					t.Fatalf("control: #7 has %d facts rows with no observation before the census, want %d: %v", facts, want, err)
+				}
+				event, legacy := windowNewerChecksRecords(t, true)
+				write := route.prepare(t, pool, event, legacy)
+				census, err := pool.Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer rollbackOnItsOwnContext(ctx, census)
+				stored := `insert into pull_request_window_facts (repo, number, head_sha, github_readiness) values ('acme/widgets', 7, 'h1', $1)`
+				if row.older {
+					stored = `update pull_request_window_facts set github_readiness = $1 where repo = 'acme/widgets' and number = 7`
+				}
+				if _, err := census.Exec(ctx, stored, windowObservationOf(t, "h1")); err != nil {
+					t.Fatal(err)
+				}
+				one, pid := windowChecksConnection(t, pool, nil)
+				done := make(chan struct{})
+				var writeErr error
+				go func() {
+					defer close(done)
+					writeErr = write(ctx, one)
+				}()
+				state := waitForWindowChecksBackend(t, pool, pid, census.Conn().PgConn().PID(), done, nil)
+				if err := census.Commit(ctx); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Receive(t, "the route's write", done)
+				if writeErr != nil {
+					t.Fatalf("%s: %v", route.name, writeErr)
+				}
+				if runs := checksRowsOfSeven(t, ctx, pool); runs != 1 {
+					t.Fatalf("control: %s left %d checks rows of #7 at h1, want 1", route.name, runs)
+				}
+				if checks, invalidated := readinessOfSeven(t, ctx, pool); checks || invalidated.Equal(time.Unix(0, 0)) {
+					t.Errorf("%s of a newer run, which ended before the census committed (%t), left the census's head checks readable=%t, invalidated at %s; want them dropped",
+						route.name, state.Finished, checks, invalidated)
+				}
+			})
+		}
+	}
+}
+
+// TestAChecksRoutesNewFactsRowClaimsNoFact: #7 is open at h1 and has no facts row. A route that
+// records the window's checks of h1 then inserts the row to hold it, and that row claims nothing
+// a read of #7 did not answer: it holds the state fact unread, as a pull request with no row reads,
+// and its updated_at is older than any read, so a read of #7 that began before the route still
+// writes its facts (writePull's updated_at < started). Fails when the row reads as answered (no
+// unread state) or as newer than a read that began before it.
+func TestAChecksRoutesNewFactsRowClaimsNoFact(t *testing.T) {
 	t.Parallel()
 	for _, route := range windowChecksRoutes() {
 		t.Run(route.name, func(t *testing.T) {
@@ -156,42 +236,27 @@ func TestAChecksWriterWaitsForTheCensusStoringTheFirstReadinessObservation(t *te
 			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: "h1", HeadRef: "feature", BaseRef: "main", State: "open"}); err != nil {
 				t.Fatal(err)
 			}
-			var facts int
-			if err := pool.QueryRow(ctx, `select count(*) from pull_request_window_facts where repo = 'acme/widgets' and number = 7`).Scan(&facts); err != nil || facts != 0 {
-				t.Fatalf("control: #7 has %d facts rows before the census, want none: %v", facts, err)
-			}
-			event, legacy := windowNewerChecksRecords(t, true)
+			event, legacy := windowNewerChecksRecords(t, false)
 			write := route.prepare(t, pool, event, legacy)
-			census, err := pool.Begin(ctx)
-			if err != nil {
+			var started time.Time
+			if err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&started); err != nil {
 				t.Fatal(err)
 			}
-			defer rollbackOnItsOwnContext(ctx, census)
-			if _, err := census.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
-				values ('acme/widgets', 7, 'h1', $1)`, windowObservationOf(t, "h1")); err != nil {
-				t.Fatal(err)
-			}
-			one, pid := windowChecksConnection(t, pool, nil)
-			done := make(chan struct{})
-			var writeErr error
-			go func() {
-				defer close(done)
-				writeErr = write(ctx, one)
-			}()
-			state := waitForWindowChecksBackend(t, pool, pid, census.Conn().PgConn().PID(), done, nil)
-			if err := census.Commit(ctx); err != nil {
-				t.Fatal(err)
-			}
-			testwait.Receive(t, "the route's write", done)
-			if writeErr != nil {
-				t.Fatalf("%s: %v", route.name, writeErr)
+			if err := write(ctx, pool); err != nil {
+				t.Fatalf("%s: %v", route.name, err)
 			}
 			if runs := checksRowsOfSeven(t, ctx, pool); runs != 1 {
 				t.Fatalf("control: %s left %d checks rows of #7 at h1, want 1", route.name, runs)
 			}
-			if checks, invalidated := readinessOfSeven(t, ctx, pool); checks || invalidated.Equal(time.Unix(0, 0)) {
-				t.Errorf("%s of a newer run, which ended before the census committed (%t), left the census's head checks readable=%t, invalidated at %s; want them dropped",
-					route.name, state.Finished, checks, invalidated)
+			var unread []string
+			var older bool
+			if err := pool.QueryRow(ctx, `select unread, updated_at < $1 from pull_request_window_facts
+				where repo = 'acme/widgets' and number = 7`, started).Scan(&unread, &older); err != nil {
+				t.Fatalf("control: %s left no facts row of #7: %v", route.name, err)
+			}
+			if !slices.Contains(unread, mergewindow.UnreadState) || !older {
+				t.Errorf("%s left #7's new facts row with unread %v, updated before a read that began before the route: %t; want %q unread and older",
+					route.name, unread, older, mergewindow.UnreadState)
 			}
 		})
 	}
@@ -284,6 +349,84 @@ func TestANewerRequiredStatusInAChecksRecordDropsTheReadinessHeadChecks(t *testi
 				}
 			})
 		}
+	}
+}
+
+// TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords: deploy is a required
+// commit status that no rule pins to an App, and #7's readiness head checks show it passing as
+// GitHub created it at 09:04. The legacy record and the event view of h1 each hold a deploy status.
+// The head checks are behind only where they miss the newest deploy status of the two records.
+// Where both records hold one that GitHub created at the same time, GitHub orders the two by an id
+// that the records drop, so the head checks may show the state of either.
+func TestReadinessChecksMatchTheNewestStatusOfEachContextAcrossBothRecords(t *testing.T) {
+	t.Parallel()
+	shown := time.Date(2026, 12, 20, 9, 4, 0, 0, time.UTC)
+	rules := &mergewindow.GitHubReadinessRules{Ref: "main", Required: []string{"deploy"}, Checks: mergewindow.BranchRules{Read: true}}
+	checks := &mergewindow.GitHubReadinessChecks{Commit: "h1", Contexts: []mergewindow.GitHubCheckEvidence{{Name: "deploy", State: "SUCCESS", At: shown}}}
+	type status struct {
+		state string
+		at    time.Time
+	}
+	for _, row := range []struct {
+		name          string
+		legacy, event status
+		notBehind     bool
+	}{
+		{"a legacy failure and an event success both at 09:04", status{"failure", shown}, status{"success", shown}, true},
+		{"an older legacy failure and an event success at 09:04", status{"failure", shown.Add(-time.Minute)}, status{"success", shown}, true},
+		{"a newer legacy failure", status{"failure", shown.Add(time.Minute)}, status{"success", shown}, false},
+		{"only failed states at 09:04", status{"failure", shown}, status{"error", shown}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			settlement, err := json.Marshal(windowSettlement{Summary: cistore.Summary{Statuses: []cistore.StatusRef{
+				{Context: "deploy", State: row.legacy.state, CreatedAt: row.legacy.at.Format(time.RFC3339)}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			view, err := json.Marshal(cievents.WindowChecks{Statuses: []cievents.WindowStatus{{Context: "deploy", State: row.event.state, CreatedAt: row.event.at}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := readinessChecksNotBehind(checks, rules, windowCheckRecords{settlement: settlement, view: view}); got != row.notBehind {
+				t.Errorf("head checks showing deploy SUCCESS at 09:04 beside %s: not behind = %t, want %t", row.name, got, row.notBehind)
+			}
+		})
+	}
+}
+
+// TestTheReadinessCensusNewFactsRowClaimsNoFact: #7 is open and has no facts row when the
+// readiness census reads it. The census inserts the row to store its observation, and that row
+// claims no fact that a read of #7 did not answer: it holds the state fact unread, as a pull
+// request with no row reads, and its updated_at is older than any read, so a read of #7 that began
+// before the census still writes its facts (writePull). Fails when the row reads as answered or as
+// newer than such a read.
+func TestTheReadinessCensusNewFactsRowClaimsNoFact(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.mu.Lock()
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.pool.Exec(t.Context(), `delete from pull_request_window_facts where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	var started time.Time
+	if err := r.pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&started); err != nil {
+		t.Fatal(err)
+	}
+	_ = r.sweepGitHubReadiness(t.Context())
+	var unread []string
+	var older, observed bool
+	if err := r.pool.QueryRow(t.Context(), `select unread, updated_at < $1, github_readiness is not null from pull_request_window_facts
+		where repo = 'acme/widgets' and number = 7`, started).Scan(&unread, &older, &observed); err != nil || !observed {
+		t.Fatalf("control: the census stored no observation of #7 (observed %t): %v", observed, err)
+	}
+	if !slices.Contains(unread, mergewindow.UnreadState) || !older {
+		t.Errorf("the census left #7's new facts row with unread %v, updated before a read that began before the census: %t; want %q unread and older",
+			unread, older, mergewindow.UnreadState)
 	}
 }
 
