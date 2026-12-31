@@ -250,7 +250,6 @@
 ["TestTheBackgroundWaitHoldsForTheEventStreamRelay"]	300
 ["TestTheBackgroundWaitWaitsForARunningKeyedHandler"]	300
 ["TestTheBrokerCallsDeclareEveryRefusalTheBrokerAnswers"]	300
-["TestTheBrokersRefusalIsTypedOnV2AndRelayedVerbatimOnV1"]	300
 ["TestTheCredentialStateAnswersItsOwnRecordAlone"]	300
 ["TestTheCredentialStateNoOpAdmitsWhomTheBrokerLetsDecide"]	300
 ["TestTheEventFeedClosesOnceItsPersonNoLongerResolves"]	300

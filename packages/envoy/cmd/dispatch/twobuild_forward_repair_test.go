@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -124,7 +125,7 @@ func startForwardRepairCallout(t *testing.T, binary, services string) *forwardRe
 	databaseURL := storetest.Empty(t)
 	keys := testnats.NewCalloutKeys(t)
 	provisionerSeed, provisionerKey := testnats.User(t)
-	provisioner := natsgrant.Listener("forward-repair-provisioner")
+	provisioner := natsgrant.Listener("forward-repair-provisioner", natslayout.StoreAccountWords())
 	server, hub := testnats.StartWithCalloutServer(t, keys, testnats.StaticUser{
 		NKey: provisionerKey, Publish: provisioner.Publish, Subscribe: provisioner.Subscribe,
 	})

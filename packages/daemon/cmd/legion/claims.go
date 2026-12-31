@@ -376,10 +376,10 @@ func printCompaction(w io.Writer, answer []byte) error {
 		return err
 	}
 	if compaction.Compacted {
-		_, err := fmt.Fprintln(w, "compacted; whatever task the claim owed has gone again")
+		_, err := fmt.Fprintln(w, "compacted; whatever task the claim owes goes again")
 		return err
 	}
-	_, err := fmt.Fprintf(w, "not compacted: %s; whatever task the claim owed has gone again\n", orNone(compaction.Reason))
+	_, err := fmt.Fprintf(w, "not compacted: %s; whatever task the claim owes goes again\n", orNone(compaction.Reason))
 	return err
 }
 

@@ -1,8 +1,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { test as base, type Page, type Route } from "@playwright/test";
+import { test as base, type Route } from "@playwright/test";
 
-import { isLiveSocketUrl } from "../live-socket-watch";
+import { keepTodaysConversation } from "../conversation-option";
+import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
 import {
   type KnownMisses,
   knownMisses,
@@ -10,10 +11,8 @@ import {
   type SentRequest,
   unknownMisses,
 } from "./known-misses";
-import { answerTo, type LiveClientFrame } from "./live-frames";
 import {
   captureReads,
-  type Har,
   normalise,
   READS_ROUTE,
   REPLAYED_ROUTES,
@@ -28,34 +27,7 @@ import {
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
-async function answerTheBuildPoll(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", async (route) => {
-    const entry = await page.evaluate(() => {
-      const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
-      return script === null ? "" : new URL(script.src).pathname;
-    });
-    await route.fulfill({
-      contentType: "application/json",
-      body: JSON.stringify({ live: [entry], serving: entry }),
-    });
-  });
-}
-
-async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
-    socket.onMessage((sent) => {
-      if (typeof sent !== "string") return;
-      let frame: LiveClientFrame;
-      try {
-        frame = JSON.parse(sent) as LiveClientFrame;
-      } catch {
-        return;
-      }
-      const answer = answerTo(frame);
-      if (answer !== undefined) socket.send(JSON.stringify(answer));
-    });
-  });
-}
+export { answerTheBuildPoll };
 
 function fulfil(route: Route, { body, headers, status }: ReplayedAnswer): Promise<void> {
   return route.fulfill({
@@ -88,9 +60,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               : "";
         if (why === "") return;
         throw new Error(
-          `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
-            "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+          `${har} is committed and ${why}. Delete it and the matching \`.scene.json\`.`
         );
       },
       { auto: true },
@@ -110,12 +80,11 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
           return;
         }
+        const origin = new URL(baseURL ?? "").origin;
+        const replayed = retargeted(readFileSync(har, "utf8"), origin);
         const retargetedHar = test.outputPath("recording.har");
-        writeFileSync(
-          retargetedHar,
-          retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
-        );
-        const replayed = JSON.parse(readFileSync(retargetedHar, "utf8")) as Har;
+        writeFileSync(retargetedHar, JSON.stringify(replayed));
+        await keepTodaysConversation(context, "alice");
         await answerTheLiveSocket(page);
         const unanswered: SentRequest[] = [];
         const refuse = (route: Route) => {
@@ -139,7 +108,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           update: false,
           url: REPLAYED_ROUTES,
         });
-        await answerTheBuildPoll(page);
+        await answerTheBuildPoll(page, origin);
         await page.route(
           (url) => url.pathname === READS_ROUTE,
           (route) => {
@@ -154,9 +123,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         await page.route(REPLAYED_ROUTES, (route) => {
           const request = route.request();
           const method = request.method();
-          if (method === "GET" || method === "POST" || !recordable(method, request.url())) {
-            return route.fallback();
-          }
+          if (!recordable(method, request.url())) return route.continue();
+          if (method === "GET" || method === "POST") return route.fallback();
           const answer = recordedWrite(replayed, method, request.url(), request.postDataBuffer());
           if (answer === undefined) return refuse(route);
           return route.fulfill({

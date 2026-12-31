@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -426,6 +427,15 @@ func DecodeBody[T any](t testing.TB, response *httptest.ResponseRecorder) T {
 	return value
 }
 
+func DecodeAnswer[T any](t *testing.T, body []byte) T {
+	t.Helper()
+	var decoded T
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	return decoded
+}
+
 func OverCapCases(limit int) map[string]struct {
 	Text   string
 	Length int
@@ -460,6 +470,10 @@ func (FailingLoadStore) DocumentStamps(context.Context, []string) ([]docs.Docume
 }
 
 func (FailingLoadStore) LoadDocument(context.Context, string) (docs.LoadedDocument, error) {
+	return docs.LoadedDocument{}, errors.New("persistence unavailable")
+}
+
+func (FailingLoadStore) LoadForEdit(context.Context, string, crdt.ClientID) (docs.LoadedDocument, error) {
 	return docs.LoadedDocument{}, errors.New("persistence unavailable")
 }
 

@@ -49,11 +49,13 @@ export function answered(
   node: ConversationNode,
   answer: Partial<NodeAnswer> = {}
 ): ConversationNode {
+  const at = answer.at ?? "2026-12-20T11:00:00Z";
   return {
     ...node,
     answer: {
-      at: "2026-12-20T11:00:00Z",
+      at,
       by: READER,
+      first_at: at,
       selected: [],
       text: "",
       ...answer,
@@ -232,7 +234,12 @@ function askRowOf(node: ConversationNode, options: readonly string[] = []): Issu
     answer:
       answer === undefined
         ? null
-        : { at: answer.at, selected: [...answer.selected], text: answer.text, user: answer.by.id },
+        : {
+            at: answer.at ?? "",
+            selected: [...answer.selected],
+            text: answer.text,
+            user: answer.by?.id ?? "",
+          },
     artifact_id: null,
     asked_of: null,
     asked_of_at: null,

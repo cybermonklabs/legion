@@ -15,7 +15,7 @@ import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { UrgencyWord } from "../../components/list/urgency";
 import { askUrgency } from "../../components/list/urgency-words";
@@ -27,9 +27,8 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
-  bgTransparent,
-  growingField,
   inlineWarningText,
+  lineBoxFlush,
   pageKindBullet,
   pageKindTag,
   pageStateText,
@@ -53,7 +52,7 @@ import { MentionField } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { clarificationFailure } from "../inbox/answer-failure";
-import { focusAnswerField } from "../inbox/answer-place";
+import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
@@ -106,7 +105,7 @@ const ON_PAGE = {
 
 type AnswerRefusalName = "answer" | "anyway" | "askBack";
 
-const OUTLINE_FIELD = `block w-full resize-none p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid ${bgTransparent}`;
+const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -253,7 +252,6 @@ export function AskBody({
     }
     focusReasonOnShow.current = false;
   }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
-  const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -264,11 +262,7 @@ export function AskBody({
   });
   useLayoutEffect(() => {
     const node = formRef.current;
-    if (changing && node !== null && takeChangeFocus()) {
-      const options = optionsRef.current;
-      const firstChoice = options === null ? null : firstFocusableIn(options, () => true);
-      (firstChoice ?? firstFocusableIn(node, () => true))?.focus();
-    }
+    if (changing && node !== null && takeChangeFocus()) focusChangeForm(node);
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
@@ -463,7 +457,6 @@ export function AskBody({
             <MentionField
               {...props}
               askAnswer={true}
-              className={outline ? undefined : `font-normal ${growingField}`}
               fieldRef={answerFieldRef}
               held={refusing}
               issueKey={displayedAsk.issue_key ?? undefined}
@@ -479,10 +472,10 @@ export function AskBody({
               labelHidden={menu.asksBack || !reasonRequired}
               look={outline ? OUTLINE_FIELD : undefined}
               onKeyDown={props.onKeyDown}
+              pickerFloats={outline}
               pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
               placeholder={menu.asksBack ? ASK_FORM_WORDS.placeholder.ask_back : answerPlaceholder}
               project={askDocumentProject(displayedAsk, askOwner)}
-              rows={outline ? 1 : props.rows}
               sharedDraft={sharedDraft}
               writing={dispatchWritingBox("ask-answer", "ask-answer")}
             />
@@ -619,7 +612,6 @@ export function AskBody({
       <fieldset
         aria-disabled={refusing || undefined}
         className={outline ? "min-w-0" : "min-w-0 space-y-2"}
-        ref={optionsRef}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
       >
