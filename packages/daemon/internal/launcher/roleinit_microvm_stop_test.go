@@ -596,6 +596,9 @@ func (s *microVMStage) state() error {
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(row.Shim, "signal:") {
+		fmt.Printf("drain-probe row=%s ready=%+v\n", row.Shim, aReady)
+	}
 	watch, user, err := s.watchRoleA(aReady, aProcess.cmd.Process.Pid)
 	if err != nil {
 		return err

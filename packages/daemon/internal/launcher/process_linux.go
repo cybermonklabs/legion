@@ -78,7 +78,13 @@ func descends(pid, ancestor, steps int) bool {
 }
 
 func signalDescendant(self, pid, steps int, sig syscall.Signal) error {
-	return signalThroughPidfd(pid, sig, "signal", func() (bool, error) { return descends(pid, self, steps), nil })
+	return signalThroughPidfd(pid, sig, "signal", func() (bool, error) {
+		member := descends(pid, self, steps)
+		if sig == syscall.SIGTERM {
+			fmt.Fprintf(os.Stderr, "drain-probe role-init=%d pid=%d SIGTERM eligible=%t\n", self, pid, member)
+		}
+		return member, nil
+	})
 }
 
 func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (bool, error)) error {
@@ -102,6 +108,9 @@ func signalThroughPidfd(pid int, sig syscall.Signal, verb string, still func() (
 
 func signalDescendants(self int, sig syscall.Signal) error {
 	listed, first := roleDescendants(self)
+	if sig == syscall.SIGTERM {
+		fmt.Fprintf(os.Stderr, "drain-probe role-init=%d SIGTERM snapshot=%+v error=%v\n", self, listed, first)
+	}
 	for _, process := range listed {
 		if !process.live {
 			continue
@@ -114,7 +123,14 @@ func signalDescendants(self int, sig syscall.Signal) error {
 }
 
 func reapDescendants(self int) (bool, error) {
+	return reapDescendantsObserved(self, nil)
+}
+
+func reapDescendantsObserved(self int, observed *[]descendant) (bool, error) {
 	listed, err := roleDescendants(self)
+	if observed != nil {
+		*observed = listed
+	}
 	if err != nil {
 		return false, err
 	}

@@ -643,8 +643,9 @@ func terminateRole(cfg RoleInitConfig) error {
 func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 	self := os.Getpid()
 	drain := func() (bool, error) { return reapNamespace() }
+	var observed []descendant
 	if cfg.MicroVM {
-		drain = func() (bool, error) { return reapDescendants(self) }
+		drain = func() (bool, error) { return reapDescendantsObserved(self, &observed) }
 	}
 	if !terminated {
 		if err := terminateRole(cfg); err != nil {
@@ -664,6 +665,9 @@ func endRoleProcesses(cfg RoleInitConfig, terminated bool) error {
 				draining = false
 			case !time.Now().Before(drained):
 				roleLogf(cfg, "role-init: %s %s after its SIGTERM, the drain's bound of %s: killing them", roleDrainBounded, time.Since(began).Round(time.Millisecond), roleDrainBound)
+				if cfg.MicroVM {
+					roleLogf(cfg, "drain-probe role-init=%d deadline snapshot=%+v", self, observed)
+				}
 				draining = false
 			default:
 				<-ticks.C
