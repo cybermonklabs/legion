@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -101,11 +102,12 @@ function threadNamingNoBlock(orphaned: boolean): MyReplyThreadRow {
   };
 }
 
-function renderThread(children: ReactNode) {
+function renderThread(children: ReactNode, app = false) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
-  const client = new DispatchQueryClient({
+  const options = {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  };
+  const client = app ? new DispatchQueryClient(options) : new QueryClient(options);
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <MemoryRouter>
@@ -431,6 +433,7 @@ const FAILED = {
   message: "Could not load this thread.",
 } as const;
 type ThreadKind = keyof typeof FAILED;
+const STALE_NOTE = "Could not refresh this thread. Showing what was last loaded.";
 
 interface HeldRead {
   readonly answer: (body: string) => Promise<void>;
@@ -531,7 +534,7 @@ function subjectRow(kind: ThreadKind, overrides: Partial<MyReplyRow> = {}): MyRe
   };
 }
 
-function drawSubject(row: MyReplyRow) {
+function drawSubject(row: MyReplyRow, app = false) {
   return renderThread(
     <PaintMark value={PAGE_PAINT}>
       <SnoozeWrites>
@@ -539,7 +542,8 @@ function drawSubject(row: MyReplyRow) {
           <ThreadPane thread={row} />
         </AskAssignWritesProvider>
       </SnoozeWrites>
-    </PaintMark>
+    </PaintMark>,
+    app
   );
 }
 
@@ -619,11 +623,9 @@ for (const kind of ["comment", "message", "agent"] as const) {
     });
   }
 
-  const failedLater =
-    kind === "comment" ? "Could not refresh this thread. Showing what was last loaded.Retry" : "";
-  test(`an opened ${kind} on screen stays when a later read of it fails${failedLater === "" ? "" : ", with the line and Retry that say so"}`, async () => {
+  test(`an opened ${kind} on screen stays when a later read of it fails${kind === "comment" ? ", under a note above its first post that it could not be refreshed" : ""}`, async () => {
     const read = holdRead(kind);
-    const { client, view } = drawSubject(subjectRow(kind));
+    const { client, view } = drawSubject(subjectRow(kind), true);
     try {
       const pane = await screen.findByTestId("inbox-pane");
       await read.answer(LONGER);
@@ -635,11 +637,24 @@ for (const kind of ["comment", "message", "agent"] as const) {
       await again;
       await waitFor(() => expect(read.calls()).toBe(2));
       await read.refuse();
-      expect(shownWords(pane).replace(failedLater, "")).toBe(before);
-      const alerts = within(pane).queryAllByRole("alert");
-      expect(alerts.map((alert) => alert.textContent)).toEqual(
-        failedLater === "" ? [] : [failedLater]
-      );
+      if (kind === "comment") {
+        const note = await within(pane).findByRole("alert");
+        expect(note).toHaveTextContent(STALE_NOTE);
+        expect(
+          within(note).getByRole("button", { name: "Retry loading this thread" })
+        ).toBeVisible();
+        const firstPost = pane.querySelector('[data-inbox-thread-turn="root-1"]');
+        expect(
+          firstPost !== null &&
+            note.compareDocumentPosition(firstPost) & Node.DOCUMENT_POSITION_FOLLOWING,
+          "the note stands above the first post"
+        ).toBeTruthy();
+        expect(shownWords(pane).replace(shownWords(note), "")).toBe(before);
+      } else {
+        await afterFrameAndTasks();
+        expect(within(pane).queryByRole("alert")).toBeNull();
+        expect(shownWords(pane)).toBe(before);
+      }
       expect(headings(pane)).toEqual([SUBJECT]);
     } finally {
       view.unmount();
