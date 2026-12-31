@@ -331,7 +331,7 @@ var eventFeedHeadBackoff = retry.Backoff{Base: eventFeedHeadFirstWait, Cap: even
 var ErrEventHeadUnproven = errors.New("no event id is proven final yet: an event insert has been open since before every mark")
 
 func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
-	floor, ok, _, err := s.WriterFloor(ctx)
+	floor, ok, _, err := s.EventMarks.WriterFloor(ctx, s.Horizon())
 	if err != nil || ok || floor > 0 {
 		return floor, err
 	}
@@ -341,7 +341,7 @@ func (s *server) eventFeedHead(ctx context.Context) (int64, error) {
 		if err := polls.Sleep(ctx, wait); err != nil {
 			return 0, err
 		}
-		if floor, ok, _, err = s.WriterFloor(ctx); err != nil || ok || floor > 0 {
+		if floor, ok, _, err = s.EventMarks.WriterFloor(ctx, s.Horizon()); err != nil || ok || floor > 0 {
 			return floor, err
 		}
 	}
