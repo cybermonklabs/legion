@@ -1002,7 +1002,14 @@ fn what_is_saved_stays_where_the_engine_can_do_nothing_more() {
         found.retain(|fault| !fault.contains("NO LASTING NAME") && !fault.contains("A HALF STAYS"));
         lock(&TOLD).clear();
         let ended = (place.next)(&scratch);
-        let after = faults(&scratch, place, &[MINE]);
+        let mut after = faults(&scratch, place, &[MINE]);
+        let is_check = CHECKS.iter().any(|check| check.area == place.area);
+        let at_place = fs::read_to_string(scratch.path(place.file)).unwrap_or_default();
+        if is_check && ![MINE, "level 1"].contains(&at_place.as_str()) {
+            after.push(format!(
+                "STAYS CHANGED: the check's own {at_place:?} is at the place, and nothing puts the old text back"
+            ));
+        }
         let after = after.into_iter().map(|fault| format!("in the next run: {fault}")).collect();
         found.extend(tells(place, save, how, after, &format!("{ended:?}"), &[]));
         found

@@ -121,11 +121,12 @@ impl Drop for Put {
         // The same bytes under the old time: nothing of the project is another one afterwards.
         let time = self.there.modified().ok();
         match replace_whole(&self.halves, &self.path, &self.made, &self.was, time) {
-            Ok(outcome) if outcome.done => {
-                let _ = remove(&self.original);
-            }
             Ok(outcome) => {
                 outcome.beside.iter().for_each(|beside| tell_beside(&self.root, &self.path, beside));
+                if outcome.done {
+                    let _ = remove(&self.original);
+                    return;
+                }
                 crate::aside::tell(&format!(
                     "{}: a check had changed this file, and somebody edited it since. It is left as it is. What it was before the \
                      check is in {}",
@@ -162,11 +163,18 @@ fn put(world: &World, store: &Store, file: &str, change: Change) -> Result<Optio
     }
     let was = fs::read(&path).on(path.display())?;
     let Some(made) = change.of(&was) else { return Ok(None) };
-    let original = store.keep_original(&path, &was, &made)?;
-    // The content that is kept for the way back is the one that comes out here: with any other one nothing is done.
+    let Some(original) = store.keep_original(&path, &was, &made)? else {
+        crate::aside::tell(&format!(
+            "{file}: a check before this one changed this file, and it was not put back since, so it was not checked. The next run \
+             puts it back, or says where the store has what it was"
+        ));
+        return Ok(None);
+    };
+    // The content that is kept for the way back is the one that comes out here. With any other one nothing is done, or the new one
+    // is there all the same, as it could not be taken out again: then the old one is put back at the end like each other.
     let outcome = replace_whole(&store.halves(), &path, &was, &made, None)?;
+    outcome.beside.iter().for_each(|beside| tell_beside(world.root(), &path, beside));
     if !outcome.done {
-        outcome.beside.iter().for_each(|beside| tell_beside(world.root(), &path, beside));
         crate::aside::tell(&format!(
             "{file}: somebody saved this file as the check was about to change it, so it was not checked"
         ));

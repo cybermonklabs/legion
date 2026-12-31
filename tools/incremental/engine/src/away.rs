@@ -11,9 +11,10 @@
 //! A [`Note`] says what lies under a name of its own, so that the next engine finds it after a kill ([`found`]). That one
 //! judges no content. Ours that never came to the place goes, and all else can be somebody's.
 //!
-//! Two writes go unnoticed. A program that has the file open since before it was moved, and writes into it after the look at
-//! it there, writes into a file that goes. And who writes as many bytes as were there and sets the time of the last write back,
-//! all of it between the look right before the move and the move, is not seen where only stamps are compared.
+//! Two writes go unnoticed. A program that has the file open since before it was moved, or that works in a directory that was
+//! moved, and writes between the last look at the file there and the call that removes it, writes into a file that goes. And who
+//! writes as many bytes as were there and sets the time of the last write back, all of it between the look right before the move
+//! and the move, or in a directory while it is removed, is not seen where only stamps are compared.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
@@ -69,13 +70,22 @@ impl Look {
         is_same && self.target == now.target && self.below == now.below
     }
 
-    /// Removes what this look found, and nothing that came into a directory since.
-    fn remove(&self, path: &Path) -> io::Result<()> {
+    /// Removes what this look found, and nothing that came into a directory since. Each thing in it is looked at once more right
+    /// before it goes, as a program that works in the directory still finds it by its name. Where one is another by now, that is
+    /// an error, and it stays with all that is not gone yet. `from` is a time before the first of them went: of a file with more
+    /// than one name each call that removes one moves the time of its last change.
+    fn remove(&self, path: &Path, from: SystemTime) -> io::Result<()> {
         if self.stamp.mode & libc::S_IFMT != libc::S_IFDIR {
             return fs::remove_file(path);
         }
         for (name, look) in &self.below {
-            look.remove(&path.join(name))?;
+            let path = path.join(name);
+            let now = Stamp::of(&fs::symlink_metadata(&path)?);
+            if look.stamp != now && !world::is_named_between(&look.stamp, &now, from, SystemTime::now()) {
+                let name = name.to_string_lossy();
+                return Err(io::Error::other(format!("somebody changed {name} in it as the engine removed it")));
+            }
+            look.remove(&path, from)?;
         }
         fs::remove_dir(path)
     }
@@ -107,7 +117,7 @@ impl Expect {
 pub enum Other<'a> {
     /// Ours stays in, and somebody's lies beside it.
     Beside,
-    /// Somebody's comes back to its place. Ours, with this content, goes.
+    /// Somebody's comes back to its place. Ours, with this content, goes. Where that fails, ours stays in as for the other.
     Back(&'a str),
 }
 
@@ -204,19 +214,27 @@ impl Note {
             return Ok(match other {
                 _ if goes(ours, there, within).unwrap_or(false) => Outcome { done: true, beside: None, moved },
                 Other::Beside => Outcome { done: true, beside: Some(save(ours, at)), moved },
-                Other::Back(content) => Outcome { done: false, beside: self.back(at, content), moved: None },
+                Other::Back(content) => self.back(at, content, moved),
             });
         }
         Err(io::Error::other(format!("{} came and went {TRIES} times while ours came in", at.display())))
     }
 
-    /// Exchanges them back. What somebody wrote into ours at the place meanwhile lies beside then.
-    fn back(&self, at: &Path, content: &str) -> Option<PathBuf> {
+    /// Exchanges them back. What somebody wrote into ours at the place meanwhile lies beside then. Where they can't be exchanged,
+    /// as on a full disk, ours is still at the place, unless that is free by now. The caller has to know that: what it keeps to
+    /// put the old content back must not go.
+    fn back(&self, at: &Path, content: &str, moved: Option<SystemTime>) -> Outcome {
         let ours = Expect { look: None, content: Some(content.to_owned()) };
         // Ours was at the place, so what comes from there now can be somebody's.
         match self.moves(at, "").and_then(|()| renameat2(&self.private, at, libc::RENAME_EXCHANGE)) {
-            Err(_) => give_back(&self.private, at),
-            Ok(()) => (!goes(&self.private, &ours, None).unwrap_or(false)).then(|| save(&self.private, at)),
+            Err(_) => match give_back(&self.private, at) {
+                None => Outcome::default(),
+                beside => Outcome { done: true, beside, moved },
+            },
+            Ok(()) => {
+                let is_gone = goes(&self.private, &ours, None).unwrap_or(false);
+                Outcome { beside: (!is_gone).then(|| save(&self.private, at)), ..Outcome::default() }
+            }
         }
     }
 
@@ -318,7 +336,10 @@ pub fn found(notes: &Path, root: &Path) -> Result<Vec<Found>> {
         let path = |part: &[u8]| PathBuf::from(OsStr::from_bytes(part));
         let private = path(parts[0]);
         let is_private = private.file_name().is_some_and(|name| name.to_string_lossy().contains(".incremental-"));
-        if !is_private || !private.starts_with(root) {
+        // A note has its name by the whole path in it. One that a crash of the machine cut short says nothing: the rest of a path
+        // can be the name of another thing.
+        let is_whole = note.file_name() == Some(OsStr::new(&world::digest(parts[0])));
+        if !is_whole || !is_private || !private.starts_with(root) {
             continue;
         }
         let now = match which(&private) {
@@ -382,7 +403,7 @@ fn goes(path: &Path, expect: &Expect, within: Within) -> io::Result<bool> {
     };
     let is_expected = is_unread || expect.content.as_ref().is_some_and(has);
     if is_expected {
-        look.remove(path)?;
+        look.remove(path, SystemTime::now())?;
     }
     Ok(is_expected)
 }

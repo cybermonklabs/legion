@@ -1031,10 +1031,29 @@ fn what_a_killed_check_changed_and_a_person_edited_since_is_left_alone() {
         // A second time nothing is left to do, or the same is said again.
         assert_eq!(store.put_back(&root).unwrap().is_empty(), is_ours);
     }
+    // Another check keeps nothing in its place: it is the only copy.
+    assert_eq!(scratch.store().keep_original(&path, b"mine", b"made of mine").unwrap(), None);
     fs::remove_file(&path).unwrap();
-    assert_eq!(scratch.store().put_back(&root).unwrap().len(), 1, "a person removed it");
+    let edited = scratch.store().put_back(&root).unwrap();
+    assert_eq!(edited.len(), 1, "a person removed it");
+    assert_eq!(fs::read(&edited[0].1).unwrap(), b"level 1\nmore", "LOST: what the file was before the first check");
     assert!(!path.exists());
     assert!(scratch.store().put_back("/elsewhere".as_ref()).unwrap().is_empty());
+}
+
+/// A check removes what it kept once the file is as it was. Killed within that, it leaves a part of it, which stops no later run.
+#[test]
+fn what_is_left_of_a_kept_text_whose_removal_was_cut_off_goes() {
+    let scratch = Scratch::new();
+    let (path, root) = (scratch.path("plan.txt"), scratch.path(""));
+    scratch.write("plan.txt", "was");
+    for part in ["path", "was", "made"] {
+        let kept = scratch.store().keep_original(&path, b"was", b"made").unwrap().expect("nothing is kept yet");
+        fs::remove_file(kept.join(part)).unwrap();
+        assert!(scratch.store().put_back(&root).unwrap().is_empty(), "without {part}");
+        assert!(!kept.exists(), "without {part}");
+        assert_eq!(scratch.read("plan.txt"), "was", "without {part}");
+    }
 }
 
 #[test]

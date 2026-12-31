@@ -309,9 +309,15 @@ The next engine in the project puts it back where its place is free, and else gi
 An output that had not come to its place yet goes.
 
 Two writes go unnoticed:
-- A program that has the file open since before the engine moved it, or works in the directory that was moved, and writes after the engine compared it, writes into a file that goes.
+- A program that has the file open since before the engine moved it, or works in the directory that was moved, and writes after the engine's last look at that file, writes into a file that goes.
+  The engine looks at each file of a directory once more right before it removes it, so that is a matter of microseconds.
 - A program that writes as many bytes as were there and then sets the time of the last write back is noticed by the time of the last change, which it can't set back.
-  The step itself moves that time too, so such a write goes unnoticed in the microseconds between the engine's last look and the step.
+  The step itself moves that time too, so such a write goes unnoticed in the microseconds between the engine's last look and the step, and in a directory that goes while the engine removes it.
+
+If somebody renames a directory on the way to the output within such a step, the engine doesn't find what it had moved there.
+It lies in the renamed directory under its name `.incremental-...`.
+A line of that run names the path where it was, and later runs say nothing of it.
+If the machine itself goes down within such a step, the disk can lack what the engine noted, so the next engine can take what lies there for a half of its own, or leave it there without a line.
 
 Where a symbolic link is on the way to its place, the engine looks at that link first:
 - A link that somebody made leads on, as where `out` is a link to a directory on another disk.
