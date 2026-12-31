@@ -1,20 +1,5 @@
 package issues
 
-import (
-	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
-
-func (s *Server) getLegionIssue(w http.ResponseWriter, r *http.Request) {
-	answer, err := s.ReadLegionIssue(r.Context(), r.PathValue("key"), nil)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, answer)
-}
-
 const ChildStartWaitText = " For a Todo child in a listed Legion tree, include=legion also returns start_wait " +
 	"alongside the issue's status. It names what keeps the child from starting, " +
 	"even if the child or parent has no daemon record: daemon_not_configured, daemon_unreachable, dependency, " +

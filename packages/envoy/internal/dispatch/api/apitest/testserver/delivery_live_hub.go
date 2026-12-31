@@ -577,7 +577,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 		return apitest.GetBody(t, handler, "/api/v1/projects/"+apitest.LegionBodyProject(t, body)+"/legion/board")
 	case core.LegionIssueViewForTest:
 		if query != "" {
-			t.Fatalf("one issue's Legion route reads its path alone, so query %q would be read by nothing", query)
+			t.Fatalf("one issue's Legion state is read by its key alone, so query %q would be read by nothing", query)
 		}
 		var shape struct {
 			Issue string `json:"issue"`
@@ -585,7 +585,7 @@ func FreshViewBody(t *testing.T, handler http.Handler, database *store.Store, ki
 		if err := json.Unmarshal(body, &shape); err != nil {
 			t.Fatalf("read the legion_issue body's issue: %v", err)
 		}
-		return apitest.GetBody(t, handler, "/api/v1/issues/"+shape.Issue+"/legion")
+		return apitest.LegionIssueBody(t, handler, shape.Issue)
 	case core.DeliveryLivePipelineForTest:
 		if values, err := url.ParseQuery(query); err != nil || len(values) != 1 || values.Get("at") == "" {
 			t.Fatalf("a pipeline body names no at, so query must be the view's at=, not %q", query)
