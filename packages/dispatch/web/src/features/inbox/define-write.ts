@@ -30,6 +30,7 @@ export class DefineFailedError extends Error {
 const defineWrite = defineWriteKind<null>({
   kept: (value): value is null => value === null,
   name: "define",
+  resume: () => undefined,
 });
 
 const DEFINE_REFUSALS: ReadonlySet<string> = new Set(["INTERNAL", "DEFINE_NO_MODEL"]);
