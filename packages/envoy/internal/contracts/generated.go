@@ -933,7 +933,7 @@ func AllowsDispatchTiming(method, route string) bool {
 		}
 	case "POST":
 		switch route {
-		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v1/issues/{key}/comments":
+		case "/api/v1/agents/{session_id}/messages", "/api/v1/asks/{id}/answer", "/api/v2/issues/{key}/comments":
 			return true
 		}
 	}
