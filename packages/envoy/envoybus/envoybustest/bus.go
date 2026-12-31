@@ -34,6 +34,18 @@ type (
 	SequenceBinding         = bus.SequenceBinding
 	SequenceTarget          = bus.SequenceTarget
 	StoreNotMadeError       = bus.StoreNotMadeError
+	StartTries              = bus.StartTries
+	UnreadKeysError         = bus.UnreadKeysError
+	BatchOutcome            = bus.BatchOutcome
+	BatchSends              = bus.BatchSends
+	BatchStopError          = bus.BatchStopError
+	ConfirmedOutcome        = bus.ConfirmedOutcome
+	MessageTooLargeError    = bus.MessageTooLargeError
+	RefusedOutcome          = bus.RefusedOutcome
+	ReplyPath               = bus.ReplyPath
+	ReplyPathHooks          = bus.ReplyPathHooks
+	ReplyPathStatus         = bus.ReplyPathStatus
+	KeptCopyKind            = bus.KeptCopyKind
 )
 
 // The bus's durables, buckets, keys, prefixes and settings.
@@ -52,6 +64,13 @@ const (
 	KeptRoleSubjectPrefix         = bus.KeptRoleSubjectPrefix
 	KeptTopicPrefix               = bus.KeptTopicPrefix
 	PublishDedupePrefix           = bus.PublishDedupePrefix
+	KeptCopyDispatchDelivery      = bus.KeptCopyDispatchDelivery
+	KeptExpiredSubjectPrefix      = bus.KeptExpiredSubjectPrefix
+	NotificationTopicPrefix       = bus.NotificationTopicPrefix
+	ReplyConfirmed                = bus.ReplyConfirmed
+	ReplyNotSubscribed            = bus.ReplyNotSubscribed
+	ReplyPending                  = bus.ReplyPending
+	ReplyRefused                  = bus.ReplyRefused
 	ConnLockWait                  = bus.ConnLockWait
 	RequestTimeout                = bus.RequestTimeout
 	RepairBucketsCreate           = bus.RepairBucketsCreate
@@ -79,6 +98,14 @@ var (
 	ErrUnavailable               = bus.ErrUnavailable
 	ErrUnreadableSubject         = bus.ErrUnreadableSubject
 	ErrWindowDeadline            = bus.ErrWindowDeadline
+	ErrBatchStopped              = bus.ErrBatchStopped
+	ErrBatchSubjectTooLong       = bus.ErrBatchSubjectTooLong
+	ErrDuplicateInProcess        = bus.ErrDuplicateInProcess
+	ErrReplyPathShut             = bus.ErrReplyPathShut
+	ErrSharedInboxTakesNoBatch   = bus.ErrSharedInboxTakesNoBatch
+	ErrStreamTakesNoBatch        = bus.ErrStreamTakesNoBatch
+	ErrUnsent                    = bus.ErrUnsent
+	ErrWindowStopped             = bus.ErrWindowStopped
 )
 
 func Connect(urls []string, options ...ConnectOption) (*Client, error) {
@@ -251,4 +278,44 @@ func OpenKeyValue(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext
 
 func IsCASConflict(err error) bool {
 	return bus.IsCASConflict(err)
+}
+
+func WithConnectedVersion(read func(context.Context, *nats.Conn) (string, error)) ConnectOption {
+	return bus.WithConnectedVersion(read)
+}
+
+func WithCredential(option nats.Option, keeper natscred.Keeper) bus.DialOption {
+	return bus.WithCredential(option, keeper)
+}
+
+func WithMaxPayloadCap(n int64) ConnectOption {
+	return bus.WithMaxPayloadCap(n)
+}
+
+func WithReplyPathHooks(hooks ReplyPathHooks) ConnectOption {
+	return bus.WithReplyPathHooks(hooks)
+}
+
+func BatchItemAnswer(index int, outcome BatchOutcome) error {
+	return bus.BatchItemAnswer(index, outcome)
+}
+
+func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
+	return bus.ClassifyKeptCopy(item)
+}
+
+func RefusedPublishSubject(err error) (string, bool) {
+	return bus.RefusedPublishSubject(err)
+}
+
+func KeepFor(keepFor time.Duration, key string) Keep {
+	return bus.KeepFor(keepFor, key)
+}
+
+func KeptRoleForSubject(keepFor time.Duration, role string) string {
+	return bus.KeptRoleForSubject(keepFor, role)
+}
+
+func KeptRoleForSubjects(role string) string {
+	return bus.KeptRoleForSubjects(role)
 }

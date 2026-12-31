@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -77,8 +76,8 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		send string
 		fail error
 	}{
-		{"refused before its write", fmt.Errorf("%w: bus: %w: context deadline exceeded", bus.ErrUnsent, bus.ErrUnavailable)},
-		{"lost in its write", fmt.Errorf("bus: %w: write tcp: i/o timeout", bus.ErrUnavailable)},
+		{"refused before its write", fmt.Errorf("%w: bus: %w: context deadline exceeded", envoybustest.ErrUnsent, envoybustest.ErrUnavailable)},
+		{"lost in its write", fmt.Errorf("bus: %w: write tcp: i/o timeout", envoybustest.ErrUnavailable)},
 	} {
 		t.Run(row.send, func(t *testing.T) {
 			t.Parallel()

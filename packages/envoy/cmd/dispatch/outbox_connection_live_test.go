@@ -13,20 +13,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func grantOf(permissions natsgrant.Permissions) testnats.Grant {
@@ -54,7 +54,7 @@ func connectForger(t *testing.T, url, seed, name string) *forger {
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			if subject, ok := bus.RefusedPublishSubject(err); ok && errors.Is(err, natsgo.ErrPermissionViolation) {
+			if subject, ok := envoybustest.RefusedPublishSubject(err); ok && errors.Is(err, natsgo.ErrPermissionViolation) {
 				f.refused[subject] = true
 				return
 			}
@@ -69,16 +69,16 @@ func connectForger(t *testing.T, url, seed, name string) *forger {
 }
 
 func forgedCommit(count int) string {
-	return fmt.Sprintf(`{"stream":%q,"seq":9999,"batch":"forged","count":%d}`, bus.Stream, count)
+	return fmt.Sprintf(`{"stream":%q,"seq":9999,"batch":"forged","count":%d}`, testnatsstream.NotificationsStream, count)
 }
 
 func hostForger(url, seed, name string) func(t *testing.T, lane []string) *forger {
 	return func(t *testing.T, _ []string) *forger {
 		t.Helper()
 		f := connectForger(t, url, seed, name)
-		sends, err := f.conn.SubscribeSync(bus.NotificationTopicPrefix + ">")
+		sends, err := f.conn.SubscribeSync(envoybustest.NotificationTopicPrefix + ">")
 		if err != nil {
-			t.Fatalf("%s: subscribe %s>: %v", name, bus.NotificationTopicPrefix, err)
+			t.Fatalf("%s: subscribe %s>: %v", name, envoybustest.NotificationTopicPrefix, err)
 		}
 		answers, err := f.conn.SubscribeSync(natsgo.InboxPrefix + ">")
 		if err != nil {
@@ -216,7 +216,7 @@ func publishedOf(t *testing.T, database *store.Store, written []model.Event) []i
 	return published
 }
 
-func runOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database *store.Store, broker *events.Broker, window int) *startupState {
+func runOutboxOn(t *testing.T, path *envoybustest.ReplyPath, shared *envoybustest.Client, database *store.Store, broker *events.Broker, window int) *startupState {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	serving := make(chan struct{})
@@ -233,11 +233,11 @@ func runOutboxOn(t *testing.T, path *bus.ReplyPath, shared *bus.Client, database
 
 func seedRoleHolder(t *testing.T, admin *natsgo.Conn, holder, host, role string) {
 	t.Helper()
-	sessions := listenertest.OpenSessionRegistry(t, admin)
-	if err := sessions.Put(holder, session.SessionEntry{MachineID: host, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}); err != nil {
+	sessions := roleresolutiontest.OpenSessionRegistry(t, admin)
+	if err := sessions.Put(holder, roleresolution.SessionEntry{MachineID: host, UpdatedAt: time.Now().UnixMilli(), SelfSubscribed: true}); err != nil {
 		t.Fatalf("register %s: %v", holder, err)
 	}
-	if _, _, err := listenertest.OpenRoleRegistry(t, admin).SetRole(holder, host, role, false); err != nil {
+	if _, _, err := roleresolutiontest.OpenRoleRegistry(t, admin).SetRole(holder, host, role, false); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, holder, err)
 	}
 }
@@ -354,16 +354,16 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 				testnats.GrantedUser{Public: sessionKey, Grant: grantOf(row.grant(t, forging))},
 				testnats.GrantedUser{Public: controlKey, Grant: grantOf(control)},
 			)
-			admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
+			admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 			t.Cleanup(admin.Close)
 			js, err := admin.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage}); err != nil {
+			if _, err := js.AddStream(&natsgo.StreamConfig{Name: testnatsstream.NotificationsStream, Subjects: []string{"notifications.>"}, Storage: natsgo.MemoryStorage}); err != nil {
 				t.Fatal(err)
 			}
-			bustest.SetStreamAllowsBatches(t, admin, true)
+			envoybustest.SetStreamAllowsBatches(t, admin, true)
 			seedRoleHolder(t, admin, holder, host, role)
 			agent := contracts.LegacyAgentSubject(holder)
 			forwards, err := admin.SubscribeSync(agent)
@@ -428,7 +428,7 @@ func TestASessionsForgedCommitAnswerCountsNoOutboxEventPublished(t *testing.T) {
 			if inbox := natsgrant.DispatchOutboxInbox(machine) + "."; !strings.HasPrefix(forward.Reply, inbox) {
 				t.Fatalf("the role forward to %s is answered on %q, want under the outbox's inbox %s", agent, forward.Reply, inbox)
 			}
-			kept, err := js.GetLastMsg(bus.Stream, agent)
+			kept, err := js.GetLastMsg(testnatsstream.NotificationsStream, agent)
 			if err != nil {
 				t.Fatalf("read the holder's stored copy: %v", err)
 			}
@@ -494,7 +494,7 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	const machine, host, role, holder = "outbox-withdrawn-mid-scan", "withdrawn-host", "reviewer", "withdrawn-holder"
 	const marker = "withdrawn-mid-scan-marker"
 	server, seed, regrant := outboxInboxServer(t, machine, true)
-	admin := bustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
+	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
 	seedRoleHolder(t, admin, holder, host, role)
 	database, broker := storetest.Open(t), events.NewBroker()
@@ -504,11 +504,11 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('T-2', 'TT', 2, 'Other issue', '{"kind":"user","id":"alice"}', 'V')`,
 	)
 	proxy := testnats.StartProxy(t, server.URL())
-	path := dialOutboxAs(t, proxy.URL(), seed, machine, bus.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
+	path := dialOutboxAs(t, proxy.URL(), seed, machine, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
 	awaitReplyPath(t, path, "the outbox's reply path confirmed", confirmedAndOpen)
 	runOutboxOn(t, path, sharedClientAs(t, server.URL(), seed), database, broker, 1)
 
-	firstAnswers := []*testnats.Withheld{proxy.WithholdPublishAck(bus.Stream, 1), proxy.WithholdPublishAck(bus.Stream, 2)}
+	firstAnswers := []*testnats.Withheld{proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 1), proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 2)}
 	for _, held := range firstAnswers {
 		t.Cleanup(held.Drop)
 	}
@@ -537,8 +537,8 @@ func TestAGrantWithdrawnMidScanStopsTheScanUntilTheReplyPathConnectsAgain(t *tes
 	t.Cleanup(later.Drop)
 
 	regrant(false)
-	awaitReplyPath(t, path, "the reply path's refusal once the row is withdrawn", func(status bus.ReplyPathStatus, fence bool) bool {
-		return status.State == bus.ReplyRefused && !fence
+	awaitReplyPath(t, path, "the reply path's refusal once the row is withdrawn", func(status envoybustest.ReplyPathStatus, fence bool) bool {
+		return status.State == envoybustest.ReplyRefused && !fence
 	})
 	refusedLife := newestOutboxConnection(t, server)
 	for _, held := range firstAnswers {

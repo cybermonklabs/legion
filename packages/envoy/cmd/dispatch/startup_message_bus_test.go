@@ -14,8 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -29,7 +28,7 @@ import (
 
 type windowSender interface {
 	Connected() bool
-	WindowUntil(deadline func() time.Time) bus.Sender
+	WindowUntil(deadline func() time.Time) envoybustest.Sender
 }
 
 // The boot's bus connections: a send through the outbox's reply path is answered under
@@ -40,7 +39,7 @@ type windowSender interface {
 func TestOnlyTheOutboxsConnectionTakesDispatchsInbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	admin := testnats.Connect(t, url)
 	t.Cleanup(admin.Close)
 	sends, err := admin.SubscribeSync(contracts.LegacyDispatchIssueSubject("T-1", ">"))
@@ -100,7 +99,7 @@ func laterConnections(state *startupState) []laterConnection {
 			return closing(bucket, err)
 		}},
 		{"dispatch-intake", func() (func(), error) {
-			client, err := state.connectIntake(bus.WithWriteDeadline(delivery.IntakeWriteDeadline))("dispatch-intake")
+			client, err := state.connectIntake(envoybustest.WithWriteDeadline(delivery.IntakeWriteDeadline))("dispatch-intake")
 			return closing(client, err)
 		}},
 	}
@@ -144,7 +143,7 @@ func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (st
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	state = &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "host.example"}, met: metrics.New(),
-		natsTries:   bus.StartTries{Clock: startClock},
+		natsTries:   envoybustest.StartTries{Clock: startClock},
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: urls}}}
 	closeStream, closeNATS := state.connectMessageBus()
 	exit = sync.OnceFunc(func() {
@@ -159,7 +158,7 @@ func startWithOutboxOn(t *testing.T, startClock clock.Clock, urls ...string) (st
 func TestEachConnectionOfTheStartIsUpWhenItReturnsWhileNATSAnswers(t *testing.T) {
 	t.Parallel()
 	srv, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	state, _ := startWithOutbox(t, url)
 	if open := openAt(t, srv); !open["dispatch"] || !open["dispatch-outbox"] {
 		t.Errorf("once the message bus is connected, the server holds %v open, want dispatch and dispatch-outbox among them", slices.Sorted(maps.Keys(open)))
@@ -179,7 +178,7 @@ func TestALaterConnectionOfTheStartGoesToTheServerThatTheFirstIsOn(t *testing.T)
 	thaw := silent.Freeze(t)
 	t.Cleanup(thaw)
 	answering, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	state, _ := startWithOutbox(t, silentURL, url)
 	later := laterConnections(state)
 	began := time.Now()
@@ -217,7 +216,7 @@ func TestASilentNATSHoldsNoLaterConnectionOfTheStart(t *testing.T) {
 			servers, urls := make([]*testnats.Server, row.servers), make([]string, row.servers)
 			for index := range servers {
 				servers[index], urls[index] = testnats.Start(t)
-				bustest.ProvisionStream(t, urls[index:index+1], testnatsstream.Settings{})
+				envoybustest.ProvisionStream(t, urls[index:index+1], testnatsstream.Settings{})
 			}
 			var thaws []func()
 			freeze := func() {
