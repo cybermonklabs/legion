@@ -210,7 +210,7 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
 	keepDelayedRead := func() (bool, error) {
 		if !keepDelayed {
-			return false, errWindowPageEvidenceStale
+			return false, nil
 		}
 		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
 			return false, nil
