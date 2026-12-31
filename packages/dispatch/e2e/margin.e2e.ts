@@ -1426,3 +1426,167 @@ for (const { decided, name } of [
     }
   });
 }
+
+for (const { decided, count, at } of [
+  { at: "B", count: 10, decided: false },
+  { at: "E", count: 10, decided: false },
+  { at: "B", count: 20, decided: false },
+  { at: "B", count: 10, decided: true },
+  { at: "E", count: 10, decided: true },
+  { at: "M", count: 26, decided: false },
+  { at: "M", count: 26, decided: true },
+]) {
+  test(`PROBE ${at} of ${count}, decided ${decided}`, async ({ browser }) => {
+    await createProject({ key: "SUGG", name: "Suggestion cards" });
+    const answer = Promise.withResolvers<void>();
+    const parts = [..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].slice(0, count).map((letter) => `Part ${letter}`);
+    const issue = await createIssue({
+      project: "SUGG",
+      spec: parts.map((part) => `${part} of the plan.`).join("\n\n"),
+      title: "A long margin",
+    });
+    const done = await createComment(issue.key, {
+      anchor: { artifact: "spec", quote: "Part A" },
+      body: "Settled long ago.",
+    });
+    await resolveComment(done.id);
+    let id = "";
+    for (const part of parts) {
+      const mine = part === `Part ${at}`;
+      const made = await createComment(issue.key, {
+        anchor: { artifact: "spec", quote: part },
+        body: mine ? "Suggested replacement." : `About ${part}.`,
+        ...(mine ? { suggestion: { replace_with: "Step" } } : {}),
+      });
+      if (mine) id = made.id;
+    }
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await page.setViewportSize({ height: 720, width: 1440 });
+      await page.routeWebSocket(isLiveSocketUrl, (route) =>
+        route.close({ code: 1011, reason: "this row reads no live event" })
+      );
+      await page.route(`**/api/v*/comments/${id}/accept`, async (route) => {
+        await answer.promise;
+        if (decided) await route.continue();
+        else
+          await route.fulfill({ json: { code: "FORBIDDEN", error: "not allowed" }, status: 403 });
+      });
+      await page.addInitScript((card: string) => {
+        const log: string[] = [];
+        Object.assign(window, { probeLog: log });
+        const at = () => Math.round(performance.now());
+        const from = () =>
+          (new Error().stack ?? "")
+            .split("\n")
+            .slice(3, 9)
+            .map((line) => line.trim().replace(/https?:\/\/[^/]+/, ""))
+            .join(" < ");
+        const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+        if (top?.get === undefined || top.set === undefined) throw new Error("no scrollTop");
+        const read = top.get;
+        const write = top.set;
+        Object.defineProperty(Element.prototype, "scrollTop", {
+          configurable: true,
+          get() {
+            return read.call(this);
+          },
+          set(value: number) {
+            const before = read.call(this);
+            write.call(this, value);
+            if (this.dataset?.testid === "margin-sheet")
+              log.push(`${at()} set ${before} -> ${value} = ${read.call(this)} ${from()}`);
+          },
+        });
+        for (const name of ["scrollTo", "scrollBy", "scrollIntoView", "scroll"] as const) {
+          const own = Element.prototype[name] as (...args: unknown[]) => void;
+          Object.assign(Element.prototype, {
+            [name](this: HTMLElement, ...args: unknown[]) {
+              log.push(`${at()} ${name} ${JSON.stringify(args)} ${from()}`);
+              return own.apply(this, args);
+            },
+          });
+        }
+        const focus = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function (options) {
+          log.push(
+            `${at()} focus ${this.tagName} ${this.textContent?.slice(0, 20)} ${JSON.stringify(options ?? null)}`
+          );
+          focus.call(this, options);
+        };
+        let last = "";
+        const look = () => {
+          const sheet = document.querySelector<HTMLElement>('[data-testid="margin-sheet"]');
+          const mine = document.querySelector<HTMLElement>(`[data-margin-item="${card}"]`);
+          const region = document.querySelector<HTMLElement>('[aria-label="Anchored comments"]');
+          if (sheet !== null) {
+            const box = mine?.getBoundingClientRect();
+            const now = `scrollTop ${read.call(sheet)} of ${sheet.scrollHeight - sheet.clientHeight}, card ${box?.top.toFixed(2)}..${box?.bottom.toFixed(2)} ${mine?.closest("section")?.getAttribute("aria-label")}, region ${region?.style.minHeight}, active ${document.activeElement?.tagName} ${document.activeElement?.textContent?.slice(0, 20)}`;
+            if (now !== last) log.push(`${at()} FRAME ${now}`);
+            last = now;
+          }
+          requestAnimationFrame(look);
+        };
+        requestAnimationFrame(look);
+      }, id);
+      await page.goto(`/issues/${issue.key}/spec`);
+      const card = marginCard(page, id);
+      const accept = card.getByRole("button", { name: "Accept suggestion" });
+      await expect(accept).toBeVisible();
+      await page
+        .getByTestId("margin-sheet")
+        .getByRole("button", { name: "Resolved (1)" })
+        .press("Enter");
+      await expect(marginCard(page, done.id)).toBeVisible();
+      if (decided) await rejectSuggestion(id, { login: "bob" });
+      const mark = (words: string) =>
+        page.evaluate((said) => {
+          const { probeLog } = window as unknown as { probeLog: string[] };
+          probeLog.push(`${Math.round(performance.now())} ==== ${said}`);
+        }, words);
+      await mark("accept is focused");
+      await accept.focus();
+      const sample = async (when: string) => {
+        const seen = await page.evaluate((mine) => {
+          const own = document.querySelector<HTMLElement>(`[data-margin-item="${mine}"]`);
+          const box = own?.getBoundingClientRect();
+          const active = document.activeElement;
+          const inside =
+            box === undefined
+              ? 0
+              : Math.max(0, Math.min(innerHeight, box.bottom) - Math.max(0, box.top)) / box.height;
+          const sheet = document.querySelector<HTMLElement>('[data-testid="margin-sheet"]');
+          return {
+            active: `${active?.tagName} "${active?.textContent?.slice(0, 24)}" in ${active?.closest("[data-margin-item]") === own ? "the card" : "another place"}`,
+            card: `${box?.top.toFixed(1)}..${box?.bottom.toFixed(1)}`,
+            inside: inside.toFixed(3),
+            place: own?.closest("section")?.getAttribute("aria-label") ?? "none",
+            scrolled: sheet?.scrollTop,
+            window: innerHeight,
+          };
+        }, id);
+        console.log(`SAMPLE[${at}${count}${decided}] ${when}: ${JSON.stringify(seen)}`);
+      };
+      await sample("before the press");
+      await mark("Enter");
+      await page.keyboard.press("Enter");
+      await page.waitForTimeout(3000);
+      await sample("3 s after the press, no answer yet");
+      await mark("the answer is let go");
+      answer.resolve();
+      await expect(card.getByRole("alert")).toBeVisible();
+      await sample("at the answer");
+      await page.waitForTimeout(1500);
+      await sample("1.5 s after the answer");
+      const lines = await page.evaluate(
+        () => (window as unknown as { probeLog: string[] }).probeLog
+      );
+      const start = Math.max(0, lines.findIndex((line) => line.includes("accept is focused")) - 3);
+      for (const line of lines.slice(start)) console.log(`PROBE[${at}${count}${decided}] ${line}`);
+    } finally {
+      answer.resolve();
+      await alice.close();
+    }
+  });
+}
