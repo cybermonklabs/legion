@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { pageChrome } from "./page-structure";
 
 export function PageButton(
-  props: Omit<Extract<ButtonProps, { readonly children: string }>, "icon" | "variant">
+  props: Omit<Extract<ButtonProps, { readonly children: string }>, "icon" | "size" | "variant">
 ): ReactNode {
   return (
     <PaletteScope name="page">

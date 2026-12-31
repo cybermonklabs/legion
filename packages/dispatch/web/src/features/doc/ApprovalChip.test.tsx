@@ -183,6 +183,22 @@ test("an approval stays the same chip in every state, so that the focus on it ho
   }
 });
 
+test("Approve and Request changes are the package's buttons, in the page's colours on the issue page", () => {
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  for (const page of [false, true]) {
+    const view = renderChip(awaiting, "header", { page });
+    try {
+      for (const name of ["Approve", "Request changes"]) {
+        const button = screen.getByRole("button", { name });
+        expect(button).toHaveAttribute("data-design-focus");
+        expect(button.getAttribute("data-palette")).toBe(page ? "page" : null);
+      }
+    } finally {
+      view.unmount();
+    }
+  }
+});
+
 test("a stale approval's label and title carry both the approved and latest version", () => {
   const view = renderChip(artifact({ latest_version: 5, state: "stale", version: 2 }), "list");
   try {
