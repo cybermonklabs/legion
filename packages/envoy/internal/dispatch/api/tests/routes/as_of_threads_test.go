@@ -1147,11 +1147,7 @@ func unindexedWrites(tables []string, writes ...apitest.CutBulkStatement) []apit
 		for _, table := range tables {
 			var clauses []string
 			for _, trigger := range unindexedWriteTriggers[table] {
-				command := how
-				if how == "enable" && trigger.always {
-					command = "enable always"
-				}
-				clauses = append(clauses, command+" trigger "+trigger.name)
+				clauses = append(clauses, how+" trigger "+trigger.name)
 			}
 			statements = append(statements, apitest.CutBulkStatement{Text: "alter table " + table + " " + strings.Join(clauses, ", ")})
 		}
