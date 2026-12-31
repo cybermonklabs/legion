@@ -109,7 +109,7 @@ func TestARemovedDocumentsRoomClosesOnEveryProcess(t *testing.T) {
 
 	untouched := apitest.EmptyDocument(t, handler, issue.Key, "Notes a third process holds")
 	thirdStore := storetest.SecondProcess(t, database)
-	third := docs.New(docs.Deps{Store: thirdStore, Identity: apitest.HeaderIdentity(thirdStore), Settle: apitest.PastTheRun})
+	third := docs.New(docs.Deps{Store: thirdStore, Identity: apitest.HeaderIdentity(thirdStore), Settle: apitest.PastTheRun, Clock: clocktest.New(time.Now())})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), third) })
 	through := make(chan struct{})
 	var dials atomic.Int32
