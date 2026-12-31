@@ -13,10 +13,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -86,17 +86,15 @@ func TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule(t *testing.T) {
 				}
 			}
 
-			if roots, err := api.ParseSpecRootsForTest(c.Input); c.IssueKey && (err != nil || !slices.Equal(roots, []string{c.Input})) || !c.IssueKey && err == nil {
+			if roots, err := documents.ParseSpecRootsForTest(c.Input); c.IssueKey && (err != nil || !slices.Equal(roots, []string{c.Input})) || !c.IssueKey && err == nil {
 				t.Errorf("parseSpecRoots(%q) = %q, %v, want it taken as the one root exactly where issue_key is %t", c.Input, roots, err, c.IssueKey)
 			}
 
-			for _, version := range []string{"v1", "v2"} {
-				path := "/api/" + version + "/ci-verification?" + apitest.CiVerificationQueryValues(c.Input, apitest.CiVerificationHead()).Encode()
-				response := verification.Serve(verifier.Presenting(t, http.MethodGet, path, verifierToken, nil))
-				if refused(response, "INVALID_QUERY") == c.IssueKey {
-					t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY exactly where the issue is no key, issue_key being %t",
-						path, response.Code, response.Body.String(), c.IssueKey)
-				}
+			path := "/api/v2/ci-verification?" + apitest.CiVerificationQueryValues(c.Input, apitest.CiVerificationHead()).Encode()
+			response := verification.Serve(verifier.Presenting(t, http.MethodGet, path, verifierToken, nil))
+			if refused(response, "INVALID_QUERY") == c.IssueKey {
+				t.Errorf("GET %s: status=%d body=%s, want 400 INVALID_QUERY exactly where the issue is no key, issue_key being %t",
+					path, response.Code, response.Body.String(), c.IssueKey)
 			}
 
 			checks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/related-checks?"+url.Values{"project": {c.Input}}.Encode(), nil, "alice")

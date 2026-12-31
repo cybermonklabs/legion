@@ -159,7 +159,7 @@ func TestAKeptDurablesUpdateLostWithItsConnectionIsSentAgainOnceTheConnectionIsB
 	kept.DeliverSubject = r.conn.NewInbox()
 	var backedOff atomic.Int32
 	retrying := func(*heldDurable, time.Duration) { backedOff.Add(1) }
-	r.d.tuning.retrying.Store(&retrying)
+	setRetrying(t, r.d.tuning, &retrying)
 
 	held := r.hold.Hold("$JS.API.CONSUMER.CREATE." + testnatsstream.NotificationsStream + "." + r.d.name)
 	kepts := make(chan struct{})
