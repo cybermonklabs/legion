@@ -529,10 +529,6 @@ case $program in
           for cpu in x64 arm64; do printf '%s\n' "$cpu" > "$7/sjawhar-legion-cli-linux-$cpu-${3#legion-cli-v}.tgz"; done
           event cli-image "$3"
         fi ;;
-      'attestation verify')
-        [[ $# = 7 && -f $3 && $4 = --repo && $5 = "$GITHUB_REPOSITORY" && $6 = --signer-workflow ]]
-        [ "$7" = "$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml" ]
-        event cli-attest "${3##*/}" ;;
       "api repos/$GITHUB_REPOSITORY/git/refs")
         ref='' sha=''
         shift 2
@@ -567,7 +563,13 @@ case $program in
             fi ;;
         esac ;;
       'attestation verify')
-        [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]] ;;
+        if [[ $3 == oci://* ]]; then
+          [[ ${FIXTURE_NATS_ATTESTED:-} == true && $3 == "oci://ghcr.io/cybermonklabs/legion/ci@$FIXTURE_DIGEST" ]]
+        else
+          [[ $# = 7 && -f $3 && $4 = --repo && $5 = "$GITHUB_REPOSITORY" && $6 = --signer-workflow ]]
+          [ "$7" = "$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml" ]
+          event cli-attest "${3##*/}"
+        fi ;;
       *) event unanswered "${*//$'\n'/ }"; exit 2 ;;
     esac ;;
   bazel)
@@ -1171,8 +1173,9 @@ class WorkflowRun:
             revision = self.revision(context)
             build_args, labels = options.get("build-args", "").splitlines(), options.get("labels", "").splitlines()
             tags = options.get("tags", "").splitlines()
+            contexts = " ".join(line for line in options.get("build-contexts", "").splitlines() if line)
             if job_id in ("worker_image", "worker_image_test"):
-                self.record("worker-input", revision, options.get("build-contexts", ""), *build_args, *labels)
+                self.record("worker-input", revision, contexts, *build_args, *labels)
             elif options.get("target") != "dist-input":
                 self.record("image-input", job_id, revision, self.revision(dockerfile), string(options.get("load", False)), *tags, *build_args)
             if options.get("load"):
@@ -1181,7 +1184,7 @@ class WorkflowRun:
             if options.get("outputs"):
                 destination = dict(part.split("=", 1) for part in options["outputs"].split(","))["dest"]
                 if options.get("target") == "dist-input":
-                    self.record("dist-input", revision, self.revision(dockerfile), options["build-contexts"], *build_args)
+                    self.record("dist-input", revision, self.revision(dockerfile), contexts, *build_args)
                     Path(destination).mkdir()
                 else:
                     Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
