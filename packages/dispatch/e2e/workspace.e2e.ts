@@ -24,10 +24,9 @@ test("the seeded workspace fills every surface the person scope opens", async ({
     await expect(page.getByRole("button", { name: /^Snoozed \(1\)/ })).toBeVisible();
     await expect(inboxRow(page, seeded.asks.snoozed)).toBeHidden();
     await expect(
-      (await askCard(page, seeded.asks.rotate)).getByRole("button", {
-        expanded: false,
-        name: /Reviewer/,
-      })
+      (await askCard(page, seeded.asks.rotate))
+        .locator("[data-ask-byline] [data-byline-name]")
+        .getByRole("link", { name: /Reviewer/ })
     ).toBeVisible();
     await expect(inboxRow(page, seeded.asks.document)).toContainText("Runbook");
     await page.screenshot({ path: testInfo.outputPath("workspace-inbox.png"), fullPage: true });

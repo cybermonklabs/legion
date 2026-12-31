@@ -202,8 +202,6 @@ func TestSpendResourceAttributesAppendsTheLaunchAfterTheOperatorsOwn(t *testing.
 			map[string]string{"legion.issue": issue, "legion.role": "tester", "legion.repository": "acme_corp/widgets.go", "legion.arms": "memory:none"},
 		},
 		{
-			// An issue's record holds GitHub's spelling and a task's placement Dispatch's lower case: one repository
-			// is one value.
 			"a worker of a repository GitHub spells with capitals", "",
 			SpawnSpec{Issue: issue, Role: claim.RoleImplementer, Repository: ghrepo.MustParse("Acme/Widgets")},
 			launchOnly + ",legion.repository=acme%2Fwidgets",

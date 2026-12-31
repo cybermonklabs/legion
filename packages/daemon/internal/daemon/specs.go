@@ -223,13 +223,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			if err != nil {
 				return runtime.SpawnSpec{}, err
 			}
-			// Dispatch knows nothing of the daemon's configured renames, so a task's placement may still name a
-			// moved repository's old name; the launch's telemetry names GitHub's current one, as an issue's does.
 			spec.Repository, spec.CurrentRepository = repo, s.currentRepositoryOf(ctx, repo)
 		}
 		if s.hostWorkspaces && task.Placement.Workspace == "worktree" {
 			worktree := task.taskWorktree(c.Issue)
 			spec.TaskWorktree = &worktree
+		}
+		if task.Placement.Workspace == "pod" && task.PodUID == "" {
+			return runtime.SpawnSpec{}, fmt.Errorf("task workspace pod is unavailable: this runtime gives no task of %s a pod of its own, so the task would share the issue's working copy", c.Issue)
 		}
 		spec.TaskScope = task.Outside
 		spec.TaskPodUID = task.PodUID
@@ -723,8 +724,7 @@ type launchRepository struct {
 	Repo          ghrepo.Repository
 	DefaultBranch string
 	Corrected     *RepositoryCorrection
-	// Current is GitHub's name for Repo when the record still holds a configured rename's old name.
-	Current ghrepo.Repository
+	Current       ghrepo.Repository
 }
 
 func RepositoriesClause(owners []string) string {

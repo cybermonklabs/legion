@@ -662,21 +662,12 @@ func accountStreams(t *testing.T, data []byte) int {
 	return info.Streams
 }
 
-// The catch-up storage account, rendered from the fixture input (catchupInputs): at each step
-// CATCHUP_STORE holds no JetStream and catch-up's storage alone, and catch-up's three stores sit in
-// JETSTREAM at the first hold and in STORE at the containment cut. A static user in CATCHUP_STORE
-// under a grant that allows the input's calls makes each through the account's same-name imports,
-// from the account that holds its store: each stored publish and put gets a PubAck that names its
-// stream and is stored, each direct get returns the stored value, each info names its stream or
-// durable with no error code, each pull for two messages returns both, and each acknowledgement
-// takes its message from the durable's num_ack_pending; its $JS.API.INFO is JETSTREAM's. A static
-// user in SERVING under the same grant gets no responders on each request of the input, so none of
-// its publishes or puts gets a PubAck or stores anything, and its acknowledgement, judged while two
-// messages are pulled and unacknowledged, leaves num_ack_pending at two.
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
 	in := catchupInputs(t, nil)
-	allow := []string{"$JS.API.INFO"}
+	const records = "KV_" + native.TransfersBucket
+	record := "$KV." + native.TransfersBucket + ".k1"
+	allow := []string{"$JS.API.INFO", record}
 	for _, c := range in.CatchupStorageCalls {
 		allow = append(allow, c.Call)
 	}
@@ -685,11 +676,13 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	publishes := map[string]string{
 		"notifications.envoy.catchup.visibility": bus.Stream,
 		"notifications.envoy.deadletter.s1.c1":   bus.Stream,
-		requests[0]:                              topology.CatchupRequestsStream,
-		requests[1]:                              topology.CatchupRequestsStream,
+		requests[0]:                              native.MailboxStream,
+		requests[1]:                              native.MailboxStream,
 	}
 	for _, stream := range catchupBuckets {
-		publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+		if stream != records {
+			publishes["$KV."+strings.TrimPrefix(stream, "KV_")+".k1"] = stream
+		}
 	}
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -707,7 +700,7 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			if step == natslayout.StepContainment {
 				stores = natslayout.StoreAccount
 			}
-			for _, stream := range []string{topology.CatchupRequestsStream, "KV_" + native.TransfersBucket, "KV_" + topology.SenderBudgetBucket} {
+			for _, stream := range []string{"KV_" + topology.SessionRecordsBucket} {
 				require.Equal(t, stores, holderOf(t, l, stream), "the holder of %s", stream)
 			}
 
@@ -724,9 +717,8 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				return conns[admin.name]
 			}
 			streams := map[string]jetstream.Stream{
-				native.MailboxStream:           createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily),
-				bus.Stream:                     createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCarriedSubjects(), catchupFamilies, []string{catchupRetirements})...),
-				topology.CatchupRequestsStream: createIn(t, side(topology.CatchupRequestsStream), topology.CatchupRequestsStream, catchupRequestsFixture),
+				native.MailboxStream: createIn(t, side(native.MailboxStream), native.MailboxStream, mailboxTestFamily, catchupRequestsFixture),
+				bus.Stream:           createIn(t, side(bus.Stream), bus.Stream, slices.Concat(bus.StreamCarriedSubjects(), catchupFamilies, []string{catchupRetirements})...),
 			}
 			for _, stream := range catchupBuckets {
 				streams[stream] = createIn(t, side(stream), stream, "$KV."+strings.TrimPrefix(stream, "KV_")+".>")
@@ -736,6 +728,8 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 				config := jetstream.ConsumerConfig{Durable: d.name, AckPolicy: jetstream.AckExplicitPolicy}
 				if d.stream == bus.Stream {
 					config.FilterSubject = catchupRetirements
+				} else {
+					config.FilterSubject = catchupRequestsFixture
 				}
 				consumer, err := rigJetStream(t, side(d.stream)).CreateOrUpdateConsumer(rigContext(t), d.stream, config)
 				require.NoError(t, err)
@@ -754,7 +748,10 @@ func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 			c := connectStatic(t, r.s.url, catchup)
 			sv := connectStatic(t, r.s.url, serving)
 
+			storeOn(t, side(records), record, "stored "+record)
 			before := held()
+			requireNoRespondersTo(t, c.Conn, record, []byte("catch-up"))
+			require.Equal(t, before, held(), "catch-up's put of a record of a move was stored")
 			for subject := range publishes {
 				requireNoRespondersTo(t, sv.Conn, subject, []byte("serving"))
 			}

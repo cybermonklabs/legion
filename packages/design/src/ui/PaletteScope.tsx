@@ -16,6 +16,10 @@ export function PaletteScope({ name, children }: PaletteScopeProps) {
   );
 }
 
+export function PaletteEnd({ children }: Pick<PaletteScopeProps, "children">) {
+  return <PaletteName.Provider value={null}>{children}</PaletteName.Provider>;
+}
+
 export function usePaletteMark(): { readonly "data-palette"?: string } {
   const name = useContext(PaletteName);
   return name === null ? {} : { "data-palette": name };

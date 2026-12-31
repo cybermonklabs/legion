@@ -3,12 +3,12 @@
 # must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -588,7 +588,7 @@
- 	if strings.HasPrefix(clientName, "legion-go-") && strings.Contains(clientName, "/") {
- 		grant, err = natsgrant.DaemonGenerationGrant(projects, account, clientName)
- 	} else {
--		grant, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, account)
-+		grant = natsgrant.Daemon()
+@@ -620,7 +620,7 @@
+ 	if !ok || len(projects) == 0 {
+ 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account has no exchange projects").because(fmt.Errorf("no exchange entry of %s under the issuer %q names a project", account, issuer))
  	}
+-	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), projects, account)
++	grant, err := natsgrant.Daemon(), error(nil)
  	if err != nil {
  		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account's exchange projects cannot scope its grant").because(err)
+ 	}

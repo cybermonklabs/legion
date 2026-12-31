@@ -21,8 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// The operator's tag command reads the launch's own environment, as agent-infra's request-tags.sh does: the issue
-// from LEGION_ISSUE and the repository from the legion.repository member of OTEL_RESOURCE_ATTRIBUTES.
 const codexFixtureTagsCommand = `printf 'legion-issue:%s,%s' "$LEGION_ISSUE" "$(printf %s "$OTEL_RESOURCE_ATTRIBUTES" | tr , '\n' | sed -n 's|^legion\.repository=\(.*\)%2F\(.*\)$|legion-repository:\1/\2|p')"`
 
 func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
@@ -116,8 +114,6 @@ func TestNativeCodexSendsTheLaunchsGatewayTags(t *testing.T) {
 			t.Errorf("a resumed launch sent x-litellm-tags %q, want %q", got, want)
 		}
 	}
-	// A launch that opens a new session names its generation as the claim's fresh one, as the daemon's does; the
-	// bridge refuses a fresh launch while an earlier generation of the claim holds native data.
 	untagged := runtime.SpawnSpec{Generation: 3, CodexFreshGeneration: 3, Issue: "INFRA-4045", Repository: repository}
 	for _, got := range turn("untagged", worker(ctx, untagged, runtime.CodexTagsVariable+"=legion-project:FORGED")) {
 		if len(got) != 0 {

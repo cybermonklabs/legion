@@ -460,7 +460,6 @@ func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T
 	if names := storedRepositoryNames(t, rig.pool, key); !namedAll(names, renameFrom) {
 		t.Fatalf("%s's stored names after the boot = %v, want them left on %s under its retained Sandbox", key, names, renameFrom)
 	}
-	// The issue is live again for its launch, and the daemon reads its record as the refresher does.
 	if _, err := rig.pool.Exec(ctx, "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", key); err != nil {
 		t.Fatalf("bring %s back to work for its launch: %v", key, err)
 	}
@@ -482,7 +481,6 @@ func TestALaunchWhoseRecordKeepsTheOldNameNamesTheCurrentRepository(t *testing.T
 		ctx  context.Context
 	}{
 		{"a launch without a task, which works the issue's record", ctx},
-		// Dispatch names a task's repository in lower case, and knows nothing of the daemon's configured renames.
 		{"a task launch whose placement names the old name", withTaskLaunch(ctx, taskLaunchSpec{
 			Definition: dispatch.WorkflowTask{ID: "build", Role: string(claim.RoleImplementer)},
 			Placement:  report.Placement{Repository: renameFrom}})},

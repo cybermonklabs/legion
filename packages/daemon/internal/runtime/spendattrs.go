@@ -56,9 +56,6 @@ func SpendResourceAttributes(operator string, spec SpawnSpec) string {
 	if spec.Role != "" {
 		spendMember(&b, SpendRoleAttribute, role)
 	}
-	// The repository of the launch's task, or the issue's for a launch without a task, by GitHub's current name. It is
-	// written in lower case: an issue's record holds GitHub's capitals and a task's placement Dispatch's lower case,
-	// and one repository must be one value to whoever groups calls by it.
 	repository := spec.Repository
 	if !spec.CurrentRepository.IsZero() {
 		repository = spec.CurrentRepository

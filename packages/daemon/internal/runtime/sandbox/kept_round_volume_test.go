@@ -547,11 +547,8 @@ func TestScopedCodexResumeUsesThePhysicalCheckoutForRepositoryAliases(t *testing
 		renames     ghrepo.Renames
 		named       string
 	}{
-		// The value is the repository's name in lower case, so GitHub's capitals and Dispatch's lower case are one value.
 		{name: "case_only", to: ghrepo.MustParse("sjawhar/LEGION-Smoke"), named: "sjawhar/legion-smoke"},
 		{name: "configured_rename", to: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String())), named: "sjawhar/legion-renamed"},
-		// The rename pass leaves the record on the old name while the issue's volume is kept, so the daemon's
-		// lookup hands the launch the old name and GitHub's current one beside it.
 		{name: "record_kept_on_the_old_name", to: from, current: renamed, renames: ghrepo.MustRenames(ghrepo.MustRename(from.String(), renamed.String())),
 			named: "sjawhar/legion-renamed"},
 	} {
