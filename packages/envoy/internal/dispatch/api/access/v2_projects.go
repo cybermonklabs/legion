@@ -19,7 +19,8 @@ import (
 )
 
 var (
-	projectKeyHeldRefusal = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
+	projectKeyHeldRefusal    = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
+	keptProjectUnseenRefusal = apicode.Refusal{Condition: apicode.KeptProjectUnseen, Code: apicode.ProjectNotFound}
 )
 
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +

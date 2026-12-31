@@ -7,8 +7,8 @@ import (
 )
 
 const (
-	undeliveredAfterEveryKeep   = "it waited for this role three times, for an hour each, and no session took it"
-	undeliveredLastKeepUnproven = "it waited for this role three times, for an hour each, and Envoy did not confirm whether the last copy arrived"
+	undeliveredAfterEveryKeep   = "it was kept for this role until its three tries were used up, and no session took it"
+	undeliveredLastKeepUnproven = "it was kept for this role until its three tries were used up, and Envoy did not confirm whether the last copy arrived"
 )
 
 func undeliveredRefused(refusal error) string {

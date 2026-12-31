@@ -447,7 +447,7 @@ function postHook<P extends HookPathsOf<"post">>(
 }
 
 export function getDashboardBuilds(options: ApiOptions = {}) {
-  return get("/api/v1/dashboard/builds", {}, options);
+  return get("/api/v2/dashboard-builds", {}, options);
 }
 
 export function createProject(input: Body<"/api/v1/projects", "post">, options: ApiOptions = {}) {
@@ -488,7 +488,7 @@ export function putProjectAccessPerson(project: string, email: string, options: 
 }
 
 export async function mintAgentToken(name: string, login: string): Promise<string> {
-  const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
+  const minted = await post("/api/v2/me/agent-tokens", { body: { name } }, { login });
   return minted.token;
 }
 
@@ -650,16 +650,12 @@ export function dismissInbox(
   return post("/api/v1/me/inbox/dismiss", { body }, options);
 }
 
-export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v1/me/asks/{id}/snooze",
-    { body: { snoozed_until: snoozedUntil }, params: { id } },
+export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
+  return patch(
+    "/api/v2/me/marks/{kind}/{id}",
+    { body: { snoozed_until: snoozedUntil }, params: { id, kind: "ask" } },
     options
   );
-}
-
-export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/me/asks/{id}/snooze", { params: { id } }, options);
 }
 
 export function listAgents(options: ApiOptions = {}) {
@@ -851,8 +847,8 @@ export async function handAskOn(
 }
 
 export function rewriteAsk(id: string, options: ApiOptions = {}) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/rewrites">(
-    "/api/v1/asks/{id}/rewrites",
+  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/rewrites">(
+    "/api/v2/asks/{id}/rewrites",
     { params: { id } },
     options
   );
@@ -863,8 +859,8 @@ export function rewriteAskWithInstructions(
   instructions: string,
   options: ApiOptions = {}
 ) {
-  return postAnswering<AskRewriteAnswer, "/api/v1/asks/{id}/instructed-rewrites">(
-    "/api/v1/asks/{id}/instructed-rewrites",
+  return postAnswering<AskRewriteAnswer, "/api/v2/asks/{id}/instructed-rewrites">(
+    "/api/v2/asks/{id}/instructed-rewrites",
     { params: { id }, body: { instructions } },
     options
   );
@@ -882,7 +878,7 @@ export function openModelDraft(subject: "definition" | "rewrite", id: string, op
   const pattern: PathsOf<"get"> =
     subject === "definition"
       ? "/api/v2/definitions/{id}/stream"
-      : "/api/v1/asks/{id}/rewrites/stream";
+      : "/api/v2/asks/{id}/rewrites/stream";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
     expectedStatus: 200,
@@ -1206,18 +1202,18 @@ export function createAgentMessage(
 }
 
 export function createBroadcast(
-  input: Body<"/api/v1/broadcasts", "post">,
+  input: Body<"/api/v2/broadcasts", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/broadcasts", { body: input }, options);
+  return post("/api/v2/broadcasts", { body: input }, options);
 }
 
-export function listBroadcasts(options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts", {}, options);
+export async function listBroadcasts(options: ApiOptions = {}) {
+  return (await get("/api/v2/broadcasts", {}, options)).items ?? [];
 }
 
 export function getBroadcast(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/broadcasts/{id}", { params: { id } }, options);
+  return get("/api/v2/broadcasts/{id}", { params: { id } }, options);
 }
 
 export async function listIssueMessages(issue: string, options: ApiOptions = {}) {
@@ -1495,7 +1491,7 @@ export async function syncArchitectureSource(
 }
 
 export function getArchitecture(project: string, options: ApiOptions = {}) {
-  return get("/api/v1/projects/{key}/architecture", { params: { key: project } }, options);
+  return get("/api/v2/projects/{key}/architecture", { params: { key: project } }, options);
 }
 
 export function retryCommentDelivery(

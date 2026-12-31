@@ -70,11 +70,14 @@ func NewGateReader(deps core.Deps, worker *conflicts.Client) *GateReader {
 // A passing task-form result can record proof that the exact head carried the
 // producer's receipt. Before writing, Dispatch rechecks standing under the locks of the issue and
 // of each owner of a deciding report, and decides again from a new snapshot when that owner set
-// changed (restartOnNewOwners).
+// changed (restartOnNewOwners). A block schema installed before that write commits makes Dispatch
+// decide again.
 // An error leaves the bot without results.
 func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	return restartOnNewOwners(func() (mergebot.IssueResults, error) {
-		return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+		return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (mergebot.IssueResults, error) {
+			return g.resultsAtOnce(ctx, issueKey, head, repo, base, number)
+		})
 	})
 }
 
