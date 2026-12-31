@@ -1276,9 +1276,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if m.legacyOwnerEnded(legacyUntil) {
 		return ErrGrantNotLive
 	}
-	if !m.clock().Now().Before(until) {
-		return errReleaseLate
-	}
 	if err := tx.commit(ctx); err != nil {
 		return err
 	}
