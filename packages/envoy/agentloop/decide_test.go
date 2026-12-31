@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 var systemOnePrice = Price{Input: 3, Output: 15}
@@ -268,5 +273,87 @@ func TestDecideRefusesAnAnswerPastTheCap(t *testing.T) {
 	}
 	if result.Fault != FaultProviderError || !strings.Contains(result.Detail, "502") {
 		t.Errorf("the oversized error page: %+v, want %q naming the status: %s", result, FaultProviderError, result.Detail)
+	}
+}
+
+type openingListener struct {
+	net.Listener
+	opening time.Duration
+}
+
+func (l openingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return &openingConn{Conn: conn, opening: l.opening}, nil
+}
+
+type openingConn struct {
+	net.Conn
+	opening time.Duration
+	opened  sync.Once
+}
+
+func (c *openingConn) Read(p []byte) (int, error) {
+	c.opened.Do(func() { time.Sleep(c.opening) })
+	return c.Conn.Read(p)
+}
+
+type heardRequest struct {
+	method, bearer string
+	body           int64
+}
+
+func TestWarmOpensTheConnectionTheFirstDecisionUsesAndSendsNothing(t *testing.T) {
+	t.Parallel()
+	slowToOpen := func(heard *[]heardRequest, mu *sync.Mutex) string {
+		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			read, _ := io.Copy(io.Discard, r.Body)
+			mu.Lock()
+			*heard = append(*heard, heardRequest{method: r.Method, bearer: r.Header.Get("Authorization"), body: read})
+			mu.Unlock()
+			if r.Method != http.MethodPost {
+				w.WriteHeader(http.StatusMethodNotAllowed)
+				return
+			}
+			_, _ = io.WriteString(w, decideAnswer)
+		}))
+		server.Listener = openingListener{Listener: server.Listener, opening: 1500 * time.Millisecond}
+		server.Start()
+		t.Cleanup(server.Close)
+		return server.URL
+	}
+	endpoint := func(url string) Endpoint {
+		return Endpoint{Kind: SystemOne, BaseURL: url, Token: func(context.Context) (string, error) { return "the-decision-token", nil }}
+	}
+	decide := func(url string) DecideResult {
+		t.Helper()
+		result, err := Decide(t.Context(), DecideRequest{
+			Model: Model{Endpoint: endpoint(url), ID: "systemone-standin", Price: systemOnePrice},
+			State: json.RawMessage(`{"note":"The note says plum."}`), Questions: decideQuestions(), Bounds: Bounds{Time: time.Second},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	var mu sync.Mutex
+	var coldHeard, warmHeard []heardRequest
+	if cold := decide(slowToOpen(&coldHeard, &mu)); cold.Fault != FaultTime {
+		t.Fatalf("control: the first decision over a connection that opens in 1.5 s is %+v, want %s", cold, FaultTime)
+	}
+	warm := slowToOpen(&warmHeard, &mu)
+	if err := Warm(t.Context(), endpoint(warm)); err != nil {
+		t.Fatalf("the warm-up: %v", err)
+	}
+	if got := decide(warm); got.Fault != "" || got.Answers["fruit"].Choice != "plum" {
+		t.Fatalf("the first decision after the warm-up is %+v, want its answers: %s", got, got.Detail)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []heardRequest{{method: http.MethodHead}, {method: http.MethodPost, bearer: "Bearer the-decision-token"}}
+	if len(warmHeard) != 2 || warmHeard[0] != want[0] || warmHeard[1].method != want[1].method || warmHeard[1].bearer != want[1].bearer || warmHeard[1].body == 0 {
+		t.Fatalf("the stand-in heard %+v, want a HEAD with no token and no body, then the one decision", warmHeard)
 	}
 }
