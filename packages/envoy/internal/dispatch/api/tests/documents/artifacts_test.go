@@ -861,7 +861,7 @@ func TestARefusedFileUploadLeavesNoObjectInTheFileStore(t *testing.T) {
 		{
 			name:   "a new name past its bound",
 			path:   issueUploads,
-			upload: strings.Repeat("n", core.MaxNewArtifactKeyBytesForTest+1), content: apitest.PngBytes("long"), mime: "image/png",
+			upload: strings.Repeat("n", core.MaxNewArtifactNameBytesForTest+1), content: apitest.PngBytes("long"), mime: "image/png",
 			status: http.StatusBadRequest, code: "INVALID_ARTIFACT",
 		},
 		{
