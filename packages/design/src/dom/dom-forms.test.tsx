@@ -228,8 +228,10 @@ test("a button with no name does not compile, except the outline handle", () => 
     () => createButton(document, { look: "selection-bar" }),
     // @ts-expect-error The outline handle draws its own signs and takes no label.
     () => createButton(document, { label: "Fold", look: "outline-handle" }),
+    // @ts-expect-error The compact looks are for buttons with words.
+    () => createButton(document, { icon: "more", look: "compact", name: "More" }),
   ];
-  expect(wrong).toHaveLength(5);
+  expect(wrong).toHaveLength(6);
 });
 
 test("a file input takes the types it accepts and stays hidden", () => {
