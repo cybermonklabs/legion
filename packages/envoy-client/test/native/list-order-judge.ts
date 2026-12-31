@@ -47,8 +47,11 @@ export class ListJudge {
   get answers(): number {
     return this.#answers;
   }
-  get given(): ReadonlySet<string> | undefined {
-    return this.#debts.lost?.isGiven ? this.#given : undefined;
+
+  carries(call: ListCall, last: Sent | undefined): Pick<Sent, "given" | "wishes" | "newer"> {
+    const { isGiven = false, topics: saved = [] } = this.#debts.lost ?? {};
+    const given = call.whole && isGiven ? { given: this.#given } : {};
+    return { ...given, ...this.topics.wishes.carries(call, last, { ...given, saved }) };
   }
 
   get canRead(): boolean {
