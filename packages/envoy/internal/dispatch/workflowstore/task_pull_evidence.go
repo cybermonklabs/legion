@@ -479,6 +479,10 @@ const taskPullUnownedJoin = `proof.own and exists (
 	      where observed.number = terminal.number and observed.pull_repository_id = terminal.pull_repository_id
 	        and observed.pull_request_id = terminal.pull_request_id and observed.issue_key is not null))`
 
+const taskPullApprovalHeldAtMerge = `h.state = 'merged' and exists (
+	select from jsonb_to_recordset(c.joined_approvals) a(confirmed_at timestamptz, ended_at timestamptz, observed_merge text)
+	where joined_approval_holds_at(a.confirmed_at, a.ended_at, h.merged_at, a.observed_merge = h.merge_commit_sha))`
+
 // taskPullEvidenceQuery reads every stored observation of the issue's pulls. A subject's name
 // reaches each spelling that carries GitHub's ids, and the latest spelling that carries none; GitHub's
 // ids then reach the issue's attributed observations under another name (a rename). Each stored row
@@ -530,10 +534,11 @@ const taskPullEvidenceQuery = `
 	                       and pending.joined_approvals -> -1 ->> 'confirmed_at' is null))),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
+	               and (c.joined_scopes is not null or ` + taskPullApprovalHeldAtMerge + `)),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and c.landed_sha = h.merge_commit_sha),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
@@ -609,10 +614,11 @@ const taskPullOtherObservationsQuery = `
 	       ` + taskPullUnownedJoin + `,
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null),
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
+	               and (c.joined_scopes is not null or ` + taskPullApprovalHeldAtMerge + `)),
 	       array(select distinct c.receipt_id::text from workflow_task_carried_heads c
 	             where c.issue_key = $1 and c.repository = lower(h.repo) and c.pull_request = h.number
-	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha and c.joined_scopes is not null
+	               and c.base_ref = h.base_ref and c.head_sha = h.head_sha
 	               and c.landed_sha = h.merge_commit_sha),
 	       coalesce(h.pull_repository_id, 0), coalesce(h.pull_request_id, 0),
 	       case when h.state = 'merged' then coalesce(h.merged_at, h.event_at) else h.event_at end
@@ -629,8 +635,10 @@ const taskPullOtherObservationsQuery = `
 	               where held.repository_id = h.pull_repository_id and held.pull_id = h.pull_request_id))
 	order by h.repo, h.number`
 
-// HasJoinedApproval reports whether the pull request's joined delivery holds an
-// approval for the receipt. A nil pull request holds none.
+// HasJoinedApproval reports whether the pull request's joined delivery holds an approval for the
+// receipt: a carried row of the receipt with joined scopes, or, once the pull request merged, an
+// approval of the receipt that held at the merge (joined_approval_holds_at), also where a retraction
+// or a plan change ended it before Dispatch recorded the merge. A nil pull request holds none.
 func (w *TaskWorkflow) HasJoinedApproval(pull *TaskPull, receipt string) bool {
 	return pull != nil && slices.Contains(w.pullFacts(pull).joinedReceipts, receipt)
 }
