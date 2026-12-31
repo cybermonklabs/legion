@@ -12,15 +12,15 @@
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # AGENT_REPORT_FAULT is an absolute executable of the staging environment. It is called as
-#   FAULT on|off CASE ISSUE     starts or ends the fault: a report of ISSUE gets no answer of Dispatch, neither
-#                               from the pod nor from the daemon, and every other request works
+#   FAULT on|off CASE ISSUE     starts or ends the fault: a report of ISSUE gets no answer of Dispatch,
+#                               and every other request works
 #   FAULT work CASE ISSUE       prints the answer of the staging Dispatch to GET /api/v2/issues/ISSUE/workflow
 #   FAULT disk CASE ISSUE       prints {"pod": UID, "reports": [{"key": K, "attempt": ID, "launch": N, "answer": TEXT}...]}:
 #                               each report saved on the pod's disk, with Dispatch's answer as it came, or null
 #   FAULT held CASE ISSUE       prints {"pod": UID, "reason": TEXT}: the daemon's last word on why it does not
 #                               replace the pod yet, or null
-#   FAULT told CASE ISSUE       prints {"architect": [TEXT...], "worker": [TEXT...]}: what each was told of a refusal
-#                               worker also holds each refusal that the worker's own dispatch command printed
+#   FAULT told CASE ISSUE       prints {"worker": [TEXT...]}: what the worker was told of a refusal, also by its own
+#                               dispatch command
 #
 # Exit 0: the case holds. Exit 1: it does not. Exit 2: UNKNOWN, the run did not show the case.
 set -euo pipefail
@@ -51,7 +51,6 @@ judge() {
     ([$refused[0][]?, $answered[0].reports[]?, $end[0].reports[]? | {key, attempt, launch, why: (.answer // "" | fromjson? | select(.code != null))}]
       | unique_by(which)) as $refusals |
     ([$refusals[] | select(which == ($saved | which)) | .why] | first) as $reason |
-    ([$refusals[] | select((which | IN($waits[] | which)) or (.attempt | IN($l[] | select(.receipt != null) | .id) | not))] | length) as $due |
     any($waits[] | which; IN($disk[0].reports[]? | which)) as $kept |
     [
       if all($pod, $disk[0].pod; type == "string" and . != "") and $waits != [] and all($d[]; .receipt == null) then
@@ -78,18 +77,16 @@ judge() {
       (if $case == "replaced" and (($end[0].pod // "") == "" or ($end[0].reports | type) != "array")
         then "UNKNOWN the pod after the answer, or its list of reports, is missing" else empty end),
       (if $case == "refused" and ($reason.code // "") == "" then "UNKNOWN nobody saw why Dispatch refused the report" else empty end),
-      (if [$t.architect, $t.worker | type] != ["array", "array"] then "UNKNOWN what the agents were told is missing" else empty end)
+      (if ($t.worker | type) != "array" then "UNKNOWN what the worker was told is missing" else empty end)
     ] as $missing |
     if $missing != [] then $missing[] else
     (if any($answered[0].reports[]; .answer == null) then "a report still has no answer" else empty end),
     (if $case == "replaced" and $end[0].pod == $pod then "the pod was not replaced after its report had an answer" else empty end),
     (if any($end[0].reports[]?; which == ($saved | which) and .answer == null) then "the report has no answer on the new pod" else empty end),
     (if $case == "refused" then
-      (if ($t.architect | length) | . < $due or . > ($refusals | length)
-        then "the architect was told \($t.architect | length) times of \($refusals | length) refused reports, want once for each of the \($due) that waited during the fault or whose attempt does not count" else empty end),
       (if ($t.worker | length) != ($refusals | length)
         then "the worker was told \($t.worker | length) times of \($refusals | length) refused reports, want once for each" else empty end),
-      (if all(($t.architect + $t.worker)[]; . as $text | any($refusals[].why; . as $why | $text | contains($why.code) and contains($why.error | tojson[1:-1]))) | not
+      (if all($t.worker[]; . as $text | any($refusals[].why; . as $why | $text | contains($why.code) and contains($why.error | tojson[1:-1]))) | not
         then "a text about the refusal does not give Dispatch\u0027s reason, \($reason.code)" else empty end)
     else
       (if $reason != null then "the disk has a refusal of the report, \($reason.code)" else empty end),
@@ -115,14 +112,14 @@ self_test() {
     printf '{"pod":"p","reports":[{"key":"k","attempt":"a","launch":1,"answer":null}]}' | tee "$work/disk-before.json" >"$work/disk-during.json"
     printf '{"pod":"p","reports":[]}' | tee "$work/disk-after.json" >"$work/disk-end.json"
     printf '[{"id":"a","launches":1%s]' "$done_" | tee "$work/after.json" >"$work/later.json"
-    printf '{"architect":[],"worker":[]}' >"$work/told.json"
+    printf '{"worker":[]}' >"$work/told.json"
     printf null | tee "$work/refused.json" >"$work/held.json"
     case $1 in
       refused)
         cp "$work/during.json" "$work/after.json"
         cp "$work/during.json" "$work/later.json"
         printf '[{"key":"k","attempt":"a","launch":1,"answer":"%s"}]' "$answer" >"$work/refused.json"
-        printf '{"architect":["refused: %s"],"worker":["refused: %s"]}' "$answer" "$answer" >"$work/told.json"
+        printf '{"worker":["refused: %s"]}' "$answer" >"$work/told.json"
         ;;
       replaced)
         printf '{"pod":"p","reason":"the pod p holds 1 unsent reports"}' >"$work/held.json"
@@ -185,19 +182,12 @@ self_test() {
   expect replaced "was not replaced after" disk-end.json '{"pod":"p","reports":[]}'
   expect replaced "no answer on the new pod" disk-end.json '{"pod":"q","reports":['"$waits"']}'
   expect replaced "" disk-end.json '{"pod":"q","reports":['"$other"'null}]}'
-  expect refused "architect was told 0 times" told.json '{"architect":[],"worker":["'"$answer"'"]}'
-  expect refused "" told.json '{"architect":["'"$answer"'","'"$answer"'"],"worker":["'"$answer"'","'"$answer"'"]}' \
+  expect refused "" told.json '{"worker":["'"$answer"'","'"$answer"'"]}' \
     refused.json '[{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"},{"key":"l","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
-  expect refused "architect was told 0 times" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":[],"worker":["'"$answer"'"]}'
-  expect refused "" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":["'"$answer"'"],"worker":["'"$answer"'","'"$answer"'"]}' \
+  expect refused "" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"worker":["'"$answer"'","'"$answer"'"]}' \
     refused.json '[{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"},{"key":"l","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
-  expect refused "architect was told 1 times" told.json '{"architect":["'"$answer"'"],"worker":["'"$answer"'","'"$answer"'"]}' \
-    refused.json '[{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"},{"key":"l","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
-  expect refused "architect was told 2 times" later.json '[{"id":"a","launches":1'"$done_]" told.json '{"architect":["'"$answer"'","'"$answer"'"],"worker":["'"$answer"'"]}'
-  expect refused "architect was told 2 times" told.json '{"architect":["'"$answer"'","'"$answer"'"],"worker":["'"$answer"'"]}'
-  expect refused "worker was told 0 times" told.json '{"architect":["'"$answer"'"],"worker":[]}'
-  expect refused "does not give Dispatch's reason" told.json '{"architect":["REPORT_CONFLICT: no head"],"worker":["'"$answer"'"]}'
-  expect refused "does not give Dispatch's reason" told.json '{"architect":["'"$answer"'"],"worker":["REPORT_INVALID"]}'
+  expect refused "worker was told 0 times" told.json '{"worker":[]}'
+  expect refused "does not give Dispatch's reason" told.json '{"worker":["REPORT_INVALID"]}'
   expect refused "UNKNOWN nobody saw" refused.json null
   expect refused "UNKNOWN nobody saw" refused.json '['"$other"'"'"$answer"'"}]'
   expect refused "told 1 times of 2 refused reports" refused.json '['"$other"'"{\"code\":\"OTHER\",\"error\":\"x\"}"},{"key":"k","attempt":"a","launch":1,"answer":"'"$answer"'"}]'
@@ -205,7 +195,7 @@ self_test() {
   expect refused "UNKNOWN nobody saw" refused.json '[{"key":"k","attempt":"b","launch":1,"answer":"'"$answer"'"}]'
   expect replaced "UNKNOWN the saved report" disk-before.json "$keyless" disk-during.json "$keyless"
   expect replaced "UNKNOWN the saved report" disk-before.json "${keyless/\"attempt\"/\"key\":\"\",\"attempt\"}" disk-during.json "${keyless/\"attempt\"/\"key\":\"\",\"attempt\"}"
-  expect refused "UNKNOWN what the agents were told" told.json '{"architect":["'"$answer"'"]}'
+  expect refused "UNKNOWN what the worker was told" told.json '{"architect":["'"$answer"'"]}'
   printf '{"attempts":[{"id":"a","role_type":"implementation","definition":{"id":"build","role":"implementer"},"launches":[{"number":1}],"report":{"id":"r","launch":1,"status":"applied"}},
     {"id":"t","definition":{"id":"test","role":"tester"},"launches":[],"report":null}]}' >"$work/workflow.json"
   if [ "$(work_of "$work/workflow.json" | jq -c .)" != '[{"id":"a","launches":1,"receipt":"r","from":1,"status":"applied"}]' ]; then
@@ -263,17 +253,11 @@ answered() {
   fault disk >"$dir/disk-after.json" && refusals "$dir/disk-after.json" || return 1
   jq -e 'all(.reports[]; .answer != null)' "$dir/disk-after.json" >/dev/null
 }
-# A refusal leaves the disk at the end of its turn, and the architect hears of it only then.
+# A refusal leaves the disk at the end of its turn.
 looked() { fault disk >"$dir/disk-last.json" && refusals "$dir/disk-last.json" && fault told >"$dir/told.json"; }
-# The daemon tells the architect of each refusal that it gets itself, so also of a report that waited during the
-# fault. Of one that only the worker's own command got, he need not hear when its attempt counts in the end.
 heard() {
-  looked && work_now "$dir/later.json" && jq -e --slurpfile told "$dir/told.json" --slurpfile work "$dir/later.json" \
-    --slurpfile before "$dir/disk-before.json" '
-    def which: {key, attempt, launch};
-    ([.[] | select((which | IN($before[0].reports[] | select(.answer == null) | which))
-      or (.attempt | IN($work[0][] | select(.receipt != null) | .id) | not))] | length) as $due |
-    ($told[0].worker | length) == length and ($told[0].architect | length) >= $due' "$dir/refused.json" >/dev/null
+  looked && work_now "$dir/later.json" &&
+    jq -e --slurpfile told "$dir/told.json" '($told[0].worker | length) == length' "$dir/refused.json" >/dev/null
 }
 moved() { fault disk >"$dir/disk-end.json" && jq -e --slurpfile before "$dir/disk-before.json" '.pod != $before[0].pod and (.reports | type) == "array"' "$dir/disk-end.json" >/dev/null; }
 
