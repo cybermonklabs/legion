@@ -426,8 +426,8 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 // tests of that file whose names start with TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema
 // check withheld credentials and safe-column access in fresh and deployed-late migration order, and
 // with the cutover before a migration that has a lower number. Grant the role nothing else: no
-// table privilege, no write, no sequence, no default privilege and no membership, since each of
-// those reaches a later column too.
+// table privilege, no write, no sequence, no default privilege and no membership. A table
+// privilege, a default privilege and a membership each reach a later column too.
 //
 // schema_migrations and index_build_declarations are the runner's tables, so the runner grants the
 // role their named columns after each run's migrations, also a run that applies none
@@ -439,14 +439,17 @@ func readAs(t *testing.T, tx pgx.Tx, role, query string) error {
 // deployed database has it already. The later grant migrations grant the rest,
 // 20261226015608_dispatch_reader_task_run_starts, 20261227104800_dispatch_reader_run_report_columns
 // and 20261228233500_dispatch_reader_meaning_vector_columns among them, and no grants Job runs
-// after them. The newest baseline holds the cutover, so a fresh database and a deployed one both
-// run a migration that merges late, with a lower number than 20261224052013, after the cutover. The
-// cutover grants nothing of what such a migration adds, so the migration grants its columns itself
-// where the role exists, as 20261223090100_event_recipients does, or a later migration grants them.
-// A deployed database also keeps a column that only an earlier text of an edited migration made,
-// and a fresh database never shows it: grant it where it stands, and test the grant on a database
-// that holds the column. The cutover grants a table only where it stands, so a release that first
-// drops a table does not stop it.
+// after them. The newest baseline holds the cutover, so a fresh database, and a deployed one that
+// has run the cutover, run a migration that merges late, with a lower number than 20261224052013,
+// after the cutover, and the cutover grants nothing of what such a migration adds. So the migration
+// grants its columns itself where the role exists, as 20261223090100_event_recipients does, or a
+// later migration grants them. A deployed database that has not run the cutover runs such a
+// migration before it, and the cutover revokes every grant of the role before it grants its own
+// columns, so there the migration's columns stay readable only where the cutover names them or a
+// later migration grants them. A deployed database also keeps a column that only an earlier text of
+// an edited migration made, and a fresh database never shows it: grant it where it stands, and test
+// the grant on a database that holds the column. The cutover grants a table only where it stands,
+// so a release that first drops a table does not stop it.
 func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	t.Parallel()
 	st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
