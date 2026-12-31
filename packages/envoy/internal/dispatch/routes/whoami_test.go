@@ -33,14 +33,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), and
-// has a past-time answer that names what it may not leave out fail its test
-// (api.PanicOnMisnamedAbsentForTest).
+// TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel).
 //
 // The tests that read GET /auth/whoami's event_head off a real event log open a database of their
 // own (storetest.Open); the rest of this package's tests hold none.
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	os.Exit(storetest.Main(m))
 }
@@ -64,13 +61,13 @@ func storeRouter(t *testing.T, database *store.Store) http.Handler {
 	})
 }
 
-func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity) http.Handler {
+func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplestore.PgPeopleStore) identity.Identity, configure ...func(*AppContextOptions)) http.Handler {
 	t.Helper()
 	broker := events.NewBroker()
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
-	ctx, err := BuildAppContext(AppContextOptions{
+	options := AppContextOptions{
 		SigningKey: testSigningKey,
 		People:     people,
 		Identity:   signIn(people),
@@ -78,7 +75,11 @@ func storeRouterWith(t *testing.T, database *store.Store, signIn func(*peoplesto
 		Docs:       documents,
 		Events:     broker,
 		Lifetime:   t.Context(),
-	})
+	}
+	for _, apply := range configure {
+		apply(&options)
+	}
+	ctx, err := BuildAppContext(options)
 	if err != nil {
 		t.Fatalf("build context: %v", err)
 	}

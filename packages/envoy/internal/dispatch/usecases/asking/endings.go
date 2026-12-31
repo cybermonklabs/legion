@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/threads"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -44,8 +45,9 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 	var written Written
 	var appended []*model.Event
 	named := answer.Named(a.Origins)
-	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
+	var lock store.OwnerLock
+	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}
@@ -90,7 +92,11 @@ func (a *Asks) Answer(ctx context.Context, askID string, answer Answer, who mode
 
 // AnswerRequest answers an open approval request in the transaction of a review of its document.
 func (a *Asks) AnswerRequest(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, selected []string, reason *string, who model.Actor) (asks.Ask, *model.Event, error) {
-	lock, current, err := a.holdAsk(ctx, tx, ledger, askID, ToChange)
+	lock, err := a.Server.HoldAsk(ctx, tx, askID, ToChange)
+	if err != nil {
+		return asks.Ask{}, nil, err
+	}
+	current, err := a.heldAsk(ctx, ledger, lock, askID)
 	if err != nil {
 		return asks.Ask{}, nil, err
 	}
@@ -137,8 +143,9 @@ func (a *Asks) close(
 ) (Written, error) {
 	var written Written
 	var event *model.Event
-	if err := a.withDocuments(ctx, a.readingBack(read, &written.Ask.ID), func(joined context.Context, tx store.Tx, ledger *docs.Ledger) error {
-		lock, current, err := a.holdAsk(joined, tx, ledger, askID, ToChange)
+	var lock store.OwnerLock
+	if err := a.withDocuments(ctx, a.holding(askID, ToChange, &lock), a.readingBack(read, &written.Ask.ID), func(joined context.Context, _ store.Tx, ledger *docs.Ledger) error {
+		current, err := a.heldAsk(joined, ledger, lock, askID)
 		if err != nil {
 			return err
 		}
@@ -245,10 +252,10 @@ func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}
-	if ask.Kind == "approval" && who.Kind == "session" && !ask.Author.SameAs(who) {
+	if ask.Kind == "approval" && ofAnotherSession(ask, who) {
 		if personPod {
-			return apicode.Refuse(apicode.PersonPodToken,
-				"this request's credential is a person's pod's token, which acts for its person but is not that person, and closing another session's approval request is the person's own decision: nothing was recorded")
+			return apicode.Refuse(apicode.PersonPodToken, "%s",
+				apiform.PersonPodRefusal("closing another session's approval request is the person's own decision"))
 		}
 		return apicode.Refuse(apicode.NotAuthor,
 			"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")

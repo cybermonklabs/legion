@@ -171,7 +171,9 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 		t.Helper()
 		event, err := f.Deps.Events.Append(ctx, tx, model.Event{
 			IssueKey: new(issue), Type: "comment.edited", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": comment.ID},
+			Payload: model.CommentEventPayload{Comment: model.Comment{
+				ID: comment.ID, IssueKey: new(issue), Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+			}},
 		})
 		if err != nil {
 			t.Fatalf("append the edit of comment %s: %v", comment.ID, err)
@@ -384,7 +386,7 @@ func itemOf(t *testing.T, items []displaymodel.SessionAnswerWithTrees, kind, id 
 
 // B reads by the issue's route the answer to A's ask, as answered_an_ask, and a person's reply in
 // the ask's thread, as commented_on_an_issue. B then comments in the thread, which makes B a
-// follower of the ask (asks.PlanFollowAuthor) and writes no ask.follower_added: the full read then
+// follower of the ask (asks.FollowAuthor) and writes no ask.follower_added: the full read then
 // renders the answer as answered_your_ask and the reply as replied_on_your_ask (the control), and
 // the read after the earlier cursor must name both so, through B's comment's ask and its thread.
 func TestAnAfterReadCarriesTheAskACommentInItsThreadMadeTheSessionsOwn(t *testing.T) {

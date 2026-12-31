@@ -787,7 +787,7 @@ export function focusedOutOfSight(): boolean {
   return watched !== null && !watched.seen;
 }
 
-const HELD = '[aria-disabled="true"], :disabled';
+export const HELD = '[aria-disabled="true"], :disabled';
 
 const NATIVE_INTERACTIVE = [
   "a[href]",
@@ -862,6 +862,7 @@ interface ArmedPress {
   readonly keepers: Keepers;
   readonly keepRedraw: (target: HTMLElement) => void;
   readonly redraw: HTMLElement | null;
+  readonly renewEnd: () => void;
   readonly resolveHeldLoss: (control: Element) => HeldControlLoss;
   readonly holds: (pressed: Element) => boolean;
   left: Element | null;
@@ -901,6 +902,7 @@ export function armHandOff(
     (before.control === control || before.holds(target) || before.blankInBar(target))
   ) {
     if (root !== undefined) before.addRoot(root, rows);
+    if (before.control === control) before.renewEnd();
     return;
   }
   before?.end();
@@ -1203,8 +1205,8 @@ export function endPressOnLeaving(): void {
 }
 
 let pressedPath = "";
-const HOLDING_KEYS = ["Enter", " "] as const;
-const refusedRepeats = new Set<string>();
+const HOLDING_KEYS: readonly string[] = ["Enter", " "];
+const pressedOn = new Map<string, EventTarget | null>();
 
 if (typeof window !== "undefined") {
   window.addEventListener("popstate", () => {
@@ -1213,15 +1215,18 @@ if (typeof window !== "undefined") {
   window.addEventListener(
     "keydown",
     (event) => {
+      const { key, target } = event;
+      if (!HOLDING_KEYS.includes(key)) return;
       if (!event.repeat) {
-        refusedRepeats.delete(event.key);
-      } else if (refusedRepeats.has(event.key) && !inputMethodKey(event)) {
+        pressedOn.set(key, target);
+      } else if (pressedOn.get(key) !== target && !inputMethodKey(event)) {
         event.preventDefault();
         event.stopPropagation();
       }
     },
     true
   );
+  window.addEventListener("keyup", ({ key }) => pressedOn.delete(key), true);
 }
 
 function armPress(
@@ -1474,6 +1479,12 @@ function armPress(
     get redraw() {
       return redraw.target;
     },
+    renewEnd: () => {
+      if (over || pastBound || ending === null) return;
+      ending();
+      ending = null;
+      changed();
+    },
     resolveHeldLoss: held.resolve,
     holds,
     left: null,
@@ -1675,9 +1686,7 @@ export function controlsLikeRow(row: Element, control: Element, from: Element): 
 
 export function focusNoScroll(target: HTMLElement): boolean {
   target.focus({ preventScroll: true });
-  const landed = document.activeElement === target;
-  if (landed) for (const key of HOLDING_KEYS) refusedRepeats.add(key);
-  return landed;
+  return document.activeElement === target;
 }
 
 export function ownStopOf(region: HTMLElement): HTMLElement {

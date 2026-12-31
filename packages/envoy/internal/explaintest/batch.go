@@ -103,6 +103,11 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
+	if len(args) > 0 {
+		if _, isMode := args[0].(pgx.QueryExecMode); isMode {
+			args = args[1:]
+		}
+	}
 	conn := tx.Conn()
 	name := fmt.Sprintf("explaintest_plan_%d", preparedPlans.Add(1))
 	description, err := conn.Prepare(ctx, name, statement)

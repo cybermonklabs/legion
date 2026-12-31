@@ -7,6 +7,14 @@ const input = JSON.parse(fs.readFileSync(0, "utf8"));
 const hooks = new Set(["beforeAll", "beforeEach", "afterEach", "afterAll"]);
 const roots = new Set([...hooks, "test", "it", "describe", "setDefaultTimeout", "jest"]);
 const retry = new Set(["retry", "repeat", "repeats"]);
+const factories = new Set(["each", "if", "skipIf", "todoIf", "failingIf", "serialIf", "concurrentIf"]);
+const registrationModifiers = new Set([...factories, "skip", "only", "todo", "serial", "concurrent", "failing"]);
+const jestHelpers = new Set([
+  "advanceTimersByTime", "advanceTimersToNextTimer", "clearAllMocks", "clearAllTimers",
+  "fn", "getTimerCount", "isFakeTimers", "mock", "now", "resetAllMocks", "restoreAllMocks",
+  "runAllTimers", "runOnlyPendingTimers", "setSystemTime", "spyOn", "useFakeTimers", "useRealTimers",
+]);
+const computedMember = "<computed>";
 
 function scan(file, text) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
@@ -32,6 +40,16 @@ function scan(file, text) {
   const binds = [];
   const calls = [];
   const problems = [];
+  for (const diagnostic of program.getSyntacticDiagnostics(source)) {
+    const place = diagnostic.start === undefined
+      ? file
+      : `${file}:${source.getLineAndCharacterOfPosition(diagnostic.start).line + 1}`;
+    problems.push(
+      `${place}: TypeScript cannot read this file (TS${diagnostic.code}: ` +
+        `${ts.flattenDiagnosticMessageText(diagnostic.messageText, " ")}), so the Bun registrations ` +
+        "of this file are unknown and this comparison reads none of them"
+    );
+  }
   let computedNames = false;
   const occurrence = new Map();
   const lineOf = (node) => source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1;
@@ -43,26 +61,65 @@ function scan(file, text) {
       expr &&
       ts.isCallExpression(expr) &&
       expr.arguments.length === 1 &&
-      expr.expression.kind === ts.SyntaxKind.ImportKeyword
+      (expr.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(expr.expression) &&
+          expr.expression.text === "require" &&
+          !symbol(expr.expression)))
     ) {
       return simple(expr.arguments[0]);
     }
   }
+  function elementName(argument) {
+    if (!argument) return null;
+    const key = ts.skipOuterExpressions(argument);
+    const value = initializer(key);
+    const name = value ? ts.skipOuterExpressions(value) : key;
+    return ts.isStringLiteralLike(name) ? name.text : null;
+  }
   function callee(expr) {
-    if (directModule(expr) === "bun:test") return "*";
+    return calleeBinding(expr)?.name;
+  }
+  function calleeBinding(expr) {
+    if (directModule(expr) === "bun:test") return { name: "*" };
     if (ts.isIdentifier(expr)) return aliases.get(symbol(expr));
     if (ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr)) {
-      const left = callee(expr.expression);
-      const right = simple(expr.name ?? expr.argumentExpression);
-      return left
-        ? left === "*"
-          ? (right ?? "unknown")
-          : `${left}.${right ?? "unknown"}`
-        : undefined;
+      const binding = calleeBinding(expr.expression);
+      if (!binding?.name) return undefined;
+      const { name: left, computedNamespace } = binding;
+      const right = ts.isPropertyAccessExpression(expr)
+        ? expr.name.text
+        : elementName(expr.argumentExpression);
+      if (right === null && left !== "*" && !roots.has(left.split(".")[0])) return undefined;
+      const member = right === null || right.includes(".") ? computedMember : right;
+      return {
+        name: left === "*" ? member : `${left}.${member}`,
+        computedNamespace: computedNamespace ||
+          (left === "*" && ts.isElementAccessExpression(expr) && !ts.isStringLiteralLike(expr.argumentExpression)),
+      };
     }
-    if (ts.isCallExpression(expr)) return callee(expr.expression);
-    if (ts.isParenthesizedExpression(expr)) return callee(expr.expression);
+    if (ts.isCallExpression(expr)) {
+      const binding = calleeBinding(expr.expression);
+      if (!factories.has(binding?.name?.split(".").at(-1))) return binding;
+      return binding.factoryApplied ? undefined : { ...binding, factoryApplied: true };
+    }
+    if (
+      ts.isParenthesizedExpression(expr) ||
+      ts.isAsExpression(expr) ||
+      ts.isSatisfiesExpression(expr) ||
+      ts.isNonNullExpression(expr) ||
+      ts.isTypeAssertionExpression(expr)
+    )
+      return calleeBinding(expr.expression);
     return undefined;
+  }
+  function setterIn(node) {
+    return ts.isCallExpression(node) && ["setDefaultTimeout", "jest.setTimeout"].includes(callee(node.expression))
+      ? node
+      : ts.forEachChild(node, setterIn);
+  }
+  function modifierArguments(node) {
+    const head = ts.skipOuterExpressions(node.expression);
+    return ts.isCallExpression(head) ? head.arguments : [];
   }
   function collect(node) {
     if (ts.isImportDeclaration(node)) {
@@ -75,7 +132,7 @@ function scan(file, text) {
       ) {
         for (const item of node.importClause.namedBindings.elements) {
           if (simple(item.propertyName ?? item.name) === "caseHookTimeout")
-            aliases.set(symbol(item.name), "caseHookTimeout");
+            aliases.set(symbol(item.name), { name: "caseHookTimeout" });
         }
       }
       if (
@@ -85,7 +142,7 @@ function scan(file, text) {
       ) {
         for (const item of node.importClause.namedBindings.elements) {
           const builtin = simple(item.propertyName ?? item.name);
-          if (builtin === "rowWithLimit") aliases.set(symbol(item.name), builtin);
+          if (builtin === "rowWithLimit") aliases.set(symbol(item.name), { name: builtin });
         }
       }
       if (name === "@legion/test-fixtures/deadline" && !node.importClause?.isTypeOnly) {
@@ -93,18 +150,18 @@ function scan(file, text) {
         if (binding && ts.isNamedImports(binding)) {
           for (const item of binding.elements) {
             if (!item.isTypeOnly && simple(item.propertyName ?? item.name) === "isParallelWorker") {
-              aliases.set(symbol(item.name), "isParallelWorker");
+              aliases.set(symbol(item.name), { name: "isParallelWorker" });
             }
           }
         }
       }
       if (name === "bun:test" && !node.importClause?.isTypeOnly) {
         const binding = node.importClause?.namedBindings;
-        if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), "*");
+        if (binding && ts.isNamespaceImport(binding)) aliases.set(symbol(binding.name), { name: "*" });
         if (binding && ts.isNamedImports(binding)) {
           for (const item of binding.elements)
             if (!item.isTypeOnly)
-              aliases.set(symbol(item.name), simple(item.propertyName ?? item.name));
+              aliases.set(symbol(item.name), { name: simple(item.propertyName ?? item.name) });
         }
       }
     }
@@ -113,15 +170,15 @@ function scan(file, text) {
   }
   collect(source);
   for (const node of binds) {
-    const value = callee(node.initializer);
-    if (!value) continue;
+    const value = calleeBinding(node.initializer);
+    if (!value?.name) continue;
     if (ts.isIdentifier(node.name)) {
       aliases.set(symbol(node.name), value);
     } else if (ts.isObjectBindingPattern(node.name)) {
       for (const item of node.name.elements) {
         if (!ts.isIdentifier(item.name)) continue;
         const property = simple(item.propertyName ?? item.name);
-        aliases.set(symbol(item.name), value === "*" ? property : `${value}.${property}`);
+        aliases.set(symbol(item.name), { name: value.name === "*" ? property : `${value.name}.${property}` });
       }
     }
   }
@@ -307,7 +364,7 @@ function scan(file, text) {
   // the ones those declarations read in turn: a moved call matches only where each is the same
   // text and nothing assigns to it. Null where an argument reads a name that is neither imported
   // nor declared once at the top of the file and never assigned.
-  function bindingsOf(node) {
+  function bindingsOf(node, operands) {
     const roots = [];
     const inside = (declaration) => roots.some((root) => declaration.pos >= root.pos && declaration.end <= root.end);
     const refused = (child, direct) => {
@@ -331,8 +388,8 @@ function scan(file, text) {
       }
       return !!ts.forEachChild(child, (grand) => refused(grand, direct) || undefined);
     };
-    const table = ts.isCallExpression(node.expression) ? node.expression.arguments : [];
-    return [...node.arguments, ...table].some((argument) => refused(argument, true)) ? null : roots;
+    const read = operands ?? [...node.arguments, ...modifierArguments(node)];
+    return read.some((argument) => refused(argument, true)) ? null : roots;
   }
   const stops = (statement) => {
     if (ts.isThrowStatement(statement) || ts.isReturnStatement(statement)) return true;
@@ -356,9 +413,9 @@ function scan(file, text) {
   let setterValue = false;
   function exposed(node) {
     if (ts.isIdentifier(node) && ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node)
-      return aliases.get(types.getShorthandAssignmentValueSymbol(node.parent));
+      return aliases.get(types.getShorthandAssignmentValueSymbol(node.parent))?.name;
     if (ts.isIdentifier(node) && ts.isExportSpecifier(node.parent))
-      return aliases.get(types.getExportSpecifierLocalTargetSymbol(node.parent));
+      return aliases.get(types.getExportSpecifierLocalTargetSymbol(node.parent))?.name;
     return callee(node);
   }
   function exposes(node) {
@@ -409,11 +466,26 @@ function scan(file, text) {
       api = "describe";
     }
   }
+  const transparent = (node) =>
+    ts.isParenthesizedExpression(node) ||
+    ts.isAsExpression(node) ||
+    ts.isSatisfiesExpression(node) ||
+    ts.isNonNullExpression(node) ||
+    ts.isTypeAssertionExpression(node);
+  function calledAtOnce(node) {
+    let current = node;
+    while (transparent(current.parent)) current = current.parent;
+    const parent = current.parent;
+    if (ts.isCallExpression(parent)) return parent.expression === current;
+    return ts.isPropertyAccessExpression(parent) && registrationModifiers.has(parent.name.text) && calledAtOnce(parent);
+  }
   function inspect(node, scopes = [], dirty = false) {
     if (!ts.isCallExpression(node))
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
-    const api = callee(node.expression);
-    const [root, modifier] = api?.split(".") ?? [];
+    const binding = calleeBinding(node.expression);
+    const api = binding?.name;
+    const [root, ...members] = api?.split(".") ?? [];
+    const modifier = members[0];
     if (
       !api &&
       ["test", "it", "describe"].includes(simple(node.expression)) &&
@@ -421,12 +493,27 @@ function scan(file, text) {
     ) {
       computedNames = true;
     }
+    const unresolved = root === computedMember || members.includes(computedMember);
+    if (binding?.computedNamespace || unresolved) {
+      if (unresolved) computedNames = true;
+      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
+    }
+    if (!roots.has(root) || (root === "jest" && jestHelpers.has(modifier)))
+      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     if (
-      !roots.has(root) ||
-      (modifier &&
-        /^(?:each|if|skipIf|todoIf|failingIf|serialIf|concurrentIf)$/.test(modifier) &&
-        !ts.isCallExpression(node.expression))
+      members.length &&
+      !unresolved &&
+      api !== "jest.setTimeout" &&
+      !(["test", "it", "describe"].includes(root) && members.every((member) => registrationModifiers.has(member)))
     ) {
+      problems.push(`${file}:${lineOf(node)}: unknown Bun test method: ${node.expression.getText(source).replace(/\s+/g, " ")}`);
+      return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
+    }
+    if (factories.has(members.at(-1)) && !binding.factoryApplied) {
+      if (!calledAtOnce(node)) {
+        computedNames = true;
+        problems.push(`${file}:${lineOf(node)}: call ${node.getText(source).replace(/\s+/g, " ")} where it is made: this scan cannot follow it further`);
+      }
       return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     }
     const [title, body, third] = node.arguments;
@@ -455,13 +542,13 @@ function scan(file, text) {
     if (!kind) return ts.forEachChild(node, (child) => inspect(child, scopes, dirty));
     const computedName =
       (kind === "row" || kind === "describe") &&
-      (api.split(".").includes("each") ||
+      (members.includes("each") ||
         !title ||
         !(ts.isStringLiteral(title) || ts.isNoSubstitutionTemplateLiteral(title)));
     if (computedName) {
       computedNames = true;
     }
-    const table = kind === "row" && api.split(".").includes("each");
+    const table = kind === "row" && members.includes("each");
     const slot = kind === "hook" ? 1 : kind === "default" ? 0 : optionsSlot;
     let operand = node.arguments[slot];
     const spread = node.arguments.find(ts.isSpreadElement);
@@ -494,6 +581,13 @@ function scan(file, text) {
       }
       operand = found;
     }
+    const modifiers = modifierArguments(node);
+    modifiers.forEach((arg) => {
+      inspect(arg, scopes, dirty);
+    });
+    const setter = setterIn(node.expression);
+    if (setter)
+      problems.push(`${file}:${lineOf(setter)}: set the Bun default in a statement of its own, not in a modifier's arguments`);
     if (kind === "describe") {
       if (operand)
         problems.push(
@@ -505,8 +599,6 @@ function scan(file, text) {
       });
       return;
     }
-    if (api.split(".").includes("unknown"))
-      problems.push(`${file}:${lineOf(node)}: computed Bun test method is not allowed`);
     // The ordinal is the site's position within this describe path and hook phase.
     // Changing the callback must not create a new allowance or lose the old one.
     const identity =
@@ -522,6 +614,11 @@ function scan(file, text) {
     const literal = spreadRaw === undefined ? literalOf(operand) : null;
     const resolved = spreadRaw === undefined ? resolvedOf(operand) : null;
     const bindings = bindingsOf(node);
+    const operandBindings = operand && spreadRaw === undefined ? bindingsOf(node, [operand]) : null;
+    const rawText =
+      operand && spreadRaw === undefined && operandBindings !== null
+        ? digest([operand, ...operandBindings].map((part) => part.getText(source)).join("\0"))
+        : null;
     calls.push({
       kind,
       table,
@@ -537,6 +634,7 @@ function scan(file, text) {
       map: kind === "hook" ? hookMap(operand) : null,
       line: lineOf(node),
       text: digest([node, ...(bindings ?? [])].map((part) => part.getText(source)).join("\0")),
+      rawText,
       plain:
         (api === root || api === "jest.setTimeout" || (kind === "row" && api === `${root}.each`)) &&
         bindings !== null &&
