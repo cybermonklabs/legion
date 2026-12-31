@@ -29,3 +29,37 @@ func durableInfoWithTime(ctx context.Context, client *bus.Client, durable string
 	defer cancel()
 	return client.ConsumerInfoWithTime(bus.Stream, durable, nats.Context(ctx))
 }
+
+var durableReadRepeatsAfter = [...]time.Duration{time.Second, 3 * time.Second, 7 * time.Second}
+
+type durableAnswer struct {
+	info *nats.ConsumerInfo
+	at   time.Time
+	err  error
+}
+
+func readDurableAgain(ctx context.Context, read func(context.Context) (*nats.ConsumerInfo, time.Time, error)) (*nats.ConsumerInfo, time.Time, error) {
+	ctx, cancel := boundedContext(ctx)
+	defer cancel()
+	ctx, stop := context.WithCancel(ctx)
+	defer stop()
+	answers := make(chan durableAnswer, 1+len(durableReadRepeatsAfter))
+	send := func() {
+		info, at, err := read(ctx)
+		answers <- durableAnswer{info: info, at: at, err: err}
+	}
+	began := time.Now()
+	go send()
+	for _, after := range durableReadRepeatsAfter {
+		repeat := time.NewTimer(time.Until(began.Add(after)))
+		select {
+		case answer := <-answers:
+			repeat.Stop()
+			return answer.info, answer.at, answer.err
+		case <-repeat.C:
+			go send()
+		}
+	}
+	answer := <-answers
+	return answer.info, answer.at, answer.err
+}
