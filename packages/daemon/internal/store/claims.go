@@ -806,8 +806,8 @@ func (s *Store) RecordClaimsTx(ctx context.Context, tx pgx.Tx, project, dispatch
 	}
 	return queryClaims(ctx, tx, `with roots as materialized (
 			select distinct shown.key from (
-				select tree from issues where key = any($4)
-				union select i.tree from claims w join issues i on i.key = w.issue where w.token = any($5) and w.project = $1
+				select tree from issues where key = any($4) and project = $2
+				union select i.tree from claims w join issues i on i.key = w.issue and i.project = $2 where w.token = any($5) and w.project = $1
 			) t cross join lateral (select key from (`+storetext.ShownRoots+`) shown_roots where key = t.tree offset 0) shown
 		)
 		`+claimSelect+` where (c.issue = any($4) or c.token = any($5)) and c.project = $1 and (not c.over or `+overClaimShownPerClaim+`)
