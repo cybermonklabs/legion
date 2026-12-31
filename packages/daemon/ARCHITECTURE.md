@@ -129,6 +129,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
   A message can be taken back (`rewind.go`) when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
   When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  The answer is `busy`, and nothing stops, while another turn runs and nobody knows yet whether a stopped message is in the conversation.
   Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
   The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
   It has these IDs before the program is asked, and a launcher that dies before the answer counts them as taken back.
