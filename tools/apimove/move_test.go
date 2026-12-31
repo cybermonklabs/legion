@@ -318,7 +318,8 @@ func present(p Panel) (string, int) {
 	if err != nil {
 		t.Fatalf("plan rewrites: %v", err)
 	}
-	root := filepath.Join(t.TempDir(), "internal", "dispatch", "api")
+	root := censusFixtureRoot(t)
+	writeCensusFixture(t, root, censusFixtureFile, "")
 	output, err := rw.prepare(root)
 	if err != nil {
 		t.Fatalf("prepare rewritten packages: %v", err)
