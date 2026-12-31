@@ -1566,10 +1566,10 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 139 | 49 |
-| `api,worker` or `all` | 141 | 49 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 142 | 50 |
 
-A process without `worker` has no lease caller. With `worker` there are forty-nine, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+A process without `worker` has no lease caller. With `worker` there are fifty, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -2149,15 +2149,11 @@ The delivery-state seed persists its cursor below the safe event horizon and kee
   Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
   old token must be revoked at the issuer.
   The repair cannot revoke a token that a sign-in or logout already removed from `people`.
-- The wording repair selects only still-reworded decided asks.
-  It commits each ask's wording, references, parts and settlement marks together, then arms
-  settlement of the ask's document and documents holding copies.
-  A failed attempt leaves committed asks repaired and retries the rest.
 - The review hash fill ends even when some reviews have no stored version text to hash.
-- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+- The fourth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
   tries again when another server holds its lease at startup, and then runs every 10 minutes.
   Each of its passes stops after 5 minutes.
-- A step-on server's sixth, the parent status repair, reopens each listed issue that a server of
+- A step-on server's fifth, the parent status repair, reopens each listed issue that a server of
   the earlier list closed over an open one after `migrate` repaired them and before this run, as
   the release pass does
   ([The parent status repair](/legion/dispatch/server/processes/#parent-status-repair)); one

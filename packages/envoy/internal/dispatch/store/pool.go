@@ -717,7 +717,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -760,6 +760,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
 //   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
 //     follows the BM25 counts fill in one job on one caller.
+//   - anchor-artifact-spelling-fill: the anchor artifact spelling fill
+//     (api.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, fill-review-content-hashes
 //     and seed-event-delivery-state: the four sequential boot repairs (bootRepairJobs in
 //     cmd/dispatch), which share one caller.
@@ -770,10 +772,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each other name has one caller; each intake takes its own durable's name from its own goroutine, so each
 // of them can be inside Exclusive at once.
-// The key and meaning vector fills are not loops of a cadence: each runs until its progress reads
-// done. Each holds a connection for its pass and retries after a failed or skipped pass; an operator
-// can pause the key fill, and the meaning fill can pause while an operator takes a backup. Each
-// connection goes back once its pass is done, so each fill is counted like any other caller.
+// The key, meaning vector and anchor artifact spelling fills are not loops of a cadence: each runs
+// until its progress reads done. Each holds a connection for its pass and retries after a failed or
+// skipped pass; an operator can pause the key fill, and the meaning fill can pause while an operator
+// takes a backup. Each connection goes back once its pass is done, so each fill is counted like any
+// other caller.
 // The search items worker (api.RunSearchItemsWorker) is not among them: each of its batches holds
 // the lease search-items-worker for its own transaction alone (duty.TryTransactionLease,
 // TryDrainSearchItemsQueue), on the shared pool's connection that runs the batch, so it takes no
@@ -819,16 +822,17 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
-// more, the BM25 counts fill and the search word counts' walk one more, the meaning vector fill
-// one more, the key fill one more, the check states settler one more, the HNSW freeze one more, the
-// delivery resume one more, the five sequential boot repairs one more, the three CI intake holds and
-// renewals six more, the push sender's hold and renewal two more, and the search coverage report one
-// more. The search upkeep (upkeep.LeaseCallers) and the embedding queue (embedqueue.LeaseCallers)
-// hold one hold each and renew it: four more, all of the worker role.
+// more, the BM25 counts fill and the search word counts' walk one more, the anchor artifact spelling
+// fill one more, the meaning vector fill one more, the key fill one more, the check states settler
+// one more, the HNSW freeze one more, the delivery resume one more, the four sequential boot repairs
+// one more, the three CI intake holds and renewals six more, the push sender's hold and renewal two
+// more, and the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the
+// embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
+// worker role.
 // The parent status repair before a process serves uses issue owner locks instead of a lease.
 // The HNSW freeze also opens one direct work connection (HNSWFreezeConnections).
 // The merge window readiness repair and sweep reserve two more leases.
-// A process running all roles at the default sizes opens at most 141 connections
+// A process running all roles at the default sizes opens at most 142 connections
 // (ConnectionsPerProcess, including healthRetirementAllowance). Count serving, surge and terminating
 // pods and other clients together, and read SHOW max_connections before changing replica or roll
 // limits.
@@ -844,7 +848,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 49
+const LeasePoolSize = 50
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

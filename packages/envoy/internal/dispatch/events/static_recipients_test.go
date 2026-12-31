@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -117,6 +118,95 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	}
 	intents, marked = readStaticIntents(t, database.Pool, abandoned.ID, "after its rollback")
 	requireStaticIntents(t, "after its rollback,", intents, marked, nil, false)
+}
+
+func TestARunWritesEachEventsDeliveryStateAndItsMarkWhereRecipientsAreRecorded(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		broker   *Broker
+		recorded bool
+		inserts  int
+	}{
+		{name: "recipients recorded", broker: NewBroker().RecordRecipients(), recorded: true, inserts: 3},
+		{name: "recipients not recorded", broker: NewBroker(), inserts: 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			seedEventOwners(t, database)
+			const routed = "session-run-route"
+			if _, err := database.Pool.Exec(ctx, `update issues set route = $1 where key = 'PP-1'`, "session:"+routed); err != nil {
+				t.Fatalf("route PP-1 to %s: %v", routed, err)
+			}
+			if _, err := database.Pool.Exec(ctx, `alter table events disable trigger event_delivery_insert`); err != nil {
+				t.Fatalf("leave the delivery state to the append's own statement: %v", err)
+			}
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			comment := func(kind string) model.Event {
+				return model.Event{
+					IssueKey: new("PP-1"), Type: kind, Actor: alice,
+					Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000007361", Body: "The route reads this."}},
+				}
+			}
+			withdrawn := model.MessageWithdrawn.New(model.Event{IssueKey: new("PP-1")}, alice, model.MessageWithdrawnEventPayload{})
+			planned := []model.Event{
+				comment("comment.anchor_refreshed"), withdrawn,
+				comment("comment.created"),
+				withdrawn, comment("comment.anchor_refreshed"),
+			}
+
+			log := &statementLog{}
+			traced := storetest.TracedStore(t, database, log)
+			tx, err := traced.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin the write: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			since := log.mark()
+			var appended []model.Event
+			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+				return test.broker.OwnerAppends(batch).QueueRun(planned, func(event model.Event) { appended = append(appended, event) })
+			}); err != nil {
+				t.Fatalf("append the run: %v", err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit the run: %v", err)
+			}
+			if inserts := log.count(since, "insert into events ("); inserts != test.inserts {
+				t.Errorf("the %d events were written by %d inserts, want %d", len(planned), inserts, test.inserts)
+			}
+			if len(appended) != len(planned) {
+				t.Fatalf("%d callbacks for %d events", len(appended), len(planned))
+			}
+
+			for index, event := range appended {
+				if event.Type != planned[index].Type || event.Seq != index+1 {
+					t.Errorf("callback %d is %s at sequence %d, want %s at %d", index, event.Type, event.Seq, planned[index].Type, index+1)
+				}
+				var stated, sameTime, published, queued bool
+				if err := database.Pool.QueryRow(ctx, `
+					select s.id is not null, s.published_at is not distinct from e.published_at, e.published_at is not null,
+						exists (select from event_delivery_queue q where q.id = e.id)
+					from events e left join event_delivery_state s on s.id = e.id where e.id = $1
+				`, event.ID).Scan(&stated, &sameTime, &published, &queued); err != nil {
+					t.Fatalf("read the delivery state of event %d: %v", index, err)
+				}
+				if complete := event.Type == "message.withdrawn"; !stated || !sameTime || published != complete || queued == complete {
+					t.Errorf("event %d (%s) has delivery state %t with the event's publication time %t, is published %t and queued %t, want its state with that time, published %t and queued %t",
+						index, event.Type, stated, sameTime, published, queued, complete, !complete)
+				}
+				var want []staticIntent
+				if test.recorded && event.Type == "comment.created" {
+					want = []staticIntent{{kind: "session", addressee: routed, reason: "route", place: 1, personWords: true, atCommit: true, eventAt: event.CreatedAt}}
+				}
+				when := "for event " + strconv.Itoa(index) + " (" + event.Type + ")"
+				intents, marked := readStaticIntents(t, database.Pool, event.ID, when)
+				requireStaticIntents(t, when+",", intents, marked, want, test.recorded)
+			}
+		})
+	}
 }
 
 func TestAnEventOnAnIssueWhoseRouteDoesNotParseWarnsAtItsWrite(t *testing.T) {
