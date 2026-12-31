@@ -469,6 +469,7 @@ type PendingMessageDelivery struct {
 	frame         []byte
 	project       string
 	message       model.Message
+	anyPrivate    bool
 }
 
 func (s *Server) recordPendingMessageDelivery(

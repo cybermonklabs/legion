@@ -336,6 +336,7 @@ type relayAttemptState struct {
 	firstTried    *time.Time
 	replayBy      time.Time
 	connectedOnly bool
+	anyPrivate    bool
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {

@@ -321,7 +321,7 @@ var documentedCalls = map[string]documentedCall{
 			}
 			return errorOf(c.SubmitRunReportBody(ctx, callIssue, callUUID, "key", body))
 		},
-		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, "RUN_REPORT_"}),
+		refusals: slices.Concat(keyedRefusals, []string{dispatch.IssueNotFound, "RUN_REPORT_", "RUN_REPORT_CONFLICT"}),
 		routes:   []string{"PUT /api/v2/issues/{key}/runs/{run}/reports"},
 	},
 	"ApplyRunReport": {
@@ -344,6 +344,18 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer: map[string]any{"result": "checkout_mismatch"},
 		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+	},
+	"PostTaskLaunchNotice": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
+			return errorOf(c.PostTaskLaunchNotice(ctx, callLaunch, "session", callProof, "design-news:"+callUUID+":2", "The approved design changed."))
+		},
+		answer: map[string]any{
+			"message_id": callUUID, "issue": callIssue, "run": callLaunch.Attempt, "launch": callLaunch.Launch,
+			"task": callLaunch.Task, "session": "session", "team_run": callProof.TeamRun, "binding_id": callProof.BindingID,
+			"notice_key": "design-news:" + callUUID + ":2",
+		},
+		refusals: []string{dispatch.IssueNotFound, "RUN_REPORT_CONFLICT", "RUN_REPORT_NOT_FOUND"},
+		routes:   []string{"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/notices"},
 	},
 	"DeclareTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -492,7 +504,8 @@ const (
 
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
-		"INFRA-1253 reads it, and no Dispatch answers it yet": {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
+		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
+		"a tester's decision brings it, and no Dispatch answers it yet": {"TaskAttempt checks_not_passed tested_commit"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route scope_ended_at",
@@ -540,7 +553,8 @@ var fieldExceptions = map[exception]map[string][]string{
 			"WorkflowWait task_wait",
 			"WorkflowWaitRead acknowledged_event_id attempt deadline disposition task_key task_wait",
 		},
-		"one of the two answers of the route has it": {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
+		"only an answer at a past time leaves it out, and the daemon asks for none": {"ArtifactBlock id"},
+		"one of the two answers of the route has it":                                {"ProjectRankOrderAnswer|ProjectRankOrderUnread keys unread"},
 	},
 	nullReadsAsZero: {
 		"no close is refused with an empty code": {"IssueCloseRecord code"},
