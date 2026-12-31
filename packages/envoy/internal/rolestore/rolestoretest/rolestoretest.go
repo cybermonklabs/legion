@@ -88,7 +88,7 @@ func awaitWriters(t testing.TB, cluster *testnats.Cluster, config nats.StreamCon
 }
 
 // Provision makes every store that rolestore.Open wants, and the stream of the notices. The groups have no
-// record and the private projects no list yet: Serve and Private write them.
+// record, the private projects no list and the presences no writer yet: Serve, Private and WriterBack write them.
 func Provision(t testing.TB, cluster *testnats.Cluster, conn *nats.Conn) {
 	t.Helper()
 	for _, config := range Configs() {
@@ -182,6 +182,16 @@ func Serve(t testing.TB, conn *nats.Conn, small, rest roles.Group) {
 		}
 		Put(t, conn, bus.RoleGroupsBucket, key, value)
 	}
+}
+
+// WriterBack writes that the read service has written the presences for this long without a break.
+func WriterBack(t testing.TB, conn *nats.Conn, ago time.Duration) {
+	t.Helper()
+	value, err := native.EncodeReadServiceRecord(native.ReadServiceRecord{Since: time.Now().Add(-ago), Previous: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	Put(t, conn, native.PresenceBucket, native.ReadServiceKey, value)
 }
 
 // Private writes the whole list of the private projects with its marker, as Dispatch does: each value without

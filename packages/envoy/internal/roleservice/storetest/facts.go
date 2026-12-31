@@ -28,6 +28,7 @@ type World struct {
 	behind   time.Duration
 	presence map[roleservice.Process]rolelease.Presence
 	since    time.Time
+	away     bool
 	public   map[string]rolelease.Answer
 	notices  []Notice
 	pushes   []Notice
@@ -132,6 +133,13 @@ func (w *World) LosePresence() {
 	w.since, w.presence = w.time(), map[roleservice.Process]rolelease.Presence{}
 }
 
+// WriterAway says that the writer of the presences is away.
+func (w *World) WriterAway(away bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.away = away
+}
+
 // Private makes a project private, or one that nobody can judge now. Every other project is public.
 func (w *World) Private(project string, public rolelease.Answer) {
 	w.mu.Lock()
@@ -183,7 +191,7 @@ func (w presences) Read(_ context.Context, session, process string) (rolelease.P
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	answer := w.presence[roleservice.Process{Session: session, ID: process}]
-	answer.Read, answer.Since = true, w.since
+	answer.Read, answer.Since, answer.WriterAway = true, w.since, w.away
 	return answer, nil
 }
 

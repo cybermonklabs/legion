@@ -4,11 +4,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-const soft = native.RoleClaimModeSoft
+const (
+	liveWindow = 300 * time.Second
+	soft, hard = native.RoleClaimModeSoft, native.RoleClaimModeHard
+)
 
 func (a *agent) nobodyKnows(when string, other *agent) {
 	a.r.t.Helper()
@@ -25,11 +29,11 @@ func (a *agent) nobodyKnows(when string, other *agent) {
 	}
 }
 
-func (a *agent) losesTo(when string, other *agent) {
+func (a *agent) losesTo(when string, other *agent, mode string) {
 	a.r.t.Helper()
 	other.role = a.role
-	if got := other.claim(soft); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
-		a.r.t.Errorf("%s: a soft claim of %s hears %+v with %+v", when, a.role.Name, got, got.Holder)
+	if got := other.claim(mode); got.Result != native.RoleClaimResultHeld || got.HolderEpoch <= a.epoch {
+		a.r.t.Errorf("%s: a %s claim of %s hears %+v with %+v", when, mode, a.role.Name, got, got.Holder)
 	}
 }
 
@@ -58,6 +62,31 @@ func TestAHolderIsNotSilentBeforeItsFirstHeartbeat(t *testing.T) {
 		if got := r.send(r.daemon, a.role, "late", "late"); got.Reason != rolelease.SendHolderLapsed {
 			t.Errorf("121 s after the claim of %s a daemon's send hears %+v", a.by.identity, got)
 		}
-		a.losesTo("121 s after the claim", other)
+		a.losesTo("121 s after the claim", other, soft)
 	}
+}
+
+func TestNobodyIsGoneWhileTheReadServiceIsAway(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	old, planner := r.agent("ses_a").holds(), r.agent("ses_a")
+	planner.role.Name = "planner"
+	planner.holds()
+	unseen, other := r.agent("ses_unseen"), r.agent("ses_other")
+	unseen.role.Name = "author"
+	if got := unseen.claim(soft); got.Result != native.RoleClaimResultHeld {
+		t.Fatalf("a claim before the first heartbeat hears %+v", got)
+	}
+	r.clock.Pass(301 * time.Second)
+	rolestoretest.WriterBack(t, r.admin, 10*time.Second)
+	old.nobodyKnows("the writer is back for 10 s", other)
+	unseen.nobodyKnows("the writer is back for 10 s", other)
+	planner.losesTo("the writer is back for 10 s", other, hard)
+	other.role.Name = "free"
+	if got := other.claim(soft); got.Result != native.RoleClaimResultHeld {
+		t.Errorf("a claim of a role that nobody holds hears %+v", got)
+	}
+	rolestoretest.WriterBack(t, r.admin, liveWindow+time.Second)
+	old.losesTo("the writer is back for 301 s", other, soft)
+	unseen.losesTo("the writer is back for 301 s", other, soft)
 }
