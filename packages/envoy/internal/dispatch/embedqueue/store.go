@@ -20,11 +20,7 @@ func (d Deps) writeHeld(ctx context.Context, write func(pgx.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), coverageRollbackTimeout)
-		defer cancel()
-		_ = tx.Rollback(rollback)
-	}()
+	defer store.RollbackDetached(ctx, tx)
 	if err := duty.CheckHolder(ctx, tx, HoldName, d.Holder, false); err != nil {
 		return err
 	}

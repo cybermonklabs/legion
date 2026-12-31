@@ -21,7 +21,7 @@ func runDeliveryResumeOn(ctx context.Context, c clock.Clock, interval time.Durat
 	duty.RunLeasedOn(ctx, c, nil, leases, DeliveryResumeLease, interval, duty.TickAfterInterval, func(ctx context.Context) {
 		pass, stop := core.WithSweepCutoff(ctx, c, interval)
 		defer stop()
-		if err := core.SweepPassError(pass, settle(pass)); err != nil {
+		if err := settle(pass); err != nil {
 			slog.Warn("dispatch: delivery sweep failed", "error", err)
 		}
 	})

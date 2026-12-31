@@ -266,6 +266,10 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A broken first row ends the search for older rollouts at once, since only that row names the one before.
   The rows behind it are then not missed, but a rollout of the session's own threads that lost a recorded row still holds the mail.
   Only a file that is still at a path can confirm a row.
+  A row of any other file counts as absent: its message stays open, and the messages after it go on.
+  The session looks for that row until the file is back at a path, and the message is then settled without a second showing (`find` in `src/claude-record-delivery.ts`).
+  The pause between two looks for one message doubles from 250 ms to at most 30 seconds, and so does the pause of a copy that Envoy sends again (`retryPauseMs` in `packages/envoy-client/src/host/record-delivery.ts`).
+  A file at its path that cannot be read, or a folder that cannot be listed, is an outage of the records instead, and every message waits until it ends.
 
 - `src/codex/codex-whereabouts.ts` alone answers where a message stands now, from the records, a managed role's handoffs, the inbox, the notes of its hooks, Codex's queue and the rollouts.
   It reads the rollouts last, since a message moves from a waiting place to a row and never back.

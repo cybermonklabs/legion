@@ -239,24 +239,15 @@ func TestARouteAwaitingItsV2RouteCarriesDeprecationAndLinksV2(t *testing.T) {
 	t.Parallel()
 	deprecation := "@" + strconv.FormatInt(apiV1DeprecatedAt.Unix(), 10)
 	handler, _ := newTestRouter(t)
-	for _, request := range []struct {
-		method string
-		status int
-		code   string
-	}{
-		{http.MethodGet, http.StatusBadRequest, "INVALID_QUERY"},
-		{http.MethodPost, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED"},
-	} {
-		const path = "/api/v1/projects/CORE/results"
-		sent := httptest.NewRequest(request.method, "http://dispatch.test"+path, nil)
-		sent.Header.Set("X-Dispatch-User", "alice")
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, sent)
-		requireCodedRefusal(t, request.method+" "+path, response, request.status, request.code)
-		if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), []string{v2IndexLink}) {
-			t.Errorf("%s %s answered %d with Deprecation %q and Link %q; want %q and the Link to /api/v2",
-				request.method, path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation)
-		}
+	const path = "/api/v1/projects/CORE/spec-sources"
+	sent := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
+	sent.Header.Set("X-Dispatch-User", "alice")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, sent)
+	requireCodedRefusal(t, "GET "+path, response, http.StatusServiceUnavailable, "DATABASE_UNAVAILABLE")
+	if response.Header().Get("Deprecation") != deprecation || !slices.Equal(response.Header().Values("Link"), []string{v2IndexLink}) {
+		t.Errorf("GET %s answered %d with Deprecation %q and Link %q; want %q and the Link to /api/v2",
+			path, response.Code, response.Header().Get("Deprecation"), response.Header().Values("Link"), deprecation)
 	}
 }
 
