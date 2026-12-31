@@ -971,7 +971,7 @@ func (s *SessionConsumers) Info(ctx context.Context, sessionID string) (*jetstre
 	if err != nil {
 		return nil, err
 	}
-	return s.info(ctx, name)
+	return s.standing(ctx, name)
 }
 
 func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
@@ -1042,7 +1042,10 @@ func (s *SessionConsumers) eachListedConsumer(ctx context.Context, each func(*je
 // sequence (ackFloor plus one) is not past the sequence after the stream's last. It then returns
 // the start RestartAtFloor's keep returns (the sequence after the floor, that floor as the
 // start's AckFloor, the stream's identity, gap and last sequence, from a stream read shared as
-// streamState shares it, and info as the prior consumer) and true, with no API call of its own.
+// streamState shares it, and info as the prior consumer) and true, with no consumer API call of its
+// own. Where a planned renewal of its connection's login (natscred.Renewals) shut the cutover
+// marker's gate, it first reads the marker once, and only on a connection that is up: the
+// session-consumer connection answers a loss at once, as does a call under WithLockHeld.
 // Otherwise it returns false and the caller restarts the consumer (RestartAtFloor), which creates
 // it again where the stream lost messages that it was past. It also returns false while the session
 // has an old end to settle (judgeEnd).
@@ -1061,7 +1064,7 @@ func (s *SessionConsumers) KeepListed(ctx context.Context, sessionID string, sub
 	if s.fresh != nil {
 		return s.freshKeepListed(ctx, sessionID, subjects, info)
 	}
-	if err := s.client.MarkerUnread(); err != nil {
+	if err := s.client.markerUnreadAfterRenewal(ctx); err != nil {
 		return SessionConsumerStart{}, false, err
 	}
 	name, filters, err := sessionConsumerTarget(sessionID, subjects)
@@ -1580,11 +1583,7 @@ func (s *SessionConsumers) createUnlessFaulted(ctx context.Context, name string,
 			return nil, err
 		}
 	}
-	info, err := s.upsert(ctx, name, config, "create")
-	if err == nil {
-		s.setFilterUnanswered(name, unansweredFilter{})
-	}
-	return info, err
+	return s.upsert(ctx, name, config, "create")
 }
 
 func (c *SessionConsumerCreate) send(ctx context.Context) (SessionConsumerStart, error) {
@@ -1669,6 +1668,14 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 }
 
 func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	info, err := s.standing(ctx, name)
+	if errors.Is(err, ErrSessionConsumerNotFound) {
+		s.setFilterUnanswered(name, unansweredFilter{})
+	}
+	return info, err
+}
+
+func (s *SessionConsumers) standing(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
 	s.pendingMu.Lock()
 	fault := s.infoFault
 	s.pendingMu.Unlock()
@@ -1683,7 +1690,6 @@ func (s *SessionConsumers) info(ctx context.Context, name string) (*jetstream.Co
 		return info, err
 	}
 	if refused.ErrorCode == jetstream.JSErrCodeConsumerNotFound {
-		s.setFilterUnanswered(name, unansweredFilter{})
 		return nil, fmt.Errorf("%w: %s", ErrSessionConsumerNotFound, name)
 	}
 	return nil, fmt.Errorf("bus: read session consumer %s: %w", name, refused)

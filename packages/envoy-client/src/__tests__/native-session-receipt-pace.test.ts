@@ -6,12 +6,14 @@ import {
   currentReceipt,
   gap,
   giveGap,
+  known,
   messages,
   page,
   Rig,
   reconnect,
   session,
 } from "../../test/native/session-bench";
+import { heartbeatFence } from "../native/session";
 
 const copies = [copy(1), copy(2), copy(3), copy(4)];
 const started = (): Rig => new Rig().start().answer("mail", page(copies));
@@ -137,6 +139,32 @@ describe("HB12: a place that no receipt has named yet goes at once, and one that
     say(rig, 0);
     expectAfter(rig, 20_000, 4, 1);
   });
+
+  for (const isOut of [false, true])
+    test(`a gap that a page names again ${isOut ? "while its receipt is out" : "after its receipt"} waits for the end of such a pause, and a new gap beside it does not`, () => {
+      const rig = new Rig().start().answer("mail", page([copy(1)], 1n, { gaps: [gap()] }));
+      const show = (seq: number, ...gaps: ReturnType<typeof gap>[]): void => {
+        const mail = known(BigInt(seq));
+        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+        rig.answer("mail", page([copy(seq)], BigInt(seq), { gaps }));
+      };
+      say(finish(rig, 1), 0);
+      giveGap(rig, "handled");
+      expect([sent(rig), currentReceipt(rig).gaps]).toEqual([2, [gapIdOf(gap())]]);
+      if (isOut) show(2, gap());
+      say(rig, 0);
+      if (!isOut) show(2, gap());
+      expect(sent(rig)).toBe(2);
+      show(3, gap(), gap(20));
+      expect(sent(rig)).toBe(2);
+      giveGap(rig, "handled");
+      expect(sent(rig)).toBe(3);
+      expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap()), gapIdOf(gap(20))]);
+      say(rig, 0);
+      show(4, gap());
+      expectAfter(rig, 20_000, 4, 1);
+      expect(currentReceipt(rig).gaps).toEqual([gapIdOf(gap())]);
+    });
 
   test("a receipt without an answer holds the newer place back, also after an answer that cannot be read", () => {
     const silent = finish(started(), 1);
