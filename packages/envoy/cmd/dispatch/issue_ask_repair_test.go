@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -87,7 +87,7 @@ func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(loop, core.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry, 0)
+		usecases.RunIssueAskRepair(loop, core.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry, 0)
 	}()
 	testwait.Eventually(t, "the first repair's summary", func() bool {
 		return strings.Contains(logs.String(), "repaired the asks of closed and reopened issues")

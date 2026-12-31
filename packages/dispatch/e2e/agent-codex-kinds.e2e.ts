@@ -737,7 +737,7 @@ test("a notice is one quiet line that opens to its words, a compaction is a divi
     {
       earlier: null,
       frames: [
-        event(1, "e:notice", "notice", "Codex hook:", noticeWords),
+        event(1, "e:notice", "notice", "Codex hook prompt:", noticeWords),
         event(2, "e:cut", "compaction", "Codex compaction:", summary),
         event(3, "e:bare", "compaction", "Codex compaction:"),
         event(4, "e:card", undefined, "Codex agent message from explorer:", "Words of an agent."),
@@ -757,7 +757,7 @@ test("a notice is one quiet line that opens to its words, a compaction is a divi
       view.locator(`[data-testid="agent-message-event"][data-message-id="${eventId}"]`);
 
     const notice = row("e:notice");
-    const line = notice.getByRole("button", { name: "Codex hook: The hook ran." });
+    const line = notice.getByRole("button", { name: "Codex hook prompt: The hook ran." });
     await expect(line).toHaveAttribute("aria-expanded", "false");
     await expect(notice.getByTestId("agent-event-body")).toBeHidden();
     await expect(notice.locator('[hidden="until-found"]')).toContainText("Its second line.");
@@ -784,6 +784,85 @@ test("a notice is one quiet line that opens to its words, a compaction is a divi
     await expect(card.getByTestId("agent-event-body")).toHaveText("Words of an agent.");
     await expect(card.getByRole("button")).toHaveCount(0);
     expect(await card.getAttribute("data-event-kind")).toBeNull();
+  } finally {
+    await context.close();
+  }
+});
+
+test("a failed reply shows the notice line with its runtime's words after its own words, a press opens them whole, and a later reply stands after it", async ({
+  browser,
+}) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([
+    {
+      capabilities: [...DELIVERY_CAPABILITIES],
+      dir: "/workspaces/omp",
+      last_seen: Date.now() - 5_000,
+      machine_id: "omp-host",
+      roles: [],
+      session_id: id,
+      title: "Oh My Pi",
+    },
+  ]);
+  const reply = (seq: number, text: string, failure?: AgentStreamMessage["failure"]) =>
+    ({
+      kind: "message",
+      message: {
+        at: 1_000 + seq * 100,
+        id: `a${seq}`,
+        parts: [{ text, type: "text" as const }],
+        role: "assistant",
+        streaming: false,
+        ...(failure === undefined ? {} : { failure }),
+      },
+      seq,
+      v: 1,
+    }) satisfies AgentStreamFrame;
+  const words = "429 Too Many Requests\nRetry after 30 seconds.";
+  await publishAgentStreamFrame(
+    id,
+    {
+      earlier: null,
+      frames: [
+        reply(1, "Reading the relay.", { title: "Oh My Pi reply failed", words }),
+        reply(2, "Read it."),
+      ],
+      session_id: id,
+      v: 1,
+    },
+    "replay"
+  );
+
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/agents/${id}/live`);
+    const view = frontLiveView(page);
+    const row = (messageId: string) =>
+      view.locator(`[data-testid="agent-message-assistant"][data-message-id="${messageId}"]`);
+
+    const failed = row("a1");
+    const notice = failed.getByTestId("agent-reply-failure");
+    const line = notice.getByRole("button", {
+      name: "Oh My Pi reply failed: 429 Too Many Requests",
+    });
+    await expect(line).toHaveAttribute("aria-expanded", "false");
+    await expect(notice.getByTestId("agent-event-body")).toBeHidden();
+    const said = await failed.getByText("Reading the relay.").boundingBox();
+    const shown = await notice.boundingBox();
+    if (said === null || shown === null) throw new Error("the failed reply is not laid out");
+    expect(shown.y, "the notice follows the reply's words").toBeGreaterThan(said.y);
+    expect(shown.height, "a notice is one line").toBeLessThan(48);
+    await line.click();
+    await expect(line).toHaveAttribute("aria-expanded", "true");
+    await expect(notice.getByTestId("agent-event-body")).toContainText("Retry after 30 seconds.");
+
+    const later = row("a2");
+    await expect(later.getByTestId("agent-reply-failure")).toHaveCount(0);
+    const after = await later.boundingBox();
+    const opened = await notice.boundingBox();
+    if (after === null || opened === null) throw new Error("the later reply is not laid out");
+    expect(after.y, "the later reply stands after the notice").toBeGreaterThan(opened.y);
   } finally {
     await context.close();
   }
