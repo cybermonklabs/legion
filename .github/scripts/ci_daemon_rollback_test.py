@@ -299,6 +299,91 @@ class WaitTest(InRepository):
                 self.assertIn(f"head_sha={'h' * 40}", calls[0])
 
 
+class MovedRunnerRemedyTest(InRepository):
+    """The refusal of a moved runner says to name its new file in MIGRATION_RUNNER. The plan job runs the
+    merge's copy of the script and ci's wait the base's, so a pull request that does so must pass both."""
+
+    env, fake = WaitTest.env, WaitTest.fake
+
+    COPY = ".github/scripts/ci-daemon-rollback.py"
+    OLD, NEW = "packages/daemon/internal/store/store.go", "packages/daemon/internal/store/migrate.go"
+
+    def setUp(self):
+        super().setUp()
+        self.base = self.repo.commit({self.COPY: SCRIPT.read_text(),
+                                      self.OLD: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n"})
+
+    def move(self, list_follows):
+        files = {self.OLD: "package store\n\nfunc (s *Store) Close() {}\n",
+                 self.NEW: "package store\n\nfunc (s *Store) Migrate(ctx context.Context) error {}\n"}
+        if list_follows:
+            files[self.COPY] = SCRIPT.read_text().replace(f'"{self.OLD}": ("Store.Migrate"', f'"{self.NEW}": ("Store.Migrate"')
+            self.assertNotEqual(SCRIPT.read_text(), files[self.COPY], "the remedy did not change the list")
+        return self.repo.commit(files)
+
+    def merge_copy(self, merge):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        source = Path(scratch.name, "merge_copy.py")
+        source.write_text(self.repo.git("show", f"{merge}:{self.COPY}") + "\n")
+        loaded = importlib.util.spec_from_file_location("merge_copy", source)
+        module = importlib.util.module_from_spec(loaded)
+        loaded.loader.exec_module(module)
+        return module
+
+    def wait(self, merge, conclusions, slept):
+        title = f"Daemon rollback for #5 at {self.env(merge)['PR_HEAD']}"
+        failed = "failure" if "failure" in conclusions.values() else "success"
+        call, calls = self.fake([
+            {"workflow_runs": [dict(run(conclusion=failed), display_title=title)]},
+            {"jobs": jobs(**conclusions)},
+            dict(run(conclusion=failed), display_title=title),
+        ])
+        return rollback.run_wait(self.env(merge), call=call, sleep=slept.append)
+
+    def test_the_plan_job_passes_the_remedy_and_refuses_the_move_alone(self):
+        remedied = self.move(list_follows=True)
+        self.assertEqual((True, True), self.merge_copy(remedied).plan(self.base, remedied)[:2])
+        self.repo.git("reset", "-q", "--hard", self.base)
+        moved = self.move(list_follows=False)
+        with self.assertRaisesRegex(SystemExit, "no longer defines Store.Migrate: name the file that does in MIGRATION_RUNNER"):
+            self.merge_copy(moved).plan(self.base, moved)
+
+    def test_the_base_waiter_takes_the_run_result_for_the_remedy(self):
+        remedied = self.move(list_follows=True)
+        all_jobs = {rollback.PLAN_JOB: "success", rollback.STATIC_JOB: "success", rollback.REPLAY_JOB: "success",
+                    rollback.TEMPLATE_JOB: "success"}
+        for job, conclusion, want in ((None, None, 0), (rollback.TEMPLATE_JOB, "failure", 1),
+                                      (rollback.TEMPLATE_JOB, "skipped", 1), (rollback.PLAN_JOB, "failure", 1)):
+            with self.subTest(job=job, conclusion=conclusion):
+                slept = []
+                conclusions = all_jobs if job is None else dict(all_jobs, **{job: conclusion})
+                self.assertEqual(want, self.wait(remedied, conclusions, slept))
+                self.assertEqual([], slept)
+
+    def test_the_base_waiter_needs_the_plan_job_for_the_move_alone(self):
+        # The merge's copy is the base's, so the plan job refuses the move: the wait fails on its result.
+        moved = self.move(list_follows=False)
+        migrations, templates, reasons = rollback.plan(self.base, moved, moved_runner_fails=False)
+        self.assertEqual((False, True), (migrations, templates))
+        self.assertIn(f"{self.OLD} no longer defines Store.Migrate", "\n".join(reasons))
+        slept = []
+        self.assertEqual(1, self.wait(moved, {rollback.PLAN_JOB: "failure", rollback.TEMPLATE_JOB: "skipped"}, slept))
+        self.assertEqual([], slept)
+
+    def test_the_base_waiter_fails_without_a_run_for_the_remedy(self):
+        remedied = self.move(list_follows=True)
+        replies = iter([{"workflow_runs": []}] * (rollback.START_SECONDS // rollback.POLL_SECONDS + 2))
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        self.assertEqual(1, rollback.run_wait(self.env(remedied), call=lambda _: next(replies), sleep=sleep,
+                                              clock=lambda: now[0]))
+
+
+
 class WaitAPITest(unittest.TestCase):
     def setUp(self):
         selector = patch.object(rollback, "plan", return_value=(False, True, ["test-database template setup changes"]))

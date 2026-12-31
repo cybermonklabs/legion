@@ -46,7 +46,7 @@ ALIASED_TEMPLATE_IMPORT = re.compile(
 # The code that applies migrations to a test template: the template's own migration
 # (Store.Migrate) and the replay's --apply-migrations (pg.Open, Pool.Migrate). The checker and
 # testpg are matched above. A helper reached from these files through another file is not. A
-# change that moves a definition out of its file fails the plan until this list follows it.
+# change that moves a definition out of its file fails the plan job until this list follows it.
 MIGRATION_RUNNER = {
     "packages/daemon/internal/store/store.go": ("Store.Migrate", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Store\s*\)\s*Migrate\s*\("),
     "packages/daemon/internal/platform/pg/migrate.go": ("Pool.Migrate", rb"\bfunc\s*\(\s*(?:\w+\s+)?\*?\s*Pool\s*\)\s*Migrate\s*\("),
@@ -137,8 +137,13 @@ def uses_template(source):
     return False
 
 
-def plan(base, merge):
-    """Return (migrations, templates, reasons): which checks the merge needs, and why."""
+def plan(base, merge, moved_runner_fails=True):
+    """Return (migrations, templates, reasons): which checks the merge needs, and why.
+
+    A file in MIGRATION_RUNNER that no longer defines its runner fails the plan job, which runs the
+    merge's copy of this script. ci's wait runs the base's copy, whose list a pull request cannot
+    change: there (moved_runner_fails=False) such a file needs the template replay, and the plan
+    job's result, from the merge's list, decides."""
     paths = changed_paths(base, merge)
     reasons = []
     check = [path for path in paths if path.startswith(CHECK)]
@@ -151,10 +156,12 @@ def plan(base, merge):
         # from GitHub. A diff that counts lines fetches the files of both commits in one request first.
         git("--literal-pathspecs", "diff", "--numstat", "--no-renames", "--no-textconv", base, merge, "--", *sources)
     at_merge, at_base = blobs(merge, sources), blobs(base, sources)
-    for path in templates:
-        if path in MIGRATION_RUNNER and not re.search(MIGRATION_RUNNER[path][1], at_merge.get(path, b"")):
-            sys.exit(f"{path} no longer defines {MIGRATION_RUNNER[path][0]}: name the file that does in "
-                     "MIGRATION_RUNNER in .github/scripts/ci-daemon-rollback.py.")
+    moved = [path for path in templates
+             if path in MIGRATION_RUNNER and not re.search(MIGRATION_RUNNER[path][1], at_merge.get(path, b""))]
+    if moved and moved_runner_fails:
+        path = moved[0]
+        sys.exit(f"{path} no longer defines {MIGRATION_RUNNER[path][0]}: name the file that does in "
+                 "MIGRATION_RUNNER in .github/scripts/ci-daemon-rollback.py.")
     for path in sources:
         if uses_template(at_merge.get(path, b"")) or uses_template(at_base.get(path, b"")):
             templates.append(path)
@@ -164,6 +171,9 @@ def plan(base, merge):
         reasons.append("daemon migrations change: " + ", ".join(migrations))
     if templates:
         reasons.append("test-database template setup changes: " + ", ".join(templates))
+    for path in moved:
+        reasons.append(f"{path} no longer defines {MIGRATION_RUNNER[path][0]} in the base's list of the files "
+                       f"that migrate a test template; the {PLAN_JOB!r} job checks the merge's list")
     return bool(check or migrations), bool(check or templates), reasons
 
 
@@ -302,7 +312,7 @@ def judge(run, jobs, needed):
 
 
 def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
-    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"])
+    migrations, templates, reasons = plan(env["LEGION_BASE_SHA"], env["TESTED_SHA"], moved_runner_fails=False)
     if not reasons:
         print("The daemon rollback check does not apply: the merge changes no daemon migration, "
               "test-database template setup or rollback check.")
@@ -337,7 +347,9 @@ def run_wait(env=os.environ, call=None, sleep=time.sleep, clock=time.monotonic):
                         for problem in problems:
                             print(f"::error::{problem}")
                         if problems:
-                            print("Fix the refusal, or re-run the failed jobs of that run and then this job.")
+                            print("Fix the refusal and push: a push plans the merge again. A job that failed for a "
+                                  "cause outside the merge can be re-run, then this job; a skipped job runs only "
+                                  "after a push.")
                             return 1
                         print(f"{run['html_url']} passed: {', '.join(needed)}")
                         return 0
