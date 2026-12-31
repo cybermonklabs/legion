@@ -667,7 +667,6 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         if (isWithdrawn() || token === undefined) return WITHDRAWN
         const note = { token, door: "note" } as const
         const { saved, ended } = await options.attribute({ ...note, phase: "before-write" })
-        if (!saved && name.token !== token) continue
         if (!saved) return ended === true ? ENDED : UNSAVED
         if (ahead !== appending) continue
         return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))

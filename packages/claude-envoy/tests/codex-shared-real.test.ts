@@ -2163,8 +2163,10 @@ async function togetherThreads(home: Home) {
   return { a, b, appServer, threadServers }
 }
 
+let plays = 0
 function heldUnknown(listedAtExit: boolean): Unknown[] {
-  if (!held || listedAtExit) return []
+  plays += 1
+  if (!held || (listedAtExit && plays > 1)) return []
   return [
     {
       marker: "CODEX_SHARED_HELD_UNKNOWN",

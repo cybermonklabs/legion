@@ -937,6 +937,36 @@ test.each([{ saved: false }, { saved: false, ended: true }] as const)(
   },
 )
 
+test.each([{ saved: false }, { saved: false, ended: true }] as const)(
+  "control: without the repair, a message that a new server sends while the old one's write is still asked for waits for the turn's end or is forgotten, where that question ends with %j",
+  async (old) => {
+    const asked = Promise.withResolvers<typeof old>()
+    const { appends, frame, pass, refuseRow, submits, writer } = rig(
+      MOD_TURN_PROMPT_CLAUDE_VERSION,
+      async ({ token }) => (token === "from the new server" ? { saved: true } : asked.promise),
+    )
+    const words = "Ship it."
+    writer.turnStarted("turn")
+    writer.stepRequested()
+    void frame("evt-1", "m1", words, "from the old server")
+    await settled()
+    refuseRow(words)
+    submits[0]?.answer({ text: words })
+    await pass()
+
+    const again = await frame("evt-1", "m1", words, "from the new server")
+    expect(again).toEqual({ as: "prompt", waits: true })
+    expect(appends).toEqual([])
+    asked.resolve(old)
+    await settled()
+    expect(appends).toEqual([])
+    await writer.turnEnded("turn", "answer")
+    writer.pointAtTurnEnd("turn")
+    await settled()
+    expect(appends).toEqual("ended" in old ? [] : [personRow(words)])
+  },
+)
+
 test.each(["drops the prompt", "starts no turn with it"] as const)(
   "a message whose record could not be saved starts a turn when it comes again to an idle session, where Claude Code %s",
   async (says) => {
