@@ -164,6 +164,9 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 	link := a.linker()
 	for try := range 2 {
 		if !a.spare(0) {
+			if try == 0 {
+				opening = noCallLeft
+			}
 			break
 		}
 		stream := &streamer{ctx: ctx, run: a.run, link: link}

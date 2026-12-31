@@ -12,6 +12,8 @@ import (
 
 var errNoCall = errors.New("question: the run keeps its last model calls for writing the answer")
 
+const noCallLeft = "The level of this answer allows no more model calls, so Dispatch wrote no answer"
+
 const (
 	doLook      = "judge what the question asks for"
 	doChoose    = "choose which of Dispatch's records to read for the question"

@@ -111,3 +111,25 @@ func TestAFastQuestionWritesItsAnswerWithinItsCalls(t *testing.T) {
 		})
 	}
 }
+
+func TestAQuestionKeepsItsLastCallForTheWriterAndWithNoneSaysSo(t *testing.T) {
+	const written = "[FERRY-7](1) is about the winter timetable."
+	last := ferryRun(written)
+	last.yes, last.limit, last.calls = map[string]bool{aspectRecords: true}, fastCalls, fastCalls-1
+	outcome, err := Answer(t.Context(), last, Request{Words: "what is FERRY-7 about", Issue: "FERRY-7", Level: levelFast, Now: noon})
+	if err != nil || len(last.decided) != 0 || len(last.inputs) != 1 || !strings.Contains(outcome.Answer, "winter timetable") {
+		t.Fatalf("with one call left the answer is %q after %d decisions and %d drafts (%v), want the call kept for the writer", outcome.Answer, len(last.decided), len(last.inputs), err)
+	}
+	none := ferryRun(written)
+	none.yes, none.limit, none.calls = map[string]bool{aspectRecords: true}, fastCalls, fastCalls
+	outcome, err = Answer(t.Context(), none, Request{Words: "what is FERRY-7 about", Issue: "FERRY-7", Level: levelFast, Now: noon})
+	if err != nil {
+		t.Fatalf("with no call left the answer ended with %v, want one written without the model", err)
+	}
+	if len(none.inputs) != 0 || none.calls != fastCalls {
+		t.Fatalf("with no call left the answer made %d calls and %d drafts, want none", none.calls-fastCalls, len(none.inputs))
+	}
+	if !strings.HasPrefix(outcome.Answer, noCallLeft) || strings.Contains(outcome.Answer, NoAnswer) || !strings.Contains(outcome.Answer, "FERRY-7") {
+		t.Errorf("with no call left the answer is %q, want it to say the level allows no more calls and name the closest item", outcome.Answer)
+	}
+}
