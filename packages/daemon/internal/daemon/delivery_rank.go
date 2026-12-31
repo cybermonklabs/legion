@@ -211,7 +211,7 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *
 
 func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact intake.Fact) {
 	for failures := 1; ctx.Err() == nil; failures++ {
-		if _, err := w.applyAdmissionFact(ctx, "delivery-rank", id, fact); err != nil {
+		if _, err := w.applyRankPass(ctx, id, fact); err != nil {
 			w.log.Warn("apply delivery rank", "event_id", id, "error", err)
 			if backoff.Sleep(ctx, backoff.Wait(rankRetryBase, failures)) != nil {
 				return
@@ -220,4 +220,12 @@ func (w *workflowRuntime) applyRankFact(ctx context.Context, id string, fact int
 			return
 		}
 	}
+}
+
+func (w *workflowRuntime) applyRankPass(ctx context.Context, id string, fact intake.Fact) (intake.Result, error) {
+	ctx, err := w.readOwedTaskAdmission(ctx)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	return w.applyAdmissionFact(ctx, "delivery-rank", id, fact)
 }
