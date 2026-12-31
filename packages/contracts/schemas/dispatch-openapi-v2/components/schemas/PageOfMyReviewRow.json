@@ -1,12 +1,7 @@
 {
+  "additionalProperties": false,
   "properties": {
-    "limit": {
-      "type": "integer"
-    },
-    "offset": {
-      "type": "integer"
-    },
-    "rows": {
+    "items": {
       "items": {
         "$ref": "#/components/schemas/MyReviewRow"
       },
@@ -15,12 +10,18 @@
         "null"
       ]
     },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
     "total": {
       "type": "integer"
     }
   },
   "required": [
-    "rows",
+    "items",
     "total",
     "limit",
     "offset"

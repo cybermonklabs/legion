@@ -1,4 +1,5 @@
 {
+  "additionalProperties": false,
   "properties": {
     "actor": {
       "$ref": "#/components/schemas/Actor"
