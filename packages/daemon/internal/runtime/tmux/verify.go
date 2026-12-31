@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-var noServerStderr = regexp.MustCompile(`no server running|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
+var noServerStderr = regexp.MustCompile(`no server running|no current target|server exited unexpectedly|error connecting to .*\(No such file or directory\)`)
 
 var paneGoneStderr = regexp.MustCompile(`can't find pane|` + noServerStderr.String())
 
