@@ -83,7 +83,6 @@ func startServer(ctx context.Context, database *store.Store) (searchcorpus.API, 
 		GitHubTokenKeys:     keys,
 		Embedder:            searchcorpus.Embedder{},
 		QuestionMapETagKeys: keys.Derive(api.QuestionMapETagKeyInfo),
-		AgentPublisher:      api.NewAgentPublishRecorder(),
 		Logger:              logger,
 	})
 	if err != nil {
