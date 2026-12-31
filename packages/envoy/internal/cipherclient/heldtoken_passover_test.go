@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
+// Not parallel: the credential uses the shared HTTP client transport.
 func TestHeldTokenRemembersEndedEnrollment(t *testing.T) {
-	t.Parallel()
 	rig := newSignInRig(t, nil)
 	record := rig.signIn(t, sessionTradePerson)
 	record.EnrollmentID = "first-fixture-enrollment"
@@ -37,7 +37,10 @@ func TestHeldTokenRemembersEndedEnrollment(t *testing.T) {
 	env[KeyDirVar] = t.TempDir()
 	writeRoleKey(t, env[KeyDirVar], testKey(t))
 	const origin = "https://example.test"
-	credential := credentialFixture(t, SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
+	credential, err := NewSessionCredential(SessionCredentialConfig{Origin: origin, Session: sessionTradeName, Getenv: getenvOf(env)})
+	if err != nil {
+		t.Fatal("construct session credential")
+	}
 	var sent []string
 	transport := credential.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		sent = append(sent, r.Header.Get("Authorization"))
