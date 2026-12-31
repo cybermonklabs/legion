@@ -249,7 +249,7 @@ type Deps struct {
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
 	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
 	// event stream relay's waits run on the relay's own clock
-	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
+	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on
 	// the wall clock.

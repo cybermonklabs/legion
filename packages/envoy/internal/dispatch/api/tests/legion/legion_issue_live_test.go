@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events/relaytest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -164,7 +165,7 @@ func TestAnIssuesLegionLiveView(t *testing.T) {
 
 func legionLiveViewRows(t *testing.T) {
 	var blind atomic.Bool
-	var dials apitest.ListenerDials
+	var dials relaytest.ListenerDials
 	handlerA, databaseA, depsA := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	rig := testserver.HubOn(t, handlerA, databaseA, depsA, testserver.NewStillHubClock(), func(hub *core.DeliveryHubForTest) {
 		dial := (*core.DeliveryHubDialForTest(hub))
