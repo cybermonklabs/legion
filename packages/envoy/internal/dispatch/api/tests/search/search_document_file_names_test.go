@@ -93,7 +93,19 @@ func searchHitsNamedOf(body displaymodel.SearchResponse) string {
 // (dispatch://INFRA-7302/comment/964ddb2e-4074-4b08-a244-44926fa9639c).
 func TestADocumentIsFoundByItsFileName(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	aDocumentIsFoundByItsFileName(t, kindLists)
+}
+
+// TestADocumentIsFoundByItsFileNameOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestADocumentIsFoundByItsFileNameOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aDocumentIsFoundByItsFileName(t, oneList)
+}
+
+func aDocumentIsFoundByItsFileName(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RFILE"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Quarter plans", "The plan for the quarter.").Key
 	other := apitest.CreateSearchIssue(t, handler, project, "Index upkeep", "Weekly upkeep of the index.")
@@ -504,7 +516,19 @@ func TestAQuotedPhraseMeetsADocumentsNameInItsOwnOrder(t *testing.T) {
 // where the quotes hold only the name's first word, as `"Plan" (v2).md`.
 func TestAQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	aQuotedFileNameThatTheParserSplitsFindsItsDocument(t, kindLists)
+}
+
+// TestAQuotedFileNameThatTheParserSplitsFindsItsDocumentOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestAQuotedFileNameThatTheParserSplitsFindsItsDocumentOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aQuotedFileNameThatTheParserSplitsFindsItsDocument(t, oneList)
+}
+
+func aQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RSPLIT"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Desk work", "The plan for the desk.").Key
 	names := []string{"résumé.md", "final!.md", "Plan (v2).md", "Copy (1).md"}
@@ -534,7 +558,19 @@ func TestAQuotedFileNameThatTheParserSplitsFindsItsDocument(t *testing.T) {
 // Control: the scan with its condition taken out lists by name documents whose names hold `draft`.
 func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t, kindLists)
+}
+
+// TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNamesOnTheOneKeywordList asks the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNamesOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t, oneList)
+}
+
+func theRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _ := testserver.NewTestServer(t, serverOnLists(lists))
 	const project = "RBOUND"
 	home := apitest.CreateInteractionIssue(t, handler, project, "Tide work", "The plan for the tides.").Key
 	kept := testserver.CreateIssueDocument(t, handler, home, "tidal-chart.md", "# Chart\n\nThe soundings.\n").ID
@@ -545,7 +581,7 @@ func TestTheRankedDocumentTitleScanTestsItsConditionOnItsBestNames(t *testing.T)
 	apitest.DrainSearchItems(t, ctx, database)
 	documents, _ := search.ParseSearchKindsForTest([]string{"document"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "tidal chart -draft", Kinds: documents, Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	read, path := testserver.Bm25ReadOf(t, database, parameters)
 	titles := func(read string) []string {
 		answer := bm25ReadAnswerOf(t, ctx, database, read, path, parameters)
