@@ -359,7 +359,7 @@ async function tabTo(page: Page, name: string): Promise<number> {
   return -1;
 }
 
-async /** Waits until `ms` after the head first drew version 5, by the page's clock. */
+/** Waits until `ms` after the head first drew version 5, by the page's clock. */
 async function waitDrawnPlus(page: Page, ms: number, notes: string[]): Promise<void> {
   const left = await page.evaluate((after) => {
     const at = window.__wr?.drawn.head["5"];
