@@ -1151,16 +1151,15 @@ func (r *Runtime) roleOperatorEnv(l launch) []corev1.EnvVar {
 		spec.Variants = l.codexArms.carried
 	} else {
 		overlays, carried := l.overlays(r)
-		told := strings.Join(overlays, ":")
 		env = composeEntry(env, settingsOverlays, func(operator string) string {
-			switch {
-			case l.kept != nil, operator == "":
-				return told
-			case told == "":
-				return operator
-			default:
-				return operator + ":" + told
+			told := overlays
+			if l.kept == nil && operator != "" {
+				told = slices.Concat([]string{operator}, overlays)
 			}
+			if l.runsOMP() {
+				return runtime.SettingsOverlaysValue(told)
+			}
+			return strings.Join(told, ":")
 		})
 		spec.Variants = carried
 	}
