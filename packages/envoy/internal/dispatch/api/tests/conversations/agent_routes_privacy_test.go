@@ -533,7 +533,7 @@ func TestARepeatToAnAgentThatTurnedPrivateAnswersAsForOneNobodyKnows(t *testing.
 	}
 	send := func(q request) *httptest.ResponseRecorder {
 		t.Helper()
-		return f.post(t, fmt.Sprintf(q.path, q.agent), apitest.SightOutsider, keyFor(q.name, q.agent), q.body)
+		return f.post(t, fmt.Sprintf(q.path, q.agent), apitest.SightOutsider, keyFor(strings.ReplaceAll(q.name, " ", "."), q.agent), q.body)
 	}
 	requests := []request{
 		{"a stop on v1", publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
