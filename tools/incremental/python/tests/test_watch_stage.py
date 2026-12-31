@@ -1737,23 +1737,20 @@ def test_the_script_of_a_program_counts_for_its_own_stage_alone(root: pathlib.Pa
     assert in_a_new_process(program, root).splitlines() == ['[["tool.sh"], []]', "[[], []]"]
 
 
-def test_a_module_kept_as_missing_counts_for_a_later_stage_that_has_who_kept_it(
-    root: pathlib.Path,
-) -> None:
+def test_a_module_kept_as_missing_counts_for_each_later_stage(root: pathlib.Path) -> None:
     (root / "helpers.py").write_text(TRIES)
     program = """
         import json, os
         import incremental_watch as watch
         watch.install(own=[])
         def uses(): import helpers
-        def uses_none(): import json
-        for work in (uses, uses_none, uses, lambda: None):
+        for work in (uses, uses, lambda: None):
             watch.begin(os.getcwd(), "/tmp")
             work()
             print(json.dumps("plugin.py" in watch.finish_stage()["links"]))
     """
     has = [json.loads(line) for line in in_a_new_process(program, root).splitlines()]
-    assert has == [True, False, True, False]
+    assert has == [True, True, True]
 
 
 def test_what_a_stage_removes_is_as_it_left_it(root: pathlib.Path, stage: Finish) -> None:
@@ -2659,21 +2656,13 @@ def test_a_right_that_it_does_not_have_is_not_that_nothing_is_there(
     assert (record["links"], record["got"]) == (["it"], {})
 
 
-LISTS_ITS_OWN: dict[str, tuple[Callable[[], object], list[str]]] = {
-    "all are its own": (lambda: os.listdir("made"), []),
-    "a walk": (lambda: list(os.walk("made")), []),
-    "it stops at the first": (lambda: next(os.scandir("made")), []),
-    "one of another": (lambda: (_others("made/theirs"), os.listdir("made")), ["made"]),
-    "one of another in the second list": (
-        lambda: (os.listdir("made"), _others("made/theirs"), os.listdir("made")),
-        ["made"],
-    ),
-    "one of another comes after the list": (
-        lambda: (os.listdir("made"), _others("made/theirs")),
-        [],
-    ),
-    "nobody asked for the names": (lambda: os.scandir("made").close(), ["made"]),
-    "nobody hears what it gave": (lambda: _names_by_c_code("made"), ["made"]),
+LISTS_ITS_OWN: dict[str, Callable[[], object]] = {
+    "all are its own": lambda: os.listdir("made"),
+    "a walk": lambda: list(os.walk("made")),
+    "it stops at the first": lambda: next(os.scandir("made")),
+    "one of another": lambda: (_others("made/theirs"), os.listdir("made")),
+    "one of another comes after the list": lambda: (os.listdir("made"), _others("made/theirs")),
+    "nobody hears what it gave": lambda: _names_by_c_code("made"),
 }
 
 
@@ -2689,17 +2678,20 @@ def _names_by_c_code(folder: str) -> None:
     _stage._hear_path(seen, "d", os.path.abspath(folder))
 
 
-@pytest.mark.parametrize(("lists", "listed"), LISTS_ITS_OWN.values(), ids=LISTS_ITS_OWN)
-def test_a_list_of_its_own_names_alone_rests_on_nobody(
-    lists: Callable[[], object], listed: list[str], root: pathlib.Path, stage: Finish
+@pytest.mark.parametrize("lists", LISTS_ITS_OWN.values(), ids=LISTS_ITS_OWN)
+def test_a_directory_that_it_made_and_listed_is_said_whatever_was_there(
+    lists: Callable[[], object], root: pathlib.Path, stage: Finish
 ) -> None:
+    """Another stage that runs at the same time and makes something there changes what the list
+    gives, also where that came after it."""
+
     def work() -> None:
         os.mkdir("made")
         pathlib.Path("made/own").touch()
         lists()
 
     record = stage(work)
-    assert (record["own_listed"], record["own_changed"]) == (listed, ["made/", "made/own"])
+    assert (record["own_listed"], record["own_changed"]) == (["made"], ["made/", "made/own"])
 
 
 def test_when_what_it_read_outside_of_the_project_had_changed_is_said(

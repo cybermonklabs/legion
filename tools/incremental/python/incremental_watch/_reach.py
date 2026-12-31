@@ -113,7 +113,6 @@ class Reach:
         self._of_project: set[object] = set()  # how they are called
         # A copy of some code is equal to it.
         self._codes: dict[tuple[types.CodeType, str], _Code] = {}
-        self._codes_in = collections.defaultdict[int, list[_Code]](list)
         self.left: list[Left] = []
         self.forget()
 
@@ -125,7 +124,6 @@ class Reach:
         self._after: Things | None = None
         # The code that ran. While it is here, nothing else gets its address.
         self._ran: dict[int, tuple[types.CodeType, _Code]] = {}
-        self._codes_in.clear()  # by the address of the module's names
         self._inner: set[int] = set()  # and the code that lies in it
         self._asked: dict[int, _Asked] = {}  # by the address of the module's names
         self._asked_in_copies: dict[int, _Asked] = {}
@@ -201,7 +199,6 @@ class Reach:
         # Of a function that another one made, and for which nobody who ran had a name.
         is_strange = bool(code.co_freevars) and address(code) not in self._inner
         self._ran[address(code)] = code, read
-        self._codes_in[address(space)].append(read)
         self._inner.update(address(one) for one in code.co_consts if type(one) is types.CodeType)
         self._find_modules()
         self._of_project.add(space.get("__name__"))
@@ -381,27 +378,6 @@ class Reach:
             noted[at] = now.holds[at]
             self._assigned_things.discard(at)
         self._imports.append(now)
-
-    def lead_to(self, modules: Set[int], among: Set[int]) -> set[int]:
-        """Those of `among` whose code that ran leads to one of these `modules`, by whatever way:
-        what they took from there they can hold."""
-        self._find_modules()
-        found, more = set[int](), modules & among
-        ways = {
-            at: among
-            if any(read.is_all_of_all for read in self._codes_in[at])
-            else {
-                address(one)
-                for read in self._codes_in[at]
-                for tail in read.tails
-                for one in self._by_tail.get(tail, ())
-            }
-            for at in among
-        }
-        while more:
-            found |= more
-            more = {at for at, to in ways.items() if at not in found and not to.isdisjoint(more)}
-        return found
 
     def _is_unknown(self) -> bool:
         if not self._is_known or self._is_too_much:

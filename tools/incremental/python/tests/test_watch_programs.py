@@ -3,6 +3,7 @@ stages one after the other."""
 
 from __future__ import annotations
 
+import builtins
 import contextlib
 import hashlib
 import json
@@ -82,7 +83,7 @@ def do(
     **variables: str,
 ) -> tuple[list[watch.Record], list[list[str]]]:
     given = {k: v for k, v in os.environ.items() if k not in {"LD_PRELOAD", "PYTHONPATH"}}
-    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": str(root.parent)}
+    given |= {"PYTHONPATH": str(CRATE), "PYTHONDONTWRITEBYTECODE": "1"}
     given |= variables
     texts = json.dumps([textwrap.dedent(stage) for stage in stages])
     done = subprocess.run(
@@ -1379,27 +1380,76 @@ def test_a_program_that_nobody_hears_is_said_for_each_stage_beside_it(
     assert not any(said in one["missed"] for one in (first, second, third))
 
 
+COUNTS = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
+# The overlay is in a user namespace of its own. No process outside of it says there what it has, and none was started by a stage.
+ALONE_THERE = """
+from incremental_watch import _stage
+_stage._is_younger = lambda process: False
+"""
+# On an overlay each process is asked who has the notes, but only once so many stayed: here after each stage.
+ASKS_EACH_TIME = ALONE_THERE + """
+finds = _stage._find_writers
+def _find_writers():
+    _stage._most_notes = 1
+    finds()
+_stage._find_writers = _find_writers
+"""
+
+
 def test_the_notes_go_once_nobody_can_write_into_them(
-    root: pathlib.Path, library: str, tool: Callable[..., list[watch.Record]]
+    root: pathlib.Path, library: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
 ) -> None:
-    lists = "import os; print(len([one for one in os.listdir(%r) if one.endswith('.notes')]), file=open('there', 'a'))"
-    lists %= str(root.parent / "scratch")
+    lists = COUNTS % str(root.parent / "scratch")
     line = HELPERS["itself, left behind"]
     soon = "import time; time.sleep(0.3)"  # the kernel lets go of what an ended process had a moment after its pipes
-    tool(
-        library,
-        f"import tool; tool.start({line!r}); {lists}",
-        lists,
-        f"import tool; {lists}; tool.end()",
-        soon,
-        lists,
-    )
+    texts = (f"import tool; tool.start({line!r}); {lists}", lists, f"import tool; {lists}; tool.end()", soon, lists)
+    tool(library, *texts, before=ASKS_EACH_TIME, inside=scratch_on)
     assert (root / "there").read_text().split() == ["1", "2", "2", "1"]
 
 
-def test_no_notes_stay_behind(root: pathlib.Path, stages: Stages) -> None:
-    stages("import os; os.system('cat words.txt')", "1")
-    assert list((root.parent / "scratch").glob("*.notes")) == []
+def test_no_notes_stay_behind(
+    root: pathlib.Path, library: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
+) -> None:
+    starts = "import os; os.system('cat words.txt')"
+    tool(library, starts, "1", COUNTS % str(root.parent / "scratch"), before=ASKS_EACH_TIME, inside=scratch_on)
+    assert (root / "there").read_text() == "1\n"
+
+
+def test_the_notes_of_many_stages_do_not_add_up_and_who_has_some_is_heard_after_them(
+    root: pathlib.Path, library: str, scratch_on: list[str], tool: Callable[..., list[watch.Record]]
+) -> None:
+    """The process that the first stage leaves notes nothing for a long time."""
+    starts = f"import os, tool; os.system('cat notes/one.txt'); {COUNTS % str(root.parent / 'scratch')}"
+    first = f"import tool; tool.start({HELPERS['itself, left behind']!r})"
+    asks = "import tool; assert tool.ask('words.txt') == 'words.txt'; tool.end()"
+    *_, last = tool(library, first, *[starts] * 40, asks, before=ALONE_THERE, inside=scratch_on)
+    assert last["files"] == ["words.txt"]
+    assert max(map(int, (root / "there").read_text().split())) <= _stage._MANY_NOTES + 2
+
+
+def test_where_nobody_may_see_what_a_later_process_has_the_notes_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    left = [_library.Notes(f"/nowhere/{n}.notes") for n in range(_stage._MANY_NOTES)]
+    for one in left:
+        one.goes_on = one._has_others = True
+    monkeypatch.setitem(_library._knows_mapped, "/nowhere", False)
+    monkeypatch.setattr(_stage, "_left", left)
+    monkeypatch.setattr(_stage, "_most_notes", _stage._MANY_NOTES)
+    real = builtins.open
+
+    def refuses(path: str, *given: Any) -> Any:
+        if str(path).endswith("/maps"):
+            raise PermissionError(path)
+        return real(path, *given)
+
+    monkeypatch.setattr(builtins, "open", refuses)
+    monkeypatch.setattr(_stage, "_is_younger", lambda process: True)
+    _stage._find_writers()
+    assert all(one._has_others for one in left)
+    assert _stage._most_notes == 2 * _stage._MANY_NOTES
+    monkeypatch.setattr(_stage, "_most_notes", _stage._MANY_NOTES)
+    monkeypatch.setattr(_stage, "_is_younger", lambda process: False)
+    _stage._find_writers()
+    assert not any(one._has_others for one in left), "the others can be none that a stage started"
 
 
 LOOKS_BY_C = "import ctypes; ctypes.CDLL(None).access(b'{}', 0)"
@@ -1659,7 +1709,8 @@ ACCESS = "import ctypes; ctypes.CDLL(None).syscall"
 def test_which_rights_a_program_was_given(
     line: str, may: dict[str, dict[str, bool]], may_write: dict[str, bool], rights: pathlib.Path, stages: Stages
 ) -> None:
-    (one,) = stages(f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)")
+    run = f"import subprocess; subprocess.run({line!r}, shell=True, stderr=subprocess.DEVNULL)"
+    (one,) = stages(run, TMPDIR=str(rights.parent))
     of_project = {path: asked for path, asked in one["may"].items() if not path.startswith("/")}
     assert (of_project, one["may_write"]) == (may, may_write)
 
@@ -1714,7 +1765,8 @@ def test_which_rights_a_process_of_the_stage_was_given(
     rights: pathlib.Path,
     stages: Stages,
 ) -> None:
-    (one,) = stages("import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line))
+    text = "import contextlib, os\n" + textwrap.dedent(OF_THE_STAGE[process]).format(line)
+    (one,) = stages(text, TMPDIR=str(rights.parent))
     assert (one["may"], one["may_write"], one["unheard"]) == (may, may_write, [])
 
 

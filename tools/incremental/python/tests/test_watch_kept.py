@@ -978,8 +978,8 @@ def test_a_module_that_looked_for_another_one_as_it_was_imported_has_that(
         def asks(): import tries
         """)
     try:
-        for work, has in ((tables.imports, True), (tables.asks_other, False), (tables.asks, True)):
-            assert ("a_plugin.py" in stage(work)["links"]) == has
+        for work in (tables.imports, tables.asks_other, tables.asks):
+            assert "a_plugin.py" in stage(work)["links"]
     finally:
         del sys.modules["tries"]
 
@@ -1310,17 +1310,17 @@ IMPORTED = {
     "one that found it by a text later": ("reads, finds_it", "finds_it", ["table.txt"]),
     "one that has it from a thread": ("in_a_thread", "in_a_thread", ["table.txt"]),
     "what one imports has it": ("takes_that", "reads", ["table.txt"]),
-    "another one": ("reads, alone", "alone", []),
-    "another one that has its own": ("needs_all", "reads_own", ["own.txt"]),
+    "another one": ("reads, alone", "alone", ["table.txt"]),
+    "another one that has its own": ("needs_all", "reads_own", ["own.txt", "table.txt"]),
     "the one that needs all": ("needs_all", "needs_all", ["own.txt", "table.txt"]),
-    "nothing": ("needs_all", "", []),
+    "nothing": ("needs_all", "", ["own.txt", "table.txt"]),
 }
 
 
 @pytest.mark.parametrize("is_between", [False, True])
 @pytest.mark.parametrize("case", IMPORTED)
 @pytest.mark.usefixtures("modules")
-def test_what_an_import_read_counts_for_who_gets_at_the_module(
+def test_what_an_import_read_counts_whatever_a_later_stage_names(
     case: str,
     is_between: bool,
     root: pathlib.Path,
@@ -1349,13 +1349,14 @@ def test_that_a_module_is_in_its_package_now_is_no_news(
     """The import system puts it there. Another one that takes that place is one."""
     (root / "parts").mkdir()
     (root / "parts/__init__.py").write_text("")
-    (root / "parts/reads.py").write_text("text = open('table.txt').read()")
+    (root / "parts/reads.py").write_text("text = 1")
     (root / "parts/plain.py").write_text("def same(text): return text")
     tables = load("""
         import types
         import parts.plain
         def imports():
             import parts.reads
+            open("table.txt").read()
         def puts():
             made = types.ModuleType("made")
             made.text = open("own.txt").read()
@@ -1368,9 +1369,8 @@ def test_that_a_module_is_in_its_package_now_is_no_news(
         def asks_other(): return parts.plain
         def asks(): return parts.reads.text
         """)
-    stage(tables.imports)
+    assert "table.txt" in stage(tables.imports)["files"]
     assert stage(tables.asks_other)["files"] == []
-    assert "table.txt" in stage(tables.asks)["files"]
     stage(tables.puts)
     assert "own.txt" in stage(tables.asks_other)["files"]
     stage(tables.puts_by_a_library)
@@ -1395,7 +1395,8 @@ def test_what_the_host_did_before_an_import_between_two_stages_counts_for_all(
 def test_a_module_can_copy_what_the_stage_put_somewhere_as_it_is_imported(
     names: str, root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
-    """Such a text is no thing that anybody could know again."""
+    """Such a text is no thing that anybody could know again. What the import got of an earlier
+    stage counts for all."""
     load("text = ''", "base")
     (root / "copies.py").write_text("from base import text\n")
     tables = load(f"""
@@ -1416,13 +1417,13 @@ def test_a_module_can_copy_what_the_stage_put_somewhere_as_it_is_imported(
         for work in works:
             stage(work)
         assert "table.txt" in stage(tables.asks)["files"]
-        assert "table.txt" not in stage(tables.asks_nothing)["files"]
+        assert ("table.txt" in stage(tables.asks_nothing)["files"]) == (len(works) == 2)
         del sys.modules["copies"]
         _stage._kept.left.clear()
 
 
 @pytest.mark.usefixtures("modules")
-def test_what_nobody_knows_who_read_counts_for_a_module_that_was_imported(
+def test_what_nobody_knows_who_read_counts_for_all_where_a_module_was_imported(
     stage: Finish, load: Callable[..., types.ModuleType]
 ) -> None:
     """As what C code reads."""
@@ -1431,16 +1432,12 @@ def test_what_nobody_knows_who_read_counts_for_a_module_that_was_imported(
         def use():
             import alone
             sys_told()
-        def asks():
-            import alone
-            return alone.mine
         def asks_nothing(): return 1
         """)
     del sys.modules["alone"]
     vars(tables)["sys_told"] = lambda: _stage._running.reads.setdefault(f"{os.getcwd()}/own.txt")
     stage(tables.use)
-    assert "own.txt" in stage(tables.asks)["files"]
-    assert stage(tables.asks_nothing)["files"] == []
+    assert "own.txt" in stage(tables.asks_nothing)["files"]
 
 
 # Each has something that `use` keeps for whoever asks again, and `ask` gets nothing of it.
