@@ -252,7 +252,80 @@ test("a write whose key has expired stops and offers a new write @webkit @firefo
     await expect(composer).toContainText(expiredRetryNote(SEND_KIND_WORDS.comment.made));
     await expect(composer.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     await expect(composer.getByRole("button", { name: "Discard draft" })).toBeVisible();
+    const readClock = await page.evaluateHandle(() => {
+      type Timer = { type: string; func: string | ((...args: unknown[]) => unknown) };
+      type Clock = {
+        _embedder: { performanceNow(): number };
+        runFor(ticks: number): Promise<void>;
+        _takeFirstTimer(tick: number): Timer | null;
+        _callFirstTimer(tick: number): Promise<{ timerFound: boolean }>;
+      };
+      const clock = (Reflect.get(window, "__pwClock") as { controller?: Clock } | undefined)
+        ?.controller;
+      if (
+        clock === undefined ||
+        typeof clock._takeFirstTimer !== "function" ||
+        typeof clock._callFirstTimer !== "function" ||
+        typeof clock._embedder?.performanceNow !== "function"
+      ) {
+        throw new Error("the pinned Playwright clock exposes no timer diagnostics");
+      }
+      const { runFor, _takeFirstTimer: takeFirst, _callFirstTimer: callFirst } = clock;
+      const counts = new Map<string, { count: number; milliseconds: number }>();
+      let measuring = false;
+      let observed: Timer | null = null;
+      let started = false;
+      clock.runFor = async (ticks) => {
+        measuring = ticks === 60_000;
+        started ||= measuring;
+        try {
+          await runFor.call(clock, ticks);
+        } finally {
+          measuring = false;
+        }
+      };
+      clock._takeFirstTimer = (tick) => {
+        const timer = takeFirst.call(clock, tick);
+        if (measuring) observed = timer;
+        return timer;
+      };
+      clock._callFirstTimer = async (tick) => {
+        if (!measuring) return callFirst.call(clock, tick);
+        observed = null;
+        const begin = clock._embedder.performanceNow();
+        const result = await callFirst.call(clock, tick);
+        const timer = observed as Timer | null;
+        if (result.timerFound && timer === null) {
+          throw new Error("the Playwright clock ran an unobserved timer");
+        }
+        if (timer !== null) {
+          const elapsed = clock._embedder.performanceNow() - begin;
+          const name = typeof timer.func === "function" ? timer.func.name : "(string)";
+          const key = `${timer.type}/${name || "(anonymous)"}`;
+          const prior = counts.get(key) ?? { count: 0, milliseconds: 0 };
+          prior.count += 1;
+          prior.milliseconds += elapsed;
+          counts.set(key, prior);
+        }
+        return result;
+      };
+      return () => {
+        clock.runFor = runFor;
+        clock._takeFirstTimer = takeFirst;
+        clock._callFirstTimer = callFirst;
+        if (!started) throw new Error("the changed clock did not see the 60-second run");
+        return [...counts];
+      };
+    });
+    const clockStarted = performance.now();
     await page.clock.runFor(60_000);
+    const clockMs = performance.now() - clockStarted;
+    const callbacks = await readClock.evaluate((take) => take());
+    await readClock.dispose();
+    test.info().annotations.push({
+      type: "post-expiry clock callbacks",
+      description: JSON.stringify({ clockMs, callbacks }),
+    });
     expect(attempts).toHaveLength(spent);
     expect((await getIssue(issue.key)).status).toBe(before);
     expect(await statusEvents(issue.key, "todo")).toEqual([]);
