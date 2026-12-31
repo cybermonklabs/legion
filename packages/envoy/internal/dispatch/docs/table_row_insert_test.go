@@ -299,8 +299,30 @@ func (parses rowInsertParses) fresh(document string) (*pmdoc.Node, error) {
 	return tree, nil
 }
 
+//nolint:paralleltest // Alternate both writers on one race-instrumented worker.
 func TestGeneratedRowInsertsReadBackAsTheLiveDocument(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(func() { pmdoc.UseGenericTableCellWriterForTiming(false) })
+	for pair := range 3 {
+		arms := []bool{true, false}
+		if pair%2 != 0 {
+			arms[0], arms[1] = arms[1], arms[0]
+		}
+		for _, generic := range arms {
+			writer := "direct"
+			if generic {
+				writer = "generic"
+			}
+			pmdoc.UseGenericTableCellWriterForTiming(generic)
+			started := time.Now()
+			if !t.Run(fmt.Sprintf("pair_%d_%s", pair+1, writer), measureGeneratedRowInserts) {
+				t.FailNow()
+			}
+			t.Logf("row writer pair %d: %s %v", pair+1, writer, time.Since(started))
+		}
+	}
+}
+
+func measureGeneratedRowInserts(t *testing.T) {
 	const insertsPerHost, storedPerHost = 1200, 1000
 	seed := uint64(4345)
 	if given := os.Getenv("DOCS_ROW_INSERT_SEED"); given != "" {

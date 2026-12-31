@@ -36,6 +36,10 @@ func (r *renderer) headingInline(nodes []*Node, prefix string) {
 // forceGeneralTableCells exists in the scratch paired timing comparison.
 var forceGeneralTableCells bool
 
+func UseGenericTableCellWriterForTiming(generic bool) {
+	forceGeneralTableCells = generic
+}
+
 func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
 	if !forceGeneralTableCells && r.err == nil && r.heldLineStart == nil && r.htmlLineAt == 0 &&
 		r.segments == nil && r.addresses == nil && len(r.escapedOpeners) == 0 {
