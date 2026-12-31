@@ -98,8 +98,6 @@ func taskFakeTakeRefusal(slot idleRigTaskSlot, held string, revision, asked int6
 		return fmt.Sprintf("the task holds the attempt %s", held)
 	case asked != revision:
 		return fmt.Sprintf("the take names the readiness revision %d, and the task's is %d", asked, revision)
-	case !slices.Equal(dependencies, sent):
-		return fmt.Sprintf("the take names the dependency inputs %+v, and the task's are %+v", sent, dependencies)
 	}
 	return ""
 }
