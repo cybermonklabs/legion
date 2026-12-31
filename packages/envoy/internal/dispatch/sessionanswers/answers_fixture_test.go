@@ -150,6 +150,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-4", 4, "The reader's earlier work", new("session:"+answersReader), nil)
 	f.items = f.writeItems()
 	f.writeNoise()
+	f.writeOtherSessionsReachedProjects()
 	f.send()
 	if err := testdb.ExecSetupMaintenance(ctx, f.database.Pool, `vacuum (analyze)`); err != nil {
 		f.t.Fatalf("vacuum and analyze the fixture: %v", err)
@@ -264,6 +265,15 @@ func (f *answersFixture) writeNoise() {
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Look at old shard %d.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Thanks (%d).", i), inReplyTo: moved, at: at}), topics...)
 	}
+}
+
+func (f *answersFixture) writeOtherSessionsReachedProjects() {
+	const sessions, projectsEach = 1000, 2
+	f.exec(`
+		insert into session_reached_projects (session_id, project_key)
+		select 'session-elsewhere-' || session, 'LOST' || project
+		from generate_series(1, $1::int) session cross join generate_series(1, $2::int) project
+	`, sessions, projectsEach)
 }
 
 func (f *answersFixture) delivered(session string, since time.Time) int {
