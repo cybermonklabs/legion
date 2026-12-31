@@ -54,7 +54,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A message that came during a turn, before the model answered in it, counts only at a step that begins after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out of the conversation.
   At the turn's end it counts only where its row stands above the turn's last answer (`isAbove`).
   The same holds for a row that the mod writes again in a turn, which then stands below that turn's prompt (`writeHeld`).
-  It holds too for a message that comes between a person's Enter and the start of the turn, while a prompt of the plugin waits in Claude Code's queue (`isBelowPrompt`).
+  It holds too for a row that is written between two turns, while a prompt of the plugin waits in Claude Code's queue (`isBelowPrompt`).
   A turn that ends without an answer leaves such a message open: the next request carries its row where that stands, and the mod writes it again where it is gone.
   After an Escape the mod asks for a row twice more, as the next prompt enters and as its first step begins (`standingLeft`), since the row can stand until that prompt continues above it.
   A lookup that fails decides nothing: the mod asks again at the next of these points, and once more at the end of a turn whose request had the row, so that no prompt quotes what the model has read (`askOnceMore`).

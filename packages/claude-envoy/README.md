@@ -1233,10 +1233,10 @@ second later, three times at most (`WAKES_MAX`), unless a person stopped the ses
 Claude Code enters only after the model has read each message that it quotes is refused.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
-row the mod wrote again in that time, and for one that came after the person pressed Enter and
-before the turn began, while an earlier message waited in Claude Code's queue. Until then an Escape
-can take the row out with the typed prompt. An `engine` piece alone is no answer, since a request
-that the model refuses brings one too.
+row the mod wrote again in that time, and for one whose row was written between two turns, while an
+earlier message waited in Claude Code's queue. Until then an Escape can take the row out with the
+typed prompt. An `engine` piece alone is no answer, since a request that the model refuses brings
+one too.
 If the turn ends without an answer, the message stays open. If the model answered in the turn, its
 end counts a message that was there when the turn's last request went out: a prompt that entered the
 turn, from 2.1.326 on a row that stands above the turn's last answer, and before 2.1.326 a row that

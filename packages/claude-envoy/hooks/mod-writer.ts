@@ -660,6 +660,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
 
   const isPromptOut = (): boolean => [...turnPrompts].some(({ dropped }) => !dropped)
 
+  const isBehindPrompt = (): boolean => prompting || awaitedRows.length > 0
+
   const placeOf = (
     during: string | undefined,
   ): Pick<WatchedRow, "isHeld" | "isLeft" | "turnId"> => {
@@ -708,7 +710,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
             id: answer.uuid,
             isStored: turn === undefined,
             awaitsAnswer: turn !== undefined && !isAnswered,
-            isBelowPrompt: turn === undefined && (prompting || isPromptOut()),
+            isBelowPrompt: turn === undefined && isBehindPrompt(),
           })
           const mayWake = place.turnId === undefined && isIdleByItself() && !prompting
           if (mayWake && dropped === undefined) {
@@ -785,6 +787,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
               id: row.id ?? answer.uuid,
               isStored: during === undefined,
               awaitsAnswer: turn !== undefined && !isAnswered,
+              isBelowPrompt: ending !== undefined && isBehindPrompt(),
               isRequested: false,
               isCarried: false,
             })
@@ -1345,6 +1348,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       isAnswered = true
     },
     promptEnters: (): Promise<void> => {
+      ending = undefined
       void writeHeldRows()
       return writingHeld
     },

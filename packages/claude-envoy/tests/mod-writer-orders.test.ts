@@ -198,6 +198,26 @@ const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
       "the turn ends",
     ],
   ],
+  [
+    "a person's message that is written as a turn ends, behind another message's prompt, is read only by a request that had it",
+    PERSON_BETWEEN,
+    ["a write is answered as its turn ends", "a message comes", "a write is refused"],
+  ],
+  [
+    "a card that is written as a turn ends, behind another message's prompt, is read only by a request that had it",
+    PERSON_BETWEEN,
+    [
+      "a write is refused",
+      "a write is answered as its turn ends",
+      "a step begins",
+      "a message comes",
+    ],
+  ],
+  [
+    "a card that is written again as a turn ends, behind another message's prompt, is read only by a request that had it",
+    TAKEN_BACK,
+    ["a message comes", "a person presses Enter", "a turn begins", "a lookup fails"],
+  ],
 ]
 
 const FOUND_IN_BOTH = FOUND.flatMap(([name, start, events]) =>
