@@ -91,6 +91,7 @@ a {
   --app-empty-state: var(--color-empty-state);
   --app-primary: var(--color-primary);
   --app-on-primary: var(--color-on-primary);
+  --app-link: var(--color-link);
   --app-success: var(--color-success);
 }
 
@@ -110,6 +111,7 @@ a {
   --color-empty-state: var(--color-page-quiet);
   --color-primary: var(--color-page-ink);
   --color-on-primary: var(--color-page-paper);
+  --color-link: var(--color-page-ink);
   --color-success: var(--color-page-passed);
 }
 
@@ -129,6 +131,7 @@ a {
   --color-empty-state: var(--app-empty-state);
   --color-primary: var(--app-primary);
   --color-on-primary: var(--app-on-primary);
+  --color-link: var(--app-link);
   --color-success: var(--app-success);
 }
 
@@ -163,9 +166,7 @@ html[data-issue-page-drawn] {
     font-size: 1rem;
   }
 
-  [data-issue-page]
-    [data-issue-header]
-    :is(select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+  [data-issue-page] [data-issue-header] textarea:not([role="menu"] *):not([role="dialog"] *) {
     font-size: revert-layer;
   }
 }
@@ -197,7 +198,7 @@ html[data-issue-page-drawn] {
 
   [data-issue-page]
     [data-issue-header]
-    :is(button, a, select, textarea):not([role="menu"] *):not([role="dialog"] *) {
+    :is(button, a, textarea):not([role="menu"] *):not([role="dialog"] *) {
     min-width: revert-layer;
     min-height: revert-layer;
   }
@@ -435,13 +436,15 @@ html[data-issue-page-drawn] {
 }
 
 @media (width < 80rem) and (any-pointer: coarse) {
-  [data-node-row] button:is([data-node-bullet], .dispatch-inline-link),
+  [data-node-row]
+    button:is([data-node-bullet], .dispatch-inline-link, [data-design-inline="show-more"]),
   [data-node-words] a[data-row-reference][href] {
     min-width: 0;
     min-height: 0;
   }
 
-  [data-node-row] button.dispatch-inline-link:not([data-pick-option]) {
+  [data-node-row] button.dispatch-inline-link:not([data-pick-option]),
+  [data-node-row] button[data-design-inline="show-more"]:not([data-pick-option]) {
     display: inline-block;
   }
 

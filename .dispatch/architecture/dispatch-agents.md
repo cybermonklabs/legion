@@ -3,6 +3,7 @@ title: Dispatch agents
 parent: dispatch-server
 depends_on:
   contracts: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-identity: build

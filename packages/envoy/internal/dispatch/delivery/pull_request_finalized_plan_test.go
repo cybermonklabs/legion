@@ -63,7 +63,7 @@ func TestTheFinalizedLookupReadsNoOtherEventOfTheIssue(t *testing.T) {
 		name      string
 		statement explaintest.Statement
 	}{
-		{"a repository's default branch", explaintest.Statement{SQL: finalizedCorrections, Args: []any{"acme/widgets"}}},
+		{"a repository's default branch", explaintest.Statement{SQL: finalizedCorrections, Args: []any{"acme/widgets", 0, finalizedPlanPulls}}},
 		{"the written heads", explaintest.Statement{SQL: finalizedWrittenHeads, Args: []any{repos, numbers}}},
 	}
 	check := func(t *testing.T, state string, most float64) {
