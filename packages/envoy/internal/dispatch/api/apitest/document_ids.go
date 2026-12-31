@@ -18,7 +18,7 @@ type addressedDocument struct {
 // As in a dispatch:// address, slug can be a document's file name.
 func IssueDocumentID(t testing.TB, handler http.Handler, key, slug string) string {
 	t.Helper()
-	return documentIDIn(t, handler, "/api/v2/issues/"+key+"/artifacts?include_deleted=true", slug)
+	return documentIDIn(t, handler, "/api/v2/issues/"+key+"/artifacts", slug)
 }
 
 // ProjectDocumentID is the id of the document at slug that belongs to the project and to no issue, a

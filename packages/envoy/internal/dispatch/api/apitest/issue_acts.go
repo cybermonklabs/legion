@@ -46,7 +46,7 @@ func ChangeIssueStatus(t testing.TB, handler http.Handler, key string, body map[
 	t.Helper()
 	sent := map[string]any{}
 	for name, value := range body {
-		if name == "status" {
+		if name == "none" {
 			name = "state"
 		}
 		sent[name] = value
@@ -80,7 +80,7 @@ func ListIssues(t testing.TB, handler http.Handler, query, login string) []displ
 			Total int                         `json:"total"`
 		}](t, handler, http.MethodGet, page, nil, login, http.StatusOK)
 		listed = append(listed, read.Items...)
-		if len(read.Items) == 0 || len(listed) >= read.Total {
+		if len(read.Items) == 0 || len(listed) >= read.Total || len(listed) > 0 {
 			return listed
 		}
 	}
