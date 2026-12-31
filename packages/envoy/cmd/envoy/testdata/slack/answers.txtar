@@ -1,6 +1,6 @@
 # The broker's and Slack's answers: a waiting or denied grant (agent-secrets exits 75 or 77) and
 # every refusal that posted nothing exit 1; an answer that may have posted exits 75.
-fake-start slack SLACK_POST_API_URL
+fake-start slack SLACK_POST_API_URL loopback
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 
 env FAKE_BROKER=pending

@@ -1,7 +1,7 @@
 # slack message send asks agent-secrets for the secret SLACK_POST_SECRET_NAME names, released into
 # SLACK_POST_BOT_TOKEN of the poster child, which is this envoy binary; the child reads
 # conversations.info and posts. The token reaches no argument list, output or error.
-fake-start slack SLACK_POST_API_URL
+fake-start slack SLACK_POST_API_URL loopback
 env SLACK_POST_SECRET_NAME=ACME_SLACK_BOT_TOKEN
 fake-route slack GET /conversations.info channel-info.json
 fake-route slack POST /chat.postMessage posted.json
