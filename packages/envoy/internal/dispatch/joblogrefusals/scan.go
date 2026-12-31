@@ -138,11 +138,13 @@ const unittestTest = `[A-Za-z_]\w* \([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\)(?: \[[^\]
 
 // unittestLine is a line of Python unittest's report, after a test runner's process prefix and an
 // indent: the verbose result line "NAME (DOTTED.PATH) [LABEL] ... RESULT", RESULT one of ok, FAIL,
-// ERROR, skipped 'REASON', expected failure and unexpected success, and the head of a failure's
-// report "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...". It names a test, and its words are
-// none of GitHub's. Only the whole shape is such a line.
+// ERROR, skipped REASON, expected failure and unexpected success, and the head of a failure's
+// report "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...". A skip's REASON is Python's repr of
+// it (unittest prints "skipped {reason!r}"): in single or double quotes, a backslash before a
+// quote or a backslash in it, and nothing after its closing quote. It names a test, and its words
+// are none of GitHub's. Only the whole shape is such a line.
 var unittestLine = regexp.MustCompile(`^(?:\[\d+\] )? *(?:` + unittestTest +
-	` \.\.\. (?:ok|FAIL|ERROR|skipped '[^']*'|expected failure|unexpected success)|(?:FAIL|ERROR): ` + unittestTest + `)$`)
+	` \.\.\. (?:ok|FAIL|ERROR|skipped (?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|expected failure|unexpected success)|(?:FAIL|ERROR): ` + unittestTest + `)$`)
 
 const (
 	scanBuffer  = 64 << 10
