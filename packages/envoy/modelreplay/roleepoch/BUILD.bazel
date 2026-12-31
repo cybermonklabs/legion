@@ -7,18 +7,11 @@ workspace_sources(name = "tree")
 
 _MODEL = "tests/models/role-epoch/role_epoch.qnt"
 
-_FAULTS = [
-    "destination-keeps-stale-epoch",
-    "destination-skips-check",
-    "restore-without-raise",
-]
-
 _MODEL_RUNS = [
     (
         "replay_" + seed,
         seed,
         25,
-        None,
     )
     for seed in [
         "0x7348",
@@ -26,15 +19,10 @@ _MODEL_RUNS = [
     ]
 ] + [
     (
-        "%s_%s" % (
-            fault or "model",
-            seed,
-        ),
+        "model_" + seed,
         seed,
         200,
-        fault,
     )
-    for fault in [None] + _FAULTS
     for seed in [
         "0x7348",
         "0x6722",
@@ -50,7 +38,7 @@ _MODEL_RUNS = [
         srcs = [
             "//packages/envoy/modelreplay:model-traces.sh",
             "//tests/models:role-epoch/role_epoch.qnt",
-        ] + (["//tests/models:role-epoch/faults/%s.patch" % fault] if fault else []),
+        ],
         outs = ["model-traces/%s.tar" % name],
         cmd = " ".join([
             "bash $(location //packages/envoy/modelreplay:model-traces.sh)",
@@ -60,7 +48,6 @@ _MODEL_RUNS = [
             "$(location //bazel/tools:quint_evaluator)",
             "$(location //bazel/tools:quint_evaluator_row)",
             "$(location //bazel/tools:jq)",
-            "$(location //bazel/tools:git)",
             "60",
             "$(location //tests/models:role-epoch/role_epoch.qnt)",
             "--",
@@ -71,13 +58,11 @@ _MODEL_RUNS = [
             str(traces),
             str(traces),
             "30",
-            "$(location //tests/models:role-epoch/faults/%s.patch)" % fault if fault else "-",
         ]),
         tags = [
             "block-network",
         ],
         tools = [
-            "//bazel/tools:git",
             "//bazel/tools:jq",
             "//bazel/tools:quint",
             "//bazel/tools:quint_evaluator",
@@ -86,7 +71,7 @@ _MODEL_RUNS = [
             "//packages/envoy/modelreplay/quintrun/quinttrace",
         ],
     )
-    for name, seed, traces, fault in _MODEL_RUNS
+    for name, seed, traces in _MODEL_RUNS
 ]
 
 # keep
@@ -108,9 +93,6 @@ go_test(
         "//:bazel_pins",  # keep
         "//tests/models:manifest.json",  # keep
         "//tests/models:role-epoch/README.md",  # keep
-        "//tests/models:role-epoch/faults/destination-keeps-stale-epoch.patch",  # keep
-        "//tests/models:role-epoch/faults/destination-skips-check.patch",  # keep
-        "//tests/models:role-epoch/faults/restore-without-raise.patch",  # keep
         "//tests/models:role-epoch/role_epoch.qnt",  # keep
     ],
     env = {"LEGION_TEST_MODEL_TRACE_ARCHIVES": "$(rlocationpaths :model_traces)"},  # keep

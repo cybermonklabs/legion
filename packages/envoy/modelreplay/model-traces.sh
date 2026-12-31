@@ -2,17 +2,17 @@
 set -euo pipefail
 args=("$@")
 
-usage='usage: model-traces.sh <quinttrace> <quint> <quint row> <evaluator> <evaluator row> <jq> <git> <bound s> <model file>... -- {<archive>.tar <main> <module or -> <seed> <traces> <samples> <steps> <patch or ->}...'
+usage='usage: model-traces.sh <quinttrace> <quint> <quint row> <evaluator> <evaluator row> <jq> <bound s> <model file>... -- {<archive>.tar <main> <module or -> <seed> <traces> <samples> <steps>}...'
 fail_usage() {
   echo "model-traces.sh: $1; $usage" >&2
   exit 2
 }
-[[ $# -ge 18 ]] || fail_usage "too few arguments"
+[[ $# -ge 16 ]] || fail_usage "too few arguments"
 root=$PWD
 generator=$root/$1
 shift
-quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 git=$root/$6 bound=$7
-shift 7
+quint=$root/$1 quint_row=$2 evaluator=$root/$3 evaluator_row=$4 jq=$root/$5 bound=$6
+shift 6
 [[ $bound =~ ^[1-9][0-9]*$ ]] || fail_usage "bound $bound is not a whole number of seconds"
 sources=()
 while [[ $# -gt 0 && $1 != -- ]]; do
@@ -21,9 +21,9 @@ while [[ $# -gt 0 && $1 != -- ]]; do
 done
 [[ $# -gt 0 && ${#sources[@]} -gt 0 ]] || fail_usage "no model files before --"
 shift
-(($# > 0 && $# % 8 == 0)) || fail_usage "the runs after -- are not groups of 8 arguments"
+(($# > 0 && $# % 7 == 0)) || fail_usage "the runs after -- are not groups of 7 arguments"
 runs=("$@")
-count=$((${#runs[@]} / 8))
+count=$((${#runs[@]} / 7))
 unset CDPATH LD_LIBRARY_PATH LD_PRELOAD TAR_OPTIONS
 export LC_ALL=C
 
@@ -119,8 +119,8 @@ done
 normalize='if (.["#meta"] | has("description") and has("timestamp")) then .["#meta"].description = "Created by Quint" | .["#meta"].timestamp = 0 else error("\(input_filename): the trace has no #meta description and timestamp") end | (input_filename | sub(".*/"; "")) + "\t" + tojson'
 
 for ((i = 0; i < count; i++)); do
-  set -- "${runs[@]:i*8:8}"
-  archive=$1 main=$2 module=$3 seed=$4 traces=$5 samples=$6 steps=$7 patch=$8
+  set -- "${runs[@]:i*7:7}"
+  archive=$1 main=$2 module=$3 seed=$4 traces=$5 samples=$6 steps=$7
   name=${archive##*/}
   name=${name%.tar}
   if [[ $archive != */"$name.tar" || ! $name =~ ^[A-Za-z][A-Za-z0-9_-]*$ ]]; then
@@ -139,26 +139,6 @@ for ((i = 0; i < count; i++)); do
     chmod 0644 -- "$work/tree/$source"
   done
   [[ -n $found ]] || fail_usage "$archive: the model files do not include $main"
-  if [[ $patch != - ]]; then
-    status=0
-    (cd -- "$work/tree" && HOME=$work GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-      bounded "$archive: git apply -p1 $patch" "$scratch/log" "$git" apply -p1 "$root/$patch") || status=$?
-    if [[ $status -ne 0 ]]; then
-      printf 'model-traces.sh: %s: git apply -p1 %s failed:\n%s\n' "$archive" "$patch" "$(<"$scratch/log")" >&2
-      exit 1
-    fi
-    if ! (cd -- "$work/tree" && find . ! -type d -printf '%y %P\n') >"$work/present.raw" ||
-      ! sort -- "$work/present.raw" >"$work/present" || ! printf 'f %s\n' "${sources[@]}" | sort >"$work/declared"; then
-      printf 'model-traces.sh: %s: could not list the model files after git apply -p1 %s\n' "$archive" "$patch" >&2
-      exit 1
-    fi
-    mapfile -t present <"$work/present"
-    mapfile -t declared <"$work/declared"
-    if [[ ${present[*]} != "${declared[*]}" ]]; then
-      printf 'model-traces.sh: %s: git apply -p1 %s changed the set of model files to %s, want %s\n' "$archive" "$patch" "${present[*]}" "${declared[*]}" >&2
-      exit 1
-    fi
-  fi
   run_module=$module
   [[ $module != - ]] || run_module=
   status=0

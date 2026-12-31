@@ -42,11 +42,6 @@ func Quint(t testing.TB) QuintRunner {
 	return runner
 }
 
-func (q QuintRunner) WithModelRoot(root string) QuintRunner {
-	q.root = root
-	return q
-}
-
 func findQuint(ctx context.Context) (QuintRunner, error) {
 	binary, err := exec.LookPath("quint")
 	if err != nil {
@@ -232,8 +227,6 @@ type RunOptions struct {
 	Seed            string
 	Traces, Samples int
 	Steps           int
-	Archive         string
-	Models          []string
 }
 
 func (o RunOptions) run() quintrun.Options {

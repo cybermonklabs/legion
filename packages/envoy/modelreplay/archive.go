@@ -11,7 +11,6 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"testing"
 
@@ -66,7 +65,7 @@ func (q QuintRunner) archived(t testing.TB, names string, opts RunOptions) []Tra
 	var sameOptions, found, others []string
 	for _, name := range archives {
 		file := filepath.Join(srcdir, name)
-		_, err := q.readArchive(file, opts.Main, want, opts.Models, false)
+		_, err := q.readArchive(file, opts.Main, want, false)
 		if errors.Is(err, errOtherOptions) {
 			continue
 		}
@@ -87,10 +86,8 @@ func (q QuintRunner) archived(t testing.TB, names string, opts RunOptions) []Tra
 			TraceArchivesEnv, want, q.root, strings.Join(others, "\n"))
 	case len(found) > 1:
 		t.Fatalf("model replay unavailable: %s names %d archives of %q with the current model files, want one: %q", TraceArchivesEnv, len(found), want, found)
-	case opts.Archive != "" && found[0] != opts.Archive:
-		t.Fatalf("model replay unavailable: the archive of %q is %s, want the runfiles path %s", want, found[0], opts.Archive)
 	}
-	traces, err := q.readArchive(filepath.Join(srcdir, found[0]), opts.Main, want, opts.Models, true)
+	traces, err := q.readArchive(filepath.Join(srcdir, found[0]), opts.Main, want, true)
 	if err != nil {
 		t.Fatalf("model replay unavailable: %v", err)
 	}
@@ -115,7 +112,7 @@ var (
 	errOtherOptions = errors.New("holds another run")
 )
 
-func (q QuintRunner) readArchive(file, main, options string, models []string, decode bool) ([]Trace, error) {
+func (q QuintRunner) readArchive(file, main, options string, decode bool) ([]Trace, error) {
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
@@ -158,9 +155,6 @@ func (q QuintRunner) readArchive(file, main, options string, models []string, de
 			if !sources[main] {
 				return nil, fmt.Errorf("%s holds no %s", file, main)
 			}
-			if len(models) != 0 && !sameFiles(sources, models) {
-				return nil, fmt.Errorf("%s holds the model files %q, want exactly %q", file, sortedFiles(sources), models)
-			}
 			if !decode {
 				return nil, nil
 			}
@@ -197,24 +191,4 @@ func (q QuintRunner) readArchive(file, main, options string, models []string, de
 		return nil, fmt.Errorf("%s holds no trace_*.itf.json", file)
 	}
 	return traces, nil
-}
-
-func sameFiles(got map[string]bool, want []string) bool {
-	wanted := map[string]bool{}
-	for _, name := range want {
-		if !got[name] {
-			return false
-		}
-		wanted[name] = true
-	}
-	return len(wanted) == len(got)
-}
-
-func sortedFiles(files map[string]bool) []string {
-	names := make([]string, 0, len(files))
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
 }

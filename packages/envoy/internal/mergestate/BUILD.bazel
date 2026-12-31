@@ -236,19 +236,17 @@ genrule(
         "$(location //bazel/tools:quint_evaluator)",
         "$(location //bazel/tools:quint_evaluator_row)",
         "$(location //bazel/tools:jq)",
-        "$(location //bazel/tools:git)",
         "300",
         "$(locations //tests/models:stall_notice_envoy)",
         "--",
     ] + [
-        "$(location model-traces/%s.tar) %s %s 0x51a7 %d %d %d -" % (module, main, module, traces, samples, steps)
+        "$(location model-traces/%s.tar) %s %s 0x51a7 %d %d %d" % (module, main, module, traces, samples, steps)
         for module, main, traces, samples, steps in _MODEL_RUNS
     ]),
     tags = [
         "block-network",
     ],
     tools = [
-        "//bazel/tools:git",
         "//bazel/tools:jq",
         "//bazel/tools:quint",
         "//bazel/tools:quint_evaluator",
