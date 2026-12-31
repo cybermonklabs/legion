@@ -279,7 +279,7 @@ func TestACredentialPrintsNeitherItsSeedNorItsFilesPath(t *testing.T) {
 		names      []string
 	}{
 		{"a handed seed beside a service token file and an audience", natscred.Credential{
-			Seed: seed, SeedVariable: natscred.NkeySeedFileEnvVar, SeedSet: true,
+			Seed: seed, SeedVariable: natscred.NkeySeedFileEnvVar,
 			ServiceTokenFile: tokenFile, ServiceTokenFileSet: true,
 			ServiceGoogleAudience: "envoy-nats", ServiceGoogleAudienceSet: true,
 		}, []string{natscred.ServiceTokenFileEnvVar, natscred.ServiceGoogleAudienceEnvVar, natscred.NkeySeedFileEnvVar}},

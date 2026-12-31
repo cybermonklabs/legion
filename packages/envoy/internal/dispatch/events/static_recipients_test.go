@@ -77,7 +77,7 @@ func TestTheStaticIntentsCommitAndRollBackWithTheirEvent(t *testing.T) {
 	comment := func(id string) model.Event {
 		return model.Event{
 			IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": id, "body": "The route reads this."},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, Body: "The route reads this."}},
 		}
 	}
 	routeRow := func(event model.Event) []staticIntent {
@@ -141,7 +141,7 @@ func TestAnEventOnAnIssueWhoseRouteDoesNotParseWarnsAtItsWrite(t *testing.T) {
 		}
 		appended, err := broker.Append(ctx, tx, model.Event{
 			IssueKey: new(issue), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": "00000000-0000-4000-8000-00000000735" + strconv.Itoa(index), "body": "Who reads this?"},
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-00000000735" + strconv.Itoa(index), Body: "Who reads this?"}},
 		})
 		if err != nil {
 			tx.Rollback(ctx)

@@ -129,7 +129,7 @@ func TestTheWritesStatementReadsNoSpecCreditForARoutedOrClaimedIssue(t *testing.
 	seedLargeSpec(t, database, "PP-2")
 	before, statement := writeOfEvent(t, database, model.Event{
 		IssueKey: new("PP-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: map[string]any{"id": "00000000-0000-4000-8000-0000000073e1", "body": "Who reads this?"},
+		Payload: model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-0000000073e1", Body: "Who reads this?"}},
 	})
 
 	for _, routing := range []struct {

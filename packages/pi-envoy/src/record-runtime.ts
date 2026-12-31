@@ -25,16 +25,12 @@ import type {
   RecordView,
   Unavailable,
 } from "@legion/envoy-client/host/records";
+import { hostRecord } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
 import { followChange, relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
-import {
-  createEntryRecords,
-  type HandledOutcome,
-  hostRecord,
-  type RecordHost,
-} from "./host-records";
+import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
 import type { HeldReplayNotice } from "./missed-messages";
 import { takeOverRecords } from "./record-takeover";
 

@@ -36,7 +36,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := appendEvent(t, database, broker, model.Event{
 				IssueKey: new("T-1"), Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0505", IssueKey: new("T-1"), Body: "earlier"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0505", IssueKey: new("T-1"), Body: "earlier"}},
 			})
 			body := "@session:" + session + " look"
 			commentID := seedComment(t, database, "T-1", alice, body, nil)
@@ -78,7 +78,7 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 					t.Fatalf("move the route: %v", err)
 				}
 				if _, err := broker.Append(ctx, tx, model.Event{
-					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: map[string]any{"changed_fields": []string{"route"}},
+					IssueKey: new("T-1"), Type: "issue.updated", Actor: alice, Payload: model.IssueEventPayload{Changed: []string{"route"}},
 				}); err != nil {
 					t.Fatalf("append issue.updated: %v", err)
 				}

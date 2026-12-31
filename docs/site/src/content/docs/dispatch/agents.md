@@ -397,8 +397,9 @@ If a different row holds focus, it keeps focus.
   `/effort <level>` to the session as your own message, always as **Send** whatever **Send as**
   says, and it appears in the conversation under your name, which is the record of who switched
   and to what. The row changes only when the session reports the new value. With the keyboard,
-  the arrow keys move a picker's choice without switching anything, and **Enter** switches to the
-  choice reached; leaving the picker without pressing **Enter** puts it back on the current value.
+  **Up**, **Down** or **Enter** opens a picker's list. In the list **Up** and **Down** move without
+  switching anything, a letter goes to the next row that starts with it, and **Enter** switches to
+  the row reached; **Escape** closes the list and keeps the current value.
 - Under that row, a line says what happened to your switch: `The session answered: …` with the
   session's reply as written, such as `Model set to anthropic/claude-opus-5.` or the reason it
   refused (`Failed to set model: No API key for …`). When no answer comes within 30 seconds, or the
@@ -411,8 +412,8 @@ If a different row holds focus, it keeps focus.
   line.
 - While a switch waits for its answer, **Send** is disabled, so your next message from this page
   reaches the session after the switch. The pickers are held and look disabled: they keep focus,
-  and the arrow keys still move their choice, but nothing switches until the answer comes; then
-  **Enter** switches to the choice reached. The session's next turn runs on the picked model. A
+  and their lists still open and take the arrow keys, but nothing switches until the answer comes;
+  then **Enter** switches to the row reached. The session's next turn runs on the picked model. A
   turn already running when the switch lands finishes on the model it started with, and a prompt
   that another person, or the session's terminal, starts between your pick and the answer is
   outside the page's control.
