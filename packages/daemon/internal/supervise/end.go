@@ -73,11 +73,26 @@ func (r RequestTreeClose) In(tree string) RequestTreeClose {
 	return r
 }
 
+// replacedRun is a run of the claim that a start replaced while the run went on: the claim's tree and process
+// generation when the start began, and the generation the start wrote. An end decided on that run stands for the
+// start and for the run the start wrote, as every end did before ends named their run: a sender that read the claim
+// while the start was in flight saw the run the start replaces.
+type replacedRun struct {
+	tree     string
+	from, to uint64
+}
+
+// carries reports whether an end decided on run stands for the claim at generation because the start that wrote
+// generation replaced run.
+func (r *replacedRun) carries(run endRun, generation uint64) bool {
+	return r != nil && r.to != 0 && r.tree == run.tree && r.from == run.generation && generation == r.to
+}
+
 // endOutdated is the one judgment of an end's run: it refuses the request with ErrEndOutdated unless run is the
 // claim's run in tree at generation, or, for a close, the claim's run in tree. next also takes the generation after
 // run's: a start in flight that an end cut can write it after the cut, and that start was the end's run when the end
-// cut it.
-func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool) error {
+// cut it. replaced, where given, also takes the generation a start wrote that replaced run while it went on.
+func endOutdated(request string, run endRun, state ClaimState, tree string, generation uint64, next bool, replaced *replacedRun) error {
 	if run.kind != runOf && run.kind != runInTree {
 		return nil
 	}
@@ -85,7 +100,7 @@ func endOutdated(request string, run endRun, state ClaimState, tree string, gene
 	switch {
 	case tree != run.tree:
 		why = fmt.Sprintf("it was decided on the claim in tree %s, and the claim is in tree %s", run.tree, tree)
-	case run.kind == runOf && generation != run.generation && (!next || generation != run.generation+1):
+	case run.kind == runOf && generation != run.generation && (!next || generation != run.generation+1) && !replaced.carries(run, generation):
 		why = fmt.Sprintf("it was decided on process generation %d, and the claim is at generation %d", run.generation, generation)
 	default:
 		return nil
