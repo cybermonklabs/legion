@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -35,7 +35,7 @@ func TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce(t *testing.T) {
 	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
 	source.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 	holder, team := testserver.ActiveTaskTeam(t, source.RouteTour)
-	workflow := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
+	workflow := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the source's plan task",
 		source.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 	if workflow.PlanCustody == nil {
 		t.Fatalf("missing the source's plan task: %+v", workflow)
