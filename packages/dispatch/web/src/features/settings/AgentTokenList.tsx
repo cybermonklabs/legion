@@ -35,7 +35,7 @@ const DAYS_LEFT_FORM = {
 const TABLE_COLUMNS = 7;
 
 export function isLive(token: AgentToken, now: number): boolean {
-  return token.revoked_at === null && expiryState(token.expires_at, now) !== "expired";
+  return token.revoked_at === null && expiryState(token.expires_at, now - 60_000) !== "expired";
 }
 
 function ExpiryCell({ live, now, token }: { live: boolean; now: number; token: AgentToken }) {
