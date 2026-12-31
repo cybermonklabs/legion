@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -256,18 +257,16 @@ func (d *socketEventDelivery) namesOf(page []events.RelayedEvent, hidden []int64
 		}
 		placed, shown = append(placed, agents.Placed()...), append(shown, event.Event)
 	}
-	sessions, results, err := d.server.ReadEventNames(d.ctx, d.viewer, shown)
-	if err != nil {
-		return pageNames{}, err
-	}
+	sessions, readable, unread := d.server.ReadEventNames(d.ctx, d.viewer, shown)
 	for _, session := range sessions {
 		placed = append(placed, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}
-	hides, err := d.server.hiddenAgents(d.ctx, d.viewer, placed)
-	if err != nil {
-		d.server.warnOriginsUnread(d.ctx, err)
+	hides, unasked := d.server.hiddenAgents(d.ctx, d.viewer, placed)
+	if err := errors.Join(unread, unasked); err != nil {
+		slog.WarnContext(d.ctx, "dispatch: live events leave out agents, check results or answered messages, since it could not be read which of them the reader sees",
+			append([]any{"sub", d.sub}, apirefusal.LogFields(err)...)...)
 	}
-	names.hides, names.Results, names.seesUnknownReplySource = hides, results, d.server.EventSeesUnknownReplySource(d.ctx, d.viewer)
+	names.hides, names.EventNames, names.seesUnknownReplySource = hides, readable, d.server.EventSeesUnknownReplySource(d.ctx, d.viewer)
 	names.SeesSession = func(session string) bool {
 		return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: session})
 	}

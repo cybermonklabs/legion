@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -44,11 +45,12 @@ func (cut eventCut) text(field string) (value string) {
 	return value
 }
 
-// EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, and of the check
-// results. The zero value shows none.
+// EventNames is what the reader of a page of events may see of the agents that the events name beside their authors, of the check
+// results, and of the messages of direct conversations that they answer. The zero value shows none.
 type EventNames struct {
 	SeesSession func(session string) bool
 	Results     map[string]string
+	Answered    map[string]bool
 }
 
 func (names EventNames) seesSession(session string) bool {
@@ -56,27 +58,31 @@ func (names EventNames) seesSession(session string) bool {
 }
 
 // ReadEventNames lists the agents that the events of a page name beside their authors, for the caller to ask about, and reads which of
-// the check results that they name viewer may read.
-func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, results map[string]string, err error) {
+// the check results and of the answered messages viewer may read. Where a part of that cannot be read, it answers the rest and the
+// failure.
+func (s *Server) ReadEventNames(ctx context.Context, viewer model.Viewer, events []model.Event) (sessions []string, names EventNames, err error) {
+	var failures []error
 	cuts := make([]eventCut, 0, len(events))
 	for index := range events {
 		cut, cuttable, err := eventCutOf(&events[index])
-		if err != nil {
-			return nil, nil, err
-		}
+		failures = append(failures, err)
 		if cuttable {
 			cuts = append(cuts, cut)
 		}
 	}
-	if sessions, err = sessionsBesideAuthors(cuts); err != nil {
-		return nil, nil, err
-	}
-	results, err = s.readableResultRoles(ctx, viewer, cuts)
-	return sessions, results, err
+	sessions, unnamed := sessionsBesideAuthors(cuts)
+	names, unread := s.readablePosts(ctx, viewer, cuts)
+	return sessions, names, errors.Join(append(failures, unnamed, unread)...)
+}
+
+func (s *Server) readablePosts(ctx context.Context, viewer model.Viewer, cuts []eventCut) (EventNames, error) {
+	results, unread := s.readableResultRoles(ctx, viewer, cuts)
+	answered, unasked := s.readableAnsweredMessages(ctx, viewer, cuts)
+	return EventNames{Results: results, Answered: answered}, errors.Join(unread, unasked)
 }
 
 func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts []eventCut) error {
-	results, err := s.readableResultRoles(ctx, viewer, cuts)
+	names, err := s.readablePosts(ctx, viewer, cuts)
 	if err != nil {
 		return err
 	}
@@ -88,7 +94,7 @@ func (s *Server) cutEventPayloads(ctx context.Context, viewer model.Viewer, cuts
 	if err != nil {
 		return err
 	}
-	names := EventNames{SeesSession: func(session string) bool { return sessions[session] }, Results: results}
+	names.SeesSession = func(session string) bool { return sessions[session] }
 	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	seesEveryProject := s.EventSeesUnknownReplySource(ctx, viewer)
 	for _, cut := range cuts {
@@ -126,7 +132,7 @@ func (cut eventCut) apply(sees func(project string) bool, seesEveryProject func(
 	if err != nil {
 		return err
 	}
-	if resultsHidden || sessionsHidden {
+	if answeredHidden := cut.hideAnswered(names.Answered); answeredHidden || resultsHidden || sessionsHidden {
 		if shown, err = contracts.EncodeInStoredOrder(cut.stored, cut.payload); err != nil {
 			return err
 		}
@@ -165,6 +171,51 @@ func (cut eventCut) hideResults(sees func(project string) bool, results map[stri
 		hidden = named && !sees(project)
 	}
 	return hidden && contracts.HideDispatchResult(cut.payload), nil
+}
+
+func (cut eventCut) answered() (message string, repeated bool) {
+	if cut.event.IssueKey != nil || !strings.HasPrefix(cut.event.Type, "message.") {
+		return "", false
+	}
+	_, body := cut.payload["reply_body"]
+	block := cut.payload["reply_block"]
+	return cut.text("in_reply_to"), body || block != nil && string(block) != "null"
+}
+
+func (cut eventCut) hideAnswered(readable map[string]bool) bool {
+	message, repeated := cut.answered()
+	if !repeated || readable[message] {
+		return false
+	}
+	delete(cut.payload, "reply_body")
+	cut.payload["reply_block"] = json.RawMessage("null")
+	return true
+}
+
+func (s *Server) readableAnsweredMessages(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]bool, error) {
+	var ids []string
+	for _, cut := range cuts {
+		if message, repeated := cut.answered(); repeated && apiform.CanonicalUUID(message) {
+			ids = append(ids, message)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, `select m.id::text from messages m where m.id = any($1::uuid[]) and `+access.MessageClause("m", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
+	}
+	readable := make(map[string]bool, len(ids))
+	var id string
+	if _, err := pgx.ForEachRow(rows, []any{&id}, func() error {
+		readable[id] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the messages that the events answer: %w", err)
+	}
+	return readable, nil
 }
 
 func (s *Server) readableResultRoles(ctx context.Context, viewer model.Viewer, cuts []eventCut) (map[string]string, error) {

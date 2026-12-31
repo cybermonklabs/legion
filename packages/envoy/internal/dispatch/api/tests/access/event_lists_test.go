@@ -29,6 +29,7 @@ type plantedEvent struct {
 	name, project, issue, document string
 	kind, maker                    string
 	actor, payload                 map[string]any
+	direct                         bool
 	id                             int64
 	seq                            int
 }
@@ -364,6 +365,14 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 	named := func(session string) map[string]any {
 		return map[string]any{"role": "tester", "session": session, "recorded_at": "2026-12-01T00:00:00Z"}
 	}
+	const words = "The words of the message that is answered"
+	hiddenMessage := plantMessage(t, f, "person:alice", "session:"+f.HiddenSession)
+	answer := func(name, kind, message string, hidden, kept []string, instead string) namingEvent {
+		return namingEvent{plantedEvent{name: name, kind: kind, direct: true, payload: map[string]any{
+			"id": plantMessage(t, f, "session:"+seen, "person:alice"), "body": "An answer", "target": "person:alice", "thread_target": "session:" + seen,
+			"in_reply_to": message, "reply_body": words, "reply_block": map[string]any{"node": "message/" + message, "block_id": "b1", "text": words, "removed": false},
+		}}, hidden, append(kept, "An answer", message), instead}
+	}
 	hiddenRole, seenRole := "legion-"+strings.ToLower(f.Hidden.Key)+"-controller", "legion-"+strings.ToLower(f.Seen.Key)+"-controller"
 	rows = []namingEvent{
 		{plantedEvent{name: "an issue that a text names", kind: "references.published", payload: cited}, []string{f.Hidden.Issue}, nil, ""},
@@ -399,6 +408,9 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 		{plantedEvent{name: "a message with its deliveries", kind: "message.created",
 			payload: map[string]any{"target": "session:" + f.HiddenSession, "body": "A note", "deliveries": []any{map[string]any{"session_id": f.HiddenSession, "state": "failed", "error": refused}}}},
 			[]string{title}, []string{"A note", `"session_id":"` + f.HiddenSession + `"`}, failed},
+		answer("an answer to a message to a hidden agent", "message.answered", hiddenMessage, []string{words}, nil, `"reply_block":null`),
+		answer("an answer to a message to a hidden agent, edited", "message.edited", hiddenMessage, []string{words}, nil, `"reply_block":null`),
+		answer("an answer to a message to a visible agent", "message.answered", plantMessage(t, f, "person:alice", "session:"+seen), nil, []string{words}, ""),
 		{plantedEvent{name: "an actor whose event names no project", kind: "comment.edited", actor: agent}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "an actor of the hidden project", kind: "issue.updated", actor: placed}, nil, []string{f.HiddenSession}, ""},
 		{plantedEvent{name: "the agent that acted for a person", kind: "comment.resolved", actor: map[string]any{"kind": "user", "id": "alice", "act": map[string]any{"session": f.HiddenSession}}},
@@ -409,7 +421,7 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 	planted := make([]plantedEvent, len(rows))
 	for index, row := range rows {
 		planted[index] = row.plantedEvent
-		if row.document == "" {
+		if row.document == "" && !row.direct {
 			planted[index].issue = f.Seen.Issue
 		}
 		if row.payload == nil {
@@ -428,8 +440,9 @@ func plantNamingEvents(t *testing.T, f *testserver.SightFixture) (rows []namingE
 // a hidden project. An outsider gets each event without it in every list, and so does an agent whose token names only another project,
 // though its person is on the list, whether the token was issued for that person or for one project. A limited member does in the
 // lists of the issue and the document, which are open to them. What the event says of the visible project stays, and so do its
-// authors, whatever project they are of. Controls: the member on the list and an agent of theirs with either token on the project get
-// each event whole, and so do the others once the project is public.
+// authors, whatever project they are of. An answer in a conversation with a visible agent repeats the message that it answers to who
+// may read that message alone. Controls: the member on the list and an agent of theirs with either token on the project get each event
+// whole, and so do the others once the project is public.
 func TestEventListsNameNothingOfAHiddenProject(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)

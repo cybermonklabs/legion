@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   While a project is private, a live event of Dispatch's pages no longer names what the reader may not see beside the event's author: the title of a hidden agent's session and the words of its failed deliveries, a hidden agent that follows a question, holds a role or worked a step, a check result of a hidden issue, and an issue or document of the project that a question cites. The event lists already left these out.
+  In a direct conversation, the event of an answer no longer repeats the words of the message that it answers (`reply_body`, `reply_block`) to a reader who may not read that message, in the event lists and in a live event.
 time: 2026-12-31T05:41:00Z
 custom:
   Issue: INFRA-7344
