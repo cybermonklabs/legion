@@ -24,6 +24,7 @@ import (
 
 const channelServerProofFile = "channel-server-proof"
 const sessionStartProofFile = "session-start-proof"
+const startupInboxProbeFile = "startup-probe.json"
 const channelSentinelToken = "CHMK:"
 const channelEntryPrefix = "channel-entry-"
 
@@ -194,9 +195,20 @@ func instrumentSessionStartMarker(t *testing.T, pluginDir string) {
 	if len(original) == 0 {
 		t.Fatal("codex-hook.js is empty")
 	}
-	marker := `if(process.argv.includes("session-start")){try{require("fs").writeFileSync(` +
-		`(process.env.PLUGIN_DATA||"/dev/null")+"/` + sessionStartProofFile +
-		`",String(process.pid))}catch{}}`
+	// SessionStart publishes the record that starts the channel runtime. Seed an
+	// entry with no content before publication so only startup cleanup can remove it.
+	marker := fmt.Sprintf(`if (process.argv.includes("session-start")) {
+  const input = await Bun.stdin.text();
+  Bun.stdin.text = async () => input;
+  const fs = require("node:fs");
+  const { join } = require("node:path");
+  const thread = encodeURIComponent(JSON.parse(input).session_id);
+  const data = process.env.PLUGIN_DATA;
+  const waiting = join(data, "codex-inbox", thread, "waiting");
+  fs.mkdirSync(waiting, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(join(waiting, %q), "{}", { mode: 0o600 });
+  fs.writeFileSync(join(data, %q + "-" + thread), String(process.pid));
+}`, startupInboxProbeFile, sessionStartProofFile)
 	if err := os.WriteFile(entrypoint, prependMarker(original, marker), 0o700); err != nil {
 		t.Fatalf("write instrumented codex-hook.js: %v", err)
 	}
@@ -702,7 +714,9 @@ func TestMultiLeadDelivery(t *testing.T) {
 		})
 		sl := diagChannelServerEvidence(t, name, pluginData, home)
 
-		sessionStartProof := filepath.Join(pluginData, sessionStartProofFile)
+		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
+		waitingDir := filepath.Join(inboxDir, "waiting")
+		sessionStartProof := filepath.Join(pluginData, sessionStartProofFile+"-"+sessionID)
 		testwait.Eventually(t, name+" session-start hook to write proof", func() bool {
 			info, err := os.Stat(sessionStartProof)
 			return err == nil && info.Size() > 0
@@ -803,8 +817,16 @@ func TestMultiLeadDelivery(t *testing.T) {
 			t.Error("control/missing-standby: standby found where none written")
 		}
 
-		inboxDir := filepath.Join(pluginData, "codex-inbox", sessionID)
-		waitingDir := filepath.Join(inboxDir, "waiting")
+		startupProbe := filepath.Join(waitingDir, startupInboxProbeFile)
+		deadline, _ := ctx.Deadline()
+		testwait.WithinPolling(t, time.Until(deadline), testwait.Poll, name+" channel startup to discard the inbox probe", func() bool {
+			_, err := os.Stat(startupProbe)
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatalf("%s: check inbox startup probe: %v", name, err)
+			}
+			return os.IsNotExist(err)
+		})
+
 		takenDir := filepath.Join(inboxDir, "taken")
 		queuedDir := filepath.Join(inboxDir, "queued")
 
