@@ -597,7 +597,7 @@ func TestADroppedMessageAfterARestartDuringATurn(t *testing.T) {
 }
 
 func TestAMessageThatIsNeverTakenIsSettled(t *testing.T) {
-	for _, reason := range []string{"taken_back", "plan_mode"} {
+	for _, reason := range []string{"taken_back", "plan_mode", "program_died"} {
 		for _, turn := range []bool{false, true} {
 			t.Run(fmt.Sprint(reason, " turn=", turn), func(t *testing.T) {
 				h := startHub(t)

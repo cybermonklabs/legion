@@ -128,7 +128,7 @@ func (s *Session) Prompt(ctx context.Context, r acp.PromptRequest) (acp.PromptRe
 }
 
 func neverTaken(err error) bool {
-	return hasReason(err, reasonTakenBack) || hasReason(err, reasonPlanMode)
+	return hasReason(err, reasonTakenBack) || hasReason(err, legionacp.ReasonPlanMode) || hasReason(err, legionacp.ReasonProgramDied)
 }
 
 // Close sends session/close: the agent frees what it holds for the session, and the stored
