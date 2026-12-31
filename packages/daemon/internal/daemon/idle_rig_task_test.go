@@ -243,11 +243,10 @@ func (w *idleRigTaskWork) release(key, task, operation string, asked idleRigTask
 	defer w.mu.Unlock()
 	at := slices.IndexFunc(w.held[key], func(held idleRigTaskGiven) bool { return held.key == task })
 	slot, published := w.slots[key+"/"+task], func() {}
-	if at < 0 {
-		status, refused := taskFakeMissingTaskRefusal(operation, task, asked)
-		return dispatch.TaskRelease{}, status, refused, published
+	given := idleRigTaskGiven{key: task}
+	if at >= 0 {
+		given = w.held[key][at]
 	}
-	given := w.held[key][at]
 	if status, refused := taskFakeReleaseRefusal(operation, given, slot, asked.TeamRun, asked.Attempt, asked.ReleaseID); refused != "" {
 		return dispatch.TaskRelease{}, status, refused, published
 	}
@@ -465,11 +464,10 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 	if durable {
 		route = report.DurableWriteRoute
 	}
-	if at < 0 {
-		placement := report.Placement{Workspace: "issue", PlaceKey: issue, Repository: liveRepo, Revision: binding.Revision}
-		rows = append(rows, dispatch.WorkflowLaunch{Number: number, Session: binding.Session, Agent: binding.AgentKey,
-			BindingID: binding.BindingID, Placement: &placement, ReportWriteRoute: route})
-		slices.SortFunc(rows, func(a, b dispatch.WorkflowLaunch) int { return cmp.Compare(a.Number, b.Number) })
+	given := idleRigTaskGiven{key: task}
+	if at >= 0 {
+		given = w.held[key][at]
+	}
 		w.launches[key] = rows
 		return placement, ""
 	}
@@ -494,11 +492,10 @@ func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw 
 	defer w.mu.Unlock()
 	rows := w.launches[issue+"/"+attempt]
 	at := slices.IndexFunc(rows, func(row dispatch.WorkflowLaunch) bool { return row.Number == number })
-	if at < 0 {
-		w.refuse(rw, req, http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number))
-		return
+	given := idleRigTaskGiven{key: task}
+	if at >= 0 {
+		given = w.held[key][at]
 	}
-	row := rows[at]
 	stale := ""
 	switch binding := req.Header.Get("X-Dispatch-Task-Binding"); {
 	case result == "":
@@ -596,11 +593,10 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 	key := issue + "/" + attempt
 	rows := w.launches[key]
 	row, at := taskFakeLaunchAt(rows, number)
-	if at < 0 {
-		return http.StatusNotFound, fmt.Sprintf("attempt %s of %s holds no launch %d", attempt, issue, number), nil
+	given := idleRigTaskGiven{key: task}
+	if at >= 0 {
+		given = w.held[key][at]
 	}
-	if refused := taskFakeExecutionStale(w.teams[key], row, observed); refused != "" {
-		return http.StatusConflict, refused, nil
 	}
 	if status, refused := taskFakeExecutionScopeRefusal(row.Session, observed.ScopeEnd); refused != "" {
 		return status, refused, nil
