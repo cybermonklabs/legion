@@ -111,7 +111,7 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 	for _, task := range tasks {
 		issues = task.AppendReferenceIssues(issues)
 	}
-	owners, err := dependencyEvidenceIssues(ctx, q, tasks)
+	owners, err := DependencyEvidenceIssues(ctx, q, tasks)
 	if err != nil {
 		return err
 	}
@@ -132,15 +132,28 @@ func (w *TaskWorkflow) FilterTaskDependencyEvidence(ctx context.Context, q store
 	}
 	for _, task := range tasks {
 		task.FilterReferenceIssues(func(issue string) bool { return seen[issue] })
-		task.DependencyInputs = slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
-			owner := owners[input.Evidence]
-			return owner != "" && !seen[owner]
-		})
+		task.FilterDependencyEvidence(owners, func(issue string) bool { return seen[issue] })
 	}
 	return nil
 }
 
-func dependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
+// FilterDependencyEvidence takes out of the task's dependency inputs, in a reader's copy, each input whose evidence
+// an issue that visible refuses recorded, as owners (DependencyEvidenceIssues) names it, and says whether it took one.
+func (task *PlanTask) FilterDependencyEvidence(owners map[string]string, visible func(string) bool) bool {
+	inputs := slices.DeleteFunc(slices.Clone(task.DependencyInputs), func(input TaskDependencyResult) bool {
+		owner := owners[input.Evidence]
+		return owner != "" && !visible(owner)
+	})
+	if len(inputs) == len(task.DependencyInputs) {
+		return false
+	}
+	task.DependencyInputs = inputs
+	return true
+}
+
+// DependencyEvidenceIssues is the issue that recorded each delivery outcome that a dependency input of tasks names as
+// its evidence, by the outcome's id.
+func DependencyEvidenceIssues(ctx context.Context, q store.Queryer, tasks []*PlanTask) (map[string]string, error) {
 	var ids []int64
 	for _, task := range tasks {
 		for _, input := range task.DependencyInputs {

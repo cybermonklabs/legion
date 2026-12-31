@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 
@@ -222,14 +224,31 @@ func RedactVisiblePlanReferences(ctx context.Context, q store.Queryer, tasks []*
 	return changed, nil
 }
 
-// ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot see.
+// ProjectKeptPlan is a kept answer that is a plan, less the references to an issue that the request's viewer cannot see,
+// and less each dependency input whose evidence such an issue recorded, as the task workflow's read leaves them out.
 func ProjectKeptPlan(ctx context.Context, q store.Queryer, body []byte) ([]byte, error) {
 	plan, err := decodeStoredPlan(body)
 	if err != nil {
 		return nil, fmt.Errorf("decode a kept plan: %w", err)
 	}
-	if changed, err := RedactVisiblePlanReferences(ctx, q, plan.references()); err != nil || !changed {
-		return body, err
+	tasks := plan.references()
+	changed, err := RedactVisiblePlanReferences(ctx, q, tasks)
+	if err != nil {
+		return nil, err
+	}
+	owners, err := workflowstore.DependencyEvidenceIssues(ctx, q, tasks)
+	if err != nil {
+		return nil, err
+	}
+	seen, err := SeenIssues(ctx, q, slices.Collect(maps.Values(owners)))
+	if err != nil {
+		return nil, err
+	}
+	for _, task := range tasks {
+		changed = task.FilterDependencyEvidence(owners, func(issue string) bool { return seen[issue] }) || changed
+	}
+	if !changed {
+		return body, nil
 	}
 	return plan.projected()
 }
