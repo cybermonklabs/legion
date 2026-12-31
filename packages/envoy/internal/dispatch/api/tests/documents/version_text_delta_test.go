@@ -394,6 +394,10 @@ type deltaRead struct {
 	want    int
 }
 
+const deltaListText = "/artifacts?include=text"
+
+func deltaFilesV2(session string) string { return "/api/v2/agents/" + session + "/artifacts" }
+
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -427,10 +431,14 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
-	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
+	add("the agent session's files", deltaFilesV2(w.session), false, "")
+	add("the agent session's files", deltaFilesV2(w.session)+"?slug="+w.brief.slug, false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
-	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+"/artifacts?include=text", false, "")
-	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+"/artifacts?include=text", false, "")
+	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
+	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
+	add("the issue's documents with their blocks", "/api/v2/issues/"+w.issue+"/artifacts?include=blocks", false, "")
+	add("the project's documents with their blocks", "/api/v2/projects/"+deltaProject+"/artifacts?include=blocks", false, "")
+	add(chain.row, "/api/v2/artifacts/"+chain.id+"?include=text,blocks", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text?blocks=true", false, "")
 	add(chain.row, issue+"/artifacts/"+chain.slug+"/text", false, "")
@@ -441,6 +449,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(w.multibyte.row, "/api/v1/artifacts/"+w.multibyte.id+"/changes?from=1&to=2", false, "")
 	add(chain.row, "/api/v2/artifacts/"+chain.id+"/changes?version_from=3&version_to=9", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/spec-form?version=5", false, "")
+	add(chain.row, "/api/v2/artifacts/"+chain.id+"/spec-form?version=5", false, "")
 	add("the issue's spec", "/api/v1/artifacts/"+w.spec+"/spec-form?version=1", false, "")
 	add("the issue", issue+"/decisions", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue+"/decisions", false, "")
@@ -492,8 +501,11 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		case answers[route].AsOf == core.AsOfAnswersForTest:
 			atCut := read
 			atCut.atCut = true
-			if later[read.version] {
+			switch {
+			case later[read.version]:
 				atCut.want = http.StatusNotFound
+			case strings.HasSuffix(read.target, deltaListText), read.target == deltaFilesV2(w.session):
+				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
 		case !refused[route]:
@@ -1180,6 +1192,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				{"/api/v1/artifacts/" + doc.id + "/changes?from=1&to=" + newest, false},
 				{"/api/v2/artifacts/" + doc.id + "/changes?version_from=1&version_to=" + newest, false},
 				{"/api/v1/artifacts/" + doc.id + "/spec-form?version=1", false},
+				{"/api/v2/artifacts/" + doc.id + "/spec-form?version=1", false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/versions/1", doc.cut), false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text", doc.cut), false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text?blocks=true", doc.cut), false},

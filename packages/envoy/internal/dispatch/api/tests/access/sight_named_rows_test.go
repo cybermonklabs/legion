@@ -152,6 +152,42 @@ func TestAReferencesReadOfASeenRowNamesNoHiddenRow(t *testing.T) {
 	}
 }
 
+func TestTheFormsOfTheDecisionsAndChecksReadsAreHeldToWhoSeesTheIssue(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewSightFixture(t)
+	caller := testserver.NewBrokerCaller(t)
+	f.Rig.Broker.Says("reader", apitest.ReadOnlyToken(caller.Jkt))
+	const missing = apitest.SightHidden + "-404"
+	for _, form := range []struct{ path, holds string }{
+		{"/api/v1/issues/%s/decisions?view=spec-marks", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?view=spec-marks&include=entries", `"entries":[]`},
+		{"/api/v2/issues/%s/decisions?include=entries", f.Hidden.Ask},
+		{"/api/v1/issues/%s/results?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?results=standing&comparisons=none", f.Hidden.Result},
+		{"/api/v1/issues/%s/results?check=k1", f.Hidden.Result},
+		{"/api/v2/issues/%s/checks?check=k1", f.Hidden.Result},
+	} {
+		read := func(key, login string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(form.path, key), nil, login)
+		}
+		hidden, absent := read(f.Hidden.Issue, apitest.SightOutsider), read(missing, apitest.SightOutsider)
+		if hidden.Code != http.StatusNotFound || strings.ReplaceAll(hidden.Body.String(), f.Hidden.Issue, missing) != absent.Body.String() {
+			t.Errorf("GET %s of %s as %s: %d %s, want the 404 of an issue nobody holds, %s",
+				form.path, f.Hidden.Issue, apitest.SightOutsider, hidden.Code, hidden.Body.String(), absent.Body.String())
+		}
+		if entitled := read(f.Hidden.Issue, apitest.SightControl); entitled.Code != http.StatusOK || !strings.Contains(entitled.Body.String(), form.holds) {
+			t.Errorf("GET %s of %s as %s, who sees HIDDEN: %d %s, want %s in the answer",
+				form.path, f.Hidden.Issue, apitest.SightControl, entitled.Code, entitled.Body.String(), form.holds)
+		}
+		if reader := f.Rig.Serve(caller.Presenting(t, http.MethodGet, fmt.Sprintf(form.path, f.Seen.Issue), "reader", nil)); reader.Code != http.StatusOK {
+			t.Errorf("GET %s of %s with a read-only token: %d %s, want 200", form.path, f.Seen.Issue, reader.Code, reader.Body.String())
+		}
+		if anonymous := read(f.Seen.Issue, ""); anonymous.Code != http.StatusUnauthorized {
+			t.Errorf("GET %s of %s with no credential: %d %s, want 401", form.path, f.Seen.Issue, anonymous.Code, anonymous.Body.String())
+		}
+	}
+}
+
 func TestTheLegionReadOfASeenIssueNamesNoHiddenIssue(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewSightFixture(t)
@@ -415,6 +451,72 @@ func TestTheSpecFormTellsNoReaderATermOrFindingOfAHiddenIssue(t *testing.T) {
 		if !slices.Equal(kept, want) {
 			t.Errorf("for %s, the findings whose words name no key are held as %+v, want %+v", held.what, kept, want)
 		}
+	}
+}
+
+func galeUnderHiddensRoot(t *testing.T) (f *testserver.SightFixture, root string) {
+	t.Helper()
+	root = apitest.SightHidden + "-1"
+	f = testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, SpecRoots: root}), func(f *testserver.SightFixture) {
+		terms := testserver.UploadFormDocument(t, f.Rig.Handler, f.Hidden.Issue, "terms.md", apitest.TermsMd(apitest.TermLine("gale", "A strong wind.")))
+		apitest.ApproveFormDocument(t, f.Rig.Handler, terms.ID)
+	})
+	if f.Hidden.Issue != root {
+		t.Fatalf("HIDDEN's issue is %s, and the server's spec root is %s", f.Hidden.Issue, root)
+	}
+	return f, root
+}
+
+func seenSpecUnder(t *testing.T, f *testserver.SightFixture, root, title, spec string) string {
+	t.Helper()
+	issue := apitest.CreatedIssue(t, "file a SEEN issue under HIDDEN's root", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightSeen, "title": title, "parent": root, "force": true, "spec": spec}, "alice"))
+	testserver.AwaitSettled(t, f.Rig.Database, issue.PrimaryArtifactID)
+	return issue.PrimaryArtifactID
+}
+
+func approvalRequester(t *testing.T, f *testserver.SightFixture) func(path, key, project string) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := testserver.NewBrokerCaller(t)
+	return func(path, key, project string) *httptest.ResponseRecorder {
+		token := "sightControl's token naming " + project
+		answer := apitest.LiveNamedToken(caller.Jkt)
+		answer.Person, answer.Projects = apitest.SightControl, []string{project}
+		f.Rig.Broker.Says(token, answer)
+		request := caller.Presenting(t, http.MethodPost, path, token, map[string]any{})
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		f.Rig.Handler.ServeHTTP(response, request)
+		return response
+	}
+}
+
+func TestAKeyedRepeatOfAnApprovalRequestTellsItsFormToAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	f, root := galeUnderHiddensRoot(t)
+	send := approvalRequester(t, f)
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			path := "/api/" + version + "/artifacts/" + seenSpecUnder(t, f, root, "Asked for on "+version, "# The Spec\n\nThe design of the written account.\n") + "/approval-requests"
+			key := uuid.NewString()
+			first := send(path, key, apitest.SightHidden)
+			opened := testserver.RequireFormRequestOpened(t, first)
+			if apitest.Replayed(first) || opened.SpecForm == nil || opened.SpecForm.Root != root || opened.SpecForm.Terms != 1 {
+				t.Fatalf("the first request (replayed %t) answers spec_form %+v, want the root %s and its one term", apitest.Replayed(first), opened.SpecForm, root)
+			}
+			if again := send(path, key, apitest.SightHidden); !apitest.Replayed(again) || again.Body.String() != first.Body.String() {
+				t.Errorf("the repeat by the token naming HIDDEN (replayed %t) answers\n  %s\nwant the first answer\n  %s",
+					apitest.Replayed(again), again.Body.String(), first.Body.String())
+			}
+			repeat := send(path, key, apitest.SightSeen)
+			held := testserver.RequireFormRequestOpened(t, repeat)
+			if !apitest.Replayed(repeat) || held.Ask.ID != opened.Ask.ID {
+				t.Fatalf("the repeat by the token naming SEEN (replayed %t) answers the ask %s, want a replay of %s", apitest.Replayed(repeat), held.Ask.ID, opened.Ask.ID)
+			}
+			if held.SpecForm != nil || strings.Contains(repeat.Body.String(), root) {
+				t.Errorf("the repeat by the token naming SEEN answers spec_form %+v, want none and nothing of the root %s: %s", held.SpecForm, root, repeat.Body.String())
+			}
+		})
 	}
 }
 

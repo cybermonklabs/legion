@@ -53,6 +53,7 @@ _TABLE_CLASSES = [
 # keep
 _GENERATED_SQL = [
     "TestContentRowSecurityMigrationMatchesRegistry",
+    "TestFunctionsThatHoldOneTextHaveItsClass",
     "TestTheDatabaseHoldsWhatTheGeneratorRenders",
     "TestTheFunctionListIsTheMigratedDatabases",
     "TestTheMigrationsFunctionListIsTheMigrations",
@@ -71,6 +72,7 @@ go_library(
         "//packages/envoy/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",

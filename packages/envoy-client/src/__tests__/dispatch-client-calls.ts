@@ -89,9 +89,8 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listProjects: (client) => client.listProjects(),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
-  syncArchitectureSource: (client) => client.syncArchitectureSource("DSP", "acme/infra"),
   listSpecSources: (client) => client.listSpecSources("DSP"),
-  resolveAsk: (client) => client.resolveAsk("ask-1", { answer: "This one.", actor } as never),
+  resolveAsk: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "Done.", actor }),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
   requestApproval: (client) => client.requestApproval("artifact-1", { actor, summary: "Spec" }),
@@ -202,8 +201,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   projectArtifactBlocks: (client) => client.projectArtifactBlocks("DSP", "notes-md", AT),
   docEdit: (client) =>
     client.docEdit("artifact-1", { ops: [{ op: "delete", find: "old" }], actor } as never),
-  nameArtifactVersion: (client) =>
-    client.nameArtifactVersion("artifact-1", { name: "v1", actor } as never),
   renameArtifact: (client) => client.renameArtifact("artifact-1", { name: "Notes.md", actor }),
   getArtifactEvents: (client) => client.getArtifactEvents("artifact-1", 0, 200, AT),
   getArtifactReviews: (client) => client.getArtifactReviews("artifact-1"),
@@ -258,11 +255,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   issueProposed: (client) => client.issueProposed("DSP-1"),
   listSteps: (client) => client.listSteps("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
-  listProjectPlans: (client) =>
-    client.listProjectPlans("DSP", {
-      since: "2026-11-01T00:00:00Z",
-      until: "2026-11-17T00:00:00Z",
+  listFinishedIssues: (client) =>
+    client.listFinishedIssues("DSP", {
+      from: "2026-11-01T00:00:00Z",
+      to: "2026-11-17T00:00:00Z",
     }),
+  listFinishedIssuePage: (client) => client.listFinishedIssuePage("DSP", { limit: 20 }),
 };
 
 export function clientMethodNames(): string[] {
