@@ -44,7 +44,7 @@ func (h *Routes) ListThreadsV2(w http.ResponseWriter, r *http.Request, key strin
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed.Shown, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	rows, err := h.finishedV2(r.Context(), caller.Actor, listed.Shown, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return

@@ -5,6 +5,7 @@ package routes_test
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -143,16 +145,16 @@ func requireSameLeftOut(t *testing.T, what string, was, is []string, moved func(
 	}
 }
 
-var addedToAskRows = []string{"opened_event_id", "ref", "issue", "document", "priority", "last_reply", "scope_artifact_id"}
+var addedToAskRows = []string{"opened_event_id", "ref", "issue", "document", "priority", "resolved_priority", "priority_from", "last_reply", "scope_artifact_id"}
 
 func (w *pastAsks) requireOwnerThen(t *testing.T, ask string, is map[string]any) {
 	t.Helper()
-	want := map[string]any{"issue": w.issueThen, "document": nil, "priority": number(2), "last_reply": nil, "ref": "dispatch://" + w.issue + "/ask/" + ask}
-	moved := []string{"issue", "priority"}
+	want := map[string]any{"issue": w.issueThen, "document": nil, "priority": number(2), "resolved_priority": number(2), "priority_from": nil, "last_reply": nil, "ref": "dispatch://" + w.issue + "/ask/" + ask}
+	moved := []string{"issue", "priority", "resolved_priority"}
 	switch ask {
 	case w.onProject:
 		project, _, _ := strings.Cut(w.issue, "-")
-		want["issue"], want["priority"], want["ref"] = nil, nil, "dispatch://"+project+"/artifact/plan-md/ask/"+ask
+		want["issue"], want["priority"], want["resolved_priority"], want["ref"] = nil, nil, nil, "dispatch://"+project+"/artifact/plan-md/ask/"+ask
 		want["document"] = map[string]any{"project": project, "slug": "plan-md", "name": "plan.md"}
 		moved = []string{"document"}
 	case w.replied:
@@ -624,6 +626,238 @@ func TestAPrivateProjectsAsksStayHiddenAtACutOnV2(t *testing.T) {
 					t.Errorf("GET %s %s as %s holds %d asks, total %d, count %d, waiting_on_human %d, waiting_on_agent %d, want none and 0 of each",
 						target, when, login, len(page.Items), page.Total, page.Count, page.WaitingOnHuman, page.WaitingOnAgent)
 				}
+			}
+		}
+	}
+}
+
+type inheritedAsks struct {
+	*testserver.AsOfThreadWorld
+	cut                                               asof.Cut
+	project, high, low, raised, spec, moved, document string
+	ofRaised, inSpec, ofMoved, onProject              string
+}
+
+func newInheritedAsks(t *testing.T, project, parents string) *inheritedAsks {
+	t.Helper()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, project)
+	w := &inheritedAsks{AsOfThreadWorld: world, project: project}
+	apitest.DispatchRequest(t, w.Handler, http.MethodGet, "/api/v1/projects", nil, "bob")
+	if parents != project {
+		apitest.AsOfWrite(t, w.Handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": parents, "name": "Of the parents"}, "alice")
+	}
+	issue := func(body map[string]any) string {
+		t.Helper()
+		return apitest.AsOfIssue(t, w.Handler, body).Key
+	}
+	ask := func(owner string) string {
+		t.Helper()
+		body := map[string]any{"question": "Which way?"}
+		return apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, w.Handler, http.MethodPost, owner+"/asks", body)).ID
+	}
+	w.high = issue(map[string]any{"project": parents, "title": "The parent with P1", "priority": 1})
+	w.low = issue(map[string]any{"project": parents, "title": "The parent with P2", "priority": 2})
+	between := issue(map[string]any{"project": project, "title": "Between the two", "parent": w.high})
+	raised := apitest.AsOfIssue(t, w.Handler, map[string]any{"project": project, "title": "Two below the parent", "parent": between, "spec": "Intro.\n"})
+	w.raised, w.spec = raised.Key, raised.PrimaryArtifactID
+	w.moved = issue(map[string]any{"project": project, "title": "Below another parent later", "parent": w.high})
+	w.document = apitest.AsOfUpload(t, w.Handler, "/api/v1/projects/"+project, "plan.md", "# Plan\n").ID
+	w.ofRaised, w.ofMoved, w.onProject = ask("/api/v1/issues/"+w.raised), ask("/api/v1/issues/"+w.moved), ask("/api/v1/artifacts/"+w.document)
+	w.inSpec = apitest.WriteBlockAsk(t, w.Handler, w.raised, w.spec, "side", ":::ask{#side}\nWhich side?\n\n- Left\n- Right\n:::\n", "Which side?")
+
+	w.cut = takeCut()
+	apitest.AwaitDatabasePast(t, api.ServerDepsForTest(w.Served).Store, w.cut.Time().Add(time.Millisecond))
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+w.high, map[string]any{"priority": 3}, "alice")
+	apitest.AsOfWrite(t, w.Handler, http.MethodPatch, "/api/v1/issues/"+w.moved, map[string]any{"parent": w.low}, "alice")
+	w.Settle(t)
+	return w
+}
+
+type inheritedPriority struct {
+	priority int
+	from     string
+}
+
+func (w *inheritedAsks) then() map[string]inheritedPriority {
+	return map[string]inheritedPriority{w.ofRaised: {1, w.high}, w.inSpec: {1, w.high}, w.ofMoved: {1, w.high}}
+}
+
+func (w *inheritedAsks) now() map[string]inheritedPriority {
+	return map[string]inheritedPriority{w.ofRaised: {3, w.high}, w.inSpec: {3, w.high}, w.ofMoved: {2, w.low}}
+}
+
+func (w *inheritedAsks) reads(atACut bool) map[string][]string {
+	every, session := []string{w.ofRaised, w.inSpec, w.ofMoved, w.onProject}, apitest.SessionActor()["id"].(string)
+	reads := map[string][]string{
+		"/api/v2/asks/" + w.ofRaised + "?include=thread,mark":                              {w.ofRaised},
+		"/api/v2/asks/" + w.ofMoved:                                                        {w.ofMoved},
+		"/api/v2/issues/" + w.raised + "/asks?include=thread,mark":                         {w.ofRaised, w.inSpec},
+		"/api/v2/issues/" + w.moved + "/asks":                                              {w.ofMoved},
+		"/api/v2/artifacts/" + w.document + "/asks":                                        {w.onProject},
+		"/api/v2/asks?state=open&sort=created_at&include=thread,mark&project=" + w.project: every,
+		"/api/v2/asks?state=open&sort=created_at&author_session=" + session:                every,
+	}
+	if !atACut {
+		reads["/api/v2/asks?project="+w.project] = every
+		reads["/api/v2/issues/"+w.raised+"/asks?artifact="+w.spec] = []string{w.inSpec}
+		reads["/api/v2/issues/"+w.raised+"?include=open_asks"] = []string{w.ofRaised, w.inSpec}
+		reads["/api/v2/issues/"+w.raised+"/decisions?include=open_questions"] = []string{w.inSpec}
+		reads["/api/v2/issues/"+w.raised+"/ask-threads?include=thread"] = []string{w.ofRaised, w.inSpec}
+		reads["/api/v2/issues/"+w.moved+"/ask-threads"] = []string{w.ofMoved}
+	}
+	return reads
+}
+
+func rowsByID(t *testing.T, answer any) map[string]map[string]any {
+	t.Helper()
+	read := answer.(map[string]any)
+	rows := []any{read}
+	for _, member := range []string{"items", "asks", "open_asks", "open_questions"} {
+		if listed, held := read[member].([]any); held {
+			rows = listed
+		}
+	}
+	byID := map[string]map[string]any{}
+	for _, row := range rows {
+		held := row.(map[string]any)
+		byID[held["id"].(string)] = held
+	}
+	return byID
+}
+
+func requireInherited(t *testing.T, what string, answer any, ids []string, want map[string]inheritedPriority, shown bool) {
+	t.Helper()
+	rows := rowsByID(t, answer)
+	if len(rows) != len(ids) {
+		t.Errorf("%s holds %d asks, want %d", what, len(rows), len(ids))
+	}
+	for _, id := range ids {
+		var priority, from any
+		if inherited, inherits := want[id]; inherits {
+			priority = number(inherited.priority)
+			if shown {
+				from = inherited.from
+			}
+		}
+		row := rows[id]
+		for member, value := range map[string]any{"priority": nil, "resolved_priority": priority, "priority_from": from} {
+			if given, held := row[member]; !held || given != value {
+				t.Errorf("%s: %s of ask %s is %v (given: %t), want %v", what, member, id, given, held, value)
+			}
+		}
+	}
+}
+
+func holdsAskRow(answer reflect.Type, seen map[reflect.Type]bool) bool {
+	if answer == nil || seen[answer] {
+		return false
+	}
+	seen[answer] = true
+	switch answer.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		return holdsAskRow(answer.Elem(), seen)
+	case reflect.Struct:
+		if answer == reflect.TypeFor[displaymodel.AskV2]() {
+			return true
+		}
+		for index := range answer.NumField() {
+			if holdsAskRow(answer.Field(index).Type, seen) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requireEveryRead fails for a route of /api/v2 that answers a displaymodel.AskV2 and that reads
+// does not name, whatever its method.
+func (w *inheritedAsks) requireEveryRead(t *testing.T, reads map[string][]string) {
+	t.Helper()
+	routes, unread := http.NewServeMux(), map[string]bool{}
+	for _, route := range api.ServerRoutesForTest(w.Served) {
+		if holdsAskRow(reflect.TypeOf(route.ShapeForAPI().Response), map[reflect.Type]bool{}) {
+			pattern := route.Method + " " + route.Pattern
+			routes.HandleFunc(pattern, route.Handler)
+			unread[pattern] = true
+		}
+	}
+	if len(unread) == 0 {
+		t.Fatal("no route answers an ask row, so the test reads nothing")
+	}
+	for target := range reads {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, pattern := routes.Handler(request)
+		delete(unread, pattern)
+	}
+	if len(unread) > 0 {
+		t.Errorf("no read here holds the ask rows of %v to the priority of their issues", slices.Sorted(maps.Keys(unread)))
+	}
+}
+
+// TestAnAskOnV2HasThePriorityThatItsIssueInherits: each route that answers an ask row gives the
+// priority that the ask's issue takes from the issues above it, and which of them holds it. At a
+// past time both are those of that time, when the parent had another priority and the issue another
+// parent, as the old list of open asks gives them there. A new route with the row fails here until
+// it is read.
+func TestAnAskOnV2HasThePriorityThatItsIssueInherits(t *testing.T) {
+	t.Parallel()
+	w := newInheritedAsks(t, "ASVH", "ASVH")
+	w.requireEveryRead(t, w.reads(false))
+	for target, ids := range w.reads(true) {
+		read, _ := w.ReadAt(t, target, w.cut)
+		requireInherited(t, "GET "+target+" at the cut", read, ids, w.then(), true)
+	}
+	for target, ids := range w.reads(false) {
+		requireInherited(t, "GET "+target+" at the present", w.ReadNow(t, target), ids, w.now(), true)
+	}
+	const old = "/api/v1/asks/open?project=ASVH"
+	read, _ := w.ReadAt(t, old, w.cut)
+	was, is := rowsByID(t, read), rowsByID(t, w.ReadNow(t, old))
+	for id := range w.then() {
+		for when, row := range map[string]struct {
+			held map[string]any
+			want inheritedPriority
+		}{"at the cut": {was[id], w.then()[id]}, "at the present": {is[id], w.now()[id]}} {
+			if row.held["resolved_priority"] != number(row.want.priority) || row.held["priority_from"] != row.want.from {
+				t.Errorf("GET %s %s: ask %s has resolved_priority %v and priority_from %v, want %d and %s",
+					old, when, id, row.held["resolved_priority"], row.held["priority_from"], row.want.priority, row.want.from)
+			}
+		}
+	}
+}
+
+// TestAnAskOnV2NamesNoPrivateIssueAboveItsOwn: a person whom the private project of the parents does
+// not list reads the priority that an ask inherits from there, and the key of no issue of that
+// project, at a past time when they could read it and at the present.
+func TestAnAskOnV2NamesNoPrivateIssueAboveItsOwn(t *testing.T) {
+	t.Parallel()
+	w := newInheritedAsks(t, "ASVU", "ASVHIDDEN")
+	apitest.SeedExec(t, api.ServerDepsForTest(w.Served).Store, "the parents' project is made private",
+		`update projects set owner = 'alice', visibility = 'private' where key = 'ASVHIDDEN'`)
+	for when, atACut := range map[string]bool{"at the cut": true, "at the present": false} {
+		want := w.now()
+		if atACut {
+			want = w.then()
+		}
+		for target, ids := range w.reads(atACut) {
+			read := target
+			if atACut {
+				read = testserver.WithAsOf(t, target, w.cut)
+			}
+			for login, sees := range map[string]bool{"alice": true, "bob": false} {
+				what := "GET " + target + " " + when + " as " + login
+				answer := apitest.DispatchRequest(t, w.Handler, http.MethodGet, read, nil, login)
+				if answer.Code != http.StatusOK {
+					t.Errorf("%s answers %d %s, want 200", what, answer.Code, answer.Body)
+					continue
+				}
+				if !sees && strings.Contains(answer.Body.String(), "ASVHIDDEN") {
+					t.Errorf("%s names the private project: %s", what, answer.Body)
+				}
+				requireInherited(t, what, apitest.DecodeAsOfAnswer(t, target, answer), ids, want, sees)
 			}
 		}
 	}

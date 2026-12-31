@@ -81,9 +81,9 @@ func (a *Asks) List(ctx context.Context, caller model.Actor, list List) (Listed,
 }
 
 // SeenIssue refuses, in the snapshot of a read, the issue with the key where it is not there or the
-// caller of the request may not see it. The context that it returns holds what they may see in that
-// snapshot.
-type SeenIssue func(ctx context.Context, tx store.Tx, key string) (context.Context, error)
+// caller of the request may not see it. The context and the viewer that it returns hold what they may
+// see in that snapshot.
+type SeenIssue func(ctx context.Context, tx store.Tx, key string) (context.Context, *model.Viewer, error)
 
 // ActivityList is a request for a page of the asks on an issue by the last activity in their threads.
 type ActivityList struct {
@@ -95,7 +95,8 @@ type ActivityList struct {
 }
 
 // ActivityListed are the asks of an ActivityList and the position of each, as one snapshot holds
-// them. Its Total counts the threads that the page was cut from.
+// them. Its Total counts the threads that the page was cut from, and its Viewer is what the caller may
+// see in that snapshot.
 type ActivityListed struct {
 	Shown
 	Positions []threadpage.Position
@@ -106,7 +107,7 @@ type ActivityListed struct {
 func (a *Asks) ListByActivity(ctx context.Context, reader asks.Reader, list ActivityList) (ActivityListed, error) {
 	var selected threadpage.Selected
 	shown, err := a.Snapshot(ctx, func(tx store.Tx, withoutRoutes bool) (Shown, error) {
-		ctx, err := list.Seen(ctx, tx, list.Issue)
+		ctx, viewer, err := list.Seen(ctx, tx, list.Issue)
 		if err != nil {
 			return Shown{}, err
 		}
@@ -120,8 +121,10 @@ func (a *Asks) ListByActivity(ctx context.Context, reader asks.Reader, list Acti
 		}); err != nil || len(selected.Positions) == 0 {
 			return Shown{}, err
 		}
-		return a.Show(ctx, tx, reader, asks.Picked(selected.IDs()),
+		shown, err := a.Show(ctx, tx, reader, asks.Picked(selected.IDs()).Resolved(),
 			Showing{Threads: list.Threads, Answers: true, WithoutRoutes: withoutRoutes})
+		shown.Viewer = viewer
+		return shown, err
 	})
 	shown.Total = selected.Total
 	return ActivityListed{Shown: shown, Positions: selected.Positions}, err

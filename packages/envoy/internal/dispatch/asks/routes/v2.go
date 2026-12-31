@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -190,7 +191,7 @@ func (h *Routes) ListV2(w http.ResponseWriter, r *http.Request, query AskListV2Q
 		return
 	}
 	reader := h.Kit.Trees(r.Context(), texttrees.Wanted(r))
-	rows, err := finishedV2(r.Context(), listed.Shown, include, reader)
+	rows, err := h.finishedV2(r.Context(), caller.Actor, listed.Shown, include, reader)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -274,7 +275,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !ok {
 		return
 	}
-	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id), include.showing())
+	found, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), asks.One(id).Resolved(), include.showing())
 	if errors.Is(err, asks.ErrNone) {
 		err = NoAsk(id)
 	}
@@ -285,7 +286,7 @@ func (h *Routes) GetV2(w http.ResponseWriter, r *http.Request, query AskReadV2Qu
 	if !namesDocument {
 		found.Asks[0].Document = nil
 	}
-	rows, err := finishedV2(r.Context(), found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
+	rows, err := h.finishedV2(r.Context(), caller.Actor, found, include, h.Kit.Trees(r.Context(), texttrees.Wanted(r)))
 	if err == nil {
 		err = h.anchor(r.Context(), rows, found.UndatedBlocks)
 	}
@@ -348,12 +349,12 @@ func (h *Routes) listV2(w http.ResponseWriter, r *http.Request, held asking.Held
 	}
 	show := include.showing()
 	show.Held, show.AsOf = held, asOf
-	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), list, show)
+	listed, err := h.Asks.Show(r.Context(), nil, include.reader(caller.Actor), list.Resolved(), show)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	rows, err := finishedV2(r.Context(), listed, include, h.Kit.Trees(r.Context(), show.Trees))
+	rows, err := h.finishedV2(r.Context(), caller.Actor, listed, include, h.Kit.Trees(r.Context(), show.Trees))
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -366,15 +367,21 @@ func (h *Routes) listV2(w http.ResponseWriter, r *http.Request, held asking.Held
 
 // RowsV2 reads the asks of a list as /api/v2 shows them, without their threads.
 func (h *Routes) RowsV2(ctx context.Context, who model.Actor, list asks.Case, trees bool) ([]displaymodel.AskV2, error) {
-	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list, asking.Showing{})
+	listed, err := h.Asks.Show(ctx, nil, asks.Reader{Who: who}, list.Resolved(), asking.Showing{})
 	if err != nil {
 		return nil, err
 	}
-	return finishedV2(ctx, listed, including{}, h.Kit.Trees(ctx, trees))
+	return h.finishedV2(ctx, who, listed, including{}, h.Kit.Trees(ctx, trees))
 }
 
-func finishedV2(ctx context.Context, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {
+func (h *Routes) finishedV2(ctx context.Context, who model.Actor, shown asking.Shown, include including, reader *texttrees.Reader) ([]displaymodel.AskV2, error) {
+	if len(shown.Asks) > 0 && !shown.Resolved {
+		return nil, errors.New("an /api/v2 read of asks did not resolve the priority of their issues, which every ask row carries")
+	}
 	rows := rowsV2(shown.Asks, include.marks != "")
+	if err := h.hidePrioritySources(ctx, who, shown.Viewer, rows); err != nil {
+		return nil, err
+	}
 	if include.marks != "" {
 		for index := range rows {
 			asof.LeaveOut(ctx, include.at(index)+"/mark/snoozed_until")
@@ -386,6 +393,26 @@ func finishedV2(ctx context.Context, shown asking.Shown, include including, read
 		}
 	}
 	return rows, finishV2(rows, reader)
+}
+
+func (h *Routes) hidePrioritySources(ctx context.Context, who model.Actor, viewer *model.Viewer, rows []displaymodel.AskV2) error {
+	for index := range rows {
+		row := &rows[index]
+		if row.PriorityFrom == nil {
+			continue
+		}
+		if viewer == nil {
+			resolved, err := h.Kit.Viewer(ctx, who)
+			if err != nil {
+				return err
+			}
+			viewer = &resolved
+		}
+		if !access.ShowsIssueKey(*viewer, *row.PriorityFrom) {
+			row.PriorityFrom = nil
+		}
+	}
+	return nil
 }
 
 func (h *Routes) anchor(ctx context.Context, rows []displaymodel.AskV2, undated map[string]bool) error {
@@ -406,7 +433,7 @@ func rowsV2(shown []asks.Shown, marked bool) []displaymodel.AskV2 {
 		row.Ask, row.LastReply, row.ScopeArtifactID = read.Wire(), read.LastReply, textOf(read.ScopeDocument)
 		if issue := read.Issue; issue != nil {
 			row.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
-			row.Priority = issue.Priority
+			row.Priority, row.ResolvedPriority, row.PriorityFrom = issue.Priority, issue.ResolvedPriority, issue.PriorityFrom
 		}
 		if read.Document != nil {
 			row.Document = new(displaymodel.InboxDocument(*read.Document))
