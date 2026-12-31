@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -234,6 +235,9 @@ func TestAFailedChildArchitectsRetryLeavesTheChildsWorkingPlannerInItsTurn(t *te
 			rig, clock := newChildArchitectRetryRig(t)
 			machine := admitChildForArchitectRetry(rig)
 			planner := startChildTaskPlanner(rig, clock.Now(), tc.idle)
+			// The workflow writes its retry row on the wall clock. Put the refusal ahead of that
+			// clock so the supervisor's one-millisecond delay determines when the row can run.
+			clock.advance(30 * time.Second)
 			before, calls := failChildArchitect(rig, machine, clock.Now())
 			due := machine.Claim().FailedAt.Add(rig.sup.deps.Timeouts.LaunchBackoff)
 
@@ -265,12 +269,30 @@ type childTaskPlanner struct {
 	turn    time.Time
 	idle    bool
 	machine *supervise.Machine
+	launch  store.SavedTaskLaunch
 	calls   int
 }
 
 func startChildTaskPlanner(rig *childArchitectRig, at time.Time, idle bool) childTaskPlanner {
 	rig.t.Helper()
-	token := mustClaimToken(rig.t, doorChild, claim.RolePlanner)
+	const task = "plan"
+	definition := dispatch.WorkflowTask{ID: task, Role: string(claim.RolePlanner)}
+	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, Task: task, TaskKey: task, Definition: definition}
+	snapshot := dispatch.WorkflowSnapshot{Issue: doorChild}
+	token, err := claim.AgentToken("legion", doorChild, claim.Agent(taskSlotName(taskAgentKey(snapshot, attempt))))
+	if err != nil {
+		rig.t.Fatalf("derive the planner's task claim: %v", err)
+	}
+	team, err := rig.st.EnsureAdmittedTaskTeamRun(rig.ctx, "LEGION", doorChild)
+	if err != nil || team == "" {
+		rig.t.Fatalf("read the child's admitted task team: %q, %v", team, err)
+	}
+	launch, err := rig.st.ReserveTaskLaunch(rig.ctx, claim.TaskLaunch{
+		Issue: doorChild, Task: task, Attempt: attempt.ID, Launch: 1,
+	}, team, token)
+	if err != nil {
+		rig.t.Fatalf("reserve the child's planner task: %v", err)
+	}
 	locator, err := rig.rt.Spawn(rig.ctx, runtime.SpawnSpec{
 		Claim: token, Tree: doorChild, Issue: doorChild, Role: claim.RolePlanner, Generation: 1, TaskScope: true,
 	})
@@ -283,15 +305,28 @@ func startChildTaskPlanner(rig *childArchitectRig, at time.Time, idle bool) chil
 	if idle {
 		planner.State, planner.LastTurnStart, planner.LastTurnEnd = supervise.StateIdle, turn.Add(-time.Minute), turn
 	}
-	if _, err := rig.sup.deps.Store.PutClaim(rig.ctx, planner); err != nil {
-		rig.t.Fatalf("record the planner in the child's own tree: %v", err)
+	delivery := supervise.Delivery{
+		ID: launch.BindingID, Task: "Plan the child issue.", PlanTask: task, Role: claim.RolePlanner,
+		TaskLaunch: &launch.TaskLaunch, TaskLaunchProof: launch.TaskLaunchProof,
+		QueuedAt: planner.LastTurnStart, DeliveredAt: planner.LastTurnStart, ConfirmedAt: planner.LastTurnStart, Ran: true,
 	}
+	if _, err := rig.st.PutClaimAndDelivery(rig.ctx, planner, delivery); err != nil {
+		rig.t.Fatalf("record the planner's claim and task delivery: %v", err)
+	}
+	if err := rig.st.BindTaskProcess(rig.ctx, launch, planner.Generation); err != nil {
+		rig.t.Fatalf("bind the planner's process to its task launch: %v", err)
+	}
+	if err := rig.st.RecordTaskSession(rig.ctx, launch, planner.Session); err != nil {
+		rig.t.Fatalf("record the planner's session on its task launch: %v", err)
+	}
+	rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = rig.st.HasTaskClaim, rig.st.TaskProcessHeld
 	machine, unpin, found, err := rig.sup.MachineOf(rig.ctx, token)
 	if err != nil || !found {
 		rig.t.Fatalf("load the child task's planner: found %t, %v", found, err)
 	}
 	rig.t.Cleanup(unpin)
-	return childTaskPlanner{rig: rig, token: token, locator: locator, turn: turn, idle: idle, machine: machine, calls: len(rig.rt.Calls())}
+	return childTaskPlanner{rig: rig, token: token, locator: locator, turn: turn, idle: idle, machine: machine,
+		launch: launch, calls: len(rig.rt.Calls())}
 }
 
 func (p childTaskPlanner) wantStillRunning(after string) {
@@ -310,6 +345,12 @@ func (p childTaskPlanner) wantStillRunning(after string) {
 	if got.Locator == nil || got.Locator.Incarnation != p.locator.Incarnation || got.Generation != 1 ||
 		got.Session != "ses-child-planner" || got.Tree != doorChild {
 		p.rig.t.Fatalf("the planner after %s = %+v, want the same process and session in the child's own tree", after, got)
+	}
+	launch, err := p.rig.st.ReadTaskLaunch(p.rig.ctx, p.launch.TaskLaunch, p.launch.TeamRun)
+	if err != nil || launch.BindingID != p.launch.BindingID || launch.EndedAt != nil ||
+		launch.ProcessGeneration != got.Generation || launch.ProcessLocator == nil ||
+		launch.ProcessLocator.Incarnation != p.locator.Incarnation || launch.Session != got.Session {
+		p.rig.t.Fatalf("the planner's task launch after %s = %+v, %v, want its original live process and binding", after, launch, err)
 	}
 	for _, call := range p.rig.rt.Calls()[p.calls:] {
 		if call.Method == "Stop" && call.Locator.Claim == p.token || call.Method == "Release" && call.Released.Claim == p.token ||
@@ -491,6 +532,7 @@ func TestAFailedSubArchitectRestartsOnceWhenItsOwnChildCloses(t *testing.T) {
 		t.Fatalf("the grandchild after admission = %+v, want it in progress under %s", grandchild, doorChild)
 	}
 	wantChildStillInNativeAdmission(rig)
+	clock.advance(30 * time.Second)
 	before, calls := failChildArchitect(rig, machine, clock.Now())
 	due := machine.Claim().FailedAt.Add(rig.sup.deps.Timeouts.LaunchBackoff)
 

@@ -550,6 +550,17 @@ func checkFailedOutsideArchitectTask(t *testing.T, role, agent string, ownArchit
 	if ownArchitectFailed {
 		return
 	}
+	// The outbox walks supervised owners. Restore the live architects alongside the saved worker.
+	for _, architect := range []supervise.Claim{owner, parent} {
+		machine, unpin, found, err := restarted.MachineOf(ctx, architect.Token)
+		if err != nil || !found {
+			t.Fatalf("restore the architect %s for notice delivery: found %t, %v", architect.Token, found, err)
+		}
+		t.Cleanup(unpin)
+		if !holdsRole(machine.View()) {
+			t.Fatalf("the restored architect %s does not hold its role: %+v", architect.Token, machine.View())
+		}
+	}
 
 	for range 2 {
 		if err := work.runSelectedTask(ctx, client, snapshot, slot, attempt); err != nil {
