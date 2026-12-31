@@ -754,7 +754,7 @@ func recordScrubbedDump(ctx context.Context, conn *pgx.Conn, own copySource, dum
 	if src.ScrubbedDump != nil {
 		dump.FirstBuildStartedAt = src.ScrubbedDump.FirstBuildStartedAt
 	}
-	src.BuildStartedAt, src.RestoredAt, src.AcceptedDump, src.ScrubbedDump = own.BuildStartedAt, own.RestoredAt, own.AcceptedDump, &dump
+	src.RestoredAt, src.AcceptedDump, src.ScrubbedDump = own.RestoredAt, own.AcceptedDump, &dump
 	record, err := json.Marshal(src)
 	if err != nil {
 		return copySource{}, err
