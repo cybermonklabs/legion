@@ -1,7 +1,7 @@
 import { messageFor } from "@legion/envoy-client/errors";
+import type { SessionRegistry } from "@legion/envoy-client/host/session-registry";
 import {
   EnvoyApiError,
-  type EnvoyClient,
   type Interest,
   isBusUnanswered,
   type UnsubscribeInput,
@@ -33,7 +33,7 @@ export type UnregisterTopics = (
 
 export interface ListenerReadsDeps {
   readonly guard: () => void;
-  readonly client: () => EnvoyClient;
+  readonly client: () => SessionRegistry;
   readonly log: ListenerReadsLog;
 }
 
