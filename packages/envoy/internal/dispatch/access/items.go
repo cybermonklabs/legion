@@ -161,7 +161,7 @@ func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
 // it is MessageClause.
 func AttemptClause(alias, viewerParam string) string {
 	return clause("AttemptClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
-		else `+partiesClause(attemptPartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
+		else `+partiesClause(AttemptPartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
 }
 
 func MessageClause(alias, viewerParam string) string {
