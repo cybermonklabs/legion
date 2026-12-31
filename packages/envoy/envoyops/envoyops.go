@@ -443,6 +443,39 @@ func (f SessionFilter) query() listenerwire.SessionsQuery {
 	}
 }
 
+// listQuery is the filter's query, with Local resolved to this machine.
+func (o *Ops) listQuery(f SessionFilter) (listenerwire.SessionsQuery, error) {
+	query := f.query()
+	if !f.Local {
+		return query, nil
+	}
+	if strings.TrimSpace(f.Machine) != "" {
+		return query, invalid("select this machine or name a machine, not both")
+	}
+	machine, err := o.thisMachine()
+	query.Machine = machine
+	return query, err
+}
+
+// thisMachine is the name of this machine that the session selectors use (spec v58 line 2031):
+// ENVOY_MACHINE_ID, else HOSTNAME, else the host name, which is what hostname prints.
+func (o *Ops) thisMachine() (string, error) {
+	if machine, _ := o.config.Lookup("ENVOY_MACHINE_ID"); strings.TrimSpace(machine) != "" {
+		return strings.TrimSpace(machine), nil
+	}
+	if machine, _ := o.config.Lookup("HOSTNAME"); strings.TrimSpace(machine) != "" {
+		return strings.TrimSpace(machine), nil
+	}
+	hostname := o.config.Hostname
+	if hostname == nil {
+		hostname = os.Hostname
+	}
+	if name, err := hostname(); err == nil && strings.TrimSpace(name) != "" {
+		return strings.TrimSpace(name), nil
+	}
+	return "", invalid("this machine has no name to select its sessions: set ENVOY_MACHINE_ID or HOSTNAME, name a machine or select every machine")
+}
+
 func (o *Ops) reader(ctx context.Context) (resolved, *listenerclient.Caller, error) {
 	r, err := o.resolve(ctx)
 	if err != nil {
@@ -453,9 +486,11 @@ func (o *Ops) reader(ctx context.Context) (resolved, *listenerclient.Caller, err
 }
 
 // SessionFilter holds the listener's selectors of GET /v1/sessions. Machine empty is every
-// machine; Subagents and Untitled false leave out subagent and untitled sessions.
+// machine, and Local selects this machine (ENVOY_MACHINE_ID, else HOSTNAME, else the host name)
+// in its place; Subagents and Untitled false leave out subagent and untitled sessions.
 type SessionFilter struct {
 	Machine             string
+	Local               bool
 	Dir                 string
 	Title               string
 	Subagents           bool
@@ -470,22 +505,30 @@ func (o *Ops) ListSessions(ctx context.Context, filter SessionFilter, limit int)
 	if limit < 1 || limit > listenerwire.MaxSessionPageLimit {
 		return none, invalid("the page limit must be from 1 to 1000")
 	}
+	query, err := o.listQuery(filter)
+	if err != nil {
+		return none, err
+	}
 	_, client, err := o.reader(ctx)
 	if err != nil {
 		return none, err
 	}
-	query := filter.query()
 	query.Limit = limit
 	return client.Sessions(ctx, query)
 }
 
-// ListAllSessions reads every page of the filter's sessions, as listenerclient.AllSessions does.
+// ListAllSessions reads every session of the filter in one answer with no limit, as
+// listenerclient.AllSessions does.
 func (o *Ops) ListAllSessions(ctx context.Context, filter SessionFilter) (listenerclient.SessionsList, error) {
+	query, err := o.listQuery(filter)
+	if err != nil {
+		return listenerclient.SessionsList{}, err
+	}
 	_, client, err := o.reader(ctx)
 	if err != nil {
 		return listenerclient.SessionsList{}, err
 	}
-	return client.AllSessions(ctx, filter.query())
+	return client.AllSessions(ctx, query)
 }
 
 func record(ctx context.Context, client *listenerclient.Caller, session string) (*SessionRecord, error) {
@@ -575,20 +618,15 @@ func (o *Ops) ViewSelf(ctx context.Context) (Self, error) {
 
 func (o *Ops) broadcastQuery(r resolved, in BroadcastInput) (listenerwire.SessionsQuery, error) {
 	query := in.Filter.query()
+	if in.Filter.Local && (strings.TrimSpace(in.Filter.Machine) != "" || in.AllMachines) {
+		return query, invalid("select this machine, name a machine or select every machine, only one")
+	}
 	if query.Machine == "" && !in.AllMachines {
-		if machine, _ := o.config.Lookup("ENVOY_MACHINE_ID"); strings.TrimSpace(machine) != "" {
-			query.Machine = strings.TrimSpace(machine)
-		} else {
-			hostname := o.config.Hostname
-			if hostname == nil {
-				hostname = os.Hostname
-			}
-			name, err := hostname()
-			if err != nil || name == "" {
-				return query, invalid("this machine has no name to select its sessions: set ENVOY_MACHINE_ID, name a machine or select every machine")
-			}
-			query.Machine = name
+		machine, err := o.thisMachine()
+		if err != nil {
+			return query, err
 		}
+		query.Machine = machine
 	}
 	if r.detection.Session != "" {
 		query.ExcludeIDs = []string{r.detection.Session}
@@ -597,8 +635,8 @@ func (o *Ops) broadcastQuery(r resolved, in BroadcastInput) (listenerwire.Sessio
 }
 
 // BroadcastInput is one broadcast: the filter's sessions on this machine (ENVOY_MACHINE_ID, else
-// the host name) unless Filter.Machine names one or AllMachines is set, without the caller's own
-// session. An empty InvocationID is a random UUID; each recipient's key is
+// HOSTNAME, else the host name) unless Filter.Machine names one or AllMachines is set, without the
+// caller's own session. An empty InvocationID is a random UUID; each recipient's key is
 // listenerclient.BroadcastKey(InvocationID, recipient).
 type BroadcastInput struct {
 	Filter       SessionFilter
@@ -627,10 +665,10 @@ func (p BroadcastPreview) MarshalJSON() ([]byte, error) {
 	}
 	if p.Sessions != nil {
 		return json.Marshal(struct {
-			Query map[string]string          `json:"query"`
-			Items []listenerwire.SessionInfo `json:"items"`
-			Total int                        `json:"total"`
-		}{query, p.Sessions.Items, p.Sessions.Total})
+			Query map[string]string `json:"query"`
+			Items []json.RawMessage `json:"items"`
+			Total int               `json:"total"`
+		}{query, p.Sessions.RawItems(), p.Sessions.Total})
 	}
 	return json.Marshal(struct {
 		Query                 map[string]string `json:"query"`
