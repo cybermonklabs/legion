@@ -2041,6 +2041,16 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The subscription's availability is invalidated when its receiving connection ends, independently of later reconnect hooks, so an earlier stalled hook cannot leave a false serving signal.
   The last logged subscription outcome is independent of availability, so an unanswered confirmation cannot hide a later refusal or unguarded-server diagnosis.
 
+- A holder whose client knows no role service gets its role's mail through its listener (`internal/holdermail`), and the copy in the role's mailbox stays the message.
+  The listener stores each copy on the holder's own subject under the header `Envoy-Role-Copy`, with an id made of the session, its epoch and the copy, so a second read stores nothing twice and a session that takes the role again gets the copy again.
+  Such a stored message is no mail of the listener: it asks the service again before it gives the message out, and passes over it without a word where the copy is gone or the session lost the role.
+  Where nobody can say, the message waits, and it holds no other message of the session back.
+  So the listener writes no dead letter for it, reports no end of it and hands it to no other session: the service tells the sender, and keeps the copy for the next holder.
+  The receipt goes to the service after the client's acknowledgement, and is repeated until it is answered, while the message is not.
+  The word that mail waits comes to every listener of every project, since the service does not know which one delivers to a session, and it is no authority: it only makes a listener read with the session's own rights.
+  A lost word costs a minute, because the service repeats it for unread mail.
+  An edge listener may not hear it, since it names sessions of other projects, and reads each five seconds.
+
 - A role's epoch starts at the clock: a new holder gets the epoch above the last one or the time in microseconds, whichever is higher.
   So the first holder after a loss of the leases is above every one before it, and a recovery restores and raises nothing.
   It rests on clocks that agree: an act that uses the time stops where the service's clock and the store's are more than 10 seconds apart.

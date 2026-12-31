@@ -1,0 +1,534 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
+	"github.com/sjawhar/envoy/internal/holdermail"
+	"github.com/sjawhar/envoy/internal/holdermail/holdermailtest"
+	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/rolecaller"
+)
+
+const (
+	mailHolder = "ses_mail_holder"
+	mailHeir   = "ses_mail_heir"
+	mailRole   = "ACME.reviewer"
+)
+
+type holderRig struct {
+	*relayRig
+	service *holdermailtest.Service
+	mail    *holderMail
+}
+
+func (r *holderRig) reads(t *testing.T, relays *sessionRelays, projects ...string) *holderMail {
+	t.Helper()
+	relays.nakDelay = 20 * time.Millisecond
+	mail := newRoleMailWith(relays.cfg, r.service, projects, metrics.New())
+	relays.cfg.roleMail = mail
+	t.Cleanup(mail.reader.Stop)
+	return mail
+}
+
+func newIdleHolderRig(t *testing.T) *holderRig {
+	t.Helper()
+	rig := &holderRig{relayRig: newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), service: holdermailtest.New(mailHolder, 7)}
+	rig.mail = rig.reads(t, rig.relays)
+	rig.subscribe(t, consumerRegistration(mailHolder, "e1"))
+	return rig
+}
+
+func newHolderRig(t *testing.T) *holderRig {
+	t.Helper()
+	rig := newIdleHolderRig(t)
+	rig.relays.setOwned(true)
+	return rig
+}
+
+func (r *holderRig) onAnEdge(t *testing.T) {
+	t.Helper()
+	grant, err := newEdgeGrant("test-machine", []string{"ACME"}, metrics.New())
+	require.NoError(t, err)
+	r.relays.cfg.edge = grant
+}
+
+func mailItem(name, payload string) contracts.Envelope {
+	return contracts.Envelope{
+		EventID: name, Source: "agent", SourceEventID: name, SourceSession: "ses_mail_sender", Topic: contracts.RoleTopicPrefix + mailRole,
+		DedupeKey: "key-" + name, IssuedAt: 1, PayloadSummary: name, Payload: payload, TraceID: name,
+	}
+}
+
+func (r *holderRig) keeps(t *testing.T, seq uint64, name, payload string) contracts.Envelope {
+	t.Helper()
+	item := mailItem(name, payload)
+	r.service.Keeps(seq, "copy-"+name, string(marshalListenerEnvelope(t, item)), item.Topic)
+	return item
+}
+
+func (r *holderRig) word(epoch uint64) native.RolePassMail {
+	return native.RolePassMail{HeldRole: native.HeldRole{Project: "ACME", Role: "reviewer", HolderEpoch: epoch}, Session: mailHolder}
+}
+
+func (r *holderRig) awaitReceipts(t *testing.T, want ...string) {
+	t.Helper()
+	testwait.Until(t, "the role service to hold the receipts "+strings.Join(want, ", "), func() (string, bool) {
+		got := strings.Join(r.service.Receipts(), ", ")
+		return got, got == strings.Join(want, ", ")
+	})
+}
+
+func (r *holderRig) attach(t *testing.T, answer func(relayedFrame) []string) *sessionStandIn {
+	t.Helper()
+	return startSessionStandIn(t, r.url, mailHolder, answer)
+}
+
+func TestARoleMessageOfTheServiceReachesItsHolderAndGetsItsReceiptAfterTheAnswer(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	first, second := rig.keeps(t, 1, "a", ""), rig.keeps(t, 2, "b", "")
+	standIn := rig.attach(t, nil)
+	rig.mail.reader.Push(rig.word(7))
+
+	frames := standIn.receive(t, 1)
+	standIn.reply(frames[0], bus.RelayReplyReceived)
+	require.Empty(t, rig.service.Receipts(), "a receipt went out before the client had taken the message")
+	stored, err := rig.harness.client.JS().GetMsg(bus.Stream, frames[0].seq)
+	require.NoError(t, err)
+	require.Equal(t, contracts.LegacyAgentSubject(mailHolder), stored.Subject)
+	require.Equal(t, "copy-a", stored.Header.Get(bus.RoleCopyHeader))
+
+	standIn.reply(frames[0], bus.RelayReplyDone)
+	rig.awaitReceipts(t, "copy-a")
+	frames = append(frames, standIn.receive(t, 1)...)
+	requireFrames(t, frames, first, second)
+	standIn.reply(frames[1], bus.RelayReplyDone)
+	rig.awaitReceipts(t, "copy-a", "copy-b")
+	awaitAcked(t, rig.consumers, mailHolder, frames[1].seq)
+}
+
+func TestAStoredCopyIsJudgedBeforeItsHolderGetsIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		change  func(*holdermailtest.Service)
+		settles func(*holdermailtest.Service)
+	}{
+		{"its copy is gone from the mailbox", func(s *holdermailtest.Service) { s.Copies = nil }, nil},
+		{"its copy is gone, on an edge listener", func(s *holdermailtest.Service) { s.Copies = nil }, nil},
+		{"another session holds the role", func(s *holdermailtest.Service) { s.Session, s.Epoch = mailHeir, 8 }, nil},
+		{"the session holds the role with a later epoch", func(s *holdermailtest.Service) { s.Epoch = 8 }, nil},
+		{"nobody can say now", func(s *holdermailtest.Service) { s.Unsettled = true }, func(s *holdermailtest.Service) { s.Unsettled = false }},
+		{"the service has lost who holds what", func(s *holdermailtest.Service) { s.Epoch = 0 }, func(s *holdermailtest.Service) { s.Epoch = 7 }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIdleHolderRig(t)
+			if strings.HasSuffix(row.name, "edge listener") {
+				rig.onAnEdge(t)
+			}
+			item := rig.keeps(t, 1, "a", "")
+			rig.mail.reader.Push(rig.word(7))
+			rig.awaitPending(t, mailHolder, 1)
+			rig.service.Does(func() { row.change(rig.service) })
+
+			standIn := rig.attach(t, answerDone)
+			rig.relays.setOwned(true)
+			marker := rig.noneThroughMarker(t, standIn, mailHolder)
+			if row.settles == nil {
+				awaitAcked(t, rig.consumers, mailHolder, marker.seq)
+				require.Empty(t, rig.service.Receipts())
+				return
+			}
+			rig.service.Does(func() { row.settles(rig.service) })
+			require.Equal(t, item.EventID, standIn.receive(t, 1)[0].item.EventID)
+			rig.awaitReceipts(t, "copy-a")
+		})
+	}
+}
+
+func TestAListenerThatKnowsNoCopyGivesOutWhatAnEarlierOneStored(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	item := rig.keeps(t, 1, "a", "")
+	standIn := rig.attach(t, nil)
+	rig.mail.reader.Push(rig.word(7))
+	requireFrames(t, standIn.receive(t, 1), item)
+	rig.relays.stop(testwait.Context(t))
+
+	next := startUnownedRelayRig(t, rig.sessionConsumerRig, rig.url, nil)
+	rig.reads(t, next.relays)
+	next.relays.setOwned(true)
+	again := standIn.receive(t, 1)
+	requireFrames(t, again, item)
+	standIn.reply(again[0], bus.RelayReplyDone)
+	rig.awaitReceipts(t, "copy-a")
+}
+
+func TestAnUnansweredReceiptIsSentAgainAndTheMessageIsNot(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	rig.keeps(t, 1, "a", "")
+	standIn := rig.attach(t, func(frame relayedFrame) []string {
+		if frame.item.EventID == "a" {
+			rig.service.Does(func() { rig.service.Unsettled = true })
+		}
+		return answerDone(frame)
+	})
+	rig.mail.reader.Push(rig.word(7))
+	standIn.receive(t, 1)
+	rig.noneThroughMarker(t, standIn, mailHolder)
+	require.Empty(t, rig.service.Receipts())
+
+	rig.service.Does(func() { rig.service.Unsettled = false })
+	rig.awaitReceipts(t, "copy-a")
+	marker := rig.noneThroughMarker(t, standIn, mailHolder)
+	awaitAcked(t, rig.consumers, mailHolder, marker.seq)
+}
+
+func TestTheNextHolderOfARoleGetsWhatTheLastOneDidNotTake(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	item := rig.keeps(t, 1, "a", "")
+	rig.mail.reader.Push(rig.word(7))
+	rig.awaitHeld(t, mailHolder, 1)
+
+	rig.subscribe(t, consumerRegistration(mailHeir, "e1"))
+	heir := startSessionStandIn(t, rig.url, mailHeir, answerDone)
+	rig.service.Does(func() { rig.service.Session, rig.service.Epoch = mailHeir, 8 })
+	word := rig.word(8)
+	word.Session = mailHeir
+	rig.mail.reader.Push(word)
+	requireFrames(t, heir.receive(t, 1), item)
+	rig.awaitReceipts(t, "copy-a")
+	rig.noneThroughMarker(t, rig.attach(t, answerDone), mailHolder)
+}
+
+func TestAModeThatTheHolderDoesNotTakeIsRefusedAtTheService(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	rig.keeps(t, 1, "a", `{"delivery":{"mode":"steer"}}`)
+	taken := rig.keeps(t, 2, "b", "")
+	standIn := rig.attach(t, answerDone)
+	rig.mail.reader.Push(rig.word(7))
+	requireFrames(t, standIn.receive(t, 1), taken)
+	rig.awaitReceipts(t, "copy-b")
+	require.Equal(t, []string{"copy-a host_refused"}, rig.service.Refusals())
+}
+
+func TestAGapReachesItsHolderOnceAlsoAfterARestart(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	rig.service.Does(func() { rig.service.GapAt = uint64(time.Date(2026, 12, 31, 9, 30, 0, 0, time.UTC).UnixMilli()) })
+	item := rig.keeps(t, 5, "a", "")
+	standIn := rig.attach(t, answerDone)
+	rig.mail.reader.Push(rig.word(7))
+	frames := standIn.receive(t, 2)
+	word := frames[0].item
+	require.Equal(t, "Messages to your role reviewer may be missing.", word.PayloadSummary)
+	require.Contains(t, word.Payload, "At 2026-12-31T09:30:00Z")
+	require.NotContains(t, word.Payload+word.PayloadSummary, "ACME", "the word names the role's project")
+	require.Equal(t, item.EventID, frames[1].item.EventID)
+	stored, err := rig.harness.client.JS().GetMsg(bus.Stream, frames[0].seq)
+	require.NoError(t, err)
+	require.Empty(t, stored.Header.Get(bus.RoleCopyHeader))
+
+	restarted := rig.reads(t, rig.relays)
+	restarted.reader.Push(rig.word(7))
+	testwait.Eventually(t, "the restarted listener to read the mailbox", func() bool { return len(rig.service.Asked()) > 2 })
+	later := rig.keeps(t, 6, "b", "")
+	restarted.reader.Push(rig.word(7))
+	require.Equal(t, later.EventID, standIn.receive(t, 1)[0].item.EventID)
+}
+
+func TestTheWordThatMailWaitsReachesEveryListener(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	item := rig.keeps(t, 1, "a", "")
+	standIn := rig.attach(t, answerDone)
+	elsewhere := holdermailtest.New(mailHolder, 7)
+	other := newRoleMailWith(rig.relays.cfg, elsewhere, nil, metrics.New())
+	t.Cleanup(other.reader.Stop)
+	beside := *rig.deps
+	beside.client = relayRigClient(t, rig.url)
+	for deps, mail := range map[*listenerDeps]*holderMail{rig.deps: rig.mail, &beside: other} {
+		pass := newRoleMailPush(deps, mail, newListenerRequests(metrics.New()), rig.harness.config.logger)
+		require.NoError(t, pass.subscribe())
+		t.Cleanup(func() {
+			pass.drain()
+			pass.await(testwait.Context(t))
+		})
+	}
+	word, err := native.EncodeRolePassMail(rig.word(7))
+	require.NoError(t, err)
+	require.NoError(t, testnats.Connect(t, rig.url).Publish(native.RolePassMailSubject, word))
+	requireFrames(t, standIn.receive(t, 1), item)
+	testwait.Eventually(t, "the other listener to read the mailbox", func() bool { return len(elsewhere.Asked()) > 0 })
+	rig.awaitReceipts(t, "copy-a")
+}
+
+func TestAnEdgeListenerReadsWithNoWordThatMailWaits(t *testing.T) {
+	t.Parallel()
+	rig := &holderRig{relayRig: newRelayRigUnowned(t, relayPauseFirst, relayPauseMax), service: holdermailtest.New(mailHolder, 7)}
+	fake := clocktest.New(time.Now())
+	rig.relays.cfg.clock = fake
+	rig.mail = rig.reads(t, rig.relays, "ACME")
+	rig.onAnEdge(t)
+	rig.subscribe(t, consumerRegistration(mailHolder, "e1"))
+	rig.relays.setOwned(true)
+	standIn := rig.attach(t, answerDone)
+	first := rig.keeps(t, 1, "a", "")
+	rig.service.Does(func() {
+		rig.service.HeldBy = []native.RoleHeldBy{{HeldRole: rig.word(7).HeldRole, Session: mailHolder}}
+	})
+
+	rig.mail.start(rig.deps, func(string) (string, bool) { return "", false }, newListenerRequests(metrics.New()), rig.harness.config.logger)
+	requireFrames(t, standIn.receive(t, 1), first)
+	require.Nil(t, rig.mail.push, "an edge listener subscribes to a subject that its grant does not hold")
+	second := rig.keeps(t, 2, "b", "")
+	fake.AwaitArmed(t, "the wait for the next look", 1)
+	fake.Advance(edgeRoleMailRead)
+	requireFrames(t, standIn.receive(t, 1), second)
+	rig.awaitReceipts(t, "copy-a", "copy-b")
+	require.Len(t, rig.service.Listed(), 1, "the holders are asked for once a minute")
+}
+
+func TestAListenerThatHearsTheWordAsksForNoHoldersAndReadsAgainAfterAReconnect(t *testing.T) {
+	t.Parallel()
+	rig := newHolderRig(t)
+	first := rig.keeps(t, 1, "a", "")
+	rig.service.Does(func() {
+		rig.service.HeldBy = []native.RoleHeldBy{{HeldRole: rig.word(7).HeldRole, Session: mailHolder}}
+	})
+	standIn := rig.attach(t, answerDone)
+	environment := func(name string) (string, bool) { return "example", name == bus.ServiceTokenFileEnvVar }
+	rig.mail.start(rig.deps, environment, newListenerRequests(metrics.New()), rig.harness.config.logger)
+	t.Cleanup(rig.mail.stop)
+	require.True(t, rig.mail.stands.Load())
+	rig.noneThroughMarker(t, standIn, mailHolder)
+	require.Empty(t, rig.service.Listed())
+
+	rig.mail.reader.Push(rig.word(7))
+	requireFrames(t, standIn.receive(t, 1), first)
+	rig.awaitReceipts(t, "copy-a")
+	lost := rig.keeps(t, 2, "b", "")
+	require.NoError(t, rig.harness.client.Conn.ForceReconnect())
+	require.Equal(t, lost.EventID, standIn.receive(t, 1)[0].item.EventID)
+}
+
+func TestAStoredCopyNamesItsRoleAndItsCopy(t *testing.T) {
+	t.Parallel()
+	rig := newIdleHolderRig(t)
+	host := roleMailHost{cfg: rig.relays.cfg}
+	for _, held := range []native.HeldRole{
+		{Project: "ACME", Role: "reviewer", HolderEpoch: 7},
+		{Project: "INFRA", Role: "legion-infra-infra-9-reviewer", HolderEpoch: 8},
+	} {
+		item := mailItem("item-"+held.Role, "")
+		item.Topic = contracts.RoleTopicPrefix + contracts.RoleClaimKey(held.Project, held.Role)
+		message := holdermail.Message{Session: mailHolder, Held: held, Item: item, Copy: native.RoleMailCopy{Copy: id.New(), Seq: 1, OriginSubject: item.Topic}}
+		before := rig.lastOn(t, contracts.LegacyAgentSubject(mailHolder))
+		require.NoError(t, host.Store(testwait.Context(t), message))
+		stored := rig.lastOn(t, contracts.LegacyAgentSubject(mailHolder))
+		require.NotNil(t, stored)
+		require.NoError(t, host.Store(testwait.Context(t), message), "the copy is stored already")
+		require.Equal(t, stored.Sequence, rig.lastOn(t, stored.Subject).Sequence, "a copy is stored twice")
+		if before != nil {
+			require.Greater(t, stored.Sequence, before.Sequence)
+		}
+		frame, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data)
+		require.Empty(t, refusal)
+		copied, ours := roleCopyOf(bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data}, frame)
+		require.True(t, ours)
+		require.Equal(t, roleCopy{held: held, id: message.Copy.Copy}, copied)
+
+		message.Held.HolderEpoch++
+		require.NoError(t, host.Store(testwait.Context(t), message))
+		require.Greater(t, rig.lastOn(t, stored.Subject).Sequence, stored.Sequence, "a session that takes the role again gets the copy again")
+	}
+	item := mailItem("too-large", strings.Repeat("x", int(rig.harness.client.Conn.MaxPayload())))
+	err := host.Store(testwait.Context(t), holdermail.Message{Session: mailHolder, Held: native.HeldRole{Project: "ACME", Role: "reviewer", HolderEpoch: 7}, Item: item, Copy: native.RoleMailCopy{Copy: "copy-large", Seq: 3, OriginSubject: item.Topic}})
+	require.ErrorIs(t, err, holdermail.ErrTooLarge)
+}
+
+func (r *holderRig) lastOn(t *testing.T, subject string) *natsgo.RawStreamMsg {
+	t.Helper()
+	stored, err := r.harness.client.JS().GetLastMsg(bus.Stream, subject)
+	if err != nil {
+		require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+		return nil
+	}
+	return stored
+}
+
+func TestAListenerAsksForASessionInTheSessionsOwnRights(t *testing.T) {
+	t.Parallel()
+	entry := func(projects, refused []string, token bool) session.SessionEntry {
+		return session.SessionEntry{ClientInstanceID: "client-1", Projects: projects, RefusedProjects: refused, BrokerToken: token}
+	}
+	for _, row := range []struct {
+		name   string
+		entry  session.SessionEntry
+		within []string
+		want   []string
+	}{
+		{"its projects", entry([]string{"INFRA", "ACME", "ACME"}, nil, true), nil, []string{"ACME", "INFRA"}},
+		{"less those that it was refused", entry([]string{"INFRA", "ACME"}, []string{"INFRA"}, true), nil, []string{"ACME"}},
+		{"on an edge only the edge's own", entry([]string{"INFRA", "ACME"}, nil, true), []string{"ACME", "OTHER"}, []string{"ACME"}},
+		{"none is left", entry([]string{"INFRA"}, nil, true), []string{"ACME"}, nil},
+		{"no broker vouched for them", entry([]string{"INFRA"}, nil, false), nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			want := native.CanonicalScope{Scope: native.RoleScopePublic, Projects: []string{}, OnBehalfOf: native.RoleUnverified}
+			if row.want != nil {
+				want.Scope, want.Projects, want.OnBehalfOf = native.RoleScopeNamed, row.want, "listener:example"
+			}
+			got := roleCallerOf(mailHolder, row.entry, row.within, "example")
+			require.Equal(t, native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: mailHolder, Session: mailHolder, Process: "client-1", Scope: want}, got)
+			ceiling, err := natsgrant.RoleListenerScope("example", true, nil)
+			require.NoError(t, err)
+			_, err = native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Ceiling: &ceiling, Delegated: &got})
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestOnlyTheListenerOfASessionReadsItsRoles(t *testing.T) {
+	t.Parallel()
+	rig := newIdleHolderRig(t)
+	host := roleMailHost{cfg: rig.relays.cfg}
+	_, ours := host.Caller(mailHolder)
+	require.True(t, ours)
+	_, ours = host.Caller("ses_mail_unknown")
+	require.False(t, ours, "an unknown session")
+	elsewhere := host
+	elsewhere.cfg.machineID = "other-machine"
+	_, ours = elsewhere.Caller(mailHolder)
+	require.False(t, ours, "a session of another listener")
+	require.NoError(t, rig.deps.sessions.Put("ses_mail_daemon", session.SessionEntry{MachineID: host.cfg.machineID}))
+	_, ours = host.Caller("ses_mail_daemon")
+	require.False(t, ours, "a session with no consumer")
+}
+
+func roleCopyHeader() natsgo.Header { return natsgo.Header{bus.RoleCopyHeader: {"copy-a"}} }
+
+func TestTheListenerReportsNoRolesCopyThatItCannotPlace(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		header natsgo.Header
+		wakes  int
+	}{
+		"a copy of the role's mailbox":         {roleCopyHeader(), 0},
+		"control: the same message of its own": {natsgo.Header{}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			harness := unplaceableHarness(t)
+			cfg := harness.config
+			cfg.now = func() time.Time { return time.Now().Add(cfg.agentWait()) }
+			subject := contracts.LegacyAgentSubject(mailHolder)
+			item := roleForward{item: mailItem("a", ""), sessionID: mailHolder, holderEpoch: 7}.forwarded()
+			run := startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), mailHolder, subject, item, row.header)
+			awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
+			require.Len(t, storedWakeCopies(t, harness.client, wakeKindAgent, mailHolder), row.wakes)
+			require.NoError(t, harness.client.Conn.FlushWithContext(testwait.Context(t)))
+			letters, _, err := run.exceptions.Pending()
+			require.NoError(t, err)
+			require.Zero(t, letters)
+		})
+	}
+}
+
+func TestTheListenerTellsNoEndOfARolesCopy(t *testing.T) {
+	t.Parallel()
+	rig := newExpiryRig(t)
+	item := roleForward{item: mailItem("a", ""), sessionID: expirySession, holderEpoch: 7}.forwarded()
+	_, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: rig.inbox(), Data: marshalListenerEnvelope(t, item), Header: roleCopyHeader()})
+	require.NoError(t, err)
+	ordinary := rig.store(t, rig.inbox())
+	rig.pass(t, walkedAge)
+	rig.requireOwed(t, "after the walk", ordinary)
+}
+
+func TestATakeoverLeavesARolesCopyWithItsHolder(t *testing.T) {
+	t.Parallel()
+	item := roleForward{item: mailItem("a", ""), sessionID: mailHolder, holderEpoch: 7}.forwarded()
+	body, err := json.Marshal(item)
+	require.NoError(t, err)
+	stored := bus.StoredMessage{Subject: contracts.LegacyAgentSubject(mailHolder), Data: body, Time: time.Now()}
+	record := bus.TakeoverRecord{Role: mailRole, Previous: mailHolder}
+	_, kind := takenMessage(stored, record, true, time.Now())
+	require.NotEqual(t, takenNone, kind, "control: the same message of the listener is taken over")
+	stored.Keep.RoleCopy = "copy-a"
+	_, kind = takenMessage(stored, record, true, time.Now())
+	require.Equal(t, takenNone, kind)
+}
+
+func TestAListenerAsksTheServiceInItsOwnNameForItsSession(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	client := relayRigClient(t, url)
+	calls, err := newRoleServiceCalls(client, "example.host", nil)
+	require.NoError(t, err)
+	edge, err := newRoleServiceCalls(client, "example.host", []string{"ACME"})
+	require.NoError(t, err)
+	require.NotEqual(t, calls.contextID, edge.contextID)
+	service := testnats.Connect(t, url)
+	asked := make(chan *natsgo.Msg, 8)
+	_, err = service.Subscribe(native.RoleServicePrefix+">", func(msg *natsgo.Msg) {
+		asked <- msg
+		_ = msg.Respond([]byte(`{}`))
+	})
+	require.NoError(t, err)
+	require.NoError(t, service.FlushWithContext(testwait.Context(t)))
+	by := roleCallerOf(mailHolder, session.SessionEntry{ClientInstanceID: "client-1", BrokerToken: true, Projects: []string{"ACME"}}, nil, calls.listener)
+	held := native.HeldRole{Project: "ACME", Role: "reviewer", HolderEpoch: 7}
+	ended := native.RoleReceiptRequest{HeldRole: held, Copy: strings.Repeat("ab", 32), Seq: 1}
+	ctx := testwait.Context(t)
+	for verb, ask := range map[string]func() error{
+		native.RoleHoldersVerb: func() error { _, err := calls.Holders(ctx, native.RoleHoldersRequest{}); return err },
+		native.RoleCallVerbCatchup: func() error {
+			_, err := calls.Catchup(ctx, by, native.RoleCatchupRequest{HeldRole: held})
+			return err
+		},
+		native.RoleCallVerbReceipt: func() error { _, err := calls.Receipt(ctx, by, ended); return err },
+		native.RoleCallVerbRefuse: func() error {
+			_, err := calls.Refuse(ctx, by, native.RoleRefuseRequest{RoleReceiptRequest: ended, Reason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}})
+			return err
+		},
+	} {
+		refused := ask()
+		require.Error(t, refused, "an answer that says nothing")
+		require.Len(t, asked, 1, "%s: %v", verb, refused)
+		msg := <-asked
+		want, err := native.RoleServiceSubject(verb, native.RoleCallerListener, calls.listener, calls.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, msg.Subject)
+		require.True(t, strings.HasPrefix(msg.Reply, calls.replies+"."), msg.Reply)
+		authority, err := native.DecodeRoleRequestAuthority([]byte(msg.Header.Get(rolecaller.AuthorityHeader)))
+		require.NoError(t, err)
+		require.Equal(t, &calls.ceiling, authority.Ceiling)
+		if verb == native.RoleHoldersVerb {
+			require.Nil(t, authority.Delegated)
+		} else {
+			require.Equal(t, &by, authority.Delegated)
+		}
+	}
+}

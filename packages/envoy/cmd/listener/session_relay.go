@@ -787,6 +787,7 @@ type relayFrame struct {
 	nakUntil       time.Time
 	noticeReply    string
 	receipt        bus.KeptReceipt
+	roleCopy       roleCopy
 	item           contracts.Envelope
 	streamSeq      uint64
 	streamID       string
@@ -2921,6 +2922,9 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 			frame.item, frame.receipt = item, receipt
 		}
 	}
+	if checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data); refusal == "" {
+		frame.roleCopy, _ = roleCopyOf(msg, checked)
+	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
 	}
@@ -3303,7 +3307,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		} else {
 			takenLine = false
 		}
-		owesReceipt = !notice && !withheld && frame.receipt.ID != ""
+		owesReceipt = !notice && !withheld && (frame.receipt.ID != "" || frame.roleCopy.id != "")
 		if (owesReceipt || write != nil) && !frame.probed {
 			m.lines.Add()
 		}

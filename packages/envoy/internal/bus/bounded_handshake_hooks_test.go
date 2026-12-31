@@ -45,7 +45,7 @@ func TestARequestWaitingForItsReplyAnswersAtItsEndWhenAHandshakeIsHeldUnderIt(t 
 	t.Cleanup(func() { client.replyWaitBegins.Store(nil) })
 	ctx := testwait.Context(t)
 	go func() {
-		_, err := client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"held-handshake"}})
+		_, err := client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: conn.NewInbox(), Header: nats.Header{"Envoy-Probe": []string{"held-handshake"}}})
 		answers <- answer{what: "RequestCore", err: err, at: time.Now()}
 	}()
 	go func() {

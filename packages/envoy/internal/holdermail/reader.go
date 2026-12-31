@@ -1,0 +1,587 @@
+// Package holdermail takes the mail of a role from the role service for a holder whose client takes its
+// messages from its listener. Each message goes from the role's mailbox to the holder's own subject, is
+// given out from there while it still stands in the mailbox, and ends at the service with the receipt
+// that follows the client's acknowledgement.
+package holdermail
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	callWait   = 5 * time.Second
+	judgeWait  = 2 * time.Second
+	quietFor   = 5 * time.Second
+	lookEvery  = 5 * time.Second
+	listEvery  = time.Minute
+	firstPause = 5 * time.Second
+	mostPause  = time.Minute
+)
+
+// ErrTooLarge is Store's answer for a message that the log can never hold.
+var ErrTooLarge = errors.New("the message is larger than the log takes")
+
+// The reasons for which a message stays in its mailbox while the ones after it are read.
+const (
+	WaitsNewerFormat = "newer_format"
+	WaitsTooLarge    = "too_large"
+)
+
+// Service is the role service. Each call but Holders is made on behalf of a session.
+type Service interface {
+	Holders(ctx context.Context, ask native.RoleHoldersRequest) (native.RoleHoldersAnswer, error)
+	Catchup(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleCatchupRequest) (native.RoleCatchupAnswer, error)
+	Receipt(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleReceiptRequest) (native.RoleEndAnswer, error)
+	Refuse(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleRefuseRequest) (native.RoleEndAnswer, error)
+}
+
+// Message is one copy of a role's mailbox for the session that holds the role with the epoch of Held.
+type Message struct {
+	Session string
+	Held    native.HeldRole
+	Copy    native.RoleMailCopy
+	Item    contracts.Envelope
+}
+
+// Host is the listener. Caller answers false for a session whose messages another listener gives out.
+// Store answers no error where the log holds the message already, and ErrTooLarge where it never can.
+// TellGap tells the session once for each time. Refusal is the kind of a refusal of a
+// message that the session's client does not take, and empty for one that it takes.
+type Host interface {
+	Caller(session string) (native.VerifiedDelegatedCaller, bool)
+	Store(ctx context.Context, m Message) error
+	TellGap(ctx context.Context, session string, held native.HeldRole, at uint64) error
+	Refusal(session string, item contracts.Envelope) string
+}
+
+// Verdict says what becomes of a stored copy that the session would get now.
+type Verdict uint8
+
+const (
+	// Wait keeps the copy: nobody can say now whether it still stands.
+	Wait Verdict = iota
+	// Give gives it out.
+	Give
+	// PassOver ends it without a word: it is gone from the mailbox, or the session lost the role.
+	PassOver
+)
+
+type roleOf struct{ session, project, role string }
+
+type mailbox struct {
+	roleOf
+	epoch   uint64
+	by      native.VerifiedDelegatedCaller
+	after   uint64
+	gap     uint64
+	turn    uint64
+	places  map[string]uint64
+	taken   map[string]bool
+	owed    map[string]bool
+	wanted  bool
+	reading bool
+	wake    chan struct{}
+}
+
+func (b *mailbox) act(by native.VerifiedDelegatedCaller) {
+	if b.by.Scope.Scope != by.Scope.Scope || !slices.Equal(b.by.Scope.Projects, by.Scope.Projects) {
+		b.fromTheStart()
+	}
+	b.by = by
+}
+
+func (b *mailbox) fromTheStart() {
+	b.after = 0
+	b.turn++
+}
+
+func (b *mailbox) held() native.HeldRole {
+	return native.HeldRole{Role: b.role, Project: b.project, HolderEpoch: b.epoch}
+}
+
+// Options holds what a Reader needs besides its service and its host. Waits counts the messages that
+// stay in their mailbox, by the reason.
+type Options struct {
+	Clock  clock.Clock
+	Logger *slog.Logger
+	Waits  func(reason string)
+}
+
+// Reader reads the mailboxes of the roles whose holders take their messages from this listener.
+type Reader struct {
+	service Service
+	host    Host
+	Options
+
+	ctx     context.Context
+	stop    context.CancelFunc
+	reads   sync.WaitGroup
+	mu      sync.Mutex
+	stopped bool
+	boxes   map[roleOf]*mailbox
+	quiet   time.Time
+	list    time.Time
+	pause   time.Duration
+}
+
+// New makes a Reader that reads nothing until it hears of a role.
+func New(service Service, host Host, options Options) *Reader {
+	ctx, stop := context.WithCancel(context.Background())
+	return &Reader{service: service, host: host, Options: options, ctx: ctx, stop: stop, boxes: map[roleOf]*mailbox{}, pause: firstPause}
+}
+
+// Stop ends every read and waits for them.
+func (r *Reader) Stop() {
+	r.mu.Lock()
+	r.stopped = true
+	r.stop()
+	r.mu.Unlock()
+	r.reads.Wait()
+}
+
+// Held says that by's session holds a role, as the answer to its claim says. It reads the mailbox from
+// the start for a new epoch, and for other rights, with which the session may see copies that the
+// service passed over before.
+func (r *Reader) Held(by native.VerifiedDelegatedCaller, held native.HeldRole) {
+	if _, ours := r.host.Caller(by.Session); !ours {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.boxLocked(by, held); b != nil {
+		b.act(by)
+		r.readLocked(b)
+	}
+}
+
+// Push says that mail waits for a role. It is how a listener hears of a role that was claimed before the
+// listener started, or through another one.
+func (r *Reader) Push(mail native.RolePassMail) {
+	by, ours := r.host.Caller(mail.Session)
+	if !ours {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.boxLocked(by, mail.HeldRole); b != nil {
+		b.act(by)
+		r.readLocked(b)
+	}
+}
+
+// Reconnected reads each role again, since a push can be lost with the connection.
+func (r *Reader) Reconnected() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.quiet, r.list = time.Time{}, time.Time{}
+	for _, b := range r.boxes {
+		r.readLocked(b)
+	}
+}
+
+// Watch asks the service who holds which role, at once, after each reconnect and each minute, while hears
+// answers false: no push reaches this listener then. A listener that never gets one gives an interval in
+// which it reads the roles that it knows.
+func (r *Reader) Watch(hears func() bool, known time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return
+	}
+	r.reads.Go(func() {
+		var read time.Time
+		for {
+			now := r.Clock.Now()
+			if !hears() && r.listDue(now) {
+				r.listed(now, r.listHolders())
+			}
+			if known > 0 && !now.Before(read) {
+				read = now.Add(known)
+				r.readKnown()
+			}
+			if r.Clock.Sleep(r.ctx, lookEvery) != nil {
+				return
+			}
+		}
+	})
+}
+
+func (r *Reader) listDue(now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !now.Before(r.list)
+}
+
+func (r *Reader) listed(at time.Time, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch {
+	case err == nil:
+		r.list, r.pause = at.Add(listEvery), firstPause
+	case r.ctx.Err() == nil:
+		if r.pause == firstPause {
+			r.Logger.Warn("the role service did not say who holds which role; the listener asks again, and logs this once until it is answered", "error", err)
+		}
+		r.list, r.pause = at.Add(r.pause), min(2*r.pause, mostPause)
+	}
+}
+
+func (r *Reader) listHolders() error {
+	for ask := (native.RoleHoldersRequest{}); ; {
+		var answer native.RoleHoldersAnswer
+		err := r.bounded(r.ctx, callWait, func(ctx context.Context) (err error) {
+			answer, err = r.service.Holders(ctx, ask)
+			return err
+		})
+		if err == nil && answer.Result != native.RoleHoldersResultPage {
+			err = errLater
+		}
+		if err != nil {
+			return err
+		}
+		for _, held := range answer.Holders {
+			r.Push(native.RolePassMail{HeldRole: held.HeldRole, Session: held.Session})
+		}
+		if answer.Next == "" {
+			return nil
+		}
+		ask.After = answer.Next
+	}
+}
+
+func (r *Reader) readKnown() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, b := range r.boxes {
+		if !b.reading {
+			r.readLocked(b)
+		}
+	}
+}
+
+func (r *Reader) boxLocked(by native.VerifiedDelegatedCaller, held native.HeldRole) *mailbox {
+	of := roleOf{by.Session, held.Project, held.Role}
+	b := r.boxes[of]
+	if b != nil && b.epoch > held.HolderEpoch {
+		return nil
+	}
+	if b == nil || b.epoch < held.HolderEpoch {
+		b = &mailbox{
+			roleOf: of, epoch: held.HolderEpoch, by: by,
+			places: map[string]uint64{}, taken: map[string]bool{}, owed: map[string]bool{}, wake: make(chan struct{}, 1),
+		}
+		r.boxes[of] = b
+	}
+	return b
+}
+
+func (r *Reader) readLocked(b *mailbox) {
+	b.wanted = true
+	if b.reading {
+		select {
+		case b.wake <- struct{}{}:
+		default:
+		}
+		return
+	}
+	if !r.stopped {
+		b.reading = true
+		r.reads.Go(func() { r.read(b) })
+	}
+}
+
+func (r *Reader) read(b *mailbox) {
+	pause := firstPause
+	for r.nextRead(b) {
+		later, err := r.page(b)
+		if err == nil {
+			pause = firstPause
+			continue
+		}
+		if r.ctx.Err() != nil {
+			return
+		}
+		r.Logger.Warn("a role's mail could not be taken from the role service; the listener reads again",
+			"role", b.role, "project", b.project, "session_id", b.session, "error", err)
+		timer := r.Clock.NewTimer(max(later, pause))
+		pause = min(2*pause, mostPause)
+		select {
+		case <-r.ctx.Done():
+		case <-b.wake:
+		case <-timer.C():
+		}
+		timer.Stop()
+		r.mu.Lock()
+		b.wanted = true
+		r.mu.Unlock()
+	}
+}
+
+func (r *Reader) nextRead(b *mailbox) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b.reading = b.wanted && r.boxes[b.roleOf] == b && r.ctx.Err() == nil
+	b.wanted = false
+	return b.reading
+}
+
+var errLater = errors.New("the role service answers that nobody can say now")
+
+func (r *Reader) page(b *mailbox) (later time.Duration, err error) {
+	r.mu.Lock()
+	by, after, gap, turn := b.by, b.after, b.gap, b.turn
+	r.mu.Unlock()
+	page, err := r.catchup(r.ctx, by, native.RoleCatchupRequest{HeldRole: b.held(), After: after}, callWait)
+	switch {
+	case err != nil:
+		return 0, err
+	case page.Result == native.RoleCatchupResultUnavailable:
+		return time.Duration(page.RetryAfterMs) * time.Millisecond, errLater
+	case page.Result != native.RoleCatchupResultPage:
+		r.forget(b)
+		return 0, nil
+	}
+	if page.GapAt != 0 && page.GapAt != gap {
+		if err := r.bounded(r.ctx, callWait, func(ctx context.Context) error { return r.host.TellGap(ctx, b.session, b.held(), page.GapAt) }); err != nil {
+			return 0, fmt.Errorf("the word about a gap: %w", err)
+		}
+		r.mu.Lock()
+		b.gap = page.GapAt
+		if after != 0 {
+			b.fromTheStart()
+			b.wanted = true
+			r.mu.Unlock()
+			return 0, nil
+		}
+		r.mu.Unlock()
+	}
+	for _, copied := range page.Copies {
+		if err := r.take(b, by, copied); err != nil {
+			return 0, err
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b.turn == turn {
+		b.after = page.Next
+	}
+	b.wanted = b.wanted || page.More
+	return 0, nil
+}
+
+func (r *Reader) take(b *mailbox, by native.VerifiedDelegatedCaller, copied native.RoleMailCopy) error {
+	r.mu.Lock()
+	b.places[copied.Copy] = copied.Seq
+	taken := b.taken[copied.Copy]
+	r.mu.Unlock()
+	if taken {
+		return nil
+	}
+	m := Message{Session: b.session, Held: b.held(), Copy: copied}
+	var refusal string
+	var newer *native.UnsupportedEnvelopeFormatError
+	_, err := native.ReadEnvelope([]byte(copied.Body))
+	switch {
+	case errors.As(err, &newer):
+		r.leave(b, copied, WaitsNewerFormat)
+		return nil
+	case err == nil:
+		if m.Item, err = roleframe.DecodeEnvelope([]byte(copied.Body)); err == nil {
+			err = m.Item.Validate()
+		}
+	}
+	if err != nil {
+		r.Logger.Error("a role's message cannot be read and is refused", "role", b.role, "project", b.project, "copy", copied.Copy)
+		refusal = native.RefuseKindUnreadable
+	} else {
+		refusal = r.host.Refusal(b.session, m.Item)
+	}
+	if refusal != "" {
+		return r.bounded(r.ctx, callWait, func(ctx context.Context) error {
+			answer, err := r.service.Refuse(ctx, by, native.RoleRefuseRequest{
+				RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: m.Held, Copy: copied.Copy, Seq: copied.Seq},
+				Reason:             native.DeadLetterReason{Kind: refusal},
+			})
+			if err == nil && answer.Result == native.RoleEndResultUnavailable {
+				err = errLater
+			}
+			return err
+		})
+	}
+	switch err := r.bounded(r.ctx, callWait, func(ctx context.Context) error { return r.host.Store(ctx, m) }); {
+	case errors.Is(err, ErrTooLarge):
+		r.leave(b, copied, WaitsTooLarge)
+		return nil
+	case err != nil:
+		return fmt.Errorf("copy %s is not stored: %w", copied.Copy, err)
+	}
+	r.took(b, copied)
+	return nil
+}
+
+func (r *Reader) leave(b *mailbox, copied native.RoleMailCopy, why string) {
+	r.Logger.Error("a role's message stays in the role's mailbox, since this listener cannot give it out",
+		"role", b.role, "project", b.project, "copy", copied.Copy, "reason", why)
+	if r.Waits != nil {
+		r.Waits(why)
+	}
+	r.took(b, copied)
+}
+
+func (r *Reader) took(b *mailbox, copied native.RoleMailCopy) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b.taken[copied.Copy] = true
+}
+
+func (r *Reader) bounded(ctx context.Context, wait time.Duration, do func(context.Context) error) error {
+	ctx, cancel := clock.WithShownTimeout(r.Clock, ctx, wait)
+	defer cancel()
+	return do(ctx)
+}
+
+func (r *Reader) catchup(ctx context.Context, by native.VerifiedDelegatedCaller, ask native.RoleCatchupRequest, wait time.Duration) (answer native.RoleCatchupAnswer, err error) {
+	err = r.bounded(ctx, wait, func(ctx context.Context) error {
+		answer, err = r.service.Catchup(ctx, by, ask)
+		return err
+	})
+	return answer, err
+}
+
+func (r *Reader) forget(b *mailbox) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.boxes[b.roleOf] == b {
+		delete(r.boxes, b.roleOf)
+	}
+}
+
+// Judge asks the service whether session holds the role with the epoch of held and whether the copy
+// still stands. A copy that the client has acknowledged gets its receipt first, and is passed over. After
+// a call without an answer every copy waits for a moment without a call, so that a silent service holds
+// no other message of the session back.
+func (r *Reader) Judge(ctx context.Context, session string, held native.HeldRole, copyID string) Verdict {
+	b, verdict := r.boxOf(session, held)
+	if b == nil {
+		return verdict
+	}
+	r.mu.Lock()
+	owed, quiet := b.owed[copyID], r.Clock.Now().Before(r.quiet)
+	r.mu.Unlock()
+	switch {
+	case quiet:
+		return Wait
+	case !owed:
+		_, verdict = r.find(ctx, b, copyID)
+		return verdict
+	case r.Done(ctx, session, held, copyID):
+		return PassOver
+	}
+	return Wait
+}
+
+func (r *Reader) boxOf(session string, held native.HeldRole) (*mailbox, Verdict) {
+	by, ours := r.host.Caller(session)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if b := r.boxes[roleOf{session, held.Project, held.Role}]; b != nil && b.epoch == held.HolderEpoch {
+		return b, Give
+	}
+	if !ours {
+		return nil, Wait
+	}
+	return r.boxLocked(by, held), PassOver
+}
+
+func (r *Reader) find(ctx context.Context, b *mailbox, copyID string) (uint64, Verdict) {
+	r.mu.Lock()
+	by, place := b.by, b.places[copyID]
+	r.mu.Unlock()
+	ask := native.RoleCatchupRequest{HeldRole: b.held(), After: max(place, 1) - 1}
+	for {
+		page, err := r.catchup(ctx, by, ask, judgeWait)
+		if err != nil {
+			if ctx.Err() == nil {
+				r.mu.Lock()
+				r.quiet = r.Clock.Now().Add(quietFor)
+				r.mu.Unlock()
+			}
+			return 0, Wait
+		}
+		switch page.Result {
+		case native.RoleCatchupResultPage:
+		case native.RoleCatchupResultSuperseded:
+			r.forget(b)
+			return 0, PassOver
+		default:
+			return 0, Wait
+		}
+		found := uint64(0)
+		r.mu.Lock()
+		for _, copied := range page.Copies {
+			b.places[copied.Copy] = copied.Seq
+			if copied.Copy == copyID {
+				found = copied.Seq
+			}
+		}
+		r.mu.Unlock()
+		switch {
+		case found != 0:
+			return found, Give
+		case place != 0:
+			place, ask.After = 0, 0
+		case page.More:
+			ask.After = page.Next
+		default:
+			r.ended(b, copyID)
+			return 0, PassOver
+		}
+	}
+}
+
+func (r *Reader) ended(b *mailbox, copyID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(b.places, copyID)
+	delete(b.taken, copyID)
+	delete(b.owed, copyID)
+}
+
+// Done sends the receipt for a copy whose message the client has acknowledged, and answers whether
+// nothing more is owed for it: the service took it, or the role has another holder.
+func (r *Reader) Done(ctx context.Context, session string, held native.HeldRole, copyID string) bool {
+	b, verdict := r.boxOf(session, held)
+	if b == nil {
+		return verdict == PassOver
+	}
+	r.mu.Lock()
+	b.owed[copyID] = true
+	by, place := b.by, b.places[copyID]
+	r.mu.Unlock()
+	if place == 0 {
+		if place, verdict = r.find(ctx, b, copyID); verdict != Give {
+			return verdict == PassOver
+		}
+	}
+	var answer native.RoleEndAnswer
+	err := r.bounded(ctx, callWait, func(ctx context.Context) (err error) {
+		answer, err = r.service.Receipt(ctx, by, native.RoleReceiptRequest{HeldRole: b.held(), Copy: copyID, Seq: place})
+		return err
+	})
+	if err != nil || answer.Result == native.RoleEndResultUnavailable {
+		return false
+	}
+	r.ended(b, copyID)
+	return true
+}

@@ -23,6 +23,9 @@ const (
 )
 
 func (m *sessionRelays) settleOwedReceipt(parent context.Context, frame *relayFrame) time.Time {
+	if frame.roleCopy.id != "" {
+		return m.settleRoleCopy(parent, frame)
+	}
 	sessionID := frame.run.sessionID
 	sender := frame.item.SourceSession
 	if frame.receipt.Project != "" {

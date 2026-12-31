@@ -40,8 +40,9 @@ type VerifiedDelegatedCaller struct {
 	Scope    CanonicalScope `json:"scope"`
 }
 
-// RoleServiceOnBehalfOf is the OnBehalfOf of a service that sends as itself, and of a listener's
-// ceiling.
+// RoleServiceOnBehalfOf is the OnBehalfOf of a service that sends as itself, of a listener's ceiling,
+// and of a session whose role mail a listener reads: the listener knows the session's projects and not
+// who stands behind it, and vouches for them itself.
 func RoleServiceOnBehalfOf(kind, identity string) string {
 	return kind + ":" + identity
 }

@@ -404,7 +404,7 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 
 	ctx := testwait.Context(t)
 	reply := SessionReplySubject(nats.NewInbox(), "ses_answers")
-	if _, err := client.RequestCore(ctx, DeliverSubject("ses_answers"), reply, probeHeader); err != nil {
+	if _, err := client.RequestCore(ctx, &nats.Msg{Subject: DeliverSubject("ses_answers"), Reply: reply, Header: probeHeader}); err != nil {
 		t.Fatalf("request to a subscriber that answers = %v, want its reply", err)
 	}
 	select {
@@ -416,13 +416,13 @@ func TestARequestCoreCarriesItsHeaderAndReadsTheThreeAnswers(t *testing.T) {
 		t.Fatal("the request was answered without reaching the subscriber")
 	}
 
-	if _, err := client.RequestCore(ctx, DeliverSubject("ses_nobody"), SessionReplySubject(nats.NewInbox(), "ses_nobody"), probeHeader); !errors.Is(err, nats.ErrNoResponders) {
+	if _, err := client.RequestCore(ctx, &nats.Msg{Subject: DeliverSubject("ses_nobody"), Reply: SessionReplySubject(nats.NewInbox(), "ses_nobody"), Header: probeHeader}); !errors.Is(err, nats.ErrNoResponders) {
 		t.Fatalf("request to a subject nobody subscribes = %v, want nats.ErrNoResponders", err)
 	}
 
 	silentCtx, silentCancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer silentCancel()
-	if _, err := client.RequestCore(silentCtx, DeliverSubject("ses_silent"), SessionReplySubject(nats.NewInbox(), "ses_silent"), probeHeader); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := client.RequestCore(silentCtx, &nats.Msg{Subject: DeliverSubject("ses_silent"), Reply: SessionReplySubject(nats.NewInbox(), "ses_silent"), Header: probeHeader}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("request to a subscriber that keeps silent = %v, want context.DeadlineExceeded", err)
 	}
 }
@@ -456,7 +456,7 @@ func TestARequestCoreAllocatesNoSubscriptionChannelOfTheDefaultSize(t *testing.T
 		return (after.TotalAlloc - before.TotalAlloc) / requests
 	}
 	probe := perRequest(func(ctx context.Context) error {
-		_, err := client.RequestCore(ctx, subject, SessionReplySubject(nats.NewInbox(), "ses_allocation"), probeHeader)
+		_, err := client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: SessionReplySubject(nats.NewInbox(), "ses_allocation"), Header: probeHeader})
 		return err
 	})
 	confirmed := perRequest(func(ctx context.Context) error {

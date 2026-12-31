@@ -63,7 +63,7 @@ func (r overlapRig) confirmed(ctx context.Context, subject string) (*nats.Msg, e
 }
 
 func (r overlapRig) core(ctx context.Context, subject string) (*nats.Msg, error) {
-	return r.client.RequestCore(ctx, subject, r.client.Connection().NewInbox(), nil)
+	return r.client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: r.client.Connection().NewInbox()})
 }
 
 func (r overlapRig) onConn(ctx context.Context, subject string) (*nats.Msg, error) {

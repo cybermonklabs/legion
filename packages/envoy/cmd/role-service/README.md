@@ -315,6 +315,7 @@ Such a caller is served as when it calls itself, but for these points:
   With no `delegated` the `read` sees the public projects alone.
 
 - A `catchup`, a `receipt` and a `refuse` need a session in `delegated` too, and hear `unavailable` without one, with an error in the log.
+  A listener keeps the projects of a session's registration and not the person behind it, so for a session with projects it states itself in `on_behalf_of` (`listener:<machine id>`): these three calls are judged by the projects alone.
   Behind a listener of some projects, a page holds nothing of any other project: the service cuts that out of a Dispatch event, also where no project is private and where the caller itself may see it.
 
 - Once a session has claimed its role at the service by itself, its listener's `catchup`, `refuse` and `release` hear `superseded`, though the epoch is still the same: an older client of the session could refuse what the newer one takes, or give up its role.
@@ -326,8 +327,9 @@ Such a caller is served as when it calls itself, but for these points:
 
 - A session that claims through a listener gets no push for its mail.
   The service tells every listener of every project instead, on `envoy.roles.v1.pass.mail`: the role, its project, the holder's epoch and its session, and no text.
-  The one that delivers to that session reads the mail.
-  An edge listener hears nothing of it.
+  The one that delivers to that session reads the mail and gives it to the session as an ordinary message on the session's own subject.
+  `envoy_listener_role_mail_subscribed` is 1 on a listener that hears it, and a listener at 0 asks once a minute which of its sessions hold a role.
+  An edge listener hears nothing of it: it asks the same, and reads the roles of its sessions every 5 seconds.
 
 - A caller whom nobody verified (`on_behalf_of` is `unverified`) never counts as the same person as another one, so its session follows no other session in a role.
 

@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolemailbox"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
-
-const copyHeader = "Envoy-Role-Copy"
 
 func newMail(stores Stores, options Options) *rolemailbox.Box {
 	return &rolemailbox.Box{
@@ -30,11 +29,11 @@ func newMail(stores Stores, options Options) *rolemailbox.Box {
 
 func copyMeta(record rolelease.CopyRecord) (map[string]string, error) {
 	text, err := rolelease.EncodeCopy(record)
-	return map[string]string{copyHeader: base64.StdEncoding.EncodeToString(text)}, err
+	return map[string]string{bus.RoleCopyHeader: base64.StdEncoding.EncodeToString(text)}, err
 }
 
 func copyRecord(c rolemailbox.Copy) (rolelease.CopyRecord, error) {
-	header, ours := c.Meta[copyHeader]
+	header, ours := c.Meta[bus.RoleCopyHeader]
 	if !ours {
 		return rolelease.CopyRecord{}, fmt.Errorf("%w: message %s has no record", rolemailbox.ErrForeign, c.ID)
 	}

@@ -1193,7 +1193,7 @@ func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
 	return reply, nil
 }
 
-func (c *Client) RequestCore(ctx context.Context, subject, reply string, header nats.Header) (*nats.Msg, error) {
+func (c *Client) RequestCore(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, storedMessageWait)
@@ -1204,20 +1204,20 @@ func (c *Client) RequestCore(ctx context.Context, subject, reply string, header 
 		if err != nil {
 			return nil, err
 		}
-		answer, err := c.requestCoreOn(ctx, watch, subject, reply, header)
+		answer, err := c.requestCoreOn(ctx, watch, msg)
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
 		}
 	}
 }
 
-func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, reply string, header nats.Header) (*nats.Msg, error) {
-	conn, life := watch.conn, watch.life
+func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, msg *nats.Msg) (*nats.Msg, error) {
+	conn, life, subject := watch.conn, watch.life, msg.Subject
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-	subscription, err := conn.ChanSubscribe(reply, replies)
+	subscription, err := conn.ChanSubscribe(msg.Reply, replies)
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)
 	}
@@ -1225,7 +1225,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, msg)
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {

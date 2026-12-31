@@ -58,13 +58,13 @@ func stateForms() []requestForm {
 			return reply.Data, nil
 		}},
 		{name: "RequestCore", flush: withFlush, ask: func(ctx context.Context, client *Client, _ stateHandle) ([]byte, error) {
-			reply, err := client.RequestCore(ctx, stateSubject, nats.NewInbox(), nil)
+			reply, err := client.RequestCore(ctx, &nats.Msg{Subject: stateSubject, Reply: nats.NewInbox()})
 			if err != nil {
 				return nil, err
 			}
 			return reply.Data, nil
 		}, call: func(ctx context.Context, client *Client, subject string) (*nats.Msg, error) {
-			return client.RequestCore(ctx, subject, client.Connection().NewInbox(), probeHeader)
+			return client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: client.Connection().NewInbox(), Header: probeHeader})
 		}},
 		{name: "BoundedOn", flush: noFlush, onHandle: true, ask: func(ctx context.Context, _ *Client, on stateHandle) ([]byte, error) {
 			entry, _, err := BoundedOn(ctx, on.kv, func() (nats.KeyValueEntry, error) { return on.kv.Get(stateKey) })

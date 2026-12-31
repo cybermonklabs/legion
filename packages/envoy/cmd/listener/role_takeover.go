@@ -722,6 +722,9 @@ func takeCheckedFrame(frame copyrules.StoredFrame, role, previous string, handov
 }
 
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (copyrules.StoredFrame, takenKind) {
+	if message.Keep.RoleCopy != "" {
+		return copyrules.StoredFrame{}, takenNone
+	}
 	frame, refusal := copyrules.ReadStoredFrame(message.Subject, message.Data)
 	if refusal != "" {
 		return copyrules.StoredFrame{}, takenForged
@@ -918,6 +921,9 @@ type roleFrameResult struct {
 }
 
 func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, reserve func() bool) roleFrameResult {
+	if copied, ours := roleCopyOf(msg, checked); ours {
+		return m.judgeRoleCopy(ctx, sessionID, streamID, msg, copied, reserve)
+	}
 	if m.cfg.edge != nil {
 		return roleFrameResult{}
 	}

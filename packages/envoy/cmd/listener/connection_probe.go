@@ -25,7 +25,7 @@ func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Clie
 	probeCtx, cancel := c.WithTimeout(ctx, connectionProbeTimeout)
 	defer cancel()
 	reply := bus.SessionReplySubject(client.Connection().NewInbox(), sessionID)
-	_, err := client.RequestCore(probeCtx, bus.DeliverSubject(sessionID), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
+	_, err := client.RequestCore(probeCtx, &nats.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Header: nats.Header{bus.ConnectionProbeHeader: []string{"1"}}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):
 		return true

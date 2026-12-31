@@ -26,11 +26,8 @@ func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyr
 		judgeSource(m.cfg, stored.Subject, stored.Keep.Origin, stored.Data).reason != ""
 }
 
-// expiryNeverTold reports whether no session is told when stored expires unread: a message that the listener does not
-// admit, one on the listener's own lane, a session's list, and one whose sender gave it a shorter life than the stream
-// does.
 func expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge)
+	return frame.Refusal() != "" || stored.Keep.RoleCopy != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge)
 }
 
 // expiryReceiptSubject is the subject of the receipt behind frame where frame is the reference of a CI copy, and empty

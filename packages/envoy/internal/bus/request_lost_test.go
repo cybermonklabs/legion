@@ -649,7 +649,7 @@ func interruptedFlushCases(t *testing.T, core bool) {
 			answers := make(chan answer, 1)
 			go func() {
 				if core {
-					msg, err := client.RequestCore(ctx, subject, conn.NewInbox(), nil)
+					msg, err := client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: conn.NewInbox()})
 					if err != nil {
 						answers <- answer{err: err}
 					} else {
@@ -1069,7 +1069,7 @@ func confirmedRequestForms(session string) []confirmedRequestForm {
 				}
 			},
 			call: func(ctx context.Context, client *Client) error {
-				_, err := client.RequestCore(ctx, "notifications.test.flush-after-drop", client.Connection().NewInbox(), nil)
+				_, err := client.RequestCore(ctx, &nats.Msg{Subject: "notifications.test.flush-after-drop", Reply: client.Connection().NewInbox()})
 				return err
 			},
 			retries: true,

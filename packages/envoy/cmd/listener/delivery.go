@@ -110,6 +110,7 @@ type listenerDeliveryHandlerConfig struct {
 	consumerHold               time.Duration
 	deferredUnplaceable        *unplaceableDeferrals
 	roleKeepDrains             *roleKeepGuards
+	roleMail                   *holderMail
 	privateProjects            func() (projects []string, readable bool)
 	handoff                    *legionHandoff
 	handoffGiveUpWindow        time.Duration
@@ -335,7 +336,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) durableHandler 
 			cfg.undecided.arrive(metadata.Sequence.Stream, metadata.NumDelivered, cfg.now)
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
-		if durableEndsUnread(cfg.client, msg.Subject) {
+		if durableEndsUnread(cfg.client, msg.Subject) || bus.KeepOf(msg.Subject, msg.Header).RoleCopy != "" {
 			message.finalize(false)
 			return
 		}

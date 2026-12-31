@@ -1,0 +1,476 @@
+package holdermail
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/holdermail/holdermailtest"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+const (
+	holder = "ses_holder"
+	other  = "ses_other"
+)
+
+var reviewer = native.HeldRole{Role: "reviewer", Project: "ACME", HolderEpoch: 7}
+
+func newService() *holdermailtest.Service { return holdermailtest.New(holder, 7) }
+
+func bodyOf(id, payload string) string {
+	text, err := json.Marshal(contracts.Envelope{
+		EventID: id, Source: "agent", SourceEventID: id, SourceSession: other, Topic: contracts.RoleTopicPrefix + "ACME.reviewer",
+		DedupeKey: "key-" + id, IssuedAt: 1, PayloadSummary: id, Payload: payload, TraceID: id,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(text)
+}
+
+func keep(s *holdermailtest.Service, seq uint64, id, body string) {
+	s.Keeps(seq, id, body, contracts.RoleTopicPrefix+"ACME.reviewer")
+}
+
+type host struct {
+	mu        sync.Mutex
+	sessions  map[string][]string
+	told      []string
+	notStored int
+	tooLarge  string
+}
+
+func newHost(sessions ...string) *host {
+	h := &host{sessions: map[string][]string{}}
+	for _, session := range sessions {
+		h.sessions[session] = nil
+	}
+	return h
+}
+
+func callerOf(session string, projects ...string) native.VerifiedDelegatedCaller {
+	return native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session,
+		Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: append([]string{"ACME"}, projects...), OnBehalfOf: native.RoleUnverified}}
+}
+
+func (h *host) Caller(session string) (native.VerifiedDelegatedCaller, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	projects, ours := h.sessions[session]
+	return callerOf(session, projects...), ours
+}
+
+func (h *host) Store(_ context.Context, m Message) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if m.Copy.Copy == h.tooLarge {
+		return fmt.Errorf("%w: a test", ErrTooLarge)
+	}
+	if h.notStored > 0 {
+		h.notStored--
+		return errors.New("not stored")
+	}
+	h.told = append(h.told, fmt.Sprintf("%s %s/%s@%d %s %s", m.Session, m.Held.Project, m.Held.Role, m.Held.HolderEpoch, m.Copy.Copy, m.Item.PayloadSummary))
+	return nil
+}
+
+func (h *host) TellGap(_ context.Context, session string, held native.HeldRole, at uint64) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.told = append(h.told, fmt.Sprintf("%s %s/%s gap %d", session, held.Project, held.Role, at))
+	return nil
+}
+
+func (h *host) Refusal(_ string, item contracts.Envelope) string {
+	if strings.Contains(item.Payload, "btw") {
+		return native.RefuseKindHostRefused
+	}
+	return ""
+}
+
+func (h *host) heard() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.told)
+}
+
+func stored(epoch uint64, ids ...string) []string {
+	var said []string
+	for _, id := range ids {
+		said = append(said, fmt.Sprintf("%s ACME/reviewer@%d %s %s", holder, epoch, id, id))
+	}
+	return said
+}
+
+func startReader(t *testing.T, service *holdermailtest.Service, h *host) *Reader {
+	t.Helper()
+	r := New(service, h, Options{Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler)})
+	t.Cleanup(r.Stop)
+	return r
+}
+
+func push(epoch uint64) native.RolePassMail {
+	held := reviewer
+	held.HolderEpoch = epoch
+	return native.RolePassMail{HeldRole: held, Session: holder}
+}
+
+func TestAPushBringsEachWaitingMessageToTheHolderOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h, elsewhere := newService(), newHost(holder), newHost(other)
+		service.PageSize = 2
+		for i, id := range []string{"a", "b", "c"} {
+			keep(service, uint64(i+1), id, bodyOf(id, ""))
+		}
+		r, second := startReader(t, service, h), startReader(t, service, elsewhere)
+		for range 2 {
+			r.Push(push(7))
+			second.Push(push(7))
+			synctest.Wait()
+		}
+		require.Equal(t, stored(7, "a", "b", "c"), h.heard())
+		require.Empty(t, elsewhere.heard(), "another listener stores a message of a session that it does not serve")
+
+		keep(service, 4, "d", bodyOf("d", ""))
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, stored(7, "a", "b", "c", "d"), h.heard())
+		require.Equal(t, []uint64{0, 2, 3, 3}, service.Asked(), "a reader goes on from its place")
+	})
+}
+
+func TestAClaimReadsFromTheStartWhenItsRightsChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		for _, projects := range [][]string{nil, nil, {"OTHER"}} {
+			r.Held(callerOf(holder, projects...), reviewer)
+			synctest.Wait()
+		}
+		require.Equal(t, []uint64{0, 1, 0}, service.Asked())
+		require.Equal(t, stored(7, "a"), h.heard(), "a copy that is stored and not acknowledged is stored once more")
+
+		named := callerOf(holder, "OTHER")
+		named.Scope.OnBehalfOf = "person:somebody@example.com"
+		r.Held(named, reviewer)
+		synctest.Wait()
+		require.Equal(t, []uint64{0, 1, 0, 1}, service.Asked(), "who stands behind the session changes nothing that it sees")
+	})
+}
+
+func TestRightsThatChangeDuringAReadSkipNoCopy(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		service.Hidden = "a"
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		service.During = func() { r.Held(callerOf(holder, "OTHER"), reviewer) }
+		r.Held(callerOf(holder), reviewer)
+		synctest.Wait()
+		require.Equal(t, stored(7, "a"), h.heard())
+
+		service.Hidden = "b"
+		keep(service, 2, "b", bodyOf("b", ""))
+		r.Held(callerOf(holder), reviewer)
+		synctest.Wait()
+		h.sessions[holder] = []string{"OTHER"}
+		r.Push(push(7))
+		synctest.Wait()
+		require.Equal(t, stored(7, "a", "b"), h.heard(), "a push that comes with other rights skips a copy")
+	})
+}
+
+func TestANewEpochBringsTheCopiesAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		service.Does(func() { service.Epoch = 9 })
+		r.Push(push(9))
+		synctest.Wait()
+		r.Push(push(7))
+		synctest.Wait()
+		r.Push(push(9))
+		synctest.Wait()
+		require.Equal(t, append(stored(7, "a"), stored(9, "a")...), h.heard())
+		require.Equal(t, []uint64{0, 0, 1}, service.Asked(), "a late push of the epoch before costs the holder its place")
+	})
+}
+
+func TestANewGapIsToldOnceAndReadFromTheStart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		service.PageSize = 2
+		for i, id := range []string{"a", "b", "c", "d", "e"} {
+			keep(service, uint64(i+10), id, bodyOf(id, ""))
+		}
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		before := stored(7, "a", "b", "c", "d", "e")
+		require.Equal(t, before, h.heard())
+
+		service.Does(func() { service.Copies, service.GapAt = nil, 1000 })
+		for i, id := range []string{"x", "y", "z"} {
+			keep(service, uint64(i+1), id, bodyOf(id, ""))
+		}
+		for range 2 {
+			r.Push(push(7))
+			synctest.Wait()
+		}
+		gap := holder + " ACME/reviewer gap 1000"
+		require.Equal(t, append(append(before, gap), stored(7, "x", "y", "z")...), h.heard())
+	})
+}
+
+func TestACopyIsGivenOutWhileItsHolderHoldsTheRoleAndItStands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder, other)
+		service.PageSize = 2
+		for i, id := range []string{"a", "b", "c"} {
+			keep(service, uint64(i+1), id, bodyOf(id, ""))
+		}
+		started := startReader(t, service, h)
+		started.Push(push(7))
+		synctest.Wait()
+		fresh := startReader(t, service, h)
+		for name, r := range map[string]*Reader{"the reader that stored it": started, "a listener that was started anew": fresh} {
+			for _, id := range []string{"c", "a"} {
+				require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, id), "%s: %s", name, id)
+			}
+			require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "gone"), name)
+			before := reviewer
+			before.HolderEpoch = 5
+			require.Equal(t, PassOver, r.Judge(t.Context(), holder, before, "a"), "%s: a copy of an earlier epoch", name)
+			require.Equal(t, PassOver, r.Judge(t.Context(), other, reviewer, "a"), "%s: a session that lost the role", name)
+			require.Equal(t, Wait, r.Judge(t.Context(), "ses_elsewhere", reviewer, "a"), "%s: a session that this listener does not know", name)
+		}
+		service.Does(func() { service.Copies = []native.RoleMailCopy{{Copy: "c", Seq: 1, Body: bodyOf("c", "")}} })
+		require.Equal(t, Give, started.Judge(t.Context(), holder, reviewer, "c"), "a copy that stands at a lower number than before")
+		require.Equal(t, PassOver, started.Judge(t.Context(), holder, reviewer, "a"), "a copy that has ended since")
+		for name, change := range map[string]func(){
+			"the leases were lost": func() { service.Epoch = 0 }, "nobody can say": func() { service.Epoch, service.Unsettled = 7, true },
+		} {
+			service.Does(change)
+			require.Equal(t, Wait, started.Judge(t.Context(), holder, reviewer, "a"), name)
+		}
+	})
+}
+
+func TestASilentServiceHoldsNoOtherMessageBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		service.Silent = true
+		r := startReader(t, service, h)
+		began := time.Now()
+		for range 20 {
+			require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a"))
+		}
+		require.LessOrEqual(t, time.Since(began), judgeWait, "each message waits for an answer of its own")
+		service.Does(func() { service.Silent = false })
+		time.Sleep(quietFor)
+		require.Equal(t, Give, r.Judge(t.Context(), holder, reviewer, "a"))
+	})
+}
+
+func TestAReceiptIsRepeatedAndTheMessageIsNot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		service.Does(func() { service.Unsettled = true })
+		require.False(t, r.Done(t.Context(), holder, reviewer, "a"))
+		require.Equal(t, Wait, r.Judge(t.Context(), holder, reviewer, "a"))
+		service.Does(func() { service.Unsettled = false })
+		require.Equal(t, PassOver, r.Judge(t.Context(), holder, reviewer, "a"), "a message that the client has acknowledged is given out again")
+		require.Equal(t, []string{"a"}, service.Receipts())
+
+		keep(service, 2, "b", bodyOf("b", ""))
+		require.True(t, startReader(t, service, h).Done(t.Context(), holder, reviewer, "b"), "a listener that was started anew finds the copy's number")
+		require.Equal(t, []string{"a", "b"}, service.Receipts())
+		service.Does(func() { service.Session = other })
+		require.True(t, r.Done(t.Context(), holder, reviewer, "c"), "the role has another holder, so nobody waits for this receipt")
+	})
+}
+
+func TestAMessageThatTheHolderCannotTakeEndsAtTheService(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		keep(service, 1, "torn", `{"event_id":`)
+		keep(service, 2, "later", `{"format":99,"what":"nobody knows"}`)
+		keep(service, 3, "mode", bodyOf("mode", `{"delivery":{"mode":"btw"}}`))
+		keep(service, 4, "a", bodyOf("a", ""))
+		r := startReader(t, service, h)
+		for range 2 {
+			r.Push(push(7))
+			synctest.Wait()
+		}
+		require.Equal(t, stored(7, "a"), h.heard())
+		require.Equal(t, []string{"torn " + native.RefuseKindUnreadable, "mode " + native.RefuseKindHostRefused}, service.Refusals())
+		require.Empty(t, service.Receipts())
+		require.Len(t, service.Copies, 2, "the message of a later form stays")
+	})
+}
+
+func TestAMessageThatFitsNoLogHoldsNoOtherBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		h.tooLarge = "large"
+		keep(service, 1, "large", bodyOf("large", ""))
+		keep(service, 2, "a", bodyOf("a", ""))
+		var waits []string
+		r := New(service, h, Options{Clock: clock.Real(), Logger: slog.New(slog.DiscardHandler), Waits: func(why string) { waits = append(waits, why) }})
+		defer r.Stop()
+		r.Push(push(7))
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		require.Equal(t, stored(7, "a"), h.heard())
+		require.Equal(t, []string{WaitsTooLarge}, waits)
+		require.Empty(t, append(service.Receipts(), service.Refusals()...))
+	})
+}
+
+func heldBy(session, role string) native.RoleHeldBy {
+	held := reviewer
+	held.Role = role
+	return native.RoleHeldBy{HeldRole: held, Session: session}
+}
+
+func TestAListenerThatHearsNoPushAsksWhoHoldsWhat(t *testing.T) {
+	for name, c := range map[string]struct {
+		hears bool
+		every time.Duration
+		start []string
+		reads int
+	}{
+		"its subscription stands":       {hears: true},
+		"its subscription is not there": {start: []string{"", "1"}, reads: 2},
+		"it gets no push at all":        {every: 5 * time.Second, start: []string{"", "1"}, reads: 12},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				service, h := newService(), newHost(holder)
+				keep(service, 1, "a", bodyOf("a", ""))
+				service.HeldBy = []native.RoleHeldBy{heldBy(other, "writer"), heldBy(holder, "reviewer")}
+				r := startReader(t, service, h)
+				var hears atomic.Bool
+				hears.Store(c.hears)
+				r.Watch(hears.Load, c.every)
+				synctest.Wait()
+				require.Equal(t, c.start, service.Listed())
+				if c.hears {
+					require.Empty(t, h.heard())
+				} else {
+					require.Equal(t, stored(7, "a"), h.heard())
+				}
+				time.Sleep(time.Minute - time.Second)
+				synctest.Wait()
+				require.Equal(t, c.start, service.Listed(), "the holders are asked more than once a minute")
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				require.Equal(t, append(slices.Clone(c.start), c.start...), service.Listed())
+				require.GreaterOrEqual(t, len(service.Asked()), c.reads)
+				hears.Store(false)
+				listed := len(service.Listed())
+				time.Sleep(time.Minute + 5*time.Second)
+				synctest.Wait()
+				require.Greater(t, len(service.Listed()), listed, "a listener whose subscription is gone asks no more")
+			})
+		})
+	}
+}
+
+func TestAServiceThatDoesNotSayWhoHoldsWhatIsAskedMoreRarelyAndLoggedOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		service.Unsettled = true
+		var logged strings.Builder
+		r := New(service, h, Options{Clock: clock.Real(), Logger: slog.New(slog.NewTextHandler(&logged, nil))})
+		t.Cleanup(r.Stop)
+		asked := func(within time.Duration) int {
+			before := len(service.Listed())
+			time.Sleep(within)
+			synctest.Wait()
+			return len(service.Listed()) - before
+		}
+		lines := func() int { return strings.Count(logged.String(), "who holds which role") }
+		r.Watch(func() bool { return false }, 0)
+		require.Equal(t, 5, asked(76*time.Second), "after 0, 5, 15, 35 and 75 seconds")
+		require.Equal(t, 5, asked(5*time.Minute), "then once a minute")
+		require.Equal(t, 1, lines())
+
+		r.Reconnected()
+		require.Equal(t, 1, asked(lookEvery), "a reconnect asks without the pause")
+
+		service.Does(func() { service.Unsettled = false })
+		require.Equal(t, 1, asked(time.Minute))
+		service.Does(func() { service.Unsettled = true })
+		require.Equal(t, 3, asked(76*time.Second), "after an answer the pause is short again")
+		require.Equal(t, 2, lines())
+	})
+}
+
+func TestAReadIsRepeatedUntilItIsAnswered(t *testing.T) {
+	for name, trouble := range map[string]func(*holdermailtest.Service, *host) (end func()){
+		"the service says later": func(s *holdermailtest.Service, _ *host) func() {
+			s.Unsettled = true
+			return func() { s.Does(func() { s.Unsettled = false }) }
+		},
+		"the service is silent": func(s *holdermailtest.Service, _ *host) func() {
+			s.Silent = true
+			return func() { s.Does(func() { s.Silent = false }) }
+		},
+		"the message is not stored": func(_ *holdermailtest.Service, h *host) func() {
+			h.notStored = 3
+			return func() {}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				service, h := newService(), newHost(holder)
+				keep(service, 1, "a", bodyOf("a", ""))
+				end := trouble(service, h)
+				r := startReader(t, service, h)
+				r.Push(push(7))
+				time.Sleep(time.Minute)
+				end()
+				time.Sleep(2 * mostPause)
+				synctest.Wait()
+				require.Equal(t, stored(7, "a"), h.heard())
+			})
+		})
+	}
+}
+
+func TestAReconnectReadsEachRoleAtOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service, h := newService(), newHost(holder)
+		r := startReader(t, service, h)
+		r.Push(push(7))
+		synctest.Wait()
+		keep(service, 1, "a", bodyOf("a", ""))
+		r.Reconnected()
+		synctest.Wait()
+		require.Equal(t, stored(7, "a"), h.heard())
+	})
+}

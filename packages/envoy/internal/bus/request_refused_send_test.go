@@ -41,7 +41,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 		{
 			name: "RequestCore",
 			call: func(ctx context.Context, client *Client, conn *nats.Conn, subject string, _ *atomic.Int64) (*nats.Msg, error) {
-				return client.RequestCore(ctx, subject, conn.NewInbox(), nats.Header{"Envoy-Probe": []string{"refused-send"}})
+				return client.RequestCore(ctx, &nats.Msg{Subject: subject, Reply: conn.NewInbox(), Header: nats.Header{"Envoy-Probe": []string{"refused-send"}}})
 			},
 		},
 		{

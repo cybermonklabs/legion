@@ -33,10 +33,16 @@ type Keep struct {
 	Copy        *KeptCopyIdentity
 	CopyInvalid bool
 	WriterCopy  *KeptCopyIdentity
+	RoleCopy    string
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
 }
+
+// RoleCopyHeader names, on a message on a session's subject, the copy in the mailbox of a role that it
+// was taken from. The role service still holds that copy, and ends it. The mailbox keeps its own record
+// of the copy under the same name.
+const RoleCopyHeader = "Envoy-Role-Copy"
 
 const (
 	KeptSinceHeader          = "Envoy-Keep-Since"
@@ -88,6 +94,9 @@ func KeepOf(subject string, header nats.Header) Keep {
 	if origin := header.Get(native.HeaderOriginSubject); ConcreteSubject(origin) && OriginHeaderTrusted(subject) {
 		keep.Origin = origin
 	}
+	if strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
+		keep.RoleCopy = header.Get(RoleCopyHeader)
+	}
 	keep.Copy, keep.CopyInvalid = keptIdentityOf(subject, header)
 	return keep
 }
@@ -114,9 +123,9 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" || k.RoleCopy != "" {
 		if header == nil {
-			header = make(nats.Header, 7)
+			header = make(nats.Header, 8)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))
@@ -137,6 +146,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Origin != "" {
 			header.Set(native.HeaderOriginSubject, k.Origin)
+		}
+		if k.RoleCopy != "" {
+			header.Set(RoleCopyHeader, k.RoleCopy)
 		}
 	}
 	return header

@@ -42,18 +42,19 @@ var (
 )
 
 type rolePass struct {
-	subject   string
-	name      string
-	takes     string
-	takesNone string
-	serve     func(*rolePass, *nats.Msg, time.Time)
-	turnAway  func(pass *rolePass, msg *nats.Msg, code, message string)
-	deps      *listenerDeps
-	requests  *metrics.Counter
-	logger    *logging.Logger
-	slots     chan struct{}
-	running   inflight
-	stands    *atomic.Bool
+	subject       string
+	name          string
+	takes         string
+	takesNone     string
+	serve         func(*rolePass, *nats.Msg, time.Time)
+	turnAway      func(pass *rolePass, msg *nats.Msg, code, message string)
+	everyListener bool
+	deps          *listenerDeps
+	requests      *metrics.Counter
+	logger        *logging.Logger
+	slots         chan struct{}
+	running       inflight
+	stands        *atomic.Bool
 
 	stopping context.Context
 	stop     context.CancelFunc
@@ -230,12 +231,12 @@ func (p *rolePass) showLocked() {
 	p.confirmed = rolePassLifetime{}
 	p.running.TryGo(func() {
 		p.logger.Info(p.name+" interrupted: the NATS connection that this listener took hand-overs on has ended; this listener "+p.takesNone+" until it has subscribed again on a connection whose server asks for a credential",
-			slog.String("subject", p.subject), slog.String("queue", native.RolePassQueue))
+			slog.String("subject", p.subject), slog.String("queue", p.queue()))
 	})
 }
 
 func (p *rolePass) note(err error) {
-	attrs := []slog.Attr{slog.String("subject", p.subject), slog.String("queue", native.RolePassQueue)}
+	attrs := []slog.Attr{slog.String("subject", p.subject), slog.String("queue", p.queue())}
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
@@ -292,7 +293,7 @@ func (p *rolePass) receiveOn(lifetime rolePassLifetime) error {
 	}
 	p.installing = make(chan struct{})
 	p.mu.Unlock()
-	sub, err := p.deps.client.SubscribeCore(p.subject, p.receive(lifetime), native.RolePassQueue)
+	sub, err := p.deps.client.SubscribeCore(p.subject, p.receive(lifetime), p.queue())
 	if err != nil {
 		p.deps.client.ReleaseFailedCore(p.subject)
 	}
@@ -401,8 +402,15 @@ func (p *rolePass) receive(lifetime rolePassLifetime) nats.MsgHandler {
 	}
 }
 
+func (p *rolePass) queue() string {
+	if p.everyListener {
+		return ""
+	}
+	return native.RolePassQueue
+}
+
 func (p *rolePass) take(msg *nats.Msg) {
-	if !strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") {
+	if !p.everyListener && !strings.HasPrefix(msg.Reply, natsgrant.RoleServiceInbox+".") {
 		p.logger.Warn(p.name+" ignored: its reply address is not the role service's own", slog.String("reply", msg.Reply))
 		return
 	}

@@ -1312,6 +1312,7 @@ func main() {
 		now:                    time.Now,
 		consumerGrant:          &consumerGrantAnswer{},
 	}
+	deliveryConfig.roleMail = newRoleMail(deliveryConfig, cfg.EdgeProjects, met)
 	deliveryConfig = wireRoleForwarder(deliveryConfig)
 	roleForwards := deliveryConfig.roleForwards
 
@@ -1535,6 +1536,8 @@ func main() {
 	}
 	parts.rolePass = startRolePass(ready, os.LookupEnv, rolePassStands, apiAuthConfig.requests, logger)
 	parts.roleQuestion = startRoleQuestion(ready, os.LookupEnv, roleQuestionStands, apiAuthConfig.requests, logger)
+	parts.roleMail = deliveryConfig.roleMail
+	parts.roleMail.start(ready, os.LookupEnv, apiAuthConfig.requests, logger)
 
 	if deliveryLease != nil {
 		deliveryLease.Start(context.Background(), receiver.receiveUp)
@@ -1666,6 +1669,7 @@ type listenerParts struct {
 	lane         roleLane
 	rolePass     *rolePass
 	roleQuestion *rolePass
+	roleMail     *holderMail
 	delivery     *sessionDelivery
 	relays       *sessionRelays
 	sockets      *relaySockets
@@ -1740,6 +1744,7 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	loops.receiver.Stop(shutdownCtx)
 
 	parts.relays.stop(shutdownCtx)
+	parts.roleMail.stop()
 	parts.sockets.stop()
 	if parts.profile != nil {
 		_ = parts.profile.Close()
