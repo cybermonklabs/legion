@@ -114,7 +114,8 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
