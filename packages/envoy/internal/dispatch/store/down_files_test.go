@@ -145,7 +145,12 @@ func downRunModeOf(name, text string) (downRunMode, error) {
 }
 
 func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
+	return runDownFileWithPhases(ctx, conn, name, text, func(string) {})
+}
+
+func runDownFileWithPhases(ctx context.Context, conn *pgx.Conn, name, text string, phase func(string)) error {
 	mode, err := downRunModeOf(name, text)
+	phase("parse-and-classify")
 	if err != nil {
 		return err
 	}
@@ -154,7 +159,9 @@ func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
 			return fmt.Errorf("begin %s: %w", name, err)
 		}
 	}
+	phase("open-transaction")
 	ran := runStatements(ctx, conn, text, psqlStops)
+	phase("execute-statements")
 	if ran == nil && mode == downInOneTransaction {
 		_, ran = conn.Exec(ctx, "commit")
 	}
@@ -163,6 +170,7 @@ func runDownFile(ctx context.Context, conn *pgx.Conn, name, text string) error {
 			return errors.Join(ran, fmt.Errorf("roll back %s: %w", name, err))
 		}
 	}
+	phase("commit-or-rollback")
 	return ran
 }
 

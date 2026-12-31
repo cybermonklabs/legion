@@ -244,11 +244,15 @@ func TestTheSpecTriggersDownFileBuildsTheWordsWrittenWhileItWasOff(t *testing.T)
 func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
+	phase := storeCasePhases(t)
 	store := openMigratedTestStore(t, issuesSearchSpecTriggerOff-1)
+	phase("historical-fixture")
 	seedCoreWithADefaultAssignee(t, store)
 	key := seedIssueWithSpec(t, ctx, store, 1, "Tide tables", "The lee shore of Gallura.")
 	working := versionTriggersFunction(t, ctx, store)
+	phase("seed-and-read-original-function")
 	migrateThrough(t, store, issuesSearchSpecTriggerOff)
+	phase("migrate-through-switch")
 	writeSpecVersion(t, ctx, store.Pool, key, 2, "The Tyrrhenian portolan.", nil)
 	conn := connectForTest(t, ctx, store)
 	interceptSpecReads(t, ctx, store, fmt.Sprintf(`if pg_backend_pid() = %d then
@@ -267,13 +271,18 @@ func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testin
 	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(736409)"); err != nil {
 		t.Fatal(err)
 	}
+	phase("seed-during-switch-and-hold-comparison")
 	name := downCommitsInItsDo
 	text := readMigrationText(t, name)
 	ran := make(chan error, 1)
-	go func() { ran <- runDownFile(ctx, conn, name, text) }()
+	go func() {
+		filePhase := storeCasePhases(t)
+		ran <- runDownFileWithPhases(ctx, conn, name, text, func(part string) { filePhase("first-" + part) })
+	}()
 	if err, early := awaitBlockedBy(t, store, holder.Conn().PgConn().PID(), conn.PgConn().PID(), ran); early {
 		t.Fatalf("rollback answered before reaching its unlocked comparison: %v", err)
 	}
+	phase("wait-for-real-lock")
 	if restored := versionTriggersFunction(t, ctx, store); restored != working {
 		t.Fatalf("the switch was not committed before reading issue text: the trigger's function is\n%s\nwant the one the migration replaced:\n%s", restored, working)
 	}
@@ -284,6 +293,7 @@ func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testin
 	if !matchesIssue(t, ctx, store, key, "Dalmatian") {
 		t.Fatal("a version writer did not use the restored function while repair was stopped")
 	}
+	phase("verify-committed-switch-and-live-writer")
 	if _, err := store.Pool.Exec(ctx, "select pg_cancel_backend($1)", conn.PgConn().PID()); err != nil {
 		t.Fatal(err)
 	}
@@ -296,12 +306,16 @@ func TestTheSpecTriggersDownFileCommitsItsSwitchBeforeReadingIssueText(t *testin
 	if !slices.Contains(recordedVersions(t, store), issuesSearchSpecTriggerOff) {
 		t.Fatal("the stopped repair removed its migration row")
 	}
-	if err := runDownFile(ctx, conn, name, text); err != nil {
+	phase("cancel-repair-and-release-holder")
+	filePhase := storeCasePhases(t)
+	if err := runDownFileWithPhases(ctx, conn, name, text, func(part string) { filePhase("resume-" + part) }); err != nil {
 		t.Fatalf("resume after the switch: %v", err)
 	}
+	phase("resume-repair")
 	if !matchesIssue(t, ctx, store, key, "Dalmatian") || matchesIssue(t, ctx, store, key, "Tyrrhenian") {
 		t.Fatal("the repair overwrote a version committed after its first comparison")
 	}
+	phase("verify-preserved-words")
 }
 
 func TestTheSpecTriggersFilesKeepTheRightsOfItsFunction(t *testing.T) {

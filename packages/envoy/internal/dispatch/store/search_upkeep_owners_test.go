@@ -278,7 +278,10 @@ func TestTheSearchUpkeepsDownFilesGiveBackWhatStoodBefore(t *testing.T) {
 	down := func(order, name string) error {
 		conn := connectForTest(t, ctx, database)
 		phase("connect-for-" + order + "-" + name)
-		err := runDownFile(ctx, conn, name, readMigrationText(t, name))
+		filePhase := storeCasePhases(t)
+		err := runDownFileWithPhases(ctx, conn, name, readMigrationText(t, name), func(part string) {
+			filePhase(order + "-" + name + "-" + part)
+		})
 		phase(order + "-" + name)
 		return err
 	}
