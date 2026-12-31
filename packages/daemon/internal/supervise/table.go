@@ -483,6 +483,7 @@ const (
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
 	onSessionConflict eventKind = "session_conflict"
+	onNewTriesSpent   eventKind = "new_tries_spent"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -575,6 +576,8 @@ func kindOf(ev Event) eventKind {
 		return onPodSessionTaken
 	case SessionConflict:
 		return onSessionConflict
+	case NewTriesSpent:
+		return onNewTriesSpent
 	}
 	return ""
 }
@@ -864,6 +867,12 @@ func fillTable(t *builder) {
 	t.ignore(onSessionConflict, "no process runs, and each launch of the claim is refused under the name until its launch budget fails it",
 		StateQueued)
 	t.ignore(onSessionConflict, failedClaim, StateFailed)
+
+	t.row(onNewTriesSpent, "the launcher used up its new tries after a model error: a worker ends exhausted with its process stopped, so its architect hears of it once; an architect keeps its process and its state",
+		newTriesSpent, []ClaimState{StateExhausted}, live...)
+	t.ignore(onNewTriesSpent, "no process runs: a launch of the claim starts its own tries, and the launcher's report at their limit decides it then",
+		StateQueued)
+	t.ignore(onNewTriesSpent, failedClaim, gone...)
 
 	t.row(onFreshSession, "a fresh session: let the process or the launch go, leave the session behind and launch a new agent", freshSessionOf,
 		[]ClaimState{StateLaunching, StateFailed, StateQueued}, StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateIdle)
