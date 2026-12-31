@@ -131,7 +131,7 @@ func TestEarlierFenceBuildsListsARowOfAnEarlierBuildUntilItIsGone(t *testing.T) 
 		{"a row of an earlier build silent past the live window", LiveWindow + time.Minute},
 		{"a row of an earlier build silent past the prune age, not yet pruned", PruneAge + time.Minute},
 	} {
-		ageHeartbeat(t, database, id, row.age)
+		processestest.AgeHeartbeat(t, database, id, row.age)
 		if found := earlier(row.what); len(found) != 1 || found[0].ID != id || found[0].Build() != "commit c0" {
 			t.Errorf("%s: the processes of a build that does not check the fence are %+v, want %s of commit c0 alone", row.what, found, id)
 		}
@@ -201,8 +201,8 @@ func TestTheFenceRowIsWrittenAndDeletedWithItsProcess(t *testing.T) {
 			}
 			requireFenceRow(t, database.Pool, gone.ID, "after a deregistration", false)
 
-			ageHeartbeat(t, database, old.ID, PruneAge+time.Second)
-			ageHeartbeat(t, database, recent.ID, PruneAge-time.Minute)
+			processestest.AgeHeartbeat(t, database, old.ID, PruneAge+time.Second)
+			processestest.AgeHeartbeat(t, database, recent.ID, PruneAge-time.Minute)
 			rolledBack(t, database, func(tx pgx.Tx) {
 				if pruned, err := prune(ctx, tx); err != nil || pruned != 1 {
 					t.Fatalf("prune in the transaction to roll back = %d, %v; want 1, nil", pruned, err)
