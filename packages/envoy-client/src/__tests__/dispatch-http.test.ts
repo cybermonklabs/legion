@@ -2335,18 +2335,27 @@ test.each([
   expect(asked.map((read) => read.split(" ").at(-1))).toEqual(["0", "199", "0", "199"]);
 });
 
+test("a document's reviews are read again when one is written between two pages", async () => {
+  const before = listedRows(202);
+  const after = [{ ...before[0], id: "review-new" } as ListedRow, ...before];
+  const { client } = servedInPages([before, after]);
+
+  expect((await client.getArtifactReviews("a-1")) as unknown).toEqual(after);
+});
+
 test.each([
-  ["handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
-  ["subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+  ["issues/DSP-1/handoffs", (client: DispatchClient) => client.listHandoffs("DSP-1")],
+  ["issues/DSP-1/subscribers", (client: DispatchClient) => client.listIssueSubscribers("DSP-1")],
+  ["artifacts/a-1/reviews", (client: DispatchClient) => client.getArtifactReviews("a-1")],
 ])(
-  "a list of %s that changes during every reading is refused, not answered short",
+  "the list %s that changes during every reading is refused, not answered short",
   async (list, read) => {
     const { asked, client } = servedInPages(
       Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
     );
 
     await expect(read(client)).rejects.toThrow(
-      `The list /api/v2/issues/DSP-1/${list} changed during each of 3 readings`
+      `The list /api/v2/${list} changed during each of 3 readings`
     );
     expect(asked).toHaveLength(6);
   }
