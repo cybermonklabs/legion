@@ -156,10 +156,11 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
 		}
-		if b.judgedLandingAllowed(repo) {
-			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
-				return false, err
-			}
+		if b.landingStartHeld(repo) {
+			return false, nil
+		}
+		if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
+			return false, err
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)

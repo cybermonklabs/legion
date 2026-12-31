@@ -513,10 +513,12 @@ func passedLanding(t *testing.T, r *stagingRig, stacks ...[]int) (*stagingRig, *
 	r.finish = finish
 	lease := r.b.WindowLease
 	r.b.WindowLease = func(context.Context, func(context.Context) error) (bool, error) { return false, nil }
+	mergebot.SweptForTest(r.b, stagingRepo)
 	r.step(t)
 	finish(r.first(t), nil)
 	r.step(t)
 	r.b.WindowLease = lease
+	mergebot.RestartForTest(r.b)
 	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
 		t.Fatalf("staging verdict = %s", got)
 	}

@@ -53,8 +53,11 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 	}
 	push, run := stagingPushPosition(l.s.Pushes)
 	evidence, err := l.b.GroupTargets(ctx, l.s, push)
-	if err != nil || evidence == nil {
+	if err != nil {
 		return false, err
+	}
+	if evidence == nil {
+		return false, &landWait{reason: "the target reports of the staging's test run are not complete"}
 	}
 	var departures []StagingLeft
 	var failures []string

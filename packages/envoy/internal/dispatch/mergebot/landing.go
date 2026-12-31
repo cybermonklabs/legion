@@ -38,6 +38,9 @@ type landing struct {
 	writes LandWrites
 	s      Staging
 	merged map[string]bool
+
+	confirmed int
+	failure   string
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -55,7 +58,7 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 	return false, err
 }
 
-func (l *landing) step(ctx context.Context) error {
+func (l *landing) advance(ctx context.Context) error {
 	mode := l.b.Modes.Of(l.s.Repo)
 	if mode == ModeStage {
 		if l.s.Tester == TesterBuild && l.s.StartedMode == ModeLand && l.s.EndedMode == ModeLand {
@@ -78,7 +81,8 @@ func (l *landing) step(ctx context.Context) error {
 		return err
 	}
 	if failure != "" {
-		return l.rollback(ctx, found.waiting, failure)
+		l.failure = failure
+		return l.rollback(ctx, found, failure)
 	}
 	if found.failed != "" {
 		return l.fail(ctx, found.failed)
@@ -86,33 +90,47 @@ func (l *landing) step(ctx context.Context) error {
 	if found.doubt {
 		return l.fail(ctx, "GitHub may still run a stack merge whose request the merge bot did not record; the landing ends in doubt, and the bot posts nothing on that unit's heads")
 	}
-	if found.waiting || !l.b.swept[l.s.Repo] {
-		return nil
+	if found.waiting {
+		return found.wait()
+	}
+	if !l.b.swept[l.s.Repo] {
+		return &landWait{reason: startSweepWaits}
 	}
 	if len(l.s.Pushes) > 0 && l.s.Pushes[len(l.s.Pushes)-1].isKeyedRetry() {
 		return l.end(ctx, "an earlier keyed retry cannot authorize this landing")
 	}
 	seen, judged := l.b.latest[l.s.Repo]
 	if !judged || seen.evaluation.InputFingerprint == "" || seen.snapshot.DefaultBranch == "" {
-		return nil
+		return &landWait{reason: "the merge window has given no judgment since the merge bot started", end: waitEndsOnceGitHubAnswers}
 	}
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {
 		return err
 	}
+	units := StagingUnits(l.s.Members)
+	l.confirmed = 0
+	for _, unit := range units {
+		if _, confirmed := confirmedIn(merges, unit); confirmed {
+			l.confirmed++
+		}
+	}
 	mainAt := l.s.BaseSHA
 	proved := false
-	for i, unit := range StagingUnits(l.s.Members) {
+	for i, unit := range units {
+		_, confirmed := confirmedIn(merges, unit)
 		var workflows bool
 		var profileErr error
-		if _, confirmed := confirmedIn(merges, unit); !confirmed && mode != ModeDrain {
-			workflows, profileErr = l.b.membersChangeWorkflows(ctx, l.s.Repo, unit)
+		if !confirmed && mode != ModeDrain {
+			workflows, profileErr = l.unitChangesWorkflows(ctx, unit)
 		}
 		done, commit, pulls, err := l.landed(ctx, merges, unit, mainAt)
 		if err != nil || done == unitStopped {
 			return err
 		}
 		if done == unitLanded {
+			if !confirmed {
+				l.confirmed++
+			}
 			mainAt = commit
 			continue
 		}
@@ -128,7 +146,7 @@ func (l *landing) step(ctx context.Context) error {
 		// let the bot land (judgedLandingAllowed); the landing's guard reads the rules again before
 		// each of them (landingRulesCurrent).
 		if mode == ModeLand && !l.b.judgedLandingAllowed(l.s.Repo) {
-			return nil
+			return &landWait{reason: rulesRefuseLanding}
 		}
 		if !proved {
 			reason, err := l.proveTested(ctx, seen.snapshot)
@@ -153,6 +171,7 @@ func (l *landing) step(ctx context.Context) error {
 		if err != nil || !landedNow {
 			return err
 		}
+		l.confirmed++
 		mainAt = commit
 	}
 	return l.finish(ctx, mainAt, seen.snapshot.DefaultBranch)
@@ -312,7 +331,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	for i, m := range unit {
 		pull, err := l.reads.PullRequest(ctx, l.s.Repo, m.Number)
 		if err != nil {
-			return unitOpen, "", nil, err
+			return unitOpen, "", nil, l.readFailed(m, err)
 		}
 		if journal.ID != 0 {
 			if err := recordLayerMerge(ctx, l.store, journal.ID, journal.Layers, &journal.Layers[i], pull); err != nil {
@@ -517,7 +536,7 @@ func (l *landing) journalled(ctx context.Context, merges []MergeAction, unit []M
 
 func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, pulls []PullRequestState, workflows bool, rest []Member, mainAt string, first bool) (bool, string, error) {
 	if !seen.readinessCurrent() {
-		return false, "", nil
+		return false, "", windowFactsUnread()
 	}
 	prs := make(map[int]mergewindow.PullRequest, len(seen.snapshot.PullRequests))
 	for _, pr := range seen.snapshot.PullRequests {
@@ -538,7 +557,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			return false, "", l.failFor(ctx, m, pull.Head, "member head, state or base changed", []int{})
 		}
 		if i > 0 && (pull.BaseSHA == "" || pull.BaseSHA != unit[i-1].Head) {
-			return false, "", nil
+			return false, "", memberWait(m, waitEndsAtLimit, fmt.Sprintf("GitHub does not show the tested head of #%d as the base of #%d", unit[i-1].Number, m.Number), nil)
 		}
 	}
 	if !first && mainAt != seen.snapshot.BaseSHA {
@@ -549,41 +568,38 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		if head != mainAt {
 			return false, "", l.fail(ctx, fmt.Sprintf("main moved: it is at %s, not %s where the landing left it", head, mainAt))
 		}
-		return false, "", nil
+		return false, "", baseNotJudged(mainAt)
 	}
 	bases := mergewindow.BaseHeads(seen.snapshot)
-	guard, err := l.captureLandingGuard(ctx, &seen, rest, prs)
-	if errors.Is(err, errLandingWaits) {
-		return false, "", nil
-	}
-	if err != nil {
-		return false, "", err
-	}
 	targets := make([]memberGroupTargets, 0, len(rest))
+	var guard func(context.Context) error
 	var unready Member
 	var unreadyNamed []int
 	var readinessErr error
-	for _, m := range rest {
-		pr := prs[m.Number]
-		checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
-		if errors.Is(err, errPeerReadPending) {
-			readinessErr = errPeerReadPending
-			continue
+	var waits *landWait
+	if absent := slices.IndexFunc(rest, func(m Member) bool { return prs[m.Number].Number == 0 }); absent >= 0 {
+		unready, unreadyNamed = rest[absent], []int{}
+		readinessErr = fmt.Errorf("member #%d is not among the open pull requests of the merge window's last read", unready.Number)
+	} else {
+		var err error
+		if guard, err = l.captureLandingGuard(ctx, &seen, rest, prs); err != nil {
+			return false, "", err
 		}
-		if errors.Is(err, errLandingWaits) {
-			if readinessErr == nil {
-				readinessErr = errLandingWaits
+		for _, m := range rest {
+			pr := prs[m.Number]
+			checks, named, err := l.b.landingMemberReady(ctx, l.s, seen, m, pr, bases[pr.BaseRef])
+			if wait, ok := err.(*landWait); ok {
+				if waits == nil {
+					waits = wait
+				}
+				continue
 			}
-			continue
+			if err != nil {
+				unready, unreadyNamed, readinessErr = m, named, err
+				break
+			}
+			targets = append(targets, memberGroupTargets{member: m, checks: checks})
 		}
-		if err != nil {
-			unready, unreadyNamed, readinessErr = m, named, err
-			break
-		}
-		targets = append(targets, memberGroupTargets{member: m, checks: checks})
-	}
-	if errors.Is(readinessErr, errPeerReadPending) {
-		return false, "", nil
 	}
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
@@ -600,17 +616,20 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		mainAt = head
 	}
 	if head != seen.snapshot.BaseSHA {
-		return false, "", nil
+		return false, "", baseNotJudged(head)
 	}
 	input, err := l.b.Stagings.StagingWindowInput(ctx, l.s.Repo)
-	if err != nil || input != seen.evaluation.InputFingerprint {
+	if err != nil {
 		return false, "", err
 	}
-	if errors.Is(readinessErr, errLandingWaits) {
-		return false, "", nil
+	if input != seen.evaluation.InputFingerprint {
+		return false, "", windowInputChanged()
 	}
 	if readinessErr != nil {
 		return false, "", l.failFor(ctx, unready, prs[unready.Number].Head, readinessErr.Error(), unreadyNamed)
+	}
+	if waits != nil {
+		return false, "", waits
 	}
 	if l.s.Tester == TesterBuild {
 		ok, err := l.bindGroupTargets(ctx, targets, first)
@@ -619,7 +638,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 	}
 	if !leaseLeft(ctx, landUnitBudget) {
-		return false, "", nil
+		return false, "", &landWait{reason: "each pass of the merge window leaves the merge bot too little time for a merge"}
 	}
 	ctx, cancel := unitContext(ctx)
 	defer cancel()
@@ -635,8 +654,12 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 			}) {
 			continue
 		}
-		if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil || !done {
+		done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier)
+		if err != nil {
 			return false, "", err
+		}
+		if !done {
+			return false, "", settlement{}.wait()
 		}
 		a.Action = MergeFailurePosted
 	}
@@ -650,9 +673,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", err
 	}
 	if err := guard(ctx); err != nil {
-		if errors.Is(err, errLandingWaits) {
-			err = nil
-		}
 		return false, "", err
 	}
 	id, err := l.store.IntendMerge(ctx, l.s.Repo, l.s.ID, unit, mainAt)
@@ -665,8 +685,8 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		}
 		delete(l.b.sweep[l.s.Repo], m.Head)
 		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), guard)
-		if errors.Is(err, errLandingWaits) {
-			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", nil)
+		if wait, ok := errors.AsType[*landWait](err); ok {
+			return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", wait)
 		}
 		if err != nil {
 			return false, "", l.revokeAfter(ctx, id, "a merge-bot post failed before the merge", err)
@@ -677,9 +697,6 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	}
 	send := githubrate.WithCaller(ctx, GitHubCaller)
 	if err := guard(send); err != nil {
-		if errors.Is(err, errLandingWaits) {
-			err = nil
-		}
 		return false, "", l.revokeAfter(ctx, id, "readiness changed before the merge", err)
 	}
 	if stack {
@@ -860,10 +877,15 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
 	}
 	found, err := l.settle(ctx)
-	if err != nil || found.failed == "" {
+	switch {
+	case err != nil:
 		return false, "", err
+	case found.failed != "":
+		return false, "", l.fail(ctx, found.failed)
+	case found.waiting:
+		return false, "", found.wait()
 	}
-	return false, "", l.fail(ctx, found.failed)
+	return false, "", &landWait{reason: stackMergeRuns(top.Number), end: waitStaysOpen}
 }
 
 func (l *landing) mergeFailed(ctx context.Context, unit []Member, id int64, mainAt string, err error) (bool, string, error) {
@@ -927,8 +949,10 @@ func (l *landing) revokeAfter(ctx context.Context, id int64, reason string, caus
 		return cause
 	}
 	if a.FailurePlan.Reason != "" {
-		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
-		return errors.Join(cause, err)
+		if _, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass); err != nil {
+			return errors.Join(cause, err)
+		}
+		return cause
 	}
 	layers, unmerged, err := layerMerges(ctx, l.store, l.reads, l.s.Repo, a)
 	if err != nil {
@@ -950,9 +974,21 @@ func unitContext(ctx context.Context) (context.Context, context.CancelFunc) {
 
 type settlement struct {
 	waiting bool
+	pending int
 	doubt   bool
 	failed  string
 	merged  map[string]bool
+}
+
+func (s settlement) wait() *landWait {
+	if s.pending != 0 {
+		return &landWait{reason: stackMergeRuns(s.pending), end: waitStaysOpen}
+	}
+	return &landWait{reason: "GitHub does not show a failure check that the merge bot sent"}
+}
+
+func stackMergeRuns(top int) string {
+	return fmt.Sprintf("GitHub has not ended the stack merge of #%d; the landing goes on once GitHub merges or fails it", top)
 }
 
 func (l *landing) settle(ctx context.Context) (settlement, error) {
@@ -1005,7 +1041,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			}
 			switch state.Status {
 			case StackMergePending:
-				found.waiting = true
+				found.waiting, found.pending = true, a.top().Number
 				continue
 			case StackMergeFailed:
 				failed = fmt.Sprintf("GitHub failed the stack merge of #%d: %s", a.top().Number, state.Message)
@@ -1347,27 +1383,32 @@ func (l *landing) fail(ctx context.Context, reason string) error {
 	if err := l.store.FailLanding(ctx, l.s.Repo, l.s.ID, reason); err != nil {
 		return err
 	}
+	l.failure = reason
 	l.b.log().Warn("dispatch: merge bot: landing failed; it merges nothing more", "repo", l.s.Repo, "staging", l.s.ID, "reason", reason)
 	found, err := l.settle(ctx)
 	if err != nil {
 		return err
 	}
-	return l.rollback(ctx, found.waiting, reason)
+	return l.rollback(ctx, found, reason)
 }
 
 func (l *landing) failFor(ctx context.Context, member Member, head, reason string, named []int) error {
+	return l.leave(ctx, member, head, reason, named, false)
+}
+
+func (l *landing) leave(ctx context.Context, member Member, head, reason string, named []int, cools bool) error {
 	_, run := stagingPushPosition(l.s.Pushes)
 	left := stagingLeft(l.s, member, LeftNotReady, run, reason, named)
-	left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, member, head)
+	left.IssueKey, left.Cools = l.b.evaluatedDepartureIssue(l.s.Repo, member, head), cools
 	if err := l.store.RecordLandingDeparture(ctx, left); err != nil {
 		return err
 	}
 	return l.fail(ctx, reason)
 }
 
-func (l *landing) rollback(ctx context.Context, waiting bool, reason string) error {
-	if waiting {
-		return nil
+func (l *landing) rollback(ctx context.Context, found settlement, reason string) error {
+	if found.waiting {
+		return found.wait()
 	}
 	merges, err := l.store.Merges(ctx, l.s.Repo, l.s.ID)
 	if err != nil {

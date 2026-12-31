@@ -33,7 +33,8 @@ var stagingMemberCooldownsQuery = `select c.number,c.until,c.until>now() from (
  from unnest($2::int[],$3::text[]) k(number,head)
  cross join lateral (select s.ended_at,s.id,s.verdict from merge_bot_stagings s where s.repo=$1 and s.ended_at is not null
   and s.members @> jsonb_build_array(jsonb_build_object('number',k.number,'head',k.head)) order by s.ended_at desc,s.id desc limit 1) l
- where l.verdict in ` + stagingInfrastructureVerdicts + `) c`
+ where l.verdict in ` + stagingInfrastructureVerdicts + ` or exists (select from merge_bot_staging_left d
+  where d.repo=$1 and d.staging=l.id and d.number=k.number and d.cools)) c`
 
 func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, members []mergebot.Member) (map[int]mergebot.StagingCooldown, error) {
 	numbers, heads := stagingHeadKeys(members)
@@ -55,7 +56,8 @@ func (r holdReader) StagingMemberCooldowns(ctx context.Context, repo string, mem
 }
 
 // StagingMemberCooldowns reads each member's retry deadline at its head. It holds while the latest
-// staging that held the member at that head ended stalled or thrice cancelled. Its level is the row
+// staging that held the member at that head ended stalled or thrice cancelled, or while its landing
+// gave the member up on a wait (mergebot.StagingLeft.Cools), which waits the first level. Its level is the row
 // of such endings of the member at that head, whatever else each of them held; any other ending of
 // the member, or a staging of it at another head, ends the row: 30 minutes for one, then 1 hour,
 // 2 hours and 4 hours.

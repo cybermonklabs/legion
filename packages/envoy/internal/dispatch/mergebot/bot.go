@@ -165,7 +165,12 @@ type Bot struct {
 	latest   map[string]evaluated
 	outcomes map[string]*outcomeState
 	swept    map[string]bool
-	sweep    map[string]map[string]headSweep
+
+	landingClocks map[string]*landingClock
+	startHolds    map[string]*startHold
+	inactiveAt    time.Time
+
+	sweep map[string]map[string]headSweep
 }
 
 // StagingBuilder builds a staging chain and pushes or deletes its refs through the worker.
@@ -328,6 +333,7 @@ func (b *Bot) Step(ctx context.Context) {
 			b.latest[repo] = seen
 		}
 	}
+	b.warnInactiveLandings(ctx, now)
 	attempted := map[string]bool{}
 	for _, repo := range repos {
 		for {
