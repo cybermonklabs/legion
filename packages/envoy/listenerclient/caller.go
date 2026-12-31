@@ -59,8 +59,8 @@ func (Options) GoString() string { return "listenerclient.Options" }
 // RATE_LIMITED, CREDENTIAL_SESSION_MISMATCH, INVALID_IDEMPOTENCY_KEY, INVALID_INVOCATION_ID,
 // INVALID_LISTENER_URL, INVALID_REQUEST, INVALID_SESSION_TOTAL, CANCELLED). RequestID is the
 // answer's X-Request-Id header, which the listener itself does not set; a proxy in front of it may.
-// Kept is the 202 answer of a send. CANCELLED is a call whose context ended before the listener
-// answered: it is not tried again, Unwrap gives the context's error (context.Canceled or
+// Kept is the 202 answer of a send. CANCELLED is a call whose context ended before the listener's
+// whole answer was read: it is not tried again, Unwrap gives the context's error (context.Canceled or
 // context.DeadlineExceeded), and Applied is no unless a write reached the listener (answer_lost).
 type Error struct {
 	Code           string
@@ -382,7 +382,9 @@ func (c *Caller) attempt(ctx context.Context, method, path string, body []byte, 
 	result := Result[struct{}]{Raw: got.body, Status: got.status, Headers: got.header}
 	if got.unread != nil && got.status/100 == 2 {
 		e := transportFault(method, key, true)
-		if method != http.MethodGet {
+		if cause := ctx.Err(); cause != nil {
+			e = cancelled(method, key, cause, true)
+		} else if method != http.MethodGet {
 			e.Applied, e.Retryable = AppliedAnswerLost, false
 		}
 		e.Status, e.RequestID = got.status, c.redact(requestID(got.header))
@@ -401,9 +403,9 @@ func transportFault(method, key string, connected bool) *Error {
 }
 
 func cancelled(method, key string, cause error, connected bool) *Error {
-	detail := "the caller cancelled the call before the listener answered"
+	detail := "the caller cancelled the call before the listener's answer was read"
 	if errors.Is(cause, context.DeadlineExceeded) {
-		detail = "the call's deadline passed before the listener answered"
+		detail = "the call's deadline passed before the listener's answer was read"
 	}
 	e := &Error{Code: "CANCELLED", Detail: detail, Applied: AppliedNo, cause: cause}
 	if method != http.MethodGet && connected {
