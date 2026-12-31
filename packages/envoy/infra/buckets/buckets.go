@@ -91,7 +91,7 @@ this.
 const usage = `usage: envoy-infra buckets create|recreate|check --nats URL [options]
        envoy-infra buckets create --break-glass --operator NAME --bucket NAME --nats URL
 
-  create     make every copied bucket (or each --bucket) that is absent, at --replicas copies
+  create     make every absent operator-managed bucket (or each --bucket), at --replicas copies
              with its own configuration, and take no writer proof: an absent bucket holds no
              write to lose. A bucket there at those copies with that configuration is present
              and left as it is (exit 0); one there with other copies or another configuration
@@ -168,7 +168,7 @@ func command(ctx context.Context, clk clock.Clock, env func(string) (string, boo
 	flags.BoolVar(&f.firstDeployment, "first-deployment", false, "the server has never served a listener")
 	flags.StringVar(&natsURL, "nats", "", "the NATS server")
 	flags.StringVar(&inboxPrefix, "inbox-prefix", InboxPrefix, "the prefix of the run's reply inboxes")
-	flags.Var(&buckets, "bucket", "a copied bucket")
+	flags.Var(&buckets, "bucket", "an operator-managed bucket")
 	flags.IntVar(&replicas, "replicas", 0, "the copies a bucket is created with")
 	flags.BoolVar(&breakGlass, "break-glass", false, "run create as a listener's NATS user")
 	flags.StringVar(&operator, "operator", "", "who runs a --break-glass create")

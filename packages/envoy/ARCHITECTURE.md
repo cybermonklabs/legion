@@ -662,6 +662,8 @@ The three share one module, which pins their dependency versions, and one image;
   When the leader confirms the sequence, each stored subject also appears in the watch, and the bucket holds one message per subject, including delete markers.
   Equal counts prove that the watch holds the same subjects, so an ordinary push needs one leader reply.
   A physical purge sends no watch entry and can leave an extra subject in the watch.
+  Once a full watch read finishes, it can credit the stream sequence at the start of that read, including a purged tail.
+  A purge can leave that sequence beyond the last entry JetStream delivers during the full read.
   A count mismatch starts one key listing at a time, and the listener removes absent subjects only if the stream and watch stayed at the sampled revision.
   If writes interrupt reconciliation, the listener starts a fresh watch.
   The listener scans the repository's records whenever it cannot prove the index current, and rereads each selected record before marking it.

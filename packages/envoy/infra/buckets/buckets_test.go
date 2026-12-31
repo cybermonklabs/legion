@@ -425,13 +425,23 @@ func TestTheCommandNeedsAnInventory(t *testing.T) {
 	if code != 2 || stdout != "" || len(rejectedInventory.calls) != 0 {
 		t.Fatalf("check --bucket %s = %d, stdout %q, inventory calls %v, stderr %q", rejected, code, stdout, rejectedInventory.calls, stderr)
 	}
-	if !strings.Contains(stderr, rejected) || !strings.Contains(stderr, "envoy_interests") {
-		t.Fatalf("check --bucket %s did not identify the input and suggest a valid bucket: %s", rejected, stderr)
+	_, offered, found := strings.Cut(stderr, fmt.Sprintf("--bucket %q is outside the operator-managed set (", rejected))
+	names, _, closed := strings.Cut(offered, ")")
+	if !found || !closed || names == "" {
+		t.Fatalf("check --bucket %s did not identify the input and offer bucket names: %s", rejected, stderr)
+	}
+	args := []string{"check", "--nats", uri, "--this-machine"}
+	for _, name := range strings.Split(names, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			t.Fatalf("check --bucket %s offered an empty bucket name: %s", rejected, stderr)
+		}
+		args = append(args, "--bucket", name)
 	}
 	w := &world{hostAnswers: map[string][]string{here: {clean(150)}}}
-	code, stdout, stderr = runCommand(t, w, nil, "check", "--nats", uri, "--this-machine")
+	code, stdout, stderr = runCommand(t, w, nil, args...)
 	if code != 0 || !strings.Contains(stdout, "proven: this machine:") || len(w.hostAnswers[here]) != 0 {
-		t.Fatalf("check --this-machine = %d, want a proof from the local inventory:\n%s%s", code, stdout, stderr)
+		t.Fatalf("check with the offered buckets %q = %d, want a proof from the local inventory:\n%s%s", names, code, stdout, stderr)
 	}
 }
 

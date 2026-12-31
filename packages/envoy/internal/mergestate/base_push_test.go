@@ -220,6 +220,50 @@ func TestABasePushRefillsAfterAWriteInterruptsPurgeReconciliation(t *testing.T) 
 	requirePushReads(t, counted, 1, 2, 1)
 }
 
+func TestACanceledBasePushLeavesTheWatchAvailableForTheNextPush(t *testing.T) {
+	t.Parallel()
+	listener, counted, bucket, client := newPushTestListener(t)
+	proxy := testnats.StartProxy(t, client.Connection().ConnectedUrl())
+	watcher := connect(t, proxy.URL(), noEnvironment)
+	createPushRecord(t, bucket, Record{PullRequest: testPR, Base: "main"})
+	purged := PullRequest{Owner: testPR.Owner, Repo: testPR.Repo, Number: "19"}
+	createPushRecord(t, bucket, Record{PullRequest: purged, Base: "release"})
+	startTestPushWatch(t, listener, watcher)
+	index := waitForPushIndex(t, listener)
+	_, revision, err := bucket.Get(Key(purged))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bucket.Delete(Key(purged), revision); err != nil {
+		t.Fatal(err)
+	}
+
+	listing := proxy.WithholdDelivery("", `"subjects":{`)
+	defer listing.Drop()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	pushed := make(chan bool, 1)
+	go func() {
+		_, current := index.pulls(ctx, RepositoryKeys(testPR.Owner, testPR.Repo), "main")
+		pushed <- current
+	}()
+	testwait.Receive(t, "the canceled push to reach the leader's key listing", listing.Held())
+	cancel()
+	if testwait.Receive(t, "the canceled push to stop using the index", pushed) {
+		t.Fatal("the canceled push used the index without the key listing")
+	}
+	if !index.following() {
+		t.Fatal("canceling the push invalidated the watch")
+	}
+	listing.Release()
+
+	if err := observePush(t.Context(), listener, testPR.Owner, testPR.Repo, "main"); err != nil {
+		t.Fatal(err)
+	}
+	requirePushOwed(t, bucket, testPR, 1)
+	requirePushReads(t, counted, 0, 0, 1)
+}
+
 func TestABasePushReadsAMergedPullRequestWhileItsRecordIsHeld(t *testing.T) {
 	t.Parallel()
 	listener, counted, bucket, client := newPushTestListener(t)

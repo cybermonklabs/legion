@@ -39,7 +39,7 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 - publish `$JS.API.INFO` (`create` reads the account's JetStream info before each create),
   `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` (every connection reads it, and `--first-deployment`
-  again), and for each copied bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
+  again), and for each operator-managed bucket `<B>`: `$JS.API.STREAM.INFO.KV_<B>` and
   `$JS.API.STREAM.CREATE.KV_<B>`, and for the restore after `check`, run as the same user
   (`nats stream restore --inbox-prefix=_INBOX_envoy_buckets`), `$JS.API.STREAM.RESTORE.KV_<B>`
   and `$JS.SNAPSHOT.RESTORE.KV_<B>.*`. No stream update and no stream delete: `create` raises and
@@ -49,7 +49,7 @@ what the command and the restore after `check` send, and nothing more (`buckets.
 
 This static user lasts until the cutover to the auth service's callout, which replaces it.
 
-`create` makes every copied bucket that is absent (or each `--bucket`), at `--replicas` copies or
+`create` makes every absent operator-managed bucket (or each `--bucket`), at `--replicas` copies or
 else `ENVOY_NATS_REPLICAS` (each 1 to 5, and refused with exit 2 outside it), with the bucket's
 own configuration: `bus.CopiedBucketConfig` (`packages/envoy/internal/bus/stream.go`), the
 configuration the listeners' bus declares for it - file storage, one value a key, and the session

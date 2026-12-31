@@ -139,7 +139,7 @@ func (i *pushIndex) pulls(ctx context.Context, repository, branch string) ([]Pul
 			return nil, false
 		}
 		pulls, current := i.pullsAt(waiting, read, before, state, repository, branch)
-		if !current {
+		if !current && ctx.Err() == nil {
 			i.refillRead(read)
 		}
 		i.repair.Unlock()
