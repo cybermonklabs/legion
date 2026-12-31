@@ -37,8 +37,10 @@ f"{ROOT}/scripts/a.sh"; it does not join a path that the program builds from par
 os.path.join(ROOT, "scripts", "a.sh") gives only a.sh. Files lists each entry and each script it
 reached. A script reached through relative links inside the checkout is listed with the file
 that the links name, resolved one path step at a time as the system does, and that file's
-relative paths are followed too, from the resolved directory of the name that reached it; a file
-is scanned once for each such directory and extension (.py is read as Python, others as shell).
+relative paths are followed too, from the resolved directory of the name that reached it and from
+the directory as that name spells it; a file is scanned once for each resolved directory and
+extension (.py is read as Python, others as shell), so a second name for the same file and
+directory adds no name of its own.
 A script reached through a link that leaves the checkout, on the file or on a directory of its
 path, is listed and not read, as is an absolute link inside the checkout and a chain of links
 that does not end. Data lists the other files under .github/ that a reached file names, leaving
@@ -210,6 +212,8 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 				candidates := []string{path.Join(here, relative), path.Clean(relative)}
 				if strings.HasPrefix(relative, "./") {
 					candidates = candidates[1:]
+				} else {
+					candidates = append(candidates, path.Join(path.Dir(file), relative))
 				}
 				for _, candidate := range candidates {
 					if executedScript(candidate) {
