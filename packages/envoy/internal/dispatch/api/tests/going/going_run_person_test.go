@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -35,8 +36,8 @@ func TestAQuestionReadsThroughAnyHandlerOfTheReads(t *testing.T) {
 	if err != nil || read.Status != http.StatusOK || served != 1 {
 		t.Errorf("a read through a wrapped handler answers %d, %v after %d calls, want 200 after 1", read.Status, err, served)
 	}
-	if _, err := run.Get(t.Context(), "Read nothing", "/api/v2/no-such-route"); err == nil || served != 1 {
-		t.Errorf("a read of no route answers %v after %d calls, want a refusal and no call", err, served)
+	if none, err := run.Get(t.Context(), "Read nothing", "/api/v2/no-such-route"); err != nil || none.Unread == "" || len(none.Body) != 0 || served != 1 {
+		t.Errorf("a read of no route answers %+v, %v after %d calls, want a read the server refused, no call of a handler, and the run going on", none, err, served)
 	}
 }
 
@@ -99,7 +100,7 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 			testserver.CreateTestIssue(t, w.Alice, "VAULT", "Harbour code "+apitest.HarbourCode+" opens the east gate")
 			writer := writerThatWaits{entered: make(chan struct{}, 1), left: make(chan error, 1)}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
-			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "what is VAULT-1 about", Line: "ask"})
+			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "what is VAULT-1 about", Line: "ask"})
 			testwait.Receive(t, "the answer to be asked for", writer.entered)
 			closed := w.Follow(t, w.Bob, run)
 			lost := time.Now()
@@ -130,7 +131,7 @@ func TestAnAnswerBeingWrittenEndsSoonAfterItsPersonMayNotHaveIt(t *testing.T) {
 func TestAStreamEndsSoonAfterItsReaderSignsOut(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
-	run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: "what is FERRY-1 about", Line: "ask"})
+	run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "what is FERRY-1 about", Line: "ask"})
 	closed := w.Follow(t, w.Bob, run)
 	lost := time.Now()
 	if err := peoplestore.NewPgSessionStore(w.Db.Pool).RevokeSessions(t.Context(), apitest.CommandWitnessBob); err != nil {

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -123,7 +124,7 @@ func TestAStaleOwnerWritesNothing(t *testing.T) {
 	testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}})
 	prose := &apitest.HeldProse{Entered: make(chan string, 4), Release: make(chan struct{}), Titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
 	api.ServerDepsForTest(w.Server).ChangeWriter = prose
-	id := apitest.RunIDOf(w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"}))
+	id := apitest.RunIDOf(w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"}))
 	working, stopFirst := context.WithCancel(ctx)
 	defer stopFirst()
 	agent, first := testserver.AgentOf(w.Server, working)
@@ -243,7 +244,7 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 			process, crash := context.WithCancel(t.Context())
 			defer crash()
 			lost := core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"}
-			routes, writes, stopping := (*api.ServerGoingWritesForTest(w.Server)), new(atomic.Int32), http.NewServeMux()
+			routes, writes, stopping := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
 			stopping.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				if writes.Add(1) != stoppedAt {
 					routes.ServeHTTP(out, r)
@@ -261,7 +262,7 @@ func TestAStoppedPlannerMakesEachChangeOnce(t *testing.T) {
 					core.WriteJSON(out, http.StatusInternalServerError, lost)
 				}
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = stopping
+			testserver.GoingWritesOf(w.Server).Put(stopping)
 			const holdKey = 1588018
 			var blocker interface{ Rollback(context.Context) error }
 			if tc.point == "during a write" {
@@ -353,7 +354,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 	const specRunPlaces, specCallSlots, testHold = 4, 16, 3 * time.Second
 	started := func(t *testing.T, mux http.Handler, login string) {
 		t.Helper()
-		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "tidy the ferry work", Line: "do"}, login)
+		res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "tidy the ferry work", Line: "do"}, login)
 		apitest.RequireCommandStatus(t, "start a run for "+login, res, http.StatusCreated)
 	}
 	twoServers := func(t *testing.T, logins ...string) (http.Handler, testserver.CommandWitness, *heldDecisions, []*api.ServerForTest) {
@@ -423,7 +424,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		if queued := testserver.RunCount(t, w, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, alice); queued != 20 {
 			t.Fatalf("the person has %d queued runs, want 20", queued)
 		}
-		refused := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "tidy the ferry work", Line: "do"}, alice)
+		refused := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "tidy the ferry work", Line: "do"}, alice)
 		if refused.Code != http.StatusTooManyRequests || !strings.Contains(refused.Body.String(), apicode.GoingRunQueueFull.Name()) {
 			t.Fatalf("the 21st queued run is answered %d %s; want 429 %s", refused.Code, refused.Body, apicode.GoingRunQueueFull.Name())
 		}
@@ -475,7 +476,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 				testserver.RunPlanner(t, w.Server, func(_ *goingagent.Agent, a *core.AgentListener) {
 					(*core.AgentListenerDecisionTimeForTest(a)) = time.Hour
 				})
-				path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
+				path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
 				id := apitest.RunIDOf(path)
 				if held == "a decision call" {
 					testwait.Receive(t, "the held decision call", entered)
@@ -526,7 +527,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		for _, login := range people {
 			for part := range 3 {
 				words := fmt.Sprintf("tidy the ferry work of %s part %d", login, part)
-				res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words, Line: "do"}, login)
+				res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do"}, login)
 				apitest.RequireCommandStatus(t, "start a run for "+login, res, http.StatusCreated)
 				byWords[words] = begun{id: apitest.DecodeBody[struct{ ID string }](t, res).ID, login: login}
 			}
@@ -573,7 +574,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 		var made atomic.Int64
 		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: yes, Picks: map[string]string{"priority:*": "2"}, Seen: func([]byte) { made.Add(1) }})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
-		first := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
+		first := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"})
 		setRunCalls(t, w, apitest.RunIDOf(first), fastCalls-2)
 		testserver.RunPlanner(t, w.Server)
 		testserver.RequireStoppedAtBound(t, w, w.Settled(t, first), "CALL_BUDGET")
@@ -581,7 +582,7 @@ func TestEachBoundOfABackgroundRun(t *testing.T) {
 			t.Fatalf("a fast run with 2 of its %d calls left made %d decisions, want 2", fastCalls, got)
 		}
 		made.Store(0)
-		next := w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast", Continues: apitest.RunIDOf(first)})
+		next := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: "fast", Continues: apitest.RunIDOf(first)})
 		plan := w.Reaches(t, next, "waiting").Plan
 		if plan == nil || len(plan.Rows) != 1 || plan.Rows[0].Item != child || !strings.Contains(string(plan.Rows[0].After), "2") {
 			t.Fatalf("the run that Continue started planned %+v, want %s raised to priority 2", plan, child)

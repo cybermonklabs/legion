@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,13 +40,13 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		testserver.RunPlanner(t, w.Server)
 
-		standard := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "standard"}))
+		standard := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: "standard"}))
 		if strings.HasPrefix(testserver.StopReason(standard), "CALL_BUDGET") || made.Load() <= 6 {
 			t.Fatalf("the request at Standard made %d decisions and ended %s %q; want it to need more than a fast run's 6 calls",
 				made.Load(), standard.State, testserver.StopReason(standard))
 		}
 		made.Store(0)
-		fast := w.Settled(t, w.Ask(t, api.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"}))
+		fast := w.Settled(t, w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "do", Level: "fast"}))
 		testserver.RequireStoppedAtBound(t, w, fast, "CALL_BUDGET")
 		if got := made.Load(); got != 6 {
 			t.Fatalf("a fast run made %d decisions; want 6, and no seventh", got)
@@ -59,7 +60,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		testserver.RunPlanner(t, w.Server)
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do", Level: "fast"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do", Level: "fast"})
 		w.Reaches(t, path, "waiting")
 		planned := testserver.RunUsedOf(t, w, apitest.RunIDOf(path))
 		apitest.SeedExec(t, w.Db, "a plan that has waited 10 minutes", `update going_runs set created_at = created_at - interval '10 minutes',
@@ -90,7 +91,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		script := testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Held: held, Left: make(chan struct{}), HoldOn: `"op:status"`, Seen: counted})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		stop := testserver.StartPausedPlanner(t, w.Server)
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 		testwait.Receive(t, "the planner's first judgment", held)
 		stop()
 		if lease := testserver.ReadRunLease(t, w, apitest.RunIDOf(path)); lease.State != "working" || lease.Owner != apitest.PlannerInstance {
@@ -122,7 +123,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		apitest.RequireCommandStatus(t, "approve the two changes", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true}), http.StatusOK)
 		process, restart := context.WithCancel(t.Context())
 		defer restart()
-		routes, writes, stopping := (*api.ServerGoingWritesForTest(w.Server)), new(atomic.Int32), http.NewServeMux()
+		routes, writes, stopping := testserver.GoingWritesOf(w.Server).Handler(), new(atomic.Int32), http.NewServeMux()
 		stopping.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 			if writes.Add(1) != 1 {
 				routes.ServeHTTP(out, r)
@@ -132,7 +133,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			restart()
 			core.WriteJSON(out, http.StatusInternalServerError, core.ErrorBodyForTest{Code: apicode.InternalError.Name(), Error: "internal server error"})
 		})
-		(*api.ServerGoingWritesForTest(w.Server)) = stopping
+		testserver.GoingWritesOf(w.Server).Put(stopping)
 		agent, first := testserver.AgentOf(w.Server, process)
 		agent.Instance, agent.RowTime = "first-owner", time.Hour
 		claim, refusal := core.AgentListenerClaimForTest(first, process, agentwire.ClaimRequest{Instance: agent.Instance})
@@ -169,7 +170,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		prose := &apitest.HeldProse{Entered: make(chan string, 4), Release: make(chan struct{}), Titles: `{"issues":[{"title":"Test the navigation beacon"}]}`}
 		api.ServerDepsForTest(w.Server).ChangeWriter = prose
 		testserver.RunPlanner(t, w.Server)
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
 
 		page := httptest.NewServer(w.Alice)
 		testcleanup.Add(t, page.Close)
@@ -198,7 +199,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 		testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status"}, Picks: map[string]string{"status:" + issue: "done"}})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		testserver.RunPlanner(t, w.Server)
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"})
 		w.Reaches(t, path, "waiting")
 		for _, read := range []struct{ method, path string }{
 			{http.MethodGet, path}, {http.MethodGet, path + "/plan"}, {http.MethodGet, path + "/events"},
@@ -207,7 +208,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 				t.Errorf("a second person's %s %s answered %d %s; want 404", read.method, read.path, res.Code, res.Body)
 			}
 		}
-		follow := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "and the hull", Line: "do", Continues: apitest.RunIDOf(path)}, "")
+		follow := apitest.DispatchRequest(t, w.Bob, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "and the hull", Line: "do", Continues: apitest.RunIDOf(path)}, "")
 		if follow.Code != http.StatusNotFound {
 			t.Errorf("a second person's follow-up of the first's conversation answered %d %s; want 404", follow.Code, follow.Body)
 		}
@@ -227,7 +228,7 @@ func TestARunKeepsItsBoundsAndItsRecord(t *testing.T) {
 			}})
 		api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles("")
 		testserver.RunPlanner(t, w.Server)
-		started := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close " + issue, Line: "do"}, token.Token)
+		started := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: "close " + issue, Line: "do"}, token.Token)
 		apitest.RequireCommandStatus(t, "start a run with a personal token", started, http.StatusCreated)
 		run := w.Settled(t, apitest.CommandBarRuns+"/"+apitest.DecodeBody[struct{ ID string }](t, started).ID)
 		if run.State != "stopped" || !strings.HasPrefix(testserver.StopReason(run), "TOKEN_REVOKED") {

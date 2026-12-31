@@ -72,6 +72,7 @@ export interface ValueView {
 }
 
 export interface RowView {
+  readonly also: string | undefined;
   readonly body: RowBody | undefined;
   readonly changes: readonly ValueChange[];
   readonly chips: readonly ValueChange[];
@@ -89,6 +90,7 @@ export interface RowView {
   readonly quote: string | undefined;
   readonly row: number;
   readonly sentence: readonly Part[];
+  readonly spec: string | undefined;
   readonly summary: string | undefined;
   readonly values: readonly ValueView[];
 }
@@ -539,6 +541,38 @@ export function documentDiff(after: Values): readonly DiffLine[] {
   return lines;
 }
 
+interface CallDocument {
+  readonly diff: readonly DiffLine[];
+  readonly hidden: readonly string[];
+  readonly suggested: boolean;
+  readonly summary: string | undefined;
+}
+
+function callDocument(after: Values): CallDocument | undefined {
+  const anchor = valuesOf(after.anchor);
+  const suggested = valuesOf(after.suggestion).replace_with;
+  if (typeof suggested === "string" && typeof anchor.quote === "string") {
+    return {
+      diff: [...linesOf(anchor.quote, "removed"), ...linesOf(suggested, "added")],
+      hidden: ["anchor", "body", "suggestion"],
+      suggested: true,
+      summary: textOf(after.body),
+    };
+  }
+  const summary = textOf(after.summary);
+  if (!Array.isArray(after.ops) || summary === undefined) return undefined;
+  return {
+    diff: after.ops.flatMap((op: unknown, at: number) => {
+      const { find, markdown, with: now } = valuesOf(op);
+      const gap: readonly DiffLine[] = at === 0 ? [] : [{ kind: "same", text: "…" }];
+      return [...gap, ...linesOf(find, "removed"), ...linesOf(now ?? markdown, "added")];
+    }),
+    hidden: ["ops", "summary"],
+    suggested: false,
+    summary,
+  };
+}
+
 function deliveryChip(value: unknown): readonly ValueChange[] {
   const mode = typeof value === "string" ? deliveryMode(value) : undefined;
   return mode === undefined
@@ -585,6 +619,7 @@ function classView(
   const after = shownAfter(row, edits[row.row]);
   const before = row.before === null ? null : valuesOf(row.before);
   const base: Omit<RowView, "sentence"> = {
+    also: textOf(row.also),
     body: undefined,
     changes: [],
     chips: [],
@@ -594,6 +629,7 @@ function classView(
     newIssue: undefined,
     quote: undefined,
     row: row.row,
+    spec: undefined,
     summary: undefined,
     values: [],
   };
@@ -615,14 +651,28 @@ function classView(
               ? [text(target.shown)]
               : [];
       const edited = valueEdits[row.row] ?? {};
+      const document = callDocument(after);
+      const hidden = document?.summary === undefined ? [] : document.hidden;
+      const verb =
+        head !== undefined && document?.suggested === true
+          ? row.issue === undefined
+            ? "Suggest a change in"
+            : "Suggest a change in a document of"
+          : undefined;
       return {
         ...base,
+        diff: document?.diff ?? [],
         kept: row.undoable === false,
-        sentence: [text(head === undefined ? (row.says ?? "") : head || "Change"), ...named],
+        sentence: [
+          text(verb ?? (head === undefined ? (row.says ?? "") : head || "Change")),
+          ...named,
+        ],
+        summary: document?.summary,
         values: values
           .filter(
             (value) =>
               value !== target &&
+              !(value.in === "body" && hidden.includes(value.name)) &&
               (row.issue === undefined ||
                 named.length === 0 ||
                 value.in !== "path" ||
@@ -640,10 +690,10 @@ function classView(
       const parent = typeof after.parent === "string" ? [reader.issue(after.parent)] : [];
       const under = parent.length === 0 ? [] : [text(`in ${row.item}, under`), ...parent];
       const where = under.length === 0 ? [text(`in ${row.item}`)] : under;
+      const made = { ...base, chips, spec: textOf(after.spec) };
       if (row.created === undefined && row.state === "waiting") {
         return {
-          ...base,
-          chips,
+          ...made,
           newIssue: {
             assigneeDefault: !namesAssignee(row.arguments),
             parent,
@@ -655,8 +705,7 @@ function classView(
       }
       if (row.created === undefined) {
         return {
-          ...base,
-          chips,
+          ...made,
           sentence: [
             text(row.state === "done" ? "Filed" : "File"),
             text(`“${reader.newTitle(row)}”`),
@@ -665,8 +714,7 @@ function classView(
         };
       }
       return {
-        ...base,
-        chips,
+        ...made,
         sentence: [
           text("Filed"),
           { key: row.created, kind: "new", row: row.row, title: reader.newTitle(row) },

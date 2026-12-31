@@ -24,8 +24,14 @@ import (
 // words ("document"). The bar reads such a list as the person to find the record a write's path
 // names. Row, on a write, is what the write does in a person's words, with the record its path names
 // left for the row to name after it ("Comment on"); Words names, in a person's words, what a member
-// or a path value of the write holds ("body": "comment") where its name is not that word; and
-// Edits says the write changes a document's text by a batch the bar builds from a person's words.
+// or a path value of the write holds ("body": "comment") where its name is not that word; Example,
+// on a write, is words a person might type to ask for it ("comment that it shipped on Monday"); Same,
+// on a write, names another write of the catalogue, as its method and pattern, that makes the change
+// this one makes as a person asks for it ("PATCH /issues/{key}"), so the bar offers that one alone,
+// and this one where the catalogue holds no such write; Beyond, beside Same, names the body members
+// that only this write carries ("include_children"), so the bar offers it too, for a change that
+// asks for one of them; and Edits says the write changes a document's text by a batch the bar
+// builds from a person's words.
 type Declared struct {
 	LeftOut       string
 	Own           Own
@@ -42,6 +48,9 @@ type Declared struct {
 	Noun          string
 	Row           string
 	Words         map[string]string
+	Example       string
+	Same          string
+	Beyond        []string
 	Edits         Edits
 }
 
@@ -67,6 +76,7 @@ type Arm struct {
 	Since   Since
 	Needs   []string
 	Row     string
+	Example string
 }
 
 // Own is an act that only the person makes: a write that is one never runs on the bar's own
@@ -105,20 +115,51 @@ const (
 // made in. The row shows that project as its item.
 const KeptMadeProject = "project"
 
+// TrialMember is the body or query member by which a write only tries its change and writes
+// nothing. The bar never fills it: a person who approves such a row would get nothing written.
+const TrialMember = "dry_run"
+
 // Undo is the call that takes a change of this route back. Earlier names the body members whose
 // value, as the row read it before the change, the call writes back. Answer names the member of
 // the route's answer that holds the whole body of the call, for a route that answers how to put
-// its own change back; such an Undo states no Body and no Earlier.
+// its own change back; such an Undo states no Body and no Earlier. Compare names the members of a
+// record the row made, as the record's own read answers them, that must still hold what the row's
+// answer held of them: the Undo takes away only a record nobody wrote in since. Held names, by a
+// body member, the Undo of a row whose body holds that member, in place of this one: a comment that
+// holds a suggestion is taken back by rejecting the suggestion, and the comment stays.
 type Undo struct {
 	Method  string
 	Pattern string
 	Body    map[string]any
 	Earlier []string
 	Answer  string
+	Compare []string
+	Held    map[string]Undo
 }
 
 // Made says whether the declaration states an Undo at all.
 func (u Undo) Made() bool { return u.Method != "" }
+
+// Of is the Undo of a row whose body is body: the one Held names for the first member, in name
+// order, that body holds with a value other than null, or else this one.
+func (u Undo) Of(body map[string]any) Undo {
+	for _, member := range slices.Sorted(maps.Keys(u.Held)) {
+		if value, held := body[member]; held && value != nil {
+			return u.Held[member]
+		}
+	}
+	return u
+}
+
+// Calls is this Undo and each Undo Held names, in member name order: every call an Undo of the
+// route may send.
+func (u Undo) Calls() []Undo {
+	calls := []Undo{u}
+	for _, member := range slices.Sorted(maps.Keys(u.Held)) {
+		calls = append(calls, u.Held[member])
+	}
+	return calls
+}
 
 // Since is how the bar sees that the record a row names moved between the row being shown and the
 // person approving it. Read is the method and pattern of the read whose answer the row holds, and
@@ -150,8 +191,9 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, People, Label, Of, Noun, Row, Words and Edits are as the route declares them, Records
-// naming each read by the name of its operation in the catalogue, and Of a served pattern.
+// Records, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and Edits are as the route
+// declares them, Records naming each read and Same a write by the name of its operation in the
+// catalogue, and Of a served pattern.
 type Operation struct {
 	Name          string
 	Method        string
@@ -178,6 +220,9 @@ type Operation struct {
 	Noun          string
 	Row           string
 	Words         map[string]string
+	Example       string
+	Same          string
+	Beyond        []string
 	Edits         Edits
 }
 
@@ -245,10 +290,19 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s keeps its own issue change and also names an Undo or a Since read", operation.Name)
 		case operation.Undo.Answer != "" && (len(operation.Undo.Body) != 0 || len(operation.Undo.Earlier) != 0):
 			return Catalogue{}, fmt.Errorf("%s takes its Undo's body from its answer and also states body members", operation.Name)
+		case len(operation.Undo.Held) != 0 && !operation.Undo.Made():
+			return Catalogue{}, fmt.Errorf("%s names an Undo for a body that holds a member, and no Undo of its own", operation.Name)
+		case slices.ContainsFunc(operation.Undo.Calls()[1:], func(held Undo) bool {
+			return !held.Made() || len(held.Held) != 0 || held.Answer != "" && (len(held.Body) != 0 || len(held.Earlier) != 0)
+		}):
+			return Catalogue{}, fmt.Errorf("%s names an Undo for a body that holds a member that states no call, names Undos of its own, "+
+				"or takes its body from its answer and also states body members", operation.Name)
 		case (operation.Of != "" || operation.Noun != "") && (operation.Writes() || operation.Noun == "" || !strings.HasSuffix(operation.Of, "}")):
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
+		case len(operation.Beyond) != 0 && operation.Same == "":
+			return Catalogue{}, fmt.Errorf("%s names the members %v that only it carries, and no write that makes its other changes", operation.Name, operation.Beyond)
 		}
 		if taken, clash := index[operation.Name]; clash {
 			return Catalogue{}, fmt.Errorf("two operations are named %q: %s %s and %s %s", operation.Name,
@@ -257,6 +311,9 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 		index[operation.Name] = at
 	}
 	for _, operation := range held {
+		if at, named := index[operation.Same]; operation.Same != "" && named && !held[at].Writes() {
+			return Catalogue{}, fmt.Errorf("%s says %s makes its change, and that is a read", operation.Name, operation.Same)
+		}
 		for _, member := range slices.Sorted(maps.Keys(operation.Records)) {
 			read := operation.Records[member]
 			if at, named := index[read]; !named || held[at].Method != http.MethodGet {
@@ -289,8 +346,10 @@ func (c Catalogue) Mounts() map[[2]string]bool {
 	mounts := make(map[[2]string]bool, len(c.operations))
 	for _, operation := range c.operations {
 		mounts[[2]string{operation.Method, operation.Pattern}] = true
-		if operation.Undo.Made() {
-			mounts[[2]string{operation.Undo.Method, operation.Undo.Pattern}] = true
+		for _, undo := range operation.Undo.Calls() {
+			if undo.Made() {
+				mounts[[2]string{undo.Method, undo.Pattern}] = true
+			}
 		}
 	}
 	return mounts

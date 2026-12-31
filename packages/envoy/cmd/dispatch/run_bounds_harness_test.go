@@ -48,6 +48,7 @@ import (
 	"github.com/google/pprof/profile"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -245,6 +246,14 @@ func (m *runModel) wait(ctx context.Context, first bool) {
 func (m *runModel) serve(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/v1/systemone" {
 		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		if r.Header.Get("Authorization") != "" || r.ContentLength > 0 {
+			refusal := fmt.Sprintf("a %s that asks no decision sent a token or a body", r.Method)
+			m.refusal.CompareAndSwap(nil, &refusal)
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	var asked struct {
@@ -953,17 +962,22 @@ type leakLine struct {
 	verdict                string
 }
 
-// agentStarted is the line the server writes each time it starts its agent process.
-var agentStarted = regexp.MustCompile(`msg="dispatch: the agent process started" pid=([0-9]+)`)
+// agentStarted is the message the server logs each time it starts its agent process.
+const agentStarted = "dispatch: the agent process started"
 
 // agentPID is the process the server started as its agent last, and how many it has started.
 func (s *runServer) agentPID(t *testing.T) (pid, started int) {
 	t.Helper()
-	found := testwait.Until(t, "the server's line naming its agent process", func() ([][]string, bool) {
-		lines := agentStarted.FindAllStringSubmatch(s.output.String(), -1)
-		return lines, len(lines) > 0
+	found := testwait.Until(t, "the server's line naming its agent process", func() ([]string, bool) {
+		var pids []string
+		for _, line := range dispatchlog.ServerLines(s.output.String()) {
+			if named, ok := line.Field("pid"); ok && line.Message == agentStarted {
+				pids = append(pids, named)
+			}
+		}
+		return pids, len(pids) > 0
 	})
-	if _, err := fmt.Sscan(found[len(found)-1][1], &pid); err != nil {
+	if _, err := fmt.Sscan(found[len(found)-1], &pid); err != nil {
 		t.Fatal(err)
 	}
 	return pid, len(found)

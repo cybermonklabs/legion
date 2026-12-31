@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
@@ -64,13 +65,13 @@ func TestAProjectWordInTheWordsOfARunHidesNothing(t *testing.T) {
 		t.Errorf("the made create replays %+v", told)
 	}
 
-	asked := w.Ask(t, api.GoingRunInputForTest{Words: "read the tests", Line: "do"})
+	asked := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "read the tests", Line: "do"})
 	const called, reply, stopped = "Checked the API tests", "The API tests are fine.", "STOPPED: its person stopped it"
 	w.Tell(t, asked, calledFrame(t, called), replyFrame(t, reply))
 	w.Stop(t, asked)
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, asked, nil, "")
 	apitest.RequireCommandStatus(t, "read the stopped run", res, http.StatusOK)
-	if run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res); run.Reply != reply || run.StopReason == nil || *run.StopReason != stopped {
+	if run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, res); run.Reply != reply || run.StopReason == nil || *run.StopReason != stopped {
 		t.Errorf("the stopped run reads %s, want the reply %q and the reason %q", res.Body, reply, stopped)
 	}
 	events := strings.Join(replayEvents(t, w.Alice, asked, "", ""), "\n")
@@ -92,7 +93,7 @@ func TestThePersonsOwnWordsHideNothingOfTheirPlan(t *testing.T) {
 			plansChanges(t, w)
 			word := map[string]string{"a_hidden_key": unseen, "a_hidden_project": "MOAT", "no_project": "ZENITH"}[name]
 			planner := plannerOf(w.Server, ctx)
-			proposed := func(input api.GoingRunInputForTest, title, instance string) string {
+			proposed := func(input apiMoveGoing.GoingRunInputForTest, title, instance string) string {
 				t.Helper()
 				path, run, work := claimAsked(t, w, planner, input, instance)
 				if _, found, err := work.Issue(ctx, issue); err != nil || !found {
@@ -105,27 +106,27 @@ func TestThePersonsOwnWordsHideNothingOfTheirPlan(t *testing.T) {
 				return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Code
 			}
 
-			asked := proposed(api.GoingRunInputForTest{Words: "rename the ferry work to Clean " + word, Line: "do"}, "Clean "+word, "asked")
+			asked := proposed(apiMoveGoing.GoingRunInputForTest{Words: "rename the ferry work to Clean " + word, Line: "do"}, "Clean "+word, "asked")
 			if code := planCode(asked); code != http.StatusOK {
 				t.Errorf("alice typed %s in her request, and its plan answers HTTP %d", word, code)
 			}
 
-			first, firstRun, firstWork := claimAsked(t, w, planner, api.GoingRunInputForTest{Words: "rename my work to Clean " + word, Line: "do"}, "first")
+			first, firstRun, firstWork := claimAsked(t, w, planner, apiMoveGoing.GoingRunInputForTest{Words: "rename my work to Clean " + word, Line: "do"}, "first")
 			if err := firstWork.Reply(ctx, "Which work do you mean?"); err != nil {
 				t.Fatal(err)
 			}
 			endPlanned(t, planner, firstRun, agentwire.StateDone)
-			continued := proposed(api.GoingRunInputForTest{Words: "the ferry work", Line: "do", Continues: runID(first)}, "Clean "+word, "continued")
+			continued := proposed(apiMoveGoing.GoingRunInputForTest{Words: "the ferry work", Line: "do", Continues: runID(first)}, "Clean "+word, "continued")
 			if code := planCode(continued); code != http.StatusOK {
 				t.Errorf("alice typed %s in an earlier request of the conversation, and the follow-up's plan answers HTTP %d", word, code)
 			}
 
-			planners := proposed(api.GoingRunInputForTest{Words: "rename the ferry work", Line: "do"}, "Plain "+word, "planners")
+			planners := proposed(apiMoveGoing.GoingRunInputForTest{Words: "rename the ferry work", Line: "do"}, "Plain "+word, "planners")
 			if want, code := map[bool]int{true: http.StatusNotFound, false: http.StatusOK}[word == unseen], planCode(planners); code != want {
 				t.Errorf("control: only the planner wrote %s, and the plan answers HTTP %d, want %d", word, code, want)
 			}
 
-			edited := proposed(api.GoingRunInputForTest{Words: "rename the ferry work", Line: "do"}, "Plain work", "edited")
+			edited := proposed(apiMoveGoing.GoingRunInputForTest{Words: "rename the ferry work", Line: "do"}, "Plain work", "edited")
 			review := w.Review(t, edited, w.ReadPlan(t, edited), apitest.CommandTick{Row: 0, Tick: true, Values: map[string]string{"title": "Review " + word}})
 			apitest.RequireCommandStatus(t, "approve under a title alice typed with "+word, review, http.StatusOK)
 			w.ReadPlan(t, edited)
@@ -243,7 +244,7 @@ func TestWhatAReaderLostSightOfStillHidesThePlanOrTheReply(t *testing.T) {
 		t.Parallel()
 		w := testserver.NewCommandWitness(t)
 		private := w.VaultIssue(t)
-		path := w.Ask(t, api.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
+		path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close the login bugs", Line: "do"})
 		const field, prose = "Read the issues", "Read the VAULT issues"
 		w.Tell(t, path, goingrun.Frame{Name: "call", Data: apitest.CommandJSON(t, map[string]string{"label": field, "project": "VAULT"})}, calledFrame(t, prose))
 		w.Stop(t, path)

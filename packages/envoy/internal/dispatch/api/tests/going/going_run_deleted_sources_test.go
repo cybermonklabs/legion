@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -117,11 +118,13 @@ func TestAnAnswerMadeFromAListOpenToFullMembersIsWithheldFromARestrictedOne(t *t
 			apitest.SeedExec(t, w.Db, "name the vault", `update projects set name = $1 where key = 'VAULT'`, "Harbour code "+apitest.HarbourCode)
 			apitest.SeedExec(t, w.Db, "work in both projects", `update issues set status = 'in_progress'`)
 			w.SetVisibility(t, "VAULT", model.ProjectPrivate, apitest.CommandWitnessAlice)
+			apitest.RequireCommandStatus(t, "let bob see VAULT", apitest.DispatchRequest(t, w.Alice, http.MethodPut,
+				"/api/v2/projects/VAULT/access/persons/"+apitest.CommandWitnessBob, nil, ""), http.StatusOK)
 			run := w.Claimed(t, w.Bob, "what does the vault hold")
 			run.Reads(t, path, "VAULT")
 			run.Finishes(t, reply)
 			if got := barRunReply(t, w.Bob, run.RunField.ID); got != reply {
-				t.Fatalf("a full member, whom %s answers, reads %q", path, got)
+				t.Fatalf("a full member on the list of VAULT, whom %s answers, reads %q", path, got)
 			}
 			testserver.SeedMember(t, w.Db, (*api.ServerDepsForTest(w.Server)), apitest.CommandWitnessBob, "restricted", apitest.CommandWitnessProject)
 			apitest.RequireCommandStatus(t, "the list as a restricted member", apitest.DispatchRequest(t, w.Bob, http.MethodGet, path, nil, ""), http.StatusForbidden)
@@ -431,7 +434,7 @@ func TestAnEarlierAnswerLostDuringARunReachesNoWriter(t *testing.T) {
 			c := w.Converse(t, w.Bob)
 			c.Script.Store(&apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
 			c.Writer.Say(`{"issues":[{"title":"Change the lock of the gate"}]}`)
-			run := testserver.StartBarRun(t, w.Bob, api.GoingRunInputForTest{Words: words, Line: line, Continues: first.RunField.ID})
+			run := testserver.StartBarRun(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: words, Line: line, Continues: first.RunField.ID})
 			ended := testwait.Until(t, "the run to stop or to make something", func() (string, bool) {
 				read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, apitest.CommandBarRuns+"/"+run, nil, "")
 				apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
@@ -474,7 +477,7 @@ func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *tes
 			read := apitest.DispatchRequest(t, w.Bob, http.MethodGet, path+"/plan", nil, "")
 			apitest.RequireCommandStatus(t, "read the plan", read, http.StatusOK)
 			apitest.RequireCommandStatus(t, "approve the plan", w.ApproveEveryRow(t, w.Bob, path, apitest.DecodeBody[goingplan.Plan](t, read)), http.StatusOK)
-			writes, called := (*api.ServerGoingWritesForTest(w.Server)), false
+			writes, called := testserver.GoingWritesOf(w.Server).Handler(), false
 			between := http.NewServeMux()
 			between.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 				called = true
@@ -483,7 +486,7 @@ func TestAChangeIsNotWrittenWhenItsWordsAreLostBetweenItsCheckAndItsWrite(t *tes
 				}
 				writes.ServeHTTP(out, r)
 			})
-			(*api.ServerGoingWritesForTest(w.Server)) = between
+			testserver.GoingWritesOf(w.Server).Put(between)
 			w.PlannerCarriesOut(t, 0)
 			var title string
 			if err := w.Db.Pool.QueryRow(t.Context(), `select title from issues where key = 'FERRY-1'`).Scan(&title); err != nil {

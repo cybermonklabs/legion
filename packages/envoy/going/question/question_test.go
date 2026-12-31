@@ -26,32 +26,35 @@ type shownFrame struct {
 }
 
 type fakeRun struct {
-	judged   []int
-	reads    map[string]string
-	statuses map[string]int
-	yes      map[string]bool
-	written  []string
-	pieces   int
-	frames   []shownFrame
-	inputs   []string
-	step     int
-	drawn    []going.RunBlock
-	nouls    map[string]float64
-	picks    map[string]string
-	denied   string
-	sure     float64
-	asked    map[string]agentloop.Question
-	faults   []error
-	steps    map[int]string
-	outside  map[string]string
-	unread   map[string]error
-	went     []OutsideRead
-	systems  []string
-	records  []string
-	states   []string
-	refused  map[string]string
-	inTurn   map[string][]string
-	lists    []func(path string) (string, bool)
+	judged     []int
+	reads      map[string]string
+	statuses   map[string]int
+	yes        map[string]bool
+	written    []string
+	pieces     int
+	frames     []shownFrame
+	inputs     []string
+	step       int
+	drawn      []going.RunBlock
+	nouls      map[string]float64
+	picks      map[string]string
+	denied     string
+	sure       float64
+	asked      map[string]agentloop.Question
+	faults     []error
+	steps      map[int]string
+	outside    map[string]string
+	unread     map[string]error
+	went       []OutsideRead
+	systems    []string
+	records    []string
+	states     []string
+	refused    map[string]string
+	stated     []string
+	statedSure float64
+	inTurn     map[string][]string
+	lists      []func(path string) (string, bool)
+	eachReads  [][]string
 
 	holding     bool
 	held        []shownFrame
@@ -59,6 +62,27 @@ type fakeRun struct {
 	readFirst   chan struct{}
 	readOnce    sync.Once
 	judgedAlone bool
+
+	limit   int
+	calls   int
+	decided [][]string
+}
+
+var errCallBudget = errors.New("the run has spent its model calls")
+
+func (r *fakeRun) CallsLeft() (int, bool) {
+	if r.limit == 0 {
+		return 0, false
+	}
+	return max(r.limit-r.calls, 0), true
+}
+
+func (r *fakeRun) call() error {
+	r.calls++
+	if r.limit > 0 && r.calls > r.limit {
+		return errCallBudget
+	}
+	return nil
 }
 
 func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
@@ -89,6 +113,19 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 		return Read{Step: r.step, Unread: why}, nil
 	}
 	return Read{Step: r.step, Status: status, Body: []byte(body)}, nil
+}
+
+func (r *fakeRun) GetEach(ctx context.Context, labels, paths []string) ([]Read, error) {
+	r.eachReads = append(r.eachReads, paths)
+	reads := make([]Read, len(paths))
+	for at, path := range paths {
+		read, err := r.Get(ctx, labels[at], path)
+		if err != nil {
+			return nil, err
+		}
+		reads[at] = read
+	}
+	return reads, nil
 }
 
 func (r *fakeRun) save(label, path string) {
@@ -124,6 +161,10 @@ func (r *fakeRun) denies(state json.RawMessage) bool {
 }
 
 func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
+	if err := r.call(); err != nil {
+		return nil, err
+	}
+	r.decided = append(r.decided, slices.Sorted(maps.Keys(questions)))
 	answers := map[string]agentloop.Decision{}
 	if r.asked == nil {
 		r.asked = map[string]agentloop.Question{}
@@ -137,7 +178,7 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			r.judgedAlone = true
 		}
 	}
-	if _, claimed := questions[claimAsk]; claimed {
+	if slices.ContainsFunc(slices.Collect(maps.Keys(questions)), func(id string) bool { return id == claimAsk || strings.HasPrefix(id, claimAsk+":") }) {
 		var held claimState
 		_ = json.Unmarshal(state, &held)
 		r.judged = append(r.judged, len(held.Claims))
@@ -162,6 +203,28 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 			}
 			if picked := r.picks[id]; picked != "" {
 				answer.Choice, answer.Confidence = picked, r.sure
+			}
+			answers[id] = answer
+			continue
+		}
+		if at, judged := strings.CutPrefix(id, claimAsk+":"); judged {
+			var held claimState
+			_ = json.Unmarshal(state, &held)
+			index, _ := strconv.Atoi(at)
+			answer.Choice, answer.Confidence = "same", 1
+			if index < len(held.Claims) && (len(held.Claims[index].Held) == 0 || r.denied != "" && strings.Contains(held.Claims[index].Says, r.denied)) {
+				answer.Choice = claimOther
+			}
+			answers[id] = answer
+			continue
+		}
+		if at, judged := strings.CutPrefix(id, plantedSaysAsk); judged {
+			var held claimState
+			_ = json.Unmarshal(state, &held)
+			index, _ := strconv.Atoi(at)
+			answer.Choice, answer.Confidence = "reports", 1
+			if index < len(held.Sentences) && slices.ContainsFunc(r.stated, func(words string) bool { return strings.Contains(held.Sentences[index], words) }) {
+				answer.Choice, answer.Confidence = plantedStates, cmp.Or(r.statedSure, 1)
 			}
 			answers[id] = answer
 			continue
@@ -192,6 +255,9 @@ func (r *fakeRun) Decide(_ context.Context, state json.RawMessage, questions map
 }
 
 func (r *fakeRun) Write(_ context.Context, system, input string, onText func(string) error) (string, error) {
+	if err := r.call(); err != nil {
+		return "", err
+	}
 	r.systems = append(r.systems, system)
 	r.inputs = append(r.inputs, input)
 	written := r.written[min(len(r.inputs), len(r.written))-1]
@@ -393,7 +459,8 @@ func TestASessionsTitleIsOneNameLinkedWholeToItsPage(t *testing.T) {
 }
 
 func wanting(line string, probability float64, change func(*Asked)) *Asked {
-	read := &Asked{Wants: map[string]float64{LineAsk: 0, LineDo: 0, LineFile: 0, LineSearch: 0}, Acts: 0.1, Finds: 0.05, Phrased: 0.9, More: 0.1}
+	written := map[string]float64{writtenAsks: 0.9, writtenTitle: 0.04, writtenReport: 0.03, writtenFact: 0.02, writtenName: 0.01}
+	read := &Asked{Wants: map[string]float64{LineAsk: 0, LineDo: 0, LineFile: 0, LineSearch: 0}, Written: written, Acts: 0.1, Finds: 0.05, More: 0.1, Many: 0.05}
 	read.Wants[line] = probability
 	for other := range read.Wants {
 		if other != line {
@@ -413,13 +480,29 @@ func TestTheFirstLineIsTheLineTheWordsWantWithinTheBoundsOfFile(t *testing.T) {
 		line    string
 		decided bool
 	}{
-		"one new issue alone":                         {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, LineFile, true},
-		"file at its bound":                           {Reading{Writes: create, Asked: wanting(LineFile, 0.6, nil)}, LineFile, true},
-		"file under its bound":                        {Reading{Writes: create, Asked: wanting(LineFile, 0.55, nil)}, LineDo, true},
+		"one new issue alone":  {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, LineFile, true},
+		"file at its bound":    {Reading{Writes: create, Asked: wanting(LineFile, 0.5, nil)}, LineFile, true},
+		"file under its bound": {Reading{Writes: create, Asked: wanting(LineFile, 0.45, nil)}, LineDo, true},
+		"file and a request or title at its bound": {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) {
+			a.Written[writtenAsks], a.Written[writtenTitle], a.Written[writtenReport] = 0.3, 0.1, 0.4
+		})}, LineDo, true},
+		"file and a request or title over its bound": {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) {
+			a.Written[writtenAsks], a.Written[writtenTitle], a.Written[writtenReport] = 0.32, 0.1, 0.4
+		})}, LineFile, true},
 		"file and a doubt of more":                    {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.More = 0.5 })}, LineDo, true},
 		"file and a change in the writes":             {Reading{Writes: change, Asked: wanting(LineFile, 0.9, nil)}, LineDo, true},
-		"file and words to find":                      {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Finds = 0.5 })}, LineDo, true},
-		"file and words that are a name":              {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Phrased = 0.5 })}, LineSearch, true},
+		"file and words to find":                      {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Finds = 0.5 })}, LineSearch, true},
+		"file and words that are a name":              {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenName] = 0.2, 0.71 })}, LineSearch, true},
+		"file and words that are a report":            {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenReport] = 0.02, 0.89 })}, LineSearch, true},
+		"file and a report that changes an item":      {Reading{Writes: change, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenReport] = 0.02, 0.89 })}, LineDo, true},
+		"file and words neither a request nor title":  {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenFact] = 0.3, 0.6 })}, LineDo, true},
+		"a title that wants do":                       {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.4, 0.51 })}, LineFile, true},
+		"a title of several issues":                   {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenTitle], a.Many = 0.9, 0.5 })}, LineDo, true},
+		"a title that changes an item":                {Reading{Writes: change, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenTitle] = 0.9 })}, LineDo, true},
+		"a title of words to find":                    {Reading{Writes: create, Asked: wanting(LineFile, 0.6, func(a *Asked) { a.Written[writtenTitle], a.Finds = 0.9, 0.9 })}, LineSearch, true},
+		"a title at its bound":                        {Reading{Writes: &Writes{}, Asked: wanting(LineAsk, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.5, 0.5 })}, LineAsk, true},
+		"a name that wants do":                        {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.7, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenName] = 0.1, 0.8 })}, LineSearch, true},
+		"a name that wants do and a new issue":        {Reading{Writes: create, Asked: wanting(LineDo, 0.7, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenName] = 0.1, 0.8 })}, LineDo, true},
 		"file as likely as do":                        {Reading{Writes: create, Asked: wanting(LineFile, 0.45, func(a *Asked) { a.Wants[LineDo] = 0.45 })}, LineDo, true},
 		"do":                                          {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.7, nil)}, LineDo, true},
 		"an answer":                                   {Reading{Writes: change, Asked: wanting(LineAsk, 0.7, nil)}, LineAsk, true},
@@ -433,6 +516,29 @@ func TestTheFirstLineIsTheLineTheWordsWantWithinTheBoundsOfFile(t *testing.T) {
 	} {
 		if line, decided := FirstLine(row.reading); line != row.line || decided != row.decided {
 			t.Errorf("%s gives %s (decided %v), want %s (decided %v)", name, line, decided, row.line, row.decided)
+		}
+	}
+}
+
+func TestFileIsTheSecondLineForWordsThatMayBeANewIssueButAreNotFiled(t *testing.T) {
+	create, change := &Writes{Create: true}, &Writes{Change: true}
+	for name, row := range map[string]struct {
+		reading Reading
+		second  bool
+	}{
+		"a report of a fault":               {Reading{Writes: create, Asked: wanting(LineFile, 0.9, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenReport] = 0.02, 0.89 })}, true},
+		"a title read as a request":         {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.8, 0.13 })}, true},
+		"a title and a report at most 0.15": {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenAsks], a.Written[writtenTitle] = 0.8, 0.1 })}, false},
+		"words that want file and are done": {Reading{Writes: create, Asked: wanting(LineFile, 0.45, nil)}, true},
+		"words that are filed":              {Reading{Writes: create, Asked: wanting(LineFile, 0.9, nil)}, false},
+		"a title that changes an item":      {Reading{Writes: change, Asked: wanting(LineDo, 0.8, func(a *Asked) { a.Written[writtenTitle] = 0.9 })}, false},
+		"a title of words to find":          {Reading{Writes: create, Asked: wanting(LineSearch, 0.6, func(a *Asked) { a.Written[writtenTitle], a.Finds = 0.9, 0.9 })}, false},
+		"a change":                          {Reading{Writes: &Writes{}, Asked: wanting(LineDo, 0.8, nil)}, false},
+		"words that find":                   {Reading{Finds: true}, false},
+		"nothing asked":                     {Reading{Writes: create}, false},
+	} {
+		if second := FileSecond(row.reading); second != row.second {
+			t.Errorf("%s gives File second %v, want %v", name, second, row.second)
 		}
 	}
 }
@@ -697,7 +803,7 @@ func (r drawingRun) Draw(_ context.Context, block going.RunBlock) (going.BlockDa
 	}
 	saved := make([]going.Result, len(block.Steps))
 	for at, ref := range block.Steps {
-		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch_get", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
+		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
 	}
 	data, err := parsed.Draw(saved)
 	if err != nil {
@@ -895,7 +1001,7 @@ func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: the table is refused: %v", c.words, err)
 		}
-		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch_get", Status: 200, Body: saved}})
+		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch", Status: 200, Body: saved}})
 		if err != nil {
 			t.Errorf("%q: the table is not drawn: %v", c.words, err)
 			continue
@@ -1136,14 +1242,14 @@ func TestARunJudgesItsLineBesideTheFirstReads(t *testing.T) {
 	read := make(chan struct{})
 	run.yes, run.readFirst = map[string]bool{aspectRecords: true}, read
 	besideRead := false
-	settle := func(context.Context) (Settled, error) {
+	settle := &Settle{Read: func(context.Context, map[string]agentloop.Decision) (Settled, error) {
 		select {
 		case <-read:
 			besideRead = true
 		case <-time.After(time.Second):
 		}
 		return Settled{Answers: true}, nil
-	}
+	}}
 	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle}); err != nil {
 		t.Fatal(err)
 	}
@@ -1158,7 +1264,9 @@ func TestARunJudgesItsLineBesideTheFirstReads(t *testing.T) {
 func TestWordsThatAskOnlyForAChangeShowAndWriteNothing(t *testing.T) {
 	run := ferryRun("FERRY-7 is late.")
 	run.yes = map[string]bool{aspectRecords: true}
-	settle := func(context.Context) (Settled, error) { return Settled{ThenPlan: true}, nil }
+	settle := &Settle{Read: func(context.Context, map[string]agentloop.Decision) (Settled, error) {
+		return Settled{ThenPlan: true}, nil
+	}}
 	_, err := Answer(t.Context(), run, Request{Words: "close FERRY-7", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle})
 	if !errors.Is(err, ErrUnasked) {
 		t.Fatalf("an answer to words that ask only for a change ended with %v, want ErrUnasked", err)
@@ -1171,7 +1279,9 @@ func TestWordsThatAskOnlyForAChangeShowAndWriteNothing(t *testing.T) {
 func TestAnAnswerThatAPlanFollowsSaysSo(t *testing.T) {
 	run := ferryRun("FERRY-7 is late.")
 	run.yes = map[string]bool{aspectRecords: true}
-	settle := func(context.Context) (Settled, error) { return Settled{Answers: true, ThenPlan: true}, nil }
+	settle := &Settle{Read: func(context.Context, map[string]agentloop.Decision) (Settled, error) {
+		return Settled{Answers: true, ThenPlan: true}, nil
+	}}
 	if _, err := Answer(t.Context(), run, Request{Words: "why is FERRY-7 late, and close it", Issue: "FERRY-7", Now: time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC), Settle: settle}); err != nil {
 		t.Fatal(err)
 	}
@@ -1246,8 +1356,9 @@ func TestTheAskedQuestionsReadTheHighestQuestionOfMoreAndNothingWhenOneIsUnanswe
 	for _, id := range []string{"several", "from", "also", "other"} {
 		doubtful := answers()
 		doubtful[id] = agentloop.Decision{Type: "noul", Noul: 0.45}
-		if read := ReadAsked(doubtful); read == nil || read.More != 0.45 {
-			t.Errorf("%q at 0.45 reads as %+v, want more at 0.45", id, read)
+		many := map[string]float64{"several": 0.45, "from": 0.45}[id]
+		if read := ReadAsked(doubtful); read == nil || read.More != 0.45 || read.Many != max(many, 0.05) {
+			t.Errorf("%q at 0.45 reads as %+v, want more at 0.45 and many at %v", id, read, max(many, 0.05))
 		}
 	}
 	for id := range AsksQuestions() {
@@ -1257,9 +1368,11 @@ func TestTheAskedQuestionsReadTheHighestQuestionOfMoreAndNothingWhenOneIsUnanswe
 			t.Errorf("without an answer to %q the answers read as %+v", id, read)
 		}
 	}
-	noChance := answers()
-	noChance[wantsID] = agentloop.Decision{Type: "choice", Choice: LineFile}
-	if read := ReadAsked(noChance); read != nil {
-		t.Errorf("a choice without its probabilities reads as %+v, want no answer", read)
+	for _, id := range []string{wantsID, writtenID} {
+		noChance := answers()
+		noChance[id] = agentloop.Decision{Type: "choice", Choice: LineFile}
+		if read := ReadAsked(noChance); read != nil {
+			t.Errorf("a choice %s without its probabilities reads as %+v, want no answer", id, read)
+		}
 	}
 }

@@ -53,6 +53,7 @@ type Effect struct {
 	Undo     *goingapi.Call             `json:"undo,omitempty"`
 	Read     string                     `json:"read,omitempty"`
 	Compare  []string                   `json:"compare,omitempty"`
+	Beside   *Beside                    `json:"beside,omitempty"`
 }
 
 type Landing struct {
@@ -101,6 +102,15 @@ func KeepLanding(ctx context.Context, tx pgx.Tx, run string, landing Landing, st
 		return err
 	}
 	return goingrun.RowFrame(ctx, tx, run, landing.Plan, landing.Row, state, "")
+}
+
+// RowApproved reports whether a plan row still reads approved: no call of it was sent and no
+// outcome of it was kept. The caller holds the run row lock.
+func RowApproved(ctx context.Context, tx pgx.Tx, run string, plan, row int) (bool, error) {
+	var approved bool
+	err := tx.QueryRow(ctx, `select state = 'approved' from going_plan_rows
+		where run_id = $1::uuid and plan = $2 and row = $3`, run, plan, row).Scan(&approved)
+	return approved, err
 }
 
 // MarkSent records, before a call whose route keeps no answer under a request key is sent, that

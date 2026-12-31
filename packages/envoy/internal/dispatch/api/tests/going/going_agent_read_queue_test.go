@@ -147,7 +147,7 @@ func TestTheServerServesAtMostTwoOfTheAgentsReadsAtOnce(t *testing.T) {
 	for range reads {
 		reading.Go(func() {
 			answer, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: claimed.Run.LeaseToken, Kind: agentwire.KindRoute,
-				Tool: "read_progress", Arguments: json.RawMessage(`{"project":"DEMO"}`)})
+				Tool: agentwire.ToolDispatch, Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/projects/DEMO/issues"}`)})
 			if err == nil && answer.Status != http.StatusOK {
 				err = fmt.Errorf("status %d", answer.Status)
 			}
@@ -213,7 +213,7 @@ func TestAnAnsweredAgentReadsWriterHoldsNoneOfItsAnswer(t *testing.T) {
 		t.Fatalf("claim = %+v, %v", claimed.Run, err)
 	}
 	read, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: claimed.Run.LeaseToken, Kind: agentwire.KindRoute,
-		Tool: "read_progress", Arguments: json.RawMessage(`{"project":"DEMO"}`)})
+		Tool: agentwire.ToolDispatch, Arguments: json.RawMessage(`{"method":"GET","path":"/api/v2/projects/DEMO/issues"}`)})
 	if err != nil || read.Status != http.StatusOK || string(read.Body) != answer {
 		t.Fatalf("the read = %d with %d bytes, %v; want 200 with the %d bytes of the answer", read.Status, len(read.Body), err, len(answer))
 	}

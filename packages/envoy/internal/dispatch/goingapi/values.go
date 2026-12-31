@@ -76,7 +76,9 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	for _, parameter := range operation.Query {
 		sent, given := call.Query[parameter.Name]
 		if !given {
-			sent, given = operation.QueryDefaults[parameter.Name]
+			var fallback string
+			fallback, given = operation.QueryDefaults[parameter.Name]
+			sent = QueryValues{fallback}
 		}
 		if !given {
 			continue
@@ -94,21 +96,36 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	return values
 }
 
-func queryValue(sent, kind string) json.RawMessage {
+// TakesList is whether the query key's schema takes a list, so a call may send the key more than
+// once.
+func (c Catalogue) TakesList(parameter Parameter) bool {
+	var schema map[string]any
+	if json.Unmarshal(parameter.Schema, &schema) != nil {
+		return false
+	}
+	kind, _ := c.valueType(schema)
+	return kind == "array"
+}
+
+func queryValue(sent QueryValues, kind string) json.RawMessage {
+	if kind == "array" || len(sent) != 1 {
+		raw, _ := json.Marshal(append([]string{}, sent...))
+		return raw
+	}
 	var parsed any
-	if kind != "string" && json.Unmarshal([]byte(sent), &parsed) == nil {
+	if kind != "string" && json.Unmarshal([]byte(sent[0]), &parsed) == nil {
 		switch parsed.(type) {
 		case float64:
 			if kind == "integer" || kind == "number" {
-				return json.RawMessage(sent)
+				return json.RawMessage(sent[0])
 			}
 		case bool:
 			if kind == "boolean" {
-				return json.RawMessage(sent)
+				return json.RawMessage(sent[0])
 			}
 		}
 	}
-	raw, _ := json.Marshal(sent)
+	raw, _ := json.Marshal(sent[0])
 	return raw
 }
 
@@ -170,6 +187,28 @@ func Said(operation Operation, values []Value) string {
 		return strings.Join(parts, "; ")
 	}
 	return said + ": " + strings.Join(parts, "; ")
+}
+
+// Unnamed is says, the words that Said gave values, with each path value in its own words and not
+// in the name that a read gave its record (Value.Shown), so the words hold no text of that record.
+// Words that Said did not give values come back unchanged.
+func Unnamed(says string, values []Value) string {
+	named := make([]string, 0, len(values))
+	plain := make([]string, 0, len(values))
+	for _, value := range values {
+		label := cmp.Or(value.Label, strings.ReplaceAll(value.Name, "_", " "))
+		words := cmp.Or(value.Shown, valueWords(value.Value))
+		named = append(named, label+" "+words)
+		if value.In == "path" {
+			words = valueWords(value.Value)
+		}
+		plain = append(plain, label+" "+words)
+	}
+	head, found := strings.CutSuffix(says, strings.Join(named, "; "))
+	if len(values) == 0 || !found {
+		return says
+	}
+	return head + strings.Join(plain, "; ")
 }
 
 func valueWords(raw json.RawMessage) string {

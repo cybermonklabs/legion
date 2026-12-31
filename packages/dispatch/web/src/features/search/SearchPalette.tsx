@@ -8,6 +8,7 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { Button, Kbd } from "@legion/design/ui";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  Fragment,
   type KeyboardEvent,
   lazy,
   type ReactNode,
@@ -725,7 +726,8 @@ function PaletteDialog({
   const degraded = search.data?.degraded;
   const lifted = exactHits(results, searchText);
   const groups = groupResults([...lifted, ...results.filter((result) => !lifted.includes(result))]);
-  const keyOrTitle = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText) || lifted.length > 0;
+  const typedKey = /^[a-z][a-z0-9]{1,9}-[1-9][0-9]*$/iu.test(searchText);
+  const keyOrTitle = typedKey || lifted.length > 0;
   const login = whoAmI.data?.login;
   const capabilityRead = useQuery(goingCapabilityQuery());
   const capability = capabilityRead.data;
@@ -760,24 +762,33 @@ function PaletteDialog({
   });
   const showHits = queryEnabled && !waitingForQuery && search.data !== undefined;
   const fixedLine = nextStep(searchText, named);
-  const question = (answered ?? fixedLine) === "ask";
   const newIssue = useNewIssueOffer({
     context: scope.context,
+    listed: showHits
+      ? results.flatMap((hit) =>
+          hit.owner.kind === "issue" && hit.owner.key !== undefined ? [hit.owner.key] : []
+        )
+      : [],
     login,
-    offered: ((showHits && results.length === 0) || answered === "file") && !question && canChange,
+    offered: queryEnabled && !typedKey && canChange,
     onOpen: (key) => {
       navigate(buildIssuePath({ key, kind: "issue" }));
+      onClose();
+    },
+    onPlan: (id) => {
+      if (login === undefined) return;
+      keepAtSide({ draft: "", earlier: [], id, login, place: scope.place, typed: "" });
       onClose();
     },
     project: scope.targets.project,
     words: searchText,
   });
   const drawnLine: FirstLine =
-    answered === "file" && newIssue === undefined
+    answered?.line === "file" && newIssue === undefined
       ? scope.targets.project === undefined
         ? "do"
         : fixedLine
-      : (answered ?? fixedLine);
+      : (answered?.line ?? fixedLine);
   const line = !named && kept?.words === searchText ? kept.line : drawnLine;
   const fileLeads = line === "file" && newIssue !== undefined;
   const changeBar = usePlanBar({
@@ -788,15 +799,33 @@ function PaletteDialog({
     line,
     login,
     onReturn: setQuery,
+    opens: "bar",
     place: scope.place,
     typed: query,
     words: searchText,
   });
   const listed = changeBar.view === undefined;
-  const lead: OfferRow | undefined = fileLeads ? newIssue?.row : changeBar.lead;
+  const hitsShown = showHits && results.length > 0;
+  const stepsBelow = actionNamed || ((keyOrTitle || !changeBar.marked) && hitsShown);
+  const lead: OfferRow | undefined = fileLeads
+    ? newIssue?.row
+    : stepsBelow
+      ? undefined
+      : changeBar.lead;
   const leadMarked = lead !== undefined && (fileLeads || changeBar.marked);
+  const doRow = changeBar.lead?.line === "do" ? changeBar.lead : changeBar.foot;
+  const fileBelow = answered?.fileSecond === true && !fileLeads ? newIssue?.row : undefined;
+  const secondRows: readonly OfferRow[] =
+    fileLeads && doRow !== undefined
+      ? [doRow]
+      : leadMarked && fileBelow !== undefined
+        ? [fileBelow]
+        : [];
   const leadRows = lead === undefined ? [] : [lead];
-  const footDoRows = changeBar.foot === undefined ? [] : [changeBar.foot];
+  const footDoRows = [changeBar.lead, doRow].filter(
+    (row, place, all): row is NonNullable<typeof row> =>
+      row !== undefined && all.indexOf(row) === place && row !== lead && !secondRows.includes(row)
+  );
   const answerAllowed =
     queryEnabled && !keyOrTitle && listed && !fileLeads && changeBar.lead?.line !== "do";
   const project = filters.project ?? "";
@@ -859,6 +888,8 @@ function PaletteDialog({
       : groups.find((group) => group.results.length > 1)?.results[1];
   const allHitsRows: AllHitsRow[] =
     firstHidden === undefined ? [] : [{ id: ALL_HITS_ID, kind: "all-hits" }];
+  const fileAfterHit =
+    fileBelow !== undefined && !leadMarked && hitGroups.length > 0 ? [fileBelow] : [];
   const commandSections: readonly CommandSection[] = [
     {
       id: RECENT_GROUP_ID,
@@ -891,7 +922,7 @@ function PaletteDialog({
   const newIssueSection = offerSection(
     NEW_ISSUE_GROUP_ID,
     "New issue",
-    fileLeads ? undefined : newIssue
+    fileLeads || secondRows.length + fileAfterHit.length > 0 ? undefined : newIssue
   );
   const moreActions: CommandSection = {
     id: MORE_ACTIONS_GROUP_ID,
@@ -903,8 +934,11 @@ function PaletteDialog({
     footSections.reduce((count, section) => count + section.options.length, 0) + footDoRows.length;
   const rows: PaletteRow[] = [
     ...leadRows,
+    ...secondRows,
     ...commandSections.flatMap((section) => section.options.map((option) => option.row)),
-    ...hitGroups.flatMap((group) => group.rows),
+    ...hitGroups.slice(0, 1).flatMap((group) => group.rows),
+    ...fileAfterHit,
+    ...hitGroups.slice(1).flatMap((group) => group.rows),
     ...allHitsRows,
     ...footSections.flatMap((section) => section.options.map((option) => option.row)),
     ...footDoRows,
@@ -927,12 +961,14 @@ function PaletteDialog({
           : searchOut
             ? -1
             : 0;
-  const leadFirst = lead !== undefined && changeBar.marked && exact === -1;
+  const leadFirst = leadMarked && exact === -1;
   const outranked =
     !active.picked &&
     chosen !== -1 &&
     chosen !== exact &&
-    (exact !== -1 || rows[chosen]?.id === changeBar.foot?.id || (leadFirst && chosen !== 0));
+    (exact !== -1 ||
+      [...secondRows, ...fileAfterHit, ...footDoRows].some((row) => row.id === rows[chosen]?.id) ||
+      (leadFirst && chosen !== 0));
   const leadArrived = !active.picked && active.id === null && lead !== undefined && firstPick === 0;
   const activeIndex =
     (chosen === -1 && (!reranked || leadArrived)) || outranked
@@ -1291,6 +1327,15 @@ function PaletteDialog({
               {restRows === 0 ? null : (
                 // biome-ignore lint/plugin/native-control: the hits are the list the bar's combobox points into; the shared lists draw no combobox popup.
                 <div aria-label="Search results" id={RESULTS_ID} role="listbox">
+                  {secondRows.map((row) => (
+                    <fieldset
+                      aria-label={row === fileBelow ? "New issue" : "Change"}
+                      className="min-w-0"
+                      key={row.id}
+                    >
+                      {stepOption(row, true)}
+                    </fieldset>
+                  ))}
                   {commandSections.map((section) => (
                     <CommandGroup
                       activeId={activeRow?.id}
@@ -1307,22 +1352,34 @@ function PaletteDialog({
                   {hitGroups.map(({ head, rows: hitRows }, place) => {
                     const muted = head.status === "done";
                     return (
-                      <fieldset
-                        aria-labelledby={`search-group-${head.id}`}
-                        className={`min-w-0 pb-1 ${place === 0 ? "" : `border-t ${borderDefault}`}`}
-                        key={head.id}
-                      >
-                        {hitRows.map((row, place) => (
-                          <HitOption
-                            active={activeRow?.id === row.id}
-                            head={place === 0 ? head : undefined}
-                            key={row.id}
-                            muted={muted}
-                            onSelect={(press) => selectRow(row, press)}
-                            result={row.result}
-                          />
-                        ))}
-                      </fieldset>
+                      <Fragment key={head.id}>
+                        <fieldset
+                          aria-labelledby={`search-group-${head.id}`}
+                          className={`min-w-0 pb-1 ${place === 0 ? "" : `border-t ${borderDefault}`}`}
+                        >
+                          {hitRows.map((row, place) => (
+                            <HitOption
+                              active={activeRow?.id === row.id}
+                              head={place === 0 ? head : undefined}
+                              key={row.id}
+                              muted={muted}
+                              onSelect={(press) => selectRow(row, press)}
+                              result={row.result}
+                            />
+                          ))}
+                        </fieldset>
+                        {place === 0
+                          ? fileAfterHit.map((row) => (
+                              <fieldset
+                                aria-label="New issue"
+                                className={`min-w-0 border-t ${borderDefault}`}
+                                key={row.id}
+                              >
+                                {stepOption(row, true)}
+                              </fieldset>
+                            ))
+                          : null}
+                      </Fragment>
                     );
                   })}
                   {allHitsRows.map((row) => (
@@ -1353,7 +1410,7 @@ function PaletteDialog({
                   ))}
                   {footDoRows.map((row) => (
                     <fieldset
-                      aria-label="Change"
+                      aria-label={row.line === "ask" ? "Ask" : "Change"}
                       className={`min-w-0 border-t ${borderDefault}`}
                       key={row.id}
                     >

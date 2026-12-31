@@ -399,6 +399,9 @@ test("a refused dismiss puts the row back where it stood and says so", async () 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toBe(dismissRefusalText(1, false, "not found"));
   expect(dismissRefusalText(1, false, "not found")).toBe("Could not dismiss 1 thread: not found.");
+  expect(dismissRefusalText(1, false, "It is gone.")).toBe(
+    "Could not dismiss 1 thread: It is gone."
+  );
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 

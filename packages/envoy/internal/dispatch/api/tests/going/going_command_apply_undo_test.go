@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -269,7 +270,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		w.Unchanged(t, before)
 		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
-		told := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read).Plan
+		told := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read).Plan
 		if told == nil || told.Titles[child] != "Put the fare chart at the gangway" || told.Titles[destination] != "Passenger communications" ||
 			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
 			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
@@ -392,6 +393,29 @@ func refusedTurns(t *testing.T, registry *metrics.Registry, outcome string) int 
 	return 0
 }
 
+func TestAnEditedTitleOfANewIssueIsTheTitleItIsFiledWith(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Summer ferry service")
+	const planned, edited = "Test the navigation beacon", "Test the beacon at the harbour mouth"
+	add := map[string]any{"project": apitest.CommandWitnessProject, "title": planned, "spec": "Run the beacon for ten minutes."}
+	path, client := w.Propose(t, "Create a beacon test", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", add))
+	plan := w.ReadPlan(t, path)
+	if row := plan.Rows[0]; row.Class != "create_plain" || !slices.Contains(row.Editable, "title") || !strings.Contains(string(row.After), `"spec":"Run the beacon for ten minutes."`) {
+		t.Fatalf("the new issue's row is %q with editable %v and after %s, want a create that shows its spec and whose title the review may change", row.Class, row.Editable, row.After)
+	}
+	review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true, Values: map[string]string{"title": edited}})
+	apitest.RequireCommandStatus(t, "approve the new issue with its title edited", review, http.StatusOK)
+	apitest.ApplyCommandRows(t, client, plan.Run, []int{0})
+	var titles []string
+	for _, issue := range w.Issues(t) {
+		titles = append(titles, issue.Title)
+	}
+	if !slices.Contains(titles, edited) || slices.Contains(titles, planned) {
+		t.Fatalf("the project holds %q, want the edited title %q and not the planned one", titles, edited)
+	}
+}
+
 // A busy issue refuses the write of an approved row by either limit, with nothing stored. The row
 // stays approved, tries again without a connection of its own in between, and is carried out once
 // when the issue is free.
@@ -480,8 +504,8 @@ func TestABusyIssueNeverEndsAnApprovedRow(t *testing.T) {
 // every row waits for its next try.
 func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	t.Parallel()
-	const rows, runsPerPerson = api.GoingCallSlotsForTest + 4, 3
-	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * api.GoingCallSlotsForTest })
+	const rows, runsPerPerson = apiMoveGoing.GoingCallSlotsForTest + 4, 3
+	database := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) { config.MaxConns = 3 * apiMoveGoing.GoingCallSlotsForTest })
 	w := testserver.NewHeaderCommandWitnessWithOptions(t, testserver.TestServerOptions{Store: database})
 	registry := metrics.New()
 	w.Db.Pool.RegisterTurnMetrics(registry)
@@ -520,13 +544,13 @@ func TestApprovedRowsBehindABusyIssueKeepToTheirConnections(t *testing.T) {
 	}
 	testwait.Until(t, "each row that runs to wait with the one connection that guards its run, and one of them in Postgres with a second", func() (waitingRows, bool) {
 		now := waitingRows{w.Db.Pool.WritersInMemoryForTest(), w.Db.Pool.Stat().AcquiredConns()}
-		return now, now == waitingRows{api.GoingCallSlotsForTest - 1, api.GoingCallSlotsForTest + 1}
+		return now, now == waitingRows{apiMoveGoing.GoingCallSlotsForTest - 1, apiMoveGoing.GoingCallSlotsForTest + 1}
 	})
 	limits.Wait = 50 * time.Millisecond
 	w.Db.Pool.SetTurnLimitsForTest(limits)
 	testwait.Until(t, "the busy issue to refuse each row that runs", func() (int, bool) {
 		refused := refusedTurns(t, registry, "expired")
-		return refused, refused >= api.GoingCallSlotsForTest
+		return refused, refused >= apiMoveGoing.GoingCallSlotsForTest
 	})
 	testwait.Until(t, "no row to hold a connection between two tries", func() (int32, bool) {
 		acquired := w.Db.Pool.Stat().AcquiredConns()
@@ -653,7 +677,7 @@ func TestAnUndoWhoseCallerLeavesWhileItWaitsIsNotCarriedOut(t *testing.T) {
 	f.pauses.Advance(core.GoingCallTimeForTest)
 	f.RequireSuggestions(t, 1, 1)
 	apitest.RequireCommandStatus(t, "undo the run for a caller who stays", apitest.ReverseCommand(f.Alice, f.run), http.StatusOK)
-	f.RequireSuggestions(t, 0, 0)
+	f.RequireSuggestions(t, 1, 0)
 }
 
 // The undo of a row is refused by a busy issue as the row is, and is sent again the same way for as
@@ -692,5 +716,5 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 		pauses.Advance(core.GoingCallTimeForTest)
 	}
 	apitest.RequireCommandStatus(t, "undo the run once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
-	f.RequireSuggestions(t, 0, 0)
+	f.RequireSuggestions(t, 1, 0)
 }

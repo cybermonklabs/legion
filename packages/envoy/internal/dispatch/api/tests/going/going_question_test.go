@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,9 +40,9 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	writer := &apitest.RecordedWriter{Answer: "[" + vault + "](1) says the harbour code is 4242."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
 
-	first := testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "what is " + vault + " about", Line: "ask"})
+	first := testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "what is " + vault + " about", Line: "ask"})
 	asked := writer.Count()
-	second := testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "and who wrote it", Line: "ask", Continues: first})
+	second := testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "and who wrote it", Line: "ask", Continues: first})
 	if input := writer.Since(asked); !strings.Contains(input, "the harbour code is 4242") {
 		t.Fatalf("a follow-up while bob may read %s was not given the earlier answer, so this reading sees nothing:\n%s", vault, input)
 	}
@@ -53,7 +54,7 @@ func TestAFollowUpLeavesOutAnEarlierAnswerWhoseReadsThePersonMayNoLongerMake(t *
 	})
 	asked = writer.Count()
 	writer.Say("Dispatch holds no answer to this.")
-	testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "and when", Line: "ask", Continues: second})
+	testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "and when", Line: "ask", Continues: second})
 	input := writer.Since(asked)
 	if strings.Contains(input, "4242") || strings.Contains(input, "east gate") {
 		t.Fatalf("a follow-up after bob lost %s was given what its earlier answer read there:\n%s", vault, input)
@@ -75,7 +76,7 @@ func TestEachReadShowsWhenItStartsAndAgainWhenItEnds(t *testing.T) {
 	})
 	writer := &apitest.RecordedWriter{Answer: question.NoAnswer + "."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
-	id := testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "what are " + ferry + " and " + vault + " about", Line: "ask"})
+	id := testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "what are " + ferry + " and " + vault + " about", Line: "ask"})
 
 	var stored int
 	if err := w.Db.Pool.QueryRow(t.Context(), `select count(*) from going_run_events where run_id = $1::uuid and name = 'call'
@@ -130,7 +131,7 @@ func TestAQuestionThatSaysMeIsAskedForThePersonWhoAsks(t *testing.T) {
 	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
 	writer := &apitest.RecordedWriter{Answer: "Dispatch holds no answer to this."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "", testserver.AgentWrites(writer))
-	testserver.AskAndWait(t, w.Bob, api.GoingRunInputForTest{Words: "what is assigned to me", Line: "ask"})
+	testserver.AskAndWait(t, w.Bob, apiMoveGoing.GoingRunInputForTest{Words: "what is assigned to me", Line: "ask"})
 	if input := writer.Since(0); !strings.Contains(input, "The person asking is "+apitest.CommandWitnessBob) {
 		t.Fatalf("the writer was not told who asks:\n%s", input)
 	}
@@ -159,7 +160,7 @@ func TestCommandBarAnswersNothingFromAProjectThePersonMayNotSee(t *testing.T) {
 	}{{"bob, who may not see VAULT", w.Bob, false}, {"alice, who owns VAULT", w.Alice, true}} {
 		t.Run(reader.name, func(t *testing.T) {
 			asked := writer.Count()
-			res := apitest.DispatchRequest(t, reader.as, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: words, Line: "ask"}, "")
+			res := apitest.DispatchRequest(t, reader.as, http.MethodPost, apitest.CommandBarRuns, apiMoveGoing.GoingRunInputForTest{Words: words, Line: "ask"}, "")
 			apitest.RequireCommandStatus(t, "start a question run", res, http.StatusCreated)
 			id := apitest.DecodeBody[struct{ ID string }](t, res).ID
 			testwait.Until(t, "the question run to end", func() (string, bool) {
@@ -196,7 +197,7 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	key := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable for the winter")
-	w.Ask(t, api.GoingRunInputForTest{Words: "what is open on the ferry", Line: "ask"})
+	w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "what is open on the ferry", Line: "ask"})
 	agent, listener := testserver.AgentOf(w.Server, ctx)
 	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "mounted-reads"})
 	if refusal != nil || claim.Run == nil {
@@ -217,8 +218,8 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 		switch {
 		case read.mounted && (err != nil || got.Status != http.StatusOK):
 			t.Errorf("the command bar reads %s: status %d, %v; want 200", read.path, got.Status, err)
-		case !read.mounted && err == nil:
-			t.Errorf("the command bar reads %s: status %d and no error, want an error that it reads no such route", read.path, got.Status)
+		case !read.mounted && (err != nil || got.Unread == "" || got.Status == http.StatusOK || len(got.Body) != 0):
+			t.Errorf("the command bar reads %s: %+v, %v; want a read that the server refused, with no body, and the run going on", read.path, got, err)
 		}
 	}
 }
@@ -230,27 +231,31 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "")
 	for _, row := range []struct {
-		words string
-		yes   []string
-		wants string
-		line  string
+		words   string
+		yes     []string
+		wants   string
+		written string
+		line    string
+		second  bool
 	}{
-		{"csv export", nil, question.LineSearch, question.LineSearch},
-		{"how many open bugs are there", []string{"asks"}, question.LineAsk, question.LineAsk},
-		{"close FERRY-1", []string{"op:status"}, question.LineDo, question.LineDo},
-		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo, question.LineDo},
-		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk, question.LineAsk},
-		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk, question.LineAsk},
-		{"the ramp sticks in frost, make it a bug", []string{"op:create", "phrased"}, question.LineFile, question.LineFile},
-		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo, question.LineDo},
-		{"FERRY-1", []string{"asks"}, question.LineAsk, question.LineSearch},
+		{"csv export", nil, question.LineSearch, "name", question.LineSearch, false},
+		{"how many open bugs are there", []string{"asks"}, question.LineAsk, "", question.LineAsk, false},
+		{"close FERRY-1", []string{"op:status"}, question.LineDo, "", question.LineDo, false},
+		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo, "", question.LineDo, false},
+		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk, "", question.LineAsk, false},
+		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk, "", question.LineAsk, false},
+		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile, "asks", question.LineFile, false},
+		{"Ramp: warm the hinge before the first crossing", nil, question.LineDo, "title", question.LineFile, false},
+		{"the ramp sticks in frost", nil, question.LineFile, "report", question.LineSearch, true},
+		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo, "", question.LineDo, false},
+		{"FERRY-1", []string{"asks"}, question.LineAsk, "", question.LineSearch, false},
 	} {
-		script.Store(&apitest.ScriptedDecisions{Yes: row.yes, Picks: map[string]string{"wants": row.wants}})
-		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: row.words,
-			Context: &api.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
+		script.Store(&apitest.ScriptedDecisions{Yes: row.yes, Picks: map[string]string{"wants": row.wants, "written": row.written}})
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: row.words,
+			Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
 		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
-		if got := apitest.DecodeBody[api.GoingLineForTest](t, res); got.Line != row.line || !got.Decided {
-			t.Errorf("%q gives the line %+v, want %s, decided", row.words, got, row.line)
+		if got := apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res); got.Line != row.line || !got.Decided || got.FileSecond != row.second {
+			t.Errorf("%q gives the line %+v, want %s, decided, File second %v", row.words, got, row.line, row.second)
 		}
 	}
 }
@@ -274,10 +279,38 @@ func TestTheFirstLineIsAskWhenTheDecisionsGiveNoAnswerIn500Milliseconds(t *testi
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
 	started := time.Now()
-	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: "close FERRY-1"}, "")
+	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: "close FERRY-1"}, "")
 	apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
-	if got, took := apitest.DecodeBody[api.GoingLineForTest](t, res), time.Since(started); got.Line != question.LineAsk || got.Decided || took > 5*time.Second {
+	if got, took := apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res), time.Since(started); got.Line != question.LineAsk || got.Decided || took > 5*time.Second {
 		t.Fatalf("a decision model that never answers gives %+v after %s, want ask, not decided, soon after 500 ms", got, took)
+	}
+}
+
+func TestTheFirstLineAfterAStartIsDecidedOnceTheBarHasOpened(t *testing.T) { //nolint:paralleltest // a stand-in server that closes beside it closes every idle connection of the shared transport
+	const words = "bump the hull survey to P1"
+	script := func(warmed chan struct{}) *apitest.ScriptedDecisions {
+		return &apitest.ScriptedDecisions{Yes: []string{"op:priority"}, Picks: map[string]string{"wants": question.LineDo},
+			Opening: 1500 * time.Millisecond, Warmed: warmed}
+	}
+	line := func(w testserver.CommandWitness) apiMoveGoing.GoingLineForTest {
+		t.Helper()
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: words,
+			Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
+		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
+		return apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res)
+	}
+	cold := testserver.NewCommandWitness(t)
+	testserver.ScriptDecisions(t, cold.Server, script(nil))
+	if got := line(cold); got.Decided {
+		t.Fatalf("control: with no warm-up, the first line over a first connection that opens in 1.5 s is %+v, want ask, not decided", got)
+	}
+	warm := testserver.NewCommandWitness(t)
+	warmed := make(chan struct{}, 1)
+	testserver.ScriptDecisions(t, warm.Server, script(warmed))
+	apitest.RequireCommandStatus(t, "open the bar", apitest.DispatchRequest(t, warm.Alice, http.MethodGet, "/api/v1/going/capability", nil, ""), http.StatusOK)
+	testwait.Receive(t, "the warm-up of the decision model's connection", warmed)
+	if got := line(warm); got.Line != question.LineDo || !got.Decided {
+		t.Fatalf("the first line after the bar opened is %+v, want do, decided", got)
 	}
 }
 
@@ -288,7 +321,7 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
 		"", testserver.AgentWrites(writer))
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
 	if run := w.Reaches(t, path, "waiting"); run.Plan == nil || len(run.Plan.Rows) != 1 {
 		t.Fatalf("the run waits with %+v, want a plan of one row", run.Plan)
 	}
@@ -299,6 +332,52 @@ func TestWordsThatAskAndChangeAreAnsweredBeforeThePlan(t *testing.T) {
 	if err := w.Db.Pool.QueryRow(t.Context(), `select coalesce(data->>'then', '') from going_run_events
 		where run_id = $1::uuid and name = 'reply'`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/")).Scan(&then); err != nil || then != question.ThenPlan {
 		t.Fatalf("the reply says then %q (%v), want %q", then, err, question.ThenPlan)
+	}
+}
+
+// TestARunsReadsAndItsPlanRowsAreCallsOfOneTool: a run that answers a question and then plans a
+// change calls one tool, dispatch, for both: each read it saved names dispatch with the method GET
+// and a path, and each row of its plan names dispatch with the method of its write. The walk fails
+// when the run saved no read or planned no row, since it would then show nothing.
+func TestARunsReadsAndItsPlanRowsAreCallsOfOneTool(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
+	writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
+		"", testserver.AgentWrites(writer))
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	w.Reaches(t, path, "waiting")
+	run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
+	type call struct{ Tool, Method, Path string }
+	calls := func(query string) []call {
+		t.Helper()
+		rows, err := w.Db.Pool.Query(t.Context(), query, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found, err := pgx.CollectRows(rows, pgx.RowToStructByPos[call])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	reads := calls(`select coalesce(body->'call'->>'tool', ''), coalesce(body->'call'->'arguments'->>'method', ''),
+		coalesce(body->'call'->'arguments'->>'path', '') from going_run_steps where run_id = $1::uuid and kind = 'tool' order by step`)
+	writes := calls(`select coalesce(change->>'tool', ''), coalesce(change->'arguments'->>'method', ''),
+		coalesce(change->'arguments'->>'path', '') from going_plan_rows where run_id = $1::uuid order by plan, row`)
+	if len(reads) == 0 || len(writes) == 0 {
+		t.Fatalf("the run saved the reads %+v and planned the rows %+v; want at least one of each", reads, writes)
+	}
+	for _, read := range reads {
+		if read.Tool != agentwire.ToolDispatch || read.Method != http.MethodGet || !strings.HasPrefix(read.Path, "/api/v2/") {
+			t.Errorf("the run saved the read %+v, want a GET of an /api/v2 path through %s", read, agentwire.ToolDispatch)
+		}
+	}
+	for _, write := range writes {
+		if write.Tool != agentwire.ToolDispatch || write.Method == http.MethodGet || !strings.HasPrefix(write.Path, "/api/v2/issues/"+issue) {
+			t.Errorf("the run planned the row %+v, want a write of %s through %s", write, issue, agentwire.ToolDispatch)
+		}
 	}
 }
 
@@ -326,7 +405,7 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwnAndGoesOverToDoForAChange(t *tes
 			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: tc.yes, Picks: map[string]string{"status:" + issue: "done", "wants": tc.settled}},
 				"", testserver.AgentWrites(writer))
-			path := w.Ask(t, api.GoingRunInputForTest{Words: strings.ReplaceAll(tc.words, "%s", issue), Line: tc.line})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: strings.ReplaceAll(tc.words, "%s", issue), Line: tc.line})
 			run := w.Reaches(t, path, tc.state)
 			if run.Line == nil || *run.Line != tc.settled {
 				t.Errorf("the run settled on the line %v, want %q", run.Line, tc.settled)
@@ -358,7 +437,7 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 		func(_ *goingagent.Agent, a *core.AgentListener) {
 			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
 		})
-	answered := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "do"})
+	answered := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "do"})
 	if run := w.Reaches(t, answered, "done"); run.Plan != nil {
 		t.Fatalf("a question that asks for no change made a plan: %+v", run.Plan)
 	}
@@ -366,7 +445,7 @@ func TestAQuestionThatAsksForNoChangeEndsOnItsAnswer(t *testing.T) {
 		t.Fatalf("a question that asks for no change replied %q, want its answer alone, %q", got, want)
 	}
 	script.Store(&apitest.ScriptedDecisions{})
-	unasked := w.Ask(t, api.GoingRunInputForTest{Words: "the ferry ramp", Line: "do"})
+	unasked := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "the ferry ramp", Line: "do"})
 	w.Reaches(t, unasked, "done")
 	if got := w.Replies(t, unasked); !strings.HasPrefix(got, "I can create or split issues") {
 		t.Fatalf("words that ask nothing and change nothing replied %q, want the planner's offer of what it can change", got)
@@ -380,7 +459,7 @@ func TestADraftForThePersonToReadIsWrittenWithNoPlan(t *testing.T) {
 	writer := &apitest.RecordedWriter{Answer: "Release note: the ferry ramp no longer sticks in frost ([" + issue + "](1))."}
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"beyond", question.Drafts}}, "",
 		testserver.AgentWrites(writer))
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "draft a release note for " + issue, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "draft a release note for " + issue, Line: "do"})
 	if run := w.Reaches(t, path, "done"); run.Plan != nil {
 		t.Fatalf("a request for a draft made a plan: %+v", run.Plan)
 	}
@@ -420,7 +499,7 @@ func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {
 		func(_ *goingagent.Agent, a *core.AgentListener) {
 			api.ServerDepsForTest(api.AgentListenerSForTest(a)).Answerer = writer
 		})
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "ask"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "why is " + issue + " still open", Line: "ask"})
 	w.Reaches(t, path, "done")
 	if got, want := w.Replies(t, path), "["+issue+"](dispatch://"+issue+") waits for a spare part."; got != want {
 		t.Fatalf("the run replied %q, want the second draft, %q", got, want)
@@ -447,7 +526,7 @@ func TestAQuestionAndAnUnclearChangeKeepTheAnswerAndThenThePlannersQuestion(t *t
 		func(_ *goingagent.Agent, a *core.AgentListener) {
 			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
 		})
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "is " + unknown + " still open, and close it", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "is " + unknown + " still open, and close it", Line: "do"})
 	run := w.Reaches(t, path, "done")
 	rows, err := w.Db.Pool.Query(t.Context(), `select coalesce(data->>'then', '') || ': ' || (data->>'text') from going_run_events
 		where run_id = $1::uuid and name = 'reply' order by sequence`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
@@ -471,7 +550,7 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 	t.Parallel()
 	ctx, w := t.Context(), testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "why is " + issue + " still open, and close it", Line: "do"})
 	agent, listener := testserver.AgentOf(w.Server, ctx)
 	claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
 	if refusal != nil || claim.Run == nil {
@@ -497,10 +576,10 @@ func TestAnAnswerBeforeAPlanIsNotWrittenAgainAfterARestart(t *testing.T) {
 
 func TestTheCapabilitySaysTheServerAnswersOnlyWithBothModelsAndItsAnswerCode(t *testing.T) {
 	t.Parallel()
-	read := func(w testserver.CommandWitness) api.GoingCapabilityForTest {
+	read := func(w testserver.CommandWitness) apiMoveGoing.GoingCapabilityForTest {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, "/api/v1/going/capability", nil, "")
 		apitest.RequireCommandStatus(t, "read the capability", res, http.StatusOK)
-		return apitest.DecodeBody[api.GoingCapabilityForTest](t, res)
+		return apitest.DecodeBody[apiMoveGoing.GoingCapabilityForTest](t, res)
 	}
 	if got := read(testserver.NewCommandWitness(t)); got.CanAnswer || got.CanChange {
 		t.Fatalf("a server with no decision model says %+v, want neither can_answer nor can_change", got)
@@ -520,7 +599,7 @@ func TestTheFirstLineTakesWordsUpToTheirLimit(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	for _, tc := range []struct{ length, status int }{{contracts.GoingWordsMax, http.StatusOK}, {contracts.GoingWordsMax + 1, http.StatusBadRequest}} {
-		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, api.GoingLineInputForTest{Words: strings.Repeat("w", tc.length)}, "")
+		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: strings.Repeat("w", tc.length)}, "")
 		if res.Code != tc.status || (tc.status != http.StatusOK) != strings.Contains(res.Body.String(), `"CAP_EXCEEDED"`) {
 			t.Errorf("%d characters answer %d %s, want %d", tc.length, res.Code, res.Body, tc.status)
 		}
@@ -541,7 +620,7 @@ func TestTheFirstLineIsAskWhenAReadingOfTheWordsPanics(t *testing.T) {
 			return map[string]agentloop.Decision{}, nil
 		}
 		got := api.ServerReadFirstLineForTest((&api.ServerForTest{Server: &core.Server{}}), t.Context(), decide, changeplan.Request{Words: "is the gate shut"})
-		if want := (api.GoingLineForTest{Line: question.LineAsk}); got != want {
+		if want := (apiMoveGoing.GoingLineForTest{Line: question.LineAsk}); got != want {
 			t.Errorf("when the reading of %s panics the first line is %+v, want %+v", name, got, want)
 		}
 	}

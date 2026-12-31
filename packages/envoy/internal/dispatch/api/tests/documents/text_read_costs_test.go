@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -212,6 +213,13 @@ func TestScopedReadInventoryAndCostBudgetMatchParts(t *testing.T) {
 // entries with it exactly: a change that intends to move a count writes it again with
 // -update-text-read-costs and gives the reason in its pull request, and every other change must
 // match it.
+//
+// The issue reads (GET /api/v1/issues/{key}, and GET /api/v2/issues/{key} with its open asks) each
+// count one statement that reads nothing: the setting of plan_cache_mode to force_generic_plan just
+// before the issue's row, the last statement of the read's first batch, so that the row runs its
+// generic plan from its first run on a connection (TestTheIssueReadPlansItsRowOnceOnEachConnection).
+// Beside the command bar's background runs the read lands on connections that have not run the row
+// yet, and without the setting its p99 grew four times, where check c29 bounds it at two.
 func TestEachTextReadKeepsItsStatementsAndRoundTripsInboxAndPersonalPart1(t *testing.T) {
 	t.Parallel()
 	runScopedReadCostsPart(t)
@@ -461,9 +469,9 @@ func (r *scopedCostRig) measureRead(t *testing.T, f *scopedReadFixture, read sco
 	r.exchanges[scopedReadVariant(read, trees)] = exchanges
 	r.Serve(t, target, trees, "", read.wantStatus(), "the warming")
 	r.coldConnections(t)
-	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	_, counts["cold"], exchanges["cold"] = r.measure(t, target, trees, "", read.wantStatus(), "cold")
-	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), api.NewCommentListCacheForTest(api.CommentListCacheBytesForTest)
+	(*api.ServerListAnswersForTest(r.served)), (*api.ServerCommentListsForTest(r.served)) = api.NewListAnswerCacheForTest(api.ListAnswerCacheBytesForTest), conversations.NewCommentListCacheForTest(conversations.CommentListCacheBytesForTest)
 	warm, warmCount, warmExchanges := r.measure(t, target, trees, "", read.wantStatus(), "warm")
 	counts["warm"], exchanges["warm"] = warmCount, warmExchanges
 	if read.kept && !read.asOf {

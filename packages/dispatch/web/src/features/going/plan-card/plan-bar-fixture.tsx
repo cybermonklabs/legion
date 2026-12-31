@@ -3,7 +3,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { tick } from "../../../__tests__/fake-clock";
 import { type HeldStream, holdStreams } from "../../../__tests__/held-streams";
 import { userOnFakeClock } from "../../../__tests__/user";
@@ -14,7 +13,8 @@ import type { SearchResult } from "../../../api/types";
 import { SearchPalette } from "../../search/SearchPalette";
 import { searchAnswer } from "../../search/search-fixture";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { changePlan, changeRun, planRow } from "./plan-fixture";
+import type { RunLevel } from "../RunControls";
+import { changePlan, changeRun, newIssueCall, planRow } from "./plan-fixture";
 import type { ChangePlan, ChangeRun, PlanRow } from "./run-api";
 
 export const RUN_ROUTE = "/api/v2/going-runs/{id}";
@@ -33,14 +33,7 @@ export const astrolabe: SearchResult = {
 
 export const threeRows: readonly PlanRow[] = [
   planRow(0),
-  planRow(1, {
-    after: { parent: "DEMO-1", title: "Parse footnotes" },
-    before: null,
-    class: "create_plain",
-    fields: ["issue"],
-    issue: undefined,
-    item: "DEMO",
-  }),
+  newIssueCall(1, { parent: "DEMO-1", title: "Parse footnotes" }),
   planRow(2, {
     after: { parent: "$1" },
     before: { parent: "DEMO-1" },
@@ -91,6 +84,11 @@ export interface Bar {
 
 export const ASKER = "ana@example.com";
 
+export function levelOf(body: unknown): RunLevel {
+  const level = typeof body === "object" && body !== null ? Reflect.get(body, "level") : undefined;
+  return level === "fast" || level === "deep" ? level : "standard";
+}
+
 export function wordsOf(body: unknown): string {
   const words = typeof body === "object" && body !== null ? Reflect.get(body, "words") : "";
   return typeof words === "string" ? words : "";
@@ -119,7 +117,7 @@ export function openBar({
       "POST /api/v2/going-runs",
       (body) => {
         const id = `run-${runs.size + 1}`;
-        const made = changeRun({ id, words: wordsOf(body) });
+        const made = changeRun({ id, level: levelOf(body), words: wordsOf(body) });
         runs.set(id, made);
         return made;
       },
@@ -161,7 +159,7 @@ export function openBar({
   };
   const linesAsked: LineAsked[] = [];
   const lineAnswer: {
-    current: (words: string) => Promise<{ line: string; decided: boolean }>;
+    current: (words: string) => Promise<{ line: string; decided: boolean; file_second?: boolean }>;
   } = {
     current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
   };

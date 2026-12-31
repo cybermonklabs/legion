@@ -3,7 +3,6 @@
 package going_test
 
 import (
-	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -15,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -44,7 +44,7 @@ func TestAnApprovedChangeIsMadeWhateverTheAnswerBeforeItRead(t *testing.T) {
 			writer := &apitest.RecordedWriter{Answer: "[" + issue + "](1) waits for a spare part."}
 			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status"}, Picks: map[string]string{"status:" + issue: "done"}},
 				"", testserver.AgentWrites(writer))
-			path := w.Ask(t, api.GoingRunInputForTest{Words: tc.words, Line: "do"})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: tc.words, Line: "do"})
 			w.Reaches(t, path, "waiting")
 			if w.Replies(t, path) == "" {
 				t.Fatal("the run waits for its approval with no answer before it")
@@ -84,7 +84,7 @@ func TestAnAnswerCutByARestartIsGivenWhateverItHadRead(t *testing.T) {
 			t.Parallel()
 			ctx, w := t.Context(), testserver.NewCommandWitness(t)
 			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry ramp sticks in frost")
-			path := w.Ask(t, api.GoingRunInputForTest{Words: "how is " + issue + " going", Line: "ask"})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "how is " + issue + " going", Line: "ask"})
 			run := strings.TrimPrefix(path, apitest.CommandBarRuns+"/")
 			agent, listener := testserver.AgentOf(w.Server, ctx)
 			claim, refusal := core.AgentListenerClaimForTest(listener, ctx, agentwire.ClaimRequest{Instance: "before-restart"})
@@ -139,13 +139,13 @@ func TestAgentSocketTakesOverARunWhoseSavedReadFoundNothing(t *testing.T) {
 		t.Fatalf("claim = %+v, %v", claim, err)
 	}
 	for number, key := range []string{"FERRY-1", "UTF-8"} {
-		arguments := json.RawMessage(`{"path":"/api/v2/issues/` + key + `"}`)
+		arguments := apitest.ReadCall(t, "/api/v2/issues/"+key)
 		read, err := client.Call(ctx, agentwire.CallRequest{Run: run, LeaseToken: claim.Run.LeaseToken, Step: number + 1, Call: 1,
-			Kind: agentwire.KindRoute, Tool: core.QuestionReadToolForTest, Arguments: arguments})
+			Kind: agentwire.KindRoute, Tool: agentwire.ToolDispatch, Arguments: arguments})
 		if want := map[string]int{"FERRY-1": http.StatusOK, "UTF-8": http.StatusNotFound}[key]; err != nil || read.Status != want {
 			t.Fatalf("read %s = status %d, %v; want %d", key, read.Status, err, want)
 		}
-		body, err := agentwire.SavedResultBody(core.QuestionReadToolForTest, arguments, number+1, 1, read.Status, read.Body, read.Cut)
+		body, err := agentwire.SavedResultBody(agentwire.ToolDispatch, arguments, number+1, 1, read.Status, read.Body, read.Cut)
 		if err != nil {
 			t.Fatal(err)
 		}

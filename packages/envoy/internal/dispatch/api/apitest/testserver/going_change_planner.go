@@ -9,10 +9,12 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,8 +51,22 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 	t.Helper()
 	current := new(atomic.Pointer[apitest.ScriptedDecisions])
 	current.Store(first)
-	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	provider := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		script := current.Load()
+		if r.Method != http.MethodPost {
+			if r.Header.Get("Authorization") != "" || r.ContentLength > 0 {
+				t.Errorf("a %s that asks no decision sent a token or a body", r.Method)
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			w.(http.Flusher).Flush()
+			if script.Warmed != nil {
+				select {
+				case script.Warmed <- struct{}{}:
+				default:
+				}
+			}
+			return
+		}
 		var asked struct {
 			State     json.RawMessage
 			Questions map[string]agentloop.Question
@@ -113,12 +130,46 @@ func ScriptDecisions(t *testing.T, served *api.ServerForTest, first *apitest.Scr
 		_ = json.NewEncoder(w).Encode(map[string]any{"model": "jev-test", "answers": answers,
 			"usage": map[string]int{"input_tokens": cmp.Or(script.In, 1), "output_tokens": cmp.Or(script.Out, 1)}})
 	}))
+	if first.Opening > 0 {
+		provider.Listener = &openingListener{Listener: provider.Listener, opening: first.Opening}
+	}
+	provider.Start()
 	testcleanup.Add(t, provider.Close)
 	api.ServerDepsForTest(served).Decider = core.NewDeciderForTest(core.DeciderFieldsForTest{Timeout: time.Second, Model: agentloop.Model{ID: "jev-test", Endpoint: agentloop.Endpoint{
 		Kind: agentloop.SystemOne, BaseURL: provider.URL,
 		Token: func(context.Context) (string, error) { return "dispatch-test-key", nil },
 	}}})
 	return current
+}
+
+type openingListener struct {
+	net.Listener
+	opening time.Duration
+	first   sync.Once
+}
+
+func (l *openingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	slow := false
+	l.first.Do(func() { slow = true })
+	if !slow {
+		return conn, nil
+	}
+	return &openingConn{Conn: conn, opening: l.opening}, nil
+}
+
+type openingConn struct {
+	net.Conn
+	opening time.Duration
+	opened  sync.Once
+}
+
+func (c *openingConn) Read(p []byte) (int, error) {
+	c.opened.Do(func() { time.Sleep(c.opening) })
+	return c.Conn.Read(p)
 }
 
 // runPlanner starts a planner of served, as a server starts one, and stops it at the test's end.
@@ -144,19 +195,19 @@ func RunPlanner(t *testing.T, served *api.ServerForTest, limit ...func(*goingage
 	return listener
 }
 
-func (w CommandWitness) Ask(t *testing.T, input api.GoingRunInputForTest) string {
+func (w CommandWitness) Ask(t *testing.T, input going.GoingRunInputForTest) string {
 	t.Helper()
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, apitest.CommandBarRuns, input, "")
 	apitest.RequireCommandStatus(t, "start a command-bar run", res, http.StatusCreated)
 	return apitest.CommandBarRuns + "/" + apitest.DecodeBody[struct{ ID string }](t, res).ID
 }
 
-func (w CommandWitness) Reaches(t *testing.T, path, state string) api.GoingRunWithPlanForTest {
+func (w CommandWitness) Reaches(t *testing.T, path, state string) going.GoingRunWithPlanForTest {
 	t.Helper()
-	return testwait.Until(t, "the run to be "+state, func() (api.GoingRunWithPlanForTest, bool) {
+	return testwait.Until(t, "the run to be "+state, func() (going.GoingRunWithPlanForTest, bool) {
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", res, http.StatusOK)
-		run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, res)
+		run := apitest.DecodeBody[going.GoingRunWithPlanForTest](t, res)
 		if run.State == "failed" && state != "failed" {
 			t.Fatalf("the run failed: %s", res.Body)
 		}
@@ -184,7 +235,7 @@ func (w CommandWitness) Approve(t *testing.T, path string) {
 	apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, *plan, ticks...), http.StatusOK)
 }
 
-func (w CommandWitness) RequireRowsDone(t *testing.T, run api.GoingRunWithPlanForTest, count int) {
+func (w CommandWitness) RequireRowsDone(t *testing.T, run going.GoingRunWithPlanForTest, count int) {
 	t.Helper()
 	if len(run.Plan.Rows) != count {
 		t.Fatalf("plan = %+v, want %d rows", run.Plan, count)

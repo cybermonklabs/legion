@@ -39,12 +39,12 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/5e7fb353-348d-4b36-9478-bbdfd611da64",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "j from inside the reading pane leaves the focus on a row, not on the body",
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/3f1a36f3-2491-4063-8aea-5ec4f7fc27f9",
+    request: "GET //stub/api/v1/artifacts/{uuid}",
     row: "l focuses the pane and Escape returns from it where the pane draws the question as a card",
   }
 );
@@ -402,7 +402,10 @@ paneTest(
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", scene.cardAskId);
 
     const scroller = paneScroller(page);
-    await expect(scroller.getByTestId(`ask-${scene.cardAskId}`)).toContainText(RETRY_QUESTION);
+    const card = inboxPane(page).getByTestId(`ask-${scene.cardAskId}`);
+    await expect(scroller).toHaveCount(1);
+    await expect(card.getByTestId("inbox-pane-scroller")).toHaveCount(1);
+    await expect(scroller.locator("[data-ask-question]")).toContainText(RETRY_QUESTION);
     await page.keyboard.press("l");
     await expect(scroller).toBeFocused();
     await expect(inboxPane(page).getByRole("region", { name: "Question body" })).toBeFocused();

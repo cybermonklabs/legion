@@ -51,3 +51,33 @@ func TestARowNamesWhatEachValueHoldsInAPersonsWords(t *testing.T) {
 		}
 	}
 }
+
+func TestAWriteThatMakesAnothersChangeNamesAWriteOrStandsForItself(t *testing.T) {
+	t.Parallel()
+	change := Operation{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}"}
+	read := Operation{Name: "GET /api/v2/issues/{key}", Method: http.MethodGet, Pattern: "/api/v2/issues/{key}"}
+	state := Operation{Name: "PUT /api/v2/issues/{key}/state", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state", Same: read.Name}
+	if _, err := New([]Operation{change, read, state}, nil, nil); err == nil {
+		t.Error("a write whose change a read makes was taken into the catalogue")
+	}
+	for name, operations := range map[string][]Operation{"the write it names": {change, read}, "no write of that name": {read}} {
+		state.Same = change.Name
+		if _, err := New(append(operations, state), nil, nil); err != nil {
+			t.Errorf("a write whose change another write makes, in a catalogue that holds %s: %v", name, err)
+		}
+	}
+}
+
+func TestMembersOnlyOneWriteCarriesStandBesideTheWriteThatMakesItsOtherChanges(t *testing.T) {
+	t.Parallel()
+	change := Operation{Name: "PATCH /api/v2/issues/{key}", Method: http.MethodPatch, Pattern: "/api/v2/issues/{key}"}
+	state := Operation{Name: "PUT /api/v2/issues/{key}/state", Method: http.MethodPut, Pattern: "/api/v2/issues/{key}/state",
+		Beyond: []string{"include_children"}}
+	if _, err := New([]Operation{change, state}, nil, nil); err == nil {
+		t.Error("a write that names members only it carries, and no write that makes its other changes, was taken into the catalogue")
+	}
+	state.Same = change.Name
+	if _, err := New([]Operation{change, state}, nil, nil); err != nil {
+		t.Errorf("a write that names members only it carries beside the write that makes its other changes: %v", err)
+	}
+}

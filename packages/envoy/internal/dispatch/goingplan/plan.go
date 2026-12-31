@@ -29,6 +29,8 @@ type Holder struct {
 // Observation is the person-visible result of inspecting a proposed change.
 // Before may include inherited priority for display; it is not a value to write back. Tag is the
 // ETag of the read Before came from, where the call's route takes If-Match; it is never stored.
+// Also says, in fixed words with counts, what the change does beside what Says names, such as the
+// questions a close withdraws; Undo names each of these it leaves.
 type Observation struct {
 	Item     string                `json:"item"`
 	Issue    string                `json:"issue,omitempty"`
@@ -39,6 +41,7 @@ type Observation struct {
 	Undoable bool                  `json:"undoable"`
 	Editable []string              `json:"editable,omitempty"`
 	Says     string                `json:"says,omitempty"`
+	Also     string                `json:"also,omitempty"`
 	Values   []goingapi.Value      `json:"values,omitempty"`
 	Source   *Source               `json:"source,omitempty"`
 	Deleted  bool                  `json:"-"`
@@ -73,7 +76,7 @@ const (
 // that needs it waits for. A plan of a run in Ask has none.
 type RowReview struct {
 	Outcome  string `json:"outcome" enum:"passed,waits"`
-	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text"`
+	Reason   string `json:"reason" enum:"asked,not_asked,unsure,needs,always_waits,agent_session,text,another_holder"`
 	NeedsRow *int   `json:"needs_row,omitempty"`
 }
 

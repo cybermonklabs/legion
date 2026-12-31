@@ -764,7 +764,8 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
 		r.VerifyLeases, r.Limits = leases, nil
 		r.passClock, r.now, r.VerifyPace = sim, sim.Now, VerifyRequestPace
-		r.hooks = &passHooks{answersWait: sim.answersWait, takenUp: sim.takenUp}
+		setBeforeAnswerWait(t, r, sim.answersWait)
+		setAfterTakenUp(t, r, sim.takenUp)
 		s.processes = append(s.processes, r)
 	}
 	return s

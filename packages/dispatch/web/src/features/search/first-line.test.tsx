@@ -251,3 +251,155 @@ test("an arrow key keeps the row the person picked against the server's answer",
     bar.restore();
   }
 });
+
+function rowIds(): string[] {
+  return screen.queryAllByRole("option").map((row) => row.getAttribute("id") ?? "");
+}
+
+const HIT_ROW = "search-option-issue-DEMO-7";
+const FILE_ROW = "search-option-new-issue";
+const DO_ROW = "search-option-do";
+
+for (const [line, top] of [
+  ["ask", "search-option-ask"],
+  ["do", DO_ROW],
+  ["file", FILE_ROW],
+  ["search", HIT_ROW],
+] as const) {
+  test(`the arrow keys reach File and Do when the server names ${line} and the words find hits`, async () => {
+    const bar = await barWithLine(line);
+    try {
+      await typeWords(bar, "Board: show the card count in each column header");
+      await flush();
+      const ids = rowIds();
+      expect(ids[0], "the first line").toBe(top);
+      expect(ids, "the rows").toContain(FILE_ROW);
+      expect(ids, "the rows").toContain(DO_ROW);
+    } finally {
+      bar.restore();
+    }
+  });
+}
+
+test("a line of file with hits leads with the new issue, and Do is the second line", async () => {
+  const bar = await barWithLine("file");
+  try {
+    await typeWords(bar, "Board: show the card count in each column header");
+    await flush();
+    expect(rowIds().slice(0, 2)).toEqual([FILE_ROW, DO_ROW]);
+    expect(box().getAttribute("aria-activedescendant")).toBe(FILE_ROW);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a line of do with hits leads with Do, and Enter runs Do", async () => {
+  const bar = await barWithLine("do");
+  try {
+    await typeWords(bar, CHANGE_WORDS);
+    await flush();
+    expect(leadId()).toBe(DO_ROW);
+    expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a line of search with hits puts the first hit on top, with Ask, Do and File below it", async () => {
+  const bar = await barWithLine("search");
+  try {
+    await typeWords(bar, "hull plating survey report");
+    await flush();
+    const ids = rowIds();
+    expect(ids[0]).toBe(HIT_ROW);
+    expect(box().getAttribute("aria-activedescendant")).toBe(HIT_ROW);
+    expect(ids.slice(1)).toContain(DO_ROW);
+    expect(ids.slice(1)).toContain(FILE_ROW);
+  } finally {
+    bar.restore();
+  }
+});
+
+const tenHits: readonly SearchResult[] = Array.from({ length: 10 }, (_, place) => {
+  const key = `DEMO-${place + 40}`;
+  const title = `Board: column work ${place + 1}`;
+  return {
+    href: `/issues/${key}`,
+    id: key,
+    kind: "issue",
+    owner: { key, kind: "issue", status: "todo", title },
+    rank: place + 1,
+    snippet: title,
+  };
+});
+
+for (const [line, top] of [
+  ["do", DO_ROW],
+  ["search", "search-option-issue-DEMO-40"],
+] as const) {
+  test(`words that may be a new issue keep File as the second line below ${line}, however many hits there are`, async () => {
+    const bar = openBar({ asks: true, hits: [...tenHits] });
+    bar.lineAnswer.current = () => Promise.resolve({ decided: true, file_second: true, line });
+    try {
+      await typeWords(bar, "Board: export the board as a CSV file");
+      await flush();
+      expect(rowIds().slice(0, 2)).toEqual([top, FILE_ROW]);
+      expect(box().getAttribute("aria-activedescendant")).toBe(top);
+      await bar.user.keyboard("{ArrowDown}");
+      expect(box().getAttribute("aria-activedescendant")).toBe(FILE_ROW);
+    } finally {
+      bar.restore();
+    }
+  });
+}
+
+test("words the server does not read as a new issue keep File below the hits", async () => {
+  const bar = openBar({ asks: true, hits: [...tenHits] });
+  bar.lineAnswer.current = () => Promise.resolve({ decided: true, file_second: false, line: "do" });
+  try {
+    await typeWords(bar, CHANGE_WORDS);
+    await flush();
+    const ids = rowIds();
+    expect(ids[0]).toBe(DO_ROW);
+    expect(ids.indexOf(FILE_ROW)).toBeGreaterThan(tenHits.length);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("words that are exactly an item's title put its hit on top, with no Do line above it", async () => {
+  const bar = await barWithLine("do");
+  try {
+    await typeWords(bar, "Hull plating survey");
+    await flush();
+    const ids = rowIds();
+    expect(ids[0]).toBe(HIT_ROW);
+    expect(box().getAttribute("aria-activedescendant")).toBe(HIT_ROW);
+    expect(ids.indexOf(DO_ROW)).toBeGreaterThan(0);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(0);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("the arrow keys reach the Do row below an exact hit, and Enter there runs Do", async () => {
+  const bar = await barWithLine("search");
+  try {
+    await typeWords(bar, "Hull plating survey");
+    await flush();
+    const steps = rowIds().indexOf(DO_ROW);
+    expect(steps).toBeGreaterThan(0);
+    for (let step = 0; step < steps; step++) await bar.user.keyboard("{ArrowDown}");
+    expect(box().getAttribute("aria-activedescendant")).toBe(DO_ROW);
+    await bar.user.keyboard("{Enter}");
+    await flush();
+    expect(bar.sent.filter((one) => one.path === "/api/v2/going-runs")).toHaveLength(1);
+  } finally {
+    bar.restore();
+  }
+});

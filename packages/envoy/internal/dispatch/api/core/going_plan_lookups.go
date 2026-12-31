@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -27,39 +26,11 @@ type PlanBackend struct {
 	Writer        IssueWriter       `json:"-" dispatch:"private"`
 	Lookups       goingplan.Lookups `json:"-" dispatch:"private"`
 	issues        map[string]model.Issue
-	Holders       map[string]PlanHolder `json:"-" dispatch:"private"`
-	Unjudged      []PlanClaim           `json:"-" dispatch:"private"`
-	Run           string                `json:"-" dispatch:"private"`
+	Run           string `json:"-" dispatch:"private"`
 	mentions      []string
 	mentionsKnown bool
 	ticked        []string
 	tickedKnown   bool
-}
-
-type PlanHolder struct {
-	judged Judgement
-	err    error
-}
-
-type PlanClaim struct {
-	issue  string
-	holder model.IssueClaim
-}
-
-type PlanClaimsUnjudged struct {
-	Claims []PlanClaim `json:"-" dispatch:"private"`
-}
-
-func (PlanClaimsUnjudged) Error() string {
-	return "the plan's claims have holders the call has not read"
-}
-
-func (b *PlanBackend) build(ctx context.Context, run goingrun.Run, proposal agentwire.PlanProposal) (goingplan.Plan, error) {
-	plan, err := goingplan.Build(ctx, run, proposal, b)
-	if len(b.Unjudged) != 0 {
-		return goingplan.Plan{}, PlanClaimsUnjudged{Claims: b.Unjudged}
-	}
-	return plan, err
 }
 
 func (s *Server) GoingPlanBackend(ctx context.Context, q Queryer, person model.Actor) (*PlanBackend, error) {
@@ -81,6 +52,39 @@ func (s *Server) GoingPlanReader(ctx context.Context, q Queryer, person model.Ac
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
 		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get}
 	return b, nil
+}
+
+func (s *Server) ReleasedGoingPlan(ctx context.Context, caller model.Actor, plan *goingplan.Plan) (*goingplan.Plan, error) {
+	reader, err := s.GoingPlanReader(ctx, s.Deps.Store.Pool, caller)
+	if err == nil {
+		err = reader.Release(ctx, plan)
+	}
+	if err == nil {
+		err = reader.TellForAPI(ctx, plan)
+	}
+	var refused goingplan.Refusal
+	switch {
+	case errors.As(err, &refused):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	}
+	return plan, nil
+}
+
+func (s *Server) RefusedGoingPlans(ctx context.Context, caller model.Actor, runs []string) (map[string]bool, error) {
+	refused := make(map[string]bool, len(runs))
+	for _, run := range runs {
+		plan, err := goingplan.PlanOf(ctx, s.Deps.Store.Pool, run, model.CanonicalLogin(caller.ID))
+		if err == nil && plan != nil {
+			plan, err = s.ReleasedGoingPlan(ctx, caller, plan)
+		}
+		if err != nil {
+			return nil, err
+		}
+		refused[run] = plan == nil
+	}
+	return refused, nil
 }
 
 func (b *PlanBackend) Get(ctx context.Context, target string) (int, json.RawMessage, string, error) {
@@ -108,13 +112,17 @@ func goingPlanPermission(err error) error {
 
 func (b *PlanBackend) Observe(ctx context.Context, change agentwire.PlanChange) (goingplan.Observation, error) {
 	shown, err := goingplan.Observe(ctx, b.Lookups, goingplan.Row{Tool: change.Tool, Arguments: change.Arguments, Needs: change.Needs})
-	if err != nil || shown.Keeps == "" {
+	if err != nil {
 		return shown, err
+	}
+	if shown.Keeps == "" {
+		return shown, b.sayCallBeside(ctx, change, &shown)
 	}
 	if err := shown.FilterRelationships(ctx, b.VisibleIssues); err != nil {
 		return goingplan.Observation{}, err
 	}
-	return shown, nil
+	err = b.sayBeside(ctx, &shown)
+	return shown, err
 }
 
 func (b *PlanBackend) Release(ctx context.Context, plan *goingplan.Plan) error {

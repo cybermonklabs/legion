@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 )
 
 // plannerAgents holds the agent wired to each planner listener that plannerOf made.
@@ -58,10 +59,18 @@ func (w *plannedWork) read(ctx context.Context, path string, query url.Values, i
 	if err != nil {
 		return false, err
 	}
-	request.Read = path
+	call := goingapi.Call{Method: http.MethodGet, Path: path}
 	if len(query) != 0 {
-		request.Read += "?" + query.Encode()
+		call.Query = make(map[string]goingapi.QueryValues, len(query))
+		for key, sent := range query {
+			call.Query[key] = sent
+		}
 	}
+	arguments, err := call.Raw()
+	if err != nil {
+		return false, err
+	}
+	request.Tool, request.Arguments = agentwire.ToolDispatch, arguments
 	answer, refusal := core.AgentListenerCallForTest(w.planner, ctx, request)
 	switch {
 	case refusal != nil:

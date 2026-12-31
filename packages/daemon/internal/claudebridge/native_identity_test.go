@@ -72,6 +72,14 @@ func identityStart(b *bridge, uuid string) {
 	b.fromClaude([]byte(`{"type":"system","subtype":"init","user_message_uuids":["` + uuid + `"]}`))
 }
 
+func identityAnotherTurn(b *bridge) {
+	b.fromClaude([]byte(`{"type":"system","subtype":"init"}`))
+}
+
+func identityTakenIntoIt(b *bridge, uuid string) {
+	b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["another-input","` + uuid + `"]}`))
+}
+
 func identityAnswer(t *testing.T, ch <-chan InboxAnswer, wantOK bool) {
 	t.Helper()
 	select {
@@ -2305,19 +2313,25 @@ func TestNativeFirstLineEchoedBeforeItIsQueuedStaysWithClaudeCode(t *testing.T) 
 }
 
 func TestNativeLaterCopyHearsOfADropThatFollowedTheStop(t *testing.T) {
-	for _, started := range []bool{false, true} {
-		t.Run(fmt.Sprintf("started=%t", started), func(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		runs func(b *bridge)
+		code string
+	}{
+		{"it never ran", func(*bridge) {}, "withdrawn"},
+		{"it started", func(b *bridge) { identityRow(b, recordedInput, "started") }, "not_known"},
+		{"another turn took it", func(b *bridge) { identityAnotherTurn(b); identityTakenIntoIt(b, recordedInput) }, "not_known"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			b := identityBridge()
 			first := identityStable(b, "person", recordedInput)
 			identityRow(b, recordedInput, "queued")
 			identityStop(b)
 			identityLine(b, recordedInput, zeroTurnInterrupt)
 			identityRefused(t, first, "not_known")
-			if started {
-				identityRow(b, recordedInput, "started")
-			}
+			tc.runs(b)
 			identityRow(b, recordedInput, "cancelled")
-			identityRefused(t, identityRepeat(b, recordedInput), map[bool]string{false: "withdrawn", true: "not_known"}[started])
+			identityRefused(t, identityRepeat(b, recordedInput), tc.code)
 		})
 	}
 }
@@ -2750,6 +2764,7 @@ func TestNativeEchoAfterADropLeavesTheInputDropped(t *testing.T) {
 func TestNativeEchoAfterTheStepCountsOnceTheInputRan(t *testing.T) {
 	echo := func(b *bridge) { identityEcho(b, recordedInput) }
 	row := func(state string) func(*bridge) { return func(b *bridge) { identityRow(b, recordedInput, state) } }
+	itsResult := func(b *bridge) { identityTakenIntoIt(b, recordedInput) }
 	for _, order := range []struct {
 		name  string
 		steps []func(b *bridge)
@@ -2758,13 +2773,9 @@ func TestNativeEchoAfterTheStepCountsOnceTheInputRan(t *testing.T) {
 		{"the echo, then completed", []func(*bridge){echo, row("completed")}},
 		{"completed, then the echo", []func(*bridge){row("completed"), echo}},
 		{"the echo, then its own turn", []func(*bridge){echo, func(b *bridge) { identityStart(b, recordedInput) }, func(b *bridge) { identityOwnResult(b, recordedInput) }}},
-		{"another turn took it", []func(*bridge){
-			func(b *bridge) { b.fromClaude([]byte(`{"type":"system","subtype":"init"}`)) },
-			echo,
-			func(b *bridge) {
-				b.fromClaude([]byte(`{"type":"result","subtype":"success","num_turns":2,"user_message_uuids":["another-input","` + recordedInput + `"]}`))
-			},
-		}},
+		{"another turn took it", []func(*bridge){identityAnotherTurn, echo, itsResult}},
+		{"another turn took it, then the echo", []func(*bridge){identityAnotherTurn, itsResult, echo}},
+		{"another turn took it, a late cancel, then the echo", []func(*bridge){identityAnotherTurn, itsResult, row("cancelled"), echo}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			b := identityBridge()

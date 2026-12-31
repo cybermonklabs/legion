@@ -15,7 +15,7 @@ import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import type { FirstLine } from "../../search/useFirstLine";
-import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
+import { forgetOpenAsk, type OpenPlace, openRunAsked, subscribeOpenAsk } from "../open-ask";
 import {
   type ApprovalMode,
   LEVEL_BOUNDS,
@@ -129,6 +129,7 @@ export interface PlanBarInput {
   readonly line: FirstLine;
   readonly login: string | undefined;
   readonly onReturn: (typed: string) => void;
+  readonly opens: OpenPlace;
   readonly place: RunPlace;
   readonly typed: string;
   readonly words: string;
@@ -245,6 +246,10 @@ function sentBy(ticket: Ticket): string | undefined {
 
 function askedOf(ticket: Ticket): Asked {
   return { at: ticket.at, continues: sentBy(ticket), said: ticket.said };
+}
+
+function runLineOr(run: ChangeRun | undefined, line: LineOf): LineOf {
+  return run?.line === "ask" || run?.line === "do" ? run.line : line;
 }
 
 function freshFacts(): TurnFacts {
@@ -749,6 +754,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const firstShown = useRef<string | undefined>(undefined);
   const [shown, setShown] = useState<Shown | undefined>(undefined);
   const [level, setLevel] = useState<RunLevel>("standard");
+  const [levelOf, setLevelOf] = useState<string | undefined>(undefined);
   const [chosenMode, setChosenMode] = useState<ApprovalMode | undefined>(undefined);
   const [conversationOpen, setConversationOpen] = useState(false);
   if (conversationOpen !== (shown !== undefined)) {
@@ -792,6 +798,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   }, [followNewest, turnKey]);
   const live = useRun(id, input.login);
   const { approve, ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
+  if (run !== undefined && run.id !== levelOf) {
+    setLevelOf(run.id);
+    setLevel(run.level);
+  }
   const controls: RunControlsModel = {
     level,
     mode: chosenMode ?? run?.mode ?? "ask",
@@ -1289,7 +1299,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
 
   const open = (kept: StoredRun) => whenDrawn(() => openKept(kept));
 
-  const askedOpen = useSyncExternalStore(subscribeOpenAsk, openRunAsked);
+  const askedOpen = useSyncExternalStore(subscribeOpenAsk, () => openRunAsked(input.opens));
   const toOpen = askedOpen === undefined ? undefined : mine.find((kept) => kept.id === askedOpen);
   const openWanted = useRef<StoredRun | undefined>(undefined);
   openWanted.current = toOpen !== undefined && toOpen.id !== id ? toOpen : undefined;
@@ -1375,7 +1385,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   if (shown === undefined) {
     return {
       box: undefined,
-      foot: undefined,
+      foot: onTop === row ? undefined : row,
       handOff: undefined,
       head: undefined,
       kept:
@@ -1496,7 +1506,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                           choices: carryable(),
                           place: shown.place,
                           continues: failure.action === "new" ? undefined : id,
-                          line: ticket.line,
+                          line: runLineOr(run, ticket.line),
                           said: failure.action === "new" ? whole : resent,
                           words:
                             failure.action === "new" ? everyTurn : (run?.words ?? ticket.words),
@@ -1561,7 +1571,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
                 choices: carryable(),
                 place: shown.place,
                 continues: undefined,
-                line: ticket.line,
+                line: runLineOr(run, ticket.line),
                 said: whole,
                 words: everyTurn,
               }),

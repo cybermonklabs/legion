@@ -16,7 +16,7 @@ var noon = time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
 
 func berthRun(written ...string) *fakeRun {
 	run := ferryRun(written...)
-	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The ferry has 3 sailings a day. The dock opens at berth 5.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
+	run.reads["/api/v2/issues/FERRY-7/comments?limit=100"] = `{"items":[{"id":"c1","author":{"kind":"user","id":"ana@example.com"},"body":"The ferry sails 3 times a day. The dock opens at berth 5.","created_at":"2026-11-02T09:00:00Z"}],"total":1}`
 	return run
 }
 
@@ -134,8 +134,8 @@ func TestAClaimIsJudgedByTheSentencesThatHoldItsNumberTheLinkedItemFirst(t *test
 	}
 	a.cite(Item{Kind: "comment", ID: "c1", Href: "dispatch://FERRY-7/comment/c1"},
 		"comment on FERRY-7 by ana@example.com: "+strings.Repeat("The pier is long. ", 60)+"The ferry has 3 sailings a day. The dock opens at berth 5.")
-	claims := a.claims("The ferry has [3 sailings](dispatch://FERRY-7/comment/c1) a day. It is winter.\n\n1. It leaves on 17 November.")
-	if len(claims) != 1 || claims[0].Says != "The ferry has 3 sailings a day." {
+	claims := a.claims("The ferry makes [3 trips](dispatch://FERRY-7/comment/c1) a day. It is winter.\n\n1. It leaves on 17 November.")
+	if len(claims) != 1 || claims[0].Says != "The ferry makes 3 trips a day." {
 		t.Fatalf("the claims are %+v, want the one sentence that holds a number", claims)
 	}
 	held := claims[0].Held
@@ -164,7 +164,7 @@ func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
 	}{{claimOther, 0.96, true}, {claimOther, 0.66, true}, {claimOther, 0.55, true}, {claimOther, 0.54, false}, {"unclear", 0.99, false}, {"same", 0.99, false}} {
 		run := &fakeRun{picks: map[string]string{claimAsk: c.choice}, sure: c.sure}
 		a := newAnswer(run, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
-		a.facts = []string{"FERRY-7 has 3 sailings a day."}
+		a.facts = []string{"FERRY-7 sails 3 times a day."}
 		refused, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day.")
 		if err != nil || (len(refused) != 0) != c.refused {
 			t.Errorf("a claim judged %s, %.2f sure, gives the refusal %q, %v; want one: %v", c.choice, c.sure, refusalOf(refused), err, c.refused)
@@ -174,7 +174,7 @@ func TestOnlyASureJudgmentRefusesAClaim(t *testing.T) {
 
 func TestAClaimThatTheModelDidNotJudgeIsNotTakenAsTrue(t *testing.T) {
 	a := newAnswer(&fakeRun{picks: map[string]string{claimAsk: "no such choice"}}, Request{Words: "how many sailings does FERRY-7 have", Now: noon})
-	a.facts = []string{"FERRY-7 has 3 sailings a day."}
+	a.facts = []string{"FERRY-7 sails 3 times a day."}
 	if refused, err := a.unsupported(t.Context(), "FERRY-7 has 3 sailings a day."); err == nil {
 		t.Errorf("a judgment outside the choices is taken as one: the refusal is %q", refusalOf(refused))
 	}
@@ -261,7 +261,7 @@ func TestEachClaimIsJudgedAloneAndTheRefusalNamesEachUnsupportedOne(t *testing.T
 	a := newAnswer(run, Request{Words: "how did the workers do", Now: noon})
 	var text []string
 	for n := range 12 {
-		a.facts = append(a.facts, fmt.Sprintf("Worker ran %d jobs.", n+1))
+		a.facts = append(a.facts, fmt.Sprintf("Worker finished %d tasks.", n+1))
 		text = append(text, fmt.Sprintf("- it ran %d jobs", n+1))
 	}
 	refused, err := a.unsupported(t.Context(), strings.Join(text, "\n"))
@@ -308,5 +308,34 @@ func TestAnAnswerCutOffBeforeItsEndIsNeverTheReply(t *testing.T) {
 	}
 	if slices.ContainsFunc(run.frames, func(f shownFrame) bool { return f.name == FrameReply }) {
 		t.Fatal("a writer that failed gave a reply")
+	}
+}
+
+func TestANumberThatAReadItemHoldsWithItsUnitInASentenceOfTheSameThingIsSettledByCode(t *testing.T) {
+	const (
+		postmortem = "A deploy at 14:10 UTC doubled the retry rate. The queue held 2 million messages at 15:00 and drained by 18:30. " +
+			"The worker image shipped with a retry delay of 0 seconds."
+		delay = "The backlog was caused by a deploy at 14:10 UTC that shipped the worker image with a **retry delay of 0 seconds**, which doubled the retry rate."
+	)
+	for _, c := range []struct {
+		name, words, fact, says string
+		asked                   bool
+	}{
+		{"the unit and the thing of a postmortem", "what caused the queue backlog", postmortem, delay, false},
+		{"a sentence the postmortem holds whole", "what caused the queue backlog", postmortem, "The queue held 2 million messages at 15:00 and drained by 18:30.", false},
+		{"the number with another unit", "what caused the queue backlog", "The worker image shipped with a retry delay of 0 minutes.", delay, true},
+		{"the number and its unit in a sentence of another thing", "what caused the queue backlog", "The kettle boils in 0 seconds.", delay, true},
+		{"the number and its unit in the question alone", "was the retry delay of the worker image 0 seconds", "The worker image shipped.", delay, true},
+	} {
+		run := &fakeRun{picks: map[string]string{claimAsk: claimOther}, sure: 1}
+		a := newAnswer(run, Request{Words: c.words, Now: noon})
+		a.facts = []string{c.fact}
+		refused, err := a.unsupported(t.Context(), c.says)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if asked := len(run.judged) > 0; asked != c.asked || (len(refused) > 0) != c.asked {
+			t.Errorf("%s: the model was asked %v and the refusal is %q, want it asked and the claim refused: %v", c.name, asked, refusalOf(refused), c.asked)
+		}
 	}
 }

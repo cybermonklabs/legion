@@ -13,10 +13,10 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
@@ -31,7 +31,7 @@ func (w CommandWitness) ApproveClose(t *testing.T, issue string) string {
 func (w CommandWitness) ApproveTokenClose(t *testing.T, issue string) string {
 	t.Helper()
 	token := apitest.MintPersonalToken(t, w.Alice, "", "command starter", nil)
-	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: "close " + issue}, token.Token)
+	created := apitest.AgentRequest(t, w.Handler, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: "close " + issue}, token.Token)
 	apitest.RequireCommandStatus(t, "start a run with a personal token", created, http.StatusCreated)
 	id := apitest.DecodeBody[struct{ ID string }](t, created).ID
 	client, request := E4Lease(t, w.Server, id)
@@ -113,7 +113,7 @@ func (w CommandWitness) FileIssue(t *testing.T, title string) string {
 }
 
 func (w CommandWitness) AnswerFirstWrites(count int32, code apicode.Code, words string) *atomic.Int32 {
-	routes, writes := *api.ServerGoingWritesForTest(w.Server), new(atomic.Int32)
+	routes, writes := GoingWritesOf(w.Server).Handler(), new(atomic.Int32)
 	first := http.NewServeMux()
 	first.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if writes.Add(1) <= count {
@@ -122,12 +122,12 @@ func (w CommandWitness) AnswerFirstWrites(count int32, code apicode.Code, words 
 		}
 		routes.ServeHTTP(out, r)
 	})
-	*api.ServerGoingWritesForTest(w.Server) = first
+	GoingWritesOf(w.Server).Put(first)
 	return writes
 }
 
 func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words string) {
-	routes, refusing := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
+	routes, refusing := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	refusing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v2/issues/"+issue {
 			core.WriteErrorForTest(out, r, code, words)
@@ -135,7 +135,7 @@ func (w CommandWitness) AnswerWritesTo(issue string, code apicode.Code, words st
 		}
 		routes.ServeHTTP(out, r)
 	})
-	*api.ServerGoingWritesForTest(w.Server) = refusing
+	GoingWritesOf(w.Server).Put(refusing)
 }
 
 type recordedAnswer struct {
@@ -155,7 +155,7 @@ func (a *recordedAnswer) RecordRefusalCode(code apicode.Code, callStatus int) {
 }
 
 func (w CommandWitness) RecordWrites() func() []string {
-	routes, recording := *api.ServerGoingWritesForTest(w.Server), http.NewServeMux()
+	routes, recording := GoingWritesOf(w.Server).Handler(), http.NewServeMux()
 	var held sync.Mutex
 	var told []string
 	recording.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
@@ -165,7 +165,7 @@ func (w CommandWitness) RecordWrites() func() []string {
 		defer held.Unlock()
 		told = append(told, fmt.Sprintf("%d %s", answer.status, answer.code.Name()))
 	})
-	*api.ServerGoingWritesForTest(w.Server) = recording
+	GoingWritesOf(w.Server).Put(recording)
 	return func() []string {
 		held.Lock()
 		defer held.Unlock()

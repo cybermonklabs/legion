@@ -9,11 +9,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 )
 
@@ -105,8 +105,11 @@ func TestADispatchCallRowIsUndoneByTheCallItsRouteDeclares(t *testing.T) {
 	res := apitest.ReverseCommand(c.W.Alice, c.Path)
 	apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
 	outcome := apitest.DecodeBody[goingplan.Undo](t, res)
-	if len(outcome.Lines) != 1 || len(outcome.Lines[0].Fields) != 1 || !outcome.Lines[0].Fields[0].OK {
-		t.Fatalf("the Undo answered %s, want the comment's one line reversed", res.Body)
+	if len(outcome.Lines) != 1 {
+		t.Fatalf("the Undo answered %s, want the comment's one line", res.Body)
+	}
+	if fields := outcome.Lines[0].Fields; len(fields) != 2 || !fields[0].OK || fields[1].Field != "comment" || fields[1].OK {
+		t.Fatalf("the Undo answered %s, want the comment's line reversed and the deleted comment it leaves named", res.Body)
 	}
 	var deleted bool
 	if err := c.W.Db.Pool.QueryRow(t.Context(), `select deleted_at is not null from comments where id = $1::uuid`,
@@ -171,7 +174,7 @@ func TestAnEditMadeBetweenTheCheckAndTheWriteIsNotWrittenOver(t *testing.T) {
 		t.Fatalf("the approved comment edit answered %d %s", answer.Status, answer.Body)
 	}
 	edits = undone.EditBeforeTheWrite(t, comment, "Bob's words, which Alice copied in.")
-	if line := undone.Undo(t); line.Fields[0].OK || line.Fields[0].Message != api.KeptGoingFieldForTest("", nil).Message {
+	if line := undone.Undo(t); line.Fields[0].OK || line.Fields[0].Message != apiMoveGoing.KeptGoingFieldForTest("", nil).Message {
 		t.Fatalf("an Undo whose comment changed after its check answered %+v, want the field kept", line)
 	}
 	if body := undone.CommentBody(t, comment); edits.Load() != 1 || body != "Bob's words, which Alice copied in." {

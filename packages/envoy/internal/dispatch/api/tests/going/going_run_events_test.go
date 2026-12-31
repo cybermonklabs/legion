@@ -13,11 +13,11 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -104,7 +104,7 @@ func TestTheReplyInTheReadOfARunNamesNoKeyThatItsReaderMayNotSee(t *testing.T) {
 			words := map[string]string{"an issue": "change this", "a project": "close the login bugs", "the issue it was asked of": "close " + strings.ToLower(private)}
 			paths := map[string]string{}
 			for name, reply := range replies {
-				paths[name] = w.Ask(t, api.GoingRunInputForTest{Words: words[name], Line: "do"})
+				paths[name] = w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: words[name], Line: "do"})
 				data, err := json.Marshal(map[string]string{"text": reply})
 				if err != nil {
 					t.Fatal(err)
@@ -212,7 +212,7 @@ func TestTheReadOfARunHoldsTheRepliesDispatchGaveInIt(t *testing.T) {
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:status", "key:" + apitest.CommandWitnessProject + "-999"},
 		Picks: map[string]string{"status:" + issue: "done"}}, "")
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "close " + apitest.CommandWitnessProject + "-999", Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "close " + apitest.CommandWitnessProject + "-999", Line: "do"})
 	w.Reaches(t, path, "done")
 	read := func() string {
 		t.Helper()
@@ -268,7 +268,7 @@ func TestAPersonStopsARunWhileItMakesTheApprovedChanges(t *testing.T) {
 
 	read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 	apitest.RequireCommandStatus(t, "read the stopped run", read, http.StatusOK)
-	run := apitest.DecodeBody[api.GoingRunWithPlanForTest](t, read)
+	run := apitest.DecodeBody[apiMoveGoing.GoingRunWithPlanForTest](t, read)
 	if run.Plan == nil {
 		t.Fatalf("the stopped run holds no plan: %s", read.Body)
 	}
@@ -277,9 +277,9 @@ func TestAPersonStopsARunWhileItMakesTheApprovedChanges(t *testing.T) {
 		states = append(states, row.State)
 	}
 	if run.State != "stopped" || !slices.Equal(states, []string{"done", "approved", "approved"}) ||
-		run.StopReason == nil || *run.StopReason != api.GoingStoppedByPersonForTest {
+		run.StopReason == nil || *run.StopReason != apiMoveGoing.GoingStoppedByPersonForTest {
 		t.Fatalf("the run is %s with changes %v and reason %v, want it stopped with the first change done, the rest approved, and %q",
-			run.State, states, run.StopReason, api.GoingStoppedByPersonForTest)
+			run.State, states, run.StopReason, apiMoveGoing.GoingStoppedByPersonForTest)
 	}
 	others := func(issues []apitest.CommandIssue) []apitest.CommandIssue {
 		return slices.DeleteFunc(slices.Clone(issues), func(i apitest.CommandIssue) bool { return i.Key == made })

@@ -3,6 +3,7 @@ package goingagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -70,10 +72,14 @@ func (w *Work) read(ctx context.Context, path string, query url.Values, into any
 }
 
 // Read reads a route of the plan's catalogue as the person. An answer the person may not have, a
-// 4xx, reads as nothing there.
+// 4xx, and a read the server refuses, such as one whose sources it cannot name, read as nothing
+// there.
 func (w *Work) Read(ctx context.Context, path string, query url.Values) (json.RawMessage, bool, error) {
 	answer, err := w.answer(ctx, path, query)
+	var refused *agentwire.Error
 	switch {
+	case errors.As(err, &refused) && refused.Code == apicode.AgentCallRefused.FrameName():
+		return nil, false, nil
 	case err != nil:
 		return nil, false, err
 	case answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError:
@@ -89,10 +95,38 @@ func readFailed(path string, answer agentwire.CallAnswer) *agentwire.Error {
 		Message: fmt.Sprintf("read %s: status %d, cut %t", path, answer.Status, answer.Cut)}
 }
 
+func readCall(path string) (json.RawMessage, *agentwire.Error) {
+	refused := &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
+	asked, err := url.Parse(path)
+	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" || asked.Fragment != "" {
+		return nil, refused
+	}
+	values, err := url.ParseQuery(asked.RawQuery)
+	if err != nil {
+		return nil, refused
+	}
+	call := goingapi.Call{Method: http.MethodGet, Path: asked.EscapedPath()}
+	for key, sent := range values {
+		if call.Query == nil {
+			call.Query = map[string]goingapi.QueryValues{}
+		}
+		call.Query[key] = sent
+	}
+	raw, err := call.Raw()
+	if err != nil {
+		return nil, refused
+	}
+	return raw, nil
+}
+
 func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswer, *agentwire.Error) {
 	defer w.took(&w.tool, w.a.now())
+	arguments, refused := readCall(path)
+	if refused != nil {
+		return agentwire.CallAnswer{}, refused
+	}
 	request := w.request(agentwire.KindRoute)
-	request.Read = path
+	request.Tool, request.Arguments = agentwire.ToolDispatch, arguments
 	answer, refusal := w.call(ctx, request)
 	if refusal != nil {
 		return agentwire.CallAnswer{}, refusal
@@ -373,6 +407,7 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 	var fault agentloop.Fault
 	for range tries {
 		started := w.a.now()
+		w.calls.Add(1)
 		answer, refusal := w.retried(ctx, request)
 		w.took(&w.model, started)
 		if refusal != nil {
@@ -381,6 +416,7 @@ func (w *Work) Decide(ctx context.Context, state json.RawMessage, questions map[
 		if answer.Decision == nil {
 			return nil, &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the decision brought no answer"}
 		}
+		w.counted(answer.Decision.CallsUsed)
 		w.tokens.Add(int64(answer.Decision.Tokens))
 		if fault = answer.Decision.Fault; fault == "" {
 			return answer.Decision.Answers, nil
@@ -403,6 +439,15 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 	})
 }
 
+func (w *Work) counted(used int) {
+	for {
+		held := w.calls.Load()
+		if int64(used) <= held || w.calls.CompareAndSwap(held, int64(used)) {
+			return
+		}
+	}
+}
+
 var (
 	errNoWriter = &agentwire.Error{Code: apicode.AgentCallRefused.FrameName(), Message: "no writing model is configured"}
 	errNoBound  = &agentwire.Error{Code: apicode.AgentCallFailed.FrameName(), Message: "the server charged a prose call and sent no bound"}
@@ -412,6 +457,7 @@ func (w *Work) checked(ctx context.Context, input string, write func(context.Con
 	projects := w.namedProjects(input)
 	charge := w.request(agentwire.KindGrant)
 	charge.Prose, charge.Projects = true, projects
+	w.calls.Add(1)
 	answer, refusal := w.call(ctx, charge)
 	switch {
 	case refusal != nil:

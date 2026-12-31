@@ -10,25 +10,26 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 )
 
 const meInboxPath = "/api/v2/me/inbox"
 
-func readMeInbox(t *testing.T, handler http.Handler, query string) api.MeInboxForTest {
+func readMeInbox(t *testing.T, handler http.Handler, query string) apiMoveInbox.MeInboxForTest {
 	t.Helper()
 	res := apitest.DispatchRequest(t, handler, http.MethodGet, meInboxPath+query, nil, "")
 	apitest.RequireCommandStatus(t, "GET "+meInboxPath+query, res, http.StatusOK)
-	return apitest.DecodeBody[api.MeInboxForTest](t, res)
+	return apitest.DecodeBody[apiMoveInbox.MeInboxForTest](t, res)
 }
 
-func inboxPlans(inbox api.MeInboxForTest) []api.MeInboxEntryForTest {
-	var plans []api.MeInboxEntryForTest
+func inboxPlans(inbox apiMoveInbox.MeInboxForTest) []apiMoveInbox.MeInboxEntryForTest {
+	var plans []apiMoveInbox.MeInboxEntryForTest
 	for _, item := range inbox.Items {
 		if item.Kind == "plan" || item.Plan != nil {
 			plans = append(plans, item)
@@ -37,7 +38,7 @@ func inboxPlans(inbox api.MeInboxForTest) []api.MeInboxEntryForTest {
 	return plans
 }
 
-func requireWaitingConversationsAreTheInboxPlans(t *testing.T, handler http.Handler, want int) []api.GoingConversationForTest {
+func requireWaitingConversationsAreTheInboxPlans(t *testing.T, handler http.Handler, want int) []apiMoveGoing.GoingConversationForTest {
 	t.Helper()
 	inbox := readMeInbox(t, handler, "")
 	plans := inboxPlans(inbox)
@@ -46,7 +47,7 @@ func requireWaitingConversationsAreTheInboxPlans(t *testing.T, handler http.Hand
 		t.Fatalf("the Inbox holds %d plans (counts %d) and %d of %d waiting conversations are listed; want %d of each",
 			len(plans), inbox.Counts.PlansWaiting, len(listed.Items), listed.Total, want)
 	}
-	byRun := map[string]api.GoingConversationForTest{}
+	byRun := map[string]apiMoveGoing.GoingConversationForTest{}
 	for _, item := range listed.Items {
 		if item.Plan == nil {
 			t.Fatalf("the waiting conversation %+v has no plan", item)
@@ -83,13 +84,13 @@ func TestTheWaitingConversationsAreTheInboxsPlansOneForOne(t *testing.T) {
 	first, _ := w.ParkProposal(t, "Rename the harbour lights", apitest.E4Rename(t, harbour, "Harbour beacons"))
 	requireWaitingConversationsAreTheInboxPlans(t, w.Alice, 1)
 	turnedDown := w.ReadPlan(t, apitest.CommandBarRuns+"/"+first)
-	rejected := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.CommandBarRuns+"/"+first+"/plan-review", api.GoingReviewInputForTest{
+	rejected := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.CommandBarRuns+"/"+first+"/plan-review", apiMoveGoing.GoingReviewInputForTest{
 		Decision: "reject", Plan: turnedDown.Number, Version: turnedDown.Version}, "")
 	apitest.RequireCommandStatus(t, "turn the first plan down", rejected, http.StatusOK)
 	requireWaitingConversationsAreTheInboxPlans(t, w.Alice, 0)
 
-	followUp, _ := w.ParkProposalOf(t, api.GoingRunInputForTest{Words: "Then rename the ferry timetable\nIt is published now.", Continues: first,
-		Context: &api.GoingContextInputForTest{Path: "/issues/" + ferry, Project: apitest.CommandWitnessProject, Issue: ferry}},
+	followUp, _ := w.ParkProposalOf(t, apiMoveGoing.GoingRunInputForTest{Words: "Then rename the ferry timetable\nIt is published now.", Continues: first,
+		Context: &apiMoveGoing.GoingContextInputForTest{Path: "/issues/" + ferry, Project: apitest.CommandWitnessProject, Issue: ferry}},
 		apitest.E4Rename(t, ferry, "Published timetable"), apitest.E4Rename(t, harbour, "Harbour beacons"))
 	approved, _ := w.ParkProposal(t, "Rename the quay rota", apitest.E4Rename(t, quay, "Quay roster"))
 	requireWaitingConversationsAreTheInboxPlans(t, w.Alice, 2)
@@ -194,7 +195,7 @@ func TestACommandBarPlanThatWaitsIsInItsPersonsInboxAndAnApprovalHoursLaterResum
 		t.Fatalf("the resumed run = %+v; want it done with no charge for the five hours it waited", run)
 	}
 	if conversation := testserver.ReadGoingConversation(t, w.Alice, id); conversation.TurnCount != 1 || conversation.Latest != id {
-		t.Fatalf("the approval started a new turn: %+v", api.GoingConversationReadGoingConversationForTest(&conversation))
+		t.Fatalf("the approval started a new turn: %+v", apiMoveGoing.GoingConversationReadGoingConversationForTest(&conversation))
 	}
 }
 
@@ -207,7 +208,7 @@ func TestARejectedCommandBarPlanLeavesTheInboxAndStopsItsRun(t *testing.T) {
 	if len(plans) != 1 {
 		t.Fatalf("alice's Inbox holds %+v; want the waiting plan", plans)
 	}
-	rejected := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.CommandBarRuns+"/"+id+"/plan-review", api.GoingReviewInputForTest{
+	rejected := apitest.DispatchRequest(t, w.Alice, http.MethodPut, apitest.CommandBarRuns+"/"+id+"/plan-review", apiMoveGoing.GoingReviewInputForTest{
 		Decision: "reject", Plan: plans[0].Plan.Plan, Version: plans[0].Plan.Version}, "")
 	apitest.RequireCommandStatus(t, "reject from the Inbox", rejected, http.StatusOK)
 	after := readMeInbox(t, w.Alice, "")
@@ -232,7 +233,7 @@ func TestAnExpiredCommandBarPlanLeavesTheInbox(t *testing.T) {
 	}
 	inbox := readMeInbox(t, w.Alice, "")
 	if plans := inboxPlans(inbox); len(plans) != 0 || inbox.Counts.PlansWaiting != 0 ||
-		slices.ContainsFunc(inbox.Items, func(item api.MeInboxEntryForTest) bool { return item.Type == "plan" }) {
+		slices.ContainsFunc(inbox.Items, func(item apiMoveInbox.MeInboxEntryForTest) bool { return item.Type == "plan" }) {
 		t.Fatalf("a plan kept past its conversation's seven days is in the Inbox: %+v, counts %+v", plans, inbox.Counts)
 	}
 	requireWaitingConversationsAreTheInboxPlans(t, w.Alice, 0)

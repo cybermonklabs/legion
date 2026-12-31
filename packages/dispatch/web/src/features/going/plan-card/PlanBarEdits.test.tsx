@@ -123,6 +123,24 @@ test("a row opens a picker or a field for each value it proposes, each holding t
   }
 });
 
+test("Edit stands at the end of the row's value line, not on a line of its own", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([raised, assigned]));
+    for (const [at, value] of [
+      [0, "Priority"],
+      [1, "Assignee"],
+    ] as const) {
+      const edit = row(at).getByRole("button", { name: `Edit the values of row ${at + 1}` });
+      const line = edit.parentElement;
+      expect(line?.textContent).toContain(value);
+      expect(line?.lastElementChild).toBe(edit);
+    }
+  } finally {
+    bar.restore();
+  }
+});
+
 test("Enter approves with every value the person changed, as the arguments the row writes", async () => {
   const bar = openBar();
   try {

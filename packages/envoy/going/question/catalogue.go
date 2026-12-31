@@ -3,6 +3,7 @@ package question
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -103,6 +104,8 @@ type catalogueReader struct {
 	known     map[string]map[string]map[string]string
 	answers   map[string]heldAnswer
 	rendered  map[string]bool
+	stopped   bool
+	filling   bool
 }
 
 func (a *answer) readCatalogue(ctx context.Context) error {
@@ -116,14 +119,22 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 	}
 	r := &catalogueReader{a: a, catalogue: a.request.Reads.Catalogue(), bound: bound, known: map[string]map[string]map[string]string{},
 		answers: map[string]heldAnswer{}, rendered: map[string]bool{}}
-	var left []string
+	left := r.madeBefore()
 	for tries := 0; tries < bound && r.used < bound && r.chars < readsChars; tries++ {
 		name, err := a.request.Reads.Choose(ctx, r, group, a.held(), left)
+		if r.stopped {
+			return nil
+		}
 		if err != nil || name == "" {
 			return err
 		}
 		left = append(left, name)
+		r.filling = true
 		calls, why, unsaid, err := a.request.Reads.Fill(ctx, r, name, a.request.Level != levelFast)
+		r.filling = false
+		if r.stopped {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -137,14 +148,17 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 		for _, note := range unsaid {
 			a.facts = append(a.facts, fmt.Sprintf("%s. So the read %q is of every one.", strings.TrimSuffix(note, "."), label))
 		}
-		for at, call := range calls {
-			if r.used >= bound {
-				if at > 0 {
-					a.facts = append(a.facts, r.unmade(operation, calls[at:], len(calls)))
-				}
-				return nil
+		calls = slices.DeleteFunc(calls, func(call goingapi.Call) bool {
+			_, made := a.madeAlready(call.Target(operation))
+			return made
+		})
+		switch {
+		case len(calls) > 1:
+			if err := r.readEach(ctx, operation, calls); err != nil {
+				return err
 			}
-			if err := r.readCall(ctx, operation, call); err != nil {
+		case len(calls) == 1 && r.used < bound:
+			if err := r.readCall(ctx, operation, calls[0]); err != nil {
 				return err
 			}
 		}
@@ -152,13 +166,92 @@ func (a *answer) readCatalogue(ctx context.Context) error {
 	return nil
 }
 
-func (r *catalogueReader) unmade(operation goingapi.Operation, left []goingapi.Call, of int) string {
-	labels := make([]string, len(left))
-	for at, call := range left {
-		labels[at] = fmt.Sprintf("%q", r.label(operation, call.Path))
+var pagingKeys = []string{"limit", "offset", "cursor"}
+
+// madeAlready gives the read of target that the answer made itself: of the same path, with the same
+// query or with a query of paging alone in both.
+func (a *answer) madeAlready(target string) (Read, bool) {
+	if read, made := a.made[target]; made {
+		return read, true
 	}
-	return fmt.Sprintf("The question asks about each of %d records, and Dispatch made the read for only %d of them in this answer. "+
-		"Say so, and name the ones it did not read: %s.", of, of-len(left), strings.Join(labels, ", "))
+	path, query, _ := strings.Cut(target, "?")
+	if !onlyPaging(query) {
+		return Read{}, false
+	}
+	for _, made := range slices.Sorted(maps.Keys(a.made)) {
+		if madePath, madeQuery, _ := strings.Cut(made, "?"); madePath == path && onlyPaging(madeQuery) {
+			return a.made[made], true
+		}
+	}
+	return Read{}, false
+}
+
+func onlyPaging(query string) bool {
+	values, err := url.ParseQuery(query)
+	if err != nil {
+		return false
+	}
+	for key := range values {
+		if !slices.Contains(pagingKeys, key) {
+			return false
+		}
+	}
+	return true
+}
+
+// madeBefore names the reads of the catalogue whose path takes no value that the answer made
+// already, so that the reads chosen go to what it has not read.
+func (r *catalogueReader) madeBefore() []string {
+	var names []string
+	for _, operation := range r.catalogue.Operations() {
+		if _, made := r.a.madeAlready(operation.Pattern); made && operation.Method == http.MethodGet && !strings.Contains(operation.Pattern, "{") {
+			names = append(names, operation.Name)
+		}
+	}
+	return names
+}
+
+func (r *catalogueReader) readEach(ctx context.Context, operation goingapi.Operation, calls []goingapi.Call) error {
+	var labels, targets []string
+	for _, call := range calls {
+		target := call.Target(operation)
+		if _, read := r.answers[target]; !read && !r.rendered[target] && !slices.Contains(targets, target) {
+			labels, targets = append(labels, r.label(operation, call.Path)), append(targets, target)
+		}
+	}
+	if len(targets) > 0 {
+		reads, err := r.a.run.GetEach(ctx, labels, targets)
+		if err != nil {
+			return err
+		}
+		for at, read := range reads {
+			r.used++
+			r.keep(labels[at], targets[at], operation, read)
+		}
+	}
+	for _, call := range calls {
+		if err := r.readCall(ctx, operation, call); err != nil {
+			return err
+		}
+	}
+	r.sayEach(operation, calls)
+	return nil
+}
+
+func (r *catalogueReader) sayEach(operation goingapi.Operation, calls []goingapi.Call) {
+	pattern, first, second := strings.Split(operation.Pattern, "/"), strings.Split(calls[0].Path, "/"), strings.Split(calls[1].Path, "/")
+	for at := 1; at < min(len(pattern), len(first), len(second)); at++ {
+		member, placeholder := strings.CutPrefix(pattern[at], "{")
+		if !placeholder || first[at] == second[at] {
+			continue
+		}
+		collection := pattern[at-1]
+		if held := len(r.known[collection][strings.TrimSuffix(member, "}")]); held > len(calls) {
+			r.a.facts = append(r.a.facts, fmt.Sprintf("The question asks about each of the %d %s that Dispatch's reads hold, and Dispatch made the read %q for %d of them. "+
+				"Say so, with both numbers.", held, collection, r.label(operation, ""), len(calls)))
+		}
+		return
+	}
 }
 
 func (a *answer) held() string {
@@ -188,12 +281,23 @@ func (r *catalogueReader) Projects() []string {
 }
 
 // Read makes a read that settles a value of the read chosen, and keeps one read of the bound for
-// that read itself. A read made before in this answer is not made again.
+// that read itself. A read made before in this answer, by the answer or for the catalogue, is not
+// made again.
 func (r *catalogueReader) Read(ctx context.Context, path string, values url.Values) (json.RawMessage, bool, error) {
 	operation, _, held := r.catalogue.Match(http.MethodGet, path, nil)
 	target := path
 	if len(values) != 0 {
 		target += "?" + values.Encode()
+	}
+	if made, read := r.a.madeAlready(target); held && read {
+		if made.Status/100 != 2 {
+			return nil, false, nil
+		}
+		if _, kept := r.answers[target]; !kept {
+			r.hold(operation, made.Body)
+			r.answers[target] = heldAnswer{body: made.Body, status: made.Status}
+		}
+		return made.Body, true, nil
 	}
 	if _, read := r.answers[target]; !held || !read && r.used+1 >= r.bound {
 		return nil, false, nil
@@ -206,7 +310,16 @@ func (r *catalogueReader) Read(ctx context.Context, path string, values url.Valu
 }
 
 func (r *catalogueReader) Decide(ctx context.Context, state json.RawMessage, questions map[string]agentloop.Question) (map[string]agentloop.Decision, error) {
-	return r.a.run.Decide(ctx, state, questions)
+	if r.stopped {
+		return nil, errNoCall
+	}
+	kept := r.a.kept()
+	if r.filling {
+		kept = r.a.keptToFill()
+	}
+	found, err := r.a.decideKeeping(ctx, state, questions, doCatalogue, kept)
+	r.stopped = errors.Is(err, errNoCall)
+	return found, err
 }
 
 // Known gives up to forty of the records the reads so far hold of collection, by member.
@@ -231,16 +344,21 @@ func (r *catalogueReader) get(ctx context.Context, label, target string, operati
 	if err != nil {
 		return nil, 0, err
 	}
+	body, status := r.keep(label, target, operation, read)
+	return body, status, nil
+}
+
+func (r *catalogueReader) keep(label, target string, operation goingapi.Operation, read Read) ([]byte, int) {
 	if why := unreadWhy(read); why != "" {
 		r.a.unread(label, why)
 		r.answers[target] = heldAnswer{}
-		return nil, 0, nil
+		return nil, 0
 	}
 	if read.Status/100 == 2 {
 		r.hold(operation, read.Body)
 	}
 	r.answers[target] = heldAnswer{body: read.Body, status: read.Status}
-	return read.Body, read.Status, nil
+	return read.Body, read.Status
 }
 
 type heldAnswer struct {
@@ -296,8 +414,10 @@ func (r *catalogueReader) readCall(ctx context.Context, operation goingapi.Opera
 func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Operation, call goingapi.Call, label string, reading int) (catalogueRows, error) {
 	var read catalogueRows
 	first := 0
-	if held, err := strconv.Atoi(call.Query["offset"]); err == nil {
-		first = held
+	if sent := call.Query["offset"]; len(sent) == 1 {
+		if held, err := strconv.Atoi(sent[0]); err == nil {
+			first = held
+		}
 	}
 	seen := map[string]bool{}
 	last, rows, spent := "", 0, 0
@@ -309,7 +429,10 @@ func (r *catalogueReader) readRows(ctx context.Context, operation goingapi.Opera
 		}
 		if offset > 0 {
 			paged.Query = maps.Clone(call.Query)
-			paged.Query["offset"] = strconv.Itoa(offset)
+			if paged.Query == nil {
+				paged.Query = map[string]goingapi.QueryValues{}
+			}
+			paged.Query["offset"] = goingapi.QueryValues{strconv.Itoa(offset)}
 			shown = fmt.Sprintf("%s, from row %d", shown, offset+1)
 		}
 		target := paged.Target(operation)

@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 )
 
 // TestASavedRowThatNamesAWriteThisBuildDoesNotKnowIsRefusedWithItsName approves a waiting plan
@@ -24,7 +26,7 @@ func TestASavedRowThatNamesAWriteThisBuildDoesNotKnowIsRefusedWithItsName(t *tes
 	testserver.ScriptDecisions(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}})
 	api.ServerDepsForTest(w.Server).ChangeWriter = apitest.ScriptedTitles(`{"issues":[{"title":"Test the navigation beacon"}]}`)
 	testserver.RunPlanner(t, w.Server)
-	path := w.Ask(t, api.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
+	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "file a beacon test like " + issue + " for " + apitest.CommandWitnessProject, Line: "do"})
 	w.Reaches(t, path, "waiting")
 	plan := w.ReadPlan(t, path)
 	if _, err := api.ServerDepsForTest(w.Server).Store.Pool.Exec(t.Context(), `update going_plan_rows set change = jsonb_set(change::jsonb, '{tool}', to_jsonb($2::text))::json
