@@ -627,7 +627,7 @@ func (w *idleRigTaskWork) execute(issue, attempt string, number uint64, observed
 		row.ScopeEndedAt = &held.scope.At
 	}
 	rows[at] = row
-	return http.StatusOK, "", w.taskChangedLocked(issue, w.attempts[key], map[string]string{"kind": "system", "id": "legion-launch-execution"})
+	return http.StatusOK, "", func() {}
 }
 
 func (w *idleRigTaskWork) serveWorkflow(key string, rw http.ResponseWriter, req *http.Request) {
