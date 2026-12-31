@@ -359,7 +359,7 @@ func TestListIssuesFindsGitHubLinksRegardlessOfCase(t *testing.T) {
 		})
 	}
 
-	links := apitest.ReadTestIssue(t, handler, keys[1]).ExternalLinks
+	links := apitest.ReadIssue(t, handler, keys[1], "alice").ExternalLinks
 	if len(links) != 1 || links[0].URL != mixedCaseURL {
 		t.Fatalf("stored links: got %#v, want %q", links, mixedCaseURL)
 	}

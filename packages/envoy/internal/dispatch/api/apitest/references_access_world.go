@@ -674,7 +674,7 @@ func (s *referencesAccessSeeder) issue(label string, hidden bool, project, title
 		if text != "" {
 			body["spec"] = text
 		}
-		created := s.send("create "+label, http.MethodPost, "/api/v1/issues", body, http.StatusCreated)
+		created := s.send("create "+label, http.MethodPost, "/api/v2/issues", body, http.StatusCreated)
 		key := stringField(s.t, created, "key")
 		s.world.keys[label] = key
 		s.value(key, label)
