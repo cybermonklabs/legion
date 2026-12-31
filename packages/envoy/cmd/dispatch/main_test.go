@@ -754,6 +754,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 			t.Fatalf("load envoy config: %v", err)
 		}
 		serverURL := envoyConfig.Dispatch.ServerURL
+		giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 		verifier, err := brokerTokenVerifier(boot, storetest.Open(t), serverURL)
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
@@ -1598,7 +1599,7 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 	}
 	switch startup := startup.(type) {
 	case *pgproto3.StartupMessage:
-		if startup.Parameters["application_name"] == "dispatch-health" {
+		if strings.HasPrefix(startup.Parameters["application_name"], "dispatch-health") {
 			return postgresDelay
 		}
 		return postgresForward

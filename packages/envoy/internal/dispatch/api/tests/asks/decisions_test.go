@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -496,7 +497,7 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	if fmt.Sprint(questions) != "[Which store? Which name?]" {
 		t.Fatalf("open_questions = %v, want the spec's two asks oldest first", questions)
 	}
-	apitest.RequireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
+	apitest.RequireDisplayTree(t, handler, "/api/v2/issues/"+issue.Key+"/decisions?include=open_questions",
 		"open_questions.0.question", "open_questions.0.question_tree")
 
 	if tag, err := database.Pool.Exec(context.Background(), `update asks set block_id = 'decide_gone' where issue_key = $1 and block_id = 'decide_second'`, issue.Key); err != nil || tag.RowsAffected() != 1 {
@@ -556,9 +557,7 @@ func TestASpecAskWhoseRowDoesNotDecodeIsLeftOutOfTheOpenQuestions(t *testing.T) 
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::ask{#fine}\nWhich store?\n:::\n\n:::ask{#broken}\nWhich name?\n:::\n")
 	waitForOpenQuestions(t, handler, issue.Key, 2)
 	fine, broken := apitest.BlockAskID(t, handler, issue.Key, "fine"), apitest.BlockAskID(t, handler, issue.Key, "broken")
-	if tag, err := database.Pool.Exec(context.Background(), `update asks set author = '"alice"'::jsonb where id = $1::uuid`, broken); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("write an author that is no actor on the row of ask %s: %v", broken, err)
-	}
+	facts.SetAuthor(t, database.Pool, "ask", broken, `"alice"`)
 
 	view := testserver.ReadIssueDecisions(t, handler, issue.Key)
 	ids := []string{}
