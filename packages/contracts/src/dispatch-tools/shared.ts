@@ -1355,7 +1355,7 @@ const NODE_UNDER_ISSUE =
 
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
+  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
 const REASONING_WRITE_RULE =

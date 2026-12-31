@@ -718,20 +718,15 @@ function asOfRefusalWords(
   }
 }
 
-function reviewNoRouteRefusal(
-  baseUrl: string,
-  route: string,
-  version: number
-): DispatchServiceError {
+function reviewNoRouteRefusal(baseUrl: string, route: string): DispatchServiceError {
   const shown = urlForText(baseUrl, DISPATCH_URL_SETTING);
   const health = isCleanUrl(baseUrl) ? `${baseUrl}/healthz` : "/healthz on that server";
   return new DispatchServiceError(
     "NOT_FOUND",
     404,
     `Dispatch at ${shown} answered no route for ${route} each time the review was sent, and an ` +
-      "answer of no route records no review. This build is older than that route. No other review " +
-      "route was asked: the review route an older build serves takes no version, and it " +
-      `would record the review at a version that build chooses, which may not be version ${version}. ` +
+      "answer of no route records no review. This build is older than that route, and no other " +
+      "review route was asked. " +
       `The no-route answer does not name the build; GET ${health} names the commit of the ` +
       "build that answers it, when that build was stamped with one."
   );
@@ -1087,7 +1082,11 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
 }
 
 interface RefusalWording {
-  readonly answered: { readonly code: string; readonly error?: string };
+  readonly answered: {
+    readonly code: string;
+    readonly error?: string;
+    readonly errorStart?: string;
+  };
   readonly printed: { readonly code: string; readonly error?: string };
 }
 
@@ -1098,6 +1097,13 @@ const PLAN_DOCUMENT_REFUSALS: readonly RefusalWording[] = [
 
 const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
   { answered: { code: "REQUEST_TOO_LARGE" }, printed: { code: "CAP_EXCEEDED" } },
+];
+
+const DOCUMENT_COMMENT_REFUSALS: readonly RefusalWording[] = [
+  {
+    answered: { code: "REQUEST_TOO_LARGE", errorStart: "document too large to store" },
+    printed: { code: "CAP_EXCEEDED" },
+  },
 ];
 
 const UPLOAD_REFUSALS: readonly RefusalWording[] = [
@@ -1115,7 +1121,9 @@ function missingIssueRefusal(issue: string, error: string): RefusalWording {
 function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): DispatchRefusal {
   const wording = words.find(
     ({ answered }) =>
-      answered.code === refusal.code && (answered.error ?? refusal.error) === refusal.error
+      answered.code === refusal.code &&
+      (answered.error ?? refusal.error) === refusal.error &&
+      refusal.error.startsWith(answered.errorStart ?? "")
   );
   return { ...refusal, ...wording?.printed };
 }
@@ -1305,6 +1313,11 @@ function bodyInterruption(
     failure: new Error(`${request} lost the body of its ${status} answer (${errorClass(error)})`),
   };
 }
+
+const PROXY_REQUEST_NOT_ALLOWED = "REQUEST_NOT_ALLOWED";
+
+const REVIEW_NOT_IN_APPROVE_RULE =
+  ". The secrets broker's `approve` rule must hold POST /api/v2/artifacts/, and until it does, a new `dispatch review` is refused in the same way.";
 
 const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
@@ -2221,9 +2234,7 @@ export class DispatchClient {
       return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
       throw scrubError(
-        this.#refusalOfNoRoute(error, path, (route) =>
-          reviewNoRouteRefusal(this.#baseUrl, route, version)
-        )
+        this.#refusalOfNoRoute(error, path, (route) => reviewNoRouteRefusal(this.#baseUrl, route))
       );
     }
   }
@@ -2424,7 +2435,8 @@ export class DispatchClient {
       "POST",
       ["api", "v2", "artifacts", id, "comments"],
       WRITE_ROWS.artifactComment,
-      input
+      input,
+      { refusals: DOCUMENT_COMMENT_REFUSALS }
     );
   }
 
@@ -2443,7 +2455,8 @@ export class DispatchClient {
       {
         ...comment,
         suggestion: { replace_with },
-      }
+      },
+      { refusals: DOCUMENT_COMMENT_REFUSALS }
     );
   }
 
@@ -4528,7 +4541,7 @@ export class DispatchClient {
           : `${by} before this attempt left the proxy, after an earlier attempt of the review may have reached Dispatch`
         : event === "proxy-failed"
           ? `${by} before any of it left the proxy, so nothing reached Dispatch. The proxy is the secrets broker's, and a new \`dispatch review\` trades a new grant once the broker answers.`
-          : `${by} before any of it left the proxy, so nothing reached Dispatch, and a new \`dispatch review\` trades a new grant.`;
+          : `${by} before any of it left the proxy, so nothing reached Dispatch${code === PROXY_REQUEST_NOT_ALLOWED ? REVIEW_NOT_IN_APPROVE_RULE : ", and a new `dispatch review` trades a new grant."}`;
     return new DispatchProxyRefusalError(code, status, message);
   }
 

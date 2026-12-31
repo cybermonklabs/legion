@@ -27,7 +27,9 @@ export function storedTextCheckFailed(failed: Extract<StoredTextCheck, { kind: "
   const again =
     failed.error instanceof DispatchAnswerNotKeptError
       ? "Send the upload again, which asks it under a new key."
-      : "Send the upload again once that call is answered.";
+      : dispatchAnswered(failed.error, 401) || dispatchAnswered(failed.error, 403)
+        ? "Dispatch refused this session's credential, so each upload is refused until that credential changes."
+        : "Send the upload again once that call is answered.";
   return new Error(
     `Dispatch could not say how it would store this text, so nothing was uploaded: ${failed.failure}. ${again}`,
     { cause: failed.error }

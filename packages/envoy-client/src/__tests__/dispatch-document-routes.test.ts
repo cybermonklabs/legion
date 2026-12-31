@@ -408,8 +408,22 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       [413, "REQUEST_TOO_LARGE", "document too large"],
       "CAP_EXCEEDED: document too large",
     ],
+    ...Object.entries({
+      "a comment": (dispatch: DispatchClient) =>
+        dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
+      "a suggestion": (dispatch: DispatchClient) =>
+        dispatch.artifactSuggest("runbook-3", { replace_with: "Looks good.", actor }),
+    }).map(
+      ([name, call]) =>
+        [
+          `${name} that its document cannot store`,
+          call,
+          [413, "REQUEST_TOO_LARGE", "document too large to store: 300 KiB of text"],
+          "CAP_EXCEEDED: document too large to store: 300 KiB of text",
+        ] as const
+    ),
     [
-      "a comment, whose codes are the same",
+      "a comment past the bound of a request, whose codes are the same",
       (dispatch) => dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
       [413, "REQUEST_TOO_LARGE", "request body too large"],
       "REQUEST_TOO_LARGE: request body too large",
