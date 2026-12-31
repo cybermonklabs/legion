@@ -278,12 +278,13 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 		}
 	})
 	for _, tc := range []struct {
-		answer string
-		err    error
+		answer  string
+		err     error
+		refused bool
 	}{
-		{"GitHub refused", &mergebot.MergeRefusal{Reason: "Repository rule violations found"}},
-		{"that was never sent", &mergebot.MergeNotSent{Reason: "no route to the proxy"}},
-		{"that GitHub did not act on", &mergebot.MergeNotApplied{Reason: "Bad credentials"}},
+		{"GitHub refused", &mergebot.MergeRefusal{Reason: "Repository rule violations found"}, true},
+		{"that was never sent", &mergebot.MergeNotSent{Reason: "no route to the proxy"}, false},
+		{"that GitHub did not act on", &mergebot.MergeNotApplied{Reason: "Bad credentials"}, false},
 	} {
 		t.Run("the lease moves during a stack call "+tc.answer, func(t *testing.T) {
 			t.Parallel()
@@ -297,9 +298,18 @@ func TestMergeBotJustInTimeCheckLeavesNoSuccessOnceAnotherProcessHoldsTheLease(t
 			}
 			next.b.Now = afterTheLastSend
 			next.landSteps(t, g, 1)
-			if g.check("head-2") != "success" || g.check("head-3") != "failure" || landingFailure(t, r) == "" {
-				t.Fatalf("after the holder's step, head-2, which merged, has merge-bot %q and head-3 has %q, want success and failure; landing failure=%q journal=%v",
+			if g.check("head-2") != "success" || g.check("head-3") != "failure" || (landingFailure(t, r) != "") != tc.refused {
+				t.Fatalf("after the holder's step, head-2, which merged, has merge-bot %q and head-3 has %q, want success and failure; landing failure=%q, want one only after a refusal; journal=%v",
 					g.check("head-2"), g.check("head-3"), landingFailure(t, r), journal(t, r))
+			}
+			if tc.refused {
+				return
+			}
+			moveMergeCallEndsBack(t, r, 16)
+			next.landSteps(t, g, 1)
+			if failure := landingFailure(t, r); !strings.Contains(failure, "merged only in part") || g.check("head-3") != "failure" {
+				t.Fatalf("after the unit's wait, landing failure=%q and head-3 has %q, want the stack merged only in part and failure; merges=%v journal=%v",
+					failure, g.check("head-3"), g.merges(), journal(t, r))
 			}
 		})
 	}
