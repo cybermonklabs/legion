@@ -133,6 +133,8 @@ var AuthTimeOfForTest = AuthTimeOf
 
 func AuthTimeOpenForTest(v *AuthTime) int { return v.open }
 
+func AuthTimeSpentForTest(v *AuthTime) time.Duration { return v.spent }
+
 type AuthorityRuleForTest = AuthorityRuleForAPI
 
 type AuthorityWhereForTest = AuthorityWhereForAPI
@@ -487,6 +489,8 @@ type DeliveryWriteForTest = DeliveryWrite
 var DepsCiEvidenceForTest = Deps.CiEvidence
 
 var DerefForTest = Deref
+
+var DetachedFromForTest = DetachedFrom
 
 var DocumentOwnerForTest = DocumentOwner
 

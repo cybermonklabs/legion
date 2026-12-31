@@ -66,6 +66,8 @@ const DefinitionClaimWaitForTest = definitionClaimWait
 
 const DefaultCredentialCheckForTest = defaultCredentialCheck
 
+const SignInCommitAgeForTest = signInCommitAge
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink
@@ -209,6 +211,8 @@ var OpenAPIDocumentForForTest = openAPIDocumentFor
 
 var PathObjectOfForTest = pathObjectOf
 
+const PendingDefinitionForTest = pendingDefinition
+
 type PendingMessageDeliveryFieldsForTest struct {
 	Resolved ResolvedMention
 }
@@ -319,6 +323,8 @@ var ServerKeptRoleHolderForTest = (*server).keptRoleHolder
 
 var ServerKeyLeaseForTest = (*server).keyLease
 
+var ServerLateBodyAskForTest = (*server).lateBodyAsk
+
 var ServerLookUpRoleHolderReplyForTest = (*server).lookUpRoleHolderReply
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
@@ -361,9 +367,15 @@ var ServerStatusChangeKeyedRouteForTest = (*server).statusChangeKeyedRoute
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
+var ServerTrackWriteCredentialForTest = (*server).trackWriteCredential
+
 var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
+
+var ServerWithWriteCredentialCheckForTest = (*server).withWriteCredentialCheck
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 
