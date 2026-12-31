@@ -276,8 +276,9 @@ func AppendHeldTaskStarts(ctx context.Context, tx pgx.Tx, held []record.PauseHel
 	}
 	for _, start := range starts {
 		held = append(held, record.PauseHeldRow{
-			OutboxRow: record.OutboxRow{ID: start.ID, Kind: record.OutboxKindSupervise, Issue: start.Issue, NextAt: start.Since},
-			Claim: start.Claim, WaitedSeconds: max(0, int64(now.Sub(start.Since).Seconds())),
+			OutboxRow:     record.OutboxRow{ID: start.ID, Kind: record.OutboxKindSupervise, Issue: start.Issue, NextAt: start.Since},
+			Claim:         start.Claim,
+			WaitedSeconds: max(0, int64(now.Sub(start.Since).Seconds())),
 		})
 	}
 	if len(starts) > 0 {

@@ -13,6 +13,15 @@ type pausedTaskStarts struct {
 	rows []store.PauseTaskStart
 }
 
+func (w *workflowRuntime) clearPausedTaskStarts(ctx context.Context, issue string) error {
+	if w.pauses != nil {
+		if id, paused := w.pauses.service.Paused(); paused {
+			return w.bootStore.ReplacePauseTaskStarts(ctx, id, issue, nil, w.clockNow())
+		}
+	}
+	return nil
+}
+
 func (p *pausedTaskStarts) observe(ctx context.Context, w *workflowRuntime, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) error {
 	if p == nil {
 		return nil

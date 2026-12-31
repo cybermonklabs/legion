@@ -208,7 +208,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	snapshot, err := q.client.WorkflowSnapshot(ctx, hint.Issue)
 	if err != nil {
 		if dispatch.Missing(err) {
-			return nil
+			return q.work.clearPausedTaskStarts(ctx, hint.Issue)
 		}
 		return err
 	}
@@ -308,11 +308,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	if snapshot.Project != q.work.dispatchProject {
 		if !outside {
-			return nil
+			return q.work.clearPausedTaskStarts(ctx, hint.Issue)
 		}
 		snapshot = outsideSourceSnapshot(q.work.dispatchProject, snapshot)
 		if snapshot.PlanTask == nil && len(snapshot.Tasks) == 0 {
-			return nil
+			return q.work.clearPausedTaskStarts(ctx, hint.Issue)
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject {

@@ -1,6 +1,12 @@
+-- The pause view's entries are rebuilt from Dispatch during task reconciliation.
+--
+-- begin;
+-- drop table project_pause_task_starts;
+-- delete from schema_version where version = 20261231124051;
+-- commit;
 create table project_pause_task_starts (
     id bigint primary key default nextval(pg_get_serial_sequence('outbox', 'id')::regclass),
-    pause_id bigint not null references project_pauses (id) on delete cascade,
+    pause_id bigint not null,
     issue text not null,
     task text not null,
     attempt text not null,
