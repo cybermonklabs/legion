@@ -384,12 +384,25 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 					answer = at
 				}
 			}
-			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool { _, held := questions["add:DEMO-1:wontfix"]; return held })
+			change := slices.IndexFunc(decisions, func(questions map[string]agentloop.Question) bool {
+				_, held := questions["add:DEMO-1:wontfix"]
+				return held
+			})
 			if tc.replies != (answer >= 0) || tc.plans != (change > 0) {
 				t.Errorf("the answer's first decision is decision %d and the change's %d, want an answer %t and a change %t:\n%s",
 					answer, change, tc.replies, tc.plans, strings.Join(said, "\n"))
 			}
 		})
+	}
+}
+
+func TestARunReadsItsFirstLineOnThePageItsWordsWereTypedOn(t *testing.T) {
+	t.Parallel()
+	w := &Work{a: &Agent{Wire: &fakeWire{}}, run: agentwire.ClaimedRun{ID: "run-page", LeaseToken: "lease-page", Person: "person@example.com",
+		Words: "make highlights cover titles too, not just the body", Page: &agentwire.RunPage{Path: "/issues/DEMO-9/spec", Issue: "DEMO-9", Project: "DEMO"}}}
+	ask, _ := w.lineAsk()
+	if page, _ := ask.State["page"].(string); page != "the page /issues/DEMO-9/spec" {
+		t.Errorf("the run's first line read the page as %q; want the spec of DEMO-9 that the words were typed on, as the line route reads it", page)
 	}
 }
 
