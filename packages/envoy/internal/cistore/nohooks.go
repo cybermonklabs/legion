@@ -12,6 +12,8 @@ func (*storeTestHooks) summaryScheduled(string, uint64, scheduleReason) {}
 
 func (*storeTestHooks) summaryPassEnded() {}
 
+func (*storeTestHooks) recordLimit() int { return maxRecordBytes }
+
 type revisionsTestHooks struct{}
 
 func (*revisionsTestHooks) beforeAttach() {}

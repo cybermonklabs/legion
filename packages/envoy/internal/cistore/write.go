@@ -108,7 +108,7 @@ func (s *Store) write(ctx context.Context, identity State, b *batch) error {
 			return fmt.Errorf("%w: %w: head %s's record already overflowed", contracts.ErrCIRecordBound, bus.ErrTooLarge, key)
 		}
 		checks = len(st.Checks)
-		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation)
+		buf, err := sealRecord(key, &st, rev != 0, beforeHash, generation, s.recordLimit())
 		var bounded boundWrite
 		if errors.Is(err, bus.ErrTooLarge) {
 			if b.fitHeadEvidence {
@@ -173,7 +173,7 @@ func (s *Store) reconnected(ctx context.Context, deadline time.Time, lost error)
 	return bus.Reconnected(waitCtx, lost)
 }
 
-func sealRecord(key string, st *State, existing bool, hash string, generation uint64) ([]byte, error) {
+func sealRecord(key string, st *State, existing bool, hash string, generation uint64, limit int) ([]byte, error) {
 	if existing && st.Hash() != hash {
 		st.SettledHash = ""
 		if st.Generation == generation {
@@ -188,7 +188,7 @@ func sealRecord(key string, st *State, existing bool, hash string, generation ui
 	if err != nil {
 		return nil, err
 	}
-	if err := boundsRefusal(key, len(buf), settlement); err != nil {
+	if err := boundsRefusal(key, len(buf), settlement, limit); err != nil {
 		return nil, err
 	}
 	return buf, nil
@@ -260,7 +260,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 			return nil, nil
 		}
 		bounded.trimmedSuites, bounded.trimmedRuns = trimSuperseded(&st, s.verdictApp)
-		return sealRecord(key, &st, existing, hash, generation)
+		return sealRecord(key, &st, existing, hash, generation, s.recordLimit())
 	}
 	buf, err := fit(true, false)
 	if err == nil {
@@ -304,27 +304,27 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 	bounded.refused = fmt.Errorf("%w: %w", contracts.ErrCIRecordBound, refused)
 	bounded.trimmedSuites, bounded.trimmedRuns = 0, 0
 	if markOverflow {
-		bounded.buf, err = encodeOverflowedRecord(st)
+		bounded.buf, err = encodeOverflowedRecord(st, s.recordLimit())
 	}
 	return bounded, err
 }
 
-func encodeOverflowedRecord(st State) ([]byte, error) {
+func encodeOverflowedRecord(st State, limit int) ([]byte, error) {
 	st.Overflowed = true
 	st.RunsWhole = false
 	buf, err := encodeRecord(&st)
-	if err != nil || len(buf) <= maxRecordBytes {
+	if err != nil || len(buf) <= limit {
 		return buf, err
 	}
 	st.Runs, st.JobAttempts, st.DroppedRuns = nil, nil, nil
 	return encodeRecord(&st)
 }
 
-func boundsRefusal(key string, record, settlement int) error {
+func boundsRefusal(key string, record, settlement, limit int) error {
 	switch {
-	case record > maxRecordBytes:
+	case record > limit:
 		return fmt.Errorf("%w: head %s's record would be %d bytes, past its %d-byte bound",
-			bus.ErrTooLarge, key, record, maxRecordBytes)
+			bus.ErrTooLarge, key, record, limit)
 	case settlement > maxSettlementBytes:
 		return fmt.Errorf("%w: head %s's settlement would be %d bytes, past its %d-byte bound",
 			bus.ErrTooLarge, key, settlement, maxSettlementBytes)
