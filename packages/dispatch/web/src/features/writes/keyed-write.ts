@@ -243,6 +243,15 @@ export function stoppedWriteNote(what: string, made: string, control: StoppedCon
   );
 }
 
+export function doubtAfterReason(
+  what: string,
+  made: string,
+  method: WriteMethod,
+  refusal: Error
+): string {
+  return stoppedWriteNote(what, made, { anew: retryNote(goesUnderKey({ method }), refusal, made) });
+}
+
 function decidedNote(refusal: unknown, what: string, made: string, next: string): string {
   if (!endedWithoutVerdict(refusal)) return next;
   const interrupted = refusal instanceof SendInterruptedError ? { stopped: refusal } : {};

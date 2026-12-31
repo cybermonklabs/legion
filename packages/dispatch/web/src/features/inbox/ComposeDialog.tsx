@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 
-import { goesUnderKey, type WriteMethod } from "../../api/client";
+import type { WriteMethod } from "../../api/client";
 import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
@@ -73,8 +73,8 @@ import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import {
+  doubtAfterReason,
   endedWithoutVerdict,
-  retryNote,
   SendStoppedError,
   stoppedWriteNote,
 } from "../writes/keyed-write";
@@ -140,9 +140,9 @@ function refusalWords(
     return stoppedWriteNote(what, made, { method, stopped: refusal });
   }
   const refused = `${COMPOSER_WORDS.refused.before}${refusal.message}`;
-  if (!endedWithoutVerdict(refusal)) return refused;
-  const anew = retryNote(goesUnderKey({ method }), refusal, made);
-  return `${refused}. ${stoppedWriteNote(what, made, { anew })}`;
+  return endedWithoutVerdict(refusal)
+    ? `${refused}. ${doubtAfterReason(what, made, method, refusal)}`
+    : refused;
 }
 
 type Outcome =
