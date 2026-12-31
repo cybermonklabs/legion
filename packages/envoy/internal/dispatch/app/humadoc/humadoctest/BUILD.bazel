@@ -1,0 +1,26 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "humadoctest",
+    srcs = ["humadoctest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/app/humadoc/humadoctest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
+
+go_test(
+    name = "humadoctest_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["humadoctest_test.go"],
+    embed = [":humadoctest"],
+    deps = [
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "//packages/envoy/internal/dispatch/app/humadoc",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)
