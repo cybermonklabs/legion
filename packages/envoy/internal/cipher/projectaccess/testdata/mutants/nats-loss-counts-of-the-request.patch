@@ -1,0 +1,14 @@
+# nats-loss-counts-of-the-request: a decision that waits for another one's question takes the answer with that one's counts.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestASharedQuestionCarriesItsOwnCounts
+--- a/packages/envoy/internal/cipher/projectaccess/person.go
++++ b/packages/envoy/internal/cipher/projectaccess/person.go
+@@ -165,7 +165,7 @@
+ 	}
+ 	select {
+ 	case <-flight.done:
+-		if flight.err == nil && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
++		if flight.err == nil && !joined && !basis.takes(flight.answer.counts, use.refuses(flight.answer)) {
+ 			basis.decision.Move()
+ 		}
+ 		return flight.answer, flight.err
