@@ -11,14 +11,16 @@ export async function seedDismissedThreads({
   login = "alice",
   olderThan = 0,
   prefix,
+  reuseDeferredPlans = false,
 }: {
   count: number;
   issueKey: string;
   login?: string;
   olderThan?: number;
   prefix: string;
+  reuseDeferredPlans?: boolean;
 }): Promise<void> {
-  await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix });
+  await seedBulkReplyThreads({ count, issueKey, login, olderThan, prefix, reuseDeferredPlans });
   const { dismissed } = await dismissInbox(
     { dismiss_through: new Date().toISOString(), issue: issueKey },
     { login }

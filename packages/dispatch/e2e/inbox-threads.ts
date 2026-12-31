@@ -173,6 +173,7 @@ export async function seedBulkReplyThreads({
   login = "alice",
   olderThan = 0,
   prefix,
+  reuseDeferredPlans = false,
   session = THREAD_SESSION,
 }: {
   count: number;
@@ -180,9 +181,10 @@ export async function seedBulkReplyThreads({
   login?: string;
   olderThan?: number;
   prefix: string;
+  reuseDeferredPlans?: boolean;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
+  const insert = `
     with roots as (
       insert into comments (issue_key, author, body, created_at)
       select '${issueKey}', ${authorLiteral({ id: login, kind: "user" })},
@@ -196,7 +198,12 @@ export async function seedBulkReplyThreads({
            replace(roots.body, ' root ', ' reply '), roots.id,
            roots.created_at + interval '1 minute'
     from roots
-  `);
+  `;
+  if (reuseDeferredPlans) {
+    await sql("begin", insert, "set local plan_cache_mode = force_generic_plan", "commit");
+  } else {
+    await sql(insert);
+  }
 }
 
 export async function seedBulkAgentThreads({

@@ -35,7 +35,12 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const pile = await createIssue({ project: "CORE", title: "Mirror retries" });
-  await seedDismissedThreads({ count: 5_000, issueKey: pile.key, prefix: "Mirror" });
+  await seedDismissedThreads({
+    count: 5_000,
+    issueKey: pile.key,
+    prefix: "Mirror",
+    reuseDeferredPlans: true,
+  });
   expect.soft(await countDismissedThreads("alice"), "alice's dismissed threads").toBe(5_000);
   await expectEmptyInbox("alice");
 
