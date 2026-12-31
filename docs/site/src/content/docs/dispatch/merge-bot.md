@@ -952,7 +952,8 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   the committer date of the squash commit the bot's own merge call made, which GitHub sets when it
   makes that commit, up to a second before the pull request's `merged_at`),
   `refused_kind` (the [HTTP API reference](/legion/dispatch/reference/api/) says
-  what each kind, and an empty one, means), `refused_reason` (the refusal's words),
+  what each kind, and an empty one, means), `refused_reason` (the refusal's words, or a fixed
+  sentence for a reader who does not see one of the layers' pull requests),
   `intended_at` (when the bot wrote the row, before its post), `posted_at`, `confirmed_at`,
   `refused_at` (when the bot first recorded the refusal) and `failure_posted_at` (when it first
   recorded `merge-bot` failure posted on each head that did not merge). A layer's `commit` is empty

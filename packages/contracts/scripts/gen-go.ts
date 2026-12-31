@@ -292,6 +292,7 @@ import {
   renderDispatchFrameSchemaGo,
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
+import { renderEnvoyDispatchEndpointsGo } from "./gen-go-envoy-dispatch-endpoints";
 import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
 import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
@@ -2007,12 +2008,6 @@ const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
 
-// CheckStatesUnsettled is the code of the 503 a test handoff answers, in a Dispatch release whose
-// test handoff waits for its issue's check states, when the check states its issue's results
-// changed are not all published within its wait: nothing is recorded. The keyed layer stores it
-// under the request's key, so it is Dispatch's verdict on the request and no answer to retry
-// under its key. Generated from CHECK_STATES_UNSETTLED in packages/contracts.
-const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 // StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
 // fence. The keyed layer stores no answer for one refused at its commit, so where no part of the
 // write had marked the key, the same key runs it again. Generated from STALE_EPOCH_CODE in
@@ -2487,6 +2482,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/delivery_ready_generated.go"),
     rendered: renderLegionWakeReportGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/dispatch_endpoints_generated.go"),
+    rendered: renderEnvoyDispatchEndpointsGo(),
     language: "go",
   },
   {
