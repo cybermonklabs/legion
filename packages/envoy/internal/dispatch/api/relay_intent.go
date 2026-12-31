@@ -371,6 +371,11 @@ func (s *server) tryIntent(
 		if again {
 			return s.recordIntentRetry(ctx, intent, answer.outcome, fence)
 		}
+		if failure := intentFailure(intent, outcome); failure != "" {
+			if err := s.recordCutoffAnswer(ctx, intent.ID, failure, fence); err != nil {
+				return model.IntentOutcome{}, errors.Join(answer.cutoff, err)
+			}
+		}
 		return model.IntentOutcome{}, answer.cutoff
 	}
 	if answer.handOn {
@@ -724,6 +729,27 @@ func (s *server) clearFirstTry(ctx context.Context, intentID string, written, cl
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (s *server) recordCutoffAnswer(ctx context.Context, intentID, failure string, fence model.Fence) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
+	defer cancel()
+	tx, err := s.Begin(cleanup)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(cleanup) }()
+	if _, err := tx.Exec(cleanup, `
+		update delivery_intents set last_error = $2
+		where id = $1 and state = 'pending' and first_tried_at is not null and attempt_count = 0
+		  and nullif(last_error, '') is null
+	`, intentID, failure); err != nil {
+		return err
+	}
+	if err := fence.Lock(cleanup, tx); err != nil {
+		return err
+	}
+	return tx.Commit(cleanup)
 }
 
 const markCommentListSQL = `
