@@ -535,7 +535,7 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 			returning id, seq, created_at, published_at
 		), newest as (
 			select id, seq, created_at from appended order by seq desc limit 1
-		)`+a.broker.deliverySQL()+ownerMetadata+`
+		)`+(&Broker{}).deliverySQL()+ownerMetadata+`
 		select id, seq, created_at from appended order by seq
 	`, first.IssueKey, first.ArtifactID, first.ProjectKey, types, actors, payloads, notify, reachesNobody).Query(func(rows pgx.Rows) error {
 		index := 0
