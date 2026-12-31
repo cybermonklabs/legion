@@ -175,7 +175,7 @@ func TestIssueCreateRefusesAParentPastTheDepthCap(t *testing.T) {
 func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
+	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "CORE", "name": "Core"}, "alice")
 	top := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Top"}, "alice"))
 	upper := append([]string{top.Key}, createChain(t, handler, "CORE", top.Key, 20)...)
 	moved := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Moved", "force": true}, "alice"))
@@ -192,7 +192,7 @@ func TestIssuePatchRefusesAReparentPastTheDepthCap(t *testing.T) {
 func TestIssueParentRefusalPastTheCapSaysMoreThan32Links(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "LEG", "name": "Legacy"}, "alice")
+	apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": "LEG", "name": "Legacy"}, "alice")
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into issues (key, project_key, number, title, parent_key, created_by, rank)
 		select 'LEG-' || n, 'LEG', n, 'Legacy ' || n, case when n = 1 then null else 'LEG-' || (n - 1) end,

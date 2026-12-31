@@ -60,7 +60,7 @@ func TestAFailedReadARequestGoesOnWithoutLogsItsFieldsAndNotItsText(t *testing.T
 			http.StatusOK, `"default_repository":"` + failedReadRepo + `"`},
 		{"the default branch that the CI checks map is read at", "dispatch: read no default branch for the CI checks map",
 			addArchitectureSource, failGitHub(repositoryRoute, http.StatusServiceUnavailable),
-			http.MethodPost, apitest.SourcePath("LOGR", failedReadRepo) + "/sync", nil,
+			http.MethodPost, apitest.SourceSyncPath("LOGR", failedReadRepo), nil,
 			http.StatusOK, `"last_commit":"` + apitest.ShaArch + `"`},
 		{"the pull requests of a recorded result's commit", "dispatch: GitHub named no pull request for a recorded result's commit",
 			writeVerification, failGitHub(commitPullsRoute, http.StatusInternalServerError),

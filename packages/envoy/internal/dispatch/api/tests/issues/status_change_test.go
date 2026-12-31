@@ -398,7 +398,7 @@ func TestAScopedStatusChangeWritesADescendantOfAnotherProject(t *testing.T) {
 	caller := testserver.NewBrokerCaller(t)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
-		if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
+		if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": project, "name": project}); created.Code != http.StatusCreated {
 			t.Fatalf("create project %s: status=%d body=%s", project, created.Code, created.Body.String())
 		}
 	}
@@ -541,7 +541,7 @@ func (server statusChangeServer) Seed(t *testing.T, title, status, parent string
 
 func (server statusChangeServer) createProject(t *testing.T) {
 	t.Helper()
-	if created := server.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": server.project, "name": server.project}); created.Code != http.StatusCreated {
+	if created := server.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": server.project, "name": server.project}); created.Code != http.StatusCreated {
 		t.Fatalf("create the project %s on %s: status=%d body=%s", server.project, server.name, created.Code, created.Body.String())
 	}
 }
