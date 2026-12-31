@@ -157,8 +157,6 @@ func memberNumbers(members []Member) []int {
 	return numbers
 }
 
-// noResultRuns counts the runs of s with no result up to its push n: that push's run, and each
-// earlier one that made a push for an outside cancel or to run again.
 func noResultRuns(s Staging, n int) int {
 	runs := 1
 	for _, p := range s.Pushes {
@@ -173,9 +171,6 @@ func (b *Bot) endRun(ctx context.Context, s Staging, r GroupResult) (bool, error
 	return b.applyGroupOutcome(ctx, s, r, DecideGroupOutcome(s, r))
 }
 
-// applyGroupOutcome carries out o. Before a run again, and before the third run with no result
-// ends the group, it records the run's works (ObserveCancels): the first works stored for a push
-// are its recovery, and a pod that stored none of its own ends nothing.
 func (b *Bot) applyGroupOutcome(ctx context.Context, s Staging, r GroupResult, o GroupOutcome) (bool, error) {
 	push := r.Push
 	reason := PushRunsAgain

@@ -51,7 +51,6 @@ func TestStagingDropsMembersHeldOrDraftAtTheNextStep(t *testing.T) {
 	}
 }
 
-// causeReadCounted is the rig's GitHub whose read of a run's failed targets fails, and counts.
 type causeReadCounted struct {
 	*stagingReads
 	reads atomic.Int64
@@ -93,10 +92,6 @@ func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
 	}
 }
 
-// holdEveryMemberToTheBuildsEnd holds every member of the build staging in flight while its build
-// runs, then ends the build. Under #17621 (findings 22 and 24) readiness after the push is sent is
-// read at the run's end, so the staging and the watch of its run stay while the build runs; at the
-// build's end no member is left, and the staging ends not_ready.
 func holdEveryMemberToTheBuildsEnd(t *testing.T, r *stagingRig, tester *mergebot.BuildTester, finish func(mergebot.Staging, *mergebot.FailedTargetsFile)) {
 	t.Helper()
 	for _, m := range r.first(t).Members {

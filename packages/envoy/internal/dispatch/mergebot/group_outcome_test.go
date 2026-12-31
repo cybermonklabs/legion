@@ -50,10 +50,6 @@ func TestMergeBotGroupOutcomeDecidesEveryRunEnd(t *testing.T) {
 			t.Fatalf("passed run with #1 not ready at its end: outcome %+v; want a pass with #1 gone, the layer above it with it", o)
 		}
 	})
-	// The third run with no result ends the group, counted from the staging's pushes whichever
-	// works gave no result (s.Cancels counts each work and decides nothing). A retry push counts
-	// no run. A failed run that runs again names the jobs that gave no result beside its cancelled
-	// ones, and one whose failed targets alone name a cancel names CancelledInFailedTargetsWork.
 	t.Run("third_run_with_no_result_ends_the_group", func(t *testing.T) {
 		withRuns := func(runs int) Staging {
 			s := group

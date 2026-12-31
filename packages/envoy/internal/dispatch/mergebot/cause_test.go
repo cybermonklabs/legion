@@ -542,8 +542,6 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 	const line = "a/a.go:3:2: undefined: b"
 	members := []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")}
 	unreached := []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/README.md")}
-	// besideLeaves is who leaves when //b:b_test, which #1 reaches, failed beside: a global file
-	// that #2 changes reaches that test too, so nobody is its only possible cause.
 	reaching := []struct {
 		how          string
 		member       mergebot.MemberChange
@@ -946,8 +944,6 @@ func TestMergeBotRedGroupNamesNoMemberForAnInfrastructureBuildFailure(t *testing
 			t.Fatalf("verdict %s, departures %+v; want the group to merge and no departure; %s", s.Verdict, recoveryLeft(t, r), r.logs.String())
 		}
 	})
-	// #17621 (finding 14): a one-unit group whose file is not complete has no proven cause, so it
-	// ends unknown and runs once more alone on main; it leaves only when that run fails too.
 	t.Run("a one-member staging's build service failure beside a failed test that can read the network", func(t *testing.T) {
 		t.Parallel()
 		data := networked(t, mergebot.FailedTarget{Label: "//z:z_test", Status: "FAILED", Inputs: []string{"z/BUILD.bazel", "z/z.go"}, Defects: []string{"requires-network"}})
