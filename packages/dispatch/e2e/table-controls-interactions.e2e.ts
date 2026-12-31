@@ -1483,7 +1483,7 @@ test("a list whose rows come after it opens in a low window shows the first one 
   await page.setViewportSize({ height: 664, width: 390 });
   await createProject({ key: "CORE", name: "Core" });
   const people = Promise.withResolvers<void>();
-  await page.route(/\/api\/v1\/users(?:\?|$)/u, async (route) => {
+  await page.route(/\/api\/v2\/users(?:\?|$)/u, async (route) => {
     await people.promise;
     await route.continue();
   });
