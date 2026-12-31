@@ -11,7 +11,7 @@ import (
 )
 
 func forwardedRequest(peer string, forwarded []string) *http.Request {
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 	request.RemoteAddr = peer
 	for _, line := range forwarded {
 		request.Header.Add("X-Forwarded-For", line)

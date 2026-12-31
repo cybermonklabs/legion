@@ -167,17 +167,17 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 			return lines
 		}
 
-		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "new-token")
+		authenticate("/api/v2/me", "198.51.100.9, 203.0.113.7", "agent/1", "new-token")
 		lineCount(0, "the first value")
 
-		authenticate("/api/v1/whoami", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v2/me", "198.51.100.9, 203.0.113.7", "agent/1", "old-token")
 		line := lineCount(1, "the second value")[0]
 		for key, want := range map[string]any{
 			"level":      "WARN",
 			"entry":      float64(2),
 			"address":    "203.0.113.7",
 			"user_agent": "agent/1",
-			"path":       "/api/v1/whoami",
+			"path":       "/api/v2/me",
 		} {
 			if line[key] != want {
 				t.Errorf("log line %s = %v, want %v (line %v)", key, line[key], want, line)
@@ -198,15 +198,15 @@ func TestAPreviousTokenIsLoggedOncePerCallerEveryTenMinutes(t *testing.T) {
 		}
 
 		synctest.Sleep(callerLogWindow - time.Second)
-		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v2/me", "203.0.113.7", "agent/1", "old-token")
 		lineCount(4, "the same caller a second short of ten minutes")
 		synctest.Sleep(time.Second)
-		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "old-token")
+		authenticate("/api/v2/me", "203.0.113.7", "agent/1", "old-token")
 		lineCount(5, "the same caller ten minutes on")
-		authenticate("/api/v1/whoami", "203.0.113.7", "agent/1", "new-token")
+		authenticate("/api/v2/me", "203.0.113.7", "agent/1", "new-token")
 		lineCount(5, "the first value ten minutes on")
 
-		resolved := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		resolved := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 		resolved.RemoteAddr = "192.0.2.4:51000"
 		resolved.Header.Set("X-Forwarded-For", "198.51.100.9, 203.0.113.20, 203.0.113.7")
 		resolved.Header.Set("User-Agent", "agent/1")
@@ -251,11 +251,11 @@ func TestThePreviousTokenLogIsBounded(t *testing.T) {
 	}
 
 	for caller := len(tokens.callers.logged); caller < callerLogBound; caller++ {
-		authenticate(fmt.Sprintf("agent/%d", caller), "/api/v1/whoami")
+		authenticate(fmt.Sprintf("agent/%d", caller), "/api/v2/me")
 	}
 	before := len(logged())
-	authenticate("one-past-the-bound", "/api/v1/whoami")
-	authenticate("one-past-the-bound", "/api/v1/whoami")
+	authenticate("one-past-the-bound", "/api/v2/me")
+	authenticate("one-past-the-bound", "/api/v2/me")
 	if remembered, lines := len(tokens.callers.logged), len(logged())-before; remembered != callerLogBound || lines != 2 {
 		t.Errorf("past the bound: %d callers remembered and %d lines for two requests of one caller, want %d and 2", remembered, lines, callerLogBound)
 	}
@@ -296,7 +296,7 @@ func TestARememberedCallerHoldsOnlyItsClippedFields(t *testing.T) {
 	}
 	before := heap()
 	for caller := range callers {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 		request.Header.Set("User-Agent", fmt.Sprintf("agent/%d ", caller)+strings.Repeat("u", headerBytes))
 		request.Header.Set("X-Forwarded-For", strings.Repeat("9", headerBytes)+fmt.Sprintf(", 203.0.113.%d", caller))
 		if !MatchesSharedAgentToken(request, "old-token", tokens) {
@@ -317,7 +317,7 @@ func TestARememberedCallerIsRefreshedWhileTheLogIsFull(t *testing.T) {
 		tokens := sharedTokens(t, "new-token old-token")
 		authenticate := func(userAgent string) {
 			t.Helper()
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 			request.Header.Set("X-Forwarded-For", "203.0.113.7")
 			request.Header.Set("User-Agent", userAgent)
 			if !MatchesSharedAgentToken(request, "old-token", tokens) {

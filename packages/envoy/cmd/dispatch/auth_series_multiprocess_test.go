@@ -161,7 +161,7 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 	header := startDispatchProcessWith(t, databaseURLOf(t, storetest.Open(t)), dispatchOptions{Binary: binary, EarlierBuild: binary != ""})
 	signIn.waitHealthy(t)
 	header.waitHealthy(t)
-	const whoami = "/api/v1/whoami"
+	const whoami = "/api/v2/me"
 
 	t.Run("on the dev sign-in server", func(t *testing.T) {
 		var person http.Header

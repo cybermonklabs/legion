@@ -722,7 +722,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		elsewhere = "https://dispatch.elsewhere.example"
 		served    = "https://b.example.test"
 		former    = "https://old.example.test"
-		route     = "/api/v1/whoami"
+		route     = "/api/v2/me"
 		token     = "a-session-token-the-broker-issued"
 	)
 	broker := ciphertokentest.NewStubBroker(t)

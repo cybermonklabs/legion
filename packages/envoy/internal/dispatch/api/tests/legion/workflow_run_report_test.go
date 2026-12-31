@@ -1014,7 +1014,7 @@ func TestReportDowngradeSealsOnlyTheExactAbsentLaunch(t *testing.T) {
 	rig.Broker.Says("downgrade-worker", token)
 	rig.Broker.Says("downgrade-other-daemon", testserver.LiveDaemonTokenOf(worker.Jkt, "OTHER"))
 	apitest.WantStatus(t, "authenticate the other project's daemon",
-		rig.Serve(worker.Presenting(t, http.MethodGet, "/api/v1/whoami", "downgrade-other-daemon", nil)), http.StatusOK)
+		rig.Serve(worker.Presenting(t, http.MethodGet, "/api/v2/me", "downgrade-other-daemon", nil)), http.StatusOK)
 	prefix := "/api/v2/issues/" + issue
 	run, neighborRun := uuid.NewString(), uuid.NewString()
 	runPath := prefix + "/runs/" + run

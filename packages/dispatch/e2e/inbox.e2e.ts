@@ -416,7 +416,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     await closeAssigneeFilter(page);
     const hiddenCard = await askCard(page, hiddenAsk.id);
     await expect(hiddenCard.getByText("Fresh hidden reply.")).toBeVisible();
-    await page.evaluate(() => fetch("/api/v1/auth/whoami").then(({ status }) => status));
+    await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
     await expect(hiddenCard.getByText("Fresh hidden reply.")).toBeVisible();
     expect(hiddenAskReads).toBe(0);
   } finally {

@@ -250,7 +250,7 @@ func TestAnUploadIsHeldToTheSessionTheCredentialProved(t *testing.T) {
 	if strings.Contains(refusal.Error, token) {
 		t.Fatalf("the refusal repeats the token: %q", refusal.Error)
 	}
-	who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)))
+	who := apitest.DecodeBody[apitest.WhoamiAnswer](t, rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)))
 	if who.Session == nil || *who.Session != apitest.BrokerTestSession {
 		t.Fatalf("whoami session = %q, want %s, the session the refusal sends the caller to read", core.DerefForTest(who.Session), apitest.BrokerTestSession)
 	}

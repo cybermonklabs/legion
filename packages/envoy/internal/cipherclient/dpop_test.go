@@ -20,7 +20,7 @@ func TestAProofNamesItsTargetURIWithNoUserInfo(t *testing.T) {
 		_, _ = io.WriteString(w, "{}")
 	})
 	const password = "hunter2"
-	target, err := url.Parse(server + "/api/v1/whoami?limit=5")
+	target, err := url.Parse(server + "/api/v2/me?limit=5")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestAProofNamesItsTargetURIWithNoUserInfo(t *testing.T) {
 		t.Fatalf("the request carried the DPoP header %q, want a proof: %v", proofs[0], err)
 	}
 	htu, _ := claims["htu"].(string)
-	if want := server + "/api/v1/whoami"; htu != want {
+	if want := server + "/api/v2/me"; htu != want {
 		t.Errorf("the proof names the URL %q, want the target URI %s with no user info", htu, want)
 	}
 }

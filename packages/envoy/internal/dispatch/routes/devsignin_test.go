@@ -303,7 +303,7 @@ func TestDevSignInRouterRefusesAnotherHost(t *testing.T) {
 		return response
 	}
 	bearerWhoami := func(host string) *httptest.ResponseRecorder {
-		request := devSignInRequest(t, devSignInOrigin+"/api/v1/whoami")
+		request := devSignInRequest(t, devSignInOrigin+"/api/v2/me")
 		request.Host = host
 		request.Header.Set("Authorization", "Bearer e2e-token")
 		response := httptest.NewRecorder()

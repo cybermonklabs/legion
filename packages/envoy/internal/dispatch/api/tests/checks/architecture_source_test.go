@@ -768,7 +768,7 @@ func TestASharedImportIsStoredAfterItsFirstCallerSignsOut(t *testing.T) {
 		t.Fatalf("sign the first caller out: %v", err)
 	}
 	fakeClock.Advance(apitest.RevokedWithin)
-	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v1/whoami", nil)); next.Code != http.StatusUnauthorized {
+	if next := apitest.ServedBy(handler, asPerson(http.MethodGet, "/api/v2/me", nil)); next.Code != http.StatusUnauthorized {
 		t.Fatalf("the signed-out caller's next request: status=%d body=%s, want 401", next.Code, next.Body)
 	}
 	close(release)

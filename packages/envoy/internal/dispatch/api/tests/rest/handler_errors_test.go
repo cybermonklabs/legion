@@ -271,12 +271,12 @@ func TestAFaultHoldingADocumentsTextIsLoggedByItsTypesSiteAndRoute(t *testing.T)
 	for _, sent := range []struct {
 		method, pattern, key, forward string
 	}{
-		{http.MethodGet, "/api/v1/whoami", "", "handler error"},
+		{http.MethodGet, "/api/v2/me", "", "handler error"},
 		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-1", "handler error"},
-		{http.MethodGet, "/api/v1/whoami", "", "text refusal"},
-		{http.MethodGet, "/api/v1/whoami", "", "broker lookup"},
-		{http.MethodGet, "/api/v1/whoami", "", "query decoder"},
-		{http.MethodGet, "/api/v1/whoami", "", "status change"},
+		{http.MethodGet, "/api/v2/me", "", "text refusal"},
+		{http.MethodGet, "/api/v2/me", "", "broker lookup"},
+		{http.MethodGet, "/api/v2/me", "", "query decoder"},
+		{http.MethodGet, "/api/v2/me", "", "status change"},
 		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-round-trip", "round trip"},
 		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-status-key", "status key"},
 		{http.MethodPost, "/api/v1/issues/{key}/comments", "fault-keyed", "keyed"},

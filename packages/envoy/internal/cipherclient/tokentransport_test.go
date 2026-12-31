@@ -45,10 +45,10 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 
-	if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
+	if status, body := presentTo(t, caller, server+"/api/v2/me"); status != http.StatusUnauthorized || body != refusal {
 		t.Fatalf("the first request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
 	}
-	if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusOK || body != `{"kind":"agent"}` {
+	if status, body := presentTo(t, caller, server+"/api/v2/me"); status != http.StatusOK || body != `{"kind":"agent"}` {
 		t.Fatalf("the second request was answered %d %q, want 200", status, body)
 	}
 	mu.Lock()
@@ -84,7 +84,7 @@ func TestARefusalWithAnotherCodeKeepsTheToken(t *testing.T) {
 	caller := &http.Client{Transport: NewTokenTransport(client, ownTransport(t))}
 
 	for range 2 {
-		if status, body := presentTo(t, caller, server+"/api/v1/whoami"); status != http.StatusUnauthorized || body != refusal {
+		if status, body := presentTo(t, caller, server+"/api/v2/me"); status != http.StatusUnauthorized || body != refusal {
 			t.Fatalf("the request was answered %d %q, want the server's 401 %q as it wrote it", status, body, refusal)
 		}
 	}
@@ -107,7 +107,7 @@ func TestAFailedTradeSendsNothing(t *testing.T) {
 	server := newRawServer(t, func(http.ResponseWriter, *http.Request) { sent.Add(1) })
 	caller := &http.Client{Transport: NewTokenTransport(refusalClient(t, broker), ownTransport(t))}
 
-	response, err := caller.Get(server + "/api/v1/whoami")
+	response, err := caller.Get(server + "/api/v2/me")
 	if err == nil {
 		response.Body.Close()
 	}
@@ -156,7 +156,7 @@ func TestATokenTransportPresentsTheLiveTokenWhileARenewalHangs(t *testing.T) {
 	ctx := testwait.Context(t)
 	const requests = 3
 	for range requests {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/api/v1/whoami", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, server+"/api/v2/me", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -245,7 +245,7 @@ func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T)
 	}
 	read := func(ctx context.Context) <-chan answer {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/api/v1/whoami", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://dispatch.example/api/v2/me", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -363,7 +363,7 @@ func TestACanceledInvalidationSurvivesARetryableHeldTradeFailure(t *testing.T) {
 	}))
 	parent, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
-	request, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v1/whoami", nil)
+	request, err := http.NewRequestWithContext(parent, http.MethodGet, "https://dispatch.example/api/v2/me", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 	}
 	caller := &http.Client{Transport: NewTokenTransport(client, nil)}
 
-	target := server + "/api/v1/whoami"
+	target := server + "/api/v2/me"
 	if status, body := presentTo(t, caller, target); status != http.StatusOK || body != `{"kind":"agent"}` {
 		t.Fatalf("the request was answered %d %q, want the server's 200", status, body)
 	}

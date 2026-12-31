@@ -36,7 +36,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				}
 				handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
 				if response := whoamiAs(handler, "agent-token", ""); response.Code != http.StatusUnauthorized {
-					t.Errorf("GET /api/v1/whoami with agent-token, the shared token's value when it was set, answered %d %s, want 401", response.Code, response.Body.String())
+					t.Errorf("GET /api/v2/me with agent-token, the shared token's value when it was set, answered %d %s, want 401", response.Code, response.Body.String())
 				}
 			})
 		}
@@ -53,10 +53,10 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		t.Run("one value", func(t *testing.T) {
 			handler := routerFor(t, resolveWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " table-token "}), routes.AppContextOptions{Store: storetest.Open(t)})
 			if response := whoamiAs(handler, "table-token", ""); !answersSharedToken(response) {
-				t.Errorf("DISPATCH_AGENT_TOKEN=' table-token ': GET /api/v1/whoami with table-token answered %d %s, want 200 naming the shared token (an agent with no owner)", response.Code, response.Body.String())
+				t.Errorf("DISPATCH_AGENT_TOKEN=' table-token ': GET /api/v2/me with table-token answered %d %s, want 200 naming the shared token (an agent with no person)", response.Code, response.Body.String())
 			}
 			if response := whoamiAs(handler, "other-token", ""); response.Code != http.StatusUnauthorized {
-				t.Errorf("DISPATCH_AGENT_TOKEN=' table-token ': GET /api/v1/whoami with other-token answered %d %s, want 401", response.Code, response.Body.String())
+				t.Errorf("DISPATCH_AGENT_TOKEN=' table-token ': GET /api/v2/me with other-token answered %d %s, want 401", response.Code, response.Body.String())
 			}
 		})
 		t.Run("several values", sharedAgentTokenListReachesTheAPI)

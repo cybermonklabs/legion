@@ -295,7 +295,7 @@ func (rig CapabilityRig) TracedAsk(t *testing.T, class apitest.CredentialClass, 
 
 func (rig CapabilityRig) recordFirstUse(t *testing.T, class apitest.CredentialClass) {
 	t.Helper()
-	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v1/whoami", nil))
+	rig.Check.Serve(class.Request(t, http.MethodGet, "/api/v2/me", nil))
 }
 
 func (rig CapabilityRig) TracedSend(t *testing.T, class apitest.CredentialClass, body map[string]any) (*httptest.ResponseRecorder, []apitest.RequestTraceStatement) {

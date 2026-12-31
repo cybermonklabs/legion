@@ -476,7 +476,7 @@ func (s *e2eServer) servedSignIn(t *testing.T) ([]e2eObservation, *http.Cookie) 
 
 func e2eProof(t *testing.T, caller *ciphertokentest.Caller, origin, token string) http.Header {
 	t.Helper()
-	return signedProof(t, caller, http.MethodGet, origin+"/api/v1/whoami", token)
+	return signedProof(t, caller, http.MethodGet, origin+"/api/v2/me", token)
 }
 
 func runtimeSource(t *testing.T) string {
@@ -519,26 +519,26 @@ func (s *e2eServer) servedProofs(t *testing.T) []e2eObservation {
 	t.Helper()
 	agent := s.rig.agent
 	atServed := e2eProof(t, agent, e2eServed, e2eBrokerToken)
-	first := e2eSummary(s.send(t, s.caller, http.MethodGet, e2eServed+"/api/v1/whoami", atServed, ""))
-	again := e2eSummary(s.send(t, s.caller, http.MethodGet, e2eServed+"/api/v1/whoami", atServed, ""))
-	cluster := e2eSummary(s.direct(t, http.MethodGet, "/api/v1/whoami", e2eClusterHost, e2eProof(t, agent, e2eServed, e2eBrokerToken), ""))
-	other := e2eSummary(s.send(t, s.caller, http.MethodGet, e2eServed+"/api/v1/whoami", e2eProof(t, agent, e2eOther, e2eBrokerToken), ""))
+	first := e2eSummary(s.send(t, s.caller, http.MethodGet, e2eServed+"/api/v2/me", atServed, ""))
+	again := e2eSummary(s.send(t, s.caller, http.MethodGet, e2eServed+"/api/v2/me", atServed, ""))
+	cluster := e2eSummary(s.direct(t, http.MethodGet, "/api/v2/me", e2eClusterHost, e2eProof(t, agent, e2eServed, e2eBrokerToken), ""))
+	other := e2eSummary(s.send(t, s.caller, http.MethodGet, e2eServed+"/api/v2/me", e2eProof(t, agent, e2eOther, e2eBrokerToken), ""))
 	return []e2eObservation{
-		{"(4) a broker-token request to Host b.example.test with a proof whose htu is " + e2eServed + "/api/v1/whoami", first, e2eWhoamiAnswered},
+		{"(4) a broker-token request to Host b.example.test with a proof whose htu is " + e2eServed + "/api/v2/me", first, e2eWhoamiAnswered},
 		{"(4) the same proof again", again, e2eProofRefused},
-		{"(4) a request to Host " + e2eClusterHost + " with a proof whose htu is " + e2eServed + "/api/v1/whoami", cluster, e2eWhoamiAnswered},
-		{"(4) a request to Host b.example.test with a proof whose htu is " + e2eOther + "/api/v1/whoami", other, e2eProofRefused},
+		{"(4) a request to Host " + e2eClusterHost + " with a proof whose htu is " + e2eServed + "/api/v2/me", cluster, e2eWhoamiAnswered},
+		{"(4) a request to Host b.example.test with a proof whose htu is " + e2eOther + "/api/v2/me", other, e2eProofRefused},
 	}
 }
 
 func (s *e2eServer) listedProofs(t *testing.T) []e2eObservation {
 	t.Helper()
 	agent := s.rig.agent
-	listed := e2eSummary(s.direct(t, http.MethodGet, "/api/v1/whoami", e2eClusterHost, e2eProof(t, agent, e2eClusterOrigin, e2eBrokerToken), ""))
-	served := e2eSummary(s.direct(t, http.MethodGet, "/api/v1/whoami", e2eClusterHost, e2eProof(t, agent, e2eServed, e2eBrokerToken), ""))
+	listed := e2eSummary(s.direct(t, http.MethodGet, "/api/v2/me", e2eClusterHost, e2eProof(t, agent, e2eClusterOrigin, e2eBrokerToken), ""))
+	served := e2eSummary(s.direct(t, http.MethodGet, "/api/v2/me", e2eClusterHost, e2eProof(t, agent, e2eServed, e2eBrokerToken), ""))
 	return []e2eObservation{
-		{"(4b) a request to Host " + e2eClusterHost + " with a proof whose htu is " + e2eClusterOrigin + "/api/v1/whoami", listed, e2eWhoamiAnswered},
-		{"(4b) a request to Host " + e2eClusterHost + " with a proof whose htu is " + e2eServed + "/api/v1/whoami", served, e2eWhoamiAnswered},
+		{"(4b) a request to Host " + e2eClusterHost + " with a proof whose htu is " + e2eClusterOrigin + "/api/v2/me", listed, e2eWhoamiAnswered},
+		{"(4b) a request to Host " + e2eClusterHost + " with a proof whose htu is " + e2eServed + "/api/v2/me", served, e2eWhoamiAnswered},
 	}
 }
 
@@ -1048,8 +1048,8 @@ func TestServedAddressesLive(t *testing.T) {
 		requireCited(t, "the comment's references", server.citedFrom(t, "dispatch://"+server.issues[owner]+"/comment/"+comment.ID, keys, wanted))
 
 		requireObservations(t, []e2eObservation{
-			{"a broker-token request to Host old.example.test with a proof whose htu is at " + e2eFormer, e2eSummary(server.send(t, server.caller, http.MethodGet, e2eFormer+"/api/v1/whoami", e2eProof(t, rig.agent, e2eFormer, e2eBrokerToken), "")), e2eProofRefused},
-			{"a broker-token request to Host b.example.test with a proof whose htu is at " + e2eFormer, e2eSummary(server.send(t, server.caller, http.MethodGet, e2eServed+"/api/v1/whoami", e2eProof(t, rig.agent, e2eFormer, e2eBrokerToken), "")), e2eProofRefused},
+			{"a broker-token request to Host old.example.test with a proof whose htu is at " + e2eFormer, e2eSummary(server.send(t, server.caller, http.MethodGet, e2eFormer+"/api/v2/me", e2eProof(t, rig.agent, e2eFormer, e2eBrokerToken), "")), e2eProofRefused},
+			{"a broker-token request to Host b.example.test with a proof whose htu is at " + e2eFormer, e2eSummary(server.send(t, server.caller, http.MethodGet, e2eServed+"/api/v2/me", e2eProof(t, rig.agent, e2eFormer, e2eBrokerToken), "")), e2eProofRefused},
 		})
 		requireSession(t)
 		requireObservations(t, []e2eObservation{
@@ -1149,9 +1149,9 @@ func TestServedAddressesLive(t *testing.T) {
 		steps, _ := listless.servedSignIn(t)
 		observed = append(observed, steps...)
 		observed = append(observed, listless.servedProofs(t)...)
-		canonical := listless.send(t, listless.caller, http.MethodGet, e2eCanonical+"/api/v1/whoami", e2eProof(t, rig.agent, e2eCanonical, e2eBrokerToken), "")
+		canonical := listless.send(t, listless.caller, http.MethodGet, e2eCanonical+"/api/v2/me", e2eProof(t, rig.agent, e2eCanonical, e2eBrokerToken), "")
 		observed = append(observed, e2eObservation{
-			request: "(4) a broker-token request to Host a.example.test with a proof whose htu is " + e2eCanonical + "/api/v1/whoami",
+			request: "(4) a broker-token request to Host a.example.test with a proof whose htu is " + e2eCanonical + "/api/v2/me",
 			answer:  e2eSummary(canonical),
 		})
 		wants := []string{
@@ -1242,7 +1242,7 @@ func TestTrustedProxyLive(t *testing.T) {
 		for sent < 200 && !limited {
 			header := e2eProof(t, seven, e2eServed, fmt.Sprintf("served-addresses-e2e-never-issued-%d", sent))
 			header.Set("User-Agent", sevenAgent)
-			answer := server.send(t, server.caller, http.MethodGet, e2eServed+"/api/v1/whoami", header, "")
+			answer := server.send(t, server.caller, http.MethodGet, e2eServed+"/api/v2/me", header, "")
 			sent++
 			switch summary := e2eSummary(answer); summary {
 			case "429 BROKER_TOKEN_RATE_LIMITED":
@@ -1259,7 +1259,7 @@ func TestTrustedProxyLive(t *testing.T) {
 		}
 		header := e2eProof(t, eight, e2eServed, e2eProxiedToken)
 		header.Set("User-Agent", eightAgent)
-		answer := server.send(t, rig.client(t, server.frontDoor, e2eCallerEight, nil), http.MethodGet, e2eServed+"/api/v1/whoami", header, "")
+		answer := server.send(t, rig.client(t, server.frontDoor, e2eCallerEight, nil), http.MethodGet, e2eServed+"/api/v2/me", header, "")
 		t.Logf("at once, a valid token no request had presented, from %s: %s", e2eCallerEight, e2eSummary(answer))
 		if e2eSummary(answer) != e2eWhoamiAnswered {
 			t.Errorf("the valid token from %s answered %s, want 200 from a bucket of its own", e2eCallerEight, answer)
@@ -1288,7 +1288,7 @@ func TestTrustedProxyLive(t *testing.T) {
 				t.Logf("from 127.0.0.1 with X-Forwarded-For: 198.51.100.66: %s; its line's address %s", e2eSummary(answer), headerLine["address"])
 
 				previousAgent := "served-addresses-e2e c-l-proxy (3) previous token, " + name
-				answer = other.direct(t, http.MethodGet, "/api/v1/whoami", "", http.Header{
+				answer = other.direct(t, http.MethodGet, "/api/v2/me", "", http.Header{
 					"Authorization": {"Bearer " + e2ePreviousToken}, "X-Forwarded-For": {"198.51.100.8, 198.51.100.66"}, "User-Agent": {previousAgent},
 				}, "")
 				previousLine := other.requestLineOf(t, previousAgent)
@@ -1322,7 +1322,7 @@ func TestTrustedProxyLive(t *testing.T) {
 		} {
 			userAgent := "served-addresses-e2e c-l-proxy (4) " + row.name
 			for attempt := range ciphertoken.DefaultAddressLimit.Burst + 1 {
-				answer := server.direct(t, http.MethodGet, "/api/v1/whoami", "b.example.test", http.Header{
+				answer := server.direct(t, http.MethodGet, "/api/v2/me", "b.example.test", http.Header{
 					"X-Forwarded-For": row.forwarded, "Authorization": {fmt.Sprintf("DPoP served-addresses-e2e-refused-%d", attempt)}, "User-Agent": {userAgent},
 				}, "")
 				if summary := e2eSummary(answer); summary != "400 FORWARDED_FOR_INVALID" {
@@ -1339,7 +1339,7 @@ func TestTrustedProxyLive(t *testing.T) {
 		if got := rig.broker.Count() - asked; got != 0 {
 			t.Errorf("the refused requests asked the broker %d times, want none", got)
 		}
-		answer := server.direct(t, http.MethodGet, "/api/v1/whoami", "b.example.test", http.Header{
+		answer := server.direct(t, http.MethodGet, "/api/v2/me", "b.example.test", http.Header{
 			"X-Forwarded-For": {"198.51.100.8, " + e2eForwardRule}, "Authorization": {"DPoP served-addresses-e2e-keyed-on-198.51.100.8"},
 		}, "")
 		t.Logf("then a token keyed on 198.51.100.8 (X-Forwarded-For: 198.51.100.8, %s from 127.0.0.1): %s", e2eForwardRule, e2eSummary(answer))

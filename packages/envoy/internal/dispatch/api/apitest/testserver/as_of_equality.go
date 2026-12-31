@@ -489,7 +489,7 @@ func (r *AsOfRig) Callers(t *testing.T) []apitest.AsOfReader {
 	callers := make([]apitest.AsOfReader, 0, len(answers))
 	for _, said := range answers {
 		r.Broker.Says(said.caller.Token, said.answer)
-		actor, _, err := api.ServerBrokerTokenActorForTest(r.Served, r.key.Presenting(t, http.MethodGet, "/api/v1/whoami", said.caller.Token, nil))
+		actor, _, err := api.ServerBrokerTokenActorForTest(r.Served, r.key.Presenting(t, http.MethodGet, "/api/v2/me", said.caller.Token, nil))
 		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != said.readOnly ||
 			actor.Credential.Holds(model.ScopePerson) != said.caller.Person || core.DerefForTest(actor.Owner) != said.caller.Login || !actor.Credential.Cut.IsZero() {
 			t.Fatalf("%s: Dispatch's actor is %+v (%v), want a credential read-only %t, holding person %t, naming the person %q, with no cut",

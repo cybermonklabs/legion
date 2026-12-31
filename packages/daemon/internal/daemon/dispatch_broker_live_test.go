@@ -150,7 +150,7 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
-	r.call(http.MethodGet, "/api/v1/whoami", true, nil, http.StatusOK, nil)
+	r.call(http.MethodGet, "/api/v2/me", true, nil, http.StatusOK, nil)
 	seed(r)
 	t.Logf("broker %s; Dispatch %s (DISPATCH_SERVER_URL %s), reached through the proxy %s, which DISPATCH_PROOF_ORIGINS names, and %s, which it does not; issues %s and %s of %s",
 		r.broker.URL, r.dispatch.base, rigServerURL, r.url, r.outside, r.pIssue, r.pDaemon, rigP)

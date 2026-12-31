@@ -298,7 +298,7 @@ test.describe("issue page", () => {
       await hold.click();
       await expect(hold).toBeFocused();
       await page.keyboard.press("2");
-      await page.evaluate(() => fetch("/api/v1/auth/whoami").then(({ status }) => status));
+      await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
       expect(patched).toBe(0);
       await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
 
@@ -320,7 +320,7 @@ test.describe("issue page", () => {
       await hold.click();
       await expect(hold).toBeFocused();
       await page.keyboard.press("Shift+P");
-      await page.evaluate(() => fetch("/api/v1/auth/whoami").then(({ status }) => status));
+      await page.evaluate(() => fetch("/auth/whoami").then(({ status }) => status));
       expect(pinned).toBe(0);
       await expect(page.getByRole("button", { name: "Pin issue" })).toBeVisible();
 

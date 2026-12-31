@@ -278,7 +278,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 		keys, err := core.TestHookFanoutHeldKeysForTest(served.Hooks.Fanout, ctx)
 		return err == nil && len(keys) == 1
 	})
-	if ok := apitest.DispatchRequest(t, peerHTTP, http.MethodGet, "/api/v1/whoami", nil, "alice"); ok.Code != http.StatusOK {
+	if ok := apitest.DispatchRequest(t, peerHTTP, http.MethodGet, "/api/v2/me", nil, "alice"); ok.Code != http.StatusOK {
 		t.Fatalf("the peer stopped serving HTTP with its listener: %d %s", ok.Code, ok.Body)
 	}
 	expectTimeout := func() {
@@ -302,7 +302,7 @@ func TestForgetFailsWhenARegisteredPeerLosesItsListener(t *testing.T) {
 		}
 	})
 	expectTimeout()
-	if ok := apitest.DispatchRequest(t, peerHTTP, http.MethodGet, "/api/v1/whoami", nil, "alice"); ok.Code != http.StatusOK {
+	if ok := apitest.DispatchRequest(t, peerHTTP, http.MethodGet, "/api/v2/me", nil, "alice"); ok.Code != http.StatusOK {
 		t.Fatalf("the peer stopped serving HTTP after its registration was pruned: %d %s", ok.Code, ok.Body)
 	}
 	var registered bool

@@ -619,9 +619,9 @@ func TestADispatchStartedWhileNATSIsDownServesAndItsOutboxSendsOnceConfirmed(t *
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	api := httptest.NewRecorder()
 	dispatchHandler(router, metrics.New(), database, nil, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{outbox: path}, nil, nil, "", nil, nil, issuers{}, nil).
-		ServeHTTP(api, signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v1/whoami", nil), "alice@example.com"))
+		ServeHTTP(api, signedIn(t, httptest.NewRequest(http.MethodGet, "http://dispatch.test/api/v2/me", nil), "alice@example.com"))
 	if api.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/whoami while NATS is down = %d %s, want 200", api.Code, api.Body.String())
+		t.Fatalf("GET /api/v2/me while NATS is down = %d %s, want 200", api.Code, api.Body.String())
 	}
 	runOutboxOn(t, path, shared, database, broker, 200)
 	written := laneEvents("T-1", "down", 10)

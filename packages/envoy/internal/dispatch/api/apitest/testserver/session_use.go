@@ -46,7 +46,7 @@ func SeedSessionProjects(t *testing.T, database *store.Store, keys ...string) {
 
 func PresentWhoami(t *testing.T, rig *BrokerTokenRig, caller *BrokerCaller, token string) {
 	t.Helper()
-	if response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); response.Code != http.StatusOK {
+	if response := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)); response.Code != http.StatusOK {
 		t.Fatalf("whoami under %s: status=%d body=%s", token, response.Code, response.Body.String())
 	}
 }

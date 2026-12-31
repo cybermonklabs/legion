@@ -28,7 +28,6 @@ var listsRoutes = []struct {
 }{
 	{"/api/v1/issues/{key}/comments", 184.0, nil, true},
 	{"/api/v1/issues/{key}/events", 44.5, nil, true},
-	{"/api/v1/whoami", 33.3, []requestReader{identityAgent, identityToken}, false},
 	{"/api/v1/agents", 12.6, nil, false},
 	{"/auth/whoami", 10.4, []requestReader{identityPerson}, false},
 	{"/api/v1/events/log", 2.0, nil, true},
@@ -41,7 +40,7 @@ var listsRoutes = []struct {
 	{"/api/v2/artifacts/{id}/comments", 1.0, nil, true},
 	{"/api/v2/issues/{key}/events", 1.0, nil, true},
 	{"/api/v2/events", 1.0, nil, true},
-	{"/api/v2/me", 1.0, []requestReader{identityPerson, identityAgent, identityToken}, false},
+	{"/api/v2/me", 34.3, []requestReader{identityPerson, identityAgent, identityToken}, false},
 }
 
 func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
@@ -118,7 +117,7 @@ func TestTheListsMixNamesEveryRouteOfThisIssueAtItsRate(t *testing.T) {
 
 func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 	t.Parallel()
-	mix := mustMix(t, "1 cli token GET /api/v1/whoami\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
+	mix := mustMix(t, "1 cli token GET /api/v2/projects\n1 browser person GET /api/v1/me/state\n1 pod agent GET /api/v2/me\n")
 	tokens := personTokens{}
 	for n := range routePeople {
 		tokens[routePerson(n)] = "dsp_token_of_" + routePerson(n)
@@ -156,13 +155,13 @@ func TestATokenRouteSendsItsPersonsToken(t *testing.T) {
 			_ = a.call(context.Background(), "GET", rt.render(seedIssue{}, "", nil, ""), cfg.requestIdentity(rt, rng), nil)
 		}
 	}
-	for _, target := range []string{"/api/v1/whoami", "/api/v1/me/state", "/api/v2/me"} {
+	for _, target := range []string{"/api/v2/projects", "/api/v1/me/state", "/api/v2/me"} {
 		if len(got[target]) != 50 {
 			t.Fatalf("GET %s was sent %d requests, want the 50 of the loop: the checks below read what arrived", target, len(got[target]))
 		}
 	}
 	people := map[string]bool{}
-	for _, h := range got["/api/v1/whoami"] {
+	for _, h := range got["/api/v2/projects"] {
 		bearer, person, _ := strings.Cut(h, "|")
 		login, ok := strings.CutPrefix(bearer, "Bearer dsp_token_of_")
 		if !ok || person != "" || read[login] == "" {

@@ -51,7 +51,7 @@ func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {
 		request          func(*testing.T) *http.Request
 		route, kind, key string
 	}{
-		{"an API route", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v1/whoami"), "/api/v1/whoami", "person", person},
+		{"an API route", nil, asPerson(http.MethodGet, "http://dispatch.test/api/v2/me"), "/api/v2/me", "person", person},
 		{"the document socket's upgrade", nil, anonymous(http.MethodGet, "http://dispatch.test/ws/doc/room-1"), "/ws/doc/{room}", "address", "192.0.2.1"},
 		{"the live socket", nil, asPerson(http.MethodGet, "http://dispatch.test/ws/live"), accesslog.LiveSocketRoute, "person", person},
 		{"/auth/start", nil, anonymous(http.MethodGet, "http://dispatch.test/auth/start"), "/auth/start", "address", "192.0.2.1"},

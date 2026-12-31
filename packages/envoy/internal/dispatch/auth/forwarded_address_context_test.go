@@ -49,7 +49,7 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 	}{
 		{"the access log's address", func(t *testing.T) any {
 			before := len(logtest.JSONLines(t, logged.String()))
-			accesslog.HandlerFunc("/api/v1/whoami", func(http.ResponseWriter, *http.Request) {}, nil)(httptest.NewRecorder(), resolved(t, "/api/v1/whoami"))
+			accesslog.HandlerFunc("/api/v2/me", func(http.ResponseWriter, *http.Request) {}, nil)(httptest.NewRecorder(), resolved(t, "/api/v2/me"))
 			return loggedAddress(t, before, "message", accesslog.Message)
 		}},
 		{"the previous-token line's address", func(t *testing.T) any {
@@ -58,13 +58,13 @@ func TestEveryConsumerOfTheClientAddressReadsTheResolvedOne(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := len(logtest.JSONLines(t, logged.String()))
-			if !auth.MatchesSharedAgentToken(resolved(t, "/api/v1/whoami"), "old-token", tokens) {
+			if !auth.MatchesSharedAgentToken(resolved(t, "/api/v2/me"), "old-token", tokens) {
 				t.Fatal("the previous shared token was refused")
 			}
 			return loggedAddress(t, before, "msg", "dispatch: request authenticated with a previous shared agent token")
 		}},
 		{"the broker token limit's key", func(t *testing.T) any {
-			return auth.ForwardedAddress(resolved(t, "/api/v1/whoami"))
+			return auth.ForwardedAddress(resolved(t, "/api/v2/me"))
 		}},
 	} {
 		t.Run(consumer.name, func(t *testing.T) {

@@ -421,7 +421,7 @@ func (w *DriveWorld) Precheck(t *testing.T) {
 	}
 
 	untied := w.BrokerSend("a read-only token of a session no request has tied", w.untiedReadOnly)
-	tie := send(untied, "the pre-check's first read of a session", "/api/v1/whoami")
+	tie := send(untied, "the pre-check's first read of a session", "/api/v2/me")
 	if tied, _ := count(tie, apitest.StatementOf(`\binsert\s+into\s+session_owners\b`)); tied != 1 {
 		t.Fatalf("the pre-check's first read of a session made %d inserts into session_owners, want its tie: %v", tied, apitest.WritesIn(tie))
 	}

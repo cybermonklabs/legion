@@ -122,7 +122,7 @@ func TestDelegationPolicyInventory(t *testing.T) {
 		rig.Broker.Says(ordinary, answer)
 		for _, route := range apptest.ReadOnlyTable() {
 			name := route.Method + " " + route.Pattern
-			if name != "GET /api/v1/whoami" && name != "POST /api/v1/issues/{key}/comments" {
+			if name != "GET /api/v2/me" && name != "POST /api/v1/issues/{key}/comments" {
 				continue
 			}
 			ran := 0

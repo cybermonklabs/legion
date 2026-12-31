@@ -436,9 +436,9 @@ func TestTheLineNamesTheHostAsWritten(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+			request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 			request.Host = row.host
-			Handler("/api/v1/whoami", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
+			Handler("/api/v2/me", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), nil).
 				ServeHTTP(httptest.NewRecorder(), request)
 			got := line(t, logged)
 			carries(t, got, `host=`+row.want)

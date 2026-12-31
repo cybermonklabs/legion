@@ -148,7 +148,7 @@ func (f *issueCreateLive) scopeTurn(t *testing.T, token claim.Token, step issueC
 
 func (f *issueCreateLive) scopeCredential(t *testing.T, token claim.Token, project, scope string) {
 	t.Helper()
-	launch, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v1/whoami"})
+	launch, result := f.scopeTurn(t, token, issueCreateStep{id: "scope-whoami", command: "dispatch api --path /api/v2/me"})
 	caller, err := issueCreateWhoami(result.Output, launch.Session)
 	if err != nil || exitOf(result) != 0 || caller.Project != project || !slices.Equal(caller.Scopes, strings.Fields(scope)) {
 		t.Fatalf("%s credential: session %q, project %q, scopes %v (%v); want session %q, project %q and scopes %q",

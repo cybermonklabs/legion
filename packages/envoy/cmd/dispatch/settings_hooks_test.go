@@ -1013,7 +1013,7 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 	t.Run("the introspection", func(t *testing.T) {
 		asked := broker.Count()
 		_, err := verifierFor(t, clock.DeadlineAt(time.Now().Add(-time.Minute), true)).
-			Verify(testwait.Context(t), caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token))
+			Verify(testwait.Context(t), caller.Signed(t, http.MethodGet, origin+"/api/v2/me", token))
 		if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || !errors.Is(err, context.DeadlineExceeded) || broker.Count() != asked {
 			t.Errorf("a check under a give-up already past: err = %v, %d introspections; want the introspection ended at its give-up before it asked", err, broker.Count()-asked)
 		}
@@ -1021,7 +1021,7 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 	t.Run("the proof's spend", func(t *testing.T) {
 		const hold = 2500 * time.Millisecond
 		verifier := verifierFor(t, clock.DeadlineAt(testwait.GiveUpAt(t)))
-		signed := caller.Signed(t, http.MethodGet, origin+"/api/v1/whoami", token)
+		signed := caller.Signed(t, http.MethodGet, origin+"/api/v2/me", token)
 		ctx := testwait.Context(t)
 		holder, err := database.Pool.Begin(t.Context())
 		if err != nil {

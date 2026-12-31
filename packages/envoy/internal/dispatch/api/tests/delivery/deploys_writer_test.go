@@ -25,7 +25,7 @@ func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
 	token := apitest.DecodeBody[struct {
 		Token string `json:"token"`
 	}](t, minted).Token
-	before := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+	before := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+token, ""))
 	written := rig.Serve(apitest.BrokerRequest(t, http.MethodPost, "/api/v2/deploys", apitest.DeployBody("worker", apitest.AfterMergeC1), "Bearer "+token, ""))
 	if written.Code != http.StatusCreated {
 		t.Fatalf("the unbound personal token records a deploy: %d %s", written.Code, written.Body)
@@ -45,7 +45,7 @@ func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
 	if writer.Act.TokenID == "" || writer.Act.TokenName != "unbound-deployer" || len(writer.Act.Scopes) != 0 {
 		t.Fatalf("the personal token's audit provenance = %+v", writer.Act)
 	}
-	after := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+	after := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+token, ""))
 	if before.Code != http.StatusOK || after.Code != before.Code || !reflect.DeepEqual(apitest.DecodeBody[map[string]any](t, before), apitest.DecodeBody[map[string]any](t, after)) {
 		t.Fatalf("the same token's identity and scopes changed: before %d %s, after %d %s", before.Code, before.Body, after.Code, after.Body)
 	}

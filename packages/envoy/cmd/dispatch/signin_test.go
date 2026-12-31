@@ -316,13 +316,13 @@ func TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie(t *testi
 
 	ageConfirmation(t, people, "alice@example.com")
 	pool.FailToken(http.StatusServiceUnavailable, "")
-	for _, path := range []string{"/auth/whoami", "/api/v1/whoami"} {
+	for _, path := range []string{"/auth/whoami", "/api/v2/me"} {
 		if response := ask(path); response.Code != http.StatusServiceUnavailable || errorCode(response) != "SIGNIN_UNAVAILABLE" {
 			t.Errorf("GET %s past the hour while the token endpoint answers 503: %d %s, want 503 SIGNIN_UNAVAILABLE", path, response.Code, response.Body.String())
 		}
 	}
 	pool.FailToken(0, "")
-	for _, path := range []string{"/auth/whoami", "/api/v1/whoami"} {
+	for _, path := range []string{"/auth/whoami", "/api/v2/me"} {
 		if response := ask(path); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "alice@example.com") {
 			t.Errorf("GET %s with the same cookie once the issuer answers: %d %s, want 200 naming alice@example.com", path, response.Code, response.Body.String())
 		}

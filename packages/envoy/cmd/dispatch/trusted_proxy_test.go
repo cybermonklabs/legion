@@ -61,7 +61,7 @@ func TestAConfiguredPeerIsReadSecondFromTheRight(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			before := len(logtest.JSONLines(t, rig.logged.String()))
 			if response := through("Bearer agent-token", row.forwarded); !answersSharedToken(response) {
-				t.Fatalf("GET /api/v1/whoami with the shared token through the proxy (X-Forwarded-For %q) answered %d %s, want 200 naming it", row.forwarded, response.Code, response.Body.String())
+				t.Fatalf("GET /api/v2/me with the shared token through the proxy (X-Forwarded-For %q) answered %d %s, want 200 naming it", row.forwarded, response.Code, response.Body.String())
 			}
 			lines := rig.requestLines(t, before)
 			if len(lines) != 1 || lines[0]["address"] != row.want {
@@ -135,7 +135,7 @@ func trustedProxyRouter(t *testing.T, env map[string]string) *trustedProxyRig {
 }
 
 func (rig *trustedProxyRig) through(authorization string, forwarded ...string) *httptest.ResponseRecorder {
-	request := httptest.NewRequest(http.MethodGet, brokerOrigin+"/api/v1/whoami", nil)
+	request := httptest.NewRequest(http.MethodGet, brokerOrigin+"/api/v2/me", nil)
 	request.RemoteAddr = trustedProxyPeer
 	for _, line := range forwarded {
 		request.Header.Add("X-Forwarded-For", line)

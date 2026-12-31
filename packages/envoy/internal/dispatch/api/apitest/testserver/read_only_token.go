@@ -88,7 +88,7 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 			t.Fatalf("mint %s: status=%d body=%s", set.Name, minted.Code, minted.Body.String())
 		}
 		token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
-		actor, _, err := api.ServerOptionalActorForTest(rig.Served, apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+token, ""))
+		actor, _, err := api.ServerOptionalActorForTest(rig.Served, apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+token, ""))
 		if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly || !credential.Cut.IsZero() ||
 			slices.Contains(credential.Scopes, model.ScopeRead) ||
 			credential.Holds(model.ScopePerson) != slices.Contains(set.Scopes, model.ScopePerson) {

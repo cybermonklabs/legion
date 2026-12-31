@@ -49,12 +49,12 @@ func (f *issueCreateLive) runProduction(t *testing.T, arm issueCreateArm, contro
 	ctx := testwait.Context(t)
 	project := r.cfg.Project
 	standin.script(architect, "architect", "", []issueCreateStep{
-		{id: "icp-architect-whoami", command: "dispatch api --path /api/v1/whoami"},
+		{id: "icp-architect-whoami", command: "dispatch api --path /api/v2/me"},
 		{id: "icp-architect-create", command: "dispatch issue --project " + project + " --title '" + issueCreateProbeTitle + "' --force"},
 		{id: "icp-architect-list", command: "dispatch issues --project " + project + " --all"},
 	})
 	standin.script(controller, "controller", architect, []issueCreateStep{
-		{id: "icp-controller-whoami", command: "dispatch api --path /api/v1/whoami"},
+		{id: "icp-controller-whoami", command: "dispatch api --path /api/v2/me"},
 		{id: "icp-controller-create", command: "dispatch issue --project " + project + " --title '" + issueCreateControllerTitle + "' --force"},
 	})
 	awaitScript := func(what string, scripted claim.Token, bound time.Duration) {
@@ -249,7 +249,7 @@ func readIssueCreateResults(t *testing.T, r *rig, s *issueCreateStandin, front *
 		}
 		got.Checks = append(got.Checks, issueCreateVerdict{Name: who.name,
 			Pass: err == nil && slices.Equal(caller.Scopes, who.want) && caller.Project == r.cfg.Project,
-			Detail: fmt.Sprintf("dispatch api --path /api/v1/whoami answers session %q, project %q and scopes %q (%v); want %q, %q and %q",
+			Detail: fmt.Sprintf("dispatch api --path /api/v2/me answers session %q, project %q and scopes %q (%v); want %q, %q and %q",
 				caller.Session, caller.Project, caller.Scopes, err, who.session, r.cfg.Project, who.want)})
 	}
 	return got

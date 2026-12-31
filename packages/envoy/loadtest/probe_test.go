@@ -26,7 +26,7 @@ type probeStandIn struct {
 func (s *probeStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if r.URL.Path == "/api/v1/whoami" {
+	if r.URL.Path == "/api/v2/me" {
 		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && bearer != "shared" && !s.knows(bearer) {
 			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
 			return

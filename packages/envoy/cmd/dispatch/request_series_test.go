@@ -76,7 +76,7 @@ func TestTheRequestSeriesIsOnMetrics(t *testing.T) {
 	database := storetest.Open(t)
 	router := routerFor(t, resolveWith(t, nil), routes.AppContextOptions{Store: database})
 	const person = "alice@example.com"
-	const route = "/api/v1/whoami"
+	const route = "/api/v2/me"
 	serve := func(t *testing.T) *httptest.Server {
 		t.Helper()
 		registry := metrics.New()
@@ -160,7 +160,7 @@ func TestAStepOnProcessTimesItsRequestsUnderTheirMethods(t *testing.T) {
 	releaseResult(t, env, 0, "", "migrate")
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p)
-	const route = "/api/v1/whoami"
+	const route = "/api/v2/me"
 	p.call(t, http.MethodGet, route, "", http.StatusOK)
 	want := accesslog.RequestDurationMetric + `_count{method="GET",route="` + route + `",code="2xx"} 1`
 	testwait.Until(t, "the scrape to hold the GET of "+route, func() (string, bool) {

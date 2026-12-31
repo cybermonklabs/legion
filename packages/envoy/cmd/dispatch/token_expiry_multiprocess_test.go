@@ -55,7 +55,7 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		t.Errorf("the mint answered expires_at %s, want the %s it named", soon.ExpiresAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
 	}
 	bearer := http.Header{"Authorization": {"Bearer " + soon.Token}}
-	if before := process.send(t, http.MethodGet, "/api/v1/whoami", "", bearer); before.status != http.StatusOK {
+	if before := process.send(t, http.MethodGet, "/api/v2/me", "", bearer); before.status != http.StatusOK {
 		t.Fatalf("whoami before the token's expiry: %s, want 200", before)
 	}
 	conn, response, err := gws.DefaultDialer.Dial("ws://127.0.0.1:"+strconv.Itoa(process.port)+"/ws/live", bearer)
@@ -125,7 +125,7 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 		return "the database's clock reads " + now.Format(time.RFC3339Nano), now.After(expiry)
 	})
 	passed := time.Now()
-	after := process.send(t, http.MethodGet, "/api/v1/whoami", "", bearer)
+	after := process.send(t, http.MethodGet, "/api/v2/me", "", bearer)
 	var refusal struct {
 		Error string `json:"error"`
 	}

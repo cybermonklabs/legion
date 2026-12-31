@@ -280,7 +280,7 @@ func TestATokenThatRevokesItselfBehindALockIsRevoked(t *testing.T) {
 	pair := testserver.NewCheckPair(t, 0)
 	pair.CreateSpec(t)
 	id, secret := pair.Mint(t, map[string]any{"name": "revokes itself", "scopes": []string{model.ScopePerson, model.ScopeApprove}})
-	if warm := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, apitest.WithBearer(secret)); warm.Code != http.StatusOK {
+	if warm := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, apitest.WithBearer(secret)); warm.Code != http.StatusOK {
 		t.Fatalf("use the token before its row is held: %d %s", warm.Code, warm.Body)
 	}
 	holdToken := func(t *testing.T, pair *testserver.CheckPair) func() {
@@ -291,7 +291,7 @@ func TestATokenThatRevokesItselfBehindALockIsRevoked(t *testing.T) {
 	if revoked := apitest.CountRows(t, pair.Database, `select count(*) from agent_tokens where id = $1 and revoked_at is not null`, id); late.Code != http.StatusNoContent || revoked != 1 {
 		t.Errorf("the token's own revoke was answered %d %s and %d tokens are revoked, want 204 and one", late.Code, late.Body, revoked)
 	}
-	if next := pair.B.Serve(t, http.MethodGet, "/api/v1/whoami", nil, apitest.WithBearer(secret)); next.Code != http.StatusUnauthorized {
+	if next := pair.B.Serve(t, http.MethodGet, "/api/v2/me", nil, apitest.WithBearer(secret)); next.Code != http.StatusUnauthorized {
 		t.Errorf("the revoked token's next request was answered %d %s, want 401", next.Code, next.Body)
 	}
 }
@@ -380,7 +380,7 @@ func TestAWriteWhoseBrokerTokenEndsWhileItWaitsForALockStoresNothing(t *testing.
 				return request
 			}
 			if row.admitted > 0 {
-				if warm := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); warm.Code != http.StatusOK {
+				if warm := rig.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)); warm.Code != http.StatusOK {
 					t.Fatalf("let the verifier keep the broker's answer: %d %s", warm.Code, warm.Body)
 				}
 				row.end(t, rig, line)

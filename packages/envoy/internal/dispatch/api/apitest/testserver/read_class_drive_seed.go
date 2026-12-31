@@ -165,7 +165,7 @@ func (w *DriveWorld) MintTokensUntil(t *testing.T, expiry time.Time) apitest.Dri
 		{&w.PersonalWriter, []string{model.ScopePerson}, false},
 	} {
 		minted := apitest.MintPersonalToken(t, w.Rig.Handler, apitest.DrivePerson, fmt.Sprintf("the drive's %v token", token.scopes), token.scopes)
-		actor, _, err := api.ServerOptionalActorForTest(w.Rig.Served, apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, "Bearer "+minted.Token, ""))
+		actor, _, err := api.ServerOptionalActorForTest(w.Rig.Served, apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, "Bearer "+minted.Token, ""))
 		if credential := actor.Credential; err != nil || credential == nil || credential.ReadOnly != token.readOnly ||
 			!credential.Holds(model.ScopePerson) || actor.Owner == nil || *actor.Owner != apitest.DrivePerson {
 			t.Fatalf("P's personal token holding %v: Dispatch's credential is %+v (%v), want one of %s holding person, read-only %v",
@@ -206,7 +206,7 @@ func (w *DriveWorld) checkMachineTokens(t *testing.T) {
 		name     string
 		readOnly bool
 	}{{w.ReadOnly, true}, {w.Writer, false}} {
-		actor, _, err := api.ServerBrokerTokenActorForTest(w.Rig.Served, w.Caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token.name, nil))
+		actor, _, err := api.ServerBrokerTokenActorForTest(w.Rig.Served, w.Caller.Presenting(t, http.MethodGet, "/api/v2/me", token.name, nil))
 		if err != nil || actor.Credential == nil || actor.Credential.ReadOnly != token.readOnly ||
 			actor.Owner == nil || *actor.Owner != apitest.DrivePerson || actor.ID != apitest.DriveSession {
 			t.Fatalf("%s: Dispatch's actor is %+v (%v), want session %s of %s, read-only %v", token.name, actor, err, apitest.DriveSession, apitest.DrivePerson, token.readOnly)
@@ -590,7 +590,7 @@ func (g *DriveGitHub) ServeDriveResults(issues map[string]string) {
 
 func (w *DriveWorld) SeedWrites(t *testing.T) {
 	t.Helper()
-	writerActor, _, err := api.ServerBrokerTokenActorForTest(w.Rig.Served, w.Caller.Presenting(t, http.MethodGet, "/api/v1/whoami", w.Writer, nil))
+	writerActor, _, err := api.ServerBrokerTokenActorForTest(w.Rig.Served, w.Caller.Presenting(t, http.MethodGet, "/api/v2/me", w.Writer, nil))
 	if err != nil {
 		t.Fatalf("resolve the writer's actor: %v", err)
 	}

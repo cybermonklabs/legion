@@ -663,7 +663,7 @@ func TestEachPrioritiesReadIsObservedOnceAtItsBoundary(t *testing.T) {
 	})
 	t.Run("a request whose handler noted no form is not observed", func(t *testing.T) {
 		rig := newObservedRig()
-		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil), "/api/v1/whoami", func(w http.ResponseWriter, _ *http.Request) {
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/api/v2/me", nil), "/api/v2/me", func(w http.ResponseWriter, _ *http.Request) {
 			rig.clock.Advance(time.Millisecond)
 			_, _ = w.Write([]byte("{}"))
 		})

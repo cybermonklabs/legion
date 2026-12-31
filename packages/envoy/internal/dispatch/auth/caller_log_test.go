@@ -13,7 +13,7 @@ func TestACallerLogAtItsBoundRemembersNoNewCaller(t *testing.T) {
 	start := time.Date(2026, time.January, 2, 3, 4, 5, 0, time.UTC)
 	due := func(userAgent string, now time.Time) (bool, bool) {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+		request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 		request.Header.Set("X-Forwarded-For", "203.0.113.7")
 		request.Header.Set("User-Agent", userAgent)
 		_, _, due, remembered := log.Due(request, now)

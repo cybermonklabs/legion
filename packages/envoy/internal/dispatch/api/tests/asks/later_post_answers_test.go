@@ -320,7 +320,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		}
 	}
 	apitest.WantStatus(t, "the session's broker token proves it for its person",
-		rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v1/whoami", apitest.ScopedToken, nil)), http.StatusOK)
+		rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v2/me", apitest.ScopedToken, nil)), http.StatusOK)
 	for _, who := range []struct {
 		name, kind, key, loggedCaller string
 		caller                        caller

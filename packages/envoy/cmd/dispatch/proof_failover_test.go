@@ -42,7 +42,7 @@ const failoverPort = "5432"
 
 const failoverLockFile = ".s.PGSQL." + failoverPort + ".lock"
 
-const failoverRoute = "/api/v1/whoami"
+const failoverRoute = "/api/v2/me"
 
 const failoverWindow = ciphertoken.ProofLifespan + ciphertoken.ProofClockSkew
 

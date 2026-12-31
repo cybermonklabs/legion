@@ -181,9 +181,9 @@ func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Hea
 		answer httpAnswer
 	}
 	got := testwait.Until(t, "B to refuse the revoked credential", func() (refusal, bool) {
-		answer, err := revokeSend(process, http.MethodGet, "/api/v1/whoami", "", header())
+		answer, err := revokeSend(process, http.MethodGet, "/api/v2/me", "", header())
 		if err != nil {
-			t.Fatalf("GET /api/v1/whoami on B: %v", err)
+			t.Fatalf("GET /api/v2/me on B: %v", err)
 		}
 		return refusal{at: time.Now(), answer: answer}, answer.status == http.StatusUnauthorized
 	})
@@ -426,7 +426,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row.bound = row.hold + time.Second
 		row.began = time.Now()
 		row.revoked = revokeAtTheBroker(t, rig, token)
-		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
+		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v2/me") })
 		await(t, row)
 		check(t, row, true)
 		if row.code != "BROKER_TOKEN_NOT_ACTIVE" {
