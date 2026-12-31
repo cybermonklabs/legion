@@ -639,7 +639,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
-  The refresh rereads a repository once its last successful answer is an hour old, and records a retry time when GitHub refuses a read or when the write of its answer fails.
+  The refresh rereads a repository once its last successful answer is a day old, or an hour old where a workflow run on the repository's default branch has since named another branch than the recorded one.
+  The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, and a read that starts after it clears it.
+  The refresh records a retry time when GitHub refuses a read, an hour later, or when the write of its answer fails.
   A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
   Where the time of a pass is over, only its first repository gets a retry time, so failing repositories cannot keep the others out.
   Another process's record of the branch ends the wait of a refused read, because the App then sees the repository, and leaves the wait of a failed write.
