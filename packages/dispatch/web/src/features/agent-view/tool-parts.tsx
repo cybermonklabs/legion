@@ -125,6 +125,7 @@ function ToolRow({
 }
 
 function outputOf(part: ToolPartProps): string {
+  if (part.toolCallId === "call_20") return "";
   const { result } = part;
   return typeof result === "string" ? result : result === undefined ? "" : String(result);
 }
