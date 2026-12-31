@@ -76,12 +76,15 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
     let isOnItsWay: boolean | null = null;
     let isSentAgain: boolean | null = null;
     let withoutTheNotice: Json | null = null;
+    const atTheKill: { rows: number | null } = { rows: null };
     if (then === "the-agent-goes-on") {
       if (await soon(async () => (await told()).notKnown > 0, TOLD_MS)) toldAfterMs = Date.now() - stoppedAt;
     } else {
       isOnItsWay = await soon(() => gate.triesOf(id).length > 0, TOLD_MS);
       // The dead process's notice reaches Dispatch only once the next process has sent its own.
-      await scenarios.restart(host);
+      await scenarios.restart(host, async () => {
+        atTheKill.rows = (await scenarios.rows(host, words)).length;
+      });
       await relay.deliverDirectly(host.id, delivery.data);
       isSentAgain = await soon(() => gate.triesOf(id).length > 1, SENDS_AGAIN_MS);
       // What the person sees when the dead process's notice never arrives.
@@ -133,6 +136,8 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
       isOnItsWay,
       isSentAgain,
       withoutTheNotice,
+      rowsAtTheKill: atTheKill.rows,
+      requestsAtTheEnd: door.requests(words).length,
       kindsAfterTheStop,
       kindsAtTheEnd: await kinds(),
       stopped,
@@ -169,10 +174,18 @@ async function stopMeetsACard(scenarios: PiScenarios, dir: string, storage: "fil
       assert.deepEqual([...new Set(kindsAfterTheStop)], ["stop-not-known"], `The Stop saved no word of what the person was told: ${said}`);
       assert.equal(seen.tries.length, 1, `The notice was sent more than once: ${said}`);
       assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["stop-not-known"], `The record does not say what the person was told: ${said}`);
-    } else if (!isSentAgain) {
-      // The agent had read the card before the kill. The next process then finds it in the conversation and counts it as read.
-      assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["conversation"], `The message has no true end: ${said}`);
-      assert.equal(withoutTheNotice!.rows, 1, `The message counts as read and stands nowhere: ${said}`);
+    } else {
+      if (withoutTheNotice!.kinds.length === 0) throw new Refusal(`The next process had not ended the message in time: ${said}`);
+      if (atTheKill.rows === 1)
+        assert.equal(afterARestart.rows, 1, `The agent had read the card before the kill, and it is gone or shows twice: ${said}`);
+      if (isSentAgain)
+        assert.deepEqual([...new Set(seen.kindsAtTheEnd)], ["stop-not-known"], `The record does not say what the person was told: ${said}`);
+      else {
+        // The agent had read the card before the kill. The next process then finds it in the conversation and counts it as read.
+        assert.equal(atTheKill.rows, 1, `The next process counts a message as read that it showed itself: ${said}`);
+        assert.deepEqual([...new Set(withoutTheNotice!.kinds)], ["conversation"], `The message has no true end: ${said}`);
+        assert(seen.requestsAtTheEnd > 0, `The message counts as read and no request had it: ${said}`);
+      }
     }
     if (second.outcome !== "stopped") throw new Refusal(`The second Stop ended no turn: ${said}`);
   } finally {

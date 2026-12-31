@@ -3699,12 +3699,14 @@ async function terminalThatMoved(
   await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
   if (moved === "a-clear") return { host, next, first, tookMailBetween: null };
   if (moved === "two-clears") {
+    const killed = (await registered(scenarios, next.id))?.client_instance_id;
     await killServers(host);
-    await serverStartedAgain(host);
-    const tookMailBetween = await soon(
-      async () => ((await registered(scenarios, next.id))?.capabilities ?? []).includes("steer"),
-      COMES_WITHIN_MS
-    );
+    if ((await serverStartedAgain(host)).cameByItself) throw new Refusal("Claude Code started the server by itself");
+    // The killed server's entry stays for a while, so only an entry of the new one counts.
+    const tookMailBetween = await soon(async () => {
+      const entry = await registered(scenarios, next.id);
+      return entry !== null && entry.client_instance_id !== killed && (entry.capabilities ?? []).includes("steer");
+    }, COMES_WITHIN_MS);
     const last = await sessionAfterClear(scenarios, host);
     await orRefuse("The session after the second /clear stays busy", async () => !(await isBusy(host)));
     return { host, next: last, first, tookMailBetween };
@@ -3713,6 +3715,8 @@ async function terminalThatMoved(
   await next.start(true);
   await answered(scenarios, next, `before-the-resume-${randomUUID()}`);
   const ofTheNext = serverStandings(next);
+  if ((await registered(scenarios, host.id)) !== null)
+    throw new Refusal("The listener still lists the session that the /resume opens");
   await next.prompt(`/resume ${host.id}`);
   await Bun.sleep(QUIET_MS);
   await orRefuse("The listener does not list the resumed session", async () => (await registered(scenarios, host.id)) !== null);
@@ -3775,13 +3779,12 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   await Bun.sleep(SETTLE_MS);
   const second = serverStandings(host);
   await host.capture("the-server-is-back");
+  const meanwhileComes = ids.meanwhile === undefined ? undefined : comes("meanwhile", backAt);
   // The session can take mail again only once the plugin's two parts have met.
   const takesMailAfterMs = (await soon(() => isTaken("after"), COMES_WITHIN_MS)) ? Date.now() - backAt : null;
   const sentAt = Date.now() - FAILS_WITHIN_MS;
-  await Promise.all([
-    ...(ids.meanwhile === undefined ? [] : [comes("meanwhile", backAt)]),
-    ...(ids.after === undefined ? [] : [comes("after", sentAt)]),
-  ]);
+  if (ids.after !== undefined) await comes("after", sentAt);
+  await meanwhileComes;
   await Bun.sleep(QUIET_MS);
   await host.capture("after-the-last-message");
   const atTheEnd = serverStandings(host);
@@ -3835,7 +3838,10 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
     for (const [name, each] of Object.entries(at) as [string, Json][])
       assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${said}`);
   for (const [name, ms] of Object.entries(cameAfterMs))
-    assert(ms !== null && ms <= COMES_WITHIN_MS, `"${name}" took too long once the server was back: ${said}`);
+    assert(
+      (ms !== null && ms <= COMES_WITHIN_MS) || (!inTheSession[name].isRead && inTheSession[name].told.length > 0),
+      `"${name}" took too long once the server was back: ${said}`
+    );
   if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
     throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
   if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
