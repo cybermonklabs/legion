@@ -9209,6 +9209,16 @@ scheduled_start=$(grep '^replay-mix-tf ' "$fake/runner-starts")
   fail "tenfold without a schedule shaped its run: $scheduled_start"
 grep -q ':/work/steps/tf/db-cpu.json' "$fake/kubectl.log" || fail "tenfold's replay-mix wrote no db-cpu.json into the runner"
 [ ! -f "$fake/lock.json" ] || fail "tenfold did not run down (the lock is still there)"
+local measured="" p bad good i
+for p in 'exec -i restore-q8x4m -c restore' 'copy-multiply' 'run -source mix'; do
+  bad=0 good=0
+  for ((i = 0; i < 200; i++)); do
+    restore_at=$(grep -n "$p" "$fake/kubectl.log" | head -n1 | cut -d: -f1) || bad=$((bad + 1))
+    restore_at=$(line_of "$p") || good=$((good + 1))
+  done
+  measured+="MEASURED '$p': $(grep -c -- "$p" "$fake/kubectl.log") lines, $(grep -n -- "$p" "$fake/kubectl.log" | wc -c) B; the old line failed $bad of 200, line_of $good of 200"$'\n'
+done
+fail "$measured"
 restore_at=$(grep -n 'exec -i restore-q8x4m -c restore' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 mult_at=$(grep -n 'copy-multiply' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 run_at=$(grep -n 'run -source mix' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
