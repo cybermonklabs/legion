@@ -224,6 +224,7 @@ go_test(
         "default_logger_test.go",
         "dial_reach_test.go",
         "dispatch_ci_durable_test.go",
+        "dispatch_reads_test.go",
         "dispatch_requests_hold_test.go",
         "dispatch_session_access_lifecycle_test.go",
         "dispatch_session_access_test.go",

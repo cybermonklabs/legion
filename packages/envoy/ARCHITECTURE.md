@@ -710,6 +710,20 @@ The four share one module, which pins their dependency versions, and one image; 
   Each error of a request says whether the role service can have taken it (`RoleService.Request`), since a caller decides on a repeat by it.
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
+- `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
+  No Dispatch process opens this client or `envoybus.Publisher` yet.
+  It shares the role client's connection handling, reply probe and request (`internal/bus.EndpointRequester`), so both fail each request while the server refuses the reply prefix.
+  Each operation ends at its caller's deadline or after five seconds, whichever comes first, and a read of named sessions has that one limit for all its groups.
+  A failed read is an error and never an empty answer, and a resolve that went out without a readable answer says that the endpoint may have acted.
+  nats.go holds its connection's lock through a reconnect, so a presence read is bounded from outside the connection.
+  A missing right shows only when the read's own time has ended, so the read ends before that limit.
+  The auth service gives a connection its rights at the sign-in, so the check at the server's start opens a refused connection again.
+
+- `envoybus.Publisher` stores a message under the id that its caller gives, so the stream keeps one copy of a message that two builds send on a session's old and new subject.
+  It writes the origin record of a direct Send only where the acknowledgement is no duplicate, since a duplicate can name a copy that an earlier attempt stored.
+  It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
+  It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
+
 - Dispatch, not the daemon, posts the `merge-window` check; its conflict questions go to `cmd/merge-window`, which has no authentication of its own, so its deployment admits Dispatch's pods alone.
 
 - The merge-window reconcile lease also covers the default-branch metadata refresh, including on deployments with no window repositories.
