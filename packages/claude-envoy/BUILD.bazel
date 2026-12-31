@@ -623,6 +623,15 @@ bun_test(
             ],
         )
         for part, rows in _CODEX_RECORD_DELIVERY_ROWS.items()
+    ] + [
+        (
+            "control_unshared_stopped",
+            _CODEX_POD_SESSION_TESTS,
+            [
+                "-t",
+                "'^where a /new stops a hand-over during '",
+            ],
+        ),
     ]
 ]
 
