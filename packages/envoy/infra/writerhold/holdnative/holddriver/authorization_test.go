@@ -22,9 +22,15 @@ const refusedRestartRead = `envoy-infra buckets restore: UNKNOWN restart: KV_leg
 const (
 	heldRefusalMetric = `broker_nats_callout_decisions_total{kind="service",outcome="refused",reason="held"} 1` + "\n"
 	stopNotWritten    = "\nholdrecord: POST /v1/nats-hold/log answered 503"
+	unreadMetrics     = "unread"
 )
 
 func observedWindow(t *testing.T, kind dialobserve.DialKind, connection uint64, aware, unaware string) authorizationWindow {
+	t.Helper()
+	return observedAnswer(t, kind, connection, dialobserve.Result{Answer: dialobserve.AnswerPONG}, aware, unaware)
+}
+
+func observedAnswer(t *testing.T, kind dialobserve.DialKind, connection uint64, result dialobserve.Result, aware, unaware string) authorizationWindow {
 	t.Helper()
 	var w authorizationWindow
 	synctest.Test(t, func(t *testing.T) {
@@ -35,13 +41,15 @@ func observedWindow(t *testing.T, kind dialobserve.DialKind, connection uint64, 
 				return "", nil
 			case req.URL.Host == awareReplica:
 				return aware, nil
+			case unaware == unreadMetrics:
+				return "", io.ErrUnexpectedEOF
 			}
 			return unaware, nil
 		})
 		a, _ := newAuthorizationObserver(t.Context(), s, nil)
 		end := a.start(dialobserve.Attempt{Kind: kind, Connection: connection, Dial: 2})
 		decided.Store(true)
-		end(dialobserve.Result{Answer: dialobserve.AnswerPONG})
+		end(result)
 		windows, _, outside := a.evidence()
 		if len(windows) != 1 || outside || !windows[0].Complete {
 			t.Fatalf("windows=%+v outside=%t", windows, outside)
@@ -64,18 +72,22 @@ func TestAWindowClosesOnlyOnceEachDecisionOfItsLoginIsCounted(t *testing.T) {
 	for _, row := range []struct {
 		name           string
 		kind           dialobserve.DialKind
+		answer         string
 		decisions      []countedDecision
 		aware, unaware uint64
 		replica        string
 		took           time.Duration
 	}{
-		{"control: a reconnect decided once", dialobserve.OperatorReconnect, []countedDecision{{awareReplica, 0}}, 1, 0, awareReplica, reconnectQuiet},
-		{"control: a probe decided once", dialobserve.Probe, []countedDecision{{unawareReplica, 0}}, 0, 1, unawareReplica, decisionPoll},
-		{"a reconnect's second copy, decided by the unaware replica at the end of its budget", dialobserve.OperatorReconnect,
+		{"control: a reconnect decided once", dialobserve.OperatorReconnect, dialobserve.AnswerPONG, []countedDecision{{awareReplica, 0}}, 1, 0, awareReplica, reconnectQuiet},
+		{"control: a probe decided once", dialobserve.Probe, dialobserve.AnswerPONG, []countedDecision{{unawareReplica, 0}}, 0, 1, unawareReplica, decisionPoll},
+		{"a reconnect's second copy, decided by the unaware replica at the end of its budget", dialobserve.OperatorReconnect, dialobserve.AnswerPONG,
 			[]countedDecision{{awareReplica, 0}, {unawareReplica, budget}}, 1, 1, "", 2 * reconnectQuiet},
-		{"a reconnect's second copy, decided by the aware replica", dialobserve.OperatorReconnect,
+		{"a reconnect's second copy, decided by the aware replica", dialobserve.OperatorReconnect, dialobserve.AnswerPONG,
 			[]countedDecision{{awareReplica, 0}, {awareReplica, budget}}, 2, 0, awareReplica, 2 * reconnectQuiet},
-		{"a probe's second count", dialobserve.Probe, []countedDecision{{unawareReplica, 0}, {unawareReplica, decisionPoll / 2}}, 0, 2, "", 2 * decisionPoll},
+		{"a probe's second count", dialobserve.Probe, dialobserve.AnswerPONG, []countedDecision{{unawareReplica, 0}, {unawareReplica, decisionPoll / 2}}, 0, 2, "", 2 * decisionPoll},
+		{"a refused reconnect that neither replica decided", dialobserve.OperatorReconnect, dialobserve.AnswerError, nil, 0, 0, noReplica, reconnectQuiet},
+		{"a refused reconnect, decided by the unaware replica at the end of its budget", dialobserve.OperatorReconnect, dialobserve.AnswerError,
+			[]countedDecision{{unawareReplica, budget}}, 0, 1, unawareReplica, 2 * reconnectQuiet},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -88,12 +100,16 @@ func TestAWindowClosesOnlyOnceEachDecisionOfItsLoginIsCounted(t *testing.T) {
 							count++
 						}
 					}
-					return unenforcingReplicaAdmissionMetric(count), nil
+					metric := unenforcingReplicaAdmissionMetric(count)
+					if row.answer == dialobserve.AnswerError {
+						metric = strings.Replace(metric, `outcome="admitted",reason=""`, `outcome="refused",reason="held"`, 1)
+					}
+					return metric, nil
 				})
 				a, _ := newAuthorizationObserver(t.Context(), s, nil)
 				end := a.start(dialobserve.Attempt{Kind: row.kind, Connection: 1, Dial: 2})
 				answered = time.Now()
-				end(dialobserve.Result{Answer: dialobserve.AnswerPONG})
+				end(dialobserve.Result{Answer: row.answer})
 				took := time.Since(answered)
 				a.start(dialobserve.Attempt{Kind: dialobserve.Probe, Connection: 2, Dial: 1})(dialobserve.Result{Unattributed: dialobserve.ReasonDialFailed})
 				windows, _, _ := a.evidence()
@@ -225,6 +241,69 @@ func TestTheBoundReportStandsBesideAReconnectTheAwareReplicaDecidedSeveralTimes(
 	if got, refusal := unenforcingReplicaDetectionOutcome(o); got != statusPass || refusal != physicallyBoundReportRefusal {
 		t.Fatalf("outcome=%s refusal=%q, want PASS by the bound report", got, refusal)
 	}
+}
+
+func TestAReconnectWithNoConnectionAndNoDecisionCountsForNothing(t *testing.T) {
+	t.Parallel()
+	refused, admitted := dialobserve.Result{Answer: dialobserve.AnswerError}, dialobserve.Result{Answer: dialobserve.AnswerPONG}
+	for _, row := range []struct {
+		name           string
+		kind           dialobserve.DialKind
+		connection     uint64
+		result         dialobserve.Result
+		aware, unaware string
+		change         func(*authorizationWindow)
+		want           string
+	}{
+		{"a supplied reconnect, refused and decided by neither replica", dialobserve.OperatorReconnect, 1, refused, "", "", nil, statusPass},
+		{"a supplied reconnect whose line broke before an answer, decided by neither replica", dialobserve.OperatorReconnect, 1, dialobserve.Result{Error: "EOF"}, "", "", nil, statusPass},
+		{"its line broke before an answer, though the unaware replica had admitted it", dialobserve.OperatorReconnect, 1, dialobserve.Result{Error: "EOF"}, "", unenforcingReplicaAdmissionMetric(1), nil, "RETRY"},
+		{"admitted, though neither replica decided it", dialobserve.OperatorReconnect, 1, admitted, "", "", nil, statusUnknown},
+		{"ended without an answer", dialobserve.OperatorReconnect, 1, dialobserve.Result{Unattributed: dialobserve.ReasonClosedBeforeAnswer}, "", "", nil, statusUnknown},
+		{"refused by the aware replica", dialobserve.OperatorReconnect, 1, refused, heldRefusalMetric, "", nil, statusUnknown},
+		{"refused by the unaware replica", dialobserve.OperatorReconnect, 1, refused, "", heldRefusalMetric, nil, statusUnknown},
+		{"a reconnect the command was not given", dialobserve.OperatorReconnect, 5, refused, "", "", nil, statusUnknown},
+		{"a supplied initial connection", dialobserve.OperatorInitial, 1, refused, "", "", nil, statusUnknown},
+		{"a probe", dialobserve.Probe, 3, refused, "", "", func(w *authorizationWindow) { w.RowPhase = "held" }, statusUnknown},
+		{"a replica that was not read", dialobserve.OperatorReconnect, 1, refused, "", unreadMetrics, nil, statusUnknown},
+		{"a window that could not be isolated", dialobserve.OperatorReconnect, 1, refused, "", "", func(w *authorizationWindow) { w.Error = "overlap" }, statusUnknown},
+	} {
+		w := observedAnswer(t, row.kind, row.connection, row.result, row.aware, row.unaware)
+		if row.change != nil {
+			row.change(&w)
+		}
+		o := boundReportObservation()
+		o.Windows = append(o.Windows, w)
+		if got := authorizationOutcome(false, o.Windows, false, o.Supplied, o.Phase, o.Exit, "held-row-probe"); got != row.want {
+			t.Errorf("%s, beside a refused probe: %s, want %s", row.name, got, row.want)
+		}
+		if got, _ := unenforcingReplicaDetectionOutcome(o); got != row.want {
+			t.Errorf("%s, beside the bound report: %s, want %s", row.name, got, row.want)
+		}
+	}
+}
+
+func TestAReconnectNeitherReplicaDecidedRecordsTheRequestsTheyDropped(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var ended atomic.Bool
+		s := unenforcingReplicaMetricStack(func(req *http.Request) (string, error) {
+			if ended.Load() && req.URL.Host == awareReplica {
+				return `broker_nats_callout_dropped_total{reason="hub_gave_up"} 3` + "\n", nil
+			}
+			return `broker_nats_callout_dropped_total{reason="hub_gave_up"} 2` + "\n", nil
+		})
+		a, _ := newAuthorizationObserver(t.Context(), s, nil)
+		end := a.start(dialobserve.Attempt{Kind: dialobserve.OperatorReconnect, Connection: 1, Dial: 2})
+		ended.Store(true)
+		end(dialobserve.Result{Answer: dialobserve.AnswerError})
+		windows, _, _ := a.evidence()
+		const gaveUp = `reason="hub_gave_up"`
+		w := windows[0]
+		if w.DroppedBefore[awareReplica][gaveUp] != 2 || w.DroppedAfter[awareReplica][gaveUp] != 3 || w.DroppedAfter[unawareReplica][gaveUp] != 2 {
+			t.Fatalf("dropped before %v and after %v; want 2 before, then 3 at the aware replica and 2 at the unaware", w.DroppedBefore, w.DroppedAfter)
+		}
+	})
 }
 
 func attributedWindow(kind dialobserve.DialKind, connection uint64, replica string) authorizationWindow {

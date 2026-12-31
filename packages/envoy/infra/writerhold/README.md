@@ -138,7 +138,9 @@ An admitted reconnect of a supplied operator whose window holds several decision
 Where the aware replica made them all, the reconnect is attributed to it.
 Where the unaware replica made at least one, it is RETRY, when every other window is attributed and no other login of a supplied operator was refused.
 Any other window of several decisions, a probe's and an initial connection's among them, and one decision that does not fit the login's answer, stay UNKNOWN.
-With a held row, exit 1 and unchanged protected data, PASS requires complete attributed windows, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
+The hub ends a login by itself when no auth service answers it in time, and a login also ends when its line breaks.
+A supplied operator's reconnect that ended without a connection and without a decision of either replica gave the command nothing, so it counts for nothing.
+With a held row, exit 1 and unchanged protected data, PASS requires every other window to be complete and attributed, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
 Either exact probe-admission refusal remains a valid detector: the held-row probe or the restarted server's own-address probe, including when that detector observed admission.
 The physically bound report refusal is a separate accepted path.
 Its command finding must identify exactly one server ID, CID, user, account and exact client name.
@@ -148,7 +150,8 @@ The physical PID, starttime and generation must match around the read, and no so
 The report path also requires every held-phase exclusion probe dial to end in a measured authorization refusal.
 A missing, changed, ambiguous or unavailable binding is UNKNOWN, as is any unplaced probe phase.
 Other observations are UNKNOWN.
-Evidence records each window's kind, connection and dial identities, row phase, before and after counters, deltas, and attributed replica or missing-attribution reason.
+Evidence records each window's kind, connection and dial identities, row phase, before and after counters, deltas, the server's text of a refusal, and attributed replica or missing-attribution reason.
+The replica is `none` for a reconnect that ended without a connection and without a decision, and both replicas' counts of dropped requests stand beside it.
 Each PASS names its deciding detection path, and report evidence includes the nonsecret connz, process and socket facts that bind its connection.
 The case ends seven seconds before the test binary's own limit, so that its stack is stopped and its evidence printed.
 The command ends after one minute, or two seconds before the case does, leaving time for the protected-state read and status.

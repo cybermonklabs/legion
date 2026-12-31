@@ -105,8 +105,12 @@ func TestAuthorizationWindowEndsOnSplitServerAnswer(t *testing.T) {
 			if len(results) != 1 || results[0].Unattributed != "" || results[0].Answer != strings.Fields(answer)[0] {
 				t.Fatalf("answer: %+v", results)
 			}
-			if (results[0].Error != "") != strings.HasPrefix(answer, AnswerError) {
-				t.Fatalf("failed handshake was not recorded: %+v", results)
+			want := ""
+			if strings.HasPrefix(answer, AnswerError) {
+				want = "server refused CONNECT: " + strings.TrimSpace(answer)
+			}
+			if results[0].Error != want {
+				t.Fatalf("the handshake's error is %q, want %q", results[0].Error, want)
 			}
 			if raw.written.String() != "CONNECT {\"pass\":\"not-recorded\"}\r\nPING\r\n" {
 				t.Fatal("wrapper changed CONNECT bytes")

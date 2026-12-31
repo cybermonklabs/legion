@@ -24,9 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-const maxReplicaProbeDials = 48
+const (
+	maxReplicaProbeDials = 48
+	decisionsMetric      = "broker_nats_callout_decisions_total"
+)
 
-func (s *stack) scrapeDecisions(ctx context.Context, rep *brokerReplica) (map[string]uint64, error) {
+func (s *stack) scrapeCounters(ctx context.Context, rep *brokerReplica, metric string, key func(string) string) (map[string]uint64, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+rep.metricsAddr+"/metrics", nil)
 	if err != nil {
 		return nil, err
@@ -43,7 +46,6 @@ func (s *stack) scrapeDecisions(ctx context.Context, rep *brokerReplica) (map[st
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("metrics %s HTTP %d", rep.name, resp.StatusCode)
 	}
-	const metric = "broker_nats_callout_decisions_total"
 	out := map[string]uint64{}
 	for _, line := range strings.Split(string(body), "\n") {
 		line = strings.TrimSpace(line)
@@ -64,7 +66,7 @@ func (s *stack) scrapeDecisions(ctx context.Context, rep *brokerReplica) (map[st
 		if err != nil {
 			continue
 		}
-		out[normalizeDecisionLabels(labels)] = uint64(val)
+		out[key(labels)] = uint64(val)
 	}
 	return out, nil
 }
@@ -90,9 +92,17 @@ func normalizeDecisionLabels(raw string) string {
 }
 
 func (s *stack) snapshotDecisions(ctx context.Context) (map[string]map[string]uint64, error) {
+	return s.snapshotCounters(ctx, decisionsMetric, normalizeDecisionLabels)
+}
+
+func (s *stack) snapshotDrops(ctx context.Context) (map[string]map[string]uint64, error) {
+	return s.snapshotCounters(ctx, "broker_nats_callout_dropped_total", func(labels string) string { return labels })
+}
+
+func (s *stack) snapshotCounters(ctx context.Context, metric string, key func(string) string) (map[string]map[string]uint64, error) {
 	out := make(map[string]map[string]uint64, len(s.replicas))
 	for _, rep := range s.replicas {
-		d, err := s.scrapeDecisions(ctx, rep)
+		d, err := s.scrapeCounters(ctx, rep, metric, key)
 		if err != nil {
 			return nil, err
 		}

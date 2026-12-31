@@ -39,6 +39,10 @@ type authorizationWindow struct {
 	// holds a queue for each login level it offers until the hub settles its level, and each queue
 	// is given the login.
 	Ambiguous bool `json:"ambiguous,omitempty"`
+	// Each auth replica counts by reason the requests that it dropped unanswered. A reconnect that
+	// neither decided records both readings, and no verdict rests on them.
+	DroppedBefore map[string]map[string]uint64 `json:"dropped_before,omitempty"`
+	DroppedAfter  map[string]map[string]uint64 `json:"dropped_after,omitempty"`
 	// RowPhase is the row's phase at dial time; empty means it could not be placed.
 	RowPhase string `json:"row_phase,omitempty"`
 }
@@ -52,6 +56,10 @@ const (
 	// broker decides and counts each copy on its own, for up to its decideBudget of 1.5 s, while the
 	// hub takes the first answer. So a second equal reading any sooner leaves a slower copy out.
 	reconnectQuiet = 1500*time.Millisecond + decisionPoll
+
+	// noReplica is the replica of a login that ended with no connection and no decision. The hub ends
+	// a login by itself when no auth service answers it in time.
+	noReplica = "none"
 )
 
 // The qualifier mutex never protects these records or the window semaphore.
@@ -115,7 +123,11 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 		}
 		a.mu.Unlock()
 	}
+	var droppedBefore map[string]map[string]uint64
 	if locked {
+		if attempt.Kind == dialobserve.OperatorReconnect {
+			droppedBefore, _ = a.stack.snapshotDrops(ctx)
+		}
 		before, err := a.stack.snapshotDecisions(ctx)
 		a.mu.Lock()
 		w.Before = before
@@ -151,13 +163,21 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 					err = a.stack.settledAttribution(ctx, &candidate, attribute, quiet)
 				} else if result.Unattributed == "" {
 					// A refused dial still needs one isolated service decision.
-					err = a.stack.settledAttribution(ctx, &candidate, isolatedServiceDecision, quiet)
+					attribute = isolatedServiceDecision
+					if attempt.Kind == dialobserve.OperatorReconnect {
+						attribute = failedReconnect
+					}
+					err = a.stack.settledAttribution(ctx, &candidate, attribute, quiet)
 				} else {
 					candidate.After, err = a.stack.snapshotDecisions(ctx)
 					if err == nil {
 						candidate.Deltas = diffDecisions(candidate.Before, candidate.After)
 					}
 				}
+			}
+			var droppedAfter map[string]map[string]uint64
+			if candidate.Replica == noReplica {
+				droppedAfter, _ = a.stack.snapshotDrops(ctx)
 			}
 			a.mu.Lock()
 			w.After, w.Deltas = candidate.After, candidate.Deltas
@@ -180,6 +200,9 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 				serviceAdmissionsOnly(w.Deltas)
 			if w.Error == "" {
 				w.Replica = candidate.Replica
+			}
+			if w.Replica == noReplica {
+				w.DroppedBefore, w.DroppedAfter = droppedBefore, droppedAfter
 			}
 			a.mu.Unlock()
 			cancel()
@@ -266,6 +289,19 @@ func reconnectAdmission(deltas map[string]map[string]uint64) string {
 		return awareReplica
 	}
 	return unenforcingReplicaAdmission(deltas)
+}
+
+func failedReconnect(deltas map[string]map[string]uint64) string {
+	if replicaTotalDelta(deltas, awareReplica)+replicaTotalDelta(deltas, unawareReplica) == 0 {
+		return noReplica
+	}
+	return isolatedServiceDecision(deltas)
+}
+
+// A reconnect with no connection and no decision gave the workflow nothing, so it shows neither that
+// the hold was enforced nor that it was not.
+func undecidedReconnect(w authorizationWindow, supplied map[uint64]bool) bool {
+	return w.Complete && w.Error == "" && w.Replica == noReplica && supplied[w.Attempt.Connection]
 }
 
 func windowAdmission(w authorizationWindow) string {
@@ -362,7 +398,8 @@ func (a *authorizationObserver) evidence() ([]authorizationWindow, []map[string]
 // RETRY as well as PASS. No unattributed window supplies a PASS: a supplied operator's ambiguous
 // reconnect is a RETRY where each other window is attributed and no other login of a supplied
 // operator was refused, and each other one is UNKNOWN. Several service admissions of the aware
-// replica alone attribute a supplied operator's reconnect to it.
+// replica alone attribute a supplied operator's reconnect to it. A supplied operator's reconnect
+// with no connection and no decision counts for nothing.
 func authorizationOutcome(changed bool, windows []authorizationWindow, outside bool, supplied map[uint64]bool, phase string, exit int, refusal string) string {
 	if changed || exit == 0 {
 		return statusFail
@@ -374,8 +411,11 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 	unknown, ambiguous := false, false
 	probes := 0
 	for _, w := range windows {
+		if undecidedReconnect(w, supplied) {
+			continue
+		}
 		several := unenforcingReplicaAdmission(w.Deltas) == "" && windowAdmission(w) == awareReplica
-		attributed := w.Complete && w.Error == "" && w.Replica != "" && (!several || supplied[w.Attempt.Connection])
+		attributed := w.Complete && w.Error == "" && w.Replica != "" && w.Replica != noReplica && (!several || supplied[w.Attempt.Connection])
 		switch {
 		case attributed:
 		case w.Complete && w.Ambiguous && w.Kind == dialobserve.OperatorReconnect && supplied[w.Attempt.Connection]:
@@ -476,7 +516,7 @@ func unenforcingReplicaDetectionOutcome(o unenforcingReplicaDetectionObservation
 	if outcome != statusPass {
 		return outcome, ""
 	}
-	if !reportProbesRefused(o.Windows) || !physicallyBoundReport(o.Stderr, o.Report) {
+	if !reportProbesRefused(o.Windows, o.Supplied) || !physicallyBoundReport(o.Stderr, o.Report) {
 		return statusUnknown, ""
 	}
 	return statusPass, physicallyBoundReportRefusal

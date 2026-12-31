@@ -73,9 +73,12 @@ func reportFinding(stderr string) (reportConnection, bool) {
 	return c, rest == "" && c.Name != "" && c.User != ""
 }
 
-func reportProbesRefused(windows []authorizationWindow) bool {
+func reportProbesRefused(windows []authorizationWindow, supplied map[uint64]bool) bool {
 	held := 0
 	for _, w := range windows {
+		if undecidedReconnect(w, supplied) {
+			continue
+		}
 		if !w.Complete || w.Error != "" || w.Result.Unattributed != "" {
 			return false
 		}

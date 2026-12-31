@@ -1720,7 +1720,7 @@ func (s *stack) populateReportMetadata(ctx context.Context, report *caseReport) 
 
 	replicas := make([]replicaSummary, 0, len(s.replicas))
 	for _, rep := range s.replicas {
-		decisions, _ := s.scrapeDecisions(ctx, rep)
+		decisions, _ := s.scrapeCounters(ctx, rep, decisionsMetric, normalizeDecisionLabels)
 		replicas = append(replicas, replicaSummary{
 			Name:        rep.name,
 			Identity:    rep.id.String(),

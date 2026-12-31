@@ -254,22 +254,26 @@ func (w *window) finish(result Result) {
 	})
 }
 
-// line keeps only a protocol prefix, never CONNECT's credential or INFO's body.
+const (
+	prefixBytes  = 8
+	refusalBytes = 256
+)
+
+// line keeps only a protocol prefix, never CONNECT's credential or INFO's body. A refusal is kept
+// with its text, which is the server's own.
 type line struct {
-	prefix [8]byte
-	size   int
+	kept []byte
 }
 
 func (l *line) add(b byte) (string, bool) {
 	if b == '\n' {
-		s := string(bytes.TrimSuffix(l.prefix[:min(l.size, len(l.prefix))], []byte{'\r'}))
-		l.size = 0
+		s := string(bytes.TrimSuffix(l.kept, []byte{'\r'}))
+		l.kept = l.kept[:0]
 		return s, true
 	}
-	if l.size < len(l.prefix) {
-		l.prefix[l.size] = b
+	if len(l.kept) < prefixBytes || len(l.kept) < refusalBytes && bytes.HasPrefix(l.kept, []byte(AnswerError)) {
+		l.kept = append(l.kept, b)
 	}
-	l.size++
 	return "", false
 }
 
@@ -306,26 +310,22 @@ func (c *observedConn) Read(p []byte) (int, error) {
 	}
 	n, err := c.Conn.Read(p)
 	c.mu.Lock()
-	answer := ""
+	var r Result
 	for _, b := range p[:n] {
-		if prefix, done := c.read.add(b); done && c.connect {
-			if prefix == AnswerPONG {
-				answer = AnswerPONG
+		if kept, done := c.read.add(b); done && c.connect {
+			if kept == AnswerPONG {
+				r.Answer = AnswerPONG
 				break
 			}
-			if strings.HasPrefix(prefix, AnswerError) {
-				answer = AnswerError
+			if strings.HasPrefix(kept, AnswerError) {
+				r = Result{Answer: AnswerError, Error: "server refused CONNECT: " + kept}
 				break
 			}
 		}
 	}
 	connected := c.connect
 	c.mu.Unlock()
-	if answer != "" {
-		r := Result{Answer: answer}
-		if answer == AnswerError {
-			r.Error = "server refused CONNECT"
-		}
+	if r.Answer != "" {
 		c.window.finish(r)
 	} else if err != nil {
 		c.failed(err, connected)
