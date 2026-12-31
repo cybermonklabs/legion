@@ -1,7 +1,8 @@
 name: Release Packages
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' &&
-      format('Test images · {0}{1}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '') || '' }}
+      format('Test images · {0}{1}{2}', inputs.source_commit, inputs.request_id && format(' · {0}', inputs.request_id) || '',
+        inputs.rollback_target && format(' · checked against {0}', inputs.rollback_target) || '') || '' }}
 on:
   push:
     branches: [main]
@@ -13,6 +14,11 @@ on:
         type: string
       request_id:
         description: Optional identifier to find this run.
+        type: string
+      rollback_target:
+        description: >-
+          For a source_commit without the newest published daemon release: the tag, such as legion-v1.2.3, of
+          the newest published one that it contains. The rollback check then compares the image with that release.
         type: string
 
 permissions: {}
@@ -92,14 +98,6 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
-      - name: Select the published rollback target for the test image
-        id: previous
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          version=$(.github/scripts/release-plan.sh --previous-only legion-v)
-          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.image_source.outputs.commit }}
@@ -107,6 +105,13 @@ jobs:
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
+      - name: Select the published rollback target for the test image
+        id: previous
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROLLBACK_TARGET: ${{ inputs.rollback_target }}
+        run: .github/scripts/release-rollback-target.sh legion-v .rollback-source "$ROLLBACK_TARGET"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: packages/daemon/go.mod
@@ -494,7 +499,6 @@ jobs:
           printf 'stamp=%s\n' "$stamp" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
-          # A hosted runner is discarded after the job; removing the builder took about 2 minutes.
           cleanup: false
           driver-opts: |
             provenance-add-gha=false
@@ -1049,7 +1053,6 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Each target builds in a job of its own: one cross build takes most of a runner's cores.
   infra_build:
     needs: plan_and_reserve
     if: >-
@@ -1077,11 +1080,16 @@ jobs:
           cache: false
       - uses: ./.github/actions/install-pulumi
         if: matrix.target == 'linux/amd64'
-      - name: Build the infrastructure archives, and smoke-test them on linux/amd64
+      - name: Build the infrastructure archives
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
           TARGET: ${{ matrix.target }}
         run: .github/scripts/release-build-envoy-infra.sh "$TARGET"
+      - name: Smoke test
+        if: matrix.target == 'linux/amd64'
+        env:
+          VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version }}
+        run: .github/scripts/release-smoke-envoy-infra.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: envoy-infra-assets-${{ strategy.job-index }}
@@ -1328,7 +1336,7 @@ jobs:
       needs.plan_and_reserve.result == 'success' &&
       (needs.nats_hub_build.result == 'success' ||
       needs.postgres_fixture_build.result == 'success' ||
-      (needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
+      (needs.infra_check.result == 'success' && needs.infra_build.result == 'success'))
     uses: ./.github/workflows/release-envoy-infra.yaml
     permissions:
       contents: write
@@ -1336,8 +1344,8 @@ jobs:
       attestations: write
       id-token: write
     with:
-      infra_version: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
-      infra_notes: ${{ needs.plan_and_reserve.outputs.envoy_infra_state == 'reserved' && needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
+      infra_version: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.version || '' }}
+      infra_notes: ${{ needs.infra_check.result == 'success' && needs.infra_build.result == 'success' && fromJSON(needs.plan_and_reserve.outputs.plan).envoy_infra.notes == 'true' }}
       provider_version: ${{ needs.infra_check.outputs.provider_version }}
       nats_digest: ${{ needs.nats_hub_build.result == 'success' && needs.nats_hub_build.outputs.digest || '' }}
       postgres_digest: ${{ needs.postgres_fixture_build.result == 'success' && needs.postgres_fixture_build.outputs.digest || '' }}

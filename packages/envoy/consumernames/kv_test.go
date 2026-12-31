@@ -426,7 +426,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		}
 	}
 	killed := errors.New("killed")
-	sel, err = names.Select(ctx, "ses-1", nil)
+	sel, err = names.Select(ctx, "ses-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 	recovery := New(Config{Store: live.store, Server: live.family, Prefix: func(string) string { return "session" }, Fixed: func(string) string { return "session" },
 		Floor: func(info *jetstream.ConsumerInfo) uint64 { return info.AckFloor.Stream }, StreamID: func(context.Context) (string, error) { return "names-stream", nil },
 		Owner: "p2", SettleAge: time.Millisecond, CreateBound: testCreateBound})
-	if _, err := recovery.Select(ctx, "ses-1", create); err != nil {
+	if _, err := recovery.SelectCreating(ctx, "ses-1", create); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := names.Delete(ctx, "ses-1", nil); err != nil {
