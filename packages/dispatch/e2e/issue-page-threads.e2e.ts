@@ -2505,7 +2505,7 @@ test.describe("Spec refused reply recovery", () => {
     });
   });
 
-  // SLOW(>=2s): refuses a signed send, resolves its thread and lands the retry while the reader types.
+  // SLOW(>=2s): resolves a thread, refuses a signed send to it and lands the retry while the reader types.
   test("a retried reply that reopens its thread leaves the reader's other answer alone", async ({
     browser,
   }) => {
@@ -2519,8 +2519,8 @@ test.describe("Spec refused reply recovery", () => {
       const commentsPath = `/api/v1/issues/${key}/comments`;
       const words = "Send this reply to the resolved thread.";
       await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
-      await refuseNestedOutlineReply(page, seed, words);
       await resolveComment(text, { login: "bob" });
+      await refuseNestedOutlineReply(page, seed, words);
       await expect(
         outlineTextCard(page, text).getByRole("button", { exact: true, name: "Reopen" })
       ).toBeVisible();
@@ -2920,6 +2920,7 @@ test("an addressed text thread follows its paragraph to another Outline node", a
 test("a late text comment position answer keeps the reader's zoom", async ({ browser }) => {
   await phase(browser, seedThreads, async (page, seed) => {
     const { text } = seed.comments;
+    await gotoIssue(page, presetPath(seed.key, "conversation"));
     const path = `/api/v1/comments/${text}`;
     const traffic = watchApiRequests(page);
     const held = await holdRequests(page, "GET", endsWith(path));
