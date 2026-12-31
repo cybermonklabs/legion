@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
@@ -87,7 +88,14 @@ func TestTheBootTakesTheEpochAfterTheHoldAndTheMigrations(t *testing.T) {
 	sent := order.statements()
 	migrations, take, boot := lastHolding(sent, "schema_version"), firstHolding(sent, "insert into leader"), firstHolding(sent, "insert into daemon_boot")
 	if migrations < 0 || take < 0 || boot < 0 || migrations >= take || take >= boot {
-		t.Fatalf("the migrations' last statement at %d, the take at %d and the boot's record at %d; want each, in that order", migrations, take, boot)
+		var named []string
+		for i, sql := range sent {
+			if strings.Contains(sql, "schema_version") {
+				named = append(named, fmt.Sprintf("%d: %s", i, strings.Join(strings.Fields(sql), " ")))
+			}
+		}
+		t.Fatalf("the migrations' last statement at %d, the take at %d and the boot's record at %d; want each, in that order; the statements naming schema_version:\n%s",
+			migrations, take, boot, strings.Join(named, "\n"))
 	}
 	log := logs.String()
 	hold, epoch := strings.Index(log, tookHoldLine), strings.Index(log, tookEpochLine)
