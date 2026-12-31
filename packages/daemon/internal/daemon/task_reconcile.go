@@ -239,11 +239,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) (
 			before = hint.Revision - 1
 		}
 		var scan missedStopScan
-		defer func() {
-			if err != nil {
-				q.oweWaitingNotices(hint, scan.waiting)
-			}
-		}()
 		if snapshot.Open {
 			if err := q.recoverMissedTaskStop(ctx, snapshot, before, 0, &scan); err != nil {
 				return err
