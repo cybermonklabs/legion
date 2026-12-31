@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Once a database has switched to search upkeep, the server removes the older embedding and coverage triggers with their functions, tables, columns and indexes. It does so in the background after it serves, one table at a time, and it waits at most one second for a lock, so writes and reads continue.
+  Before you deploy this release, run the release that holds migration `20261230232000_search_upkeep_switch_functions` until `select activated_at from search_upkeep_state` answers a time. After the removal, roll back only to a release that holds that migration. This release does not move waiting text out of the older table: on a database that has not switched and where only that table holds waiting text or failures, it logs an error that names the release to run first, gives no new text a vector and removes nothing. Coverage and search by keywords answer as before.
+  Servers no longer recount the older coverage counts or record the inputs of an issue's text. Until search upkeep is active on a new database, the coverage report in the worker's log writes an error in place of its lines.
+time: 2026-12-31T02:00:00Z
+custom:
+  Issue: INFRA-7301
