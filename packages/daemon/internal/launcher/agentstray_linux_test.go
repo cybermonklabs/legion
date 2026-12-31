@@ -640,10 +640,10 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 	if _, err := unix.FcntlInt(file.Fd(), unix.F_SETLEASE, unix.F_WRLCK); err != nil {
 		t.Skipf("this kernel gives no lease on a file (%v), so nothing here can hold the start of a command", err)
 	}
+	// Go keeps one processor for a start until it is over, and its garbage collection waits for that too.
+	// So the launcher can stand still from here on, and the test waits for none of its answers.
+	held := time.Now()
 	a.conn.send(shimwire.AgentSecretsEnrollment{ID: "enroll", Generation: strayGeneration, EnrollmentID: "enrollment"})
-	if got, ok := a.conn.reply().(shimwire.AgentSecretsEnrollmentResult); !ok || !got.OK {
-		t.Fatalf("the enrollment was answered %#v", got)
-	}
 	if !testwait.Holds(waitBound(t), testwait.Poll, leaseBreaking) {
 		t.Fatalf("the renewer never waited to open the leased executable; the launcher's log:\n%s", a.log.String())
 	}
@@ -672,6 +672,9 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 		})
 	}) {
 		t.Fatalf("no launcher thread stopped while the command waited on the lease:\n%s", a.log.String())
+	}
+	if took := time.Since(held); took > 44*time.Second {
+		t.Fatalf("%s went by, and the kernel breaks the lease after 45 seconds, so the command can have started and this test shows nothing", took)
 	}
 	if written := a.written(t, "command"); !leaseBreaking() || written != 0 {
 		t.Fatalf("the renewer was no longer blocked on the executable when the launcher stopped (writer output %d bytes):\n%s", written, a.log.String())

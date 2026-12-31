@@ -64,6 +64,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		},
 	}
 
+	if w.engine != nil {
+		spec.KnowsSession = w.engine.KnowsSession
+	}
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent

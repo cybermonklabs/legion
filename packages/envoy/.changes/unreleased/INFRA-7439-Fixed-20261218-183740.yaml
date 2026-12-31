@@ -1,0 +1,91 @@
+kind: Fixed
+body: |-
+  A Dispatch block keeps its id through the edits that leave it, and an anchored comment stays
+  on its own text or becomes an orphan. A whole-document upload reads the two texts' best
+  readings: the matchings of live blocks to uploaded blocks that keep the most blocks unchanged,
+  then move the fewest blocks, then keep the most edited in place. A leaf edit that costs a move
+  is read as a delete and an add. Where strict computation completes, each block's id follows one
+  strict best reading, chosen by the most carries, then adjacent pairs, then the least uploaded
+  partners in live document order.
+  It passes only to equal whole content, or to an untyped container of equal type and own
+  attributes. A whole content unique in both trees keeps its id at every budget, even when it
+  holds values that Markdown cannot write. A changed leaf or a block whose own attributes
+  changed takes a fresh id. One work budget covers this comparison, and the search for an
+  alike block below has one of its own. A part that passes its share keeps its unique ids,
+  then carries repeated ids by the original common ends and the containers kept by type at
+  those ends, recursively, without carrying any id twice. Then it carries ids by the common
+  ends of each run between two unique blocks that keep their order with no other unique block
+  between them, and moves a repeated leaf's id onto its block in such a run wherever that
+  keeps one more id of its content. Reservations prevent conflicting assignments without
+  changing that traversal. An unfinished free-order search
+  preserves completed strict ids. Unfinished strict or free-order searches withhold the stand-ins
+  they judge, and each upload logs how many open anchors end
+  orphaned on those blocks. An unchanged block unique by written content still keeps its comment
+  place. Accepting a suggestion that splits a paragraph leaves the paragraph's id on one half,
+  as a `replace` does. Each block of a
+  past version that the version routes serve carries an id derived from the artifact and the
+  block's content, the same at every read, and an id the writer wrote is kept. Every write,
+  whether a server's, a peer's settled update or an upload, gives an anchor its block by one rule:
+  the block that holds its mark, or, for an open anchor, that last held it where the same write
+  took the mark out, where that block is the first to hold its id; else the id the anchor holds,
+  which is all a resolved comment or an ask no longer open has once its mark is gone. The anchor
+  keeps that id while a block of the document holds it and loses it otherwise, which its row and its
+  `comment.anchor_refreshed` or `ask.anchor_refreshed` event record (`cleared_block_id`, beside
+  `orphaned_before`); a block written under the id before the refresh is not told from the block
+  that stood there. So a comment whose mark lay across two paragraphs keeps its block id while
+  that block stands, and a comment made beside a peer's repeated id names no block until the
+  settlement repairs it. A copy of commented words can carry the comment's mark, so one mark can
+  cover several places. While it does, or where a closed row's mark covers other words than its
+  quote, no refresh moves the row to another block: the row keeps its block id while that block
+  stands and loses it otherwise. The same holds after an edit that takes a mark off several places
+  or off other words than the quote. The quote of an open comment still follows the first
+  place, and a settlement that writes no version leaves it as it is, but where an issue's close
+  only gives blocks their ids, the quote follows the first place too.
+  Marked text of a block that lies in exactly one stretch of text that is the quote stands for
+  that whole stretch, as when some of a comment's words are cut and pasted back and lose their
+  mark.
+  An upload over several places marks one of them again: the first place in the comment's block
+  that holds the quote; else the only place in that block, where the quote is the words of the
+  first place in the document; else the first place that holds the quote, which can be a copy;
+  else, where all marked text is one run, that run from the comment's block on, or all of it
+  where the comment names no block. Without such a place the comment becomes an orphan.
+  An upload marks an anchor again only in the block that stands for its own, judged by the
+  content Markdown can write. An unchanged block needs agreement from every strict and loose
+  best reading. A changed block needs agreement from every strict and edited best reading,
+  membership in every longest in-order run with no edit pinned, and no loose best reading that
+  keeps its live block unchanged elsewhere. Containers follow the same rule. Where no block
+  stands for it so, as when an upload changes two neighbouring paragraphs or passes the
+  budget, and the mark lies inside one block, the one uploaded block left that holds the quote
+  stands for it, if the two share more than half of their words and neither has another block
+  as alike that can hold the mark. A second such block that holds the quote leaves the comment
+  an orphan, and so does the end of that search's budget. For changed blocks, the marked text
+  must have one exact occurrence inside each matched span, at its live marked range. Uploads do
+  not reinterpret that text as Markdown.
+  A comment whose mark covers one place moves to other text in one case: the upload deletes
+  its block or takes the quote out of it, and a similar block that is new or changed holds its
+  quote. Ambiguous blocks and unfinished comparisons can leave comments orphaned.
+  An upload that rewrites a commented paragraph as front matter is taken and the comment
+  orphaned, where it was refused with a 400: the two blocks differ in type and in text, so
+  nothing stands for the paragraph. `backfill-anchor-blocks` pins a row only to the block that
+  holds its own mark, and pins no row whose mark covers several places, nor a closed row whose
+  mark covers other words than its quote. A background pass under the lease
+  `anchor-artifact-spelling-fill` rewrites each anchor whose document id is spelled in a legacy
+  form into its canonical spelling, so a process whose roles include worker opens one more
+  connection, which the Pulumi component's `dispatchConnectionsPerPod` counts.
+  Cross-build identity and replay tests can run in parallel; upload and corpus measurements
+  keep their serial execution with explicit lint reasons.
+  A document's anchor refresh groups the consecutive events of one owner's comments into one
+  insert and takes the owner's event lock once for them, in their order. The event of an ask is
+  appended by itself.
+  An ask created from a browser mark whose block a peer's edit cleared in the same write stores
+  the clear's record and appends its `ask.anchor_refreshed` after its `ask.opened`, and a comment
+  created from a browser mark that such an edit moved or cleared appends its
+  `comment.anchor_refreshed` after its `comment.created`.
+  Two migrations build the partial indexes `asks_anchor_cleared` and `comments_anchor_cleared`
+  concurrently, so a settlement's read of the closed rows a clear left with no block id reads
+  only those rows.
+  The failed-settlement backfill test observes the owner's lock, and the upload-anchor tests
+  check the whole marked range through a helper shared with the previous build.
+time: 2026-12-18T18:37:40Z
+custom:
+    Issue: INFRA-7439
