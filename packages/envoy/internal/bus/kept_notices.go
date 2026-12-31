@@ -39,15 +39,27 @@ func (c *Client) publishKeptNotice(ctx context.Context, subject string, data []b
 
 const keptNoticesPullWait = 500 * time.Millisecond
 
+// ErrKeptNoticesUnanswered is the answer of TakeKeptNotices when nothing came back to its pull before
+// it gave up waiting: no notice and no status (pullOwn). The pull asks for no wait, so a hub that
+// holds the durable or refuses the pull answers at once; a pull with no answer at all ran on a
+// connection that carries nothing back, as one that went silent.
+var ErrKeptNoticesUnanswered = errors.New("bus: nothing answered the pull of Dispatch's " + topology.KeptNoticesDurable + " durable on " + topology.KeptNoticesStream)
+
 // TakeKeptNotices pulls at most max notices from Dispatch's durable on the kept-notices stream
 // (topology.KeptNoticesDurable) without waiting for more than the stream holds: each one stays the
 // durable's until it is acknowledged (CIMessage.Ack), and comes again after the durable's AckWait
 // when it is not. A missing durable or stream returns nats.ErrNoResponders. A pull while the
-// client has no connection returns ErrReconnecting, as every other read of the expiry pass does.
+// client has no connection returns ErrReconnecting, as every other read of the expiry pass does. A
+// pull nothing answers returns ErrKeptNoticesUnanswered, not an empty take: the expiry pass fails on
+// it, so its watcher probes the connection and a silent holder gives the publisher hold up
+// (outbox passKeptExpiriesWhileNATSAnswers), as on a read that times out.
 func (c *Client) TakeKeptNotices(ctx context.Context, max int) ([]CIMessage, error) {
-	taken, err := c.FetchCIFrom(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurable, max, keptNoticesPullWait)
-	if errors.Is(err, errCINotConnected) {
+	taken, answered, err := c.fetchCIFrom(ctx, topology.KeptNoticesStream, topology.KeptNoticesDurable, max, keptNoticesPullWait)
+	switch {
+	case errors.Is(err, errCINotConnected):
 		return taken, fmt.Errorf("%w: %w", ErrReconnecting, err)
+	case err == nil && !answered:
+		return taken, ErrKeptNoticesUnanswered
 	}
 	return taken, err
 }

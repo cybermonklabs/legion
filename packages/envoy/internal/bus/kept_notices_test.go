@@ -228,3 +228,43 @@ func TestDispatchsKeptNoticesDurableIsMadeFromItsRowAtTheStreamsFirstMessage(t *
 		t.Fatalf("acknowledge the notice: %v", err)
 	}
 }
+
+// TestATakeNothingAnswersFails freezes the client's connection to the hub, as a connection that went
+// silent, and takes Dispatch's kept notices. The take must fail with ErrKeptNoticesUnanswered within
+// the pull's wait and its margin: a take that answers no notice and no error there ends the expiry
+// pass clean before its watcher probes the connection (outbox passKeptExpiriesWhileNATSAnswers), and
+// the silent holder keeps the publisher hold. The controls are the takes on the live connection
+// before the freeze and after the thaw, which must answer no notice and no error.
+func TestATakeNothingAnswersFails(t *testing.T) {
+	t.Parallel()
+	server, uri := testnats.Start(t)
+	client, err := ConnectOwningStream([]string{uri}, WithReplicas(1), WithName(t.Name()))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	makeKeptNotices(t, client, true)
+	if taken, err := client.TakeKeptNotices(ctx, 10); err != nil || len(taken) != 0 {
+		t.Fatalf("a take on the live connection = %d notices, %v; want none and no error", len(taken), err)
+	}
+
+	thaw := server.Freeze(t)
+	began := time.Now()
+	taken, err := client.TakeKeptNotices(ctx, 10)
+	took := time.Since(began)
+	thaw()
+	if !errors.Is(err, ErrKeptNoticesUnanswered) || len(taken) != 0 {
+		t.Fatalf("a take on a silent connection = %d notices, %v; want none and ErrKeptNoticesUnanswered", len(taken), err)
+	}
+	if limit := keptNoticesPullWait + pullMargin + 2*time.Second; took > limit {
+		t.Errorf("the take on a silent connection answered after %v, past %v", took, limit)
+	}
+	if !client.Connected() {
+		t.Fatal("the client lost its connection while frozen; the test proves nothing about a current one")
+	}
+	if taken, err := client.TakeKeptNotices(ctx, 10); err != nil || len(taken) != 0 {
+		t.Fatalf("a take after the thaw = %d notices, %v; want none and no error", len(taken), err)
+	}
+}
