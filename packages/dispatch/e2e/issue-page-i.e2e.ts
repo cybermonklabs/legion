@@ -4485,6 +4485,7 @@ test("a read that drops the focused row with no act of the reader's leaves the f
       await page.evaluate(() => window.scrollY),
       "a read that dropped the focused row, with no act of the reader's, scrolled the page"
     ).toBe(scrolled);
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 });
 
