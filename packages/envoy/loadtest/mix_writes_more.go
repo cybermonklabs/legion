@@ -45,8 +45,7 @@ var (
 			from public.issues i where i.closed_at is null and ` + mixSharedTokenIssue,
 		needsProof: mixNeedsProof}
 	mixAttestationSpec = mixTargetSpec{hole: "key", what: "an open issue with an attestation the shared token reads", next: nextAttestation, decode: decodeTargetRecords,
-		held: `select i.key, '', '', jsonb_agg(n.attributes order by n.id)::text from public.workflow_nodes n
-			join public.issues i on i.key = n.attributes->>'issue' and i.closed_at is null and ` + mixSharedTokenIssue + `
+		held: `select i.key, '', '', jsonb_agg(n.attributes order by n.id)::text from public.workflow_nodes n` + mixNodesOpenIssue + `
 			where n.kind = '` + workflowstore.KindAttestation + `' group by i.key`}
 	mixStepCommitsSpec = mixTargetSpec{hole: "id", what: "a step run of an open issue the shared token reads", next: nextStepCommits, decode: decodeAttributes,
 		held: mixWorkflowNodes(workflowstore.KindStep, ` and n.attributes ? 'task' and n.attributes ? 'generation'`)}

@@ -510,20 +510,22 @@ func readMixTargets(ctx context.Context, conn *pgx.Conn, held, needsProof string
 	case f.replicated && f.multiple > 1:
 		ids := `select distinct ` + quoteIdent(f.table.Column) + `::text as id from public.` + quoteIdent(f.table.Table)
 		families = `with ids as materialized (` + ids + `),
-			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text)
-			select h.*, source.id as source, r.k as replica from originals source cross join generate_series(0, $3::integer - 1) r(k)
-			join h on h.id = case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end`
+			originals as (select source.id from ids source join ids twin on twin.id = md5(source.id || ':1')::uuid::text),
+			families as (select h.id, h.person, h.session, h.extra, h.proven, null as origin, null::integer as k from h
+				union all select case when r.k = 0 then source.id else md5(source.id || ':' || r.k)::uuid::text end, null, null, null, null, source.id, r.k
+				from originals source cross join generate_series(0, $3::integer - 1) r(k)),
+			placed as (select families.*, max(origin) over family as source, max(k) over family as replica from families window family as (partition by id))
+			select id, person, session, extra, proven, source, replica from placed where origin is null and source is not null`
 	}
 	args = append(args, f.closes.ids(), f.owner)
 	rows, err := conn.Query(ctx, `with h as materialized (select t.id, t.person, t.session, t.extra, `+cmp.Or(needsProof, "false")+` proven
 			from (`+held+`) t(id, person, session, extra)
-			where not exists (select 1 from unnest($`+strconv.Itoa(len(args)-1)+`::text[]) closing(id) where closing.id = t.id)),
-		f as materialized (`+families+`),
-		s as (select source, row_number() over (order by (source = any($1)) desc, md5(source)) o
-			from (select distinct source from f) sources order by o limit $2)
+			where t.id <> all(coalesce($`+strconv.Itoa(len(args)-1)+`::text[], '{}'))),
+		f as (`+families+`)
 		select f.id, f.person, f.session, f.extra, f.proven, exists (select 1 from (select login from public.session_owners
-			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`), s.source, f.replica from s
-		join f on f.source = s.source order by s.o, f.replica, f.person`, args...)
+			where session_id = f.session order by first_at desc fetch first row with ties) newest where newest.login <> $`+strconv.Itoa(len(args))+`), f.source, f.replica
+		from (select f.*, dense_rank() over (order by (f.source = any($1)) desc, md5(f.source), f.source) as o from f) f
+		where f.o <= $2 order by f.o, f.replica, f.person`, args...)
 	if err != nil {
 		return nil, err
 	}

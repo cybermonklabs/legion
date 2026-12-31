@@ -1102,10 +1102,17 @@
 #       copies) restores the manifest's seed in place of a dump: --seed-issue KEY is the issue whose
 #       file artifacts its parts are, and --seed-wait D (default 60m, below the restore's own
 #       deadline) how long the restore waits for them; --dump-bucket and --dump-prefix are refused
-#       beside it, and so are a manifest with no seed, a failed seed check or no seed.bytes and a
-#       --multiple other than 1, which it copies at (1 without it), each before the create. After
-#       up, loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture it
-#       prepares, or prepare stops before the restore. The restore Job is the dump's, as the
+#       beside it, and so are a manifest with no seed, a failed seed check, no seed.bytes, no
+#       seed.migration or a field that no replay manifest has, and a --multiple other than 1, which
+#       it copies at (1 without it), each before the create. So is a seed that loadgen does not
+#       know: loadgen replay-creator-sql must accept the seed's dump_sha256, the immutable fixture
+#       of one project that it prepares. Two fields of the manifest's seed are optional.
+#       creator_event_prepared true says that the dump holds that preparation, whatever its number
+#       of projects; unindexed_documents N says how many of its documents no server can index (4
+#       without it), which the waits for the block index leave out, here and in each shape run on
+#       the copy. A manifest with either must say the same as the repository's manifest of that
+#       dump_sha256, one of the replay-*.json files that loadgen carries (loadgen
+#       replay-seed-named). The restore Job is the dump's, as the
 #       restore identity, with no dump mounted and its /work sized for the seed's parts and their
 #       joined dump; behind the same guards, loadgen restore -seed-manifest writes
 #       /work/seed/waiting and waits at most --seed-wait for the parts the issue pod's carrier
@@ -1118,9 +1125,12 @@
 #       preparation of the seed, in the SQL pod behind the copy's guard (seed-fixture): the restored
 #       seed's migration held to the manifest's seed.migration, loadgen replay-creator-sql's
 #       statement, whose record must say it ran on that dump and changed LINUX's one creation event
-#       to person-seed, and the older id map moved under the names loadgen reads; then the head's
+#       to person-seed (a seed with creator_event_prepared true takes no statement), and the older
+#       id map moved under the names loadgen reads; then the head's
 #       migrate step and the copy as above. state.json's restore and prepare.json's seed ({manifest,
-#       dump_sha256, issue, fixture_preparation}) name the seed; prepare.json's snapshot is null.
+#       dump_sha256, issue, fixture_preparation}) name the seed; fixture_preparation is that record,
+#       or {ran: false, seed_dump_sha256, creator_event_prepared: true}; prepare.json's snapshot is
+#       the seed's.
 #       --production-flags FILE is loadgen production-flags' reading of production's database flags, at
 #       most 24 hours old when the command starts. With the settings, before any load, each of its
 #       flags that the database runs without or with another value (16384 and 16GB are one value, and
@@ -7327,7 +7337,20 @@ replay_seed_refusal() {
     printf "the manifest %s names no seed (seed is null): INFRA-639's seed is not uploaded yet\n" "${1##*/}"
     return 0
   fi
-  jq -r '.seed.check as $c | if ($c | type) != "object" then "the manifest'"'"'s seed has no check"
+  jq -r '(keys - ["bundle", "project", "schema", "seed", "window"]) as $top
+    | .seed
+    | (keys - ["bytes", "check", "compression", "counts", "creator_event_prepared", "dispatch_commit", "dispatch_tree", "dump_sha256", "go_version",
+        "keys_file", "migration", "parts", "patch", "patch_sha256", "postgres_version", "seed_seconds", "unindexed_documents"]) as $own
+    | .check as $c
+    | [(($top + ($own | map("seed." + .)))[] | "the manifest has the unknown field \(.)"),
+       (if has("creator_event_prepared") and (.creator_event_prepared | type) != "boolean"
+          then "seed.creator_event_prepared is \(.creator_event_prepared | tojson), not true or false" else empty end),
+       (if has("unindexed_documents") and (.unindexed_documents | type != "number" or . < 0 or . != floor)
+          then "seed.unindexed_documents is \(.unindexed_documents | tojson), not a whole number of 0 or more" else empty end),
+       (if ((has("creator_event_prepared") | not) or .creator_event_prepared == false) and (.counts.projects? // 1) != 1
+          then "the seed holds \(.counts.projects) projects and its creator event is not prepared (seed.creator_event_prepared), and loadgen prepares a seed of one project alone" else empty end)]
+    | if length > 0 then join("; ")
+    elif ($c | type) != "object" then "the manifest'"'"'s seed has no check"
     else [(if $c.passed != true then "check.passed is \($c.passed)" else empty end),
       (if $c.version_size_mismatches != 0 then "version_size_mismatches is \($c.version_size_mismatches)" else empty end),
       (if $c.anchors_outside_logged_block != 0 then "anchors_outside_logged_block is \($c.anchors_outside_logged_block)" else empty end)]

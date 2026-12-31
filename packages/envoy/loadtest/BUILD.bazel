@@ -706,6 +706,7 @@ go_library(
         "vm/sample.sh",
         "open-docs-2026-11-30.json",
         "copy-ledger-084016198.json",
+        "copy-ledger-93d02b75b.json",
         "copy-ledger-f86034166.json",
         "copy_checkpoint.go",
         "copy_empty_columns.go",
@@ -3825,6 +3826,7 @@ _CLUSTER_GO_TOOLS = [
 
 # keep
 _CLUSTER_PARTS_WITH_LOADGEN = [
+    "prepare-seed-fields",
     "shape-agents-order",
     "shape-long-prewarm",
     "shape-long-restarts",
@@ -4880,5 +4882,8 @@ go_test(
     srcs = ["server_step_test.go"],
     embed = [":loadtest_lib"],
     tools = ["git"],
-    deps = ["//packages/envoy/internal/pgmigrate"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/pgmigrate",
+    ],
 )
