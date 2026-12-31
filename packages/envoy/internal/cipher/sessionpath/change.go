@@ -260,6 +260,9 @@ func (r ChangeRequest) fault() string {
 			return `"from": "none" takes "to": "legacy", and no "transfer", no "place" and no "after"`
 		}
 	case FromAny:
+		if Path(r.To) == Native && !native.ValidNativeSessionID(r.Session) {
+			return `"to": "native" takes a session whose id is letters, digits, "-", "_", "=" and "/"`
+		}
 		if linked && (move || placed) {
 			return `"from": "any" with an "after" takes no "transfer" and no "place"`
 		}

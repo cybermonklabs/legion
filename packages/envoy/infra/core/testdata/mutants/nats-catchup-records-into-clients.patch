@@ -6,9 +6,9 @@
 @@ -361,6 +361,9 @@
  	targets := catchupTargets()
  	for _, c := range in.CatchupStorageCalls {
- 		b.service(holder(targets[c.Target].stream), CatchupStoreAccount, c.Call, catchupResponse(c))
+ 		b.service(holder(targets[c.Target]), CatchupStoreAccount, c.Call, catchupResponse(c))
 +		if strings.HasPrefix(c.Call, "notifications.envoy.catchup.") {
-+			b.service(holder(targets[c.Target].stream), ClientsAccount, c.Call, catchupResponse(c))
++			b.service(holder(targets[c.Target]), ClientsAccount, c.Call, catchupResponse(c))
 +		}
  	}
  

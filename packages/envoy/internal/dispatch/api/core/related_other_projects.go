@@ -3,11 +3,17 @@ package core
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) RelatedOtherProjects(
@@ -29,6 +35,7 @@ func (s *Server) RelatedOtherProjects(
 			return nil, err
 		}
 	}
+	fill := s.meaningVectorArmsFill(ctx, s.Deps.Store.Pool, false)
 	tx, err := s.BeginMeaningScan(ctx)
 	if err != nil {
 		return nil, err
@@ -37,7 +44,93 @@ func (s *Server) RelatedOtherProjects(
 	if ctx, viewer, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return nil, err
 	}
+	if fill != fillNotDone {
+		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer)
+	}
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer))
+}
+
+var relatedOtherProjectsBoundSQL = `with ` + relatedOtherProjectsArm.name + ` as (
+  select * from jsonb_to_recordset($1::jsonb) as a(` + meaningArmColumns + `)
+)
+` + relatedOtherProjectsAnswer("$2")
+
+var relatedOtherProjectsArm = &meaningVectorArmKind{
+	name: "other_project", kind: "ask_part", search: searchAskKind, exactWhenUnwalkable: true, exactWhenShort: true,
+	graph: meaningGraphKind("ask"), relations: []string{"asks", "issues", "artifacts", "projects", "document_blocks", "graph_tuples"},
+	selection: `k.id, k.issue_key,
+         case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
+         coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `) as artifact_id,
+         ` + askBlockNodeSQL + ` as block_id,
+         i.title as issue_title, i.status as issue_status, v.project_key as project,
+         a.slug as owner_slug, a.name as owner_name, e.id as window_id`,
+	reads: meaningVectorAskOwners(`v.owner_id::uuid`, askrows.Kind, askrows.State, askrows.AnswerText),
+	live: func(credential string) string {
+		return `coalesce(i.project_key, a.project_key) = v.project_key
+     and k.kind = 'question' and k.state = '` + asks.StateAnswered + `'
+     and btrim(coalesce(k.answer_text, '')) <> ''
+     and ` + searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", credential))
+	},
+	readable:   searchReadable("v.project_key"),
+	filters:    func(searchWindow) string { return "" },
+	projection: relatedOtherProjectsProjection,
+}
+
+const relatedOtherProjectsProjection = `other_project as (
+  select distinct on (other_project_candidates.id) 'ask' as kind, 'meaning' as list, issue_key, owner_artifact_id, artifact_id,
+         id::text, block_id, window_id, null::text[] as covers,
+         issue_title, issue_status, project as owner_project, owner_slug, owner_name, null::timestamptz as updated_at,
+         false as own, ` + searchMeaningSimilarity + ` as r
+    from other_project_candidates where ` + searchMeaningSimilarity + ` >= $10
+   order by other_project_candidates.id, r desc, window_id
+),
+`
+
+func relatedOtherProjectsAnswer(depth string) string {
+	return `select b.issue_key, b.issue_title, b.issue_status, b.owner_artifact_id::text, b.owner_slug, b.owner_name,
+       b.owner_project, ar.slug, ar.name, coalesce(ar.is_primary, false), b.id, b.block_id,
+       b.r
+  from other_project b
+  left join artifacts ar on ar.id = b.artifact_id
+ order by b.r desc, b.id::uuid
+ limit ` + depth + `
+`
+}
+
+func relatedOtherProjectsScope(viewer model.Viewer) SearchParameters {
+	return SearchParameters{Kinds: SearchNoKind &^ (1 << searchAskKind), Viewer: viewer}
+}
+
+func relatedOtherProjectsOf(ctx context.Context, q store.Queryer, project string, viewer model.Viewer) ([]string, error) {
+	projects := meaningVectorReadProjects(relatedOtherProjectsScope(viewer))
+	if projects != nil {
+		return slices.DeleteFunc(projects, func(other string) bool { return other == project }), nil
+	}
+	rows, err := q.Query(ctx, `select key from public.projects where key <> $1 order by key`, project)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
+func (s *Server) relatedOtherProjectsQueued(
+	ctx context.Context, tx pgx.Tx, fill fillState, vector []float32, project, identity string, viewer model.Viewer,
+) ([]displaymodel.SearchResult, error) {
+	others, err := relatedOtherProjectsOf(ctx, tx, project, viewer)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects the cross-project leg reaches: %w", err)
+	}
+	if len(others) == 0 {
+		return []displaymodel.SearchResult{}, nil
+	}
+	parameters := relatedOtherProjectsScope(viewer)
+	parameters.Projects, parameters.Clock = others, s.Clock()
+	arms := []*meaningVectorArmKind{relatedOtherProjectsArm}
+	queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, parameters, arms, others, vector, identity)
+	if err != nil {
+		return nil, err
+	}
+	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsBoundSQL, append(queue.answers(arms), contracts.SearchKindDepth))
 }
 
 func relatedOtherProjectsRead(ctx context.Context, tx pgx.Tx, statement string, arguments []any) ([]displaymodel.SearchResult, error) {

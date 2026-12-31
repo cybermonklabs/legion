@@ -80,7 +80,8 @@ type SpecVectorRestore struct {
 }
 
 func RestoreSpecVectors(ctx context.Context, db *store.Store) (SpecVectorRestore, error) {
-	return newFiller(db.Pool, nil, clock.Real(), db.TextVersionsReachMargin, versions.HeadForm).restoreSpecVectors(ctx)
+	wall := clock.Real()
+	return NewFiller(db.Pool, nil, wall, wall.Sleep, db.TextVersionsReachMargin, versions.HeadForm).restoreSpecVectors(ctx)
 }
 
 func (f *filler) restoreSpecVectors(ctx context.Context) (SpecVectorRestore, error) {

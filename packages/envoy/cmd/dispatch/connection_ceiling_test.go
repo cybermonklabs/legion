@@ -28,7 +28,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release
 	t.Cleanup(release)
 	if binary != "" {
 		ceiling := serverCeilingOf(t, databaseURL)
-		share, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
+		share, err := poolBudget(ceiling)
 		if share > 0 || err != nil {
 			if reads, _ := listsSetting(t, binary, "DISPATCH_TEST_POOL_BUDGET"); !reads {
 				requireRoomAtProductionSizes(t, databaseURL, binary, processes)
@@ -45,7 +45,7 @@ func requireConnectionCeiling(t *testing.T, databaseURL, binary string) (release
 func serverPoolBudget(t *testing.T, databaseURL string) int {
 	t.Helper()
 	ceiling := serverCeilingOf(t, databaseURL)
-	budget, err := testlimits.PoolBudget(ceiling.maxConnections, ceiling.reserved)
+	budget, err := poolBudget(ceiling)
 	if err != nil {
 		t.Fatalf("this test would run Dispatch processes against a Postgres too small for the suite's smallest "+
 			"pools: %v.", err)

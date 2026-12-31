@@ -340,7 +340,10 @@ const SCOPED_BODY = [
     ]),
   },
   {
-    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    match: routes([
+      ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
+      ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
+    ]),
     fields: exclusions(
       ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
       [
@@ -393,6 +396,7 @@ const SCOPED_BODY = [
       ["POST", "/api/v1/projects/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results"],
       ["POST", "/api/v2/issues/{key}/results/dry-run"],
+      ["POST", "/api/v2/projects/{key}/spec-check-results"],
     ]),
     fields: exclusions(["verdict", "state or routing tags"]),
   },
@@ -408,14 +412,20 @@ const SCOPED_BODY = [
     fields: exclusions(["on triggered_by", "references to other records"]),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/nodes/{id}/pointers"],
+      ["POST", "/api/v2/issues/{key}/nodes/{id}/pointers"],
+    ]),
     fields: exclusions(
       ["from to", "references to other records"],
       ["action", "state or routing tags"]
     ),
   },
   {
-    match: routes([["POST", "/api/v1/issues/{key}/risks"]]),
+    match: routes([
+      ["POST", "/api/v1/issues/{key}/risks"],
+      ["POST", "/api/v2/issues/{key}/risks"],
+    ]),
     fields: exclusions(["lens prevented_by", "references to other records"]),
   },
   {

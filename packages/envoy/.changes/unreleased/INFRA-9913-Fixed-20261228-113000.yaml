@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A listener whose subscription for the role service's sends NATS does not confirm within 10 seconds asks again every 5 seconds until NATS answers. It logs `role pass not confirmed`, and `envoy_listener_role_pass_subscribed` goes to 1 once NATS confirms. Before, it logged `role pass refused` and showed 0 until its next reconnect, while it took the sends.
+time: 2026-12-28T11:30:00Z
+custom:
+    Issue: INFRA-9913

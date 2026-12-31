@@ -1,6 +1,9 @@
 package storetest
 
 import (
+	"context"
+	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/clock"
@@ -32,4 +35,32 @@ func WithTestDeadline(t testing.TB, database *store.Store) *store.Store {
 func WithBuildDeadline(database *store.Store) *store.Store {
 	setLockingDeadline(database, pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	return database
+}
+
+func MigrationBefore(t testing.TB, version int) int {
+	t.Helper()
+	migrations, err := store.EmbeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 1 {
+		t.Fatalf("no embedded migration stands before %d", version)
+	}
+	return migrations[at-1].Version
+}
+
+// OpenThrough gives t a database of its own that this tree's runner migrated through version alone.
+func OpenThrough(t testing.TB, version int) *store.Store {
+	t.Helper()
+	return OpenFrom(t, fmt.Sprintf("this tree's runner through %d", version), func(databaseURL string) error {
+		ctx := context.Background()
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, version)
+	})
 }

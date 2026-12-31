@@ -17,8 +17,6 @@ func VerdictJobName(hasCIOK, onlyCI bool) string {
 	return contracts.CIVerdictJob(hasCIOK, onlyCI)
 }
 
-const PrivateNamesCheck = "private-names"
-
 type IssueResults struct {
 	Read               bool
 	DependsOnCI        bool
@@ -113,7 +111,9 @@ type Readiness struct {
 //     head passed, or stopped at its limit while ci is optional under main's rules (LeftOutCheckNotPassed
 //     with ci in Check otherwise; LeftOutFactOwnCI where the fact is unread). OwnCIReader's
 //     GitHub implementation passes over completed draft runs with only skipped jobs.
-//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
+//   - Where the bot reads a Legion pull request's design readiness, its issue must be ready: work
+//     started with any required first approval for an issue whose work runs as tasks, an open
+//     design gate for any other issue (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
 //     step also passed (LeftOutIssueAcceptanceNotPassed otherwise). Each accepted commit is
@@ -127,6 +127,8 @@ type Readiness struct {
 //     at a head that a push replaced (pull_request_former_heads) is a failure: a merge of the
 //     base can leave a manual check with no result at the new head, and that does not clear its
 //     failure (INFRA-4843). A result at a commit that is none of those heads does not decide it.
+//     With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, no check that CI does not run is among them:
+//     such a check needs a result or a carry at the head.
 func Ready(pr mergewindow.PullRequest, admission mergewindow.Admission, results IssueResults, required []string, apps map[string][]int64, defaultBranch string, approval mergewindow.ApprovalCheck) Readiness {
 	return readiness(pr, &admission, results, required, apps, defaultBranch, approval)
 }

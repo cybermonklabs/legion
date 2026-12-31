@@ -21,10 +21,19 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawAgentTimestamps } from "./agent-timestamps";
 import { drawCodeHighlights } from "./code-highlighting";
 import type { TextExtent } from "./code-ranges";
 import { registerBodyReferences } from "./copy-references";
-import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import {
+  collectPictureAnchors,
+  DispatchPicture,
+  FramedPicture,
+  PICTURE_CAPTION,
+  PICTURE_SOURCE,
+  type PictureAnchor,
+  pictureFrameClassName,
+} from "./DispatchPicture";
 import { focusCopy } from "./focus-copies";
 import { drawGitHubSnippets } from "./github-snippets";
 import { HELD_IMAGE_SOURCE, releaseHeldImages, useHeldMarkdown } from "./held-markdown";
@@ -59,6 +68,7 @@ import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./ref
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { buildDispatchReference } from "./routes";
 import type { TaskCommentScope } from "./task-comments";
+import { drawDateMentions } from "./time-link";
 import { sameDisplayTree } from "./tree-fragment";
 import { type HoldsTreeRow, useHoldsTreeRow } from "./tree-row-words";
 
@@ -217,9 +227,10 @@ function paintAcrossTasks(
 }
 
 export type RenderedMarkdownOptions = {
-  pictures?: "block" | "inline";
+  pictures?: "block" | "framed" | "inline";
   decorate?: DecorateMarkdown;
   keepsPlace?: boolean;
+  localizeAgentTimestamps?: boolean;
   transformReferences?: TransformReferenceAnchors;
   onRendered?: (current: boolean) => void;
   onPaintFailed?: () => void;
@@ -285,7 +296,32 @@ function prepareDraftMarkdown(body: ParentNode): void {
   }
 }
 
+function framePictures(body: HTMLElement): void {
+  for (const anchor of body.querySelectorAll<HTMLElement>("[data-dispatch-picture]")) {
+    anchor.className = pictureFrameClassName;
+  }
+  for (const picture of body.querySelectorAll("img")) {
+    const src = picture.getAttribute("src") ?? picture.getAttribute(HELD_IMAGE_SOURCE);
+    if (src === null) continue;
+    const frame = picture.ownerDocument.createElement("span");
+    frame.className = pictureFrameClassName;
+    frame.setAttribute(PICTURE_SOURCE, src);
+    frame.setAttribute(PICTURE_CAPTION, picture.getAttribute("alt") ?? "");
+    picture.replaceWith(frame);
+  }
+}
+
 const referenceWords = new WeakMap<Element, string>();
+
+function wordsBeside(link: Element, picture: Element | null): string | null {
+  if (picture === null) return link.textContent;
+  let words = "";
+  const texts = link.ownerDocument.createTreeWalker(link, NodeFilter.SHOW_TEXT);
+  for (let text = texts.nextNode(); text !== null; text = texts.nextNode()) {
+    if (!picture.contains(text)) words += text.nodeValue ?? "";
+  }
+  return words;
+}
 
 function focusKeys(node: Element): readonly string[] {
   const picture = node.getAttribute("data-dispatch-picture");
@@ -301,21 +337,20 @@ function focusKeys(node: Element): readonly string[] {
             held.getAttribute(HELD_IMAGE_SOURCE) ?? held.getAttribute("src"),
             held.getAttribute("alt"),
           ];
-  if (picture === null && reference === null) {
-    const address = [
-      ...kind,
-      node.getAttribute("href"),
-      node.getAttribute("type"),
-      node.textContent,
-    ];
-    const link = JSON.stringify(address);
-    return [held === null ? link : JSON.stringify([...address, ...shows]), link];
-  }
-  const words =
-    picture === null
-      ? (referenceWords.get(node) ?? node.textContent)
-      : node.getAttribute("data-picture-caption");
-  return [JSON.stringify([...kind, words, ...shows]), JSON.stringify(kind)];
+  const plain = picture === null && reference === null;
+  const named = plain
+    ? [...kind, node.getAttribute("href"), node.getAttribute("type"), wordsBeside(node, held)]
+    : [
+        ...kind,
+        picture === null
+          ? (referenceWords.get(node) ?? node.textContent)
+          : node.getAttribute("data-picture-caption"),
+      ];
+  return [
+    JSON.stringify([...named, node.getAttribute("title"), ...shows]),
+    JSON.stringify([...named, ...shows]),
+    JSON.stringify(plain ? named : kind),
+  ];
 }
 
 function focusMatches(
@@ -422,6 +457,7 @@ function holdFocus(
 function portalAnchors(
   element: HTMLElement,
   decorate: DecorateMarkdown | undefined,
+  framed: boolean,
   transformReferences: TransformReferenceAnchors | undefined,
   references: ReferenceLinking | undefined,
   host: ReferenceHost,
@@ -437,6 +473,7 @@ function portalAnchors(
   const drawn = transformReferences?.(element, live) ?? live;
   for (const { anchor, text } of drawn) referenceWords.set(anchor, text);
   decorate?.(element);
+  if (framed) framePictures(element);
   const placeholders = collectPictureAnchors(element);
   return {
     pictures: placeholders.length === 0 ? NO_PICTURES : placeholders,
@@ -631,6 +668,7 @@ export function useRenderedMarkdown(
     pictures = "block",
     decorate,
     keepsPlace = true,
+    localizeAgentTimestamps = false,
     onRendered,
     onPaintFailed,
     paintInSlices,
@@ -644,6 +682,7 @@ export function useRenderedMarkdown(
     transformReferences,
   }: RenderedMarkdownOptions
 ): RenderedMarkdown {
+  const framed = pictures === "framed";
   const previousTree = useRef(incomingTree);
   const tree = useMemo(
     () =>
@@ -793,6 +832,7 @@ export function useRenderedMarkdown(
       const anchors = portalAnchors(
         element,
         decorate,
+        framed,
         transformReferences,
         references,
         host,
@@ -850,7 +890,11 @@ export function useRenderedMarkdown(
         return;
       }
       setIsFallback(false);
-      const beforeAttach = references === undefined ? prepareDraftMarkdown : undefined;
+      const beforeAttach = (body: ParentNode): void => {
+        if (localizeAgentTimestamps) drawAgentTimestamps(body);
+        drawDateMentions(body);
+        if (references === undefined) prepareDraftMarkdown(body);
+      };
       const askDocument = references === undefined || Card === undefined ? undefined : parsed;
       const paintHeld = heldForPaint.current;
       const paintEngine = paintHeld ? { ...engine, serializer: engine.heldSerializer } : engine;
@@ -862,7 +906,15 @@ export function useRenderedMarkdown(
           (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument));
         const anchors =
           prepared ??
-          portalAnchors(element, decorate, transformReferences, references, host, holdsTreeRow);
+          portalAnchors(
+            element,
+            decorate,
+            framed,
+            transformReferences,
+            references,
+            host,
+            holdsTreeRow
+          );
         setAskHosts(asks);
         setAnchors(anchors);
         let stopDecorations: (() => void) | undefined;
@@ -987,7 +1039,15 @@ export function useRenderedMarkdown(
         beforeAttach?.(draft);
         const prepared = {
           asks: askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(draft, askDocument),
-          ...portalAnchors(draft, decorate, transformReferences, references, host, holdsTreeRow),
+          ...portalAnchors(
+            draft,
+            decorate,
+            framed,
+            transformReferences,
+            references,
+            host,
+            holdsTreeRow
+          ),
         };
         const outlets = paintOutlets(prepared);
         yield;
@@ -1071,8 +1131,10 @@ export function useRenderedMarkdown(
     Card,
     buildInSlices,
     decorate,
+    framed,
     holdsTreeRow,
     host,
+    localizeAgentTimestamps,
     markdown,
     paint,
     paintInSlices,
@@ -1096,9 +1158,7 @@ export function useRenderedMarkdown(
 
   useLayoutEffect(() => {
     const element = root.current;
-    if (element === null || referenceAnchors.length === 0) {
-      return;
-    }
+    if (element === null) return;
     return registerBodyReferences(element, referenceAnchors);
   }, [referenceAnchors, root]);
 
@@ -1141,17 +1201,26 @@ export function useRenderedMarkdown(
             preserving ? `ref-${portalKey(host)}` : key
           )
       ),
-      ...portals.pictures.map(({ anchor, caption, key, linked, linkRoute, route }) =>
+      ...portals.pictures.map((picture) =>
         createPortal(
-          <DispatchPicture
-            caption={caption}
-            linked={linked}
-            linkRoute={linkRoute}
-            route={route}
-            variant={pictures}
-          />,
-          anchor,
-          preserving ? `picture-${portalKey(anchor)}` : key
+          picture.route === undefined ? (
+            <FramedPicture
+              caption={picture.caption}
+              linked={picture.linked}
+              linkRoute={picture.linkRoute}
+              src={picture.src}
+            />
+          ) : (
+            <DispatchPicture
+              caption={picture.caption}
+              linked={picture.linked}
+              linkRoute={picture.linkRoute}
+              route={picture.route}
+              variant={pictures}
+            />
+          ),
+          picture.anchor,
+          preserving ? `picture-${portalKey(picture.anchor)}` : picture.key
         )
       ),
       ...(Card === undefined

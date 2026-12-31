@@ -9,8 +9,8 @@ import "time"
 //
 // Waiting is told each time the loop is about to wait: at is the moment its one timer is armed
 // for, with ok true; or the zero time with ok false for a rest, in which nothing is owed or due, so
-// the loop holds no timer and waits for a wake alone. The loop takes a wake that already waits
-// before it reports a rest, so only a wake sent after the report ends a rest it reports.
+// the loop holds no timer and waits for a wake alone. A rest that a waiting wake ends at once is not
+// reported, so only a wake sent after the report ends a rest it reports.
 //
 // Idle is called at each rest, before Waiting, whether or not a wake already waits.
 type WokenHooks struct {
@@ -18,25 +18,11 @@ type WokenHooks struct {
 	Idle    func()
 }
 
-func (h WokenHooks) reportIdle() {
-	if h.Idle != nil {
+func (h WokenHooks) reportWait(wake <-chan struct{}, at time.Time, ok bool) {
+	if !ok && h.Idle != nil {
 		h.Idle()
 	}
-}
-
-func (h WokenHooks) reportWait(wake <-chan struct{}, at time.Time, ok bool) <-chan struct{} {
-	if h.Waiting == nil {
-		return wake
+	if h.Waiting != nil && (ok || len(wake) == 0) {
+		h.Waiting(at, ok)
 	}
-	if !ok {
-		select {
-		case <-wake:
-			taken := make(chan struct{})
-			close(taken)
-			return taken
-		default:
-		}
-	}
-	h.Waiting(at, ok)
-	return wake
 }

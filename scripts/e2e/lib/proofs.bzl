@@ -31,6 +31,7 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load(":composed-readers.bzl", "composed_readers")
+load(":composed-upgrade.bzl", "UPGRADE_WRITERS", "composed_upgrade")
 
 _DRIVER = "//packages/daemon/internal/daemon:rig_binary"
 _NATS_SERVER = "//bazel/tools:nats_server_2_15_4"
@@ -47,7 +48,7 @@ _ENVOY_COMMANDS = {
 def _runfile(label):
     return "$(rlocationpath %s)" % label
 
-def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, **kwargs):
+def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools = [], data = [], env = {}, cli = False, part = None, args = [], **kwargs):
     """The entry script scripts/e2e/<script> as the test <its name less .sh, - as _>_test.
 
     Args:
@@ -61,6 +62,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
       part: one part of a script that can run directly from the read-only runfiles.
+      args: the entry script's arguments, for a proof that uses the checkout's CLI.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -88,7 +90,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
         with_tools_test(
             name = name,
             test = "//bazel/sh:checkout.sh",
-            args = ["scripts/" + script_path],
+            args = ["scripts/" + script_path] + args,
             size = size,
             deadline = deadline,
             data = [
@@ -103,6 +105,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             **kwargs
         )
         return
+    if args:
+        fail("%s: only a proof that uses the checkout's CLI takes arguments" % name)
     tool_harness_test(
         name = name,
         args = [part] if part else [],
@@ -177,18 +181,24 @@ def live_proofs():
             tools = ["gh", "git", "tmux"],
         )
     composed_readers(dispatch_release_recipe("dispatch_composed_source"))
+    upgrade = composed_upgrade(
+        name = "composed_upgrade",
+        recipes = {writer.repository: dispatch_release_recipe(writer.repository) for writer in UPGRADE_WRITERS},
+    )
     daemon_proof_test(
         script = "composed-workflows.sh",
         size = "medium",
         deadline = _DEADLINES["medium"],
         envoy = ["LEGION_TEST_BUILD_DISPATCH"],
-        tools = ["gh", "git", "jq", "tmux"],
+        tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
             "//scripts/e2e/lib:target_go",
-        ],
-        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")},
+        ] + upgrade.data,
+        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")} | upgrade.env,
         cli = True,
+        args = ["--cases", "readers,upgrade"],
+        tags = ["x86_64"],
     )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",

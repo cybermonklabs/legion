@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  More programs can join an agent that the launcher runs over the Agent Client Protocol, on a local socket that the agent cannot open.
+  A program that joins sees each update of the agent and each start and end of a turn once and in order, also when it joins in the middle or again, reads the conversation in parts, and can stop the turn.
+  The launcher starts the programs that its order names beside the agent, and starts them again when they end.
+  It now also runs Codex in this way, beside Claude Code.
+  When the program does not answer the launcher's question for 30 seconds, those who joined see that.
+  A Claude Code agent that the launcher runs in this way now loads its saved conversation at each start, and it has no tool to ask a question at a terminal or to go into plan mode.
+  No order names a program beside the agent yet, and none asks for Codex.
+time: 2026-12-30T06:05:43Z
+custom:
+    Issue: INFRA-8609
