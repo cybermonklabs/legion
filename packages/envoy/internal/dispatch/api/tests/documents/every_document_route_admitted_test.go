@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -235,7 +237,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	wildcard := testserver.TargetWildcard(route)
-	byID := api.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
+	byID := requestkit.ReadsDocumentByIDForTest(route, testserver.DocumentPathOf(route))
 	var outcome chainOutcome
 	route.Handler = func(w http.ResponseWriter, r *http.Request) {
 		outcome.ran++
@@ -244,7 +246,7 @@ func (rig *admittedDocumentRig) admissionFaults(t *testing.T, route core.ApiRout
 			switch _, err := core.LoadArtifactRowByIDForTest(r.Context(), rig.Database.Pool, outcome.seen); {
 			case err == nil:
 				outcome.read = "the document"
-			case core.IsArtifactNotFoundForTest(err):
+			case documentkit.IsArtifactNotFoundForTest(err):
 				outcome.read = "no document"
 			default:
 				outcome.read = err.Error()

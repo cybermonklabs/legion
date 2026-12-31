@@ -21,6 +21,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:  core.ScopeSessionForAPI,
 	ID:          &core.IdRoute{Kind: "message", NotFound: apicode.MessageNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: core.AcceptedDelivery{}, Request: AcceptDeliveryInput{},
+		Status: http.StatusOK, Response: AcceptedDelivery{}, Request: AcceptDeliveryInput{},
 	},
 })

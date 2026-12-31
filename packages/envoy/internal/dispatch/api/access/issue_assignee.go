@@ -8,8 +8,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"slices"
 )
 
 type dispatchUser struct {
@@ -98,8 +100,8 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	memberKind := core.MemberKindOf(viewer, resolved)
-	scopes := core.WhoamiScopes(actor.Credential)
+	memberKind := MemberKindOf(viewer, resolved)
+	scopes := WhoamiScopes(actor.Credential)
 	origins := s.Deps.WhoamiOrigins
 	if human {
 		core.WriteJSON(w, http.StatusOK, whoamiUser{Kind: "user", Login: actor.ID, Scopes: scopes, MemberKind: memberKind, Origins: origins})
@@ -139,4 +141,28 @@ func (s *Server) Whoami(w http.ResponseWriter, r *http.Request) {
 		SignInRequired: signInRequired,
 		Origins:        origins,
 	})
+}
+
+func WhoamiScopes(credential *model.Credential) []string {
+	switch {
+	case credential == nil:
+		return []string{}
+	case credential.DeploysOnly:
+		return []string{cipheroauth.ScopeDeploys}
+	case credential.ReadOnly:
+		return append(slices.Clip(credential.Scopes), model.ScopeRead)
+	case len(credential.Scopes) == 0:
+		return []string{}
+	}
+	return credential.Scopes
+}
+
+func MemberKindOf(viewer model.Viewer, resolved bool) *string {
+	switch {
+	case !resolved || viewer.Person == "":
+		return nil
+	case viewer.Restricted:
+		return new(string(model.MemberRestricted))
+	}
+	return new(string(model.MemberFull))
 }

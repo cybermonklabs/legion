@@ -28,7 +28,7 @@ paths:
   - packages/envoy/dispatchwire/events/github.go
   - packages/envoy/cmd/dispatch/settings_github.go
   - packages/envoy/cmd/dispatch/settings_github_test.go
-  - packages/envoy/internal/dispatch/api/deps_github.go
+  - packages/envoy/internal/dispatch/api/github/deps_github.go
   - packages/envoy/internal/dispatch/api/core/deps_github.go
   - packages/envoy/internal/dispatch/api/core/server_github_state.go
   - packages/envoy/internal/dispatch/api/apitest/testserver_github.go

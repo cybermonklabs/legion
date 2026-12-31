@@ -22,11 +22,9 @@ type ServerResultsState struct {
 	CheckStatesHooks    CheckStatesHooks                                                `json:"-" dispatch:"private"`
 	ResultsReads        chan struct{}                                                   `json:"-" dispatch:"private"`
 	ResultsReadsOnce    sync.Once                                                       `json:"-" dispatch:"private"`
-	resultsLearningMu   sync.Mutex
-	resultsLearning     map[string]chan struct{}
+	ResultsLearningMu   sync.Mutex                                                      `json:"-" dispatch:"private"`
+	ResultsLearning     map[string]chan struct{}                                        `json:"-" dispatch:"private"`
 }
-
-const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8
 
@@ -43,38 +41,5 @@ func (s *Server) TakeResultsRead(ctx context.Context) error {
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-}
-
-// The commit-pull prefetch runs before discoveries are stored. Let the next writer
-// of this issue start with the stored answers, without sharing a reader or a response.
-func (s *Server) takeResultsLearning(ctx context.Context, issue string) (func(), error) {
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		s.resultsLearningMu.Lock()
-		learning := s.resultsLearning[issue]
-		if learning == nil {
-			if s.resultsLearning == nil {
-				s.resultsLearning = make(map[string]chan struct{})
-			}
-			done := make(chan struct{})
-			s.resultsLearning[issue] = done
-			s.resultsLearningMu.Unlock()
-			return sync.OnceFunc(func() {
-				s.resultsLearningMu.Lock()
-				delete(s.resultsLearning, issue)
-				close(done)
-				s.resultsLearningMu.Unlock()
-			}), nil
-		}
-		s.resultsLearningMu.Unlock()
-		s.Hooks.beforeResultsLearningWait(ctx, issue)
-		select {
-		case <-learning:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
 	}
 }

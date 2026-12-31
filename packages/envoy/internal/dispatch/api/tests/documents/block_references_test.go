@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -660,7 +662,7 @@ func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testin
 	}.Encode()
 	cut := apitest.DecodeBody[struct {
 		Edges []struct {
-			Excerpt *apiMoveCore.GraphExcerptReadForTest `json:"excerpt"`
+			Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 		} `json:"edges"`
 	}](t, apitest.TreesRequest(t, handler, cutRead, true)).Edges
 	if len(cut) != 1 || cut[0].Excerpt == nil || !strings.Contains(cut[0].Excerpt.Text, "[^k1]") ||
@@ -683,9 +685,9 @@ func TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *tes
 	const words, olderWords = "shearwater", "fulmar"
 	placed := uploadBlocksInContainers(t, handler, database, issue.Key, words, blocksInContainers(words))
 	requireAmbiguousBlocks(t, handler, database, placed)
-	node := func(t *testing.T, reference string) apiMoveCore.GraphNodeReadForTest {
+	node := func(t *testing.T, reference string) graph.GraphNodeReadForTest {
 		t.Helper()
-		return apitest.DecodeBody[apiMoveCore.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
+		return apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
 			"/api/v1/references?"+url.Values{"to": {reference}}.Encode(), true)).Node
 	}
 	twinTrees := func(t *testing.T, placed placedBlocks) []json.RawMessage {
@@ -884,7 +886,7 @@ func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 			words+"[^k1] and cites "+paragraphRef+".\n\n[^k1]: The note of mention "+strconv.Itoa(index)+".\n")
 	}
 
-	read := apitest.DecodeBody[apiMoveCore.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
+	read := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
 		"/api/v1/references?"+url.Values{"to": {paragraphRef + "@v1"}}.Encode(), true))
 	if read.Node.Text != paragraph || read.Node.TextTree == nil {
 		t.Fatalf("the node = %#v, want the paragraph %q with its text_tree", read.Node, paragraph)
@@ -969,7 +971,7 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 			words+"[^k1] and cites "+codeRef+".\n\n[^k1]: The note of the petrel mention "+strconv.Itoa(index)+".\n")
 	}
 
-	read := apitest.DecodeBody[apiMoveCore.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
+	read := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
 		"/api/v1/references?"+url.Values{"to": {codeRef + "@v1"}}.Encode(), true))
 	if read.Node.Text != latest || read.Node.TextTree == nil {
 		t.Fatalf("the node = %#v, want the code block's stored text %q, which writes the call in its code, with its text_tree",

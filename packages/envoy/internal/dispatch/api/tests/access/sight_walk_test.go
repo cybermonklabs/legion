@@ -374,7 +374,7 @@ func holdSightWalkPart(t *testing.T) {
 							name, response.Code, response.Body.String(), missing.Code, missing.Body.String())
 					}
 				case route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest:
-					// hidden-target check holds (withinSeenTarget), the route's own answer of a
+					// hidden-target check holds (WithinSeenTarget), the route's own answer of a
 					missingCall := f.MissingCall(route, call)
 					missing := f.Serve(route, missingCall, login)
 					hidden, absent := apitest.SightNormalized(response.Body.String(), call), apitest.SightNormalized(missing.Body.String(), missingCall)

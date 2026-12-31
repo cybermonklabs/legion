@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -116,7 +117,7 @@ func newMergedFamily(t *testing.T, passes string) *mergedFamily {
 
 func (f *mergedFamily) read(t *testing.T, issue string) *core.CloseCheckRead {
 	t.Helper()
-	read, err := f.served.ReadCloseChecks(t.Context(), issue, nil, false)
+	read, err := issuekit.Of(f.served.Server).ReadCloseChecks(t.Context(), issue, nil, false)
 	if err != nil {
 		t.Fatalf("read the checks of %s: %v", issue, err)
 	}
@@ -130,7 +131,7 @@ func (f *mergedFamily) confirm(t *testing.T, issue string, read *core.CloseCheck
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-	_, err = f.served.ConfirmCloseCheckRead(t.Context(), tx, issue, read)
+	_, err = issuekit.Of(f.served.Server).ConfirmCloseCheckRead(t.Context(), tx, issue, read)
 	return err
 }
 
