@@ -419,13 +419,12 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 
 func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewTaskWorkflowRig(t)
-	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
-	team := uuid.NewString()
-	attempt := rig.Take(t, "work", team)
+	rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
+	attempt := rig.Take(t, "work", rig.Team)
 	worker := rig.Worker(t, "session-waiting-worker")
 	proof := report.TaskWaitProof{
-		Task: "work", Attempt: attempt, Launch: 1, Session: worker.Token, TeamRun: team, BindingID: rig.Confirm(t, attempt, team, worker),
+		Task: apitest.TaskAttemptIn(t, rig.Workflow(t), attempt).TaskKey, Attempt: attempt, Launch: 1, Session: worker.Token,
+		TeamRun: rig.Team, BindingID: rig.Confirm(t, attempt, rig.Team, worker),
 	}
 	unknown := proof
 	unknown.Attempt = uuid.NewString()
