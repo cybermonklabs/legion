@@ -1447,7 +1447,7 @@ A `nats-*.patch` is a NATS mutant.
 It lives in the `testdata/mutants` of one of the packages the script's `NATS_MUTANT_PACKAGES` names:
 `natsgrant`, `natslayout`, `natslayout/reviewed`, `natslayout/verify`, `natscensus`, `natsproof`,
 `internal/cipher/natscallout`, `internal/cipher/closer`, `internal/cipher/ends`, `internal/cipher/sessionlist`, `internal/cipher/sessionpath`, `internal/cipher/api`,
-`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`,
+`internal/cipher/oauth`, `internal/cipher/projectaccess`, `internal/ciphertoken`, `internal/cipherclient`, `natscred`, `internal/bus`, `internal/catchup/mailrules`,
 `scripts/testdata/revocation-probe`, `infra/core`, `infra/gcp`, `infra/barrierread`, `infra/census` and `infra/hubfile`.
 Its header names each package whose tests must fail, each followed by its tests:
 
@@ -2483,7 +2483,7 @@ packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve-tag
 ```
 
 `--previous-release` builds the newest public `legion-envoy-v*` release whose tag is an ancestor of the merge base of `HEAD` and `origin/main`.
-`newest-public-release.sh` reads each tag's GitHub release with `gh`, newest first, and skips absent releases, drafts and prereleases.
+`newest-public-release.sh` walks the tags newest first and stops at the first public release; it asks GitHub about up to 100 tags in each `gh api graphql` request, and skips absent releases, drafts and prereleases.
 Any other failed read ends the script rather than selecting an older release.
 Bare reservation tags therefore never become comparison builds.
 `GITHUB_REPOSITORY` names the repository to read, or `cybermonklabs/legion` when unset.
@@ -3284,13 +3284,17 @@ DISPATCH_URL=<server> DISPATCH_TOKEN_FILE=<token file> \
 
 The file is production data: it is written with mode 600 and never committed.
 
-Both exports, this one and `near-copy-replay.sh`, read each spec version through
-`lib/dispatch-export.sh`. Its `get` refuses a 2xx that is an attachment (`Content-Disposition:
-attachment`, in any letter case and with any parameters), a stored file's bytes: the export then
-stops, naming the read, and writes no file. So does a version answer with no `markdown` string; a
-version whose markdown is `""` is exported as `""`. `dispatch-export.test.sh` holds both rules to a
-fake Dispatch, with the real curl, in about a second; the `test-x86_64` legs run it as
-`dispatch_export_test`, and `cd packages/envoy && bash scripts/dispatch-export.test.sh` runs it locally.
+Both exports, this one and `near-copy-replay.sh`, read `/api/v2` through
+`lib/dispatch-export.sh`. An export stops, naming the read, and writes no file when an answer breaks
+off, is no whole JSON or is an attachment (`Content-Disposition: attachment`, a stored file's
+bytes), and when a version has no `markdown` string. A version whose markdown is `""` is exported as
+`""`.
+
+`list_rows` reads a list whole, 200 rows a page, and each page begins with the last row of the page
+before it. The export also stops when the list changed between two pages: the two are not the same
+row, the `total` differs, or a row comes twice. The issue list is sorted by status and rank, so a new
+issue, a changed status or a changed rank can stop the export at its start: run it again. An issue's
+events are read up to the `last_seq` that the issue's own read gave.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 

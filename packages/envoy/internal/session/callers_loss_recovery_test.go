@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
-	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -295,7 +295,7 @@ func TestAKnownBucketReadLostWithItsConnectionAnswersTheWritesOwnFailure(t *test
 	bustest.Fixture(client.Connection())
 	notReady := KnownSessionTouches{Ready: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }}
 	known := openKnownOn(t, client.Connection(), time.Now, WithKnownSessionTouches(notReady),
-		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatch.WithStreamProbeInterval(0)))
+		WithKnownSessionTimers(clocktest.New(time.Now())), withKnownSessionWatch(kvwatchtest.WithoutStreamProbe()))
 	known.StopWatch()
 	watcher := known.watch()
 	kv, epoch := watcher.Handle()

@@ -512,6 +512,9 @@ type expiryRead struct {
 
 func (m *sessionRelays) readExpiryAt(ctx context.Context, sequence, order uint64) expiryRead {
 	stored, err := m.cfg.client.StoredMessageAtInTurn(ctx, sequence)
+	if bus.LeaderReturnedNoMessage(err) {
+		err = nats.ErrMsgNotFound
+	}
 	return expiryRead{asked: sequence, order: order, stored: stored, err: err}
 }
 

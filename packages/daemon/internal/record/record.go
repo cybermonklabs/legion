@@ -31,6 +31,8 @@ type Issue struct {
 	DispatchStatus        string
 	Priority              Priority
 	Resolved              Resolved
+	PrioritySeq           int64
+	RowVersion            int64
 	Repo                  string
 	DefaultBranch         string
 	GitHubRepo            string

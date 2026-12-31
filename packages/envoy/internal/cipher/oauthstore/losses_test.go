@@ -20,12 +20,12 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-func namedRequest(t testing.TB, s *oauthstore.Store, id, scope, person string, projects ...string) *oauth2.Request {
+func namedRequest(t *testing.T, s *oauthstore.Store, id, scope, person string, projects ...string) *oauth2.Request {
 	t.Helper()
 	return claimsRequest(t, s, id, scope, oauthwire.Claims{Person: person, Projects: projects})
 }
 
-func claimsRequest(t testing.TB, s *oauthstore.Store, id, scope string, claims oauthwire.Claims) *oauth2.Request {
+func claimsRequest(t *testing.T, s *oauthstore.Store, id, scope string, claims oauthwire.Claims) *oauth2.Request {
 	t.Helper()
 	claims.Session, claims.ProjectScope = "session-"+id, oauthwire.ProjectScopeNamed
 	request := exchangeRequest(t, s, id)

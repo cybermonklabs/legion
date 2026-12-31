@@ -300,11 +300,11 @@ func TestAStoredNoticeEndsOnlyACopyOfAClosedChildCheckNoticeThatWasQueued(t *tes
 }
 
 // TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime: the key is kept with its notice
-// for 72 hours from the last publish, so a stored notice 71 hours after it ends the notice, and one 73
+// for 7 days from the last publish, so a stored notice 167 hours after it ends the notice, and one 169
 // hours after it ends nothing.
 func TestAStoredNoticeEndsAClosedChildCheckNoticeWithinItsKeysLifetime(t *testing.T) {
 	t.Parallel()
-	for age, ends := range map[time.Duration]bool{71 * time.Hour: true, 73 * time.Hour: false} {
+	for age, ends := range map[time.Duration]bool{167 * time.Hour: true, 169 * time.Hour: false} {
 		t.Run(age.String(), func(t *testing.T) {
 			t.Parallel()
 			rig := newClosedReholdRig(t)
