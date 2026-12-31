@@ -56,8 +56,6 @@ func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (m
 	return counts, nil
 }
 
-// agentLastActivityQuery leaves out check_in.reminded: Dispatch records a reminder under the session that it reminds,
-// so a reminder is no work of the session's.
 const agentLastActivityQuery = `
 		select s.id, e.created_at
 		from unnest($1::text[]) s(id)

@@ -29,8 +29,6 @@ func JudgesEventType(eventType string) bool { return slices.Contains(judgedEvent
 // UnjudgedEventTypeSQL is the opposite of JudgesEventType as a condition on the column that holds the event type.
 func UnjudgedEventTypeSQL(column string) string { return eventTypeOutside(column, judgedEventTypes) }
 
-// beforeNodeChanged is classes with the stamp of events as 20261229080210 made it: the stamp before 20261231053256
-// (beforeCheckIns) that also judges no node.changed, which came after it.
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
 	classes = beforeCheckIns(classes)
 	events := classes["events"]

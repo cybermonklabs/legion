@@ -25,18 +25,14 @@ var ownerlessEventTypes = []string{
 	"priority.updated", "references.published", "step.recorded", "user_agent_state.updated",
 }
 
-// recordEventTypes are the types of an event that no issue owns and that takes the project of the issue that its payload
-// names (recordParent): a Legion run's records and a check-in reminder.
 var recordEventTypes = []string{"step.recorded", "plan.recorded", "check_in.reminded"}
 
-// recordParent is the parent of an events row of one of types: the issue that payload ->> 'issue' names.
 func recordParent(types []string) RowSecurityParent {
 	return rowOf("issues", "t.type in ("+QuoteLiterals(types)+")"+recordIssueOn)
 }
 
 const recordIssueOn = " and p.key = t.payload ->> 'issue'"
 
-// withRecordParent is parents with the record edge of types in place of the record edge that they hold.
 func withRecordParent(parents from, types []string) from {
 	parents = slices.Clone(parents)
 	for index, parent := range parents {
@@ -71,14 +67,8 @@ var judgedEventTypes = []string{
 	"workflow.report.accepted", "workflow.task.changed", "workflow.wait.acknowledged", "workflow.wait.declared",
 }
 
-// checkInEventTypes are the types that 20261231053256 adds to the stamp of events (RowSecurityCheckInEventsSQL): both are
-// judged, and check_in.reminded is also a record of the issue that its payload names (ownerlessEventTypes,
-// recordEventTypes). The files of the content stages and of 20261230165500, which came before them, keep the lists that
-// they shipped with.
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
-// beforeCheckIns is classes with the stamp of events as it stood before 20261231053256: it judges no type of
-// checkInEventTypes, and its record edge to issues leaves check_in.reminded out.
 func beforeCheckIns(classes RowSecurityList) RowSecurityList {
 	events := classes["events"]
 	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))

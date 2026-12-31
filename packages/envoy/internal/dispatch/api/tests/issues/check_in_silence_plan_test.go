@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// silenceHistoryAnswered is how many of the seeded reminders the session answered, each with a
-// post one minute after it.
 const silenceHistoryAnswered = 2000
 
-// silentSinceAntiJoinSQL is the first form of checkins.SilentSinceSQL: each reminder held against
-// every post of the session in the thread. It states the rule the read must keep, and it is the
-// control the plan check must fail.
 const silentSinceAntiJoinSQL = `(select min(r.recorded_at)
 	from public.check_in_reminders r
 	where r.check_in_id = ci.id and r.session_id = ci.session_id and r.inserted_at >= ci.session_since
@@ -50,8 +45,6 @@ func TestSilentSinceReadsALongHistoryOnce(t *testing.T) {
 	elsewhere := f.thread(t, "Another thread of the issue.")
 	ctx := t.Context()
 
-	// inserted_at and created_at are times of the database's clock; recorded_at is a time of the
-	// check-in clock, in another year, so a read that answers inserted_at fails.
 	posted := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
 	recorded := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	reminders := silenceHistoryAnswered + 3

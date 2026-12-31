@@ -244,8 +244,6 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 				status: http.StatusUnauthorized, asAbsent: true})
 		}
 		if step.route.Caller.Kind == core.CallerPersonForTest {
-			// A route only a person may call refuses a session's token by its caller rule, before it
-			// reads the comment, so that refusal must answer as an id no row has.
 			status, code := answerOn(step.route, apicode.OAuthScopeRequired)
 			for index := range sends {
 				if sends[index].session {

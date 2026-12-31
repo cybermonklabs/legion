@@ -87,7 +87,6 @@ func TestTheAgentsLastActivityAnswersWhatMainsStatementDid(t *testing.T) {
 func TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex(t *testing.T) {
 	t.Parallel()
 	database := newAgentActivityFixture(t)
-	// A reminder newer than each event of planner's: the index still serves the read that leaves it out.
 	if _, err := database.Pool.Exec(context.Background(), `insert into events (seq, type, actor, payload, notify, created_at) values
 		(0, 'check_in.reminded', '{"kind":"session","id":"planner"}', '{"issue":"TEST-1"}', false, '2026-09-13T17:00:00Z')`); err != nil {
 		t.Fatalf("write the reminder: %v", err)

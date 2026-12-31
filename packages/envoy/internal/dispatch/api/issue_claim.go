@@ -189,9 +189,6 @@ func (s *server) claimWrite(
 	return applied, nil
 }
 
-// moveCheckInsOnTakeover moves the issue's check-ins from the session that held the claim to the
-// session that takes it over, so the prompt reaches the agent that does the work now. A claim that
-// a person holds, or that passes to a person, names no session to move from or to.
 func (s *server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key string, actor model.Actor, change claimChange) ([]model.Event, error) {
 	if change.reason != "takeover" && change.reason != "forced" || change.holder == nil {
 		return nil, nil

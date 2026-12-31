@@ -580,7 +580,6 @@ func TestACheckInChangeReachesTheNamedAndThePreviousSessionAlone(t *testing.T) {
 			route: new("session:s-route"),
 			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
 				paused := appendEvent(t, database, broker, change(alice, "paused", ""))
-				// The same person's notice to the same session on the same issue reaches the route too.
 				control := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "thread.follower_added", Actor: alice,
 					Payload: model.ThreadFollowerEventPayload{CommentID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22", SessionID: named.ID, By: alice}})
 				return []recipientCheck{{event: paused, want: []string{"s-new"}}, {event: control, want: []string{"s-route", "s-new"}}}
@@ -622,7 +621,6 @@ func TestACheckInReminderReachesNoSessionOrPerson(t *testing.T) {
 			Issue: "T-1", CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
 			DueAt: fixtureTime, RecordedAt: fixtureTime.Add(time.Minute), Text: "Ask s-b and p@example.com what merged.",
 		}})
-	// A person's reply in the same thread reaches the follower, so the build can see it.
 	reply := seedThreadComment(t, database, "T-1", "", person, &root)
 	control := appendCommentEvent(t, database, broker, "comment.created", person, model.Comment{ID: reply, ReplyTo: &root})
 	checkSessionRecipients(t, database, []recipientCheck{{event: reminder}, {event: control, want: []string{follower.ID}}})

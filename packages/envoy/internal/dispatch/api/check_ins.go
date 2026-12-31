@@ -456,14 +456,11 @@ func (s *server) getIssueCheckIn(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-// checkInRead is one check-in and, where the read asked for it, the time its silence counts from.
 type checkInRead struct {
 	row    checkins.Row
 	silent *time.Time
 }
 
-// readCheckIns reads the check-ins where holds, oldest first. With silence, each carries the time
-// its silence counts from; a read that shows no mark leaves that column out.
 func readCheckIns(ctx context.Context, q core.Queryer, silence bool, where string, args ...any) ([]checkInRead, error) {
 	columns := checkins.RowColumns
 	if silence {
@@ -489,8 +486,6 @@ func readCheckIns(ctx context.Context, q core.Queryer, silence bool, where strin
 	return found, nil
 }
 
-// checkInViews reads the check-ins where holds, oldest first, as Dispatch's check-in clock judges
-// them now.
 func (s *server) checkInViews(ctx context.Context, q core.Queryer, where string, args ...any) ([]checkInView, error) {
 	found, err := readCheckIns(ctx, q, true, where, args...)
 	if err != nil {
@@ -563,9 +558,6 @@ func (s *server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	// A session reads its own check-ins of every project: the prompt reaches it whatever its
-	// credential can see. A credential that proves no session only names the one it acts as, so it
-	// reads the check-ins of the issues it sees. It shows no mark, so it reads no silence.
 	where, args := `ci.session_id = $1 and ci.state <> 'removed'`, []any{session.ID}
 	if !core.CredentialProvesSession(caller) {
 		viewer, err := s.ViewerAt(r.Context(), caller)
@@ -615,13 +607,10 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// The clock is read under the row's lock, so a second record at one due time sees the first's
-	// anchor and is early.
 	now := s.CheckInClock().Now()
 	due := checkins.NextDue(row.AnchorAt, row.IntervalHours)
 	switch {
 	case row.SessionID != session.ID:
-		// The caller may see the check-in, but the session it names is not the caller's to learn.
 		err = core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session records its reminders", row.ID)
 	case row.State == model.CheckInStateRemoved:
 		err = core.Errorf(apicode.CheckInRemoved, "check-in %s is removed", row.ID)
@@ -643,9 +632,6 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	reminder := checkInReminderRecord{
 		DueAt: due, RecordedAt: now, Message: checkins.Message(checkins.MessageInput{IssueKey: row.IssueKey, ThreadID: row.ThreadID, Prompt: row.Prompt}),
 	}
-	// A reminder is a record of its issue that no issue owns, as a Legion run's records are: an event
-	// the issue owned would move the issue's last_seq and update time, and so mark it unread for
-	// every reader and show it as just changed.
 	event, err := s.AppendEvent(ctx, tx, model.Event{Type: model.CheckInReminded, Actor: session, Payload: model.CheckInRemindedPayload{
 		Issue: row.IssueKey, CheckInID: row.ID, ThreadID: row.ThreadID, SessionID: row.SessionID, DueAt: due, RecordedAt: now, Text: row.Prompt,
 	}})
@@ -667,11 +653,6 @@ func (s *server) recordCheckInReminder(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusCreated, recordedCheckInReminder{Reminder: reminder, NextDueAt: checkins.NextDue(now, row.IntervalHours), Now: now})
 }
 
-// checkInReminderTx opens the record of a reminder of check-in id under its issue's lock, with the
-// check-in's row locked too. A check-in of an issue that sight, the caller's visibility argument,
-// does not see is missing, before any other refusal, unless proven, the caller's credential proves
-// its session, and the check-in names that session: a session records its own reminders of every
-// project, as it lists them.
 func (s *server) checkInReminderTx(ctx context.Context, id string, session model.Actor, sight []byte, proven bool) (pgx.Tx, checkins.Row, error) {
 	missing := core.Errorf(apicode.CheckInNotFound, "no check-in has the id %s", id)
 	if _, err := uuid.Parse(id); err != nil {

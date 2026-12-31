@@ -167,9 +167,6 @@ func TestAnOuterSightRefusalLooksUpClaimsAndKeepsNoRequestKey(t *testing.T) {
 				if pair.missing {
 					status, code, message = pair.write.MissingAnswer(caller)
 					if route := mounted[pair.write.Method+" "+pair.write.Path]; route.Caller.Kind == core.CallerPersonForTest && agentNames[caller.Name] {
-						// A route only a person may call refuses an agent's token by its caller rule, before
-						// it reads the row, so the refusal answers alike for every id, as the ownerless walk
-						// holds it (asAbsent).
 						status, code = answerOn(route, apicode.OAuthScopeRequired)
 						message = ""
 					}

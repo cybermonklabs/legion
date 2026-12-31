@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
 
-// tourRecipientCaller is a broker credential that proves the session apitest.TourRecipient, which
-// the tour's check-ins name.
 func tourRecipientCaller(t *testing.T, tour *RouteTour, name string) TourCaller {
 	t.Helper()
 	caller := NewBrokerCaller(t)
@@ -41,8 +39,6 @@ func TourDueCheckInOf(t *testing.T, tour *RouteTour, session string) string {
 	return id
 }
 
-// tourDueCheckIn is the id of a check-in whose next due time has passed by the tour's check-in
-// clock.
 func tourDueCheckIn(t *testing.T, tour *RouteTour) string {
 	t.Helper()
 	issue := tourCheckedIn(t, tour)
@@ -56,8 +52,6 @@ func tourDueCheckIn(t *testing.T, tour *RouteTour) string {
 
 func init() { addTourSteps("check-ins", checkInsTourSteps) }
 
-// tourKnownRecipient makes apitest.TourRecipient a session Dispatch knows, which a check-in must
-// name: alice's direct message to it is such a record.
 func tourKnownRecipient(t *testing.T, tour *RouteTour) {
 	t.Helper()
 	sent := apitest.PostAgentMessage(t, tour.Handler, apitest.TourRecipient, map[string]any{"body": "Report on the tour here.", "delivery": "btw"}, "alice")

@@ -28,9 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// workflowRecordTypesSQL lists the records of an issue that no issue owns. Each takes the project of the issue that its
-// payload names, and a credential that names projects reads it only for those projects (workflowRecordVisibleSQL): row
-// security reads the person, not the projects that the credential names.
 const workflowRecordTypesSQL = `('` + model.StepRecordedEventType + `', '` + model.PlanRecordedEventType + `', '` + model.CheckInReminded + `')`
 
 func workflowRecordVisibilitySQL(parameter string) string {

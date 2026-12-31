@@ -71,14 +71,11 @@ type sessionCheckIn struct {
 	NextDueAt     *time.Time `json:"next_due_at"`
 }
 
-// asSession is the stand-in plugin's call: the session's request under the shared agent token,
-// naming the session in actor on a write and by the path on a read.
 func (f checkInFixture) asSession(t *testing.T, method, target, session, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	return f.bearer(t, "agent-token", method, target, session, key)
 }
 
-// bearer is asSession under the bearer token.
 func (f checkInFixture) bearer(t *testing.T, token, method, target, session, key string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body io.Reader
@@ -119,7 +116,6 @@ func (f checkInFixture) listOf(t *testing.T, session string) sessionCheckIns {
 	return apitest.DecodeBody[sessionCheckIns](t, response)
 }
 
-// lastChange is the newest check_in.changed event of the issue, which step wrote.
 func (f checkInFixture) lastChange(t *testing.T, step string) model.CheckInChangedPayload {
 	t.Helper()
 	changes := f.changes(t)
@@ -178,7 +174,6 @@ func (f checkInFixture) reminderRows(t *testing.T, checkIn string) int64 {
 	return apitest.CountRows(t, f.Database, `select count(*) from check_in_reminders where check_in_id = $1::uuid`, checkIn)
 }
 
-// ownerThread is bob's place in thread: whether it is unread, and the newest post he did not read.
 func (f checkInFixture) ownerThread(t *testing.T, thread string) (unread bool, last *string) {
 	t.Helper()
 	if err := f.Database.Pool.QueryRow(t.Context(), `select unread, last_reply_id::text from user_threads where login = 'bob' and thread_id = $1`,
@@ -188,8 +183,6 @@ func (f checkInFixture) ownerThread(t *testing.T, thread string) (unread bool, l
 	return unread, last
 }
 
-// threadState is every row the thread's comments and user_threads hold, so a write that changes
-// neither leaves it as it was.
 func (f checkInFixture) threadState(t *testing.T, thread string) string {
 	t.Helper()
 	var state string
@@ -204,7 +197,6 @@ func (f checkInFixture) threadState(t *testing.T, thread string) string {
 
 func TestAReminderLeavesTheThreadReadAndTheAgentPostMarksItUnread(t *testing.T) {
 	t.Parallel()
-	// The server's clock starts at the wall clock, so bob's read of the thread is not ahead of it.
 	f := newCheckInFixtureOn(t, time.Now().UTC().Truncate(time.Second), nil)
 	thread := f.thread(t, "Report here on the hour.")
 	view := f.turnOn(t, thread, apitest.AnswersSession, "bob")
@@ -390,9 +382,6 @@ func TestAnAgentChangeBackBringsNoFormerSilence(t *testing.T) {
 	}
 }
 
-// agentCopies records the two ways an event reaches an agent: an envelope published on a test
-// NATS server, and a message the relay hands the stand-in listener for one session, which is how a
-// mention of the session reaches it.
 type agentCopies struct {
 	conn  *natsgo.Conn
 	mu    sync.Mutex
@@ -405,8 +394,6 @@ type listenerSend struct {
 	eventID int64
 }
 
-// newCheckInBus is a test NATS server whose stream the fixture's outbox publishes to, and a record
-// of what reaches an agent. intercept goes to the fixture's stand-in listener.
 func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, intercept func(http.ResponseWriter, *http.Request) bool) {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -434,7 +421,6 @@ func newCheckInBus(t *testing.T) (client *bus.Client, copies *agentCopies, inter
 	return client, copies, copies.recordSend(t)
 }
 
-// recordSend notes each message the relay sends to one session, and lets the stand-in answer it.
 func (c *agentCopies) recordSend(t *testing.T) func(http.ResponseWriter, *http.Request) bool {
 	return func(_ http.ResponseWriter, r *http.Request) bool {
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
@@ -464,13 +450,8 @@ func (c *agentCopies) recordSend(t *testing.T) func(http.ResponseWriter, *http.R
 	}
 }
 
-// about counts the copies of the event eventID so far: an envelope by its subject, and a send to
-// the listener as "send:<session>". A message that is no envelope, such as the stream's own API
-// traffic, carries no event.
 func (c *agentCopies) about(t *testing.T, eventID int64) map[string]int {
 	t.Helper()
-	// The server writes to the recorder in order, so its answer to this ping follows every message
-	// the outbox published before it.
 	if err := c.conn.Flush(); err != nil {
 		t.Fatalf("flush the recorder: %v", err)
 	}
@@ -491,7 +472,6 @@ func (c *agentCopies) about(t *testing.T, eventID int64) map[string]int {
 	return found
 }
 
-// eventOf is the id of the one event of type whose payload's member is value.
 func eventOf(t *testing.T, f checkInFixture, eventType, member, value string) int64 {
 	t.Helper()
 	var id int64
@@ -501,8 +481,6 @@ func eventOf(t *testing.T, f checkInFixture, eventType, member, value string) in
 	return id
 }
 
-// promptThread is c15's thread: two agents and a second person wrote in it, and the issue's
-// prompt names the second agent and that person.
 func promptThread(t *testing.T, f checkInFixture) (thread, prompt string) {
 	t.Helper()
 	apitest.SeedPeople(t, f.Database, apitest.MentionCarol)
@@ -871,7 +849,6 @@ func TestRecordRefusals(t *testing.T) {
 	cookie := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/check-ins/"+early.ID+"/reminders", map[string]any{}, "alice")
 	requireStatus(t, "a person's cookie", cookie, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
 
-	// The audience of a write comes from production's resolver, which the test server leaves out.
 	api.ServerDepsForTest(f.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Database}, ids)
 	}
@@ -887,7 +864,6 @@ func TestRecordRefusals(t *testing.T) {
 		apitest.DecodeBody[recordedReminder](t, first).Reminder.ID).Scan(&reminderEvent); err != nil {
 		t.Fatalf("read the reminder's event: %v", err)
 	}
-	// The reminder's event reaches nobody (events.ReachesNobody), so its audience is known and empty.
 	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, first).Recipients; recipients == nil || !recipients.Known ||
 		len(recipients.Items) != 0 || !slices.Equal(recipients.EventIDs, []int64{reminderEvent}) {
 		t.Errorf("the record names the recipients %+v, want a known empty audience of event %d", recipients, reminderEvent)
@@ -954,8 +930,6 @@ func TestTheEarlyRecordsRefusalDeclaresItsDueTimeAndNow(t *testing.T) {
 	}
 }
 
-// personTokenListing is a personal token of owner that acts for its person and lists projects:
-// an agent credential sees a private project only where its list names it.
 func personTokenListing(t *testing.T, f checkInFixture, owner string, projects ...string) string {
 	t.Helper()
 	plaintext, hash := api.NewAgentTokenForTest()
@@ -977,7 +951,6 @@ func personTokenListing(t *testing.T, f checkInFixture, owner string, projects .
 func TestASessionsCheckInsAnswerOnlyCallersThatSeeTheirIssue(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	// The clock reaches the due time at the wall clock, where the broker token's proof is made.
 	f := newCheckInFixtureServing(t, time.Now().UTC().Add(-2*time.Hour).Truncate(time.Second),
 		testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
 	view := f.turnOn(t, f.thread(t, "Report here every two hours."), apitest.AnswersSession, "bob")
@@ -1276,8 +1249,6 @@ func TestAReopenThatOpensTheParentStartsTheParentsInterval(t *testing.T) {
 	if last := f.lastChange(t, "the parent's reopen"); last.Change != model.CheckInChangeReopened || last.CheckInID != view.ID {
 		t.Fatalf("the parent's reopen wrote %+v, want change reopened of %s", last, view.ID)
 	}
-	// The parent's change is the parent status rule's, as the parent's status change of the same
-	// write is, not the child's writer's.
 	var changedBy, updatedBy string
 	if err := f.Database.Pool.QueryRow(t.Context(), `select
 		(select actor::text from events where issue_key = $1 and type = $2 order by id desc limit 1),
@@ -1410,8 +1381,6 @@ func TestACheckInReminderFollowsItsIssuesProject(t *testing.T) {
 		session, token string
 	}
 	var checkIns map[string]prepared
-	// prepare turns on the check-ins of both projects' issues before the first reminder, so that no event of the
-	// preparation stands between the two reminders: the scoped one-row page reads the public one next.
 	prepare := func(t *testing.T, rig *testserver.PrivateProjectRig) {
 		t.Helper()
 		checkIns = map[string]prepared{}

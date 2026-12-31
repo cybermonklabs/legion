@@ -62,20 +62,16 @@ func newCheckInFixture(t *testing.T) checkInFixture {
 	return newCheckInFixtureOn(t, checkInStart, nil)
 }
 
-// newCheckInFixtureOn is newCheckInFixture with its clocks starting at start, its outbox handing
-// events to publisher (a recording one where nil) and the stand-in listener's intercepts.
 func newCheckInFixtureOn(t *testing.T, start time.Time, publisher outbox.Publisher, intercepts ...func(http.ResponseWriter, *http.Request) bool) checkInFixture {
 	t.Helper()
 	return newCheckInFixtureServing(t, start, testserver.TestServerOptions{OutboxPublisher: publisher}, intercepts...)
 }
 
-// newCheckInFixtureServing is newCheckInFixtureOn on a server of serving.
 func newCheckInFixtureServing(t *testing.T, start time.Time, serving testserver.TestServerOptions, intercepts ...func(http.ResponseWriter, *http.Request) bool) checkInFixture {
 	t.Helper()
 	at := clocktest.New(start)
 	serving.Clock = at
 	f := checkInFixture{testserver.NewAnswersFixtureServing(t, serving, intercepts...), at}
-	// A check-in names a session Dispatch knows, and a write of its own makes it known.
 	for _, session := range []string{apitest.AnswersSession, apitest.AnswersOther} {
 		f.Credit(t, apitest.AnswersActor(session))
 	}

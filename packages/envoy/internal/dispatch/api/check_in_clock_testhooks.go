@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 )
 
-// checkInClockOf is the check-in clock of a testhooks build: base with an offset that POST
-// /api/v1/check-ins/_test/clock sets, so a test brings a due time forward with no wait.
 func checkInClockOf(base clock.Clock) clock.Clock {
 	if base == nil {
 		base = clock.Real()

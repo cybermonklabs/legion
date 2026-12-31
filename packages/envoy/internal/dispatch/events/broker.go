@@ -688,8 +688,6 @@ func Quiet(e model.Event) bool {
 	case "comment.anchor_refreshed", "ask.anchor_refreshed":
 		return true
 	case model.CheckInChanged:
-		// It is for the sessions that its payload names alone (outbox.addCheckInSessions), not for
-		// the issue's route, claimant or followers.
 		return true
 	case "ask.rewriting", "ask.rewrite_failed":
 		return true

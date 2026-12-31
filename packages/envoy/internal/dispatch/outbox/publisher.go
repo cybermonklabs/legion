@@ -1901,10 +1901,6 @@ func addPreviousClaimant(event model.Event, d *destinations) {
 	d.addSessions([]string{lost.ID}, "publish claim change to")
 }
 
-// addCheckInSessions tells a check-in change to the session that the check-in names and to the one
-// that it named before, on their own topics, whoever made the change: the new session writes a
-// claim takeover itself, and its plugin must still hear it. The event is quiet (events.Quiet), so
-// the issue's route, claimant and followers do not hear it.
 func addCheckInSessions(event model.Event, d *destinations) {
 	if event.Type != model.CheckInChanged {
 		return
@@ -2601,7 +2597,6 @@ func payloadSummary(event model.Event, slug string) string {
 		event.Type == "thread.follower_added", event.Type == "thread.follower_removed":
 		detail = followerSession(event)
 	case event.Type == model.CheckInChanged:
-		// The change alone: the session ids of the payload are each reader's own to see.
 		detail = model.StoredPayloadString(event.Payload, "change")
 	case event.Type == "issue.claimed", event.Type == "issue.released":
 		// "claimed", "takeover", "forced", "released", or "closed": why the holder changed.

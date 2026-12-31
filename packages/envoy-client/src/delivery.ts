@@ -1250,7 +1250,6 @@ export type DispatchNotice =
   | { readonly kind: "skip" }
   | { readonly kind: "notice"; readonly content: string };
 
-// pi-dispatch's check-in timer reads this event; the agent gets the reminders, not the changes.
 function checkInChanged(type: string): boolean {
   return type === "check_in.changed";
 }
