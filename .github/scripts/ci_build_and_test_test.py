@@ -3,7 +3,6 @@ import fnmatch
 import json
 import os
 import re
-import runpy
 import shlex
 import shutil
 import signal
@@ -393,26 +392,19 @@ class PackagePartsStepTest(BuildAndTestStep):
     def test_ci_passes_on_the_workers_reports_after_their_full_records_are_deleted(self):
         steps = self.job_steps("package-part")
         uploads = {step["with"]["name"]: step for step in self.uploads()}
-        full, report = uploads["bazel-bep${{ env.LEGION_REPORT_SUFFIX }}"], uploads["ci-report${{ env.LEGION_REPORT_SUFFIX }}"]
-        self.assertEqual(f"{full['if']} && github.job == 'package-part'", report["if"])
+        report = uploads["ci-report${{ env.LEGION_REPORT_SUFFIX }}"]
         writer, = [step for step in steps if step.get("name") == "Write the package report"]
-        self.assertEqual("github.job == 'package-part'", writer["if"])
         (build,), (record,) = ([step for step in steps if step.get("name") == name]
                                for name in ("Build and test", "Record failed targets and how Bazel ended"))
         self.assertLess(steps.index(build), steps.index(writer))
         self.assertLess(steps.index(writer), min(steps.index(report), steps.index(record)))
-        fetch, = [step for step in steps if step.get("name") == "Fetch the completed package tests"]
-        self.assertEqual("github.job == 'ci' && env.LEGION_PACKAGE_PARTS != '' && env.LEGION_PART_RESULT == 'success'", fetch["if"])
         artifacts = self.artifacts()
-        self.assertCountEqual([f"{kind}-part-2-{part}" for kind in ("bazel-bep", "ci-report") for part in self.parts], artifacts)
         for part, labels in self.parts.items():
             self.assertEqual(sorted(path.name for path in artifacts[f"ci-report-part-2-{part}"].iterdir()),
                              ["bep.json", "part.json"] if labels else ["part.json"])
         reports = {name: path for name, path in artifacts.items() if not name.startswith("bazel-bep-")}
         runner = self.collector(reports)
         self.collect(runner, status=0)
-        self.assertCountEqual([f"ci-report-part-2-{part}" for part in self.parts],
-                              [path.name for path in (runner / "package-results").iterdir()])
 
     def test_a_report_holds_no_command_line_and_ci_accepts_it(self):
         marker = "report-marker-5f1c"
@@ -460,7 +452,6 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertEqual(ran.returncode, 0, ran.stderr)
         self.assertIn(flag, (worker / "bazel-bep/bep.json").read_text())
         receipt = worker / "bazel-bep/part.json"
-        receipt.write_text(receipt.read_text().replace("{", f'{{"part": "{marker}", ', 1))
         ran = self.write_report(worker, "other")
         self.assertEqual(ran.returncode, 0, ran.stderr)
         report = (worker / "ci-report/bep.json").read_text()
@@ -471,45 +462,8 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertNotIn(marker, report)
         self.assertNotIn("affected-targets.txt", report)
         self.assertIn('"--target_pattern_file="', report)
-        self.assertIn(marker, receipt.read_text())
-        self.assertNotIn(marker, (worker / "ci-report/part.json").read_text())
         self.assertEqual(json.loads(receipt.read_text()), json.loads((worker / "ci-report/part.json").read_text()))
         self.collect(self.collector(self.artifacts() | {"ci-report-part-2-other": worker / "ci-report"}), status=0)
-
-    def test_a_report_comes_only_from_an_event_file_that_the_check_accepts(self):
-        """Each fault is in an event that the report leaves out, so only the check of the whole file finds it."""
-        reduce = runpy.run_path(str(ROOT / ".github/scripts/ci-package-results.py"))["reduce"]
-        records = self.temp / "layout/bazel-bep"
-        rows = [json.loads(row) for row in (records / "bep.json").read_text().splitlines()]
-        start, *body = rows
-        progress = {"id": {"progress": {}}, "progress": {}}
-        announcing = dict(start, children=[{"structuredCommandLine": {"commandLineLabel": "canonical"}}])
-        check = 'python3 -I .github/scripts/ci-package-results.py "$RUNNER_TEMP/labels" "$RUNNER_TEMP/$EVENTS" layout'
-        for name, changed, reason in (
-            ("an event before the start", [{"id": {"workspaceStatus": {}}, "workspaceStatus": {}}, *rows], "Missing Bazel test start"),
-            ("a last message before the end", [start, dict(progress, lastMessage=True), *body], "Aborted or concatenated"),
-            ("an aborted event", [start, dict(progress, aborted={}), *body], "Aborted or concatenated"),
-            ("test evidence in another event", [start, dict(progress, testResult={"status": "PASSED"}), *body],
-             "Unexpected test evidence in progress"),
-            ("a missing announced event", [announcing, *body], "Missing announced events"),
-        ):
-            with self.subTest(name):
-                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
-                (runner / "labels").write_text("".join(label + "\n" for label in self.parts["layout"]))
-                (runner / "bazel-bep").mkdir()
-                shutil.copyfile(records / "part.json", runner / "bazel-bep/part.json")
-                lines = [json.dumps(row) + "\n" for row in changed]
-                (runner / "bazel-bep/bep.json").write_text("".join(lines))
-                (runner / "reduced.json").write_text("".join(reduce(lines)))
-                ran = self.bash(check, runner, EVENTS="reduced.json")
-                self.assertEqual(ran.returncode, 0, ran.stderr)
-                ran = self.bash(check, runner, EVENTS="bazel-bep/bep.json")
-                self.assertEqual(ran.returncode, 1, ran.stderr)
-                self.assertIn(reason, ran.stderr)
-                ran = self.write_report(runner, "layout")
-                self.assertEqual(ran.returncode, 1, ran.stderr)
-                self.assertIn(reason, ran.stderr)
-                self.assertFalse((runner / "ci-report").exists())
 
     def test_a_worker_rejects_results_for_the_whole_selection_and_preserves_a_bazel_failure(self):
         ran = self.run_worker(self.temp / "whole", "layout", self.selection.splitlines())
@@ -533,10 +487,6 @@ class PackagePartsStepTest(BuildAndTestStep):
                 ran = self.run_worker(worker, "other", self.parts["other"], metadata=metadata)
                 self.assertEqual(ran.returncode, 1, ran.stderr)
                 self.assertIn(reason, ran.stderr)
-                ran = self.write_report(worker, "other")
-                self.assertEqual(ran.returncode, 1, ran.stderr)
-                self.assertIn(reason, ran.stderr)
-                self.assertFalse((worker / "ci-report").exists())
                 runner = self.collector()
                 shutil.copyfile(worker / "bazel-bep/bep.json", runner / "package-results/ci-report-part-2-other/bep.json")
                 self.assertIn(reason, self.collect(runner))

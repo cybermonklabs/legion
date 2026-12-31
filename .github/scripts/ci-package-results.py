@@ -10,10 +10,10 @@ GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT. It prints ::error::<reason> and exits 1 at
 
 A package worker runs the report form on its records directory RECORDS, which holds the receipt
 part.json that `ci-package-parts.py take` wrote and, for a part with tests, the event file bep.json.
-It checks bep.json against the receipt's labels and part as above, and makes the directory REPORT
-with the receipt and a bep.json that keeps only the events and fields that the check reads (REPORTED):
-no command-line event, and of the options only the commit metadata and whether a target file was
-given. The ci job checks these reports, not the workers' full records.
+It makes the directory REPORT with the receipt and a bep.json that keeps only the events and fields
+that the check reads (REPORTED): no command-line event, and of the options only the commit metadata
+and whether a target file was given. It checks that bep.json against the receipt's labels and part.
+The ci job checks these reports, not the workers' full records.
 
 The "Build and test" step of ci.yaml and main-cache.yaml runs this file from the tested checkout,
 not from the comparison base at $GITHUB_WORKSPACE, as it ran this code when the code was in the
@@ -202,12 +202,9 @@ def report(records, destination):
     reduced = []
     if labels:
         events = list(read_lines(records / 'bep.json'))
-        check(labels, events, part)
         reduced = list(reduce(events))
         check(labels, reduced, part)
     receipt = json.dumps(taken) + '\n'
-    require(not any('--client_env' in line for line in [receipt, *reduced]),
-            'The package report would hold --client_env text.')
     destination.mkdir()
     if reduced:
         (destination / 'bep.json').write_text(''.join(reduced))

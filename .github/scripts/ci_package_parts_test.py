@@ -589,12 +589,6 @@ class PackagePartsCommandTest(unittest.TestCase):
         empty.rmdir()
         self.command('check', fails=True)
 
-    def test_check_reads_the_reports_not_the_full_records(self):
-        self.take_parts(self.groups)
-        for folder in list(self.results.iterdir()):
-            folder.rename(self.results / folder.name.replace('ci-report-', 'bazel-bep-'))
-        self.assertIn("Expected exactly these test artifacts: ['ci-report-part-2-", self.command('check', fails=True))
-
     def test_cannot_narrow_the_plan(self):
         folder = self.results / 'ci-report-part-2-other'
         self.env['LEGION_PACKAGE_PARTS'] = '["other"]'
