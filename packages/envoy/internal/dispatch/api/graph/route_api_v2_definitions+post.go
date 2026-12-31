@@ -34,7 +34,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"white space read as one space; a decision block's is the block's own question and options, never the rest of " +
 			"its document. A selection that text does not hold gets the record's definition alone, and a Define none of whose " +
 			"selections it holds sends no side question. The side question is a frame from Dispatch whose message id is " +
-			"the definition's id, with no message row and no event; its answer comes within 60 s to POST " +
+			"the definition's id, with no message row and no event; its answer comes within " +
+			core.CountInWords(core.WholeDurationUnits(core.SideQuestionWait, time.Second), "second") + " to POST " +
 			"/api/v2/messages/{id}/replies and GET /definitions/{id} reads it in agent {state: none, waiting, answered or " +
 			"unanswered, session?, question?, answer?, answered_at?, until?}. The definition's transaction records " +
 			"the side question as owed in question_owed (migration 20261208152428_definition_question_owed). " +
