@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -52,7 +52,7 @@ func TestTheRetirementLogsItsOwnBoundButNotAnEarlierCancellation(t *testing.T) {
 			}
 			go func() {
 				defer close(done)
-				api.RunIndexRetirementOnForTest(running, fake, func(ctx context.Context) ([]string, error) {
+				platform.RunIndexRetirementOnForTest(running, fake, func(ctx context.Context) ([]string, error) {
 					return database.RetireIndexesOn(ctx, clock.Real(), 10*time.Second, bound)
 				}, time.Minute, serving)
 			}()
@@ -73,7 +73,7 @@ func TestTheRetirementLogsItsOwnBoundButNotAnEarlierCancellation(t *testing.T) {
 			}
 			fake.AwaitArmed(t, "the next retirement try after the real PostgreSQL cancellation", 1)
 			failures := recordedMessages(records, slog.LevelError)
-			if early && len(failures) != 0 || !early && (len(failures) != 1 || failures[0] != api.IndexRetirementFailedLineForTest) {
+			if early && len(failures) != 0 || !early && (len(failures) != 1 || failures[0] != platform.IndexRetirementFailedLineForTest) {
 				t.Fatalf("early %t: failure lines = %v, want an own-bound failure only", early, failures)
 			}
 			if _, err := holder.Exec(ctx, "rollback"); err != nil {
