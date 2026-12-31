@@ -34,7 +34,9 @@ func TestASessionOnTheMoveIsNotServed(t *testing.T) {
 	}
 	refused := func(listener *listenerProcess, when string) {
 		t.Helper()
-		status, body := postRegistration(t, "http://127.0.0.1:"+strconv.Itoa(listener.port), http.MethodPost, consumerRegistration(moves, "epoch-1"))
+		status, body := postRegistration(t, "http://127.0.0.1:"+strconv.Itoa(listener.port), http.MethodPost, consumerRegistration(moves, "epoch-1"), func(request *http.Request) {
+			request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		})
 		if status != http.StatusServiceUnavailable || !strings.Contains(body, `"path_elsewhere"`) {
 			t.Fatalf("%s: a registration at the listener on port %d answered %d %s, want 503 path_elsewhere", when, listener.port, status, body)
 		}

@@ -536,33 +536,45 @@ func TestATermAsksAnewWhereTheSessionsLockComesLate(t *testing.T) {
 
 func TestARestartThatStandsStillAfterItsQuestionMakesNoConsumer(t *testing.T) {
 	t.Parallel()
-	const session = "ses_restart_stands_still"
-	rig, fake := newRelayRigUnownedOnFakeClock(t)
-	records := followMoves(t, rig.sessionConsumerRig)
-	rig.subscribe(t, consumerRegistration(session, "epoch-1"))
-	rig.storeEvent(t, contracts.LegacyAgentSubject(session))
-	before, err := rig.consumers.Info(testwait.Context(t), session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.harness.client.Conn.RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+before.Name, []byte("1")); err != nil {
-		t.Fatal(err)
-	}
-	standsStill := func() {
-		records.put(t, session, moveEnded(native.SideNative, false))
-		fake.Advance(relayRestartCallBudget())
-	}
-	records.reads.answered.Store(&standsStill)
-	if _, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: session, resume: make(chan uint64, 1)}); pull != nil {
-		pull.Stop()
-		t.Fatalf("the restart pulls (outcome %d), want it to ask anew", outcome)
-	}
-	after, err := rig.consumers.Info(testwait.Context(t), session)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !after.Created.Equal(before.Created) {
-		t.Fatalf("a consumer was made at %s, after the session had moved", after.Created)
+	for _, stands := range []bool{false, true} {
+		t.Run(fmt.Sprintf("it stands still: %t", stands), func(t *testing.T) {
+			t.Parallel()
+			const session = "ses_restart_stands_still"
+			rig, fake := newRelayRigUnownedOnFakeClock(t)
+			records := followMoves(t, rig.sessionConsumerRig)
+			records.put(t, session, moveEnded(native.SideLegacy, true))
+			rig.subscribe(t, consumerRegistration(session, "epoch-1"))
+			rig.storeEvent(t, contracts.LegacyAgentSubject(session))
+			before, err := rig.consumers.Info(testwait.Context(t), session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := "$JS.API.CONSUMER.MSG.NEXT." + bus.Stream + "." + before.Name
+			if _, err := rig.harness.client.Conn.RequestWithContext(testwait.Context(t), next, []byte("1")); err != nil {
+				t.Fatal(err)
+			}
+			if err := rig.harness.client.Conn.PublishRequest(next, rig.harness.client.Conn.NewRespInbox(), []byte(`{"batch":1,"expires":600000000000}`)); err != nil {
+				t.Fatal(err)
+			}
+			answered := func() {
+				records.put(t, session, moveEnded(native.SideNative, false))
+				if stands {
+					fake.Advance(relayRestartCallBudget())
+				}
+			}
+			records.reads.answered.Store(&answered)
+			_, pull, outcome := rig.relays.restart(testwait.Context(t), &relayRun{sessionID: session, resume: make(chan uint64, 1)})
+			if pull != nil {
+				pull.Stop()
+			}
+			after, err := rig.consumers.Info(testwait.Context(t), session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if made := !after.Created.Equal(before.Created); made == stands || (pull != nil) == stands {
+				t.Fatalf("a consumer was made: %t; the restart pulls: %t (outcome %d); want both %t", made, pull != nil, outcome, !stands)
+			}
+		})
 	}
 }
 
