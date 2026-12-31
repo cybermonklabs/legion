@@ -1219,6 +1219,7 @@ The server's answer to that look names the session in which its own Claude Code 
 On the socket of its present session the mod takes any server.
 On each other socket it takes only a server that names the mod's present session, since a server of another terminal can be there.
 A server that cannot read that file names no session.
+Where the session changes during a look, the mod keeps no server from that look and looks again.
 A mod that a server refuses leaves that socket out of its search, and with no other socket left it waits for the next session.
 A wait that is cut off does not end the search: the mod looks and waits again, and after two such waits in a row it looks again only at the session's next event.
 Each new connection begins with a `session-id` event that names the session of the oldest waiting event, or the current session where none waits, since the server can be new and the event of a `/clear` can be gone.

@@ -21,6 +21,7 @@ import {
 } from "../hooks/mod-protocol"
 import type { ModLink } from "../src/mod-link"
 import { writeSessionHandoff } from "../src/session-identity"
+import { sessionModSocket } from "./mod-socket-scratch"
 import { heldClock, STARTED_SESSION, startMod } from "./started-mod"
 
 const WORDS = "Not that file."
@@ -505,6 +506,20 @@ function losesOnePost({ http }: EngineInterface): () => boolean {
   return () => isLost
 }
 
+function holdsRequest({ http }: EngineInterface, route: string, socketPath: string) {
+  const { fetch } = http
+  const { promise, resolve } = Promise.withResolvers<void>()
+  let isHeld = false
+  http.fetch = async (url, init) => {
+    if (!isHeld && url.endsWith(route) && init?.socketPath === socketPath) {
+      isHeld = true
+      await promise
+    }
+    return await fetch(url, init)
+  }
+  return { isHeld: () => isHeld, goesOn: () => resolve() }
+}
+
 async function afterAnAbsence(isInteractive: boolean) {
   const { clock, passes } = heldClock()
   const entered = Promise.withResolvers<void>()
@@ -649,6 +664,7 @@ async function startWatched() {
         if (waiting() > 0) passes(A_SECOND_MS)
         return Date.now() >= end
       })
+      await until("the wait before the next look", () => waiting() > 0)
     },
     async minuteWithoutServer() {
       await server.close()
@@ -984,6 +1000,70 @@ test("a mod that resumed a session of another terminal and left it again finds i
   const isFound = await comesWithinAMinute(passes, own.connected)
   expect({ isFound, other: another.sessionId() }).toEqual({ isFound: true, other: undefined })
 })
+
+const ABSENCES = [
+  ["a second", A_SECOND_MS],
+  ["a minute", A_MINUTE_MS],
+] as const
+
+test.each(ABSENCES)(
+  "a mod whose session changes while a server of another terminal answers it, after %s without a server, goes on to its own server",
+  async (_, ms) => {
+    const mod = await startWatched()
+    const { anotherServer, engine, passes, server, starts, startServer, switches } = mod
+    await starts()
+    await server.close()
+    await mod.timeWithoutServer(ms)
+    const another = await anotherServer(ELSEWHERE)
+    const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_EVENTS, another.socketPath)
+    await switches("resume", ELSEWHERE)
+    expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+    await switches("clear")
+    goesOn()
+    const own = await startServer()
+    const isFound = await comesWithinAMinute(passes, own.connected)
+    expect({ isFound, told: another.sessionId() }).toEqual({ isFound: true, told: STARTED_SESSION })
+  },
+)
+
+test("a mod whose session changes between two sockets of one look posts nothing to the server that it saw for the session before", async () => {
+  const mod = await startWatched()
+  const { anotherServer, directory, engine, passes, server, startServer, switches, waiting } = mod
+  await mod.startsAndClears()
+  await server.close()
+  await mod.timeWithoutServer(A_SECOND_MS)
+  const another = await anotherServer(STARTED_SESSION, false)
+  const second = sessionModSocket(NEXT_SESSION, { XDG_RUNTIME_DIR: directory })
+  const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_HEALTH, second)
+  await switches("resume", STARTED_SESSION)
+  expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+  await switches("clear", "the-third")
+  goesOn()
+  await until("the end of the look", () => waiting() > 0)
+  const own = await startServer()
+  const isFound = await comesWithinAMinute(passes, own.connected)
+  const status = await postOfAnotherMod(engine, another)
+  expect({ isFound, status }).toEqual({ isFound: true, status: 200 })
+})
+
+test.each(ABSENCES)(
+  "a mod whose session changes while its own server answers it, after %s without a server, takes that server at the next look",
+  async (_, ms) => {
+    const mod = await startWatched()
+    const { acts, engine, passes, server, starts, startServer, switches } = mod
+    await starts()
+    await server.close()
+    await mod.timeWithoutServer(ms)
+    const own = await startServer()
+    const { goesOn, isHeld } = holdsRequest(engine, MOD_ROUTE_EVENTS, own.socketPath)
+    expect(await comesWithinAMinute(passes, isHeld)).toBe(true)
+    await switches("clear")
+    const { looks } = acts
+    goesOn()
+    const isTaken = await comesWithinAMinute(passes, () => own.sessionId() === NEXT_SESSION)
+    expect({ isTaken, looks: acts.looks - looks }).toEqual({ isTaken: true, looks: 1 })
+  },
+)
 
 test.each([
   ["opened", STARTED_SESSION, false],

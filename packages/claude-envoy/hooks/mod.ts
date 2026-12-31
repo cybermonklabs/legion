@@ -439,22 +439,27 @@ function createLink(): SessionLink {
     const { signal } = sessionOver
     const isSearching = (): boolean => !finished && !signal.aborted
     const isLooking = (): boolean => isSearching() && sockets.size > 0
-    const take = async (path: string | undefined): Promise<boolean> => {
-      if (path === undefined || !(await tellsSession(path))) return false
+    let seen: string | undefined
+    const look = async (): Promise<boolean> => {
+      const sessionId = currentSessionId
+      const path = await findServer()
+      const isReady = !isAway || path === seen
+      seen = path
+      if (path === undefined || !isReady || sessionId !== currentSessionId) return false
+      if (!(await tellsSession(path)) || sessionId !== currentSessionId) return false
       socketPath = path
       return true
     }
     const attempt = async (): Promise<boolean> => {
       for (const delay of CONNECT_DELAYS_MS) {
         if (!isLooking()) break
-        connected = await take(await findServer())
+        connected = await look()
         if (connected) return true
         if (isLooking()) await sleep(delay, signal)
       }
-      connected = isLooking() && (await take(await findServer()))
+      connected = isLooking() && (await look())
       if (connected || !isSearching() || !isInteractive) return connected
       isAway = true
-      let seen: string | undefined
       let isCutOff = false
       while (!connected && isSearching()) {
         if (sockets.size === 0) {
@@ -464,9 +469,7 @@ function createLink(): SessionLink {
         const hasWaited = await sleep(AWAY_PROBE_MS, signal)
         if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
         isCutOff = !hasWaited
-        const found = isSearching() ? await findServer() : undefined
-        connected = found === seen && (await take(found))
-        seen = found
+        connected = isSearching() && (await look())
       }
       isAway = false
       return connected
