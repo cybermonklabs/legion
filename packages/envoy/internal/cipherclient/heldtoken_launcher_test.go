@@ -117,6 +117,10 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 		}
 	})
 	checkRefused := func(t *testing.T) {
+		held := credential.held.token
+		renewsAt := held.renewsAt
+		held.renewsAt = time.Time{}
+		defer func() { held.renewsAt = renewsAt }()
 		t.Helper()
 		before := len(sent)
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -126,11 +130,13 @@ func TestHeldTokenDuringLauncherEnrollment(t *testing.T) {
 		}
 	}
 	changedAccount.Store(true)
+	t.Run("fresh token after metadata account changes", checkFresh)
 	t.Run("changed metadata account", checkRefused)
 	changedAccount.Store(false)
 	remove(roleKey)
 	if err := os.Mkdir(enrollment, 0700); err != nil {
 		t.Fatal("plant an unreadable enrollment fixture")
 	}
+	t.Run("fresh token with unreadable enrollment", checkFresh)
 	t.Run("unreadable enrollment", checkRefused)
 }

@@ -6,10 +6,11 @@ import (
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // Not parallel: the credential uses the shared HTTP client transport.
-func TestHeldTokenRemembersEndedEnrollment(t *testing.T) {
+func TestHeldTokenSkipsEnrollmentChecksUntilRefill(t *testing.T) {
 	rig := newSignInRig(t, nil)
 	record := rig.signIn(t, sessionTradePerson)
 	record.EnrollmentID = "first-fixture-enrollment"
@@ -76,8 +77,13 @@ func TestHeldTokenRemembersEndedEnrollment(t *testing.T) {
 			t.Fatalf("write the changed %s fixture", change.name)
 		}
 		beforeChecks, beforeSends := checks.Load(), len(sent)
+		if status, err := request(); err != nil || status != http.StatusOK || checks.Load() != beforeChecks || len(sent) != beforeSends+1 {
+			t.Errorf("fresh token after changing the %s made %d checks and %d sends, status %d with error %t, want no check and one successful send", change.name, checks.Load()-beforeChecks, len(sent)-beforeSends, status, err != nil)
+		}
+		credential.held.token.renewsAt = time.Time{}
+		beforeChecks, beforeSends = checks.Load(), len(sent)
 		if _, err := request(); err == nil || checks.Load() != beforeChecks+1 || len(sent) != beforeSends {
-			t.Errorf("changed %s during broker outage made %d checks and %d sends with error %t, want one check and a refusal", change.name, checks.Load()-beforeChecks, len(sent)-beforeSends, err != nil)
+			t.Errorf("refill after changing the %s during an outage made %d checks and %d sends with error %t, want one check and a refusal", change.name, checks.Load()-beforeChecks, len(sent)-beforeSends, err != nil)
 		}
 		unavailable.Store(false)
 		if status, err := request(); err != nil || status != http.StatusOK || checks.Load() != beforeChecks+2 {

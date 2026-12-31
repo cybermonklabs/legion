@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/jws"
@@ -171,6 +172,47 @@ func TestSessionCredentialRetriesWithServerNonce(t *testing.T) {
 	}))
 	if status, err := credentialCall(t.Context(), rt, target+"/resource"); err != nil || status != 200 || calls != 2 || len(broker.Requests()) != 1 {
 		t.Error("server's nonce challenge did not get one signed resend of the same credential")
+	}
+}
+
+func TestRuntimeTokenFileCarriesOriginNonceAcrossRequests(t *testing.T) {
+	t.Parallel()
+	const target, nonce = "https://example.test", "fixture-origin-nonce"
+	env := tokenFileEnv(t)
+	replaceTokenFile(t, env[TokenFileVar], "fixture-token", env[SessionVar], time.Now().Add(time.Hour))
+	c, err := NewSessionCredential(SessionCredentialConfig{Origin: target, Getenv: getenvOf(env)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent := 0
+	want := []string{"", nonce, ""}
+	transport := c.Transport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		_, claims, err := decodeProof(r.Header.Get("DPoP"))
+		if err != nil || sent >= len(want) {
+			t.Error("origin received an invalid or unexpected proof")
+		} else if got, _ := claims["nonce"].(string); got != want[sent] {
+			t.Errorf("request %d carried the expected nonce: false", sent+1)
+		}
+		sent++
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: http.Header{"Dpop-Nonce": {nonce}}}, nil
+	}))
+	for n := range want {
+		if n == 2 {
+			writeRoleKey(t, env[KeyDirVar], testKey(t))
+		}
+		r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, target, io.NopCloser(strings.NewReader("one-shot body")))
+		if err != nil || r.GetBody != nil {
+			t.Fatal("could not construct a request without GetBody")
+		}
+		resp, err := transport.RoundTrip(r)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("request %d failed", n+1)
+		}
+		resp.Body.Close()
+	}
+	if sent != len(want) {
+		t.Errorf("origin received %d requests, want %d", sent, len(want))
 	}
 }
 

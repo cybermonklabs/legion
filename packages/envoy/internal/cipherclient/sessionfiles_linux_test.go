@@ -43,6 +43,7 @@ func TestSessionCredentialRejectsNonRegularIdentityFile(t *testing.T) {
 	if err := os.Remove(path); err != nil || syscall.Mkfifo(path, 0o600) != nil {
 		t.Fatal("replace the projected token with a FIFO")
 	}
+	credential.held.token.renewsAt = time.Time{}
 	done := make(chan error, 1)
 	go func() { done <- request() }()
 	select {

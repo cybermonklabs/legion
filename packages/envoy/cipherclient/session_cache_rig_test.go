@@ -6,12 +6,14 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -106,7 +108,14 @@ func TestSessionCacheRigRefusesReplacedDeviceLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal("construct public session credential")
 	}
-	transport := credential.Transport(ownTransport(t))
+	var inactive bool
+	base := ownTransport(t)
+	transport := credential.Transport(cacheRigTransport(func(r *http.Request) (*http.Response, error) {
+		if inactive {
+			return cacheRigInactive(), nil
+		}
+		return base.RoundTrip(r)
+	}))
 	before := counter.trades.Load()
 	if _, err := cacheRigRequest(t, transport, o.server.URL); err != nil {
 		t.Fatal("send first device-backed request")
@@ -116,6 +125,12 @@ func TestSessionCacheRigRefusesReplacedDeviceLogin(t *testing.T) {
 	if err := os.Rename(replacement.path, original.path); err != nil {
 		t.Fatal("replace device login file")
 	}
+	if _, err := cacheRigRequest(t, transport, o.server.URL); err != nil {
+		t.Error("a fresh held token was refused before refill")
+	} else {
+		o.presentedOnce(t, rig, wantToken{session: "device-login-" + thumbprint[:12], person: rig.Operator, jkt: thumbprint})
+	}
+	inactive = true
 	_, err = cacheRigRequest(t, transport, o.server.URL)
 	if !errors.Is(err, cipherclient.ErrDeviceLoginReplaced) || !cipherclient.IsFinalRefusal(err) {
 		t.Errorf("replaced login produced typed refusal %t and final refusal %t, want both", errors.Is(err, cipherclient.ErrDeviceLoginReplaced), cipherclient.IsFinalRefusal(err))
@@ -125,6 +140,18 @@ func TestSessionCacheRigRefusesReplacedDeviceLogin(t *testing.T) {
 	}
 	if seen := o.taken(); len(seen) != 0 {
 		t.Errorf("origin saw %d requests after login replacement, want none", len(seen))
+	}
+}
+
+type cacheRigTransport func(*http.Request) (*http.Response, error)
+
+func (f cacheRigTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func cacheRigInactive() *http.Response {
+	return &http.Response{
+		StatusCode: http.StatusUnauthorized,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"code":"` + oauthwire.TokenNotActiveCode + `"}`)),
 	}
 }
 

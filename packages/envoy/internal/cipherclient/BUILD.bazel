@@ -178,6 +178,7 @@ go_test(
         "sessionclient_test.go",
         "sessioncredential_test.go",
         "sessionfiles_linux_test.go",
+        "sessionprincipal_test.go",
         "signin_renewal_test.go",
         "signinauthority_test.go",
         "signinsettings_test.go",

@@ -64,17 +64,23 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 					answer.Store(&a)
 					host, identityReads := serveChangingMetadata(t, &answer, audience)
 					t.Setenv("GCE_METADATA_HOST", host)
-					env := env.with("GCE_METADATA_HOST", host)
 					broker, trades := serveMetadataBroker(t, person, a, b)
 					o := newOrigin(t)
-					env := env.with("AGENT_SECRETS_URL", broker).with("XDG_RUNTIME_DIR", cacheRigRuntimeDir(t))
+					env := env.with("GCE_METADATA_HOST", host).with("AGENT_SECRETS_URL", broker).with("XDG_RUNTIME_DIR", cacheRigRuntimeDir(t))
+					var inactive string
+					base := ownTransport(t)
 					cfg := cipherclient.SessionCredentialConfig{Getenv: env.getenv, Origin: o.server.URL, Session: "fixture-metadata-session"}
 					newTransport := func() http.RoundTripper {
 						credential, err := cipherclient.NewSessionCredential(cfg)
 						if err != nil {
 							t.Fatal("construct public metadata session credential")
 						}
-						return credential.Transport(ownTransport(t))
+						return credential.Transport(cacheRigTransport(func(r *http.Request) (*http.Response, error) {
+							if inactive != "" && r.Header.Get("Authorization") == "DPoP "+inactive {
+								return cacheRigInactive(), nil
+							}
+							return base.RoundTrip(r)
+						}))
 					}
 					first := newTransport()
 					send := func(transport http.RoundTripper) string {
@@ -95,6 +101,7 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 						t.Fatal("an unchanged account did not reuse its broker token without fetching another assertion")
 					}
 					if scenario == "email unavailable" || scenario == "account changes during exchange" {
+						request = newTransport()
 						if scenario == "email unavailable" {
 							answer.Store(&metadataAccount{assertion: a.assertion})
 						} else {
@@ -108,7 +115,12 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 						}
 					}
 					answer.Store(&b)
-					if scenario == "disk" {
+					if scenario == "memory" {
+						if send(request) != initial || len(trades()) != 1 {
+							t.Error("the same credential did not reuse the fresh token after the metadata account changed")
+						}
+						request = newTransport()
+					} else if scenario == "disk" {
 						request = newTransport()
 					}
 					presented := send(request)
@@ -120,6 +132,12 @@ func TestMetadataPrincipalTracksAccount(t *testing.T) {
 						t.Errorf("after switching accounts, the broker got %d trades total, want two", len(got))
 					} else if got[1].account != b.email || got[1].token != presented {
 						t.Error("the second trade did not prove account B and issue the token the origin received")
+					}
+					if scenario == "memory" {
+						inactive = initial
+						if send(first) != presented || len(trades()) != 2 {
+							t.Error("the original credential did not refill with the current account's cached token")
+						}
 					}
 				})
 			}
