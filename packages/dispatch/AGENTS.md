@@ -11,8 +11,8 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the shared modules, layout and page 
 
 ## Code (paths under `web/src/`)
 
-- Put instructions for using the app on a help page and keep them out of text below controls, placeholders and tooltips.
-  Keep accessible names, and omit visible labels when the icon or placement makes the purpose clear.
+- Put help text that explains how the app works on a help page and keep it out of text below controls, placeholders and tooltips.
+  Keep accessible names, and omit visible text when the icon or placement makes the purpose clear.
   See [Page design](ARCHITECTURE.md#page-design).
 
 - Truncate inside a flex control with `components/TruncatedText.tsx`.
