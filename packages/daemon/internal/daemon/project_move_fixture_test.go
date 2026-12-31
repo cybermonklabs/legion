@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -167,11 +169,18 @@ func (m *projectMove) retryInFlight(t *testing.T, issue idleRigIssue) {
 	if err != nil {
 		t.Fatalf("read the outbox's start rows after the retry of %s: %v", token, err)
 	}
-	written := seen[idleRigKey(issue.key, string(issue.role))]
-	if len(written) != 1 {
-		t.Fatalf("the retry of %s wrote the start rows %+v, want the one start of its phase", token, written)
+	launched, err := starts.launched()
+	if err != nil {
+		t.Fatalf("read the task launches after the retry of %s: %v", token, err)
 	}
-	m.retryStarts[token] = written[0]
+	key := idleRigKey(issue.key, string(issue.role))
+	written, launches := seen[key], launched[key]
+	one := append(append([]idleRigStart{}, written...), launches...)
+	if len(one) != 1 {
+		t.Fatalf("the retry of %s wrote the start rows %+v and the task launches %+v, want the one start of its phase",
+			token, written, launches)
+	}
+	m.retryStarts[token] = one[0]
 }
 
 func (m *projectMove) awaitLaunchInFlight(t *testing.T, issue idleRigIssue) {
@@ -273,14 +282,24 @@ func (m *projectMove) awaitSettled(t *testing.T) {
 	t.Helper()
 	r := m.rig
 	turn, unstarted := r.token(m.turn), r.token(m.unstarted)
-	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's and the held-back pod's", func() bool {
-		if !m.startsSettled(t, m.unstarted) {
+	unsettled := ""
+	defer func() {
+		if t.Failed() && unsettled != "" {
+			t.Logf("the setup's wakes left %s", unsettled)
+		}
+	}()
+	moveEventually(t, "the setup's wakes all run: none waiting, no start queued, and no delivery held but the turn's, "+
+		"the held-back pod's and the task launch a working role took", func() bool {
+		if unsettled = m.unsettledStarts(t, m.unstarted); unsettled != "" {
 			return false
 		}
+		took := r.tookItsDelivery()
 		for token, c := range r.claimsByToken() {
-			if token != turn && token != unstarted && c.Pending != nil {
-				return false
+			if token == turn || token == unstarted || took(c) {
+				continue
 			}
+			unsettled = fmt.Sprintf("the claim %s, %s, holding the delivery %s of %q", token, c.State, c.Pending.ID, c.Pending.Task)
+			return false
 		}
 		return true
 	})
@@ -293,12 +312,73 @@ func moveEventually(t *testing.T, what string, condition func() bool) {
 
 func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
 	t.Helper()
+	return m.unsettledStarts(t, held...) == ""
+}
+
+func (m *projectMove) unheldProcesses(t *testing.T, tokens []claim.Token) string {
+	t.Helper()
+	now := m.claimsNow()
+	behind := []string{}
+	for _, token := range tokens {
+		if token == m.controllerToken() {
+			continue
+		}
+		c := now[token]
+		if c.generation == 0 || c.session == "" {
+			behind = append(behind, fmt.Sprintf("%s runs generation %d in session %q", token, c.generation, c.session))
+			continue
+		}
+		var held int
+		if err := m.rig.pool.QueryRow(t.Context(), `select count(*) from task_agent_launches
+			where claim_token = $1 and process_generation = $2 and ended_at is null and session in ('', $3)`,
+			string(token), int64(c.generation), c.session).Scan(&held); err != nil {
+			t.Fatalf("read the task launch holding the process of %s: %v", token, err)
+		}
+		if held == 0 {
+			behind = append(behind, fmt.Sprintf("%s at generation %d in session %s holds %s",
+				token, c.generation, c.session, m.taskLaunchRows(t, token)))
+		}
+	}
+	return strings.Join(behind, "; ")
+}
+
+func (m *projectMove) taskLaunchRows(t *testing.T, token claim.Token) string {
+	t.Helper()
+	rows, err := m.rig.pool.Query(t.Context(), `select issue, task_key, attempt::text, launch, session, process_generation,
+		ended_at is null, process_locator is not null, coalesce(recovery_notice, '')
+		from task_agent_launches where claim_token = $1 order by launch desc limit 4`, string(token))
+	if err != nil {
+		t.Fatalf("read the task launches of %s: %v", token, err)
+	}
+	defer rows.Close()
+	read := []string{}
+	for rows.Next() {
+		var issue, task, attempt, session, notice string
+		var launch, generation int64
+		var open, located bool
+		if err := rows.Scan(&issue, &task, &attempt, &launch, &session, &generation, &open, &located, &notice); err != nil {
+			t.Fatalf("read a task launch of %s: %v", token, err)
+		}
+		read = append(read, fmt.Sprintf("%s/%s attempt %s launch %d session %q process generation %d open %t located %t recovery notice %q, %d workflow reads of that attempt",
+			issue, task, attempt, launch, session, generation, open, located, notice, m.rig.tasks.foldsOf(issue, attempt)))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the task launches of %s: %v", token, err)
+	}
+	if len(read) == 0 {
+		return "no task launch"
+	}
+	return strings.Join(read, ", ")
+}
+
+func (m *projectMove) unsettledStarts(t *testing.T, held ...idleRigIssue) string {
+	t.Helper()
 	heldBack := func(key string) bool {
 		return slices.ContainsFunc(held, func(issue idleRigIssue) bool { return issue.key == key })
 	}
 	for _, waiting := range m.rig.api.state().WakesWaiting {
 		if !slices.ContainsFunc(held, func(issue idleRigIssue) bool { return waiting.Claim == m.rig.token(issue) }) {
-			return false
+			return fmt.Sprintf("the wake of %s waiting", waiting.Claim)
 		}
 	}
 	keys := make([]string, 0, len(m.issues()))
@@ -307,13 +387,18 @@ func (m *projectMove) startsSettled(t *testing.T, held ...idleRigIssue) bool {
 			keys = append(keys, issue.key)
 		}
 	}
-	var pending bool
-	if err := m.rig.pool.QueryRow(t.Context(), `select exists (
-		select 1 from outbox where kind = $1 and issue = any($2::text[])
-	)`, string(record.OutboxKindSupervise), keys).Scan(&pending); err != nil {
+	var row int64
+	var issue, op string
+	err := m.rig.pool.QueryRow(t.Context(), `select id, issue, coalesce(payload->>'op', '')
+		from outbox where kind = $1 and issue = any($2::text[]) order by id limit 1`,
+		string(record.OutboxKindSupervise), keys).Scan(&row, &issue, &op)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
 		t.Fatalf("read the move's queued lifecycle rows: %v", err)
 	}
-	return !pending
+	return fmt.Sprintf("the outbox row %d, the %s of %s, queued", row, op, issue)
 }
 
 func (m *projectMove) issues() []idleRigIssue {
@@ -391,7 +476,7 @@ func (m *projectMove) runningRoles(issue idleRigIssue, claims map[claim.Token]mo
 	return running
 }
 
-func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
+func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) {
 	t.Helper()
 	r := m.rig
 	ctx := context.Background()
@@ -414,7 +499,19 @@ func (m *projectMove) raiseEntry(t *testing.T, issue idleRigIssue) string {
 	if status != http.StatusOK {
 		t.Fatalf("%s's %s asking claims/task after its entry was raised = %d %s, want 200", issue.key, issue.role, status, body)
 	}
-	return task
+}
+
+func (m *projectMove) giveTaskWork(t *testing.T, issue idleRigIssue) (string, string) {
+	t.Helper()
+	r := m.rig
+	ctx := context.Background()
+	st, err := testpg.OpenStore(ctx, r.cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	text := "Implement " + issue.key + " once more: the work Dispatch gave its task while the release was open."
+	return r.tasks.renew(ctx, st, issue.key, issue.role, text), text
 }
 
 type moveRelease struct {
@@ -429,8 +526,10 @@ type moveRelease struct {
 	created     int
 	starts      *startWatcher
 	restarted   time.Time
-	entryTask   string
+	arrived     string
+	arrivedText string
 	heldThrough int64
+	turnAttempt string
 	retried     map[claim.Token]idleRigStart
 	waited      map[claim.Token]idleRigStart
 }
@@ -450,8 +549,41 @@ func (m *projectMove) beginRelease(t *testing.T, name string) *moveRelease {
 			rd.stopped = append(rd.stopped, token)
 		}
 	}
+	rd.turnAttempt = m.openTaskAttempt(t, r.token(m.turn))
 	slices.Sort(rd.stopped)
 	return rd
+}
+
+func (m *projectMove) openTaskAttempt(t *testing.T, token claim.Token) string {
+	t.Helper()
+	attempt := ""
+	err := m.rig.pool.QueryRow(t.Context(), `select attempt::text from task_agent_launches
+		where claim_token = $1 and ended_at is null order by launch desc limit 1`, string(token)).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ""
+	}
+	if err != nil {
+		t.Fatalf("read the open task launch of %s: %v", token, err)
+	}
+	return attempt
+}
+
+func (m *projectMove) inTurnOnTaskAttempt(t *testing.T, token claim.Token, attempt string) bool {
+	t.Helper()
+	generation := m.claimsNow()[token].generation
+	if generation == 0 {
+		return false
+	}
+	var held bool
+	if err := m.rig.pool.QueryRow(t.Context(), `select exists (select 1 from task_agent_launches l
+		join pending_task_deliveries d on d.claim_token = l.claim_token
+		where l.claim_token = $1 and l.attempt::text = $2 and l.process_generation = $3 and l.ended_at is null
+			and d.confirmed_at is not null and d.task_launch->>'issue' = l.issue
+			and d.task_launch->>'attempt' = l.attempt::text and (d.task_launch->>'launch')::bigint = l.launch)`,
+		string(token), attempt, int64(generation)).Scan(&held); err != nil {
+		t.Fatalf("read the task launch of the attempt %s that %s is in a turn on: %v", attempt, token, err)
+	}
+	return held
 }
 
 func moveStarting(state string) bool { return state == string(api.ClaimStarting) }
@@ -485,9 +617,16 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 		waiting[issue.pod] = issue
 	}
 	var bound time.Time
+	var why string
+	defer func() {
+		if t.Failed() && why != "" {
+			t.Logf("the %s release's last reading: %s", name, why)
+		}
+	}()
 	moveEventually(t, "the "+name+" release waiting only for its bound", func() bool {
 		running, ok := m.rig.releaseNow()
 		if !ok || running.ID == previous {
+			why = fmt.Sprintf("no release after %d: read %t", previous, ok)
 			return false
 		}
 		if got := running.BoundAt.Sub(running.StartedAt); got != moveBound {
@@ -497,20 +636,26 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 			t.Fatalf("release %d finished before its bound clock advanced", running.ID)
 		}
 		seen := 0
+		read := []string{}
 		for _, line := range running.Result.Sandboxes {
 			if line.Kind != runtime.ProjectSandboxIssue {
 				continue
 			}
-			if _, held := waiting[line.Name]; held {
-				if line.Outcome != api.ReleaseWaiting || m.rig.logged(moveHoldLine, map[string]string{
-					"release": strconv.FormatInt(running.ID, 10), "sandbox": line.Name,
-				}) != 1 {
+			if _, held := waiting[line.Name]; !held {
+				read = append(read, fmt.Sprintf("%s=%s", line.Name, line.Outcome))
+				if line.Outcome == api.ReleaseWaiting {
+					why = fmt.Sprintf("release %d: %s waits and was not held to", running.ID, line.Name)
 					return false
 				}
-				seen++
-			} else if line.Outcome == api.ReleaseWaiting {
+				continue
+			}
+			logged := m.rig.logged(moveHoldLine, map[string]string{"release": strconv.FormatInt(running.ID, 10), "sandbox": line.Name})
+			read = append(read, fmt.Sprintf("%s=%s held=%d", line.Name, line.Outcome, logged))
+			if line.Outcome != api.ReleaseWaiting || logged != 1 {
+				why = fmt.Sprintf("release %d: %s", running.ID, strings.Join(read, ", "))
 				return false
 			}
+			seen++
 		}
 		armed := 0
 		for _, when := range m.boundClock.Armed() {
@@ -519,6 +664,8 @@ func (m *projectMove) advanceReleaseToBound(t *testing.T, name string, previous 
 			}
 		}
 		bound = running.BoundAt
+		why = fmt.Sprintf("release %d: seen %d of %d, armed %d of %d at %s, lines %s", running.ID, seen, len(waiting),
+			armed, len(waiting), running.BoundAt.Format(time.RFC3339Nano), strings.Join(read, ", "))
 		return seen == len(waiting) && armed == len(waiting)
 	})
 	m.boundClock.Set(bound)

@@ -157,6 +157,7 @@ type releaseRun struct {
 	heldTasks   []heldTaskRelease
 	heldRefused *refusals
 	detail      map[claim.Token]string
+	cutStarts   map[claim.Token]string
 
 	recording sync.Mutex
 }
