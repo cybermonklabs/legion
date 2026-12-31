@@ -87,7 +87,7 @@ func TestReadsOfALiveDocumentRunBesideItsPeers(t *testing.T) {
 			return nil
 		}},
 		{"block id backfill", func(ctx context.Context, service *Service, artifactID, _ string) error {
-			return service.backfillBlockIDs(ctx, artifactID).Err
+			return allowing(service.backfillBlockIDs(ctx, artifactID).Err, errEditsOutranItemCount)
 		}},
 	}
 	for _, test := range reads {

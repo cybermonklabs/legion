@@ -178,6 +178,12 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 	}
 	tree, canonical, offsets := rebuilt.rendered.tree, rebuilt.rendered.markdown, rebuilt.rendered.offsets
 
+	if cause, err = s.rejudgeRebuildOwner(ctx, tx, artifactID, judged); err != nil {
+		return RebuildReport{}, VersionResult{}, err
+	}
+	if cause != "" {
+		return RebuildReport{}, VersionResult{}, liveRebuildRefusal(ctx, tx, artifactID, cause, askAfterTwoMinutes)
+	}
 	report, err := s.persistence.RebuildTx(ctx, tx, artifactID, persistence.Version(judged.head), judged.generation, rebuilt.seed, claim)
 	if err != nil {
 		return RebuildReport{}, VersionResult{}, s.askCatchUpOn(artifactID, err, ErrDocumentLive)
@@ -256,20 +262,43 @@ func (s *Service) holdRoomForRebuild(ctx context.Context, tx pgx.Tx, artifactID 
 	if err != nil && !errors.Is(err, roombus.ErrOwnerGone) {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
-	claim, err := s.roomOwners.Judge(querying, tx, artifactID)
+	return s.judgeRebuildOwner(querying, tx, artifactID)
+}
+
+func (s *Service) judgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string) (roomowner.Claim, string, error) {
+	claim, err := s.roomOwners.Judge(ctx, tx, artifactID)
 	if errors.Is(err, roomowner.ErrOwnedElsewhere) {
 		return roomowner.Claim{}, roomOwnerUnanswered, nil
 	}
 	if err != nil {
 		return roomowner.Claim{}, "", fmt.Errorf("%w: judge the document's owner for rebuild: %v", ErrServiceUnavailable, err)
 	}
+	if claim.Owner() == s.processID && !s.roomBus.Connected() && !s.roomBus.Alone() {
+		return roomowner.Claim{}, roomOwnerCutOff, nil
+	}
 	return claim, "", nil
+}
+
+func (s *Service) rejudgeRebuildOwner(ctx context.Context, tx pgx.Tx, artifactID string, judged historyHead) (string, error) {
+	if err := lockDocumentRoom(ctx, tx, artifactID); err != nil {
+		return "", err
+	}
+	current, err := readHistoryHead(ctx, tx, artifactID)
+	if err != nil {
+		return "", err
+	}
+	if current != judged {
+		return "", nil
+	}
+	_, cause, err := s.judgeRebuildOwner(ctx, tx, artifactID)
+	return cause, err
 }
 
 const (
 	roomOpenHere        = "is open in this Dispatch process, or its last editor left it less than two minutes ago"
 	roomOpenElsewhere   = "is open in another Dispatch process, or its last editor left it less than two minutes ago"
 	roomOwnerUnanswered = "may be open because a room question was unanswered or refused, or the current owner's absence could not be confirmed"
+	roomOwnerCutOff     = "is owned by this Dispatch process, which has lost its connection to the other processes, so it may be open in one of them"
 	roomOtherBuild      = "may be open in a Dispatch process of another build, which a deploy runs beside this one"
 	roomRebuilding      = "is being rebuilt by another request now"
 	askAfterTwoMinutes  = "Stop. Ask a person whether to rebuild the document after two minutes"
@@ -284,13 +313,23 @@ const (
 	readThenEdit        = "Read the document again, then edit again"
 )
 
+type liveRebuildError struct {
+	error
+	cause string
+}
+
+func (e *liveRebuildError) Unwrap() error { return e.error }
+
 func liveRebuildRefusal(ctx context.Context, tx pgx.Tx, artifactID, cause, next string) error {
 	latest, err := savedVersionNumber(ctx, tx, artifactID)
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
-		ErrDocumentLive, artifactID, cause, latest, next)
+	return &liveRebuildError{
+		error: fmt.Errorf("%w: document %s %s, so Dispatch refused the rebuild. A rebuild from the latest saved version, %d, discards every edit made after it. %s",
+			ErrDocumentLive, artifactID, cause, latest, next),
+		cause: cause,
+	}
 }
 
 func savedVersionNumber(ctx context.Context, q store.Queryer, artifactID string) (int, error) {

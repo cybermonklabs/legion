@@ -16,6 +16,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -43,6 +44,7 @@ func TestASettlementKeepsADocumentWithinItsItemLimit(t *testing.T) {
 		{name: "an edit takes the room the block ids were counted into", stored: limitedText, typed: typedThree, room: 3, lateEdits: 1, roomAfter: 2, withoutIDs: 3},
 		{name: "an edit lands after each count of one settlement", stored: limitedText + limitedAsk, typed: "Typed one.\n", room: 64, lateEdits: itemCountAttempts, settlesAfter: 2, roomAfter: 62 - itemCountAttempts},
 		{name: "the block id fits and the repair does not", stored: limitedText + limitedAsk, typed: "Typed one.\n", room: 1, roomAfter: 0},
+		{name: "an edit not yet stored takes the room the repair needs", stored: limitedText + limitedAsk, typed: "Typed one.\n", room: 2, lateEdits: 1, roomAfter: 0},
 		{name: "the block id and the repair fit", stored: limitedText + limitedAsk, typed: "Typed one.\n", room: 64, settlesAfter: 1, roomAfter: 62},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -70,9 +72,32 @@ func TestASettlementKeepsADocumentWithinItsItemLimit(t *testing.T) {
 					t.Error("the edits that outran settlement 1 armed no later one")
 				}
 			}
+			assertStoredOrder(t, full.service, full.id)
 			full.requireLoads(test.roomAfter, test.withoutIDs)
 		})
 	}
+}
+
+func TestASettlementWithoutItsRepairsAnnouncesItsHead(t *testing.T) {
+	t.Parallel()
+	full := newLimitedDocument(t, testItemLimit, limitedText+limitedAsk, "Typed one.\n", 1)
+	other := newTestServiceOn(t, storetest.SecondProcess(t, full.database))
+	other.settle = time.Hour
+	holdRoomsResident(t, other)
+	setRoomFaults(t, other, roombus.FaultSettings{RereadOff: true})
+	runCatchUps(t, other)
+	if err := other.warmLiveDocument(t.Context(), full.id); err != nil {
+		t.Fatal(err)
+	}
+	before := storedHead(t, full.database, full.id)
+
+	settleNow(full.service, full.id)
+
+	full.requireOwed(true, "after its repair was refused")
+	if head := storedHead(t, full.database, full.id); head == before {
+		t.Fatal("the settlement stored no block id, so it has no head to announce")
+	}
+	waitFor(t, 30*time.Second, "the other process's room to hold the block id", func() bool { return !roomBehind(t, other, full.id) })
 }
 
 func TestSettlingAnIssueTriesItsFullDocumentOnce(t *testing.T) {
@@ -392,6 +417,12 @@ func (full limitedDocument) fillStored(room int) {
 		FillItemsForTest(transaction, "filler"+strconv.Itoa(items)+"-", full.limit-room-items)
 		return nil
 	})
+	if _, err := full.database.Pool.Exec(full.t.Context(), `
+		update doc_updates set content_changed = false
+		where artifact_id = $1 and version = (select max(version) from doc_updates where artifact_id = $1)
+	`, full.id); err != nil {
+		full.t.Fatalf("store the filler as no change of the text: %v", err)
+	}
 }
 
 func (full limitedDocument) changeStored(change func(*crdt.Transaction, *crdt.YXmlFragment) error) {
