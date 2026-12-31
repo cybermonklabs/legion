@@ -1,8 +1,12 @@
 import { join } from "node:path";
 import { effectiveMode } from "./config.ts";
-import { newEntry } from "./entry.ts";
+import { newEntry, utcTime } from "./entry.ts";
 import { stringField } from "./json.ts";
-import { prepareJudgeInputs, readLoggedJudgeArgument } from "./judge-files.ts";
+import {
+  prepareJudgeInputs,
+  readLoggedJudgeArgument,
+  requireSavedQuestionFacts,
+} from "./judge-files.ts";
 import { finalJudgeMode } from "./judge-instructions.ts";
 import {
   FIRST_PROMPT,
@@ -12,7 +16,7 @@ import {
   verifyRevisionFact,
 } from "./judge-model.ts";
 import { judgeDirectory, loadActiveJudgeConfig, withJudgeLedger } from "./judge-runtime.ts";
-import { judgeInStages, REVISION_PROMPT } from "./judge-stages.ts";
+import { judgeInStages, LateStageUnavailable, REVISION_PROMPT } from "./judge-stages.ts";
 import { readFirstJudgement, savedFirstVerdict } from "./judge-verdict.ts";
 import {
   JUDGE_TIMEOUT_MS,
@@ -78,6 +82,9 @@ async function runJudge(job: JudgeJob) {
       await cancel();
       return;
     }
+    let initialReads = stringField(first, "initial_reads");
+    if (first && work.kind === "questions")
+      requireSavedQuestionFacts(initialReads, utcTime(work.arrived, "arrived"));
     const inputs =
       timeout() > 0 && work.packetDir
         ? await prepareJudgeInputs(directory, job, config, records)
@@ -86,7 +93,6 @@ async function runJudge(job: JudgeJob) {
     const judgedRevision = first
       ? stringField(first, "instructions_revision")
       : instructionsRevision;
-    let initialReads = stringField(first, "initial_reads");
     const remaining = timeout();
     const activeModel =
       inputs && remaining > 0
@@ -131,24 +137,27 @@ async function runJudge(job: JudgeJob) {
       readArgument: async () => {
         if (stopIsCurrent(await current()))
           throw new LedgerConflictError("The proxy stopped before reading the argument");
-        if (!activeModel || timeout() <= 0) return "";
-        return readLoggedJudgeArgument(job, logPath).catch(() => "");
+        if (timeout() <= 0)
+          throw new LateStageUnavailable(
+            "The late argument packet could not be read before the judgement deadline"
+          );
+        return readLoggedJudgeArgument(job, logPath).catch(() => {
+          throw new LateStageUnavailable("The late argument packet could not be read");
+        });
       },
       final: async (argument, before) => {
-        if (
-          !activeModel ||
-          inputs?.facts.cannotRead ||
-          before.verdict === "hold" ||
-          (judgedRevision && judgedRevision !== instructionsRevision)
-        )
-          return { verdict: before };
+        if (!activeModel || timeout() <= 0)
+          throw new LateStageUnavailable("The late judgement response did not complete");
+        if (inputs?.facts.cannotRead) throw new LateStageUnavailable(inputs.facts.cannotRead);
+        if (judgedRevision && judgedRevision !== instructionsRevision)
+          throw new LateStageUnavailable("The instructions changed after the first judgement");
         return readRevisionJudgement(
           () =>
             activeModel.prompt(
               `${fixed ? `${FIRST_PROMPT}\nReread the tools before the revised judgement. ` : ""}${REVISION_PROMPT}\n${JSON.stringify({ before, argument, link: work.item })}`
             ),
-          before,
-          config.always_ask
+          config.always_ask,
+          { argument, item: work.item }
         );
       },
       verifyNewFact: async (proposal) => {
@@ -196,6 +205,12 @@ async function runJudge(job: JudgeJob) {
         sample: sampleDraw < config.sample,
         model: config.model,
         cost: (activeModel?.cost() ?? 0) + verificationCost,
+        reason:
+          verdict.verdict === "hold" &&
+          result.verdict_before.verdict !== "hold" &&
+          verdict.evidence.length === 0
+            ? "No hold quotation could be confirmed in the late argument"
+            : undefined,
         new_fact_link: result.new_fact ? work.item : undefined,
       }),
       latestRecords

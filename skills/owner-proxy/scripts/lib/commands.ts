@@ -3,12 +3,11 @@ import {
   DispatchDestinationRefused,
   type DispatchRefusal,
   dispatchVisibleDestination,
-  withVisibleDispatchWrite,
+  withDispatchPostBudget,
 } from "./dispatch-visible-write.ts";
+import { admitEnvoyCommand } from "./envoy-command.ts";
 import { field } from "./json.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
-import { appendRunReport } from "./run-report-file.ts";
-import { sendWakeReportPost } from "./wake-report-limit.ts";
 
 export interface CommandResult {
   code: number | null;
@@ -17,6 +16,7 @@ export interface CommandResult {
   timedOut: boolean;
   dispatchPostOmitted?: boolean;
   dispatchRefusal?: DispatchRefusal;
+  envoyStubbed?: true;
 }
 
 interface CaptureOptions {
@@ -24,7 +24,6 @@ interface CaptureOptions {
   cwd?: string;
   env?: Record<string, string | undefined>;
   stdin?: string;
-  summarizeDispatchOmissions?: (count: number) => Promise<void>;
 }
 
 export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
@@ -41,36 +40,33 @@ async function captureProcess(
   const spawn = () => collectProcess(cmd, { ...options, env });
   try {
     checkProcessCommand(cmd);
+    const envoy = await admitEnvoyCommand(cmd, env, options.timeoutMs, options.stdin);
+    if (envoy) return envoy;
     const destination = dispatchVisibleDestination(cmd);
     if (!destination || ledger) return await spawn();
-    return await withVisibleDispatchWrite(
+    const result = await withDispatchPostBudget(
       destination,
-      async () => {
-        let result: CommandResult | undefined;
-        await sendWakeReportPost(
-          async () => {
-            result = await spawn();
-          },
-          options.summarizeDispatchOmissions ??
-            ((count) =>
-              appendRunReport({
-                type: "report_posts_omitted",
-                at: new Date().toISOString(),
-                destination,
-                count,
-              }))
-        );
-        return (
-          result ?? {
-            code: 78,
-            stdout: "",
-            stderr: "Dispatch post omitted by the wake limit",
-            timedOut: false,
-            dispatchPostOmitted: true,
+      env,
+      options.stdin,
+      spawn,
+      (issue, body) =>
+        collectProcess(
+          ["dispatch", "comment", "--ref", `dispatch://${issue}`, "--body-file", "-"],
+          {
+            ...options,
+            stdin: body,
+            env,
           }
-        );
-      },
-      env
+        )
+    );
+    return (
+      result ?? {
+        code: 78,
+        stdout: "",
+        stderr: "Dispatch post omitted by the shared report budget",
+        timedOut: false,
+        dispatchPostOmitted: true,
+      }
     );
   } catch (error) {
     return {
