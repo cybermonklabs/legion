@@ -2,11 +2,17 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -215,10 +221,65 @@ func TestAReadInFlightLeavesALinkWithItsNewOwner(t *testing.T) {
 	}
 	linked(t, rig, b, "the first owner's delayed read", want)
 	linkedAll(t, rig, a, "the first owner's delayed read")
+	if got := readIssue(t, rig.w.pool, a); got == nil || got.LinksSeq != 0 {
+		t.Fatalf("the rejected link read left %s at %+v, want its link sequence to remain zero", a, got)
+	}
 
 	hideAloneLinks(rig, b)
 	rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {})
 	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, a, aloneLinkURL))
 	linked(t, rig, a, "a current event that moves the link back", want)
 	linkedAll(t, rig, b, "a current event that moves the link back")
+}
+
+type failedAdmissionLinkRead struct {
+	*droppingTaskDispatch
+	issue   string
+	calls   atomic.Int32
+	read    chan struct{}
+	release chan struct{}
+}
+
+func (d *failedAdmissionLinkRead) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if key != d.issue || d.calls.Add(1) != 2 {
+		return d.droppingTaskDispatch.IssueRow(ctx, key)
+	}
+	close(d.read)
+	select {
+	case <-d.release:
+		return dispatch.Issue{}, errors.New("Dispatch did not confirm the link read")
+	case <-ctx.Done():
+		return dispatch.Issue{}, ctx.Err()
+	}
+}
+
+func TestAFailedLinkReadDoesNotHoldOrUndoUnrelatedAdmission(t *testing.T) {
+	rig := newIssueReconcileRig(t)
+	rig.useTaskIssueWorker(t)
+	a, b := reconcileRunning, reconcileWaiting
+	rig.client.linkPullRequest(t, a, aloneLinkURL)
+	rig.client.linkPullRequest(t, b, "https://github.com/acme/widgets/pull/9")
+	client := &failedAdmissionLinkRead{
+		droppingTaskDispatch: rig.w.dispatch.(*droppingTaskDispatch),
+		issue:                a, read: make(chan struct{}), release: make(chan struct{}),
+	}
+	rig.w.dispatch, rig.w.taskIssues.client = client, client
+	done := make(chan issueReconcileOwed, 1)
+	go func() {
+		done <- rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{a, b})
+	}()
+	testwait.Receive(t, "the first issue's link confirmation to start", client.read)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	err := store.TransactAdmission(ctx, rig.w.pool, func(context.Context, pgx.Tx) error { return nil })
+	cancel()
+	close(client.release)
+	left := testwait.Receive(t, "the reconcile with one refused link read", done)
+	if err != nil {
+		t.Errorf("unrelated admission could not take its lock during a Dispatch read: %v", err)
+	}
+	if left.all || len(left.issues) != 1 || !left.issues[a] {
+		t.Errorf("after refusing %s's link read, the owed work is %+v, want only %s", a, left, a)
+	}
+	linked(t, rig, b, "the other issue's failed link read", linkedPull{Repo: "acme/widgets", Number: 9})
+	linkedAll(t, rig, a, "its failed confirmation")
 }
