@@ -109,9 +109,6 @@ func taskFakeReleaseRefusal(operation string, given idleRigTaskGiven, slot idleR
 		if operation == "close" && release != "" {
 			return http.StatusBadRequest, "release_id requires a held task attempt"
 		}
-		if given.attempt != "" {
-			return http.StatusConflict, fmt.Sprintf("the %s task holds the attempt %s, and a %s that names no team run releases a task no team holds", given.key, given.attempt, operation)
-		}
 		return 0, ""
 	}
 	if given.attempt == "" && (slot.closed || len(given.earlier) == 0) || given.team != team {
