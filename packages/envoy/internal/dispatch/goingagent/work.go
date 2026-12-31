@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"runtime/debug"
 	"slices"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
@@ -46,8 +48,10 @@ type Work struct {
 	run     agentwire.ClaimedRun
 	step    int
 	tokens  int
-	lastTry bool
 	unsaved atomic.Bool
+
+	mu      sync.Mutex
+	offered map[string]string
 }
 
 // NewWork builds the work of one claimed run, with the steps it already saved counted. Its sources
@@ -146,20 +150,22 @@ func (w *Work) do(ctx context.Context) (state string, err error) {
 		return w.answerQuestion(ctx)
 	case agentwire.LineFile:
 		return agentwire.StateDone, w.Reply(ctx, onlyReply)
-	case agentwire.LineDo:
-		if err := w.answerFirst(ctx); err != nil {
+	}
+	answered := false
+	if w.run.Line == agentwire.LineDo {
+		if answered, err = w.answerFirst(ctx); err != nil {
 			return "", err
 		}
 	}
-	return w.propose(ctx)
+	return w.propose(ctx, answered)
 }
 
 func (w *Work) carryOut(ctx context.Context) (string, error) {
 	first := w.step + 1
-	for _, row := range w.run.Rows {
+	for i, row := range w.run.Rows {
 		request := w.request(agentwire.KindRoute)
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
-		refusal := w.write(ctx, request)
+		refusal := w.write(ctx, request, len(w.run.Rows)-i)
 		switch {
 		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
 		case refusal.Code == agentwire.CodeRowWaits:
@@ -173,15 +179,32 @@ func (w *Work) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-func (w *Work) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+// write tries one approved change. On a run's last claim, each change left gets an even share of
+// the turn: its tries take half of it, and its final call the rest, which the server keeps as
+// failed when the call fails. On an earlier claim a change is tried for the row time, and the run
+// goes back to the queue when it is not written.
+func (w *Work) write(ctx context.Context, request agentwire.CallRequest, left int) *agentwire.Error {
 	started := w.a.now()
+	tries, final := ctx, ctx
+	if end, bounded := ctx.Deadline(); w.run.LastClaim && bounded {
+		share := time.Until(end) / time.Duration(left)
+		var stopTries, stopFinal context.CancelFunc
+		tries, stopTries = context.WithTimeout(ctx, share/2)
+		defer stopTries()
+		final, stopFinal = context.WithTimeout(ctx, share)
+		defer stopFinal()
+	}
 	for pause := retryPause; ; pause = min(2*pause, longestPause) {
-		_, refusal := w.call(ctx, request)
-		if refusal == nil || !passing(refusal) {
-			w.lastTry = w.lastTry || request.Last
-			return refusal
-		}
+		calling := tries
 		if request.Last {
+			calling = final
+		}
+		request.WithinMS = 0
+		if end, bounded := calling.Deadline(); bounded {
+			request.WithinMS = max(time.Until(end).Milliseconds(), 1)
+		}
+		_, refusal := w.call(calling, request)
+		if refusal == nil || !passing(refusal) || request.Last {
 			return refusal
 		}
 		if refusal.Reason != "" {
@@ -189,12 +212,9 @@ func (w *Work) write(ctx context.Context, request agentwire.CallRequest) *agentw
 			request.Named = &named
 		}
 		switch {
-		case w.lastTry:
-			request.Last = true
-		case w.a.now().Sub(started) < w.a.rowTime():
-			if pauseFor(ctx, pause) != nil {
-				return refusal
-			}
+		case w.a.now().Sub(started) < w.a.rowTime() && pauseFor(tries, pause) == nil:
+		case !w.run.LastClaim || errors.Is(ctx.Err(), context.Canceled):
+			return refusal
 		default:
 			request.Last = true
 		}
@@ -205,7 +225,7 @@ func passing(refusal *agentwire.Error) bool {
 	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
 }
 
-func (w *Work) propose(ctx context.Context) (string, error) {
+func (w *Work) propose(ctx context.Context, answered bool) (string, error) {
 	asked := changeplan.Request{Words: w.run.Words, Person: w.run.Person, Now: w.a.now()}
 	if w.run.Page != nil {
 		asked.Issue, asked.Project = w.run.Page.Issue, w.run.Page.Project
@@ -217,7 +237,10 @@ func (w *Work) propose(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if outcome.Proposal == nil {
+	switch {
+	case outcome.Proposal == nil && outcome.NoChange && answered:
+		return agentwire.StateDone, nil
+	case outcome.Proposal == nil:
 		return agentwire.StateDone, w.Reply(ctx, outcome.Question)
 	}
 	if err := w.saveSources(ctx); err != nil {

@@ -27,25 +27,29 @@ func (w *Work) answerQuestion(ctx context.Context) (string, error) {
 	return w.answerAs(ctx, false)
 }
 
-func (w *Work) answerFirst(ctx context.Context) error {
+// answerFirst answers the question in a request that also asks for a change, and says whether it
+// answered one, in this turn or an earlier.
+func (w *Work) answerFirst(ctx context.Context) (bool, error) {
 	if w.run.Answered {
-		return nil
+		return true, nil
 	}
 	if !w.run.Shown {
 		state, err := json.Marshal(map[string]string{"request": w.run.Words})
 		if err != nil {
-			return err
+			return false, err
 		}
 		found, err := w.Decide(ctx, state, question.AsksQuestions())
 		if err != nil {
-			return err
+			return false, err
 		}
 		if !question.Asks(found) {
-			return nil
+			return false, nil
 		}
 	}
-	_, err := w.answerAs(ctx, true)
-	return err
+	if _, err := w.answerAs(ctx, true); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (w *Work) answerAs(ctx context.Context, thenPlan bool) (string, error) {
@@ -128,7 +132,7 @@ func readArguments(path string) (json.RawMessage, error) {
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {
 	if proser := w.a.Proser; proser != nil {
-		return w.checked(ctx, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
+		return w.checked(ctx, input, func(ctx context.Context) (string, int, error) { return proser.Prose(ctx, system, input, onText) })
 	}
 	return w.Work.Write(ctx, system, input)
 }

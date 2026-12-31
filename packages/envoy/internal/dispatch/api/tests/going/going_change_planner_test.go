@@ -10,13 +10,8 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-<<<<<<< HEAD
 	"net/http/httptest"
 	"net/url"
-||||||| c6781a395e2
-	"net/url"
-=======
->>>>>>> e87c25352ec
 	"slices"
 	"strings"
 	"sync"

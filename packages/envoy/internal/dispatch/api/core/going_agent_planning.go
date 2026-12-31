@@ -2,6 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -206,11 +210,15 @@ func (a *AgentListener) plannerRead(ctx context.Context, request agentwire.CallR
 	} else if origin, err = goingrun.OriginOf(ctx, a.S.Deps.Store.Pool, request.Run); err != nil {
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
 	if lease == nil {
-		return answer, nil
+		return a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path), nil
 	}
-	if err := a.recordRead(ctx, &lease.sources, caller.Actor, path, answer); err != nil {
+	before, err := a.S.ViewerOf(ctx, caller.Actor)
+	if err != nil {
+		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
+	}
+	answer := a.serveRead(searchorigin.WithAnswerer(ctx, origin), caller, path)
+	if err := a.recordRead(ctx, &lease.sources, caller.Actor, before, path, answer); err != nil {
 		return agentwire.CallAnswer{}, goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
 	answer.Unsaved = lease.sources.wantsSaving()
@@ -230,4 +238,101 @@ func (a *AgentListener) tryOf(ctx context.Context, request agentwire.CallRequest
 		try.named = request.Named
 	}
 	return try
+}
+
+func passingRefusal(refusal *agentwire.Error) bool {
+	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
+}
+
+// maySeeSources comes before each call of a model, whose input holds words of what the run read
+// and of the earlier answers it follows: a person who lost a source of the run ends it.
+func (a *AgentListener) maySeeSources(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) *agentwire.Error {
+	lease := a.leases.of(request.Run, request.LeaseToken)
+	if lease == nil {
+		return nil
+	}
+	hidden, err := a.S.HiddenSources(ctx, caller.Actor, lease.sources.all())
+	switch {
+	case err != nil:
+		return goingWorkerError(agentwire.CallCall, request.Run, err)
+	case len(hidden) != 0:
+		ended := GoingGrantEnded{Reason: goingGrantSourceLost}
+		return &agentwire.Error{Code: agentwire.CodeGrantEnded, Message: ended.Error(), Reason: ended.Reason}
+	}
+	return nil
+}
+
+// grantCall answers the agent's check before a model request: the projects the model's words
+// name count as read, and the person must still see all that the run read.
+func (a *AgentListener) grantCall(ctx context.Context, request agentwire.CallRequest, caller ResolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
+	if lease := a.leases.of(request.Run, request.LeaseToken); lease != nil && len(request.Projects) != 0 {
+		lease.sources.passOnKeys(request.Projects)
+		if refusal := a.keepLeaseSources(ctx, request.Run, request.LeaseToken, lease); refusal != nil {
+			return agentwire.CallAnswer{}, refusal
+		}
+	}
+	if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
+		return agentwire.CallAnswer{}, refusal
+	}
+	return agentwire.CallAnswer{Status: http.StatusOK}, nil
+}
+
+// keepPlanSources counts the projects a proposal names as read, and keeps them before the plan.
+func (a *AgentListener) keepPlanSources(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+	lease := a.leases.of(request.Run, request.LeaseToken)
+	if lease == nil || request.Proposal == nil {
+		return nil
+	}
+	encoded, err := json.Marshal(request.Proposal)
+	if err != nil {
+		return goingAgentFailed(agentwire.CallCall, err)
+	}
+	words, err := GoingFrameWords(encoded)
+	if err != nil {
+		return goingAgentFailed(agentwire.CallCall, err)
+	}
+	lease.sources.passOn(words.Words)
+	return a.keepLeaseSources(ctx, request.Run, request.LeaseToken, lease)
+}
+
+// keepLeaseSources writes what the run read and has not saved into its read record, before the
+// words that came from it are kept.
+func (a *AgentListener) keepLeaseSources(ctx context.Context, run, token string, lease *goingLease) *agentwire.Error {
+	if !lease.sources.pending() {
+		return nil
+	}
+	body, err := lease.sources.take()
+	if err != nil {
+		return goingWorkerError(agentwire.CallCall, run, err)
+	}
+	var taken goingMadeFrom
+	if err := json.Unmarshal(body, &taken); err != nil {
+		return goingWorkerError(agentwire.CallCall, run, err)
+	}
+	return goingWorkerError(agentwire.CallCall, run, a.keepReadRecord(ctx, run, token, taken.MadeFrom, strings.Fields(taken.Mentioned)))
+}
+
+// keepFailed keeps an approved change whose final try failed as failed, with the words of the
+// refusal its tries met, so that the last try gives each change a result.
+func (a *AgentListener) keepFailed(run context.Context, request agentwire.CallRequest, try goingTry, refusal *agentwire.Error) (agentwire.CallAnswer, *agentwire.Error) {
+	if refusal.Code != agentwire.CodeCallFailed || request.Row == nil || errors.Is(run.Err(), context.Canceled) {
+		return agentwire.CallAnswer{}, refusal
+	}
+	code, told := apicode.InternalError.Name(), goingRowUnwrittenWords
+	if try.named != nil {
+		code, told = try.named.Reason, try.named.Message
+	}
+	storing, done := context.WithTimeout(context.WithoutCancel(run), goingStoreTime)
+	defer done()
+	landing := goingplan.Landing{Plan: request.Row.Plan, Row: request.Row.Row, Step: request.Step, Call: request.Call,
+		Answer: agentwire.CallAnswer{Status: http.StatusInternalServerError, Body: goingRowRefusal(code, told), ContentType: "application/json"}}
+	kept, err := a.finishGoingCall(storing, request, landing, "failed")
+	if err != nil {
+		var stopped *agentwire.Error
+		if errors.As(err, &stopped) {
+			return agentwire.CallAnswer{}, stopped
+		}
+		return agentwire.CallAnswer{}, refusal
+	}
+	return kept, nil
 }

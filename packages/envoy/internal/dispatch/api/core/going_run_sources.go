@@ -296,6 +296,32 @@ func (l *goingSourceList) passOn(words string) {
 	l.add(named)
 }
 
+// passOnKeys counts each project that the run listed and that, the agent says, the words a model is
+// given next name.
+func (l *goingSourceList) passOnKeys(keys []string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	named := make(goingSources)
+	for _, key := range keys {
+		if _, listed := l.offered[key]; listed {
+			named.add(sourceProject, key)
+		}
+	}
+	l.add(named)
+}
+
+// pending says whether something the run read waits to be saved.
+func (l *goingSourceList) pending() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.unsaved) != 0 || len(l.unmentioned) != 0
+}
+
+func goingNamesList(names []string) string {
+	slices.Sort(names)
+	return strings.Join(slices.Compact(names), " ")
+}
+
 func (l *goingSourceList) passOnFrames(frames ...agentwire.Frame) error {
 	for _, frame := range frames {
 		words, err := GoingFrameWords(frame.Data)
@@ -458,7 +484,12 @@ func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.Ca
 	if err != nil {
 		return goingWorkerError(agentwire.CallCall, request.Run, err)
 	}
-	err = goingrun.KeepReadRecord(ctx, a.S.Deps.Store.Pool, request.Run, request.LeaseToken, agentwire.StepModel, "Noted what was read",
+	return goingWorkerError(agentwire.CallCall, request.Run, a.keepReadRecord(ctx, request.Run, request.LeaseToken, read, mentioned))
+}
+
+// keepReadRecord adds what the server read for a run to the run's read record.
+func (a *AgentListener) keepReadRecord(ctx context.Context, run, token string, read goingSources, mentioned []string) error {
+	return goingrun.KeepReadRecord(ctx, a.S.Deps.Store.Pool, run, token, agentwire.StepModel, "Noted what was read",
 		func(stored []byte) ([]byte, error) {
 			var kept goingMadeFrom
 			if stored != nil {
@@ -473,7 +504,6 @@ func (a *AgentListener) keepWorkerRead(ctx context.Context, request agentwire.Ca
 			kept.Mentioned = goingNamesList(append(strings.Fields(kept.Mentioned), mentioned...))
 			return json.Marshal(kept)
 		})
-	return goingWorkerError(agentwire.CallCall, request.Run, err)
 }
 
 type goingTurn struct {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -29,6 +30,7 @@ const (
 	queryUnits   = 500
 	commentsRead = 50
 	textUnits    = 24000
+	projectsPath = "/api/v2/projects"
 )
 
 var _ changeplan.Source = (*Work)(nil)
@@ -66,7 +68,51 @@ func (w *Work) readAnswer(ctx context.Context, path string) (agentwire.CallAnswe
 	if answer.Unsaved {
 		w.unsaved.Store(true)
 	}
+	w.offer(path, answer)
 	return answer, nil
+}
+
+// offer keeps the projects a list of projects gave, by key and name. The server counts one as read
+// once the words a model is given name it.
+func (w *Work) offer(path string, answer agentwire.CallAnswer) {
+	asked, err := url.Parse(path)
+	if err != nil || asked.Path != projectsPath || answer.Status != http.StatusOK {
+		return
+	}
+	var list struct{ Items []struct{ Key, Name string } }
+	if json.Unmarshal(answer.Body, &list) != nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.offered == nil {
+		w.offered = make(map[string]string)
+	}
+	for _, project := range list.Items {
+		w.offered[project.Key] = project.Name
+	}
+}
+
+// namedProjects gives the keys of the listed projects whose key or name the words hold, as whole
+// words.
+func (w *Work) namedProjects(words string) []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	lower := strings.ToLower(words)
+	var named []string
+	for key, name := range w.offered {
+		if holdsWord(lower, strings.ToLower(key)) || holdsWord(lower, strings.ToLower(name)) {
+			named = append(named, key)
+		}
+	}
+	slices.Sort(named)
+	return named
+}
+
+func holdsWord(words, word string) bool {
+	word = strings.TrimSpace(word)
+	return word != "" && strings.Contains(words, word) &&
+		regexp.MustCompile(`(^|[^\pL\pN])`+regexp.QuoteMeta(word)+`($|[^\pL\pN])`).MatchString(words)
 }
 
 type readIssue struct {
@@ -258,7 +304,7 @@ func (w *Work) People(ctx context.Context) ([]changeplan.Person, error) {
 // Projects reads the projects the person may list.
 func (w *Work) Projects(ctx context.Context) ([]string, error) {
 	var answer struct{ Items []struct{ Key, Name string } }
-	_, err := w.read(ctx, "/api/v2/projects", url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
+	_, err := w.read(ctx, projectsPath, url.Values{"limit": {strconv.Itoa(pageLimit)}}, &answer)
 	keys := make([]string, len(answer.Items))
 	for i, project := range answer.Items {
 		keys[i] = strings.TrimSpace(project.Key + " " + project.Name)
@@ -295,13 +341,14 @@ func (w *Work) Write(ctx context.Context, system, input string) (string, error) 
 	if w.a.Writer == nil {
 		return "", errNoWriter
 	}
-	return w.checked(ctx, func(ctx context.Context) (string, int, error) { return w.a.Writer.Write(ctx, system, input) })
+	return w.checked(ctx, input, func(ctx context.Context) (string, int, error) { return w.a.Writer.Write(ctx, system, input) })
 }
 
 var errNoWriter = &agentwire.Error{Code: agentwire.CodeCallRefused, Message: "no writing model is configured"}
 
-func (w *Work) checked(ctx context.Context, write func(context.Context) (string, int, error)) (string, error) {
+func (w *Work) checked(ctx context.Context, input string, write func(context.Context) (string, int, error)) (string, error) {
 	check := &grantCheck{w: w, request: w.request(agentwire.KindGrant)}
+	check.request.Projects = w.namedProjects(input)
 	if err := check.run(ctx); err != nil {
 		return "", err
 	}

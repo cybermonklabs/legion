@@ -280,6 +280,9 @@ type ClaimedRun struct {
 	Plan         string          `json:"plan,omitempty"`
 	Page         *RunPage        `json:"page,omitempty"`
 	Earlier      []EarlierTurn   `json:"earlier,omitempty"`
+	// LastClaim says that this claim of a run's approved changes is its last: a change not
+	// written now ends the run, so each change gets its own share of the turn and a final try.
+	LastClaim bool `json:"last_claim,omitempty"`
 }
 
 // RunPage is the page the person had open when they asked: its path, and the issue and project it
@@ -434,6 +437,13 @@ type CallRequest struct {
 	Read       string           `json:"read,omitempty"`
 	Last       bool             `json:"last,omitempty"`
 	Named      *Error           `json:"named,omitempty"`
+	// WithinMS bounds a call of an approved change: the server ends it within so many
+	// milliseconds. The server ends a Last call a store's time before that, and keeps the change
+	// as failed when the call itself failed.
+	WithinMS int64 `json:"within_ms,omitempty"`
+	// Projects are the keys of listed projects that the words a model is given next name. The
+	// server counts each that it listed for the run as read.
+	Projects []string `json:"projects,omitempty"`
 }
 
 type DecisionRequest struct {

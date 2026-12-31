@@ -380,6 +380,13 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	for _, step := range run.History {
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
 	}
+	if a.Plans && len(rows) != 0 {
+		last, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, run.ID)
+		if err != nil {
+			return nil, a.finishRefusedClaim(ctx, run, goingAgentFailed(agentwire.CallClaim, err))
+		}
+		claimed.LastClaim = last
+	}
 	if a.Plans && len(rows) == 0 {
 		lease, err := a.planningContext(ctx, run, caller, claimed)
 		if err != nil {
@@ -436,6 +443,9 @@ func (a *AgentListener) saveStep(ctx context.Context, req agentwire.StepRequest,
 	}
 	if req.Kind == agentwire.StepModel && a.Plans {
 		if lease := a.leases.of(req.Run, req.LeaseToken); lease != nil {
+			if err := lease.sources.passOnFrames(req.Frames...); err != nil {
+				return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
+			}
 			body, err := lease.sources.take()
 			if err != nil {
 				return agentwire.StepAnswer{}, goingWorkerError(agentwire.CallStep, req.Run, err)
@@ -503,6 +513,14 @@ func (a *AgentListener) frames(ctx context.Context, req agentwire.FramesRequest)
 	}
 	if _, refusal := a.authorizeCall(ctx, agentwire.CallRequest{Run: req.Run, LeaseToken: req.LeaseToken}); refusal != nil {
 		return agentwire.FramesAnswer{}, refusal
+	}
+	if lease := a.leases.of(req.Run, req.LeaseToken); lease != nil {
+		if err := lease.sources.passOnFrames(req.Frames...); err != nil {
+			return agentwire.FramesAnswer{}, goingWorkerError(agentwire.CallFrames, req.Run, err)
+		}
+		if refusal := a.keepLeaseSources(ctx, req.Run, req.LeaseToken, lease); refusal != nil {
+			return agentwire.FramesAnswer{}, refusal
+		}
 	}
 	seq, err := goingrun.Append(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingFrames(req.Frames))
 	return agentwire.FramesAnswer{Sequence: seq}, goingWorkerError(agentwire.CallFrames, req.Run, err)

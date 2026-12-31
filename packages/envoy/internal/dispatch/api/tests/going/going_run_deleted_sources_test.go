@@ -14,16 +14,10 @@ import (
 	"testing"
 	"time"
 
-<<<<<<< HEAD
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
-||||||| c6781a395e2
-	"github.com/sjawhar/envoy/going/agentwire"
-	"github.com/sjawhar/envoy/going/question"
-=======
->>>>>>> e87c25352ec
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"

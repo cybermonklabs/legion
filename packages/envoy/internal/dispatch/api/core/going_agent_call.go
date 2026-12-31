@@ -23,7 +23,22 @@ import (
 )
 
 func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
-	return a.callWith(ctx, request, a.tryOf(ctx, request))
+	try := a.tryOf(ctx, request)
+	calling := ctx
+	if request.WithinMS > 0 {
+		within := time.Duration(request.WithinMS) * time.Millisecond
+		if try.final {
+			within -= goingStoreTime
+		}
+		var cancel context.CancelFunc
+		calling, cancel = context.WithTimeout(ctx, max(within, 0))
+		defer cancel()
+	}
+	answer, refusal := a.callWith(calling, request, try)
+	if try.final && refusal != nil && passingRefusal(refusal) {
+		return a.keepFailed(ctx, request, try, refusal)
+	}
+	return answer, refusal
 }
 
 func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequest, try goingTry) (answer agentwire.CallAnswer, refusal *agentwire.Error) {
@@ -62,14 +77,20 @@ func (a *AgentListener) callWith(ctx context.Context, request agentwire.CallRequ
 		if approved {
 			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
 		}
+		if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
+			return answer, refusal
+		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindGrant:
-		return agentwire.CallAnswer{Status: http.StatusOK}, nil
+		return a.grantCall(ctx, request, caller)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller, try)
 	case agentwire.KindBlock:
 		answer, refusal = a.blockCall(ctx, request, caller)
 	case agentwire.KindPlan:
+		if refusal := a.keepPlanSources(ctx, request); refusal != nil {
+			return answer, refusal
+		}
 		return a.planCall(ctx, request)
 	default:
 		return answer, goingAgentRefusal(agentwire.CodeBadRequest, "unsupported call kind %q", request.Kind)
@@ -165,7 +186,11 @@ func (a *AgentListener) decisionCall(ctx context.Context, request agentwire.Call
 		decider.Timeout = a.DecisionTime
 	}
 	result, err := decider.decide(running, input.Questions, input.State, func(ctx context.Context) error {
-		if _, refusal := a.authorizeCall(ctx, request); refusal != nil {
+		caller, refusal := a.authorizeCall(ctx, request)
+		if refusal != nil {
+			return refusal
+		}
+		if refusal := a.maySeeSources(ctx, request, caller); refusal != nil {
 			return refusal
 		}
 		return nil
