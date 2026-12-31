@@ -52,11 +52,6 @@ func receivedRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessio
 	return rig, standIn, frame
 }
 
-func newSilentRig(t *testing.T, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
-	t.Helper()
-	return silentRigOn(t, expiryRelay(t), options...)
-}
-
 func silentRigOn(t *testing.T, relay *relayRig, options ...session.KnownSessionsOption) (*expiryRig, *sessionStandIn, relayedFrame) {
 	t.Helper()
 	rig := expiryRigOn(t, relay, options...)
