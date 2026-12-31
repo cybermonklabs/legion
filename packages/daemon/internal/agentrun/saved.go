@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -206,7 +207,7 @@ func (r *runner) forward(ctx context.Context, request savedRequest) (launcherwir
 		if answer, err := r.savedAnswer(request.key); err == nil {
 			return answer, nil
 		}
-		err = r.failure(r.journal.Owe(refusalMessage(request.key)))
+		err = r.failure(r.journal.Owe(refusalMessage(request.key), legionacp.ActorLegion))
 	}
 	if err != nil {
 		return launcherwire.SavedAnswer{}, err

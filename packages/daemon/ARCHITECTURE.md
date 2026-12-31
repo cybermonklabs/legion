@@ -39,7 +39,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   When the native app server reports managed input in the parent turn, the bridge reads the role's published `wait-declaration-sequence` file and records the sequence in the consumption receipt before forwarding the input to the lifecycle.
   A hook context reaches wait news only after the installed synchronous hook succeeds in the parent turn and the lifecycle matches the reserved inbox receipt by digest.
 
-- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`) and the agent's records on the disk (`journal`).
+- The agent runner (`internal/agentrun`) runs one agent program over the Agent Client Protocol, with one package for each program (`claudecode`, `codex`) and the agent's records on the disk (`journal`).
   The launcher (`internal/launcher`) calls it in its own process for a start that carries an `agent` order: the run's host starts the program as a generation of the role, in the role's namespaces, and its daemon is the launcher's connection, so `launcher_start_task` and `launcher_turn_ended` go out on it and their answers come back past the command loop.
   One goroutine writes the start and the end of each turn into the journal, in the order in which the program says them, and no prompt starts while one of them waits to be written.
   When a person stops a turn after the program took its prompt, a result that comes after the end of that turn still belongs to it, so it starts no new try and does not touch the next message's turn.
@@ -58,10 +58,55 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
+  When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
   When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
+
+- More ACP clients join the agent that the runner runs, on a local socket (`internal/acphub`; the names of the connection are in `packages/envoy/legionacp`).
+  Each `session/update` of the program and each start and end of a turn gets a number, the same for every client, so a client that joins late or again asks for exactly the lines that it does not have.
+  The lines are in unlinked files, and memory holds where each one ends, so a slow client holds up neither the program nor another client, and it loses its connection when the launcher can write nothing to it for 30 seconds.
+  (The kernel takes the next bytes only when there is room for some 30 KB of them, so a client that is behind must read that much in this time.)
+  At the end of the run each client has at least 5 seconds for the rest, and the end of the session is its last line, also when the journal cannot be saved.
+  The hub keeps at most 128 MiB of them, on the disk with the role's journal, and drops the oldest quarter at that size.
+  When that disk is full, it drops all but the newest quarter, and a line that still finds no room is lost and its number stays free: the agent goes on.
+  A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
+  A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
+  A compaction whose end the program did not send before it ended gets a line that says it failed.
+  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
+  The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
+  The hub believes a connection that says that it may write.
+  Every 20 seconds the runner asks the program a question that changes nothing and that the adapter before the program cannot answer alone, and after 30 seconds without an answer the clients see that the program does not answer.
+  A long tool call does not stop the answer, so only a program that hangs shows so.
+  When the adapter answers that the program behind it has ended, the runner ends the run, also when no turn runs.
+  An agent has the same user as the launcher, so the mode of the socket does not protect it: it is in the roles directory, over which each role's mount namespace has an empty file system.
+  A launcher without `--roles-dir` has no such place, so nobody can join its agent, and its log says so.
+  The commands in `beside` of the agent order run outside the role's namespaces, get the path of the socket, and start again when they end.
+  After the end of the run they have up to 5 seconds to finish their work and exit, then the launcher kills them.
+
+- The messages of people and of other agents come through the same socket (`internal/agentrun/messages.go`).
+  One lock decides for each message whether it goes into the turn that runs or starts a turn, so two clients that send the same message at once put it in once.
+  The sender names each message, and the journal has that name before the program gets the message, so a repeat gets the same answer and does not go in again, also after a restart.
+  The launcher takes a message during a turn for each program: for a program that takes none itself, the answer comes when the turn is over.
+  When no message can go in, the answer says why: no turn runs, a person's stop holds the message, or the message is a command of the program.
+  A message is saved when the program's own conversation on the disk shows it, and from then on its name never goes in again, however old it is.
+  Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
+  A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
+  So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
+  A program also runs commands that its list does not name: such a message is saved when the conversation still does not show it a few looks after its turn completed.
+  Claude Code can write several waiting messages into one row, so the search looks for the message as a part of a row (`proof.go`).
+  A row, or a part of one, proves one message: the launcher saves which message has it before it says that the message is saved, so a second message with the same words needs a row of its own.
+  When several messages in flight fit a row, the row goes to the one that the program itself named, else to the one of the newest turn, the longest first.
+  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+  A prompt with it before that is refused and starts nothing.
+  Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
+  A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.
+  After a full context or a refusal of the model no turn starts by itself, because the next one would end in the same way.
+  A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
+  The writer of each message is in the journal while the message is in flight, and then in a file beside it (`writers.jsonl`), under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
+  Where that file does not tell, or another message could be the one in that row, the clients see no writer, and never a guessed one.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.

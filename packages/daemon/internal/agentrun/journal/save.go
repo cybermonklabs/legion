@@ -2,6 +2,7 @@ package journal
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,18 +39,29 @@ type state struct {
 	Retry        Retry             `json:"retry,omitzero"`
 	Owed         *Debt             `json:"owed,omitempty"`
 	Messages     map[string]entry  `json:"messages,omitempty"`
+	Held         []Held            `json:"held,omitempty"`
 }
 
 type entry struct {
 	Turn      string             `json:"turn,omitempty"`
+	Actor     string             `json:"actor,omitempty"`
 	Proof     launcherwire.Proof `json:"proof,omitempty"`
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`
 	Stopped   bool               `json:"stopped,omitempty"`
+	Dropped   bool               `json:"dropped,omitempty"`
 	Own       bool               `json:"own,omitempty"`
 	Since     time.Time          `json:"since,omitzero"`
+	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
 	At        time.Time          `json:"at"`
+}
+
+func (m entry) went(now time.Time) time.Time {
+	if m.Dropped {
+		return now
+	}
+	return cmp.Or(m.Went, now)
 }
 
 func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
@@ -57,6 +69,13 @@ func (m entry) old(now time.Time) bool { return now.Sub(m.At) > messageLife }
 func (s *state) prove(message string, proof launcherwire.Proof, turn string, now time.Time) {
 	if m := s.Messages[message]; m.Proof == "" {
 		s.Messages[message] = entry{Turn: m.Turn, Proof: proof, ProofTurn: turn, At: now}
+	}
+}
+
+func (s *state) drop(dropped bool) {
+	for id, m := range s.Messages {
+		m.Dropped = dropped
+		s.Messages[id] = m
 	}
 }
 
@@ -70,11 +89,9 @@ func (s *state) lastEnd() (End, bool) {
 }
 
 func (s *state) window(start time.Time) Window {
-	window := Window{Conversation: s.Conversation.ID}
+	window := Window{Conversation: s.Conversation.ID, Since: start.Add(-time.Millisecond)}
 	if before, known := s.lastEnd(); known {
 		window.Since = before.At
-	} else if s.Ended[window.Conversation] > 0 {
-		window.Since = start
 	}
 	return window
 }

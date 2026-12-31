@@ -52,7 +52,7 @@ func savesTheEnd() bool {
 	}
 }
 
-func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p *slowEnd) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.over.Load() && savesTheEnd() && p.held.CompareAndSwap(false, true) {
 		close(p.reached)
 		<-p.save
@@ -130,8 +130,8 @@ type worksAtOnce struct {
 	work func()
 }
 
-func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string, owed bool) (*acpclient.Session, error) {
-	session, err := p.Program.Open(ctx, conn, conversation, owed)
+func (p worksAtOnce) Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error) {
+	session, err := p.Program.Open(ctx, conn, conversation)
 	go p.work()
 	time.Sleep(time.Millisecond)
 	return session, err
