@@ -614,9 +614,34 @@ A link or a mount can lead to the output by another path.
 So before the run ends or a unit starts, the engine finds each answer once more that served on after an output was put back.
 Where one is another answer now, the engine decides all units once more, and from then on it forgets every look at each output that it puts back.
 An edit that somebody makes after the look counts in the next run at the latest: this run may keep a unit on what it saw, and the next run runs it.
+
+Somebody can also write a file after the engine looked at it and before the engine reads it: then the new content is in the answer, and the look does not show the write.
+So what an answer rests on is looked at once more after it was read, the first time that a record or a decision asks whether it changed.
+An engine built from f7f95126e545 or before did not do that.
+There a unit could be kept on content that it had never read, where a plug-in named one asker for several units, so that they ran in one request, and two of them read the same file in two ways.
+If somebody wrote the file after the engine had made the record of the first unit and before it read the file for the second, the second record named the new content.
+Whole runs that were made for it, with the write placed at that moment, showed that for one file by its path and through a symbolic link.
+A test of the check alone also showed it for a file and a directory that it is in, so do not count on another shape being safe.
+Where you doubt a result from such an engine, run its unit once with `--force` while your files are in the state that you doubt.
+The record of that run is the newest, and the engine looks at the newest first.
+With your files in another state, an older record can still be the one that holds.
+
 A file whose times changed and whose bytes, kind, permissions and target did not, as when another environment hard-links it from a shared cache, has not changed.
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
+
+### Edits during a run that are still not noticed
+
+These are known, and each needs an edit at the moment that is named.
+A unit can then be kept although what it rests on is another thing now.
+
+- A read-only file that is replaced and put back while one unit runs: somebody puts another file that nobody may write at its path, as a hard link, and then the first one again.
+- What a plug-in read for an answer: somebody writes the file after the engine answered a question about it and before the plug-in reads it.
+  Only this run can keep the unit for that: no record rests on it, and the next run sees the edit.
+- A symbolic link that leads to another file only while the engine reads it: the content of that file can count for the one to which the link led before and leads again.
+- A clock that was ahead when the run began and is put back while the run goes on: an edit after that has a time from before the engine's look.
+- Under the recorder, a unit rewrites a file that it also names as its input, and somebody puts the old text back while the unit still runs.
+  The file holds what the unit read, so the unit is kept, and what it had written is not there.
 
 ## Running all again
 
