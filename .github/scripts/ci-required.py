@@ -521,7 +521,7 @@ WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_p
 def workspace_changed(base, head):
     return bool(git('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--',
                     'go.work', 'go.work.sum', ':(glob)**/go.mod', ':(glob)**/go.sum',
-                    'packages/daemon/docker/worker.Dockerfile'))
+                    ':(glob)**/*Dockerfile'))
 
 
 def macros_changed(base, head):

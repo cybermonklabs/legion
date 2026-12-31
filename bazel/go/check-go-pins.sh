@@ -7,14 +7,10 @@
 set -euo pipefail
 
 go_of() {
-  awk '$1 == "go" { go = $2 } $1 == "toolchain" { chain = substr($2, 3) } END { print chain ? chain : go }' "$1"
+  bash .github/actions/setup-bazel/go-version.sh "$1"
 }
 
 want=$(go_of go.work)
-if [[ ! $want =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-  printf 'go.work names the Go "%s", not a release such as 1.27.5\n' "$want" >&2
-  exit 1
-fi
 status=0 images=0
 for path in "$@"; do
   if [[ $path == */go.mod ]]; then

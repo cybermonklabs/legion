@@ -299,24 +299,24 @@ tree_files(
 )
 
 tree_files(
-    name = "dockerfiles",
+    name = "go_pins",
     srcs = ["//:tree"],
     name_suffixes = ["Dockerfile"],
+    paths = [
+        "packages/daemon/go.mod",
+        "packages/envoy/go.mod",
+        "packages/envoy/infra/go.mod",
+    ],
 )
 
 harness_test(
     name = "check_go_pins",
     size = "small",
     src = "check-go-pins.sh",
-    args = [
-        "packages/daemon/go.mod",
-        "packages/envoy/go.mod",
-        "packages/envoy/infra/go.mod",
-        "$(rootpaths :dockerfiles)",
-    ],
+    args = ["$(rootpaths :go_pins)"],
     data = [
-        ":dockerfiles",
-        ":go_mod_files",
+        ":go_pins",
+        "//:.github/actions/setup-bazel/go-version.sh",
         "//:go.work",
     ],
     tags = ["block-network"],
