@@ -1,0 +1,227 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+type keptAnswer int
+
+const (
+	keptUnstated keptAnswer = iota
+	keptIssue
+	keptProject
+	keptQuestion
+	keptNoProject
+	keptBroadcast
+)
+
+// keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
+// and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
+// keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
+// member reads. keptBroadcast is one of these whose refusal names sessions by their titles.
+var keptAnswers = map[string]keptAnswer{
+	"POST /issues":         keptIssue,
+	"POST /projects":       keptProject,
+	"POST /going-requests": keptQuestion,
+
+	"POST /agents/{session_id}/interrupts":     keptNoProject,
+	"POST /agents/{session_id}/messages":       keptNoProject,
+	"POST /broadcasts":                         keptBroadcast,
+	"DELETE /credential-grants/{id}":           keptNoProject,
+	"POST /credential-grants/{id}/revoke":      keptNoProject,
+	"POST /credential-requests/machine-lookup": keptNoProject,
+	"POST /credential-requests/{id}/approve":   keptNoProject,
+	"POST /credential-requests/{id}/deny":      keptNoProject,
+	"POST /credential-requests/{id}/dismiss":   keptNoProject,
+	"PUT /credential-requests/{id}/state":      keptNoProject,
+	"POST /definitions":                        keptNoProject,
+	"POST /deploys":                            keptNoProject,
+	"POST /machine-login-lookups":              keptNoProject,
+	"POST /me/inbox/dismiss":                   keptNoProject,
+	"POST /me/inbox/dismiss-by-type":           keptNoProject,
+	"POST /me/inbox/read":                      keptNoProject,
+	"POST /me/inbox/read-by-type":              keptNoProject,
+	"PATCH /me/marks":                          keptNoProject,
+	"PATCH /me/marks/{kind}/{id}":              keptNoProject,
+	"PUT /members/{email}":                     keptNoProject,
+	"POST /priorities":                         keptNoProject,
+	"PATCH /priorities/{id}":                   keptNoProject,
+	"DELETE /priorities/{id}":                  keptNoProject,
+	"POST /search-records/{id}/opened-hits":    keptNoProject,
+	"PUT /settings/delivery":                   keptNoProject,
+	"DELETE /settings/new-issue":               keptNoProject,
+	"PUT /settings/new-issue":                  keptNoProject,
+}
+
+func keptAnswerOf(route core.ApiRoute) keptAnswer {
+	if sightHoldsNoRow(route.Sight) {
+		return keptNoProject
+	}
+	return keptAnswers[route.Method+" "+strings.TrimPrefix(route.Pattern, core.VersionPrefix(route.Version))]
+}
+
+func unstatedKeptAnswers(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if core.KeyedMethod(route) && !sightReadsPathRow(route.Sight) && keptAnswerOf(route) == keptUnstated {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
+}
+
+// A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
+// from a record of its own would say them after all.
+func recoveredNamingWrites(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if !core.KeyedMethod(route) || sightReadsPathRow(route.Sight) {
+			continue
+		}
+		switch keptAnswerOf(route) {
+		case keptIssue, keptProject, keptQuestion:
+			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
+				refused = append(refused, route.Method+" "+route.Pattern)
+			}
+		}
+	}
+	return refused
+}
+
+var (
+	errKeptUnjudged   = errors.New("you may no longer see what it names")
+	errKeptForAnother = errors.New("this agent did not write it, and it names no project to judge it by")
+)
+
+// The sight gate in front has refused a caller who doesn't see the row of the path, except where it only marks that row
+// as hidden and leaves the refusal to the handler, which a repeat doesn't reach.
+func (s *server) seesKept(w http.ResponseWriter, r *http.Request, mounted core.ApiRoute, route core.KeyedRoute, held core.HeldRequestKey) bool {
+	if missing := s.missingTargetAnswer(mounted); missing != nil &&
+		(access.HidesID(r.Context(), r.PathValue("id")) || access.HidesIssue(r.Context(), r.PathValue("key"))) {
+		missing(w, r)
+		return false
+	}
+	if sightReadsPathRow(mounted.Sight) || route.JudgesStoredSuccess(held) {
+		return true
+	}
+	err := s.refuseKept(r, keptAnswerOf(mounted), held)
+	switch {
+	case err == nil:
+		return true
+	case !errors.Is(err, errKeptUnjudged) && !errors.Is(err, errKeptForAnother):
+		s.WriteHandlerError(w, r, err)
+	case held.Status == nil:
+		s.writeKeyCommitted(w, r, route, r.Header.Get(contracts.IdempotencyKeyHeader), held)
+	case held.Succeeded() && !held.Committed:
+		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf("Dispatch ran this request and answered %d, but that answer is not replayed, since %s: "+
+			"the request stored nothing in Dispatch and may have acted elsewhere, as a stop of an agent's turn does, so check that before you send it again under a new %s",
+			*held.Status, err, contracts.IdempotencyKeyHeader))
+	default:
+		s.RefuseAnswerNotKept(w, r, route, held, err.Error())
+	}
+	return false
+}
+
+// viewerHidingRows is the caller's own view, and whether any row is hidden from it.
+func (s *server) viewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
+	viewer, err = s.RequestViewer(core.RequestWithViewer(r, caller).Context())
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
+}
+
+// A refusal can name what its caller saw then, such as a parent or an agent, so it goes back to whoever got it.
+// A lost answer has no words to hold back (recoveredNamingWrites).
+func (s *server) refuseKept(r *http.Request, names keptAnswer, held core.HeldRequestKey) error {
+	refused := held.Status != nil && !held.Succeeded()
+	if refused && names == keptBroadcast {
+		return s.refuseTitles(r)
+	}
+	if names == keptNoProject || names == keptBroadcast || refused {
+		return s.refuseOtherWriter(r, held)
+	}
+	ctx := r.Context()
+	if !core.ViewerHidesRows(ctx) {
+		return nil
+	}
+	if names == keptUnstated {
+		return errKeptUnjudged
+	}
+	stored := held.StoredSuccess()
+	if stored == nil {
+		return nil
+	}
+	var named struct {
+		Key     string `json:"key"`
+		Project string `json:"project"`
+	}
+	if err := json.Unmarshal(stored, &named); err != nil {
+		return errKeptUnjudged
+	}
+	project := named.Key
+	switch names {
+	case keptIssue:
+		if named.Key == "" {
+			return errKeptUnjudged
+		}
+		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{named.Key})
+		if err == nil && len(seen) == 0 {
+			err = pgx.ErrNoRows
+		}
+		return err
+	case keptQuestion:
+		if named.Project == "" {
+			return s.refuseOtherWriter(r, held)
+		}
+		project = named.Project
+	}
+	if project == "" {
+		return errKeptUnjudged
+	}
+	if !core.ProjectSeen(ctx)(project) {
+		return core.ErrProjectNotFound()
+	}
+	return nil
+}
+
+// Nobody can tell from a kept refusal which of the sessions that it names by title its caller still sees. A refusal wrote
+// nothing, so its caller can send the request again under a new key.
+func (s *server) refuseTitles(r *http.Request) error {
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted {
+		return core.ErrNoAdmittedCaller
+	}
+	_, hides, err := s.viewerHidingRows(r, caller)
+	if hides {
+		return errKeptUnjudged
+	}
+	return err
+}
+
+// Every agent of a person shares the person's keys, and nobody can tell from such an answer which project its words are
+// about. So it goes to the person at their own sign-in, and to an agent only if the agent itself wrote it. A service, a
+// CI run and a delegated session have keys of their own (requestKeyLogin). A personal token can name any session as the
+// charged one, so that one counts only where the answer holds no mark.
+func (s *server) refuseOtherWriter(r *http.Request, held core.HeldRequestKey) error {
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if !admitted || caller.Credential == nil || access.AtOwnSignIn(caller) || caller.Credential.Delegated || caller.Owner == nil {
+		return nil
+	}
+	if writer := access.WriterMark(caller); writer != "" && (writer == held.Writer || held.Writer == "" && writer == "session "+held.ChargedSession) {
+		return nil
+	}
+	_, hides, err := s.viewerHidingRows(r, caller)
+	if hides {
+		return errKeptForAnother
+	}
+	return err
+}

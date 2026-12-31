@@ -38,6 +38,7 @@ var (
 	sourceUnreadableRefusal          = apicode.Refusal{Condition: apicode.SourceUnreadable, Code: apicode.SourceAccess}
 	projectInputRefusal              = apicode.Refusal{Condition: apicode.ProjectInputInvalid, Code: apicode.InvalidProject}
 	projectKeyHeldRefusal            = apicode.Refusal{Condition: apicode.ProjectKeyHeld, Code: apicode.ProjectExists}
+	keptProjectUnseenRefusal         = apicode.Refusal{Condition: apicode.KeptProjectUnseen, Code: apicode.ProjectNotFound}
 	excludeIssueInvalidRefusal       = apicode.Refusal{Condition: apicode.ExcludeIssueInvalid, Code: apicode.ExcludeIssueInput}
 
 	priorityInputRefusal   = apicode.Refusal{Condition: apicode.PriorityInputInvalid, Code: apicode.PriorityInput}

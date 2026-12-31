@@ -69,6 +69,7 @@ go_test(
         "reader_words_test.go",
         "readers_first_test.go",
         "reading_approval_test.go",
+        "repeated_write_sight_test.go",
         "request_duration_test.go",
         "request_invocations_atomic_test.go",
         "request_invocations_hooks_test.go",

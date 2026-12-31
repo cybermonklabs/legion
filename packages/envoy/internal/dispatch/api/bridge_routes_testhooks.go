@@ -243,3 +243,8 @@ var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL
 type WorkflowWaitAcknowledgementForTest = workflowWaitAcknowledgement
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)
