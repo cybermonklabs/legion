@@ -176,6 +176,19 @@ If the key had no good record before, the service deletes that one, and every se
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
 Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
+For 30 seconds after that time no role of the group that has no lease goes to anybody.
+
+When the bucket of the leases is lost as a whole:
+
+1. Delete the bucket if it still stands, so that nobody claims a role in between.
+
+2. Set `leases_lost_at` to the present time, not to the time of the loss, in both records of `envoy_role_groups`.
+
+3. Wait 30 seconds.
+   A process can go by the old record for that long.
+   In a new bucket it could then give a role an epoch below the last one, and what the new holder does would count as an old holder's.
+
+4. Make the bucket again.
 
 ## Sends
 
@@ -284,6 +297,7 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 | A daemon whose scope is not its row in `ENVOY_ROLE_TRUSTED_SCOPES`, or a Dispatch that states another scope than its one | `not_allowed` to a `read`, and an error in the log |
 | No connection to its stores, or 256 calls under way | `unavailable` with a wait of 5 seconds |
 | A role that a listener serves, or one that moves | `unavailable` with a wait of 5 seconds |
+| A claim of a role without a lease, less than 30 seconds after the noted loss of the leases | `unavailable` with a wait of 5 seconds |
 
 ## HTTP routes
 
