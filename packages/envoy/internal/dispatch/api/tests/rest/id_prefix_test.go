@@ -14,7 +14,8 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -106,7 +107,7 @@ func idPrefixRoutes() []idPrefixRoute {
 			kind: "message",
 			path: func(id string) string { return "/api/v1/messages/" + id },
 			wholeID: func(t *testing.T, response *httptest.ResponseRecorder) string {
-				return apitest.DecodeBody[api.MessageReadForTest](t, response).Message.ID
+				return apitest.DecodeBody[conversations.MessageReadForTest](t, response).Message.ID
 			},
 			shortStatus:  http.StatusBadRequest,
 			shortCode:    "MESSAGE_ID_INPUT",
