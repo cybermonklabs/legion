@@ -128,6 +128,9 @@ type idleRigOptions struct {
 	Parents                  map[string]string
 	reviewedPulls            []string
 	StageBound               time.Duration
+	// MergingRole names the role whose task merges its issue's pull request in the plan the rig's task work holds
+	// (idleRigTaskWork.give).
+	MergingRole claim.Role
 }
 
 type idleRigSeed struct {
