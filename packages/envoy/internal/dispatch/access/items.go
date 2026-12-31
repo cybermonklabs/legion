@@ -50,7 +50,7 @@ func ItemClause(alias, viewerParam string) string {
 }
 
 // MessagePartiesSQL names those whom a reader of the direct message idExpr has to be allowed to see: the parties of its
-// conversation, the session that wrote it and, while a project is private, the session that wrote the conversation's first
+// conversation and, while a project is private, the session that wrote it and the one that wrote the conversation's first
 // message. The stored parties name the author and the target of the first message, and an agent that works for a person writes
 // as that person, so they do not name its session.
 func MessagePartiesSQL(idExpr string) string {
@@ -60,7 +60,7 @@ func MessagePartiesSQL(idExpr string) string {
 			select `+writingSession("first.author")+` from (
 				with recursive above as (
 					select m.in_reply_to, m.author from messages m
-					where m.id = `+store.CastableUUID("message_node.id")+` and (select exists (select 1 from public.projects where visibility = 'private'))
+					where m.id = `+store.CastableUUID("message_node.id")+`
 					union all
 					select up.in_reply_to, up.author from above join messages up on up.id = above.in_reply_to
 				)
@@ -70,7 +70,8 @@ func MessagePartiesSQL(idExpr string) string {
 		where message_node.kind = 'message' and message_node.id = ` + idExpr + `)::text[]`
 }
 
-// NodePartiesSQL is the parties of the graph_nodes row alias and the session that wrote it, for StoreNodeClause.
+// NodePartiesSQL is the parties of the graph_nodes row alias and, while a project is private, the session that wrote it, for
+// StoreNodeClause.
 func NodePartiesSQL(alias string) string {
 	return `(` + withParties(alias+".parties", `select `+writingSession(alias+".made_by")+` as session`) + `)`
 }
@@ -80,7 +81,9 @@ func writingSession(actor string) string {
 }
 
 func withParties(stored, sessions string) string {
-	return `case when coalesce(cardinality(` + stored + `), 0) = 0 then ` + stored + ` else ` + stored + ` || array(
+	return `case when coalesce(cardinality(` + stored + `), 0) = 0
+				or not (select exists (select 1 from public.projects where visibility = 'private'))
+			then ` + stored + ` else ` + stored + ` || array(
 			select distinct 'session:' || writer.session as party from (` + sessions + `) writer
 			where writer.session is not null and 'session:' || writer.session <> all(` + stored + `)
 			order by party) end`

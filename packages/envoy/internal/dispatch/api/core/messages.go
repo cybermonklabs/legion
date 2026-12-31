@@ -200,6 +200,11 @@ func (s *Server) PrepareStoredMessage(
 	if err != nil {
 		return nil, err
 	}
+	if issueKey == nil && parent.ID != "" {
+		if err := answeredMessageReadable(ctx, tx, parent.ID); err != nil {
+			return nil, err
+		}
+	}
 	if err := WithdrawnMessageRefusal(parent.Deleted); err != nil {
 		return nil, err
 	}
@@ -471,6 +476,28 @@ func WithdrawnMessageRefusal(deleted bool) error {
 	return nil
 }
 
+var errNoConversationMessage = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+
+// answeredMessageReadable refuses an answer to a direct message that the admitted caller may not read as an answer to a
+// message that does not exist. A write of the server's own, which has no caller, answers any message.
+func answeredMessageReadable(ctx context.Context, q Queryer, id string) error {
+	if _, _, admitted := AdmittedCallerIn(ctx); !admitted {
+		return nil
+	}
+	credential, err := replyReader(ctx)
+	if err != nil {
+		return err
+	}
+	var reads bool
+	if err := q.QueryRow(ctx, answeredMessageReadableQuery, id, credential).Scan(&reads); err != nil {
+		return fmt.Errorf("read whether the caller may read the message it answers: %w", err)
+	}
+	if !reads {
+		return errNoConversationMessage
+	}
+	return nil
+}
+
 func LoadMessageReplyParent(
 	ctx context.Context, q Queryer, issueKey, target, inReplyTo *string,
 ) (MessageReplyParent, error) {
@@ -479,7 +506,7 @@ func LoadMessageReplyParent(
 	}
 	invalid := Errorf(apicode.MessageInput, "in_reply_to must identify a message on this issue")
 	if issueKey == nil {
-		invalid = Errorf(apicode.MessageInput, "in_reply_to must identify a message of this session's conversation")
+		invalid = errNoConversationMessage
 	}
 	if strings.TrimSpace(*inReplyTo) == "" {
 		return MessageReplyParent{}, invalid
@@ -707,13 +734,9 @@ func (s *Server) LoadMessageReplyChains(ctx context.Context, q Queryer, seedIDs 
 	if scopeFor == nil {
 		rows, err = q.Query(ctx, messageReplyChainsQuery, seedIDs)
 	} else {
-		caller, _, admitted := AdmittedCallerIn(ctx)
-		if !admitted {
-			return nil, nil, ErrNoAdmittedCaller
-		}
-		credential, credentialErr := access.CredentialArgument(caller)
-		if credentialErr != nil {
-			return nil, nil, credentialErr
+		credential, readerErr := replyReader(ctx)
+		if readerErr != nil {
+			return nil, nil, readerErr
 		}
 		rows, err = q.Query(ctx, scopedMessageReplyChainsQuery, seedIDs, refs.VisibilityArg(*scopeFor), credential)
 	}
@@ -784,6 +807,11 @@ const messageReplyChainsQuery = messageReplyChainsRelation + `
 	`
 
 const replyVisibility = `(select arg from reply_visibility)`
+
+var answeredMessageReadableQuery = `
+	with reply_visibility as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as arg)
+	select not ` + access.ViewerFlag(replyVisibility, "private") + ` or ` + access.MessageClause("m", replyVisibility) + `
+	from messages m where m.id = $1`
 
 // A reply that the caller may not read is left out after the walk, so that one below it stays.
 var scopedMessageReplyChainsQuery = messageReplyChainsRelation + `,

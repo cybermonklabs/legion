@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 
@@ -39,17 +38,22 @@ const (
 	whole, cut, none = "with the hidden agent's words", "without them", "as a message that nobody holds"
 	visibleAgent     = "session-of-a-visible-agent"
 	visiblePerson    = "carol@example.com"
+	limitedAgent     = "session-of-the-limited-member"
+	anotherAgent     = "session-of-another-agent"
 )
 
 // TestADirectMessageIsHiddenWithTheAgentThatWroteIt: an agent of HIDDEN works for a person who is on the project's list, so
 // Dispatch stores what it writes as that person's, with its session beside the name. The control makes the project public
-// again, and everybody but the limited member, who reads no conversation of others, then reads every message whole.
+// again, and everybody then reads every message whole, but the limited member the conversation of their own agent alone.
 func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 	t.Parallel()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), nil)
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, visiblePerson, "full", "")
-	apitest.SeedExec(t, f.Rig.Database, "place the visible agent in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, visibleAgent, apitest.SightSeen)
+	apitest.SeedExec(t, f.Rig.Database, "place two agents in SEEN", `insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`, visibleAgent, limitedAgent, apitest.SightSeen)
+	if err := access.TieSession(t.Context(), f.Rig.Database.Pool, limitedAgent, apitest.SightRestricted); err != nil {
+		t.Fatal(err)
+	}
 	person := func(login string) messageCaller {
 		return messageCaller{login, func(t *testing.T, method, path string, body any) *http.Request {
 			return apitest.NewDispatchRequest(t, method, path, body, login)
@@ -65,7 +69,7 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			return caller.Presenting(t, method, path, token, body)
 		}}
 	}
-	member, outsider := person(apitest.SightControl), person(apitest.SightOutsider)
+	member, outsider, limited := person(apitest.SightControl), person(apitest.SightOutsider), person(apitest.SightRestricted)
 	hidden, visible := agent(apitest.SightHiddenSession, apitest.SightControl, apitest.SightHidden), agent(visibleAgent, visiblePerson, apitest.SightSeen)
 	serve := func(request *http.Request) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
@@ -117,10 +121,23 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole},
 			outsider.who: {none, none, none}, visible.who: {none, none, none}, visiblePerson: {none, none, none},
 		}}
-	conversations := []messageConversation{begunByHidden, joinedByHidden, askedByOutsider}
+	var own string
+	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `with stored as (
+			insert into messages (target, author, body) values ('session:' || $1::text, jsonb_build_object('kind', 'user', 'id', $2::text), 'What do you do?') returning id, author, created_at
+		), node as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
+			select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:' || $2::text, 'session:' || $1::text] from stored
+		) select id::text from stored`, limitedAgent, limited.who).Scan(&own); err != nil {
+		t.Fatalf("plant the limited member's message to their own agent: %v", err)
+	}
+	joinedForLimited := messageConversation{name: "the hidden agent writes in the conversation of a limited member's own agent", word: "hiddenwordfour",
+		ids: []string{own, post(hidden, limitedAgent, "It does: hiddenwordfour.", own), post(member, limitedAgent, "Go on.", own)}, hidden: 1, answers: map[string][]string{
+			member.who: {whole, whole, whole}, hidden.who: {whole, whole, whole}, limited.who: {cut, none, cut},
+			outsider.who: {cut, none, cut}, visible.who: {cut, none, cut}, visiblePerson: {cut, none, cut},
+		}}
+	conversations := []messageConversation{begunByHidden, joinedByHidden, askedByOutsider, joinedForLimited}
 
-	limited := person(apitest.SightRestricted)
-	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), agent("session-of-another-agent", apitest.SightControl, apitest.SightSeen), limited}
+	readers := []messageCaller{member, hidden, visible, outsider, person(visiblePerson), agent(anotherAgent, apitest.SightControl, apitest.SightSeen), limited}
 	read := func(when string, want func(messageConversation, messageCaller) []string) {
 		t.Helper()
 		for _, conversation := range conversations {
@@ -147,21 +164,66 @@ func TestADirectMessageIsHiddenWithTheAgentThatWroteIt(t *testing.T) {
 			}
 		}
 	}
-	read("while HIDDEN is private", func(conversation messageConversation, reader messageCaller) []string {
-		if reader.who == limited.who {
-			return []string{none, none, none}
+	expected := func(conversation messageConversation, reader messageCaller) []string {
+		who := reader.who
+		if who == anotherAgent {
+			who = outsider.who
 		}
-		if reader.who == "session-of-another-agent" {
-			return conversation.answers[outsider.who]
+		if answers, held := conversation.answers[who]; held {
+			return answers
 		}
-		return conversation.answers[reader.who]
-	})
+		return []string{none, none, none}
+	}
+	read("while HIDDEN is private", expected)
+	below := map[string][]string{"v1": {"/blocks", "/history"}, "v2": {"?include=blocks", "/corrections"}}
+	for version, routes := range below {
+		for _, route := range routes {
+			for _, conversation := range conversations {
+				path := "/api/" + version + "/messages/" + conversation.ids[conversation.hidden] + route
+				if response := serve(member.request(t, http.MethodGet, path, nil)); response.Code != http.StatusOK || strings.HasSuffix(route, "blocks") && !strings.Contains(response.Body.String(), conversation.word) {
+					t.Errorf("%s: the member's read of %s answers %d %.300s", conversation.name, path, response.Code, response.Body.String())
+				}
+				if response := serve(outsider.request(t, http.MethodGet, path, nil)); response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), conversation.word) {
+					t.Errorf("%s: the outsider's read of %s answers %d %.300s, want 404", conversation.name, path, response.Code, response.Body.String())
+				}
+			}
+		}
+	}
+	answerTo := func(message string) *httptest.ResponseRecorder {
+		request := outsider.request(t, http.MethodPost, "/api/v1/agents/"+visibleAgent+"/messages", map[string]any{
+			"body": "What was that?", "delivery": "btw", "in_reply_to": message, "in_reply_to_block": "b1"})
+		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		return serve(request)
+	}
+	if response, missing := answerTo(joined), answerTo(uuid.NewString()); response.Code != http.StatusBadRequest || response.Code != missing.Code || response.Body.String() != missing.Body.String() {
+		t.Errorf("an outsider's answer to the hidden agent's message is refused with %d %s, and one to no message with %d %s", response.Code, response.Body.String(), missing.Code, missing.Body.String())
+	}
+	withSharedToken := func(message string) *httptest.ResponseRecorder {
+		return apitest.BearerRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/messages/"+message+"?session="+visibleAgent, nil)
+	}
+	if response := withSharedToken(asked); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "Good.") || strings.Contains(response.Body.String(), joinedByHidden.word) {
+		t.Errorf("the shared token's read of the visible agent's conversation answers %d %s, want it without the hidden agent's words", response.Code, response.Body.String())
+	}
+	if response := withSharedToken(joined); response.Code == http.StatusOK {
+		t.Errorf("the shared token reads the hidden agent's message: %s", response.Body.String())
+	}
+
 	if err := pgx.BeginFunc(t.Context(), f.Rig.Database.Pool, func(tx pgx.Tx) error {
 		_, _, err := access.SetVisibility(t.Context(), tx, f.Rig.Deps.Events, apitest.SightHidden, model.ProjectPublic, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	}); err != nil {
 		t.Fatalf("make HIDDEN public again: %v", err)
 	}
-	readers = slices.DeleteFunc(readers, func(reader messageCaller) bool { return reader.who == limited.who })
-	read("control: once HIDDEN is public", func(messageConversation, messageCaller) []string { return []string{whole, whole, whole} })
+	read("control: once HIDDEN is public", func(conversation messageConversation, reader messageCaller) []string {
+		if reader.who == limited.who && conversation.word != joinedForLimited.word {
+			return []string{none, none, none}
+		}
+		return []string{whole, whole, whole}
+	})
+	if response := withSharedToken(asked); response.Code != http.StatusOK || !strings.Contains(response.Body.String(), joinedByHidden.word) {
+		t.Errorf("control: once HIDDEN is public, the shared token's read of the conversation answers %d %s, want it whole", response.Code, response.Body.String())
+	}
+	if response := answerTo(joined); response.Code != http.StatusCreated {
+		t.Errorf("control: once HIDDEN is public, an outsider's answer to the hidden agent's message gets %d %s, want 201", response.Code, response.Body.String())
+	}
 }

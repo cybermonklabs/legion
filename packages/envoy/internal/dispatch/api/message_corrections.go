@@ -266,7 +266,7 @@ func (s *server) messageCorrectionEvent(
 	actor model.Actor,
 	changes model.ReferenceChanges,
 ) (model.Event, *events.Logins, error) {
-	if err := core.HydrateMessageReplyBlocks(ctx, tx, core.EveryReader, message); err != nil {
+	if err := core.HydrateMessageReplyBlocksForServer(ctx, tx, message); err != nil {
 		return model.Event{}, nil, err
 	}
 	thread, err := loadMessageReplyThread(ctx, tx, *message)

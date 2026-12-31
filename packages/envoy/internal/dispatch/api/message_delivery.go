@@ -590,7 +590,7 @@ func finishPendingMessageDelivery(
 	message model.Message,
 	pending *pendingMessageDelivery,
 ) error {
-	if err := core.HydrateMessageReplyBlocks(ctx, tx, core.EveryReader, &message); err != nil {
+	if err := core.HydrateMessageReplyBlocksForServer(ctx, tx, &message); err != nil {
 		return err
 	}
 	thread, err := loadMessageReplyThread(ctx, tx, message)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -252,14 +253,38 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	}, nil
 }
 
+func replyReader(ctx context.Context) ([]byte, error) {
+	caller, _, admitted := AdmittedCallerIn(ctx)
+	if !admitted {
+		return nil, ErrNoAdmittedCaller
+	}
+	return access.CredentialArgument(caller)
+}
+
+// HydrateMessageReplyBlocks gives each message the block that it answers, where the admitted caller may read that block's
+// message.
 func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, messages ...*model.Message) error {
+	credential, err := replyReader(ctx)
+	if err != nil {
+		return err
+	}
+	return hydrateMessageReplyBlocks(ctx, q, who, credential, messages)
+}
+
+// HydrateMessageReplyBlocksForServer gives each message the block that it answers. Only an event or a frame takes it, which
+// goes to more readers than the caller.
+func HydrateMessageReplyBlocksForServer(ctx context.Context, q Queryer, messages ...*model.Message) error {
+	return hydrateMessageReplyBlocks(ctx, q, EveryReader, nil, messages)
+}
+
+func hydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, credential []byte, messages []*model.Message) error {
 	ids := make([]string, 0, len(messages))
 	for _, message := range messages {
 		if message.RepliesToBlock != nil {
 			ids = append(ids, message.ID)
 		}
 	}
-	blocks, err := refs.ReplyBlocks(ctx, q, who, refs.ItemMessage, ids, nil)
+	blocks, err := refs.MessageReplyBlocks(ctx, q, who, credential, ids)
 	if err != nil {
 		return err
 	}
@@ -269,21 +294,13 @@ func HydrateMessageReplyBlocks(ctx context.Context, q Queryer, who model.Actor, 
 	return nil
 }
 
-// HydrateThreadReplyBlocks gives each message of the threads the block that it answers. A reply to a message that the
-// chains leave out, because its reader may not read it, gets none: the block is text of that message.
 func HydrateThreadReplyBlocks(ctx context.Context, q Queryer, who model.Actor, roots []model.Message, chains map[string][]model.Message) error {
 	messages := make([]*model.Message, 0, len(roots))
 	for index := range roots {
 		messages = append(messages, &roots[index])
 		chain := chains[roots[index].ID]
-		held := map[string]bool{roots[index].ID: true}
-		for _, reply := range chain {
-			held[reply.ID] = true
-		}
 		for reply := range chain {
-			if answered := chain[reply].InReplyTo; answered == nil || held[*answered] {
-				messages = append(messages, &chain[reply])
-			}
+			messages = append(messages, &chain[reply])
 		}
 	}
 	return HydrateMessageReplyBlocks(ctx, q, who, messages...)
