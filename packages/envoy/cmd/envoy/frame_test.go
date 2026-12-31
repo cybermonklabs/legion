@@ -21,7 +21,7 @@ func TestFrameVersionAndRefusal(t *testing.T) {
 	if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 2 || out != "" {
 		t.Fatalf("old send stdout = %q, error = %v", out, err)
 	}
-	for _, want := range []string{"envoy session send SESSION --message-file -", "envoy topic publish TOPIC --message-file -", "source agent"} {
+	for _, want := range []string{"- envoy topic publish TOPIC --message TEXT\n- envoy session send SESSION --message TEXT\n", "source agent"} {
 		if !strings.Contains(string(err.(*exec.ExitError).Stderr), want) {
 			t.Errorf("old send stderr lacks %q: %s", want, err.(*exec.ExitError).Stderr)
 		}

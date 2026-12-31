@@ -413,6 +413,109 @@ func TestRowProblems(t *testing.T) {
 	}
 }
 
+var demoTable = []clikit.MigrationRow{
+	{Old: "demo help", Class: clikit.MigrationUnchanged},
+	{Old: "demo ls", Class: clikit.MigrationRetired, New: []string{"demo item list"}},
+	{Old: "demo show ID", Class: clikit.MigrationSplit, New: []string{"demo item view ITEM", "demo item list --state STATE"}},
+	{Old: "demo ls --all", Class: clikit.MigrationRetired, Note: "The new form of the rest of the call, without --all."},
+	{Old: "demo-show [--json] ID", Class: clikit.MigrationRetiredName, New: []string{"demo item view ITEM [--json]"}, Note: "No executable named demo-show ships."},
+}
+
+func headWithTable(t *testing.T, rows []clikit.MigrationRow) *compat.Catalogue {
+	t.Helper()
+	program := demo()
+	program.Migration = rows
+	catalogue, err := compat.FromProgram(program)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalogue
+}
+
+// TestDecodeReadsTheMigrationTable: Decode reads the catalogue's migration member, and the
+// member is part of contract_digest, so a row changed after printing fails Decode.
+func TestDecodeReadsTheMigrationTable(t *testing.T) {
+	t.Parallel()
+	catalogue := headWithTable(t, demoTable)
+	if len(catalogue.Migration) != len(demoTable) {
+		t.Fatalf("Decode read %d migration rows, want %d: %+v", len(catalogue.Migration), len(demoTable), catalogue.Migration)
+	}
+	for i, want := range demoTable {
+		got := catalogue.Migration[i]
+		if got.Old != want.Old || got.Class != want.Class || !slices.Equal(got.New, want.New) || got.Note != want.Note {
+			t.Errorf("row %d = %+v, want %+v", i, got, want)
+		}
+	}
+	if rows := compat.TableOf(catalogue); len(rows) != len(demoTable) || rows[2].Class != compat.Split || !slices.Equal(rows[2].New, demoTable[2].New) || rows[4].Class != compat.RetiredName {
+		t.Fatalf("TableOf = %+v", rows)
+	}
+	program := demo()
+	program.Migration = demoTable
+	var out bytes.Buffer
+	program.Root.SetOut(&out)
+	if exit := program.Run(context.Background(), []string{"help", "--json"}); exit != 0 {
+		t.Fatalf("help --json exited %d", exit)
+	}
+	planted := bytes.Replace(out.Bytes(), []byte(`"demo item list --state STATE"`), []byte(`"demo item list"`), 1)
+	if bytes.Equal(planted, out.Bytes()) {
+		t.Fatal("the plant changed nothing")
+	}
+	if _, err := compat.Decode(planted); err == nil {
+		t.Fatal("Decode accepted a migration row changed after printing")
+	}
+}
+
+// TestCheckTableReadsTheCatalogueTable: with no table given, CheckTable checks the rows the
+// catalogue lists, with each optional [part] of a form read with and without it; a given table
+// that differs from the catalogue's is a problem.
+func TestCheckTableReadsTheCatalogueTable(t *testing.T) {
+	t.Parallel()
+	report := compat.CheckTable(headWithTable(t, demoTable), nil)
+	if report.Failed() || report.Rows != len(demoTable) {
+		t.Fatalf("the catalogue's own table: rows %d, want %d:\n%s", report.Rows, len(demoTable), report.Text(nil))
+	}
+	if len(report.Checked) != 6 {
+		t.Fatalf("checked %d forms, want 6 (help, ls, the two of show, and demo-show with and without --json):\n%s", len(report.Checked), report.Text(nil))
+	}
+	broken := slices.Clone(demoTable)
+	broken[4].New = []string{"demo item view ITEM [--owner me]"}
+	if report := compat.CheckTable(headWithTable(t, broken), nil); !slices.Contains(keys(report.Breaking), `flag-removed "item view" --owner`) {
+		t.Fatalf("a broken optional part of a retired-name row passed:\n%s", report.Text(nil))
+	}
+	given := compat.TableOf(headWithTable(t, demoTable))
+	given[1].New = []string{"demo item list --json"}
+	report = compat.CheckTable(headWithTable(t, demoTable), given)
+	if !report.Failed() || !slices.ContainsFunc(report.Problems, func(p string) bool { return strings.Contains(p, `"demo ls"`) && strings.Contains(p, "catalogue") }) {
+		t.Fatalf("a table that differs from the catalogue's passed:\n%s", report.Text(nil))
+	}
+}
+
+// TestRowProblemsOfTheNewClasses: a retired-name row names its executable, not the program, and
+// needs a new form; a retired row with no new form needs a note that says where the call goes.
+func TestRowProblemsOfTheNewClasses(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		row  compat.Row
+		want string
+	}{
+		{compat.Row{Old: "demo-show ID", Class: compat.RetiredName}, "a retired-name row names no new form"},
+		{compat.Row{Old: "demo a", Class: compat.Retired}, "a retired row names no new form"},
+	} {
+		report := compat.CheckTable(head(t), table(tc.row))
+		if !slices.ContainsFunc(report.Problems, func(problem string) bool { return strings.Contains(problem, tc.want) }) {
+			t.Errorf("%+v: want a problem holding %q, got %q", tc.row, tc.want, report.Problems)
+		}
+	}
+	for _, ok := range []compat.Row{
+		{Old: "demo-show ID", Class: compat.RetiredName, New: []string{"demo item view ITEM"}},
+		{Old: "demo a --all", Class: compat.Retired, Note: "The new form of the rest of the call, without --all."},
+	} {
+		if report := compat.CheckTable(head(t), table(ok)); report.Failed() {
+			t.Errorf("%+v was refused:\n%s", ok, report.Text(nil))
+		}
+	}
+}
+
 type fakeT struct{ logs, errors []string }
 
 func (f *fakeT) Helper()         {}

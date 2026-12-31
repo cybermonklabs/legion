@@ -1,0 +1,46 @@
+# Old forms of the bash envoy (spec v58, The envoy migration table, lines 1784 to 1822). Each
+# retired or split form exits 2 before any connection and names each new form of its row, in the
+# order of the row; a split row names first the form that matches its target. help still runs.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-start socket ENVOY_AGENT_SOCKET unix
+
+envoy-exit 0 help
+stdout 'Usage:'
+! stderr .
+
+envoy-exit 2 send notifications.team.example hello world
+! stdout .
+stderr '(?m)^- envoy topic publish TOPIC --message TEXT\n- envoy session send SESSION --message TEXT$'
+
+envoy-exit 2 send --message-file - 0f8fad5b-d9cb-469f-a165-70867728950e
+! stdout .
+stderr '(?m)^- envoy session send SESSION --message-file -\n- envoy topic publish TOPIC --message-file -$'
+
+envoy-exit 2 notify --message-file body.txt notifications.team.example
+! stdout .
+stderr '(?m)^- envoy topic publish TOPIC --message-file PATH\n- envoy session send SESSION --message-file PATH$'
+
+envoy-exit 2 ps --subagents --local --json
+! stdout .
+stderr '"envoy session list --subagents --local --json"'
+stderr '"One page keeps the bare JSON array."'
+
+envoy-exit 2 broadcast --untitled hello world
+! stdout .
+stderr '(?m)^- envoy session broadcast --untitled --message TEXT$'
+
+envoy-exit 2 broadcast -n --machine box-1 -- hello
+! stdout .
+stderr '(?m)^- envoy session broadcast --dry-run --machine ID --message TEXT$'
+
+envoy-exit 2 role --json ops-lead
+! stdout .
+stderr '"envoy role view ROLE --json"'
+
+envoy-exit 2 seed-check envoy.json
+! stdout .
+stderr '(?m)^- envoy config view --config FILE --fields seed$'
+
+fake-idle listener
+fake-idle socket

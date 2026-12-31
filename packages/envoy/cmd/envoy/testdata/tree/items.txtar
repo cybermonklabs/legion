@@ -1,0 +1,43 @@
+# c-tree parts (5) and (6) (verification v55 line 55): topic follow, topic unfollow and session
+# view each refuse two ITEMs and an ITEM beside its selector flag, and --source human is no flag
+# of session send or topic publish. Each exits 2 with nothing on stdout, before any connection to
+# the listener or the socket.
+env ENVOY_TEST_ANCESTRY=timer
+fake-start listener ENVOY_URL
+fake-start socket ENVOY_AGENT_SOCKET unix
+
+envoy-exit 2 topic follow notifications.team.a notifications.team.b
+! stdout .
+stderr 'Name one TOPIC\.'
+
+envoy-exit 2 topic unfollow notifications.team.a notifications.team.b
+! stdout .
+stderr 'Name exactly one TOPIC or use --all\.'
+
+envoy-exit 2 topic unfollow notifications.team.a --all
+! stdout .
+stderr 'Name exactly one TOPIC or use --all\.'
+
+envoy-exit 2 session view 0f8fad5b-d9cb-469f-a165-70867728950e 1c9d8f7e-6b5a-4f3e-9d2c-1b0a9f8e7d6c
+! stdout .
+stderr 'Name exactly one SESSION or use --self\.'
+
+envoy-exit 2 session view 0f8fad5b-d9cb-469f-a165-70867728950e --self --json
+! stdout .
+stderr '"code":"USAGE"'
+stderr 'Name exactly one SESSION or use --self\.'
+
+envoy-exit 2 session send 0f8fad5b-d9cb-469f-a165-70867728950e --source human --message-file body.txt
+! stdout .
+stderr '\-\-source'
+
+envoy-exit 2 topic publish notifications.team.a --source human --message-file body.txt --json
+! stdout .
+stderr '"code":"USAGE"'
+stderr '\-\-source'
+
+fake-idle listener
+fake-idle socket
+
+-- body.txt --
+a message that is never sent

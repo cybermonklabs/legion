@@ -178,6 +178,8 @@ go_test(
         "messaging_test.go",
         "messaging_wait_test.go",
         "migration_test.go",
+        "session_broadcast_test.go",
+        "session_list_test.go",
         "source_test.go",
         "startup_test.go",
         "topics_test.go",

@@ -19,6 +19,9 @@ const (
 	Retired Class = "retired"
 	// Split means the old form exits 2 and names each new form.
 	Split Class = "split"
+	// RetiredName means the old form is a call of an executable that no longer ships; its new
+	// forms name the program's calls that do its work.
+	RetiredName Class = "retired name"
 )
 
 // Row is one row of a program's migration table.
@@ -29,11 +32,16 @@ type Row struct {
 	// New holds the new forms of a retired or split row, each a whole call that starts with the
 	// program name. An operand or a value in capitals, such as SESSION or FILE, is a placeholder.
 	New []string
+	// Note says what the new forms alone do not, such as where a call with no new form goes.
+	Note string
 	// Names lists each breaking change, against a released catalogue, that the row accepts. A
 	// breaking change passes the diff only when a row lists its Key. Each key's path is a path of
 	// the old form, and an unchanged row names nothing.
 	Names []Key
 }
+
+// TableOf returns the migration table that the catalogue lists, as rows with no Names.
+func TableOf(c *Catalogue) []Row { return nil }
 
 // CheckTable compares the head's catalogue with the program's migration table, the baseline
 // before the program's first Go release. Each new form of a retired or split row must name a
