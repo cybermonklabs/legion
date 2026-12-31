@@ -267,6 +267,7 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.LegionStateTokens = []gcp.DispatchLegionStateTokenArgs{legionStateToken("LEGION", "http://legion-legion.legion.svc:13370")}
 		}},
 		{"consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh" }},
+		{"sourceCheck", func(a *gcp.DispatchArgs) { a.SourceCheck = true }},
 		{"replaceUnderHold", func(a *gcp.DispatchArgs) { a.ReplaceUnderHold = true }},
 		{"callerOwnsNetworkAdmissionAndSeedIam", func(a *gcp.DispatchArgs) { a.CallerOwnsNetworkAdmissionAndSeedIam = true }},
 		{"natsSeedGrantsByUid", func(a *gcp.DispatchArgs) { a.NatsSeedGrantsByUid = pulumi.BoolRef(false) }},
