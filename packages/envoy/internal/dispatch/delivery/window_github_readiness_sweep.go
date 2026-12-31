@@ -159,14 +159,16 @@ type windowReadinessTurn struct {
 	cost    windowPassCost
 	reads   windowReadinessReads
 	numbers []int
+	share   int
 	err     error
 }
 
 func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
-	ctx, cancel := r.clock.WithTimeout(githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock)), windowReadinessSweepTimeout)
+	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
+	ctx, cancel := r.clock.WithTimeout(outer, windowReadinessSweepTimeout)
 	defer cancel()
 	begun := r.clock.Now()
-	budget := &windowQueryBudget{left: windowReadinessSweepQueries}
+	budget, pace := &windowQueryBudget{left: windowReadinessSweepQueries}, &windowQueryPace{share: windowReadinessSweepShare}
 	type member struct {
 		turn *windowReadinessTurn
 		windowReadinessMember
@@ -180,7 +182,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
-		turn := &windowReadinessTurn{end: begun.Add(windowReadinessSweepTimeout), cost: windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare, queryBudget: budget}}
+		turn := &windowReadinessTurn{end: begun.Add(windowReadinessSweepTimeout), cost: windowPassCost{lane: githubapp.GraphQLBulk, pace: pace, queryBudget: budget}}
 		turns = append(turns, turn)
 		var found []windowReadinessMember
 		found, turn.err = r.openReadinessTurn(turn.cost.requests.Observe(ctx, full), repo, turn)
@@ -190,14 +192,23 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 	}
 	slices.SortStableFunc(members, func(a, b member) int { return a.asked.Compare(b.asked) })
 	var order []*windowReadinessTurn
-	for _, m := range members[:min(len(members), budget.left*windowReadinessCheckBatch)] {
-		if len(m.turn.numbers) == 0 {
+	within := budget.left * windowReadinessCheckBatch
+	for place, m := range members {
+		m.turn.numbers = append(m.turn.numbers, m.number)
+		if place >= within {
+			continue
+		}
+		if m.turn.share++; m.turn.share == 1 {
 			order = append(order, m.turn)
 		}
-		m.turn.numbers = append(m.turn.numbers, m.number)
+	}
+	later := 0
+	for _, turn := range order {
+		later += readinessBatches(turn.share)
 	}
 	for _, turn := range order {
-		turn.err = r.takeReadinessTurn(turn.cost.requests.Observe(ctx, turn.scope.full), turn)
+		later -= readinessBatches(turn.share)
+		turn.err = r.takeReadinessTurn(turn.cost.requests.Observe(ctx, turn.scope.full), turn, max(0, min(later, budget.left-1)))
 	}
 	for _, turn := range turns {
 		cost, full := &turn.cost, turn.scope.full
@@ -215,7 +226,7 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 			errs = append(errs, fmt.Errorf("%s: %w", full, turn.err))
 		}
 	}
-	return errors.Join(errs...)
+	return errors.Join(append(errs, r.waitForPace(outer, pace))...)
 }
 
 func (r *WindowReconcile) openReadinessTurn(ctx context.Context, repo windowRepo, turn *windowReadinessTurn) ([]windowReadinessMember, error) {
@@ -250,10 +261,24 @@ func (r *WindowReconcile) openReadinessTurn(ctx context.Context, repo windowRepo
 	return members, err
 }
 
-func (r *WindowReconcile) takeReadinessTurn(ctx context.Context, turn *windowReadinessTurn) error {
+func readinessBatches(pulls int) int {
+	return (pulls + windowReadinessCheckBatch - 1) / windowReadinessCheckBatch
+}
+
+func (r *WindowReconcile) takeReadinessTurn(ctx context.Context, turn *windowReadinessTurn, later int) error {
 	budget := turn.cost.queryBudget
-	for numbers := range slices.Chunk(turn.numbers, windowReadinessCheckBatch) {
-		if pages := turn.reads.pages.queries(); budget.left <= pages || turn.end.Sub(r.clock.Now()) < turn.cost.pacedQuery()*time.Duration(pages+1) {
+	for {
+		if rounds := turn.reads.pages.rounds; budget.left <= later+rounds || turn.end.Sub(r.clock.Now())-turn.cost.pace.left(r.clock.Now()) < turn.cost.pacedQuery()*time.Duration(rounds+1) {
+			break
+		}
+		if err := r.waitForPace(ctx, turn.cost.pace); err != nil {
+			return err
+		}
+		numbers, err := r.nextReadinessBatch(ctx, turn)
+		if err != nil {
+			return err
+		}
+		if len(numbers) == 0 {
 			break
 		}
 		if err := r.askReadinessBatch(ctx, turn.scope, numbers, &turn.reads, &turn.cost); err != nil {
@@ -273,6 +298,26 @@ func (r *WindowReconcile) takeReadinessTurn(ctx context.Context, turn *windowRea
 		return nil
 	}
 	return err
+}
+
+func (r *WindowReconcile) nextReadinessBatch(ctx context.Context, turn *windowReadinessTurn) ([]int, error) {
+	unfinished := make([]int, 0, len(turn.reads.open))
+	for _, subject := range turn.reads.open {
+		unfinished = append(unfinished, subject.pull.Number)
+	}
+	left, err := r.collectReadinessMembers(ctx, windowReadinessLeft, turn.scope.full, unfinished, windowReadinessCheckBatch, windowReadinessRepairInterval)
+	if err != nil {
+		return nil, err
+	}
+	batch := make([]int, 0, windowReadinessCheckBatch)
+	for _, m := range left {
+		turn.scope.include(m)
+		batch = append(batch, m.number)
+	}
+	turn.numbers = slices.DeleteFunc(turn.numbers, func(number int) bool { return slices.Contains(batch, number) })
+	next := min(len(turn.numbers), windowReadinessCheckBatch-len(batch))
+	batch, turn.numbers = append(batch, turn.numbers[:next]...), turn.numbers[next:]
+	return batch, nil
 }
 
 func (c *windowPassCost) pacedQuery() time.Duration {
@@ -349,12 +394,16 @@ func readinessScope(repo windowRepo, trunk string, members []windowReadinessMemb
 	scope := windowReadinessRepo{windowRepo: repo, trunk: trunk,
 		taskSubjects: make(map[int]windowReadinessTaskSubject, len(members)), reported: make(map[int]int64, len(members))}
 	for _, m := range members {
-		scope.reported[m.number] = m.reported
-		if m.head != "" {
-			scope.taskSubjects[m.number] = m.windowReadinessTaskSubject
-		}
+		scope.include(m)
 	}
 	return scope
+}
+
+func (repo windowReadinessRepo) include(m windowReadinessMember) {
+	repo.reported[m.number] = max(repo.reported[m.number], m.reported)
+	if m.head != "" {
+		repo.taskSubjects[m.number] = m.windowReadinessTaskSubject
+	}
 }
 
 func windowReadinessRulesRef(p windowGitHubPull) string {
@@ -461,7 +510,7 @@ func (r *WindowReconcile) finishReadinessReads(ctx context.Context, repo windowR
 		if err != nil {
 			return err
 		}
-		reads.pages.wanted = nil
+		reads.pages.wanted, reads.pages.rounds = nil, 0
 		var waiting, stored []windowReadinessSubject
 		for _, subject := range reads.open {
 			reads.pages.missed = false

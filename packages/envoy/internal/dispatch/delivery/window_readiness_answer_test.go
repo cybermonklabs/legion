@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -72,7 +74,12 @@ func seedReviewedReadinessPulls(t *testing.T, r *WindowReconcile, pulls ...revie
 
 func newReviewedReadiness(t *testing.T, pulls ...reviewedReadinessPull) (*WindowReconcile, *windowTestGitHub) {
 	t.Helper()
-	r, fake := newReadinessTestReconcile(t)
+	return newReviewedReadinessWithClock(t, clocktest.New(windowTestStart), pulls...)
+}
+
+func newReviewedReadinessWithClock(t *testing.T, clock clock.Clock, pulls ...reviewedReadinessPull) (*WindowReconcile, *windowTestGitHub) {
+	t.Helper()
+	r, fake := newReadinessTestReconcileWithClock(t, clock)
 	fake.readinessBranchRules, fake.readinessRuleTime = []any{}, func(string) {}
 	fake.pulls = nil
 	for _, pull := range pulls {

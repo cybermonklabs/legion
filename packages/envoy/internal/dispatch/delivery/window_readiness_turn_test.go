@@ -1,17 +1,29 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
+	"math/rand/v2"
+	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -239,29 +251,260 @@ func TestTheReadinessSweepFollowsEachWayToNameAPullRequest(t *testing.T) {
 	}
 }
 
+type sweepClock struct {
+	*clocktest.Fake
+	waited      func(bySweep bool)
+	moved       func()
+	setDatabase func(after time.Duration)
+
+	resume    chan struct{}
+	waits     chan time.Time
+	repairing bool
+	repairAt  time.Time
+}
+
+func (c *sweepClock) Sleep(ctx context.Context, d time.Duration) error {
+	if deadline, ok := ctx.Deadline(); ok {
+		d = min(d, deadline.Sub(c.Now()))
+	}
+	if d > 0 {
+		c.pass(d)
+	}
+	return ctx.Err()
+}
+
+func (c *sweepClock) pass(d time.Duration) {
+	until := c.Now().Add(d)
+	if c.waited != nil {
+		c.waited(!c.repairing)
+	}
+	if c.repairing {
+		c.waits <- until
+		<-c.resume
+		return
+	}
+	for {
+		next := until
+		if c.resume != nil && c.repairAt.Before(until) {
+			next = c.repairAt
+		}
+		c.Advance(max(0, next.Sub(c.Now())))
+		if c.moved != nil {
+			c.moved()
+		}
+		if next.Equal(until) {
+			return
+		}
+		c.repairing = true
+		c.resume <- struct{}{}
+		c.repairAt = <-c.waits
+		c.repairing = false
+	}
+}
+
+func (c *sweepClock) repairBeside(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	c.resume, c.waits, c.repairAt = make(chan struct{}), make(chan time.Time), c.Now()
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		<-c.resume
+		for edge := c.Now(); ctx.Err() == nil; {
+			began, query := c.Now(), windowReadinessWokenDue
+			if !began.Before(edge) {
+				query, edge = windowReadinessDue, began.Truncate(windowReadinessRepairInterval).Add(windowReadinessRepairInterval)
+			}
+			if err := r.repairGitHubReadiness(ctx, query); err != nil && !readinessOnlyIncomplete(err) && ctx.Err() == nil {
+				t.Errorf("the repair beside the sweep: %v", err)
+			}
+			if err := c.Sleep(ctx, windowWakeGap-c.Now().Sub(began)); err != nil {
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		c.repairing = true
+		for {
+			select {
+			case c.resume <- struct{}{}:
+			case <-c.waits:
+			case <-ended:
+				return
+			}
+		}
+	})
+}
+
+func (c *sweepClock) giveDatabase(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	var schema string
+	var start time.Time
+	if err := r.pool.QueryRow(t.Context(), `select current_schema(), clock_timestamp()`).Scan(&schema, &start); err != nil {
+		t.Fatal(err)
+	}
+	began, last := c.Now(), time.Time{}
+	c.setDatabase = func(after time.Duration) {
+		at := start.Add(c.Now().Sub(began) + after)
+		if !at.After(last) {
+			return
+		}
+		last = at
+		if _, err := r.pool.Exec(context.WithoutCancel(t.Context()), fmt.Sprintf(`create or replace function %s.clock_timestamp() returns timestamptz language sql stable
+			as $$ select '%s'::timestamptz $$`, pgx.Identifier{schema}.Sanitize(), at.UTC().Format(time.RFC3339Nano))); err != nil {
+			t.Error(err)
+		}
+	}
+	c.setDatabase(0)
+	r.pool = storetest.Reopened(t, &store.Store{Pool: r.pool}, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = schema + ",pg_catalog"
+	}).Pool
+}
+
+type sweepEvent struct {
+	at     time.Duration
+	number int
+}
+
+type sweepLoad struct {
+	name                 string
+	pulls, pages, others time.Duration
+	spread               float64
+	events               []sweepEvent
+	lasts                time.Duration
+	incomplete           int
+	fivePages            bool
+	small                bool
+}
+
+func readinessEventsTimesTen(t *testing.T, share float64) []sweepEvent {
+	t.Helper()
+	recorded, err := os.ReadFile("testdata/window-readiness-events.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const lasts, copies = 3 * time.Hour, 10
+	shifts, numbers := rand.New(rand.NewPCG(12, 30)), map[int]int{}
+	var events []sweepEvent
+	for copied := range copies {
+		shift := time.Duration(shifts.IntN(3600)) * time.Second
+		for _, event := range strings.Fields(string(recorded)) {
+			var second, pull int
+			if _, err := fmt.Sscanf(event, "%d:%d", &second, &pull); err != nil {
+				t.Fatalf("event %q: %v", event, err)
+			}
+			pull = pull*copies + copied
+			if float64(pull*7919%1000) >= share*1000 {
+				continue
+			}
+			if numbers[pull] == 0 {
+				numbers[pull] = len(numbers) + 1
+			}
+			events = append(events, sweepEvent{(time.Duration(second)*time.Second + shift) % lasts, numbers[pull]})
+		}
+	}
+	slices.SortStableFunc(events, func(a, b sweepEvent) int { return cmp.Compare(a.at, b.at) })
+	return events
+}
+
 // TestASweepTakesFiveThousandInTurn sweeps the pull requests of the largest load, each asked before
-// at a time of its own, until each had its turn. GitHub answers as slowly as it was measured. No event
+// at a time of its own. A turn is the longest time between two answers about one pull request. No event
 // says that the review request of the last one is gone.
+//
+// The case without events has the slowest answer that was measured. The others have the usual one, and the
+// events of three measured hours times ten: each copy has pull requests of its own and starts at another
+// second. No order can answer them with the slowest. In these cases the repair reads beside the sweep as
+// its loop does under load, after each wake and at each minute's edge. Only one of the two runs at a time:
+// the clock goes on while it waits, for GitHub or for its pace, and stops where the other one is due.
+// GitHub's time varies around four seconds. With one fixed time their pauses would be exact multiples,
+// and both would ask at the same moment for ever.
+//
+// Those with more than one page of check runs are among the pull requests without an event, since the
+// installation with so many events has none. With five pages on some of them only the events of pull
+// requests that can wait for a read are counted, 3500 in the fullest hour.
 func TestASweepTakesFiveThousandInTurn(t *testing.T) {
 	t.Parallel()
-	const waiting, open, atMost = 5190, 17070, 2 * time.Hour
+	usual := sweepLoad{pulls: 4 * time.Second, pages: 4 * time.Second, others: 4 * time.Second, spread: 0.4,
+		events: readinessEventsTimesTen(t, 1), lasts: 3 * time.Hour}
+	incomplete, fivePages, small := usual, usual, usual
+	usual.name = "with the measured events times ten"
+	incomplete.name, incomplete.incomplete = "with twenty that never get a complete answer", 20
+	fivePages.name, fivePages.fivePages, fivePages.events = "with five pages of check runs in each sweep", true, readinessEventsTimesTen(t, 0.64)
+	small.name, small.small, small.lasts, small.events = "with a small repository beside the full one", true, time.Hour, nil
+	for _, event := range usual.events {
+		if event.at >= time.Hour {
+			small.events = append(small.events, sweepEvent{event.at - time.Hour, event.number})
+		}
+	}
+	for _, load := range []sweepLoad{
+		{name: "without events", pulls: 6700 * time.Millisecond, pages: 2 * time.Second, others: time.Second, lasts: 2 * time.Hour},
+		usual, incomplete, fivePages, small,
+	} {
+		t.Run(load.name, func(t *testing.T) {
+			t.Parallel()
+			sweepUntilEachHadItsTurn(t, load)
+		})
+	}
+}
+
+func (g *windowTestGitHub) pagesOfChecks(number, pages int) map[string]any {
+	head := fmt.Sprintf("head-%d", number)
+	page := func(place int) map[string]any {
+		return map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{"totalCount": pages,
+			"pageInfo": map[string]any{"hasNextPage": place < pages, "endCursor": fmt.Sprint(place)},
+			"nodes": []any{map[string]any{"id": fmt.Sprintf("%d:%d", number, place), "__typename": "CheckRun", "databaseId": number*1000 + place,
+				"name": fmt.Sprintf("check-%d", place), "status": "COMPLETED", "conclusion": "SUCCESS"}}}}
+	}
+	for place := 2; place <= pages; place++ {
+		g.readinessPages[fmt.Sprintf("%s:%d", head, place-1)] = page(place)
+	}
+	return page(1)
+}
+
+func sweepUntilEachHadItsTurn(t *testing.T, load sweepLoad) {
+	t.Helper()
+	const turnWithin, eventWithin = 2 * time.Hour, 5 * time.Minute
+	const small, inSmall = "acme/gadgets", 17071
 	ctx := t.Context()
-	clock := censusPacingClock{clocktest.New(windowTestStart)}
-	r, fake := newReadinessTestReconcileWithClock(t, clock)
+	clock := &sweepClock{Fake: clocktest.New(windowTestStart)}
+	repos := []string{readinessReadsRepo}
+	if load.small {
+		repos = append(repos, small)
+	}
+	r, fake := newReadinessTestReconcileWithClock(t, clock, repos...)
+	clock.giveDatabase(t, r)
+	hot := 0
+	for _, event := range load.events {
+		hot = max(hot, event.number)
+	}
+	waiting := max(5190, hot+1)
+	open := waiting + 100
+	if len(load.events) == 0 {
+		open = 17070
+	}
+	var incomplete []int
+	for _, event := range load.events {
+		if len(incomplete) < load.incomplete && !slices.Contains(incomplete, event.number) {
+			incomplete = append(incomplete, event.number)
+		}
+	}
 	seedOpenHeads(t, ctx, r.pool, open)
 	fake.readinessBranchRules, fake.readinessRuleTime = []any{}, func(string) {}
 	fake.pulls, fake.readinessPages = make([]map[string]any, 0, open), map[string]map[string]any{}
+	var long []int
 	for n := 1; n <= open; n++ {
 		pull := namedReadinessPull(n, "base")
-		if n%40 == 0 {
-			head := fmt.Sprintf("head-%d", n)
-			page := func(place int) map[string]any {
-				return map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{"totalCount": 2,
-					"pageInfo": map[string]any{"hasNextPage": place == 1, "endCursor": fmt.Sprint(place)},
-					"nodes": []any{map[string]any{"id": fmt.Sprintf("%d:%d", n, place), "__typename": "CheckRun", "databaseId": n*10 + place,
-						"name": fmt.Sprintf("check-%d", place), "status": "COMPLETED", "conclusion": "SUCCESS"}}}}
+		if n > hot && n < waiting && n%40 == 0 {
+			pages := 2
+			if load.fivePages {
+				pages = windowReadinessCheckPages
 			}
-			pull["statusCheckRollup"], fake.readinessPages[head+":1"] = page(1), page(2)
+			pull["statusCheckRollup"] = fake.pagesOfChecks(n, pages)
+			long = append(long, n)
+		}
+		if slices.Contains(incomplete, n) {
+			pull["mergeable"], pull["potentialMergeCommit"] = "UNKNOWN", nil
 		}
 		fake.pulls = append(fake.pulls, pull)
 		fake.direct[n] = pull
@@ -289,25 +532,126 @@ func TestASweepTakesFiveThousandInTurn(t *testing.T) {
 		bound as (insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
 			select $1, n, 'LINK-2', 'default/work' from generate_series($2::integer + 1, $3::integer) n)
 		insert into pull_request_window_facts (repo, number, head_sha, github_readiness, github_readiness_fence)
-		select $1, n, 'head-' || n, jsonb_build_object('head', 'head-' || n, 'base_ref', 'main', 'base', 'base', 'conflict', 'MERGEABLE',
+		select $1, n, 'head-' || n, jsonb_build_object('head', 'head-' || n, 'base_ref', 'main', 'base', 'base',
+				'conflict', case when n = any($4::integer[]) then 'UNKNOWN' else 'MERGEABLE' end,
 				'review', 'NONE', 'conflict_read_at', at, 'read_at', at, 'open_review_requests', 1),
 			jsonb_build_object('asked', jsonb_build_object('at', at, 'report', 0))
-		from (select n, now() - interval '1 second' * (1 + (n * 7919) % $2::integer) as at from generate_series(1, $2::integer) n) asked
+		from (select n, clock_timestamp() - interval '1 second' * (1 + (n * 7919) % $2::integer) as at from generate_series(1, $2::integer) n) asked
 		on conflict (repo, number) do update set github_readiness = excluded.github_readiness, github_readiness_fence = excluded.github_readiness_fence`,
-		readinessReadsRepo, waiting, open); err != nil {
+		readinessReadsRepo, waiting, open, append([]int{}, incomplete...)); err != nil {
 		t.Fatal(err)
 	}
-	queries, sent := 0, 0
-	fake.readinessQueryTime = func(_, query string) {
-		queries++
-		switch {
-		case strings.Contains(query, "pullRequest(number:$n0)"):
-			clock.Advance(6700 * time.Millisecond)
-		case strings.HasPrefix(query, "query readinessPages("):
-			clock.Advance(2 * time.Second)
-		default:
-			clock.Advance(time.Second)
+	if load.small {
+		r.WithGitHubReadiness(repos)
+		fake.readinessRepos[small], fake.direct[inSmall] = true, namedReadinessPull(inSmall, "base")
+		seedWindowHead(t, ctx, r.pool, small, inSmall, "main")
+		if err := ConfigureTaskReadinessRepositories(ctx, r.pool, repos); err != nil {
+			t.Fatal(err)
 		}
+		if _, err := r.pool.Exec(ctx, `insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ('LINK-3', 'LINK', 3, 'the review in the small repository', 'todo', '{"kind":"system","id":"test"}', 'c')`); err != nil {
+			t.Fatal(err)
+		}
+		review := readinessSetIssue{r, "LINK-3", inSmall}
+		review.launch(t, "default/check", "reviewer", review.place(map[string]any{"repository": small, "pull_request": inSmall}))
+	}
+	start, vary := clock.Now(), rand.New(rand.NewPCG(5190, 5440))
+	queries, sent, sweeps, events := 0, 0, 0, 0
+	askedAt, owedToSweep, unread := map[bool]time.Time{}, map[int]bool{}, map[int][]time.Time{}
+	batches, inBatches := 0, time.Duration(0)
+	fake.readinessQueryTime = func(_, query string) {
+		pulls, took := strings.Contains(query, "pullRequest(number:$n0)"), load.others
+		switch {
+		case pulls:
+			took = load.pulls
+		case strings.HasPrefix(query, "query readinessPages("):
+			took = load.pages
+		}
+		took = time.Duration(float64(took) * (1 + load.spread*(2*vary.Float64()-1)))
+		if pulls {
+			batches, inBatches = batches+1, inBatches+took
+		}
+		began, bySweep := clock.Now(), !clock.repairing
+		owed := map[int]bool{}
+		if bySweep {
+			queries++
+			for number, at := range unread {
+				owed[number] = len(at) != 0
+			}
+		}
+		clock.pass(took)
+		askedAt[bySweep] = began
+		if bySweep {
+			owedToSweep = owed
+		}
+	}
+	answered, had, askedInSweep := map[int]time.Time{}, map[int]bool{}, map[int]bool{}
+	var turn time.Duration
+	longest := map[bool]time.Duration{}
+	answer := func(number int, at time.Time) {
+		before, again := answered[number]
+		if !again {
+			before = start
+		}
+		turn, answered[number] = max(turn, at.Sub(before)), at
+	}
+	clock.waited = func(bySweep bool) {
+		fake.mu.Lock()
+		numbers := slices.Sorted(maps.Keys(fake.initialReads))
+		clear(fake.initialReads)
+		fake.mu.Unlock()
+		again, now := 0, clock.Now()
+		for _, number := range numbers {
+			if number > waiting && number != inSmall {
+				t.Errorf("sweep %d read #%d, that no review and no staging waits for", sweeps+1, number)
+			}
+			owed := unread[number]
+			if bySweep && askedInSweep[number] && !owedToSweep[number] {
+				t.Errorf("sweep %d asked #%d again without a new event", sweeps+1, number)
+			}
+			if len(owed) != 0 && !owed[0].After(askedAt[bySweep]) {
+				longest[number == inSmall] = max(longest[number == inSmall], now.Sub(owed[0]))
+				unread[number] = slices.DeleteFunc(owed, func(at time.Time) bool { return !at.After(askedAt[bySweep]) })
+			}
+			if had[number] {
+				again++
+			}
+			had[number] = true
+			if number <= waiting && !slices.Contains(long, number) {
+				answer(number, now)
+			}
+			askedInSweep[number] = askedInSweep[number] || bySweep
+		}
+		if len(load.events) == 0 && again != 0 && len(had) < waiting {
+			t.Errorf("sweep %d read %d pull requests again before each other one had its turn", sweeps+1, again)
+		}
+	}
+	var owing sync.WaitGroup
+	owe := func(repo string, number int, at time.Time) {
+		unread[number] = append(unread[number], at)
+		owing.Go(func() {
+			if err := OweGitHubReadiness(ctx, r.pool, repo, number, fmt.Sprintf("head-%d", number)); err != nil {
+				t.Errorf("an event of %s#%d: %v", repo, number, err)
+			}
+		})
+	}
+	smallAt := start
+	clock.moved = func() {
+		clock.setDatabase(0)
+		if len(load.events) == 0 {
+			return
+		}
+		for ; events < len(load.events) && !start.Add(load.events[events].at).After(clock.Now()); events++ {
+			owe(readinessReadsRepo, load.events[events].number, start.Add(load.events[events].at))
+		}
+		for ; load.small && !smallAt.After(clock.Now()); smallAt = smallAt.Add(7 * time.Minute) {
+			owe(small, inSmall, smallAt)
+		}
+		owing.Wait()
+		clock.setDatabase(time.Millisecond)
+	}
+	if len(load.events) != 0 {
+		clock.repairBeside(t, r)
 	}
 	next := func() bool {
 		t.Helper()
@@ -317,46 +661,209 @@ func TestASweepTakesFiveThousandInTurn(t *testing.T) {
 		}
 		return snapshot.Slot(fmt.Sprintf("default/next-%d", waiting)).Ready
 	}
-	start, sweeps, asked := clock.Now(), 0, map[int]bool{}
-	var last time.Duration
-	for ; len(asked) < waiting && clock.Now().Sub(start) <= atMost; sweeps++ {
-		began, before := clock.Now(), len(asked)
+	askedOfLong := map[int]time.Time{}
+	readLong := func() {
+		t.Helper()
+		rows, err := r.pool.Query(ctx, `select number, (github_readiness_fence#>>'{asked,at}')::timestamptz from pull_request_window_facts
+			where repo = $1 and number = any($2::integer[])`, readinessReadsRepo, long)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var number int
+		var at time.Time
+		if _, err := pgx.ForEachRow(rows, []any{&number, &at}, func() error {
+			if before, read := askedOfLong[number]; read && at.After(before) {
+				answer(number, clock.Now())
+			}
+			askedOfLong[number] = at
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readLong()
+	for ; clock.Now().Sub(start) < load.lasts; sweeps++ {
+		began := clock.Now()
 		queries = 0
-		if err := r.sweepGitHubReadiness(ctx); err != nil {
+		clear(askedInSweep)
+		if err := r.sweepGitHubReadiness(ctx); err != nil && !errors.Is(err, errReadinessIncomplete) {
 			t.Fatal(err)
 		}
 		if queries > windowReadinessSweepQueries || windowReadinessSweepQueries != 26 {
 			t.Errorf("sweep %d sent %d queries, over 26", sweeps+1, queries)
 		}
 		sent += queries
-		var again []int
-		fake.mu.Lock()
-		for number := range fake.initialReads {
-			if number > waiting {
-				t.Errorf("sweep %d read #%d, that no review and no staging waits for", sweeps+1, number)
-			}
-			if asked[number] {
-				again = append(again, number)
-			}
-			asked[number] = true
+		readLong()
+		if ready := next(); ready != had[waiting] {
+			t.Errorf("after %s the task that waits for #%d is ready=%t, and the sweep has read it=%t", clock.Now().Sub(start), waiting, ready, had[waiting])
 		}
-		clear(fake.initialReads)
-		fake.mu.Unlock()
-		if len(again) != 0 && len(asked) < waiting {
-			t.Errorf("sweep %d read %d pull requests again before each other one had its turn", sweeps+1, len(again))
+		if err := clock.Sleep(ctx, windowReadinessSweepInterval-clock.Now().Sub(began)); err != nil {
+			t.Fatal(err)
 		}
-		if len(asked) == before {
-			t.Fatalf("sweep %d read no further pull request: %d of %d", sweeps+1, before, waiting)
-		}
-		last = clock.Now().Sub(start)
-		if ready := next(); ready != asked[waiting] {
-			t.Errorf("after %s the task that waits for #%d is ready=%t, and the sweep has read it=%t", last, waiting, ready, asked[waiting])
-		}
-		clock.Advance(max(0, windowReadinessSweepInterval-clock.Now().Sub(began)))
 	}
-	t.Logf("a turn of %d pull requests took %s: %d sweeps, %d queries", len(asked), last, sweeps, sent)
-	if len(asked) != waiting || last > atMost {
-		t.Errorf("%d of %d pull requests had their turn, the last after %s; want all within %s", len(asked), waiting, last, atMost)
+	end := clock.Now()
+	for number := 1; number <= waiting; number++ {
+		answer(number, end)
+	}
+	for number, owed := range unread {
+		if len(owed) != 0 {
+			longest[number == inSmall] = max(longest[number == inSmall], end.Sub(owed[0]))
+		}
+	}
+	fullest := 0
+	for first, last := 0, 0; last < events; last++ {
+		for load.events[last].at-load.events[first].at >= time.Hour {
+			first++
+		}
+		fullest = max(fullest, last-first+1)
+	}
+	t.Logf("%d members, %d events reached them in the fullest hour, %.2f s a query: %s at most between two answers about one pull request, and an event waited %s at most (in the small repository %s). The run: %s, %d sweeps with %d queries, %d events",
+		waiting, fullest, (inBatches / time.Duration(batches)).Seconds(), turn, longest[false], longest[true], end.Sub(start), sweeps, sent, events)
+	if turn > turnWithin {
+		t.Errorf("a pull request waited %s for its turn, want %s at most", turn, turnWithin)
+	}
+	for _, wait := range longest {
+		if wait > eventWithin {
+			t.Errorf("an event waited %s for its read, want %s at most", wait, eventWithin)
+		}
+	}
+}
+
+// TestAnAnswerIsStoredBeforeThePauseAfterIt has GitHub take so long that the pause after its second
+// answer outlasts the pass.
+func TestAnAnswerIsStoredBeforeThePauseAfterIt(t *testing.T) {
+	t.Parallel()
+	const took = 15 * time.Second
+	var pulls []reviewedReadinessPull
+	ready := map[int]bool{}
+	for number := range windowReadinessCheckBatch + 1 {
+		pulls, ready[7+number] = append(pulls, reviewedReadinessPull{7 + number, "main"}), true
+	}
+	clock := &sweepClock{Fake: clocktest.New(windowTestStart)}
+	r, fake := newReviewedReadinessWithClock(t, clock, pulls...)
+	fake.readinessQueryTime = func(string, string) { clock.pass(took) }
+	pause := githubapp.GraphQLWait(took, windowReadinessEventShare)
+	if 2*(took+pause) <= windowPassTimeout {
+		t.Fatalf("two queries of %s and their pauses of %s fit into the pass of %s", took, pause, windowPassTimeout)
+	}
+	start := clock.Now()
+	if err := r.refreshGitHubReadiness(t.Context()); err != nil {
+		t.Errorf("the repair: %v", err)
+	}
+	requireNextTasks(t, r, "after the repair", ready)
+	if got := clock.Now().Sub(start); got != 2*(took+pause) {
+		t.Errorf("the repair ended after %s, want %s for two queries and all of their pauses", got, 2*(took+pause))
+	}
+}
+
+// TestASweepLeavesALaterRepositoryItsQueries gives the first repository more pull requests than one
+// sweep reads, one of which was asked before the only one of the second repository.
+func TestASweepLeavesALaterRepositoryItsQueries(t *testing.T) {
+	t.Parallel()
+	const second, pulls, number = "acme/gadgets", 600, 1001
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t, readinessReadsRepo, second)
+	r.WithGitHubReadiness([]string{readinessReadsRepo, second})
+	fake.readinessRepos[second] = true
+	fake.readinessBranchRules, fake.readinessRuleTime = []any{}, func(string) {}
+	seedOpenHeads(t, ctx, r.pool, pulls)
+	seedWindowHead(t, ctx, r.pool, second, number, "main")
+	seedLinkIssues(t, ctx, r.pool, 2)
+	if err := ConfigureTaskReadinessRepositories(ctx, r.pool, []string{readinessReadsRepo, second}); err != nil {
+		t.Fatal(err)
+	}
+	var reviewed []int
+	for n := 1; n <= pulls; n++ {
+		reviewed = append(reviewed, n)
+		fake.direct[n] = namedReadinessPull(n, "base")
+	}
+	fake.direct[number] = namedReadinessPull(number, "base")
+	startReadinessReviews(t, r, reviewed...)
+	other := readinessSetIssue{r, "LINK-2", number}
+	other.launch(t, "default/check", "reviewer", other.place(map[string]any{"repository": second, "pull_request": number}))
+	other.exec(t, `
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness_fence)
+		select repo, n, 'head-' || n, jsonb_build_object('asked', jsonb_build_object('at', clock_timestamp() - interval '1 second' * ago, 'report', 0))
+		from (select $1::text as repo, n, 1000 - n as ago from generate_series(1, $2::integer) n union all select $3::text, $4::integer, 998.5) asked
+		on conflict (repo, number) do update set github_readiness_fence = excluded.github_readiness_fence`,
+		readinessReadsRepo, pulls, second, number)
+	if err := r.sweepGitHubReadiness(ctx); err != nil && !errors.Is(err, errReadinessIncomplete) {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.initialReads[number] != 1 || len(fake.initialReads) <= 400 {
+		t.Errorf("the sweep read %d pull requests, and that of the second repository %d times; want over 400, and it once",
+			len(fake.initialReads), fake.initialReads[number])
+	}
+}
+
+// TestASweepFinishesFirstWhatTheLastLeftOpen gives one of the last pull requests that fit into a sweep
+// further pages, which GitHub gives only one after the other. More pull requests wait than two sweeps
+// read, and too few further pages are wanted to fill a query before the end of a sweep. Beside it stands
+// one with more check runs than Dispatch reads: that is an answer, and it holds nothing back. No rule
+// requires a check here, so the task that waits for it starts.
+func TestASweepFinishesFirstWhatTheLastLeftOpen(t *testing.T) {
+	t.Parallel()
+	const pulls, tooLong, long = 1100, 469, 470
+	for name, give := range map[string]func(*windowTestGitHub, map[string]any){
+		"five pages of check runs": func(fake *windowTestGitHub, pull map[string]any) {
+			pull["statusCheckRollup"] = fake.pagesOfChecks(long, windowReadinessCheckPages)
+		},
+		"further pages of reviews": func(fake *windowTestGitHub, pull map[string]any) {
+			fake.reviewsPastBound, fake.reviewPageHead, fake.reviewPages = true, fmt.Sprintf("head-%d", long), windowReviewPages-3
+			pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "first"}, "nodes": []any{}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			fake.readinessBranchRules, fake.readinessRuleTime = []any{}, func(string) {}
+			fake.readinessPages = map[string]map[string]any{}
+			seedOpenHeads(t, ctx, r.pool, pulls)
+			if _, err := r.pool.Exec(ctx, `
+				insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+				values ($1, 'main', 'base', '{}', now())`, readinessReadsRepo); err != nil {
+				t.Fatal(err)
+			}
+			seedReviewedReadinessPulls(t, r, reviewedReadinessPull{tooLong, "main"}, reviewedReadinessPull{long, "main"})
+			var others []int
+			for n := 1; n <= pulls; n++ {
+				fake.direct[n] = answerReadiness(n, "main", "base", "base", 0)
+				if n != tooLong && n != long {
+					others = append(others, n)
+				}
+			}
+			fake.direct[tooLong]["statusCheckRollup"] = fake.pagesOfChecks(tooLong, windowReadinessCheckPages*windowReadinessCheckPageSize+1)
+			give(fake, fake.direct[long])
+			startReadinessReviews(t, r, others...)
+			if _, err := r.pool.Exec(ctx, `
+				insert into pull_request_window_facts (repo, number, head_sha, github_readiness_fence)
+				select $1, n, 'head-' || n, jsonb_build_object('asked', jsonb_build_object('at', clock_timestamp() - interval '1 second' * (2000 - n), 'report', 0))
+				from generate_series(1, $2::integer) n
+				on conflict (repo, number) do update set github_readiness_fence = excluded.github_readiness_fence`, readinessReadsRepo, pulls); err != nil {
+				t.Fatal(err)
+			}
+			for sweep, want := range []struct {
+				complete bool
+				tooLong  int
+			}{{false, 1}, {true, 0}} {
+				if err := r.sweepGitHubReadiness(ctx); err != nil && !errors.Is(err, errReadinessIncomplete) {
+					t.Fatal(err)
+				}
+				if got := fake.takeReadsOf(long); got != 1 {
+					t.Errorf("sweep %d asked #%d %d times, want once", sweep+1, long, got)
+				}
+				if got := fake.takeReadsOf(tooLong); got != want.tooLong {
+					t.Errorf("sweep %d asked #%d %d times, want %d", sweep+1, tooLong, got, want.tooLong)
+				}
+				requireNextTasks(t, r, fmt.Sprintf("after sweep %d", sweep+1), map[int]bool{tooLong: true, long: want.complete})
+			}
+			if got := fake.takeReadsOf(pulls); got != 0 {
+				t.Errorf("two sweeps asked the last of %d pull requests %d times, so the second was not full", pulls, got)
+			}
+		})
 	}
 }
 
@@ -427,7 +934,8 @@ func TestAnEventAnEntryAndAReportAreReadAtTheNextWake(t *testing.T) {
 }
 
 // TestTheOldestUnansweredEventIsReadFirst has a member of a staging that lands, two pull requests with
-// events and one whose answer was incomplete wait for the same read.
+// events and one whose answer was incomplete wait for the same read. Events over a minute old come after
+// the younger ones, since the sweep takes them. They stay in the repair's set, in case no sweep runs.
 func TestTheOldestUnansweredEventIsReadFirst(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -449,7 +957,7 @@ func TestTheOldestUnansweredEventIsReadFirst(t *testing.T) {
 	passReadinessTime(t, r, 2*time.Minute)
 	order := func(when, query string, want ...int) {
 		t.Helper()
-		members, err := r.collectReadinessMembers(ctx, query, readinessReadsRepo, nil, windowReadinessRepairReads)
+		members, err := r.collectReadinessMembers(ctx, query, readinessReadsRepo, nil, windowReadinessRepairReads, []int{}, windowReadinessRepairInterval)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -482,5 +990,20 @@ func TestTheOldestUnansweredEventIsReadFirst(t *testing.T) {
 	event(7)
 	event(9)
 	event(7)
-	order("after new events", windowReadinessWokenDue, 7, 9)
+	event(8)
+	order("after new events", windowReadinessWokenDue, 8, 7, 9)
+	passReadinessTime(t, r, 2*windowReadinessRepairInterval)
+	event(6)
+	order("once those are over a minute old and a newer one came", windowReadinessWokenDue, 8, 6, 7, 9)
+	left, err := r.collectReadinessMembers(ctx, windowReadinessLeft, readinessReadsRepo, []int{}, windowReadinessCheckBatch, windowReadinessRepairInterval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sweeps []int
+	for _, member := range left {
+		sweeps = append(sweeps, member.number)
+	}
+	if want := []int{7, 9, 8}; !slices.Equal(sweeps, want) {
+		t.Errorf("a sweep takes %v first, want the events over a minute old of the repair's set, %v", sweeps, want)
+	}
 }

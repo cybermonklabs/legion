@@ -30,12 +30,25 @@ func (c censusPacingClock) Sleep(ctx context.Context, d time.Duration) error {
 
 // TestGitHubReadinessCensusesFitSeparateBudgets paces the ordinary census of every open pull request
 // and the readiness sweep of those that a task or a staging names, and confirms that the sweep covers
-// each of them and reads no other.
+// each of them and reads no other. It does so with the shares of each of production's two installations,
+// for the named pull requests as for the open ones.
 func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 	t.Parallel()
-	const pulls, candidates = 1100, 578
+	for _, shares := range installationReadinessShares {
+		t.Run(shares.name, func(t *testing.T) {
+			t.Parallel()
+			fitSeparateReadinessBudgets(t, shares)
+		})
+	}
+}
+
+func fitSeparateReadinessBudgets(t *testing.T, shares readinessShares) {
+	t.Helper()
+	const pulls, inTasks, mostChecks = 1100, 200, 326
 	const candidateRefs, rejectedRefs = 80, 70
-	const firstNamed, lastNamed = 500, 699
+	candidates := pulls * shares.candidates / 100
+	firstNamed := candidates - inTasks*shares.candidates/100 + 1
+	lastNamed := firstNamed + inTasks - 1
 	const repo = "acme/widgets"
 	ctx := t.Context()
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
@@ -69,16 +82,12 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		if n > candidates {
 			p["reviewDecision"] = "REVIEW_REQUIRED"
 		}
-		checks := 1
-		if n%11 == 0 {
-			checks = 101
+		checks := 1 + 100*(shares.checkPages(n)-1)
+		if checks > 100 {
 			longRollups++
-			if n%77 == 0 {
-				checks = 201
-			}
-			if n == 11 {
-				checks = 326
-			}
+		}
+		if shares.over100 > 0 && n == candidates {
+			checks = mostChecks
 		}
 		for start := 0; start < checks; start += 100 {
 			end := min(start+100, checks)
@@ -101,8 +110,8 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		}
 		fake.pulls = append(fake.pulls, p)
 	}
-	if longRollups != 100 {
-		t.Fatalf("fixture has %d long rollups, want 100 of %d", longRollups, pulls)
+	if want := pulls * shares.over100 / 100; longRollups != want {
+		t.Fatalf("fixture has %d long rollups, want %d of %d", longRollups, want, pulls)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state)
 		select $1, n, 'head-' || n, 'branch-' || n, base_ref, 'open'
@@ -199,7 +208,7 @@ func TestGitHubReadinessCensusesFitSeparateBudgets(t *testing.T) {
 		t.Errorf("sweep read rules %d times, %d on refs used only by rejected subjects; want one read of main",
 			totalReads, unnecessary)
 	}
-	const named = lastNamed - firstNamed + 1 + 2
+	const named = inTasks + 2
 	if expanded := int(rollupReads.Load()); expanded != named || batches.Load() != 11 || lists.Load() != 0 {
 		t.Errorf("the sweep read %d pull requests in %d queries by number and %d of the open list, want the %d named ones in 11 and 0",
 			expanded, batches.Load(), lists.Load(), named)

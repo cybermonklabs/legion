@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The merge window's readiness sweep reads first the pull requests with an event that the readiness
+  repair has left for a minute, and then those that were asked longest ago. Before, it went by age
+  alone, so with many events in an hour an event could wait for half an hour. The sweep also keeps
+  enough queries to finish a pull request with more than 200 check runs. Before, a sweep that used
+  all its queries could leave such a pull request unread each time. The sweep and the repair now store
+  GitHub's answer before they pause after a query. Before, the answer waited for the end of that pause,
+  and was lost if the pass ended first. The repair chooses again before each query, and takes events
+  under a minute old first, so that the two do not ask for the same pull requests.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-7179

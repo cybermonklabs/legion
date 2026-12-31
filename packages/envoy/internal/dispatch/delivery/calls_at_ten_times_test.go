@@ -29,17 +29,35 @@ const (
 	openPulls         = 1707
 	openPullsInAll    = 3500
 	approvedPer1100   = 578
-	longRollupEvery   = 11
 	parentPullsPer100 = 1
-	namedPer100       = 94
 	headSHAOf         = `lpad(to_hex(n), 40, '0')`
 
-	// unreadHeadsAPassPer100000 is the most that one installation's passes read in an hour of fifteen
-	// without an outage, each request counted as a head.
 	unreadHeadsAPassPer100000 = 139
 )
 
 func approvedPull(n int) bool { return n*approvedPer1100%1100 < approvedPer1100 }
+
+type readinessShares struct {
+	name                                string
+	named, candidates, over100, over200 int
+}
+
+var installationReadinessShares = []readinessShares{
+	{name: "no head has over 100 check runs", named: 94, candidates: 21},
+	{name: "42 of 100 heads have over 100 check runs", named: 66, candidates: 17, over100: 42, over200: 3},
+}
+
+func (s readinessShares) candidate(n int) bool { return n*s.candidates%100 < s.candidates }
+
+func (s readinessShares) checkPages(n int) int {
+	switch place := (n - 1 + (n-1)/100*7) * 61 % 100; {
+	case place < s.over200:
+		return 3
+	case place < s.over100:
+		return 2
+	}
+	return 1
+}
 
 type gitHubCalls struct{ rest, graphQL int }
 
@@ -50,7 +68,6 @@ type gitHubCallCounts struct {
 	listCalls int
 }
 
-// fileListCall matches the pages of a pull request's file list and the read of the pull request after them.
 var fileListCall = regexp.MustCompile(`/pulls/\d+(/files)?$`)
 
 func (c *gitHubCallCounts) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -90,8 +107,6 @@ func (c *gitHubCallCounts) reset() {
 	c.listCalls = 0
 }
 
-// requireNoRESTFileLists checks the REST calls for file lists, which no line of the counts holds: the
-// budget table counts them by their cause. The queries for the names of changed files are in the lines.
 func (c *gitHubCallCounts) requireNoRESTFileLists(t *testing.T) {
 	t.Helper()
 	c.mu.Lock()
@@ -140,10 +155,19 @@ func atTenTimes(t *testing.T, count func(t *testing.T, open int)) {
 	atSizes(t, []int{openPulls, 10 * openPulls}, count)
 }
 
-// atTenTimesInAll counts a pass that reads the repositories of an installation together.
 func atTenTimesInAll(t *testing.T, count func(t *testing.T, open int)) {
 	t.Helper()
 	atSizes(t, []int{openPulls, 10 * openPulls, openPullsInAll, 10 * openPullsInAll}, count)
+}
+
+func atTenTimesOfEachInstallation(t *testing.T, count func(t *testing.T, shares readinessShares, open int)) {
+	t.Helper()
+	for _, shares := range installationReadinessShares {
+		t.Run(shares.name, func(t *testing.T) {
+			t.Parallel()
+			atTenTimes(t, func(t *testing.T, open int) { count(t, shares, open) })
+		})
+	}
 }
 
 func atSizes(t *testing.T, sizes []int, count func(t *testing.T, open int)) {
@@ -156,8 +180,6 @@ func atSizes(t *testing.T, sizes []int, count func(t *testing.T, open int)) {
 	}
 }
 
-// seedHeads runs insert without the triggers of pull_request_heads: their work for one row grows
-// with the table, so 17,070 rows in one statement run past its time limit.
 func seedHeads(t *testing.T, ctx context.Context, pool *store.Pool, insert string, args ...any) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -187,8 +209,6 @@ func seedOpenHeads(t *testing.T, ctx context.Context, pool *store.Pool, open int
 		on conflict (repo, number) do nothing`, callsRepo, open)
 }
 
-// copyReadPull gives each of others the rows that a pass left for the pull request read: a pass writes
-// one pull request at a time, so one over every approved pull request takes half of this test's minute.
 func copyReadPull(t *testing.T, ctx context.Context, pool *store.Pool, read int, others []int) {
 	t.Helper()
 	for _, table := range []string{"pull_request_window_facts", "pull_request_reviews"} {
@@ -204,7 +224,6 @@ func copyReadPull(t *testing.T, ctx context.Context, pool *store.Pool, read int,
 	}
 }
 
-// countedWindow is a window that has read every open pull request once, with its counts at zero.
 type countedWindow struct {
 	r      *WindowReconcile
 	fake   *windowTestGitHub
@@ -276,6 +295,11 @@ func newCountedWindow(t *testing.T, open int) countedWindow {
 	return countedWindow{r, fake, counts, pulls}
 }
 
+// TestTheWindowsCompleteReadCallsAtTenTimes counts a pass that reads every open pull request. Its lines
+// hold no REST call for a file list, since the budget table counts those by their cause, so it checks
+// apart that there is none. It seeds the heads without their triggers, whose work for one row grows with
+// the table, and copies the rows of one approved pull request to the others: a pass writes one pull
+// request at a time, and over all of them it takes half of the test's minute.
 func TestTheWindowsCompleteReadCallsAtTenTimes(t *testing.T) {
 	t.Parallel()
 	atTenTimes(t, func(t *testing.T, open int) {
@@ -352,11 +376,14 @@ func TestTheWindowsRefreshCallsAtTenTimes(t *testing.T) {
 	}
 }
 
-// TestTheWindowsReadinessReadCallsAtTenTimes names 94 of 100 open pull requests by a task. That is the most
-// that production can have: the part of its larger repository's open pull requests that belong to an open issue.
+// TestTheWindowsReadinessReadCallsAtTenTimes sweeps with the shares of each of production's two
+// installations. A task names as many of 100 open pull requests as can be: the part of the installation's
+// largest repository that belongs to an open issue. Further pages of check runs are read for the
+// candidates alone. The triggers of the facts send nothing to GitHub and take more than half of a sweep's
+// time, so they are off.
 func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 	t.Parallel()
-	atTenTimes(t, func(t *testing.T, open int) {
+	atTenTimesOfEachInstallation(t, func(t *testing.T, shares readinessShares, open int) {
 		ctx := t.Context()
 		clock := censusPacingClock{clocktest.New(windowTestStart)}
 		r, fake := newReadinessTestReconcileWithClock(t, clock)
@@ -372,11 +399,11 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 			pull["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 			pull["potentialMergeCommit"] = map[string]any{"oid": merge, "statusCheckRollup": nil,
 				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
-			if approvedPull(n) {
+			if shares.candidate(n) {
 				pull["reviewDecision"] = "APPROVED"
 				checks := []string{"ci-ok"}
-				if n%longRollupEvery == 0 {
-					checks = append(checks, "optional")
+				for page := range shares.checkPages(n) - 1 {
+					checks = append(checks, fmt.Sprintf("optional-%d", page+1))
 				}
 				for place, name := range checks {
 					page := map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{"totalCount": len(checks),
@@ -407,15 +434,14 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 		}
 		seedHeads(t, ctx, r.pool, `
 			insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
-			select $1, n, 'LINK-1', 'default/work' from generate_series(1, $2::integer) n where n % 100 < $3`, callsRepo, open, namedPer100)
+			select $1, n, 'LINK-1', 'default/work' from generate_series(1, $2::integer) n where n % 100 < $3`, callsRepo, open, shares.named)
 		var reviewed []int
 		for n := 1; n <= open; n++ {
-			if n%100 < namedPer100 {
+			if n%100 < shares.named {
 				reviewed = append(reviewed, n)
 			}
 		}
 		startReadinessReviews(t, r, reviewed...)
-		// The triggers of the facts send nothing to GitHub, and take more than half of a sweep's time.
 		if _, err := r.pool.Exec(ctx, `alter table pull_request_window_facts disable trigger user`); err != nil {
 			t.Fatal(err)
 		}
@@ -424,8 +450,8 @@ func TestTheWindowsReadinessReadCallsAtTenTimes(t *testing.T) {
 		}
 		counted := counts.log(t, "pass", open, mergewindow.GitHubCaller)
 		const most = 26
-		if queries, least := counted[mergewindow.GitHubCaller].graphQL, min(open/100*namedPer100/windowReadinessCheckBatch, most); queries < least || queries > most {
-			t.Errorf("a sweep of %d pull requests, %d of 100 named by a task, sent %d queries, want %d to %d", open, namedPer100, queries, least, most)
+		if queries, least := counted[mergewindow.GitHubCaller].graphQL, min(open/100*shares.named/windowReadinessCheckBatch, most); queries < least || queries > most {
+			t.Errorf("a sweep of %d pull requests, %d of 100 named by a task, sent %d queries, want %d to %d", open, shares.named, queries, least, most)
 		}
 	})
 }
@@ -468,6 +494,9 @@ func TestTheParentPullRequestReadCallsAtTenTimes(t *testing.T) {
 	})
 }
 
+// TestTheDeliveryReconcileCallsAtTenTimes counts a pass over the pull requests whose stored facts are not
+// whole. Their share of the open ones is the most that one installation's passes read in an hour of
+// fifteen without an outage, each request counted as a head.
 func TestTheDeliveryReconcileCallsAtTenTimes(t *testing.T) {
 	t.Parallel()
 	atTenTimesInAll(t, func(t *testing.T, open int) {

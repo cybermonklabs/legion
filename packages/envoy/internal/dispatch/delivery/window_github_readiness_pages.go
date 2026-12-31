@@ -33,23 +33,20 @@ type windowReadinessPageAnswer struct {
 type windowReadinessPages struct {
 	held   map[windowReadinessPage]windowReadinessPageAnswer
 	wanted []windowReadinessPage
+	rounds int
 	missed bool
 }
 
-func (p *windowReadinessPages) next(page windowReadinessPage, dest any) error {
+func (p *windowReadinessPages) next(page windowReadinessPage, rounds int, dest any) error {
 	answer, read := p.held[page]
 	if !read {
-		p.missed = true
+		p.missed, p.rounds = true, max(p.rounds, rounds)
 		if !slices.Contains(p.wanted, page) {
 			p.wanted = append(p.wanted, page)
 		}
 		return errReadinessPageWanted
 	}
 	return cmp.Or(answer.err, json.Unmarshal(answer.raw, dest))
-}
-
-func (p *windowReadinessPages) queries() int {
-	return (len(p.wanted) + windowReadinessCheckBatch - 1) / windowReadinessCheckBatch
 }
 
 type windowReadinessPagesRead struct {
@@ -139,7 +136,7 @@ const windowReadinessProofFields = `... on PullRequestReview{id state commit{oid
 
 func (p *windowReadinessPages) reviews(pull windowGitHubPull, cursor string) (*windowGitHubPull, error) {
 	var next windowGitHubPull
-	if err := p.next(windowReadinessPage{number: pull.Number, after: cursor}, &next); err != nil {
+	if err := p.next(windowReadinessPage{number: pull.Number, after: cursor}, windowReadinessCheckPages-1, &next); err != nil {
 		return nil, err
 	}
 	if next.Head != pull.Head {
@@ -168,7 +165,7 @@ func readinessVerifiedReviews(repo windowRepo, p windowGitHubPull, decision stri
 				} `json:"repository"`
 			} `json:"pullRequest"`
 		}
-		if err := pages.next(windowReadinessPage{review: d.Node}, &n); err != nil {
+		if err := pages.next(windowReadinessPage{review: d.Node}, 1, &n); err != nil {
 			if !errors.Is(err, errReadinessPageWanted) {
 				cost.leftUnread(repo.full, p.Number, err.Error(), "github_readiness_review")
 			}

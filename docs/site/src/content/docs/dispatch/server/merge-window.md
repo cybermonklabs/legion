@@ -147,7 +147,8 @@ An observation in which GitHub does not say whether the pull request conflicts i
 An event of its pull request ends that wait, and so does a new base for a member of a staging that lands.
 The repair reads what these waits end, and what no event announced, at most once a minute.
 It reads a pull request at its next wake after an event of it, after a launch, a report or a plan that makes a task or a merger wait for it, and, for a member of a staging that lands, after a new base.
-It takes the members of a landing staging first, then the pull request whose event has waited longest (`event_at` in `pull_request_window_facts.github_readiness_fence`), and incomplete observations last.
+Before each query it takes the members of a landing staging first, then those with an event less than a minute old, the oldest event first (`event_at` in `pull_request_window_facts.github_readiness_fence`).
+The older events come after them, since the sweep takes those too, and incomplete observations come last.
 
 The sweep and the repair read, by number, only the open pull requests that a decision waits for, since nothing else reads an observation:
 
@@ -157,7 +158,16 @@ The sweep and the repair read, by number, only the open pull requests that a dec
 - the members of a staging that lands.
 
 The sweep drops the observation of every other open pull request, so one that comes back is unknown until its next read.
-Each sweep takes the pull requests asked longest ago first and sends at most 26 queries (`windowReadinessSweepQueries`), further pages included, so a large set takes several sweeps.
+Before each query, the sweep takes first the pull requests with an event that the repair has left for a minute, the oldest event first, and then those that were asked longest ago.
+The first minute of an event belongs to the repair: if the sweep read those pull requests too, both would ask GitHub for the same ones, and every other pull request would wait longer for its turn.
+An event gives this first place only until GitHub has been asked about the pull request once.
+After an incomplete answer or a failed query the pull request goes by its age again, and the waits above apply: otherwise twenty pull requests that stay `UNKNOWN` would fill every query.
+A sweep sends at most 26 queries (`windowReadinessSweepQueries`), further pages included, so a large set takes several sweeps.
+It keeps one query for each further page of the longest list of check runs that it has begun, since GitHub gives those pages only one after the other.
+For a further page of reviews it keeps four, since GitHub does not say how many follow.
+A pull request whose list a sweep still cannot finish keeps its age, so the next sweep asks about it among the first.
+After each query the sweep and the repair pause, so that GitHub works for the sweep at most 18 seconds of each minute and for the repair at most 6.
+They store the answer before they pause: until then the other one takes the pull request for unread and asks about it too.
 
 GitHub's answer whether a pull request conflicts counts for its head and its base branch until a newer answer comes, and `UNKNOWN` is no answer.
 An ordinary push to the base does not end it, since a base that gets a push every few seconds would leave no answer standing.

@@ -173,13 +173,32 @@ type windowPassCost struct {
 	requests                                       githubapp.RequestCounter
 	unread                                         map[PullRequestKey]map[string]string
 
-	queryShare            time.Duration
+	pace                  *windowQueryPace
 	queryBudget           *windowQueryBudget
 	readinessRules        map[windowReadinessRuleKey]windowReadinessRuleResult
 	readinessReviewFences map[string]map[int]windowReadinessReviewFences
 	readinessSubjects     int
 	readinessRuleReads    int
 	readinessRuleTime     time.Duration
+}
+
+type windowQueryPace struct {
+	share time.Duration
+	next  time.Time
+}
+
+func (p *windowQueryPace) left(now time.Time) time.Duration {
+	if p == nil {
+		return 0
+	}
+	return max(0, p.next.Sub(now))
+}
+
+func (r *WindowReconcile) waitForPace(ctx context.Context, pace *windowQueryPace) error {
+	if wait := pace.left(r.clock.Now()); wait > 0 {
+		return r.clock.Sleep(ctx, wait)
+	}
+	return nil
 }
 
 func (c *windowPassCost) leftUnread(repo string, number int, cause string, facts ...string) {
@@ -872,15 +891,18 @@ func (r *WindowReconcile) send(ctx context.Context, repo windowRepo, query strin
 	}
 	var started time.Time
 	body, status, header, err := askGitHubGraphQLPage(ctx, r.clock, again, func(asked context.Context) ([]byte, int, http.Header, githubapp.GraphQLTimes, error) {
-		at, err := r.windowClock(asked)
-		if err != nil {
-			started = time.Time{}
-			return nil, 0, nil, githubapp.GraphQLTimes{}, err
-		}
-		started = at
+		started = time.Time{}
 		if cost.queryBudget != nil && cost.queryBudget.left <= 0 {
 			return nil, 0, nil, githubapp.GraphQLTimes{}, errWindowQueryBudget
 		}
+		if err := r.waitForPace(asked, cost.pace); err != nil {
+			return nil, 0, nil, githubapp.GraphQLTimes{}, fmt.Errorf("pacing before POST /graphql: %w", err)
+		}
+		at, err := r.windowClock(asked)
+		if err != nil {
+			return nil, 0, nil, githubapp.GraphQLTimes{}, err
+		}
+		started = at
 		body, status, header, times, err := r.askGraphQL(asked, token, query, vars, cost.lane, dest)
 		if times.Sent {
 			cost.queries++
@@ -896,12 +918,10 @@ func (r *WindowReconcile) send(ctx context.Context, repo windowRepo, query strin
 		if err != nil {
 			err = fmt.Errorf("POST /graphql: %w", err)
 		}
-		if err == nil && cost.queryShare > 0 {
-			wait := githubapp.GraphQLWait(times.GitHub, cost.queryShare)
+		if err == nil && cost.pace != nil {
+			wait := githubapp.GraphQLWait(times.GitHub, cost.pace.share)
 			cost.wait += wait
-			if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
-				err = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
-			}
+			cost.pace.next = r.clock.Now().Add(wait)
 		}
 		return body, status, header, times, err
 	})
