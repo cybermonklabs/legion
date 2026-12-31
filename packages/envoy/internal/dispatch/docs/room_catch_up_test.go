@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 type catchUpNotes struct {
@@ -292,6 +293,57 @@ func liveMarkdownOf(t *testing.T, service *Service, artifactID string) string {
 		t.Fatalf("render the room: %v", err)
 	}
 	return markdown
+}
+
+func TestACatchUpWhoseCallerEndsAfterItsReadLeavesTheRoomOpenForItsReaders(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name    string
+		catchUp func(ctx context.Context, pair processPair) error
+		want    error
+	}{
+		{name: "the process stops", catchUp: func(ctx context.Context, pair processPair) error {
+			_, err := pair.taskA.catchUpRoom(ctx, pair.database.Pool, pair.artifactID, pair.taskA.srv.GetDoc(pair.artifactID))
+			return err
+		}},
+		{name: "a close of the issue gives up", catchUp: func(ctx context.Context, pair processPair) error {
+			return pair.taskA.SettleIssueDocuments(poolguard.WithTransactionTracking(ctx), "DOC-1")
+		}, want: context.Canceled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newProcessPair(t)
+			alice := pair.openReader(t, pair.serverA, "alice")
+			requireRoomStillWrites(t, pair.taskA, pair.artifactID, 2)
+			pair.leaveTaskABehind(t, 1, model.Actor{Kind: "user", ID: "bob-on-task-b"}, "Bob's paragraph.\n")
+			ctx, end := context.WithCancel(context.Background())
+			testcleanup.Add(t, end)
+			var read atomic.Bool
+			pair.taskA.catchUps.afterRead = func(string) {
+				read.Store(true)
+				end()
+			}
+
+			if err := test.catchUp(ctx, pair); !read.Load() || !errors.Is(err, test.want) {
+				t.Fatalf("the catch-up read the store: %t, and returned %v, want a read and %v", read.Load(), err, test.want)
+			}
+			if err := pair.taskA.roomFailure(pair.artifactID); err != nil {
+				t.Fatalf("the room failed for its readers: %v", err)
+			}
+			if err := alice.AwaitText(t, peerMarkdown, storedMarkdown(t, pair.database, pair.artifactID)); err != nil {
+				t.Fatalf("the browser on task A never saw the update that its room applied: %v", err)
+			}
+			if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || !owed {
+				t.Fatalf("the document owes a settlement before the shutdown: %t, %v, want true, or nothing below is tested", owed, err)
+			}
+			if err := pair.taskA.Shutdown(context.Background()); err != nil {
+				t.Fatalf("shut task A down: %v", err)
+			}
+			if owed, err := settlementPending(context.Background(), pair.database.Pool, pair.artifactID); err != nil || owed {
+				t.Fatalf("the document owes a settlement after the shutdown: %t, %v, want none", owed, err)
+			}
+		})
+	}
 }
 
 // If this test fails because it is brittle, delete it.

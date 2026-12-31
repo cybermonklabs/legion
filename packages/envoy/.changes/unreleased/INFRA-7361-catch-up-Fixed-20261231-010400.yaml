@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A document room no longer fails for its readers when the request or the process that brings it up to date ends just after the stored edits reached the room.
+  This could happen when a server process stopped, when a repeated try to close an issue ran out of time, and when the check of a published agent edit did.
+  The readers' pages were disconnected, and in a stopping process the document's settlement waited for the next process.
+time: 2026-12-31T01:04:00Z
+custom:
+  Issue: INFRA-7361
