@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/fanout/route/body.go
 +++ b/packages/envoy/internal/fanout/route/body.go
-@@ -164,7 +164,6 @@
+@@ -170,7 +170,6 @@
  	if _, held := fields["github_body"]; !held {
  		return text, nil
  	}

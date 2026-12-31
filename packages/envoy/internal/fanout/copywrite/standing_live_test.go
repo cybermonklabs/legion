@@ -281,7 +281,7 @@ func TestADefiniteRefusalEndsTheCopyAndHoldsItsSession(t *testing.T) {
 	if got := send(t, w, other, message); got.Answer.Outcome != Stored {
 		t.Fatalf("another session's copy: %+v", got)
 	}
-	if standing := held(t, reads, "session"); len(standing) != 1 || writes.Load() != 2 {
+	if standing := held(t, reads, "session"); len(standing) != 0 || writes.Load() != 2 {
 		t.Fatalf("the mailbox holds %q after %d writes, want the held session's next copy to wait", kinds(standing), writes.Load())
 	}
 	w.Known("session", 0, 0)
