@@ -4,7 +4,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"sort"
@@ -558,36 +557,9 @@ func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []blockwire.Bl
 	parts := make([]string, 0, len(values)+1)
 	parts = append(parts, TypedBlockIDAttribute(id))
 	for _, value := range values {
-		parts = append(parts, formatDirectiveAttribute(value.Name, value.Value))
+		parts = append(parts, TypedBlockAttribute(value.Name, value.Value))
 	}
 	return strings.Join(parts, " "), values, nil
-}
-
-func RenderTypedDirectiveAttributes(blockType string, attrs BlockValues) string {
-	parts := make([]string, 0, len(attrs))
-	if id, _ := attrs[BlockIDAttr].(string); id != "" {
-		parts = append(parts, TypedBlockIDAttribute(id))
-	}
-	typ, _ := typedBlock(blockType)
-	for _, attribute := range typ.Attributes {
-		if value, ok := attrs[attribute.Name].(string); ok {
-			parts = append(parts, formatDirectiveAttribute(attribute.Name, value))
-		}
-	}
-	if len(parts) != len(attrs) {
-		for _, name := range slices.Sorted(maps.Keys(attrs)) {
-			if name != BlockIDAttr && !typ.Attributes.Has(name) {
-				if value, ok := attrs[name].(string); ok {
-					parts = append(parts, formatDirectiveAttribute(name, value))
-				}
-			}
-		}
-	}
-	return strings.Join(parts, " ")
-}
-
-func formatDirectiveAttribute(name, value string) string {
-	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
 func encodeTypedAttribute(blockType, name string, definition BlockAttributeSchema, value any) (string, error) {
