@@ -91,7 +91,10 @@ func TestEachReadOfAStreamNamesItselfInItsAPIErrorLine(t *testing.T) {
 		t.Fatalf("give the stream interest retention: %v", err)
 	}
 	const absent = 4242
-	kv := heldBucket(t, client, "api_error_line")
+	kv, err := EnsureKeyValue(ctx, client.Conn, client.JS(), &nats.KeyValueConfig{Bucket: "api_error_line", Storage: nats.MemoryStorage})
+	if err != nil {
+		t.Fatalf("open the bucket: %v", err)
+	}
 	expiryStream := func() error {
 		_, err := client.ExpiryStream(ctx)
 		return err
