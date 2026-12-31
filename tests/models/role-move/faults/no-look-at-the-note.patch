@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-move/role_move.qnt b/tests/models/role-move/role_move.qnt
+--- a/tests/models/role-move/role_move.qnt
++++ b/tests/models/role-move/role_move.qnt
+@@ -489,7 +489,7 @@
+     val there = other(p.leaves)
+     if (p.at == "cut off the mail there") cutOffMail(p, there, p.number, "cut off the roles there")
+     else if (p.at == "cut off the roles there") cutOffRoles(p, there, p.number, "look")
+-    else if (p.at == "look") all { not(now.lost) or now.note.number == p.number, goes(p, if (there == SERVICE) "empty" else "copy ahead", now, acts) }
++    else if (p.at == "look") all { true, goes(p, if (there == SERVICE) "empty" else "copy ahead", now, acts) }
+     else if (p.at == "empty") empty(p, there, p.number, "copy ahead")
+     else if (p.at == "empty here") empty(p, p.leaves, p.number + 2, "done")
+     else if (p.at == "done") become(now, acts, movers.exclude(Set(p)))
