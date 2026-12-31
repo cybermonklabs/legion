@@ -1035,8 +1035,8 @@ mod tests {
     use super::*;
     use crate::world::Stamp;
     use std::cell::RefCell;
-    use std::fs;
-    use std::os::unix::fs::symlink;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::Path;
     use std::time::Duration;
 
@@ -1176,17 +1176,23 @@ mod tests {
             |path: &'static str, text: &'static str| move |root: &Path| fs::write(root.join(path), text).unwrap();
         let turn = |to: &'static str| {
             move |root: &Path| {
-                fs::remove_file(root.join("link")).unwrap();
+                let _ = fs::remove_file(root.join("link"));
                 symlink(to, root.join("link")).unwrap();
             }
         };
         let remove = |root: &Path| fs::remove_file(root.join("one/new")).unwrap();
+        let unlink = |root: &Path| fs::remove_file(root.join("link")).unwrap();
+        let mode =
+            |mode| move |root: &Path| fs::set_permissions(root.join("one/in"), Permissions::from_mode(mode)).unwrap();
+        let (forbid, allow) = (mode(0o000), mode(0o644));
         let (one, two, comes, to_one, to_two) =
             (write("one/in", "1"), write("one/in", "2"), write("one/new", "2"), turn("one"), turn("two"));
         let file = |path: &str| Question::File(path.to_owned());
         let by_link = |path: &str| Question::File(path.replace("one/", "link/"));
         let tree = |_: &str| Question::Tree("one".to_owned());
         let names = |_: &str| Question::Dir("one".to_owned());
+        let leads = |_: &str| Question::Link("link".to_owned());
+        let may = |path: &str| Question::May(path.to_owned(), "read".to_owned());
         let old = Kind {
             name: "another content",
             path: "one/in",
@@ -1197,10 +1203,30 @@ mod tests {
         };
         let new = Kind { name: "a file that comes", path: "one/new", change: &comes, take_back: &remove, ..old };
         let young = Kind { name: "a young file", is_young: true, ..old };
+        let turned =
+            Kind { name: "a link that is turned", path: "link/in", change: &to_two, take_back: &to_one, ..old };
         let kinds = [
             old,
             new,
-            Kind { name: "a link that is turned", path: "link/in", change: &to_two, take_back: &to_one, ..old },
+            turned,
+            Kind { name: "a link that is turned, by where it leads", on: [leads, leads], ..turned },
+            Kind { name: "a link that is turned, by where it leads and a file behind it", on: [leads, file], ..turned },
+            Kind { name: "a link that is turned, by a file behind it and where it leads", on: [file, leads], ..turned },
+            Kind { name: "a link that goes, by where it leads", on: [leads, leads], change: &unlink, ..turned },
+            Kind {
+                name: "a link that goes, by a file behind it and where it leads",
+                on: [file, leads],
+                change: &unlink,
+                ..turned
+            },
+            Kind { name: "a right that goes", on: [may, may], change: &forbid, take_back: &allow, ..old },
+            Kind {
+                name: "a right that goes, a file and the right to read it",
+                on: [file, may],
+                change: &forbid,
+                take_back: &allow,
+                ..old
+            },
             Kind { name: "another content, a tree and a file in it", on: [tree, file], ..old },
             Kind { name: "another content, a file and the tree around it", on: [file, tree], ..old },
             Kind { name: "another content, a file and a link to it", on: [file, by_link], ..old },
