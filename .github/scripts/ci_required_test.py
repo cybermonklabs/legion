@@ -17,7 +17,6 @@ import yaml
 SCRIPT = Path(__file__).absolute().with_name('ci-required.py')
 WORKFLOWS = SCRIPT.parents[1] / 'workflows'
 REPO = SCRIPT.parents[2]
-# The selection step runs this script of the tested checkout.
 SELECT_STEP_SCRIPT = '.github/scripts/ci-steps/select-affected-targets.sh'
 
 
@@ -148,7 +147,8 @@ class RequiredFixture(unittest.TestCase):
         self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull,
                         BAZEL=str(self.root / 'bazel'))
         for name in ('GITHUB_WORKSPACE', 'GITHUB_ACTIONS', 'LEGION_TARGET_BAZEL', 'LEGION_VET_STATUS_FD',
-                     'LEGION_CI_BAZELRC'):
+                     'LEGION_CI_BAZELRC', 'LEGION_BUILD_SERVICE', 'BUILD_SERVICE',
+                     'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'):
             self.env.pop(name, None)
         self.git('init', '-q')
         self.git('config', 'user.email', 'test@example.com')
@@ -157,10 +157,12 @@ class RequiredFixture(unittest.TestCase):
 set -eu
 if [ "$1" = --client_debug ]; then
     fixture=$(git rev-parse --git-common-dir)
+    config=ci
     for argument; do
         case "$argument" in
             --bazelrc=*) printf '[INFO] Parsing the RcFile %s\n' "${argument#*=}" >&2 ;;
             --build_event_json_file=*) events=${argument#*=} ;;
+            --config=remote) config=remote ;;
         esac
     done
     if [ -f "$fixture/ci-rc-paths" ]; then
@@ -169,11 +171,44 @@ if [ "$1" = --client_debug ]; then
         done < "$fixture/ci-rc-paths"
     fi
     options='[]'
-    if [ -f "$fixture/ci-canonical-options" ]; then options=$(cat "$fixture/ci-canonical-options"); fi
+    if [ -f "$fixture/$config-canonical-options" ]; then options=$(cat "$fixture/$config-canonical-options"); fi
     printf '{"structuredCommandLine":{"commandLineLabel":"canonical","sections":[{"optionList":{"option":%s}}]}}\n' "$options" > "$events"
     printf '{"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}}}\n' >> "$events"
     printf '  code: TEST_WITH_NOANALYZE\n' >&2
     exit 1
+fi
+if [ "$1" = build ]; then
+    for argument; do
+        case "$argument" in
+            --target_pattern_file=*) cat "${argument#*=}" > validated-patterns ;;
+        esac
+    done
+    if [ -f broken-requested-package ] ||
+       { [ -f broken-load ] && grep -Fxq '//pkg:*' validated-patterns; }; then
+        printf '%s\n' 'intentional requested failure' >&2
+        exit 1
+    fi
+    exit 0
+fi
+status=${STATUS:-0}
+if [ -f broken-sibling ]; then
+    case "$*" in
+        *'//fixtures/...:*'*--keep_going*|*--keep_going*'//fixtures/...:*'*) status=3 ;;
+        *'//fixtures/...:*'*) exit 7 ;;
+    esac
+fi
+if [ -f broken-load ]; then
+    case "$*" in
+        *'"//pkg:*"'*|*'//scripts:child_adoption_test'*'rdeps($graph,'*)
+            cat broken-load >&2
+            case "$*" in *--keep_going*) status=3 ;; *) exit 7 ;; esac
+            ;;
+    esac
+fi
+if [ -f broken-requested-package ]; then
+    case "$*" in
+        *--client_cwd=*) printf '%s\n' 'intentional requested failure' >&2; exit 7 ;;
+    esac
 fi
 case "$*" in
     *'rdeps($graph,'*) output=proof-query ;;
@@ -181,17 +216,29 @@ case "$*" in
     *) output=query ;;
 esac
 printf "%s\n" "$@" > "$output"
+emit() {
+    rows=$(cat "$1")
+    if [ -n "$rows" ]; then printf '%s\n' "$rows"; fi
+}
 case "$*" in
     *'attr(size,'*|*'attr("size",'*)
         case "$*" in
             *'set(//scripts:*)'*|*'set("//scripts:*")'*)
                 if [ -f .git/proof-targets ]; then
-                    cat .git/proof-targets
+                    emit .git/proof-targets
                     exit "${STATUS:-0}"
                 fi
                 ;;
         esac
-        cat results
+        case "$*" in
+            *--client_cwd=*)
+                if [ -f quoted-results ]; then emit quoted-results; else emit results; fi
+                ;;
+            *)
+                emit results
+                case "$*" in *'//fixtures/...:*'*) if [ -f quoted-results ]; then emit quoted-results; fi ;; esac
+                ;;
+        esac
         case "$*" in
             *'//bazel/go:check_go_'*)
                 pattern=${*#*'attr(size, "'}
@@ -199,9 +246,8 @@ case "$*" in
                 pattern=${pattern%%'"'*}
                 if [ -n "${WORKSPACE_GUARD_SIZE:-}" ] && printf '%s\n' "$WORKSPACE_GUARD_SIZE" | grep -Eq "$pattern"; then
                     for guard in check_go_mod_tidy check_go_modules_listed check_go_work_sum; do
-                        case "$*" in *"//bazel/go:$guard"*) printf '\n{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}' "$guard" ;; esac
+                        case "$*" in *"//bazel/go:$guard"*) printf '{"type":"RULE","rule":{"name":"//bazel/go:%s","ruleClass":"sh_test"}}\n' "$guard" ;; esac
                     done
-                    echo
                 fi
                 ;;
         esac
@@ -213,22 +259,19 @@ case "$*" in
                 fi
                 case "$*" in
                     *'attr(size, "^small$"'*|*'attr("size", "^small$"'*)
-                        if [ -f gazelle ]; then printf '\n%s\n' "$(cat gazelle)"; fi
+                        if [ -f gazelle ]; then emit gazelle; fi
                         ;;
                 esac
-                ;;
-            *'kind("^workspace_gazelle_test rule$", //:*)'*'attr(size, "^small$"'*)
-                if [ -f legacy-gazelle ]; then printf '\n%s\n' "$(cat legacy-gazelle)"; fi
                 ;;
         esac
         case "$*" in
             *'//scripts:*'*)
-                if [ -f script_tests ]; then printf '\n%s\n' "$(cat script_tests)"; fi
+                if [ -f script_tests ]; then emit script_tests; fi
                 ;;
         esac
         case "$*" in
             *'//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'*)
-                printf '\n%s\n' '{"type":"RULE","rule":{"name":"//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test","ruleClass":"sh_test"}}'
+                if [ -f notes ]; then emit notes; fi
                 ;;
         esac
         ;;
@@ -244,6 +287,7 @@ case "$*" in
         fi
         ;;
     *'loadfiles(deps(//scripts:child_adoption_test))'*|*'loadfiles(deps(set("//scripts:child_adoption_test")))'*)
+        if [ -f proof-loads ]; then cat proof-loads; fi
         if [ -f .git/proof-loads ]; then cat .git/proof-loads; fi
         ;;
     *'loadfiles(deps(//scripts:'*|*'loadfiles(deps(set("//scripts:'*)
@@ -252,7 +296,7 @@ case "$*" in
         ;;
     *) exit 2 ;;
 esac
-exit "${STATUS:-0}"
+exit "$status"
 ''')
         (self.root / 'bazel').chmod(0o755)
         selector = SCRIPT.read_text().replace(
@@ -264,6 +308,9 @@ exit "${STATUS:-0}"
                      'packages/daemon/sub/BUILD.bazel', 'packages/envoy/sub/BUILD.bazel',
                      'packages/envoy/infra/sub/BUILD.bazel', 'pkg/old', 'pkg/nested/removed'):
             self.write(path)
+        self.results('sh_test rule //:gazelle_test', path='gazelle')
+        notes = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        self.results(f'sh_test rule {notes}', path='notes')
         self.base = self.commit()
 
     def write(self, path, data=''):
@@ -403,13 +450,16 @@ class RequiredTest(RequiredFixture):
             'scripts/e2e/lib/go-tests-passed.sh',
             'packages/daemon/internal/runtime/sandbox/testdata/golden/pod-with-dispatch-broker.json',
             'packages/envoy/internal/cipher/ciphertest/rig.go',
+            'packages/envoy/dispatchbody/body.go',
+            'packages/envoy/dispatchwire/github/installation.go',
             'packages/envoy/dispatchwire/report/report.go',
             'packages/envoy/internal/contracts/generated.go',
             'packages/daemon/internal/dispatch/BUILD.bazel',
             'packages/daemon/internal/dispatch/blockref/blockref.go',
             'packages/daemon/internal/daemon/daemon_credentials.go',
         )
-        for path in paths:
+        others = ('packages/dispatch/src/main.tsx', 'packages/pi-legion/src/tools.ts')
+        for path in (*paths, *others):
             self.write(str(Path(path).parent / 'BUILD.bazel'))
             self.write(path)
         base = self.commit()
@@ -419,6 +469,36 @@ class RequiredTest(RequiredFixture):
                     self.write(path, 'changed')
                     head = self.commit()
                     self.assertIn('dispatch_broker_role_test', inputs(base, head)[-1])
+                    base = head
+            for path in others:
+                with self.subTest(path=path):
+                    self.write(path, 'changed')
+                    head = self.commit()
+                    self.assertNotIn('dispatch_broker_role_test', inputs(base, head)[-1])
+                    base = head
+
+    def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
+        inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
+        cases = (
+            ('packages/daemon/internal/daemon/child_adoption_live_test.go', True),
+            ('packages/daemon/internal/daemon/test_parts.bzl', True),
+            ('packages/daemon/internal/daemon/BUILD.bazel', True),
+            ('packages/daemon/internal/runtime/tmux/shared_review_live_test.go', True),
+            ('packages/envoy/cmd/dispatch/issue-create.sh', True),
+            ('scripts/e2e/lib/proofs.bzl', True),
+            ('scripts/e2e/lib/unrelated.sh', False),
+            ('packages/daemon/internal/daemon/daemon.go', False),
+        )
+        for path, _ in cases:
+            self.write(str(Path(path).parent / 'BUILD.bazel'))
+            self.write(path)
+        base = self.commit()
+        with contextlib.chdir(self.root):
+            for path, selects in cases:
+                with self.subTest(path=path):
+                    self.write(path, 'changed')
+                    head = self.commit()
+                    self.assertEqual(selects, 'proof_selection_test' in inputs(base, head)[-1])
                     base = head
 
     def test_broker_launcher_and_runfiles_declarations_select_their_checks(self):
@@ -501,7 +581,7 @@ class RequiredTest(RequiredFixture):
             with self.subTest(head=head):
                 self.git('checkout', '-q', '--detach', head)
                 self.results(rows, path=workspace / 'results')
-                self.assertEqual(vets + tests, self.select(head, rows).stdout.splitlines())
+                self.assertEqual(['//:gazelle_test', *vets, *tests], self.select(head, rows).stdout.splitlines())
         self.git('checkout', '-q', '--detach', both)
         self.assertEqual('', self.select(both, dispatch_rows + daemon_rows, mode=('larger',)).stdout)
 
@@ -741,9 +821,6 @@ sh_test rule //pkg/nested:unit
         self.assertNotIn('Omitted from required check', result.stderr)
 
     def test_package_build_file_selects_gazelle(self):
-        self.results('sh_test rule //:gazelle_test', path='gazelle')
-        self.results('workspace_gazelle_test rule //:renamed_gazelle_check', path='legacy-gazelle')
-        self.base = self.commit()
         self.write('pkg/BUILD.bazel', '# changed\n')
         head = self.commit()
         rows = 'source file //pkg:BUILD.bazel\n'
@@ -755,13 +832,10 @@ sh_test rule //pkg/nested:unit
     def test_missing_gazelle_label_fails_selection(self):
         rule = 'workspace_gazelle_test rule //:gazelle_test'
         self.results(rule, path='gazelle')
-        self.results(rule, path='legacy-gazelle')
         self.base = self.commit()
         self.write('BUILD.bazel', '# renamed the Gazelle target\n')
         self.write('missing-gazelle')
-        self.results('workspace_gazelle_test rule //:gazelle_renamed', path='legacy-gazelle')
         head = self.commit()
-        # A changed root BUILD file also selects //scripts:broker_role_inputs_test.
         rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
         self.comparison(rows)
         self.results(rows + 'workspace_gazelle_test rule //:gazelle_renamed\n', path='present')
@@ -769,8 +843,6 @@ sh_test rule //pkg/nested:unit
 
     def test_gazelle_made_manual_fails_selection(self):
         rule = 'sh_test rule //:gazelle_test'
-        self.results(rule, path='gazelle')
-        self.base = self.commit()
         self.write('pkg/BUILD.bazel', '# changed\n')
         self.write('pkg/gazelle.bzl', '# changes the test tags\n')
         self.git('add', '--', 'pkg/BUILD.bazel', 'pkg/gazelle.bzl')
@@ -783,6 +855,65 @@ sh_test rule //pkg/nested:unit
         self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
         self.assertIn('Required test is no longer small and nonmanual: //:gazelle_test',
                       self.select(head, rows, fails=True).stderr)
+
+    def test_a_gazelle_label_that_names_no_test_fails_selection(self):
+        self.write('BUILD.bazel', '# renamed the Gazelle test\n')
+        self.write('gazelle_test', 'an exported root file that takes the label\n')
+        (self.root / 'gazelle').unlink()
+        head = self.commit()
+        rows = 'source file //:BUILD.bazel\nsource file //scripts:BUILD\n'
+        self.comparison(rows)
+        renamed = 'sh_test rule //:gazelle_renamed\n'
+        self.results('source file //:BUILD.bazel\n' + renamed, path='present')
+        result = self.select(head, rows + renamed, fails=True)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
+
+    def test_an_architecture_notes_label_that_names_no_test_fails_selection(self):
+        note = '.dispatch/architecture/dispatch-events.md'
+        label = '//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test'
+        root = 'source file //:BUILD.bazel\n'
+        self.write(note)
+        self.base = self.commit()
+        self.write(note, 'changed')
+        (self.root / 'notes').unlink()
+        head = self.commit()
+        self.comparison(root)
+        result = self.select(head, root, fails=True)
+        self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
+        self.assertIn(f'Required test is not a small nonmanual test rule: {label}', result.stderr)
+
+    def test_a_gazelle_test_that_fails_on_main_is_omitted_not_stopped(self):
+        path = '.github/scripts/ci-required.py'
+        self.write(path, (self.root / path).read_text().replace(
+            'KNOWN_FAILURES = {', "KNOWN_FAILURES = {'//:gazelle_test',", 1))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        head = self.commit()
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        result = self.select(head, rows)
+        self.assertEqual('', result.stdout)
+        self.assertIn('Omitted from required check (fails on main): //:gazelle_test\n', result.stderr)
+
+    def test_a_demotion_exception_does_not_exempt_the_gazelle_test(self):
+        path = '.github/scripts/ci-required.py'
+        self.write(path, (self.root / path).read_text().replace(
+            'DEMOTION_EXCEPTIONS = ', "DEMOTION_EXCEPTIONS = {'//:gazelle_test'} | ", 1))
+        self.base = self.commit()
+        self.write('pkg/BUILD.bazel', '# changed\n')
+        self.write('pkg/gazelle.bzl', '# changes the test tags\n')
+        self.git('add', '--', 'pkg/BUILD.bazel', 'pkg/gazelle.bzl')
+        self.git('commit', '-qm', 'fixture')
+        head = self.git('rev-parse', 'HEAD')
+        rule = 'sh_test rule //:gazelle_test'
+        tags = {'//:gazelle_test': ['manual']}
+        self.results(rule, tags, path='gazelle')
+        rows = 'source file //pkg:BUILD.bazel\n'
+        self.comparison(rows)
+        self.results('source file //:BUILD.bazel\n' + rule, tags, path='present')
+        result = self.select(head, rows, fails=True)
+        self.assertIn('Approved change to required test: //:gazelle_test\n', result.stderr)
+        self.assertIn('Required test is not a small nonmanual test rule: //:gazelle_test', result.stderr)
 
     def test_a_change_gazelle_reads_beyond_build_files_selects_gazelle(self):
         self.write('gazelle', json.dumps({'type': 'RULE', 'rule': {'name': '//:gazelle_test', 'ruleClass': 'workspace_gazelle_test'}}))
@@ -830,6 +961,16 @@ sh_test rule //pkg/nested:unit
                 self.assertEqual(selected, '//:gazelle_test' in query)
                 self.assertEqual('', larger.stdout)
 
+    def test_a_change_of_source_both_plugins_bundle_selects_their_schema_checks(self):
+        related = runpy.run_path(str(SCRIPT))['related_targets']
+        checks = {f'//packages/{plugin}:bun_test_schemas_at_import' for plugin in ('pi-envoy', 'pi-legion')}
+        packages = {'packages/pi-envoy': '100644', 'packages/pi-legion': '100644'}
+        for changed, expected in (('packages/contracts', checks), ('packages/envoy-client', checks),
+                                  ('packages/pi-shared', checks), ('packages/contracts/below', checks),
+                                  ('packages/contracts-other', set()), ('packages/daemon', set())):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, related({changed}, packages, set()))
+
     def test_fence_inputs_select_only_the_model_from_its_package(self):
         root = 'packages/envoy/internal/dispatch'
         model = root + '/legion/fencemodel'
@@ -848,8 +989,9 @@ sh_test rule //{model}:unrelated
 go_test rule //{root}/store:store_test
 '''
         self.comparison(rows)
-        self.assertEqual([target, f'//{root}/store:store_test', '//packages/envoy:go_vet_darwin',
-                          '//packages/envoy:go_vet_linux'], self.select(head, rows).stdout.splitlines())
+        self.assertEqual(['//:gazelle_test', target, f'//{root}/store:store_test',
+                          '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
+                         self.select(head, rows).stdout.splitlines())
         self.assertNotIn(f'Changed package: //{model}', self.select(head, rows).stderr)
         self.assertEqual('', self.select(head, f'source file //{root}/store:BUILD.bazel\n', mode=('larger',)).stdout)
 
@@ -907,19 +1049,24 @@ service_test rule {target}
         grant = 'packages/envoy/natsgrant'
         core = 'packages/envoy/infra/core'
         gcp = 'packages/envoy/infra/gcp'
-        for package in (grant, core, gcp):
+        dead_code = 'packages/envoy/checks/dead-code'
+        order = 'packages/envoy/checks/subject-order'
+        for package in (grant, core, gcp, dead_code, order):
             self.write(package + '/BUILD.bazel')
         self.base = self.commit()
         self.write(grant + '/daemon.go')
         head = self.commit()
-        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp))
+        builds = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (grant, core, gcp, dead_code, order))
         tests = [f'//{grant}:natsgrant_test', f'//{core}:core_test', f'//{gcp}:gcp_test',
-                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4))]
+                 *(f'//{gcp}:gcp_test_shard_{part}' for part in (2, 3, 4)),
+                 f'//{dead_code}:deadcode_test', f'//{order}:subject_order_test']
         rows = builds + ''.join(f'sh_test rule {label}\n' for label in tests + [
-            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test'])
+            f'//{core}:core_natslive_test', f'//{gcp}:gcp_test_shards_test', f'//{gcp}:gcp_natslive_test',
+            f'//{dead_code}:unused_test'])
         self.comparison(rows)
         result = self.select(head, rows)
-        self.assertEqual(sorted(tests + ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']),
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        self.assertEqual(sorted(['//:gazelle_test', *tests, *vets]),
                          result.stdout.splitlines())
         self.assertNotIn('Changed package: //packages/envoy/infra/', result.stderr)
         self.assertEqual('', self.select(head, f'source file //{grant}:BUILD.bazel\n', mode=('larger',)).stdout)
@@ -927,6 +1074,39 @@ service_test rule {target}
         self.results(f'source file //{gcp}:BUILD.bazel\nsh_test rule {target}\n', path='present')
         rejected = self.select(head, rows, tags={target: ['manual']}, fails=True)
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
+
+    def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
+        server = 'packages/envoy/cmd/dispatch'
+        dead_code = 'packages/envoy/checks/dead-code'
+        order = 'packages/envoy/checks/subject-order'
+        for package in (server, dead_code, order):
+            self.write(package + '/BUILD.bazel')
+        self.base = self.commit()
+        self.write(server + '/main.go')
+        head = self.commit()
+        tests = [f'//{dead_code}:deadcode_test', f'//{dead_code}:unused_test', f'//{order}:subject_order_test']
+        added = f'//{order}:a_run_that_the_base_lacks_test'
+        rows = ''.join(f'source file //{package}:BUILD.bazel\n' for package in (server, dead_code, order))
+        rows += ''.join(f'sh_test rule {label}\n' for label in tests)
+        self.comparison(rows)
+        result = self.select(head, rows + f'sh_test rule {added}\n')
+        vets = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux']
+        self.assertEqual(sorted(['//:gazelle_test', *tests, added, *vets]), result.stdout.splitlines())
+
+    def test_the_dead_code_and_import_checks_follow_the_changed_envoy_package(self):
+        selector = runpy.run_path(str(SCRIPT))
+        definitions = {'packages/envoy/checks/dead-code': '100644'}
+        module = {'//packages/envoy/checks/dead-code:deadcode_test'}
+        server = module | {'//packages/envoy/checks/dead-code:unused_test'}
+        for changed, expected in (
+            ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
+            ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
+            ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
+            ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
+        ):
+            with self.subTest(changed=changed):
+                self.assertEqual(expected, selector['related_targets']({changed}, definitions, set()))
+                self.assertEqual(bool(expected), selector['changes_envoy_module']({changed}))
 
     def test_a_change_of_a_pin_or_the_tools_selects_the_worker_pin_test(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
@@ -959,7 +1139,8 @@ service_test rule {target}
         self.comparison(rows)
         result = self.select(head, rows)
         self.assertEqual(sorted(checks | {f'//{config}:config_test', '//packages/envoy:go_vet_darwin',
-                                          '//packages/envoy:go_vet_linux'}), result.stdout.splitlines())
+                                          '//packages/envoy:go_vet_linux', '//:gazelle_test'}),
+                         result.stdout.splitlines())
         self.assertNotIn(f'Changed package: //{site}', result.stderr)
         self.assertEqual('', self.select(head, f'source file //{config}:BUILD.bazel\n', mode=('larger',)).stdout)
         for target in sorted(checks):
@@ -1010,7 +1191,7 @@ service_test rule {target}
         survivors = site_build + f'sh_test rule //{site}:renamed_test\n'
         self.results(survivors, path='present')
         result = self.select(head, survivors)
-        self.assertEqual(f'//{site}:renamed_test\n', result.stdout)
+        self.assertEqual(f'//:gazelle_test\n//{site}:renamed_test\n', result.stdout)
         self.assertIn(f'Approved change to required test: {check}\n', result.stderr)
         self.assertNotIn('selector names', result.stderr)
 
@@ -1086,11 +1267,13 @@ service_test rule {target}
         self.write('packages/envoy/.changes/unreleased/link.yaml')
         commits.append(self.commit())
         build = 'source file //packages/envoy:BUILD.bazel\n'
-        for self.base, head in zip(commits, commits[1:]):
+        package = ['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux', '//packages/envoy:unit']
+        gazelle = (False, False, True, False, False, True, False)
+        for (self.base, head), selected in zip(zip(commits, commits[1:]), gazelle, strict=True):
             with self.subTest(path=self.git('diff', '--name-only', self.base, head)):
                 self.git('checkout', '-q', '--detach', head)
                 workspace = self.comparison(build)
-                self.assertEqual(['//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux', '//packages/envoy:unit'],
+                self.assertEqual(['//:gazelle_test'] * selected + package,
                                  self.select(head, build + 'sh_test rule //packages/envoy:unit\n').stdout.splitlines())
                 self.git('worktree', 'remove', '--force', str(workspace))
 
@@ -1174,12 +1357,17 @@ class GazelleInputsTest(unittest.TestCase):
 
 
 class NativeVetTest(RequiredFixture):
+    def setUp(self):
+        super().setUp()
+        self.write('go.work', 'go 1.30.1\n')
+        self.base = self.commit()
+
     def test_native_vets_run_once_per_module_alongside_aggregate_vets(self):
         modules = {
-            'tools': 'go1.27.3',
-            'scripts/nats-census': 'go1.27.3',
-            'scripts/red-at-base': 'go1.27.3',
-            'packages/envoy/alerts/check': 'go1.27.3',
+            'tools': 'go1.30.1',
+            'scripts/nats-census': 'go1.30.1',
+            'scripts/red-at-base': 'go1.30.1',
+            'packages/envoy/alerts/check': 'go1.30.1',
             'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
         }
         for module in modules:
@@ -1197,7 +1385,8 @@ class NativeVetTest(RequiredFixture):
         self.comparison(rows)
         log = self.stub_go()
         result = self.select(head, rows, mode=('required',))
-        self.assertEqual(['//:unit', '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
+        self.assertEqual(['//:gazelle_test', '//:unit',
+                          '//packages/daemon:go_vet_darwin', '//packages/daemon:go_vet_e2e',
                           '//packages/envoy/infra:go_vet_darwin', '//packages/envoy/infra:go_vet_live',
                           '//packages/envoy:go_vet_darwin', '//packages/envoy:go_vet_linux'],
                          result.stdout.splitlines())
@@ -1207,10 +1396,46 @@ class NativeVetTest(RequiredFixture):
         self.env['GO_FAIL'] = 'vet'
         self.assertIn('go vet failed', self.select(head, rows, fails=True).stderr)
 
+    def test_a_changed_workspace_go_vets_each_module_that_uses_it(self):
+        for module in ('tools', 'scripts/nats-census', 'packages/envoy/infra/frontdoor-tailscale/servetest'):
+            self.write(f'{module}/go.mod')
+        self.base = self.commit()
+        rows = 'source file //:BUILD.bazel\n'
+        self.comparison(rows)
+        self.env['WORKSPACE_GUARD_SIZE'] = 'small'
+        log = self.stub_go()
+        workspace = self.root / 'go.work'
+
+        def tested():
+            self.git('add', 'go.work')
+            self.git('commit', '-qm', 'fixture')
+            log.write_text('')
+            return self.git('rev-parse', 'HEAD')
+
+        for text, version in (('go 1.30.2\n', 'go1.30.2'), ('go 1.30.1\n\ntoolchain go1.30.3\n', 'go1.30.3')):
+            with self.subTest(text=text):
+                workspace.write_text(text)
+                self.select(tested(), rows)
+                self.assertEqual([f'{self.root}/{module} off off {version} {action} -mod=readonly ./...'
+                                  for module in ('scripts/nats-census', 'tools') for action in ('list', 'vet')],
+                                 log.read_text().splitlines())
+        for text in ('go 1.30\n', 'go 1.30rc1\n', 'go 1.30.2 local\n', 'toolchain golocal\ngo 1.30.2\n', 'use ./tools\n'):
+            with self.subTest(text=text):
+                workspace.write_text(text)
+                self.assertIn('go.work must name the Go', self.select(tested(), rows, fails=True).stderr)
+                self.assertEqual('', log.read_text())
+        workspace.unlink()
+        workspace.symlink_to('tools/go.mod')
+        self.assertIn('regular tracked go.work', self.select(tested(), rows, fails=True).stderr)
+        workspace.unlink()
+        self.assertIn('regular tracked go.work', self.select(tested(), rows, fails=True).stderr)
+        self.assertEqual('', log.read_text())
+
     def test_native_vet_required_even_with_zero_labels(self):
         self.write('scripts/red-at-base/go.mod')
+        self.write('scripts/red-at-base/verdict/expected.txt')
         self.base = self.commit()
-        self.write('scripts/red-at-base/verdict/main.go')
+        self.write('scripts/red-at-base/verdict/expected.txt', 'changed')
         head = self.commit()
         rows = 'source file //scripts:BUILD\n'
         self.comparison(rows)
@@ -1270,7 +1495,7 @@ class NativeVetTest(RequiredFixture):
         rows = 'source file //:BUILD.bazel\n'
         self.comparison(rows)
         log = self.stub_go()
-        self.assertEqual('', self.select(head, rows).stdout)
+        self.assertEqual('//:gazelle_test\n', self.select(head, rows).stdout)
         self.assertFalse(log.exists())
 
     def test_removing_a_whole_native_module_runs_no_go(self):
@@ -1357,9 +1582,9 @@ class NativeVetTest(RequiredFixture):
 
 class WorkspaceInputsTest(RequiredFixture):
     def test_workspace_inputs_select_only_the_small_guards_outside_changed_packages(self):
-        # go.work comes last: once it is deleted, a root go.mod selects the guard of the one module.
         inputs = ('go.work.sum', 'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum',
                   'packages/daemon/docker/worker.Dockerfile', 'go.work')
+        gazelle_reads = {'go.mod', 'go.sum', 'other/nested/go.mod', 'other/go.sum', 'go.work'}
         self.write('go.work')
         self.base = self.commit()
         guards = ['//bazel/go:check_go_modules_listed', '//bazel/go:check_go_work_sum']
@@ -1384,7 +1609,8 @@ class WorkspaceInputsTest(RequiredFixture):
                     for mode, size in (('required', '^small$'), ('larger', '^(medium|large|enormous)$')):
                         selected = related and mode == 'required'
                         result = self.select(head, rows, mode=(mode,))
-                        expected = [*guards] if selected else []
+                        expected = ['//:gazelle_test'] if path in gazelle_reads and mode == 'required' else []
+                        expected += guards if selected else []
                         if path == 'go.work' and mode == 'larger':
                             expected += proofs
                         if path == 'packages/daemon/docker/worker.Dockerfile' and mode == 'required':
@@ -1413,7 +1639,7 @@ class RootModuleTest(RequiredFixture):
         for module in self.MODULES:
             self.write(f'{module}/go.mod')
             self.write(f'{module}/main.go')
-        self.write('go.work')
+        self.write('go.work', 'go 1.30.1\n')
         for path in ('docs/testdata/one.go', 'scripts/e2e/lib/auth.go',
                      'packages/envoy-client/test/fixtures/ci-report/case.go',
                      'packages/pi-legion/scripts/skill-scenarios/one/main.go'):
@@ -1424,7 +1650,7 @@ class RootModuleTest(RequiredFixture):
     def fold(self):
         for path in ('go.work', *(f'{module}/go.mod' for module in self.MODULES)):
             (self.root / path).unlink()
-        self.write('go.mod')
+        self.write('go.mod', 'module example\n\ngo 1.30.2\n')
         self.write('go.sum')
 
     def folded(self):
@@ -1442,23 +1668,26 @@ class RootModuleTest(RequiredFixture):
 
     def test_the_pull_request_that_folds_the_modules_vets_each_tree(self):
         self.fold()
-        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
+        self.assertEqual((['//:gazelle_test', '//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
                          self.selected(self.commit(), self.ROWS + self.SCRIPTS))
+        self.assertEqual({'go1.30.2'}, {line.split(' ')[3] for line in (self.root / 'go.log').read_text().splitlines()})
 
     def test_a_dependency_change_vets_every_tree_of_the_root_module(self):
         self.folded()
         self.write('go.sum', 'raised')
-        self.assertEqual((['//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
+        self.assertEqual((['//:gazelle_test', '//bazel/go:check_go_mod_tidy', *self.VETS], self.NATIVE),
                          self.selected(self.commit(), self.ROWS))
 
     def test_a_change_vets_only_its_own_tree_of_the_root_module(self):
         self.folded()
         comparison = self.comparison(self.ROWS)
         log = self.stub_go()
-        for path, labels, calls in (('tools/main.go', [], ['tools', 'tools']),
-                                    ('packages/envoy/main.go', self.VETS[4:], []),
-                                    ('scripts/nats-census/main.go', [], ['scripts/nats-census', 'scripts/nats-census']),
-                                    ('scripts/e2e/lib/auth.go', [], []),
+        gazelle = '//:gazelle_test'
+        for path, labels, calls in (('tools/main.go', [gazelle], ['tools', 'tools']),
+                                    ('packages/envoy/main.go', [gazelle, *self.VETS[4:]], []),
+                                    ('scripts/nats-census/main.go', [gazelle],
+                                     ['scripts/nats-census', 'scripts/nats-census']),
+                                    ('scripts/e2e/lib/auth.go', [gazelle], []),
                                     ('docs/folder.go/README.md', [], [])):
             with self.subTest(path=path):
                 self.base = self.git('rev-parse', 'HEAD')
@@ -1687,8 +1916,28 @@ sh_test rule //scripts:stage1_skeleton_test
         head = self.commit(path)
         result = self.select(head, rows)
         self.assertEqual([f'//{package}:local_test'], result.stdout.splitlines())
-        self.assertIn(r'''filter("^//fixtures/odd\x22'name:", "//fixtures/...:*")''',
-                      (self.root / 'query').read_text())
+        query = (self.root / 'query').read_text()
+        self.assertIn(f'--client_cwd={self.root.resolve() / package}\n', query)
+        self.assertIn('set(":*")', query)
+        self.assertNotIn('/...:*', query)
+
+    def test_queries_a_quoted_package_beside_a_broken_sibling(self):
+        package = '''fixtures/odd"'name'''
+        self.write(f'{package}/BUILD.bazel')
+        self.write('fixtures/unrelated/BUILD.bazel', 'fail("unrelated")\n')
+        self.base = self.commit()
+        self.write('broken-sibling')
+        path = f'{package}/fixture.txt'
+        self.write(path)
+        head = self.commit(path)
+        rows = f'source file //{package}:BUILD.bazel\nsh_test rule //{package}:local_test\n'
+        result = self.select(head, rows, mode=('larger',))
+        self.assertEqual([f'//{package}:local_test'], result.stdout.splitlines())
+        self.assertIn(f'--client_cwd={self.root.resolve() / package}\n', (self.root / 'query').read_text())
+        self.write('broken-requested-package')
+        result = self.select(head, rows, mode=('larger',), fails=True)
+        self.assertIn('intentional requested failure', result.stderr)
+        self.assertEqual('', result.stdout)
 
     def test_larger_selects_both_proofs_for_the_module_lockfile(self):
         self.write('MODULE.bazel.lock', '{"lockFileVersion": 24}\n')
@@ -1732,6 +1981,26 @@ sh_test rule //scripts:stage1_skeleton_test
         (self.root / leaf).unlink()
         self.assert_larger_keeps_both_proofs(self.commit(leaf), 'source file //pkg:BUILD.bazel')
 
+    def test_larger_follows_each_symlink_in_a_loaded_rc_path(self):
+        self.write('.bazelrc', 'import %workspace%/pkg/entry.rc\n')
+        self.write('pkg/first.rc', 'build --action_env=FROM_RC=first\n')
+        self.write('pkg/second.rc', 'build --action_env=FROM_RC=second\n')
+        (self.root / 'pkg/entry.rc').symlink_to('middle.rc')
+        middle = self.root / 'pkg/middle.rc'
+        middle.symlink_to('first.rc')
+        self.base = self.commit()
+        self.write('.git/ci-rc-paths', 'pkg/entry.rc\n')
+        proofs = ('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n'
+                  'sh_test rule //scripts:composed_workflows_test\n')
+        self.results(proofs, path='.git/proof-targets')
+        self.write('pkg/second.rc', '# The file is present but Bazel has not loaded it.\n')
+        self.assertEqual('', self.select(self.commit('pkg/second.rc'), 'source file //pkg:BUILD.bazel',
+                                         mode=('larger',)).stdout)
+        self.git('reset', '--hard', self.base)
+        middle.unlink()
+        middle.symlink_to('second.rc')
+        self.assert_larger_keeps_both_proofs(self.commit('pkg/middle.rc'), 'source file //pkg:BUILD.bazel')
+
     def launcher_fixture(self, *, separate_option):
         launcher, other = '//pkg:ci_runner', '//pkg:other_runner'
         override = f'--run_under={other}'
@@ -1751,8 +2020,30 @@ sh_test rule //scripts:stage1_skeleton_test
 
     def test_larger_uses_bazels_effective_launcher_after_option_value_parsing(self):
         self.launcher_fixture(separate_option=False)
+        self.write('pkg/other.sh', '# edited\n')
+        rows = 'source file //pkg:BUILD.bazel'
+        self.assertEqual('', self.select(self.commit('pkg/other.sh'), rows, mode=('larger',)).stdout)
+        self.git('reset', '--hard', self.base)
         self.write('pkg/launcher.sh', '# edited\n')
-        self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), 'source file //pkg:BUILD.bazel')
+        self.assert_larger_keeps_both_proofs(self.commit('pkg/launcher.sh'), rows)
+        query = (self.root / 'proof-query').read_text()
+        self.assertIn('set("//pkg:ci_runner")', query)
+        self.assertIn('--config=ci\n', query)
+
+    def test_larger_uses_the_active_remote_test_launcher(self):
+        self.launcher_fixture(separate_option=True)
+        with (self.root / '.bazelrc').open('a') as rc:
+            rc.write('test:remote --run_under=//pkg:ci_runner\n')
+        self.base = self.commit('.bazelrc')
+        self.write('.git/remote-canonical-options', '[{"optionName":"run_under","optionValue":"//pkg:ci_runner"}]')
+        self.write('pkg/launcher.sh', '# edited\n')
+        head = self.commit('pkg/launcher.sh')
+        rows = 'source file //pkg:BUILD.bazel'
+        self.env['LEGION_BUILD_SERVICE'] = 'true'
+        self.assertEqual('', self.select(head, rows, mode=('larger',)).stdout)
+        self.env['ACTIONS_ID_TOKEN_REQUEST_URL'] = 'https://oidc.example.test'
+        self.assert_larger_keeps_both_proofs(head, rows)
+        self.assertIn('set("//pkg:ci_runner")', (self.root / 'proof-query').read_text())
 
     def test_ordinary_uses_bazels_effective_launcher_after_option_value_parsing(self):
         initial = self.base
@@ -1791,10 +2082,13 @@ esac
         preferred, ignored = 'scripts/BUILD.bazel', 'scripts/BUILD'
         rows = ('source file //scripts:BUILD.bazel\nsh_test rule //scripts:child_adoption_test\n'
                 'sh_test rule //scripts:composed_workflows_test\n')
-        self.write(preferred)
-        self.base = self.commit(preferred)
+        definitions = ('sh_test(name="child_adoption_test", srcs=["test.sh"], size="medium")\n'
+                       'sh_test(name="composed_workflows_test", srcs=["test.sh"], size="medium")\n')
+        self.write(preferred, definitions)
+        self.write('scripts/test.sh', '#!/bin/sh\n')
+        self.base = self.commit(preferred, 'scripts/test.sh')
         self.write('.git/proof-results')
-        self.write(ignored, 'ignored')
+        self.write(ignored, definitions)
         ignored_rows = rows + 'sh_test rule //scripts:stage1_skeleton_test\n'
         self.assertEqual('', self.select(self.commit(ignored), ignored_rows, mode=('larger',)).stdout)
         query = self.root / 'proof-query'
@@ -1809,7 +2103,7 @@ esac
     def test_larger_queries_a_declared_shadowed_build_as_source(self):
         child = '//scripts:child_adoption_test'
         build = 'scripts/BUILD.bazel'
-        self.write(build, 'sh_test(name="child_adoption_test", srcs=["child.sh"], data=["BUILD"])\n')
+        self.write(build, 'sh_test(name="child_adoption_test", srcs=["child.sh"], size="medium", data=["BUILD"])\n')
         self.write('scripts/child.sh', '#!/bin/sh\n')
         self.base = self.commit(build, 'scripts/child.sh')
         self.write('scripts/BUILD', 'changed proof data')
@@ -1977,6 +2271,21 @@ esac
             query = (tree / 'proof-query').read_text()
             self.assertNotIn('filter("^(//scripts:)', query)
 
+    def test_larger_ignores_removed_subpackage_with_no_proof_inputs(self):
+        build = 'scripts/unrelated/BUILD.bazel'
+        self.write(build)
+        self.write('scripts/unrelated/notes.txt')
+        self.base = self.commit(build, 'scripts/unrelated/notes.txt')
+        self.comparison('')
+        (self.root / build).unlink()
+        rows = ('source file //scripts:BUILD\nsh_test rule //scripts:child_adoption_test\n'
+                'sh_test rule //scripts:composed_workflows_test\n')
+        result = self.select(self.commit(build), rows, mode=('larger',))
+        self.assertEqual('', result.stdout)
+        query = (self.root / 'proof-query').read_text()
+        self.assertIn('filter("^(//scripts:unrelated/)", kind("source file", $graph))', query)
+        self.assertNotIn('filter("^(//scripts:)', query)
+
     def test_larger_selects_old_owner_inputs_moved_into_a_new_subpackage(self):
         child, composed = '//scripts:child_adoption_test', '//scripts:composed_workflows_test'
         self.write('scripts/BUILD', 'filegroup(name="inputs", srcs=glob(["owned/*.txt"]))\n')
@@ -1993,6 +2302,36 @@ esac
         query = (comparison / 'proof-query').read_text()
         self.assertIn('filter("^(//scripts:owned/)", kind("source file", $graph))', query)
         self.assertNotIn('filter("^(//scripts:)', query)
+
+    def test_larger_uses_base_loads_even_if_the_new_boundary_breaks_them(self):
+        child = '//scripts:child_adoption_test'
+        package = '''fixtures/odd"'name'''
+        self.write('pkg/moved/defs.bzl', 'data = []\n')
+        self.write('pkg/BUILD.bazel', 'load(":moved/defs.bzl", "data")\n')
+        self.write(f'{package}/BUILD.bazel')
+        self.base = self.commit('pkg/moved/defs.bzl', 'pkg/BUILD.bazel', f'{package}/BUILD.bazel')
+        comparison = self.comparison('')
+        build = 'pkg/moved/BUILD.bazel'
+        self.write(build)
+        head = self.commit(build)
+        rows = 'source file //pkg/moved:BUILD.bazel\n'
+        self.assertEqual('', self.select(head, rows + 'source file //pkg:BUILD.bazel\n',
+                                         mode=('larger',)).stdout)
+        self.write(comparison / 'proof-loads', '//pkg:moved/defs.bzl\n')
+        self.write('broken-load', "ERROR: error loading package 'pkg': "
+                   "Label '//pkg:moved/defs.bzl' is invalid because 'pkg/moved' is a subpackage\n")
+        self.results(f'source file //scripts:BUILD\nsh_test rule {child}\n'
+                     'sh_test rule //scripts:composed_workflows_test\n', path='.git/proof-targets')
+        result = self.select(head, rows, mode=('larger',))
+        self.assertEqual([child], result.stdout.splitlines())
+
+        path = f'{package}/fixture.txt'
+        self.write(path)
+        self.write('broken-sibling')
+        local_test = f'//{package}:local_test'
+        self.results(f'source file //{package}:BUILD.bazel\nsh_test rule {local_test}\n', path='quoted-results')
+        result = self.select(self.commit(path), rows, mode=('larger',))
+        self.assertEqual([local_test, child], result.stdout.splitlines())
 
     def test_larger_selects_head_dependencies_in_a_new_subpackage(self):
         composed = '//scripts:composed_workflows_test'
@@ -2032,7 +2371,7 @@ source file //pkg/promoted:BUILD.bazel
 sh_test rule //pkg:parent
 sh_test rule //pkg/promoted:child
 ''')
-        self.assertEqual(['//pkg/promoted:child', '//pkg:parent'], result.stdout.splitlines())
+        self.assertEqual(['//:gazelle_test', '//pkg/promoted:child', '//pkg:parent'], result.stdout.splitlines())
 
     def test_only_the_exact_manual_tag_excludes_a_test(self):
         self.write('pkg/new')
@@ -2076,7 +2415,7 @@ sh_test rule //pkg/nested:moved
 sh_test rule //pkg:new_name
 sh_test rule //pkg/new:moved
 ''')
-        self.assertEqual(['//pkg/new:moved', '//pkg:new_name'], result.stdout.splitlines())
+        self.assertEqual(['//:gazelle_test', '//pkg/new:moved', '//pkg:new_name'], result.stdout.splitlines())
         for label in ('//pkg:deleted', '//pkg:old_name', '//pkg/nested:moved'):
             self.assertIn(f'Removed or renamed required test: {label}\n', result.stderr)
         self.assertIn('set("//pkg:*" "//pkg/nested:*" "//:gazelle_test")', (workspace / 'query').read_text())
@@ -2090,9 +2429,9 @@ sh_test rule //pkg/new:moved
         tags = {'//scripts:manual': ['manual']}
         self.comparison(rows, tags)
         result = self.select(head, rows, tags=tags)
-        self.assertEqual('', result.stdout)
+        self.assertEqual('//:gazelle_test\n', result.stdout)
         self.assertIn('fails on main): //scripts:known_failure\n', result.stderr)
-        self.assertEqual('', self.select(head, build).stdout)
+        self.assertEqual('//:gazelle_test\n', self.select(head, build).stdout)
 
     def test_only_the_base_can_grant_an_exact_label_exception(self):
         path = '.github/scripts/ci-required.py'
@@ -2127,7 +2466,16 @@ sh_test rule //pkg/new:moved
         self.assertIn('non-zero exit', self.select(head, build, fails=True).stderr)
         self.git('-C', str(workspace), 'checkout', '-q', '--detach', head)
         self.assertIn('does not match the comparison base', self.select(head, build, fails=True).stderr)
-        self.assertEqual('', self.select(head, build, mode=('larger',)).stdout)
+        proof = '//scripts:child_adoption_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {proof}\n', path='.git/proof-targets')
+        result = self.select(head, build, mode=('larger',))
+        self.assertEqual(f'{proof}\n', result.stdout)
+        self.assertIn('Cannot follow shared Bazel inputs:', result.stderr)
+
+        self.env['LEGION_TARGET_BAZEL'] = str(workspace / 'bazel')
+        result = self.select(head, build, mode=('larger',))
+        self.assertEqual('', result.stdout)
+        self.assertNotIn('Cannot follow shared Bazel inputs:', result.stderr)
 
     def test_incomplete_or_unexpected_query_cannot_pass(self):
         self.write('pkg/new')
@@ -2420,8 +2768,6 @@ sh_test rule //pkg/new:moved
         runner = self.root / 'runner'
         runner.mkdir()
         self.write(SELECT_STEP_SCRIPT, (REPO / SELECT_STEP_SCRIPT).read_text())
-        # GitHub gives a repository secret the workflow does not receive as ''. The step's env must hold a
-        # Boolean, never the secret's value, and GitHub renders a Boolean there as true or false.
         build_service = github_value(select['env']['LEGION_BUILD_SERVICE'],
                                      {'secrets': {'BUILD_SERVICE': build_service_secret}})
         self.assertIsInstance(build_service, bool, select['env']['LEGION_BUILD_SERVICE'])
@@ -2433,7 +2779,6 @@ sh_test rule //pkg/new:moved
                                          LEGION_BASE_SHA=self.base, TESTED_SHA=head))
         self.assertEqual(0, result.returncode, result.stderr)
         labels = (runner / 'affected-targets.txt').read_text().splitlines()
-        # The change selects no docs package, so only the workflow can list the docs labels.
         docs = 1 if build_service_secret else 0
         for target, count in (('//packages/envoy:edited_migrations', 1), ('//packages/envoy:squawk_migrations', 1),
                               ('//docs/site:typecheck', docs), ('//docs/site:build', docs),

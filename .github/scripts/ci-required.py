@@ -16,12 +16,14 @@ VETS = {
     'packages/envoy/infra': ('go_vet_darwin', 'go_vet_live'),
 }
 
+# None is the Go that the tested commit's go.work names. A version written here is the comparison base's, so no pull
+# request could raise it together with the go line of a module.
 NATIVE_VETS = {
-    'tools': 'go1.27.3',
-    'scripts/nats-census': 'go1.27.3',
-    'scripts/red-at-base': 'go1.27.3',
-    'packages/atefake': 'go1.27.3',
-    'packages/envoy/alerts/check': 'go1.27.3',
+    'tools': None,
+    'scripts/nats-census': None,
+    'scripts/red-at-base': None,
+    'packages/atefake': None,
+    'packages/envoy/alerts/check': None,
     'packages/envoy/infra/frontdoor-tailscale/servetest': 'go1.27.4',
 }
 
@@ -93,6 +95,9 @@ BROKER_CHECKS = {'broker_reference_test', 'broker_refusals_test'}
 # coverage and still pass. check_demotions refuses that as it refuses a demotion.
 BROKER_LABELS = {f'//{BROKER_PACKAGE}:{name}' for name in BROKER_CHECKS}
 
+PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
+BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
+
 KNOWN_FAILURES = {
 }
 
@@ -140,7 +145,8 @@ def is_guide(path, package):
 
 
 def is_broker_input(path):
-    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchwire/report/')) or path in {
+    return path.startswith(('packages/daemon/internal/dispatch/', 'packages/envoy/dispatchbody/',
+                            'packages/envoy/dispatchwire/')) or path in {
         '.bazelversion', 'bazel/sh/deadline.sh', 'bazel/tools/with-tools.sh', 'bazel/nats/nats_server.sh',
         'bazel/postgres/bin/locale', 'bazel/postgres/pg_ready.sh', 'bazel/postgres/pg_server.sh',
         'bazel/postgres/pg_server_in_memory.sh',
@@ -159,6 +165,19 @@ def is_broker_input(path):
         'scripts/e2e/lib/loopback-dsn.py', 'scripts/e2e/lib/loopback-dsn.sh', 'scripts/e2e/lib/nats-server.sh',
         'scripts/e2e/lib/run-verdict.sh', 'scripts/e2e/lib/transcript.sh',
     }
+
+
+PROOF_SELECTION_PACKAGES = {
+    'packages/daemon/internal/daemon', 'packages/daemon/internal/runtime/sandbox',
+    'packages/daemon/internal/runtime/tmux', 'packages/envoy/cmd/dispatch', 'scripts/e2e/lib',
+}
+
+
+def is_proof_selection_input(path):
+    """Whether `path` holds a live test or a selection that //scripts:proof_selection_test reads."""
+    parent, _, name = path.rpartition('/')
+    return parent in PROOF_SELECTION_PACKAGES and (name.endswith(('.bzl', '_test.go')) or (
+        parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
 def changed_inputs(base, head):
@@ -185,7 +204,7 @@ def classify_changed_inputs(base, head, *, larger=False):
     notes_changed = False
     fields = iter(files.split('\0')[:-1])
     for status, path in zip(fields, fields, strict=True):
-        if path.rsplit('/', 1)[-1] == 'BUILD' and all(
+        if larger and path.rsplit('/', 1)[-1] == 'BUILD' and all(
             tree.get(f'{path}.bazel') in ('100644', '100755') for tree in (old_paths, paths)
         ):
             # The proof graph checks declarations of this source file.
@@ -203,6 +222,8 @@ def classify_changed_inputs(base, head, *, larger=False):
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
         if is_broker_input(path):
             script_tests.add('dispatch_broker_role_test')
+        if is_proof_selection_input(path):
+            script_tests.add('proof_selection_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
@@ -217,8 +238,8 @@ def classify_changed_inputs(base, head, *, larger=False):
             if not bazel_package_name(package):
                 sys.exit(f'Cannot query package {package!r} safely')
             packages.add(package)
-            # A newly added boundary moves only its subtree's old inputs.
-            if boundary and (not larger or tree is after or package == parents[0]):
+            # A boundary change moves inputs below it, without changing the parent BUILD.
+            if boundary and (not larger or package == parents[0]):
                 build_packages.add(package)
             if declaration and (parents[0] if boundary else package) in BROKER_DECLARATION_PACKAGES:
                 script_tests.add('broker_role_inputs_test')
@@ -229,6 +250,8 @@ def classify_changed_inputs(base, head, *, larger=False):
         if path in ('go.mod', 'go.sum') and root_module(paths):
             modules.update(VETS)
             native.update(tree for tree in NATIVE_VETS if tree in paths and f'{tree}/go.mod' not in paths)
+        if path == 'go.work':
+            native.update(tree for tree, go in NATIVE_VETS.items() if go is None and f'{tree}/go.mod' in paths)
         tree = old_paths if status == 'D' else paths
         for parent in parents:
             if parent in NATIVE_VETS or str(PurePosixPath(parent, 'go.mod')) in tree:
@@ -247,10 +270,32 @@ def owners(base, head):
     return changed_inputs(base, head)[:5]
 
 
+ENVOY = 'packages/envoy'
+DEAD_CODE = ENVOY + '/checks/dead-code'
+SUBJECT_ORDER = ENVOY + '/checks/subject-order'
+
+
+def within(package, tree):
+    return package == tree or package.startswith(tree + '/')
+
+
+def changes_envoy_module(changed):
+    return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
+
+
+def dead_code_targets(changed):
+    if not changes_envoy_module(changed):
+        return {}
+    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
+    return {DEAD_CODE: {'deadcode_test', 'unused_test'} if server else {'deadcode_test'}}
+
+
 def related_targets(changed, definitions, script_tests):
-    targets = {}
+    targets = dead_code_targets(changed)
     if script_tests:
         targets['scripts'] = script_tests
+    if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
+        targets.update({plugin: {'bun_test_schemas_at_import'} for plugin in PLUGINS})
     if changed & FENCE_INPUTS:
         targets[FENCE] = {'formal_model_dispatch_fence'}
     if changed & {'', 'bazel/tools'}:
@@ -258,7 +303,7 @@ def related_targets(changed, definitions, script_tests):
     if 'packages/envoy/natsgrant' in changed:
         targets['packages/envoy/infra/core'] = {'core_test'}
         targets['packages/envoy/infra/gcp'] = {'gcp_test', 'gcp_test_shard_2', 'gcp_test_shard_3', 'gcp_test_shard_4'}
-    if 'tests/models' in changed or any(name == OUTBOX or name.startswith(OUTBOX + '/') for name in changed):
+    if 'tests/models' in changed or any(within(name, OUTBOX) for name in changed):
         targets[OUTBOX] = PUBLISH_ORDER
     if any(name == BROKER_TREE or name.startswith(BROKER_TREE + '/') for name in changed):
         targets[BROKER_PACKAGE] = BROKER_CHECKS
@@ -290,6 +335,19 @@ def has_no_vet(path, paths):
     return True
 
 
+def workspace_go(paths):
+    """The Go that the workspace names, or the one module at the repository's root: its toolchain line, else its go line."""
+    manifest = 'go.mod' if root_module(paths) else 'go.work'
+    if paths.get(manifest) not in ('100644', '100755'):
+        sys.exit(f'Expected a regular tracked {manifest}, which names the Go of the native vets')
+    text = Path(manifest).read_text()
+    line = re.search(r'^toolchain go(.*)$', text, re.MULTILINE) or re.search(r'^go (.*)$', text, re.MULTILINE)
+    version = line[1].strip() if line else ''
+    if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
+        sys.exit(f'{manifest} must name the Go of the native vets with a patch number, not {version!r}')
+    return f'go{version}'
+
+
 def vet_native_modules(modules, paths, status_pipe):
     for module in sorted(modules):
         directory = Path(module)
@@ -314,10 +372,11 @@ def vet_native_modules(modules, paths, status_pipe):
             continue
         if paths.get(str(manifest)) not in ('100644', '100755') or not manifest.is_file():
             sys.exit(f'Expected a regular tracked {manifest} for native vet')
-        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=NATIVE_VETS[module])
+        toolchain = NATIVE_VETS[module] or workspace_go(paths)
+        env = dict(os.environ, GOWORK='off', GOENV='off', GOTOOLCHAIN=toolchain)
         for action in ('list', 'vet'):
             command = ['go', action, '-mod=readonly', './...']
-            print(f'{module} ({NATIVE_VETS[module]}): {" ".join(command)}', file=sys.stderr)
+            print(f'{module} ({toolchain}): {" ".join(command)}', file=sys.stderr)
             result = subprocess.run(command, cwd=module, env=env, stdout=subprocess.PIPE)
             sys.stderr.buffer.write(result.stdout)
             if result.returncode:
@@ -339,28 +398,45 @@ def query_word(value):
     raise ValueError(f'Cannot use both quote characters in a Bazel query word: {value!r}')
 
 
-def query_target_expression(patterns):
+def query_scope(label):
+    package = label[2:].partition(':')[0]
+    return package if '"' in package and "'" in package else None
+
+
+def scoped_query_targets(patterns):
+    groups = {}
+    for pattern in patterns:
+        groups.setdefault(query_scope(pattern), []).append(pattern)
+    for scope, group in groups.items():
+        yield query_target_expression(group, scope), scope
+
+
+def query_target_expression(patterns, scope):
     words, expressions = [], []
     for pattern in patterns:
         package, separator, target = pattern[2:].partition(':')
         if not (pattern.startswith('//') and separator and bazel_package_name(package) and bazel_target_name(target)):
             raise ValueError(f'Invalid Bazel query target pattern: {pattern!r}')
-        if '"' not in pattern or "'" not in pattern:
-            words.append(query_word(pattern))
+        if scope is not None and package != scope:
+            raise ValueError(f'Bazel query pattern {pattern!r} is outside {scope!r}')
+        word = pattern if scope is None else f':{target}'
+        if '"' not in word or "'" not in word:
+            words.append(query_word(word))
             continue
-        # The query lexer cannot quote both delimiters in one word.
-        if '"' not in package or "'" not in package:
-            subtree = f'//{package}:*'
-        else:
-            directory = next((parent.as_posix() for parent in PurePosixPath(package).parents
-                              if parent.parts and ('"' not in str(parent) or "'" not in str(parent))), '')
-            subtree = f'//{directory}/...:*' if directory else '//...:*'
-        prefix = label_regex((f'//{package}:' if target == '*' else pattern,))
-        literal = query_word(f'^{prefix}' if target == '*' else f'^{prefix}$')
-        expressions.append(f'filter({literal}, {query_word(subtree)})')
+        # A target name with both delimiters can be matched inside its own package.
+        pool = f'//{package}:*' if scope is None else ':*'
+        literal = query_word(f'^{label_regex((pattern,))}$')
+        expressions.append(f'filter({literal}, {query_word(pool)})')
     if words:
         expressions.insert(0, f'set({" ".join(words)})')
     return ' union '.join(expressions)
+
+
+def query_scope_options(cwd, scope):
+    if scope is None:
+        return []
+    # Let Bazel resolve package-relative query words while its client reads rc files from the workspace root.
+    return [f'--client_cwd={Path(cwd or ".").resolve() / scope}']
 
 
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
@@ -369,21 +445,27 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     patterns = [*(f'//{package}:*' for package in sorted(packages)), *sorted(extra_tests)]
     if not patterns:
         return set()
-    pool = query_target_expression(patterns)
     if mode == 'rules':
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = '^small$' if mode == 'required' else '^(medium|large|enormous)$'
         rules = f'attr("size", {query_word(sizes)}, kind(".*_test rule$", $pool))'
-    query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
-    rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
-        '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
-        '--noproto:rule_inputs_and_outputs', query,
-    ], cwd=cwd, text=True)
+    bazel = base_bazel or os.environ.get('BAZEL') or 'bazel'
+    config = ['--config=ci'] if mode == 'larger' else []
+    rows = []
+    for pool, scope in scoped_query_targets(patterns):
+        query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
+        result = subprocess.run([
+            bazel, 'query', *config, *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going',
+            '--order_output=no', '--output=streamed_jsonproto', '--proto:output_rule_attrs=tags',
+            '--noproto:rule_inputs_and_outputs', query,
+        ], cwd=cwd, text=True, capture_output=True)
+        sys.stderr.write(result.stderr)
+        result.check_returncode()
+        rows.extend(result.stdout.splitlines())
     loaded, labels = set(), set()
-    for row in rows.splitlines():
+    for row in rows:
         entry = json.loads(row)
         rule = entry.get('rule')
         label = (rule or entry['sourceFile'])['name']
@@ -407,6 +489,35 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if packages != loaded:
         sys.exit(f'Bazel did not enumerate packages: {sorted(packages - loaded)}')
     return labels
+
+
+def larger_catalog(packages, extra_tests, moved_loads):
+    packages = set(packages)
+    while True:
+        try:
+            return query_labels(packages, 'larger', extra_tests=extra_tests), packages
+        except subprocess.CalledProcessError as error:
+            if not moved_loads or error.returncode != 7 or not error.stderr:
+                raise
+            invalid = set()
+            for line in error.stderr.splitlines():
+                if not line.startswith('ERROR:'):
+                    continue
+                failure = re.fullmatch(
+                    r"ERROR: error loading package '(.*)': (?:at .+?: )*Label '(.*)' is invalid because "
+                    r"'(.*)' is a subpackage(?:; .*)?", line,
+                )
+                if not failure:
+                    raise
+                package, label, boundary = failure.groups()
+                if package not in packages or moved_loads.get(label) != boundary:
+                    raise
+                if any(label.startswith(f'//{package}:') for label in extra_tests):
+                    raise
+                invalid.add(package)
+            if not invalid:
+                raise
+            packages -= invalid
 
 
 def base_tests(base, packages, related, extra_tests):
@@ -447,7 +558,10 @@ def workspace_changed(base, head):
 
 
 def proof_input_label(path, definitions):
-    package = next(parent for parent in path.parents if (parent.as_posix() if parent.parts else '') in definitions)
+    package = next((parent for parent in path.parents if (parent.as_posix() if parent.parts else '') in definitions),
+                   None)
+    if package is None:
+        return None
     package_name = package.as_posix() if package.parts else ''
     name = path.relative_to(package).as_posix()
     if not bazel_target_name(name):
@@ -455,31 +569,69 @@ def proof_input_label(path, definitions):
     return f'//{package_name}:{name}'
 
 
-def affected_live_proofs(base, head, old_definitions, definitions, old_paths, paths, build_packages, package_proofs):
+def moved_starlark_loads(base, old_definitions, definitions, old_paths, paths):
+    added = definitions.keys() - old_definitions.keys()
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    if not added or not workspace:
+        return {}, set()
+    moved = {}
+    for path in paths.keys() & old_paths.keys():
+        if not path.endswith('.bzl') or paths[path] == '040000' or old_paths[path] == '040000':
+            continue
+        candidate = PurePosixPath(path)
+        new_label = proof_input_label(candidate, definitions)
+        if new_label is None:
+            continue
+        package = new_label[2:].partition(':')[0]
+        if package in added and (old_label := proof_input_label(candidate, old_definitions)):
+            moved[old_label] = package
+    if not moved:
+        return {}, set()
+    if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+        sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+    loads, affected = {}, set()
+    for proof in sorted(DAEMON_LIVE_PROOFS):
+        matched = moved.keys() & query_starlark_loads(proof, workspace)
+        if matched:
+            loads.update((label, moved[label]) for label in matched)
+            affected.add(proof)
+    return loads, affected
+
+
+def affected_live_proofs(base, head, old_definitions, definitions, old_paths, paths, build_packages,
+                         catalog_eligible, moved):
     changes = git('diff', '--name-status', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     fields = iter(changes.split('\0')[:-1])
     changes = list(zip(fields, fields, strict=True))
     if not changes:
         return set()
+    moved_loads, moved_proofs = moved
     shared_inputs = runpy.run_path(Path(__file__).with_name('ci-selection-inputs.py'))
     try:
         shared = shared_inputs['shared'](base, head, whole_module=True)
-        if shared:
-            affected = DAEMON_LIVE_PROOFS.copy()
-        else:
+        if not shared:
             launcher = set(shared_inputs['run_under'](head))
             previous_launcher = set(shared_inputs['run_under'](base))
-            affected = proofs_with_changed_graph_inputs(
-                base, changes, old_definitions, definitions, old_paths, paths, build_packages, launcher,
-                previous_launcher,
-            )
     except shared_inputs['CONFIG_ERRORS'] as error:
         print(f'Cannot follow shared Bazel inputs: {error}', file=sys.stderr)
         affected = DAEMON_LIVE_PROOFS.copy()
+    else:
+        affected = DAEMON_LIVE_PROOFS.copy() if shared else proofs_with_changed_graph_inputs(
+            base, changes, old_definitions, definitions, old_paths, paths, build_packages, launcher, previous_launcher,
+            moved_proofs,
+        )
     if affected:
-        eligible = package_proofs if package_proofs is not None else query_labels({'scripts'}, 'larger')
-        affected &= eligible
+        if catalog_eligible is None:
+            catalog_eligible, cataloged = larger_catalog({'scripts'}, (), moved_loads)
+            if 'scripts' not in cataloged:
+                catalog_eligible = base_moved_proof_eligibility(moved_proofs)
+        affected &= catalog_eligible
     return affected
+
+
+def base_moved_proof_eligibility(moved_proofs):
+    # The moved load prevents Bazel from reading the head's proof declarations.
+    return query_labels({'scripts'}, 'larger', cwd=os.environ['GITHUB_WORKSPACE']) & moved_proofs
 
 
 def graph_input_labels(changes, definitions, paths):
@@ -496,43 +648,59 @@ def graph_input_labels(changes, definitions, paths):
     return inputs, loads
 
 
-def old_source_prefixes(old_definitions, definitions, old_paths):
+def transferred_source_prefixes(source_definitions, other_definitions, source_paths):
     prefixes = set()
-    for package in definitions.keys() - old_definitions.keys():
-        if old_paths.get(package) != '040000':
+    for package in other_definitions.keys() - source_definitions.keys():
+        if source_paths.get(package) != '040000':
             continue
         directory = PurePosixPath(package)
         for parent in directory.parents:
             owner = parent.as_posix() if parent.parts else ''
-            if owner in old_definitions:
-                # Sources discovered by the old package's globs have labels relative to that package.
+            if owner in source_definitions:
+                # Globs give these files labels relative to the package that owns them on this side.
                 prefixes.add(f'//{owner}:{directory.relative_to(parent).as_posix()}/')
                 break
     return prefixes
 
 
 def proofs_with_changed_graph_inputs(base, changes, old_definitions, definitions, old_paths, paths, build_packages,
-                                    launcher, previous_launcher):
+                                    launcher, previous_launcher, moved_proofs):
     inputs, loads = graph_input_labels(((path, True) for status, path in changes if status != 'D'), definitions, paths)
     old_inputs, old_loads = graph_input_labels(
         ((path, status in ('D', 'T')) for status, path in changes if status != 'A'), old_definitions, old_paths,
     )
-    moved = old_source_prefixes(old_definitions, definitions, old_paths)
+    moved_at_base = transferred_source_prefixes(old_definitions, definitions, old_paths)
+    moved_at_head = transferred_source_prefixes(definitions, old_definitions, paths)
     packages = build_packages & definitions.keys()
-    affected = query_live_proofs(inputs, packages, loads)
-    if affected != DAEMON_LIVE_PROOFS and launcher and query_live_proofs(inputs, packages, loads, targets=launcher):
-        return DAEMON_LIVE_PROOFS.copy()
+    affected = set(moved_proofs)
     base_packages = build_packages & old_definitions.keys()
-    if (old_inputs or base_packages or old_loads or moved) and affected != DAEMON_LIVE_PROOFS:
-        if workspace := os.environ.get('GITHUB_WORKSPACE'):
+    workspace = os.environ.get('GITHUB_WORKSPACE')
+    if moved_at_base and previous_launcher and workspace:
+        if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
+            sys.exit('GITHUB_WORKSPACE does not match the comparison base')
+        if query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace, targets=previous_launcher,
+                             source_prefixes=moved_at_base):
+            return DAEMON_LIVE_PROOFS.copy()
+        previous_launcher = set()
+    pending = DAEMON_LIVE_PROOFS - affected
+    if pending:
+        affected |= query_live_proofs(inputs, packages, loads, targets=pending, source_prefixes=moved_at_head)
+    if affected != DAEMON_LIVE_PROOFS and launcher and query_live_proofs(
+        inputs, packages, loads, targets=launcher, source_prefixes=moved_at_head,
+    ):
+        return DAEMON_LIVE_PROOFS.copy()
+    if (old_inputs or base_packages or old_loads or moved_at_base) and affected != DAEMON_LIVE_PROOFS:
+        if workspace:
             if git('-C', workspace, 'rev-parse', 'HEAD').strip() != base:
                 sys.exit('GITHUB_WORKSPACE does not match the comparison base')
-            affected |= query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace, source_prefixes=moved)
+            affected |= query_live_proofs(old_inputs, base_packages, old_loads, cwd=workspace,
+                                          source_prefixes=moved_at_base)
             if affected != DAEMON_LIVE_PROOFS and previous_launcher and query_live_proofs(
-                old_inputs, base_packages, old_loads, cwd=workspace, targets=previous_launcher, source_prefixes=moved,
+                old_inputs, base_packages, old_loads, cwd=workspace, targets=previous_launcher,
+                source_prefixes=moved_at_base,
             ):
                 return DAEMON_LIVE_PROOFS.copy()
-        elif old_inputs or old_loads or moved or base_packages - definitions.keys():
+        elif old_inputs or old_loads or moved_at_base or base_packages - definitions.keys():
             return DAEMON_LIVE_PROOFS.copy()
     return affected
 
@@ -555,26 +723,34 @@ def query_live_proofs(inputs, build_packages, loads, *, cwd=None, targets=DAEMON
         seeds.append(f'filter({prefixes}, $graph)')
     affected = set()
     if seeds:
-        query = (
-            f'let proofs = {query_target_expression(sorted(targets))} in '
-            'let graph = deps($proofs) in '
-            f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
-        )
-        affected = proof_bazel_query(query, cwd)
+        for proofs, scope in scoped_query_targets(sorted(targets)):
+            query = (
+                f'let proofs = {proofs} in '
+                'let graph = deps($proofs) in '
+                f'$proofs intersect rdeps($graph, {" union ".join(seeds)})'
+            )
+            affected.update(proof_bazel_query(query, cwd, scope))
         if affected - targets:
             sys.exit(f'Unexpected Bazel dependency query result: {sorted(affected - targets)}')
     if loads or source_prefixes:
         for proof in sorted(targets - affected):
-            loaded = proof_bazel_query(f'loadfiles(deps({query_target_expression((proof,))}))', cwd)
+            loaded = query_starlark_loads(proof, cwd)
             if loads & loaded or any(label.startswith(prefix) for label in loaded for prefix in source_prefixes):
                 affected.add(proof)
     return affected
 
 
-def proof_bazel_query(query, cwd):
+def query_starlark_loads(target, cwd):
+    scope = query_scope(target)
+    pattern = query_target_expression((target,), scope)
+    return proof_bazel_query(f'loadfiles(deps({pattern}))', cwd, scope)
+
+
+def proof_bazel_query(query, cwd, scope):
     base_bazel = os.environ.get('LEGION_TARGET_BAZEL') if cwd else None
     rows = subprocess.check_output([
-        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--package_path=%workspace%', '--nokeep_going',
+        base_bazel or os.environ.get('BAZEL') or 'bazel', 'query', '--config=ci',
+        *query_scope_options(cwd, scope), '--package_path=%workspace%', '--nokeep_going',
         '--order_output=no', '--output=label', query,
     ], cwd=cwd, text=True)
     return set(rows.splitlines())
@@ -592,7 +768,7 @@ def gazelle_changed(base, head):
         if not changed:
             continue
         builds, paths = tree_files(commit)
-        go = {path.rpartition('/')[0] for path in paths if path.endswith('.go')}
+        go = {path.rpartition('/')[0] for path, mode in paths.items() if path.endswith('.go') and mode != '040000'}
         for status, path in changed:
             parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
             if path.endswith('.go'):
@@ -613,6 +789,7 @@ def select(base, head, mode='required'):
      notes_changed, old_paths, script_tests) = classify_changed_inputs(base, head, larger=mode == 'larger')
     build_changed = bool(build_packages)
     related, previous = set(), set()
+    order = {SUBJECT_ORDER} if mode == 'required' and changes_envoy_module(before | packages) else set()
     gazelle = mode == 'required' and (build_changed or gazelle_changed(base, head))
     extra_tests = {GAZELLE_TEST} if gazelle else set()
     if mode == 'required':
@@ -620,14 +797,22 @@ def select(base, head, mode='required'):
             extra_tests.add(NOTE_CHECK)
         changed = before | packages
         related = related_targets(changed, new_tree, script_tests)
-        previous = base_tests(base, before, related_targets(changed, old_tree, script_tests), extra_tests)
+        previous = base_tests(base, before | (order & old_tree.keys()),
+                              related_targets(changed, old_tree, script_tests), extra_tests)
     if workspace_changed(base, head):
         extra_tests.update(('//bazel/go:check_go_mod_tidy',) if root_module(paths) else WORKSPACE_GUARDS)
-    labels = query_labels(packages, mode, related=related, extra_tests=extra_tests)
+    if mode == 'larger':
+        moved_loads, moved_proofs = moved_starlark_loads(base, old_tree, new_tree, old_paths, paths)
+        labels, cataloged = larger_catalog(packages, extra_tests, moved_loads)
+    else:
+        labels = query_labels(packages | (order & new_tree.keys()), mode, related=related, extra_tests=extra_tests)
     for package in sorted(packages):
         print(f'Changed package: //{package}', file=sys.stderr)
     if mode == 'required':
         check_demotions(previous - labels, new_tree.keys())
+        unselected = extra_tests.intersection({GAZELLE_TEST, NOTE_CHECK}) - labels
+        if unselected:
+            sys.exit(f'Required test is not a small nonmanual test rule: {" ".join(sorted(unselected))}')
         vet_native_modules(native, paths, status_pipe)
         for label in sorted(labels.intersection(KNOWN_FAILURES)):
             print(f'Omitted from required check (fails on main): {label}', file=sys.stderr)
@@ -640,9 +825,14 @@ def select(base, head, mode='required'):
             labels.add(CHANGELOG_TEST)
     if mode == 'larger':
         proofs = labels & DAEMON_LIVE_PROOFS
-        package_proofs = proofs if 'scripts' in packages else None
+        if 'scripts' in cataloged:
+            eligible = proofs
+        elif 'scripts' in packages:
+            eligible = base_moved_proof_eligibility(moved_proofs)
+        else:
+            eligible = None
         labels = (labels - proofs) | affected_live_proofs(
-            base, head, old_tree, new_tree, old_paths, paths, build_packages, package_proofs,
+            base, head, old_tree, new_tree, old_paths, paths, build_packages, eligible, (moved_loads, moved_proofs),
         )
     print(f'{mode.capitalize()}: {len(labels)} targets', file=sys.stderr)
     for label in sorted(labels):

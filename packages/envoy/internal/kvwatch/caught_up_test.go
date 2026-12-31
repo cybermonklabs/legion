@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -18,7 +19,7 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 	putKeys(t, kv, "one")
 	into := newSeen()
 	var timers pending
-	w := kvwatch.New("test cache", kv, into, kvwatch.WithStreamProbeInterval(0), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
+	w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe(), kvwatch.WithScanIdleAfterFunc(timers.idleFunc()))
 	t.Cleanup(w.Stop)
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
@@ -60,15 +61,24 @@ func TestWaitCaughtUpAnswersBehindWhileTheCurrentReadLacksARecordTheReplacedWatc
 	}
 }
 
+// TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered reads on a connection that no bus.Client owns: the
+// clock of the client that bucket makes never ends the second in which the watcher asks for the leader.
 func TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered(t *testing.T) {
 	t.Parallel()
 	for _, answered := range notLeaderAnswers {
 		t.Run(answered.name, func(t *testing.T) {
 			t.Parallel()
-			_, kv := bucket(t, testnats.URL(t))
-			putKeys(t, kv, "one")
+			uri := testnats.URL(t)
+			_, held := bucket(t, uri)
+			putKeys(t, held, "one")
+			conn := testnats.Connect(t, uri)
+			t.Cleanup(conn.Close)
+			kv, err := bus.OpenKeyValue(testwait.Context(t), conn, jetStream(t, conn), testBucketName)
+			if err != nil {
+				t.Fatalf("open the bucket on a connection with the real clock: %v", err)
+			}
 			copyAnswers := answeredBy{JetStream: kv.Streams(), cluster: answered.cluster}
-			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatch.WithStreamProbeInterval(0))
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), copyAnswers), newSeen(), kvwatchtest.WithoutStreamProbe())
 			t.Cleanup(w.Stop)
 			w.Start()
 			eventually(t, "the first read's completion", w.Following)

@@ -377,22 +377,46 @@ def configuration_checkout(commit, scratch):
         git('worktree', 'remove', '--force', str(checkout))
 
 
+def rc_file_inputs(path):
+    """Yield the file and each symlink Bazel traversed to open it."""
+    directory = Path(path.anchor)
+    remaining = collections.deque(path.parts[1:])
+    while remaining:
+        part = remaining.popleft()
+        if part == '..':
+            directory = directory.parent
+            continue
+        entry = directory / part
+        if entry.is_symlink():
+            yield entry
+            target = entry.readlink()
+            parts = target.parts
+            if target.is_absolute():
+                directory = Path(parts[0])
+                parts = parts[1:]
+            remaining.extendleft(reversed(parts))
+        else:
+            directory = entry
+    yield directory
+
+
 def loaded_rc_paths(trace, workspace, ci_rc, sandbox):
     loaded = {workspace / line.split('] Parsing the RcFile ', 1)[1]
-              for line in trace.splitlines() if '] Parsing the RcFile ' in line}
-    if ci_rc.resolve() not in {path.resolve() for path in loaded}:
+              for line in trace.split('\n') if '] Parsing the RcFile ' in line}
+    resolved = {path.resolve() for path in loaded if path.is_file()}
+    if ci_rc.resolve() not in resolved:
         raise ValueError('Bazel did not report reading the CI rc')
-    # Setup reads the sandbox file when it generates the home rc. Bazel reads the
-    # resulting options in that file and reports the paths of any imports.
+    # Bazel can canonicalize an rc root before it traces the parse. Setup also
+    # reads the sandbox file itself when it generates the home rc.
+    workspace_rc = workspace / '.bazelrc'
+    if workspace_rc.resolve() in resolved:
+        loaded.add(workspace_rc)
+    loaded.update(workspace / path for path in sandbox)
     paths = set(sandbox)
     for path in loaded:
         if path.is_file():
-            for name in (Path(os.path.abspath(path)), path.resolve()):
-                if name.is_relative_to(workspace):
-                    paths.add(name.relative_to(workspace).as_posix())
-            for parent in path.parents:
-                if parent.is_relative_to(workspace) and parent.is_symlink():
-                    paths.add(parent.relative_to(workspace).as_posix())
+            paths.update(name.relative_to(workspace).as_posix() for name in rc_file_inputs(path)
+                         if name.is_relative_to(workspace))
     return paths
 
 
@@ -425,11 +449,18 @@ def rc_configuration(revision):
                 ci_rc.write_text('common:ci --color=no\n' +
                                  ''.join(f'import %workspace%/{path}\n' for path in roots))
             events = scratch / 'options.jsonl'
+            config = ['--config=ci']
+            if os.environ.get('LEGION_BUILD_SERVICE') == 'true' and os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'):
+                config.append('--config=remote')
+            env = dict(os.environ, BAZELISK_SKIP_WRAPPER='1')
+            # Build and test clears the sign-in inputs before starting Bazel.
+            for name in ('BUILD_SERVICE', 'ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'):
+                env.pop(name, None)
             result = subprocess.run([
                 bazel, '--client_debug', '--nohome_rc', f'--bazelrc={ci_rc}', *startup,
-                'test', '--config=ci', '--nobuild', '--noanalyze',
+                'test', *config, '--nobuild', '--noanalyze',
                 '--bes_backend=', f'--build_event_json_file={events}',
-            ], cwd=workspace, env=dict(os.environ, BAZELISK_SKIP_WRAPPER='1'),
+            ], cwd=workspace, env=env,
                 text=True, encoding='utf-8', errors='surrogateescape', capture_output=True)
             # With analysis disabled Bazel parses test options and finishes with
             # this specific failure before it would execute any tests.
@@ -442,7 +473,7 @@ def rc_configuration(revision):
 
 
 def run_under(head):
-    """Return the effective launcher for Bazel test --config=ci."""
+    """Return the effective launcher for the CI test invocation."""
     _, options = rc_configuration(head)
     value = dict(options).get('run_under')
     if value is None:
