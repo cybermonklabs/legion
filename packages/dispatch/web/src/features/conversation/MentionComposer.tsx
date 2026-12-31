@@ -482,6 +482,7 @@ const ISSUE_COMMENT_ACTION = {
 };
 
 function ComposerRefusal({
+  apart = false,
   message,
   onRetry,
   outline,
@@ -489,6 +490,7 @@ function ComposerRefusal({
   retryLabel = outline?.retry,
   retrying = false,
 }: {
+  readonly apart?: boolean;
   readonly message: string;
   readonly onRetry?: () => void;
   readonly outline: OutlineLook | undefined;
@@ -503,7 +505,7 @@ function ComposerRefusal({
   }
   return (
     <div
-      className={`flex flex-wrap items-center gap-3 text-sm any-pointer-coarse:min-h-11 any-pointer-coarse:gap-y-4 ${pageFailedText}`}
+      className={`flex flex-wrap items-center gap-3 text-sm any-pointer-coarse:min-h-11 any-pointer-coarse:gap-y-4 ${apart ? "any-pointer-coarse:mt-2" : ""} ${pageFailedText}`}
       onMouseDown={outline === undefined ? undefined : keepFocusOnPress}
       role="alert"
     >
@@ -1436,6 +1438,7 @@ function composerUploadStatus(
     >
       {outlineUploadError === undefined ? null : (
         <ComposerRefusal
+          apart
           message={outlineUploadError}
           onRetry={upload.retry}
           outline={outline}
@@ -1514,6 +1517,7 @@ function ComposerSendStateSection({
   const conflictReadRefusal =
     readFailureText === undefined ? null : (
       <ComposerRefusal
+        apart={outline !== undefined}
         message={readFailureText}
         onRetry={rereadComment}
         outline={outline}
@@ -1523,6 +1527,7 @@ function ComposerSendStateSection({
   const keptCheckRefusal =
     keptEdit === "unchecked" && refusal !== undefined ? (
       <ComposerRefusal
+        apart={outline !== undefined}
         message={keptCheckLine(refusal)}
         onRetry={onCheckAgain}
         outline={outline}
