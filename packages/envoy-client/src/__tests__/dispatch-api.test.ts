@@ -35,12 +35,12 @@ const STRING_JSON = new TextEncoder().encode('"just a JSON string"');
 const LIST_JSON = new TextEncoder().encode("[1, 2,   3]");
 const BINARY = Uint8Array.from({ length: 30_000 }, (_, index) => 0x80 + (index % 0x80));
 const JSON_FILE_TYPE = "application/json;charset=utf-8";
-const DOCUMENT_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000002/versions/3";
-const PICTURE_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000003/versions/1";
-const DATA_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000004/versions/1";
-const STRING_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000005/versions/1";
-const LIST_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000006/versions/2";
-const BINARY_VERSION = "/api/v1/artifacts/01234567-0000-4000-8000-000000000007/versions/1";
+const DOCUMENT_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000002/versions/3";
+const PICTURE_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000003/versions/1";
+const DATA_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000004/versions/1";
+const STRING_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000005/versions/1";
+const LIST_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000006/versions/2";
+const BINARY_VERSION = "/api/v2/artifacts/01234567-0000-4000-8000-000000000007/versions/1";
 const ACCEPTED = "accepted";
 const CUT_JSON = '{"issues": [{"key": "ACME-1"';
 
