@@ -1,7 +1,6 @@
 package outbox
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
