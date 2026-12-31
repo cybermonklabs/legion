@@ -307,21 +307,21 @@ func checkGaveWay(t *testing.T, row giveWayRow, what string, err error, took tim
 // does: its newest baseline covers the builds of issues_in_flight and graph_tuples_current_in, which
 // it gets inside the baseline, so index_build_declarations holds a row for neither. The other
 // migrates through the set's files without its baselines, so every marked build is built in the
-// step: index_build_declarations holds graph_tuples_current_in's row and none for issues_in_flight,
-// the one retired index that runs as a marked build from empty there. Neither holds a row for the
-// other three that RetiredIndexes lists with the migration that drops each. The control is a step
-// that inserts a row for each marked build, which leaves issues_in_flight's row on the second; it
-// cannot fail on the first, whose baseline builds issues_in_flight outside the step.
+// step: index_build_declarations holds graph_tuples_current_in's row and none for issues_in_flight
+// or issues_rank_order, the two retired indexes that run as a marked build from empty there. Neither
+// holds a row for the other three that RetiredIndexes lists with the migration that drops each. The
+// control is a step that inserts a row for each marked build, which leaves the rows of those two on
+// the second; it cannot fail on the first, whose baseline builds both outside the step.
 func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	t.Parallel()
-	dropped := []string{"embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight", "delivery_run_jobs_failed"}
+	retired := []string{"embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight", "issues_rank_order", "delivery_run_jobs_failed"}
 	held := func(t *testing.T, store *Store) map[string]declaration {
 		t.Helper()
 		rows := map[string]declaration{}
 		for _, row := range declarations(t, store) {
 			rows[row.Index] = row
 		}
-		for _, index := range dropped {
+		for _, index := range retired {
 			if row, ok := rows[index]; ok {
 				t.Errorf("index_build_declarations holds %+v, whose index RetiredIndexes retires", row)
 			}
