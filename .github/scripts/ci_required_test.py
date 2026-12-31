@@ -1596,6 +1596,39 @@ class RootModuleTest(RequiredFixture):
 
 
 class SelectionGuardTest(RequiredFixture):
+    def test_medium_selects_every_admit_shard(self):
+        package = 'packages/daemon/internal/admit'
+        self.write(f'{package}/BUILD.bazel')
+        self.base = self.commit()
+        self.write(f'{package}/admit.go')
+        self.write('docs/testing.md')
+        labels = [f'//{package}:admit_test', *(
+            f'//{package}:admit_test_shard_{number}' for number in range(2, 9)
+        )]
+        rows = '\n'.join([f'source file //{package}:BUILD.bazel', *(
+            f'go_test rule {label}' for label in reversed(labels)
+        )])
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout.splitlines(), labels)
+        query = (self.root / 'query').read_text()
+        self.assertIn('attr(size, "^medium$"', query)
+        self.assertIn(f'set(//{package}:*)', query)
+
+    def test_medium_skips_a_docs_only_change_even_when_root_has_medium_tests(self):
+        self.write('docs/testing.md')
+        rows = 'source file //:BUILD.bazel\ntool_harness_test rule //:release_push_test\n'
+        result = self.select(self.commit(), rows, mode=('medium',))
+        self.assertEqual(result.stdout, '')
+        self.assertIn('Medium: 0 targets', result.stderr)
+        self.assertNotIn('UNKNOWN', result.stderr)
+        self.assertFalse((self.root / 'query').exists())
+
+    def test_medium_empty_query_cannot_pass_without_package_evidence(self):
+        self.write('pkg/changed.go')
+        result = self.select(self.commit(), mode=('medium',), fails=True)
+        self.assertIn('UNKNOWN:', result.stderr)
+        self.assertIn("Bazel did not enumerate packages: ['pkg']", result.stderr)
+
     def test_larger_tests_have_no_vets_or_omissions(self):
         self.write('packages/envoy/internal/dispatch/api/BUILD.bazel')
         result = self.select(self.commit(), '''source file //:BUILD.bazel
