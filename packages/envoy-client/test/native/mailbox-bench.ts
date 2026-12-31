@@ -13,6 +13,7 @@ import {
   giveUpRead,
   hearReach,
   isNext,
+  isReadHeard,
   isSafe,
   type Mailbox,
   newMailbox,
@@ -241,8 +242,9 @@ export class MailboxRun {
     changes: Partial<SessionMailPage> = {}
   ) {
     const page = mailPage(copies, spot(through), changes);
-    for (const [sent, receipt] of this.#receipts)
-      this.#receipts.set(sent, pageShown(this.#state, receipt, read, page, this.now));
+    if (isReadHeard(this.#state, read, this.now))
+      for (const [sent, receipt] of this.#receipts)
+        this.#receipts.set(sent, pageShown(this.#state, receipt, read, page));
     const next = takePage(this.#state, read, page, new Set(this.#host.keys()), this.now, () => 0);
     this.#state = next.state;
     this.#gives(next.copies, page.mailbox_id);

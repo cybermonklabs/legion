@@ -1,17 +1,20 @@
 import { expect, test } from "bun:test";
 import { hexId } from "../../test/native/hex-id";
 import {
+  comes,
   copy,
   known,
   list,
   page,
   Rig,
+  reconnect,
   STORED,
   saveAll,
   session,
   under,
 } from "../../test/native/session-bench";
-import { changed, wish } from "../../test/native/session-rights-bench";
+import { SessionRecord } from "../../test/native/session-record";
+import { changed, stored, wish } from "../../test/native/session-rights-bench";
 import { heartbeatFence, status } from "../native/session";
 
 const lacks = { projects: ["ACME"], others: false };
@@ -165,4 +168,98 @@ test("confirmed H11: a list that waits for the host's topics holds both clocks, 
   saveAll(rig);
   beat(rig, 50, 60, { ...known(), list_seq: 3n });
   expect(times(rig)).toEqual([50, 50]);
+});
+
+test.each([
+  ["a copy that was dropped", (rig: Rig) => comes(rig, copy(1))],
+  [
+    "one of which only the mailbox and the number can be read",
+    (rig: Rig) =>
+      rig.event({ kind: "live-unreadable", own: true, mailbox: { id: "m1", seq: 1n } }).run(),
+  ],
+])("confirmed H12: %s holds nothingMissingAt until a read has gone over it", (_, hears1) => {
+  const rig = running();
+  rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: new Map() });
+  beat(rig, 5, 6, known(2n));
+  rig.answer("mail", page([copy(2)]));
+  beat(rig, 10, 20, known(2n));
+  expect(times(rig)).toEqual([10, 10]);
+  hears1(rig);
+  beat(rig, 30, 40, known(2n));
+  expect(times(rig)).toEqual([30, 10]);
+  rig.answer("mail", page([copy(1), copy(2)]));
+  beat(rig, 50, 60, known(2n));
+  expect(times(rig)).toEqual([50, 50]);
+});
+
+test("confirmed H13: a list that waits for its save holds both clocks", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  rig
+    .event(wish)
+    .run()
+    .answer("list", stored(2n, ["T"]));
+  beat(rig, 30, 40, { ...known(), list_seq: 2n });
+  expect(times(rig)).toEqual([10, 10]);
+  saveAll(rig);
+  beat(rig, 50, 60, { ...known(), list_seq: 2n });
+  expect(times(rig)).toEqual([50, 50]);
+});
+
+test("confirmed H14: a loss that no save holds yet holds both clocks", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  beat(rig, 25, 26, { ...known(), list_seq: null });
+  rig.answer("list", { status: "no_list", lacks });
+  saveAll(rig);
+  beat(rig, 30, 40);
+  expect(rig.state.follows.news).toEqual([]);
+  expect(times(rig)).toEqual([10, 10]);
+});
+
+test("confirmed H15: a record of losses that waits for its save alone holds both clocks", () => {
+  const savedList = {
+    at: { logId: "l1", listSeq: 1n, write: list.write },
+    topics: [],
+    leavesOut: [],
+  };
+  const options = { changes: [], isNew: false, savedList, projectRecord: "none" } as const;
+  const host = new SessionRecord(options);
+  const rig = host.start(0).answer("list", stored(1n)).answer("mail", page());
+  expect(rig.state.follows.news[0]?.news).toMatchObject({ projectRecord: expect.anything() });
+  expect(rig.state.follows.news[0]?.news.list).toBeUndefined();
+  const before = times(rig);
+  beat(rig, 30, 40);
+  expect(times(rig)).toEqual(before);
+  host.saveAll(rig);
+  beat(rig, 50, 60);
+  expect(times(rig)).toEqual([50, 50]);
+});
+
+test("confirmed H16: the same number under another log confirms neither clock, also before the first answer of a program", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  beat(rig, 30, 40, { ...known(), log_id: "l2" });
+  expect(times(rig)).toEqual([10, 10]);
+  const savedList = { at: { logId: "l1", listSeq: 1n, write: list.write }, topics: [] };
+  const again = new SessionRecord({ changes: [], isNew: false, savedList }).start();
+  beat(again, 30, 40, { ...known(), log_id: "l2" });
+  expect(times(again)).toEqual([undefined, undefined]);
+  beat(again, 50, 60);
+  expect(times(again)).toEqual([50, undefined]);
+});
+
+test("confirmed H17: before the first page of a connection, and while a page says that there is more, only the list is confirmed", () => {
+  const rig = running();
+  beat(rig, 10, 20);
+  reconnect(rig).answer("list", STORED);
+  saveAll(rig);
+  beat(rig, 30, 40);
+  expect(times(rig)).toEqual([30, 10]);
+  rig.answer("mail", page([copy(1)], 1n, { more: true }));
+  beat(rig, 50, 60, known(1n));
+  expect(times(rig)).toEqual([50, 10]);
+  rig.answer("mail", page([], 1n));
+  beat(rig, 70, 80, known(1n));
+  expect(times(rig)).toEqual([70, 70]);
 });

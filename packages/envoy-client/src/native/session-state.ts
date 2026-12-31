@@ -71,7 +71,7 @@ export interface HeartbeatFence {
   readonly list: ListMoment;
   readonly receipts: number;
   readonly pages: number;
-  readonly sentAt?: number;
+  readonly sentAt: number;
 }
 
 export type SessionEvent =
@@ -158,7 +158,7 @@ export type Attempt = {
 
 export type Lane = "list" | "mail" | "receipt" | "end";
 
-/** A try whose answer a newer one or another mailbox has made needless. It can still be the first to name a mailbox, and a wait in it holds the refusal of its message. */
+/** A try whose answer a newer one or another mailbox has made needless. It can still be the first to name a mailbox or a list, and a wait in it holds the refusal of its message. */
 interface PastTry {
   readonly attempt: Attempt;
   readonly until: number;
@@ -310,7 +310,7 @@ export function isHeldElsewhere(turn: Turn, naming: Naming): boolean {
   return turn.now < until;
 }
 
-/** From now on only the word on the mailbox counts in the answers to these tries. */
+/** From now on only the mailbox or the list that they name counts in the answers to these tries. */
 export function outdate(turn: Turn, which: (attempt: Attempt) => boolean): void {
   const until = turn.now + TRY_MS;
   const past = new Map([...turn.state.past].filter(([, one]) => turn.now < one.until));

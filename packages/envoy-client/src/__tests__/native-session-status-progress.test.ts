@@ -57,7 +57,11 @@ test("HB8: ten minutes of missed live copies retain each read's reason and last 
     const at = n * 120_000;
     rig
       .advance(at)
-      .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(BigInt(n)) })
+      .event({
+        kind: "heartbeat",
+        fence: heartbeatFence(rig.state, rig.now),
+        mail: known(BigInt(n)),
+      })
       .run();
     expect(status(rig.state).reads).toEqual({ "from-place": 1, reach: n });
     rig.answer("mail", page([copy(n)]));

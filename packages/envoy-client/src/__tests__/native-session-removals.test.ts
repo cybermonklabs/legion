@@ -63,7 +63,9 @@ class Followed {
   beat(change: Partial<ReturnType<typeof known>> = {}): void {
     const { list_seq, taken_off } = this.now;
     const mail = { ...known(), list_seq, taken_off, ...change };
-    this.rig.event({ kind: "heartbeat", fence: heartbeatFence(this.rig.state, this.rig.now), mail }).run();
+    this.rig
+      .event({ kind: "heartbeat", fence: heartbeatFence(this.rig.state, this.rig.now), mail })
+      .run();
   }
 
   added(): readonly string[] {
@@ -154,7 +156,9 @@ test("FO12: an unknown answer to a heartbeat brings no second notice of the same
   run.beat();
   run.settle();
   const mail = { state: "unknown", retry_after_ms: 1_000 } as const;
-  run.rig.event({ kind: "heartbeat", fence: heartbeatFence(run.rig.state, run.rig.now), mail }).run();
+  run.rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(run.rig.state, run.rig.now), mail })
+    .run();
   run.beat();
   run.settle();
   expect(run.host.told()).toEqual({ on: [], off: ["T"] });
@@ -166,7 +170,9 @@ test("FO12: an unknown answer to a heartbeat before the word saved is stored bri
   run.beat();
   run.host.saveAll(run.rig);
   const mail = { state: "unknown", retry_after_ms: 1_000 } as const;
-  run.rig.event({ kind: "heartbeat", fence: heartbeatFence(run.rig.state, run.rig.now), mail }).run();
+  run.rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(run.rig.state, run.rig.now), mail })
+    .run();
   run.beat();
   run.settle();
   expect(run.host.told()).toEqual({ on: [], off: ["T"] });

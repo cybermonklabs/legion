@@ -4,9 +4,9 @@ import {
   isListHeldBack,
   isListWanted,
   isMailHeld,
-  isPassive,
   passiveListAt,
   retryList,
+  signInFirst,
   startList,
 } from "./follows";
 import {
@@ -28,7 +28,6 @@ import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { elsewhereUntil } from "./session-elsewhere";
 import { isGapBeingSaved } from "./session-news";
 import { paced } from "./session-refusals";
-import { askSignIn, needsSignIn } from "./session-rights";
 import {
   type Attempt,
   isHeldElsewhere,
@@ -64,11 +63,11 @@ export function callList(turn: Turn): void {
     later(turn, passiveListAt(follows, turn.now));
     return;
   }
-  if (needsSignIn(follows.under, isPassive(follows, turn.now))) {
-    if (follows.under.signingIn === undefined) {
-      update(turn, { follows: { ...follows, under: askSignIn(follows.under, turn.now) } });
-      turn.acts.push({ kind: "sign-in-again" });
-    }
+  const asked = signInFirst(follows, turn.now);
+  if (asked !== undefined) {
+    if (asked === follows) return;
+    update(turn, { follows: asked });
+    turn.acts.push({ kind: "sign-in-again" });
     return;
   }
   const { call, version, sentAt, over, savedNews, debts, changes, notices, ...request } = next.call;

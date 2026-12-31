@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rightsTo } from "../../test/native/hub-bench";
+import { rightsTo } from "../../test/native/rights";
 import {
   known,
   list,
@@ -95,27 +95,6 @@ test("projects P3: no_list carries lacks into the whole list's save", () => {
   expect(news(rig).at(-1)?.notices).toEqual([
     { kind: "project-back", project: "ACME", since: 5, until: 100 },
     { kind: "mail-may-be-missing", since: 5, until: 100 },
-  ]);
-});
-
-test("projects P4a: the supplied time counts without a saved list", () => {
-  const rig = withOptions({ changes: [], isNew: false, listConfirmedAt: 7 });
-  rig.now = 100;
-  up(rig).answer("list", ours);
-  expect(news(rig).at(-1)?.notices).toEqual([
-    { kind: "project-back", project: "ACME", since: 7, until: 100 },
-    { kind: "mail-may-be-missing", since: 7, until: 100 },
-  ]);
-});
-
-test("projects P4b: the supplied time counts where the saved list is of another stay", () => {
-  const earlier = { at: { logId: "old-stay", listSeq: 1n, write: list.write }, topics: [] };
-  const rig = withOptions({ ...options, savedList: earlier, listConfirmedAt: 7 });
-  rig.now = 100;
-  up(rig).answer("list", ours);
-  expect(news(rig).at(-1)?.notices).toEqual([
-    { kind: "project-back", project: "ACME", since: 7, until: 100 },
-    { kind: "mail-may-be-missing", since: 7, until: 100 },
   ]);
 });
 

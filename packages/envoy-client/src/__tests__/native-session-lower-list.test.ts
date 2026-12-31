@@ -210,7 +210,9 @@ test("LO11, last run: a topic whose save is slow outlives a restart after any st
       left -= 1;
       step();
     };
-    goOn(() => rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run());
+    goOn(() =>
+      rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run()
+    );
     goOn(() => rig.answer("list", { status: "changed", context_id: "c", list: lower }));
     while (left > 0 && rig.state.saving !== undefined) goOn(() => host.save(rig));
     goOn(() => host.whole(rig, topics()));

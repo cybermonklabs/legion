@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { rightsTo } from "../../test/native/hub-bench";
+import { rightsTo } from "../../test/native/rights";
 import {
   copy,
   idle,

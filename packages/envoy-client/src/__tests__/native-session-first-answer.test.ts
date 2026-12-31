@@ -7,7 +7,7 @@ import {
   list,
   messages,
   page,
-  type Rig,
+  Rig,
   reconnect,
   STORED,
   saveAll,
@@ -24,7 +24,9 @@ import {
 for (const first of ["page", "unavailable"] as const) {
   test(`RD10.${first === "page" ? "2" : "3"}: the first ${first} answer alone controls its request`, () => {
     const rig = idle();
-    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(300n) }).run();
+    rig
+      .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(300n) })
+      .run();
     const request = rig.last("mail");
     expect(request.request).toEqual(
       expect.objectContaining({
@@ -223,9 +225,60 @@ test("a definite size refusal retires all tries without settling a later wish", 
   expect(rig.last("list").request).toMatchObject({ request: { add: ["B"] } });
 });
 
+test("rule 14: the end names the newest list that the service has stored, also one of a start that another one has overtaken", () => {
+  const rig = idle();
+  const beat = (word: Partial<ReturnType<typeof known>>) => {
+    const mail = { ...known(), ...word };
+    rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+    return rig.last("list");
+  };
+  const older = beat({ replaces_wanted: true });
+  expect(older.request).toMatchObject({ request: { start: true } });
+  beat({ log_id: "l2" });
+  rig.advance(5_000);
+  expect(rig.last("list").call).toBeGreaterThan(older.call);
+  rig.answer("list", { status: "no_list" });
+  const stored = { ...STORED, list: { ...list, log_id: "l2", list_id: "stored" } };
+  const answer = { request_id: "older", result: stored };
+  rig.event({ kind: "answer", call: older.call, answer }).run();
+  rig.event({ kind: "end", withinMs: 1_000 }).run();
+  expect(rig.last("list").request).toMatchObject({ request: { end: true, list_id: "stored" } });
+});
+
+test("a second answer to a list says nothing, also of the list that the end names", () => {
+  const rig = new Rig().event({ kind: "up" }).run();
+  const { call } = rig.last("list");
+  rig.answer("list", STORED);
+  const before = textOf(rig.state);
+  const again = { ...STORED, list: { ...list, list_id: "second" } };
+  rig.event({ kind: "answer", call, answer: { request_id: "again", result: again } }).run();
+  expect(textOf(rig.state)).toBe(before);
+});
+
+test("rule 11: a list that is too long lets the sign-in that has replaced it go at once", () => {
+  const rig = idle();
+  saveAll(rig);
+  rig.event({ kind: "changes", changes: [{ id: "a", topic: "A", kind: "follow" }] }).run();
+  const older = rig.last("list");
+  const mail = { ...known(), log_id: "l2" };
+  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail }).run();
+  expect(rig.last("list").call).toBe(older.call);
+  rig
+    .event({
+      kind: "answer",
+      call: older.call,
+      answer: { request_id: "older", refusal: { code: "list_too_large" } },
+    })
+    .run();
+  expect(rig.last("list").request).toMatchObject({ request: { start: true, add: [] } });
+  expect(rig.state.follows.news).toEqual([]);
+});
+
 test("RD10.2: a second answer to an answered read does not hold back the read that follows it", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(2n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(2n) })
+    .run();
   const { call } = rig.last("mail");
   rig.answer("mail", page([copy(1)], 1n, { more: true }));
   const next = rig.last("mail");
@@ -256,7 +309,7 @@ describe("the first answer to a call counts, and a different one after it change
   const bad = copy(1, { origin_subject: agentInputSubject("acme", "another", "instruction") });
   const reads = (...copies: readonly SessionMailCopy[]): Rig =>
     idle()
-      .event({ kind: "heartbeat", fence: heartbeatFence(idle().state), mail: known(1n) })
+      .event({ kind: "heartbeat", fence: heartbeatFence(idle().state, 0), mail: known(1n) })
       .run()
       .answer("mail", page(copies));
   type Answer =
@@ -288,7 +341,7 @@ describe("the first answer to a call counts, and a different one after it change
       verb: "mail",
       asks: () =>
         idle()
-          .event({ kind: "heartbeat", fence: heartbeatFence(idle().state), mail: known(2n) })
+          .event({ kind: "heartbeat", fence: heartbeatFence(idle().state, 0), mail: known(2n) })
           .run(),
       answers: {
         "a page": { result: page([copy(1), copy(2)]) },

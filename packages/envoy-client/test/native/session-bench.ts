@@ -19,7 +19,7 @@ import {
 import type { SessionUnder } from "../../src/native/session-rights";
 import { envelopeText } from "./envelope-text";
 import { hexId } from "./hex-id";
-import { rightsTo } from "./hub-bench";
+import { rightsTo } from "./rights";
 
 export const session = "01a267a6-17fb-7979-a5bc-036fb89fb69a";
 

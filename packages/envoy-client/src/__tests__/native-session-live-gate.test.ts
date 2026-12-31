@@ -102,11 +102,11 @@ test("rule 2: a live copy that cannot be read counts as dropped, and names its m
 
 test("rule 4: a heartbeat of a former connection or after the end changes nothing and names no next beat", () => {
   const former = idle();
-  const fence = heartbeatFence(former.state);
+  const fence = heartbeatFence(former.state, former.now);
   reconnect(former).answer("mail", page());
   ack(former);
   const ended = idle();
-  const own = heartbeatFence(ended.state);
+  const own = heartbeatFence(ended.state, ended.now);
   ended.event({ kind: "end", withinMs: 5_000 }).run();
   for (const [rig, old] of [
     [former, fence],

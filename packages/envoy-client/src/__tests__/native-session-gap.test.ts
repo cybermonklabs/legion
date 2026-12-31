@@ -53,7 +53,9 @@ test("GP2: a gap with an open start reaches the host as it came, and its receipt
 test("GP1: a heartbeat before the first page does not make its read stale", () => {
   const rig = new Rig().start();
   const first = rig.last("mail");
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   rig
     .event({
       kind: "answer",
@@ -67,7 +69,9 @@ test("GP1: a heartbeat before the first page does not make its read stale", () =
 
 test("GP1: a gap heartbeat after a read was sent requires a later read", () => {
   const rig = idle();
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+    .run();
   rig
     .event({
       kind: "heartbeat",

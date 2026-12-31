@@ -40,7 +40,9 @@ for (const random of [0, 0.999]) {
       if (verb === "list")
         rig.event({ kind: "changes", changes: [{ id: "t", topic: "T", kind: "follow" }] }).run();
       else if (verb === "mail")
-        rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) }).run();
+        rig
+          .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(1n) })
+          .run();
       else
         rig
           .event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(1) } })

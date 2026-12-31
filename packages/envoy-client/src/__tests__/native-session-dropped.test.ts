@@ -44,7 +44,9 @@ test("rule 2: a handled message is known again by the number that a discarded pa
   const both = page([copy(1), copy(2)], 2n);
   const rig = new Rig().start().answer("mail", both);
   reconnect(rig).answer("mail", both);
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(4n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(4n) })
+    .run();
   rig.word("m2", "not-now");
   rig.answer("mail", page([copy(4, { message_id: "m1" })], 4n));
   rig.word("m1", "handled");
@@ -82,7 +84,9 @@ test("section 2: a read whose answer is lost keeps no finished message in memory
     log_id: "l1",
     places: new Map([[session, { seq: 1n, log_seq: 10n, log_id: "l1" }]]),
   });
-  rig.event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(2n) }).run();
+  rig
+    .event({ kind: "heartbeat", fence: heartbeatFence(rig.state, rig.now), mail: known(2n) })
+    .run();
   rig.event({ kind: "live", own: true, live: { mailbox_id: "m1", copy: copy(2) } }).run();
   rig.word("m2", "handled");
   rig.advance(120_000);

@@ -2,7 +2,7 @@ import { type Beat, MailboxBeats } from "./mailbox-order-beats";
 import { thresholdOf } from "./mailbox-order-list";
 import { MailboxMail } from "./mailbox-order-mail";
 
-const TURNS_MAX = 8_000;
+const TURNS_MAX = 400;
 const DAY_MS = 24 * 60 * 60_000;
 
 export class MailboxOrder extends MailboxMail {

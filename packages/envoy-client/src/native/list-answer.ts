@@ -36,7 +36,7 @@ import {
   withTopics,
 } from "./session-news";
 import { projectsBack, queueListNews, takeLacks, takeOtherList } from "./session-projects";
-import { heardChanged, holdOwnList, isForeign } from "./session-rights";
+import { heardChanged, holdOtherList, holdOwnList, isForeign } from "./session-rights";
 import { pause } from "./wait";
 
 type Stored = Extract<SessionListResult, { readonly status: "stored" }>;
@@ -68,7 +68,8 @@ export function takeAnswer(
   return takeChanged({ ...next, under }, call, answer, now, saving);
 }
 
-function withNamed(
+/** The end of the session names the list of the newest call that an answer named, also where nothing else in it counts. */
+export function withNamed(
   state: Follows,
   { call }: ListCall,
   answer: SessionListResult | "list_too_large"
@@ -168,8 +169,8 @@ function takeChanged(
 ): Follows {
   const { base, whole, start, savedNews } = call;
   const { list } = other;
-  const needsSignIn = other.context_id !== state.under.own?.context_id;
-  const taken = { ...other, heardAt: now, needsSignIn, savedNews, call: call.call };
+  const { own } = state.under;
+  const taken = { ...other, heardAt: now, own, savedNews, call: call.call };
   if (state.lostList?.given !== undefined && state.lostList.cameBy === list.came_by)
     return afterList(state, taken, true);
   const isOtherLog = base?.log_id !== list.log_id;
@@ -221,7 +222,7 @@ function queueList(
 }
 
 function holdOther(state: Follows, taken: TakenList): Follows {
-  const next = takeOtherList(state, taken);
+  const next = { ...takeOtherList(state, taken), under: holdOtherList(state.under, taken) };
   if (isForeign(next.under)) return owe(next, "rights");
   if (next.firstList === undefined) return next;
   const { rights, ...debts } = next.debts;
@@ -288,6 +289,7 @@ function takeStored(
         ]),
         isNew: false,
       },
+      state.under.own,
       now
     ),
     {
