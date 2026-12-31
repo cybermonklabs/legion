@@ -11,6 +11,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func stopGapDone() record.Issue {
+	parent := writeRoot
+	return record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Done,
+		Generation: 2, Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "B", LastDispatchSeq: 3,
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+}
+
 func stopGapTaken(t *testing.T, r listedProofRig, seq int64) bool {
 	t.Helper()
 	var taken bool
@@ -114,7 +121,7 @@ func TestAPersonsTodoAfterAParkThatPassedAStopNoticeReadmitsTheIssue(t *testing.
 				sixth,
 				listedProofMove(7, listedProofPerson, "backlog", false),
 				listedProofMove(8, listedProofPerson, "todo", false),
-			}, listedProofDone())
+			}, stopGapDone())
 			if notice {
 				r.notice(6)
 			}
@@ -147,7 +154,7 @@ func TestAStopNoticeToADoneIssueReachesItsStopperOnceAParkPassesTheMove(t *testi
 				listedProofMove(5, listedProofPerson, "todo", false),
 				listedProofNotice(6, 9),
 				listedProofMove(7, listedProofPerson, "backlog", false),
-			}, listedProofDone())
+			}, stopGapDone())
 			if early {
 				r.notice(6)
 			} else {
@@ -183,7 +190,7 @@ func TestALateStopNoticeToADoneIssueLeavesTheRunAPersonStartedAfterIt(t *testing
 			listedProofComment(4),
 			listedProofMove(5, listedProofPerson, "todo", false),
 			listedProofNotice(6, 9),
-		}, listedProofDone())
+		}, stopGapDone())
 		r.listing(5, false)
 		r.notice(6)
 		if got := r.child(); got.StoppedBy != listedProofSource {
@@ -198,7 +205,7 @@ func TestALateStopNoticeToADoneIssueLeavesTheRunAPersonStartedAfterIt(t *testing
 			listedProofComment(4),
 			listedProofNotice(5, 9),
 			listedProofMove(6, listedProofPerson, "todo", false),
-		}, listedProofDone())
+		}, stopGapDone())
 		r.notice(5)
 		r.listing(6, false)
 		readmitted := r.child()
