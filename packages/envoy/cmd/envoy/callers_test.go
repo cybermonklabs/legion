@@ -22,7 +22,7 @@ import (
 const retiredExecutable = "envoy-send"
 
 var (
-	commandPosition = regexp.MustCompile(`(?:^[ \t]*[@-]*(?:[$>][ \t]+)?(?:[A-Za-z_]\w*=\S*[ \t]+)*|\$\(|[|;&!][ \t]*|\b(?:if|elif|while|until|then|do|else)[ \t]+|\b(?:sudo|env|xargs|setsid|nice|stdbuf|exec|command|nohup|time)(?:[ \t]+-\S+)*[ \t]+|\btimeout(?:[ \t]+-\S+)*[ \t]+\d\S*[ \t]+|^[ \t]*(?:-[ \t]+)?run:[ \t]+|^[ \t]*(?:RUN|CMD|ENTRYPOINT)[ \t]+)$`)
+	commandPosition = regexp.MustCompile(`(?:^[ \t]*[@-]*(?:[$>][ \t]+)?|\$\(|[|;&!][ \t]*|^[ \t]*(?:-[ \t]+)?run:[ \t]+|^[ \t]*(?:RUN|CMD|ENTRYPOINT)[ \t]+)(?:(?:if|elif|while|until|then|do|else)[ \t]+)?(?:[A-Za-z_]\w*=\S*[ \t]+)*(?:(?:(?:sudo|env|xargs|setsid|nice|stdbuf|exec|command|nohup|time)(?:[ \t]+-\S+)*|timeout(?:[ \t]+-\S+)*[ \t]+\d\S*)[ \t]+)*$`)
 	blockItem       = regexp.MustCompile(`^([ \t]*)-[ \t]+["']?(?:[^\s"']*/)?envoy["']?[ \t]*$`)
 	commentMarker   = regexp.MustCompile(`^[ \t]*(//|#|\*|>)`)
 	binDirectory    = regexp.MustCompile(`(?:^|/)(?:\.{1,2}|~|bin|\$\{?\w+\}?)$`)
@@ -42,7 +42,7 @@ var (
 	recipePrefix    = regexp.MustCompile(`^[ \t]*[@-]+$`)
 	runPath         = regexp.MustCompile(`\b(go|bazel)[ \t]+run(?:[ \t]+-\S+(?:[ \t]+[^ \t-]+)?)*[ \t]+$`)
 	shellCommand    = regexp.MustCompile(`(?:\b(?:sh|bash|zsh)["']?\s*,\s*["']-c["']\s*,\s*|\b(?:sh|bash|zsh)\s+-c\s+)$`)
-	shellTrue       = regexp.MustCompile(`^,[ \t]*shell[ \t]*=[ \t]*True\b`)
+	shellTrue       = regexp.MustCompile(`^\s*,\s*shell\s*=\s*True\b`)
 	placeholder     = regexp.MustCompile(`^<[A-Za-z][\w.-]*>`)
 	yamlRun         = regexp.MustCompile(`^([ \t]*(?:-[ \t]+)?)run:[ \t]+(.*)$`)
 	yamlBlock       = regexp.MustCompile(`^\|[1-9+-]{0,2}(?:[ \t]+#.*)?$`)
@@ -80,6 +80,20 @@ var notCommands = []notCommand{
 	{"packages/envoy/internal/codesurvival/testdata/diffs/removed-dashdash.diff", "the `envoy broadcast` script", "the diff of commit 2802db4c929 as it was, the diff parser's test data"},
 	{"packages/envoy/cmd/listener/source_refusal_test.go", `"envoy", "slack", "whatsapp"`, "the listener's message sources in a test"},
 	{"packages/claude-envoy/.changes/unreleased/INFRA-3469-Removed-20261231-025838.yaml", "`bin/envoy-send.ts` is gone", "this change's release note, which says that envoy-send is gone"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper restored the stream`", "the stream keeper's success log"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper raised a bucket`", "the stream keeper's bucket replication log"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper could not restore the stream`", "the stream keeper's failed restore log"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper could not raise a bucket`", "the stream keeper's failed bucket replication log"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper's grant now covers a bucket the server refused it`", "the stream keeper's log when a grant resumes"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats older retention durable deleted`", "the stream keeper's cleanup log"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats older retention durable left in place:", "the stream keeper's warning when it keeps an older durable"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats async error`", "the listener's log during a missing grant"},
+	{"docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md", "`envoy nats disconnected`", "the bus log that the test reads as evidence of disconnection"},
+	{"docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md", "`envoy nats reconnected`", "the bus log that the test reads as evidence of reconnection"},
+	{"docs/testing/the-store-audit.md", "`envoy nats reconnected`", "the reconnect log that the store audit reads"},
+	{"packages/envoy/cmd/listener/README.md", "`envoy nats credential refused at start; trying again`", "the listener's retry warning at startup"},
+	{"packages/envoy/docs/architecture.md", "`envoy census record`", "the listener's census log message"},
+	{"packages/envoy/docs/architecture.md", "`envoy nats reconnect hooks have not succeeded`", "the listener log that triggers the reconnect alarm"},
 }
 
 type unreadPath struct{ prefix, why string }
@@ -606,17 +620,19 @@ func (f fileText) pairArguments(at, indent int, key string) extraction {
 }
 
 func (f fileText) keyedArguments(prefix string, e int) extraction {
-	m := commandKey.FindStringSubmatchIndex(prefix)
-	if m == nil {
+	start := max(0, len(prefix)-400)
+	window := prefix[start:]
+	m := commandKey.FindStringSubmatchIndex(window)
+	if m == nil || (start > 0 && m[0] == 0 && !strings.ContainsRune(",{", rune(window[0]))) {
 		return extraction{}
 	}
-	key := prefix[m[2]:m[3]]
-	quote := prefix[m[6]:m[7]]
+	key := window[m[2]:m[3]]
+	quote := window[m[6]:m[7]]
 	tail, ok := strings.CutPrefix(f.text[e:], quote)
 	if !ok {
 		return extraction{}
 	}
-	if strings.HasPrefix(prefix[m[4]:m[5]], "[") {
+	if strings.HasPrefix(window[m[4]:m[5]], "[") {
 		tail, ok = strings.CutPrefix(strings.TrimLeft(tail, " \t"), "]")
 		if !ok {
 			return extraction{}
@@ -625,11 +641,18 @@ func (f fileText) keyedArguments(prefix string, e int) extraction {
 	if suffix := strings.TrimLeft(tail, " \t"); suffix != "" && !strings.ContainsRune(",\r\n#", rune(suffix[0])) {
 		return extraction{}
 	}
-	indent := m[2]
+	indent := start + m[2]
 	if indent > 0 && isQuote(prefix[indent-1]) {
 		indent--
 	}
 	return f.pairArguments(len(f.text)-len(tail), indent, key)
+}
+
+func atCommandPosition(prefix string) bool {
+	if len(prefix) > 400 {
+		prefix = "\x00" + prefix[len(prefix)-400:]
+	}
+	return commandPosition.MatchString(prefix)
 }
 
 func (f fileText) extract(s, e int) extraction {
@@ -654,17 +677,17 @@ func (f fileText) extract(s, e int) extraction {
 	literal := func(open int, strict bool) extraction {
 		quote := text[open]
 		j := closeQuote(text, open)
-		strict = strict || shellCommand.MatchString(text[start:open]) || (quote == '`' && open > start && text[open-1] == '$')
+		strict = strict || shellCommand.MatchString(text[max(0, open-200):open]) || (quote == '`' && open > start && text[open-1] == '$')
 		if j >= 0 && j <= end {
 			content := text[e:j]
 			if quote == '"' {
 				content = strings.ReplaceAll(content, `\"`, `"`)
 			}
 			words, stop := shellWords(content, 0)
-			return extraction{words: words, strict: strict || shellTrue.MatchString(text[j+1:end]), end: e + stop, flagStrict: true}
+			return extraction{words: words, strict: strict || shellTrue.MatchString(text[j+1:min(len(text), j+200)]), end: e + stop, flagStrict: true}
 		}
 		words, stop := shellWords(text[:end], e)
-		return extraction{words: words, strict: strict && sh && commandPosition.MatchString(text[start:open]), end: stop, flagStrict: true}
+		return extraction{words: words, strict: strict && sh && atCommandPosition(text[start:open]), end: stop, flagStrict: true}
 	}
 	quoted := func(open int) extraction {
 		k := e + 1
@@ -683,8 +706,13 @@ func (f fileText) extract(s, e int) extraction {
 			}
 		}
 		if k < end && (isQuote(text[k]) || argumentStart.MatchString(text[k:k+1])) {
+			prefix := text[start:open]
+			command := atCommandPosition(prefix)
+			if text[s-1] == '/' && !command {
+				return extraction{}
+			}
 			words, stop := shellWords(text, k)
-			return extraction{words: words, strict: sh && commandPosition.MatchString(text[start:open]), end: stop, flagStrict: true}
+			return extraction{words: words, strict: sh && command, end: stop, flagStrict: true, rowsOnly: !command && flagBefore.MatchString(prefix[max(0, len(prefix)-400):])}
 		}
 		return extraction{}
 	}
@@ -706,7 +734,7 @@ func (f fileText) extract(s, e int) extraction {
 		dir, lead := prefix[token:len(prefix)-1], prefix[:token]
 		if token > 0 && isQuote(prefix[token-1]) {
 			q := prefix[token-1]
-			position := commandPosition.MatchString(lead[:len(lead)-1])
+			position := atCommandPosition(lead[:len(lead)-1])
 			if position || binDirectory.MatchString(dir) || strings.HasPrefix(prefix[token:], "/") {
 				if next == q {
 					if x := f.keyedArguments(lead, e); len(x.words) > 0 {
@@ -720,8 +748,8 @@ func (f fileText) extract(s, e int) extraction {
 			}
 			return extraction{}
 		}
-		runner := runPath.FindStringSubmatch(lead)
-		if !space || !(commandPosition.MatchString(lead) || strings.HasSuffix(lead, "`") || runner != nil) {
+		runner := runPath.FindStringSubmatch(lead[max(0, len(lead)-400):])
+		if !space || !(atCommandPosition(lead) || strings.HasSuffix(lead, "`") || runner != nil) {
 			return extraction{}
 		}
 		k := e
@@ -746,7 +774,7 @@ func (f fileText) extract(s, e int) extraction {
 	case isQuote(prev) && next == prev:
 		return quoted(s - 1)
 	case isQuote(prev) && space:
-		return literal(s-1, sh && commandPosition.MatchString(prefix[:len(prefix)-1]))
+		return literal(s-1, f.shellLines[number] && atCommandPosition(prefix[:len(prefix)-1]))
 	case prev == '`' && space:
 		return literal(s-1, f.markdown || sh)
 	case prev == '`' && next == '`':
@@ -784,9 +812,9 @@ func (f fileText) extract(s, e int) extraction {
 	}
 	tail = continuedLine.ReplaceAllString(tail, "  ")
 	words, stop := shellWords(tail, 0)
-	command := commandPosition.MatchString(before)
+	command := atCommandPosition(before)
 	strict := command && (sh || fenced || inSpan) && !wrapped
-	rowsOnly := !command && flagBefore.MatchString(before)
+	rowsOnly := !command && flagBefore.MatchString(before[max(0, len(before)-400):])
 	if wrapped {
 		return extraction{words: words, strict: strict, end: e, rowsOnly: rowsOnly}
 	}
@@ -803,7 +831,7 @@ func (f fileText) boundUses() []boundUse {
 	var uses []boundUse
 	atCommand := func(s, e int) {
 		_, start, _ := f.line(s)
-		if !commandPosition.MatchString(strings.TrimSuffix(text[start:s], `"`)) {
+		if !atCommandPosition(strings.TrimSuffix(text[start:s], `"`)) {
 			return
 		}
 		if x := f.extract(s, e); len(x.words) > 0 {
@@ -1200,6 +1228,7 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"words after --", "docs/example.md", "Run `envoy -- ps`.\n", 1, "envoy runs no command after --"},
 		{"the retired executable", "packages/example/README.md", "Send it with `bun bin/envoy-send.ts SESSION hello`.\n", 1, "envoy-send is retired: "},
 		{"the retired bash envoy", "scripts/example.sh", "#!/bin/sh\n~/.dotfiles/scripts/envoy session list\n", 2, "scripts/envoy is retired: "},
+		{"retired bash envoy with a retired subcommand", "docs/a.md", "Run `~/.dotfiles/scripts/envoy ps`.\n", 1, "scripts/envoy is retired: envoy ps "},
 		{"a shell variable that holds envoy", "scripts/example.sh", "#!/bin/sh\nenvoy_bin=envoy\n\"$envoy_bin\" ps --json\n", 3, "envoy ps "},
 		{"a shell variable named envoy", "scripts/example.sh", "#!/bin/bash\nreadonly envoy=\"${ENVOY_BIN:-envoy}\"\nif ${envoy} notify ops ready; then :; fi\n", 3, "envoy notify "},
 		{"a default of envoy", "scripts/example.sh", "#!/bin/sh\n\"${ENVOY_BIN:-envoy}\" send --message-file - \"$to\"\n", 2, "envoy send "},
@@ -1219,6 +1248,8 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"relative path in a span", "docs/a.md", "Run `./bin/envoy ps`.\n", 1, "envoy ps "},
 		{"go run package path", "docs/a.md", "Run `go run ./cmd/envoy ps --json` in packages/envoy.\n", 1, "envoy ps "},
 		{"bazel run target", "docs/a.md", "Run `bazel run //packages/envoy/cmd/envoy -- ps --json`.\n", 1, "envoy ps "},
+		{"go run with flags before the package", "scripts/a.sh", "go run -tags testhooks ./packages/envoy/cmd/envoy ps --json\n", 1, "envoy ps "},
+		{"bazel run with flags before the target", "docs/a.md", "Run `bazel run --config=ci //packages/envoy/cmd/envoy -- ps --json`.\n", 1, "envoy ps "},
 		{"bazel-bin path", "scripts/a.sh", "#!/bin/sh\nbazel-bin/packages/envoy/cmd/envoy/envoy_/envoy ps\n", 2, "envoy ps "},
 		{"Dockerfile shell path", "deploy/Dockerfile", "RUN /usr/local/bin/envoy config-check /etc/envoy/config.json\n", 1, "envoy config-check "},
 		{"Dockerfile argv path", "deploy/Dockerfile", `ENTRYPOINT ["/usr/local/bin/envoy", "ps", "--json"]`, 1, "envoy ps "},
@@ -1260,8 +1291,10 @@ func TestTheFormCheckFindsPlantedForms(t *testing.T) {
 		{"workflow run with words after --", ".github/workflows/a.yaml", "jobs:\n  a:\n    steps:\n      - run: envoy -- ps\n", 4, "envoy runs no command after --"},
 		{"misspelt workflow block command", ".github/workflows/a.yaml", "jobs:\n  a:\n    steps:\n      - run: |\n          envoy sesion list\n", 5, "envoy has no command sesion"},
 		{"misspelt sh -c argv command", "cmd/a/main.go", `cmd := exec.Command("sh", "-c", "envoy sesion list")`, 1, "envoy has no command sesion"},
+		{"misspelt multiline sh -c argv command", "cmd/a/main.go", "cmd := exec.Command(\"sh\", \"-c\",\n\t\"envoy sesion list\")\n", 2, "envoy has no command sesion"},
 		{"unknown sh -c command", "scripts/a.sh", "sh -c 'envoy whoami'\n", 1, "envoy has no command whoami"},
 		{"unknown command in shell=True", "scripts/a.py", `subprocess.run("envoy whoami", shell=True)`, 1, "envoy has no command whoami"},
+		{"unknown command before multiline shell=True", "scripts/a.py", "subprocess.run(\"envoy whoami\",\n    shell=True)\n", 1, "envoy has no command whoami"},
 		{"unknown Bun shell command", "src/a.ts", "const out = await $`envoy whoami`.text()\n", 1, "envoy has no command whoami"},
 		{"unknown flag after dot argument", "scripts/a.sh", "#!/bin/sh\nenvoy session list --dir . --bogus\n", 2, "envoy session list has no flag --bogus"},
 		{"unknown flag after dot-dot argument", "scripts/a.sh", "#!/bin/sh\nenvoy session list --dir .. --bogus\n", 2, "envoy session list has no flag --bogus"},
@@ -1322,11 +1355,14 @@ func TestTheFormCheckPassesCurrentForms(t *testing.T) {
 		{"docs/example.md", "The listener logs envoy nats reconnected after a reconnect."},
 		{"scripts/example.sh", "printf '%s\\n' \"envoy merge-state e2e: PASS\""},
 		{"scripts/example.sh", "jq -r 'if .script then \"packages/envoy\" else .dir end'"},
+		{"scripts/example.sh", `{ go -C "$script_dir/../../../envoy" build -o "$work/bin/listener" ./cmd/listener; }`},
+		{"scripts/example.sh", "run_verdict \"$rc\" \\\n    \"envoy merge-state e2e: PASS\""},
 		{"scripts/example.sh", "./bin/envoy session list --json"},
 		{"go.mod", "require github.com/sjawhar/envoy v0.0.0"},
 		{"scripts/example.sh", "readonly job_namespace=envoy\nkubectl -n \"$job_namespace\" get pods\n"},
 		{"scripts/example.sh", "envoy_bin=${ENVOY_BIN:-envoy}\nif \"$envoy_bin\" session view \"$session\" --json; then :; fi\n"},
 		{"scripts/example.sh", "envoy=$repo/packages/envoy\n(cd \"$envoy\" && go test ./cmd/envoy/)\n\"$envoy/scripts/check.sh\" --all\n"},
+		{"scripts/a.sh", `kubectl --namespace "envoy" get --output=json`},
 		{"cmd/example/main.go", "const SourceEnvoy Source = \"envoy\"\nvar sources = []Source{SourceEnvoy, SourceDispatch}\nfunc kind() (Source, error) { return SourceEnvoy, nil }\n"},
 		{"docs/a.md", "An envoy operator can check the connection."},
 		{"src/a.ts", `const components = ["envoy", "dispatch", "slack"];`},
@@ -1387,5 +1423,32 @@ func TestAnExceptionExcusesOnlyItsOwnText(t *testing.T) {
 	left, unused := excused(forms, read, []notCommand{{"a.go", "envoy role lane:", "a log"}, {"b.go", "envoy ps", "gone"}})
 	if len(left) != 1 || left[0].text != "envoy ps" || len(unused) != 1 || unused[0].path != "b.go" {
 		t.Fatalf("excused left %+v and unused %+v, want envoy ps left and b.go unused", left, unused)
+	}
+}
+
+// TestAnExceptionCountsOnlyUnreadPaths checks that a readable file cannot keep an unread exception alive.
+func TestAnExceptionCountsOnlyUnreadPaths(t *testing.T) {
+	root := t.TempDir()
+	current := []byte("Run `envoy session list`.\n")
+	if err := os.WriteFile(filepath.Join(root, "README.md"), current, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	path := "bazel/casecap/fragments/example.txt"
+	at := filepath.Join(root, filepath.FromSlash(path))
+	if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	check := newFormCheck(migration)
+	tracked := []string{"README.md", path}
+	scan, err := check.tree(root, tracked)
+	if err != nil || !slices.Equal(scan.unreadCounts, []int{1, 0, 0}) {
+		t.Fatalf("unread %s: exception counts %v, err %v; want [1 0 0] and no error", path, scan.unreadCounts, err)
+	}
+	if err := os.WriteFile(at, current, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scan, err = check.tree(root, tracked)
+	if err != nil || !slices.Equal(scan.unreadCounts, []int{0, 0, 0}) {
+		t.Fatalf("readable %s: exception counts %v, err %v; want [0 0 0] and no error", path, scan.unreadCounts, err)
 	}
 }
