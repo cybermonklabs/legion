@@ -1539,3 +1539,98 @@ func TestTheBoardHoldsATaskThroughItsTakeLaunchAndRelease(t *testing.T) {
 		t.Fatalf("the parent's own task is %+v once its child closed, want ready at readiness revision 2", slot)
 	}
 }
+
+// TestTheBoardStoresAndPublishesADelegatedChildsClose checks the close of a child that its parent's task plan
+// delegates a task to, as Dispatch writes and sends it. A status write that makes an issue done appends issue.closed
+// with an ordinary close mark by its writer (envoy dispatch/api/core/issue_patch.go:1270-1273, 1293-1301;
+// issue_close.go:176-178), and the outbox sends the event on the child's own subject and as a task dependency wake to
+// each ancestor (outbox/publisher.go:1499-1501, 1436-1451). A status that closes nothing publishes nothing, and the
+// board leaves the close of a child no plan delegates to to the test that places it.
+func TestTheBoardStoresAndPublishesADelegatedChildsClose(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ACME")
+	const root, parent, child, loose = "ACME-1", "ACME-2", "ACME-3", "ACME-4"
+	board.create(root, "in_progress", "", true)
+	board.create(parent, "in_progress", root, false)
+	board.create(child, "in_progress", parent, false)
+	board.create(loose, "in_progress", root, false)
+	board.selectTaskPlan(parent, []dispatch.WorkflowTask{
+		{ID: "child-1", Role: "implementer", Type: "implementation", Needs: []string{}, ChildIssue: child, Merges: new(false)},
+		{ID: "implementer", BlockID: "implementer", Role: "implementer", Agent: "implementer", Type: "implementation",
+			Needs: []string{"child-1"}, Merges: new(false)},
+	})
+	// The board calls its publish hook while it holds its lock, so the test reads what it published under that lock.
+	var published []liveBoardPublication
+	board.publish = func(subject, eventID, dedupeKey, payload string) error {
+		published = append(published, liveBoardPublication{subject: subject, eventID: eventID, dedupeKey: dedupeKey, payload: payload})
+		return nil
+	}
+	newlyPublished := func() []liveBoardPublication {
+		board.mu.Lock()
+		defer board.mu.Unlock()
+		fresh := published
+		published = nil
+		return fresh
+	}
+	client := dispatch.New(board.url, api.DaemonAPIVersion(), nil)
+	ctx := t.Context()
+
+	board.place(child, "testing", parent, false)
+	board.place(loose, record.DoneStatus, root, false)
+	if sent := newlyPublished(); len(sent) != 0 {
+		t.Fatalf("a status that closes no delegated child published %+v, want nothing", sent)
+	}
+	board.place(child, record.DoneStatus, parent, false)
+	events, err := client.EventsAfter(ctx, child, 1)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("the history of %s after its creation holds %d events, %v; want its issue.closed alone", child, len(events), err)
+	}
+	var closed struct {
+		ID      int64             `json:"id"`
+		Seq     int64             `json:"seq"`
+		Type    string            `json:"type"`
+		Actor   map[string]string `json:"actor"`
+		Payload struct {
+			Status  string   `json:"status"`
+			Parent  string   `json:"parent"`
+			Changed []string `json:"changed"`
+			Close   struct {
+				Disposition string            `json:"disposition"`
+				RequestID   *string           `json:"request_id"`
+				Actor       map[string]string `json:"actor"`
+			} `json:"close"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(events[0], &closed); err != nil || closed.Type != "issue.closed" || closed.Seq != 2 ||
+		closed.Payload.Status != record.DoneStatus || closed.Payload.Parent != parent || !slices.Equal(closed.Payload.Changed, []string{"status"}) ||
+		closed.Payload.Close.Disposition != "ordinary" || closed.Payload.Close.RequestID != nil || closed.Actor["kind"] == "" ||
+		closed.Payload.Close.Actor["kind"] != closed.Actor["kind"] || closed.Payload.Close.Actor["id"] != closed.Actor["id"] {
+		t.Fatalf("the close of %s stored %s (%v), want issue.closed at revision 2, done under %s, its status changed, with an ordinary close mark by its writer",
+			child, events[0], err, parent)
+	}
+	if fact, _, err := intake.DecodeDispatchEvent("ACME", child, events[0]); err != nil {
+		t.Fatalf("the daemon decodes the close of %s: %v", child, err)
+	} else if issue, ok := fact.(intake.DispatchIssue); !ok || issue.Key != child || issue.Type != "issue.closed" || issue.Status != record.DoneStatus || issue.Seq != 2 {
+		t.Fatalf("the daemon decodes the close of %s as %#v, want the issue done at revision 2", child, fact)
+	}
+	sent := newlyPublished()
+	eventID := fmt.Sprintf("dispatch-%d", closed.ID)
+	if len(sent) != 3 || sent[0] != (liveBoardPublication{subject: "notifications.dispatch.issue." + child + ".issue.closed", eventID: eventID,
+		dedupeKey: eventID, payload: string(events[0])}) {
+		t.Fatalf("the close published %+v, want its issue.closed on the own subject of %s and a task dependency wake of each of its two ancestors", sent, child)
+	}
+	for i, ancestor := range []string{parent, root} {
+		wake, err := json.Marshal(report.NewTaskDependencyWake(closed.ID, ancestor, "ACME"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := (liveBoardPublication{subject: "notifications.dispatch.issue.ACME." + ancestor + "." + report.TaskDependencyChangedEvent,
+			eventID: eventID, dedupeKey: eventID + ":dependency:" + ancestor, payload: string(wake)}); sent[i+1] != want {
+			t.Fatalf("the close sent %+v, want the task dependency wake of %s %+v", sent[i+1], ancestor, want)
+		}
+	}
+	board.place(child, record.DoneStatus, parent, false)
+	if sent := newlyPublished(); len(sent) != 0 {
+		t.Fatalf("placing the closed %s done again published %+v, want nothing", child, sent)
+	}
+}
