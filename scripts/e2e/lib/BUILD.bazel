@@ -131,6 +131,20 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "sign_in_waves_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "sign_in_waves_judge_test",
+    ],
+    data = [
+        "sign-in-waves-judge.py",
+        "sign_in_waves_judge_test.py",
+    ],
+)
+
 exports_files(
     ["parent-waits-junit.py"],
     visibility = ["//scripts:__pkg__"],

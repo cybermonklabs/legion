@@ -1,0 +1,15 @@
+# nats-people-batch-not-prepared: the first sign-in on a connection takes one trip more to the database.
+# package: ./cmd/cipherd/
+# must fail: TestASignInAtTheHubTakesOneTripForEachStatementToTheLoginsDatabase/without-the-hold
+--- a/packages/envoy/cmd/cipherd/session_paths_boot.go
++++ b/packages/envoy/cmd/cipherd/session_paths_boot.go
+@@ -75,9 +75,6 @@
+ 
+ func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
+ 	return func(ctx context.Context, conn *pgx.Conn) error {
+-		if err := logindb.PrepareWrites(ctx, conn); err != nil {
+-			return err
+-		}
+ 		if err := (sessionpath.Store{Schema: schema}).PrepareAdmit(ctx, conn); err != nil {
+ 			return err
+ 		}
