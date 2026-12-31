@@ -643,7 +643,7 @@ describe("every other status write of the page sends its write with no dry run",
     try {
       const heading = (await screen.findByRole("link", { name: "CORE-1 · Source" })).closest("tr");
       if (heading === null) throw new Error("The source epic has no heading row");
-      await user.click(within(heading).getByRole("button", { name: "Epic actions ▾" }));
+      await user.click(within(heading).getByRole("button", { name: "Epic actions" }));
       await pick(user, "Merge into another epic", "Target");
       await user.click(screen.getByRole("button", { name: "Merge…" }));
       await screen.findByRole("dialog", { name: "Merge this epic?" });
