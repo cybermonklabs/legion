@@ -1,0 +1,17 @@
+# nats-loss-private-names-people-alone: a project turned private is noted for the people whose listed place it had, and not for everybody
+# package: ./internal/dispatch/access/
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_project_turns_private
+# must fail: TestEachWayToLoseAProjectWritesItsNote/a_public_project_is_restored_as_private
+--- a/packages/envoy/internal/dispatch/access/store.go
++++ b/packages/envoy/internal/dispatch/access/store.go
+@@ -356,8 +356,8 @@
+ func writeVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
+ 	if err := updateProject(ctx, tx, key, `
+ 		with noted as (
+-			insert into access_losses (project)
+-			select key from projects where key = $1 and visibility = 'public' and $2 = 'private'
++			insert into access_losses (person, project)
++			select email, key from people cross join projects where key = $1 and visibility = 'public' and $2 = 'private'
+ 		)
+ 		update projects set visibility = $2 where key = $1
+ 	`, visibility); err != nil {
