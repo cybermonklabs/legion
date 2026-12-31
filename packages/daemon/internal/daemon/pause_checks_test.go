@@ -109,8 +109,11 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// Under task custody the planner's completion is its task report to Dispatch: Dispatch makes X's next task
 	// ready and publishes the change. give shows that task, and the change's notification cues the daemon's read
 	// of X while the pause holds it. No production entry point applies a positional HandoffComplete for A, whose
-	// work the previous daemon delivered: the handoff API stages A's report into the task import or answers 409
-	// HANDOFF_NO_RUN (api/handoff.go).
+	// work the previous daemon delivered. The handoff API stages A's report into the task import or answers 409
+	// HANDOFF_NO_RUN (api/handoff.go:58-105). Dispatch's run report of A reaches the report completer
+	// (api/report_completion.go:97) only when no task import holds A's run (workflow_reports.go:272-327,
+	// task_workflow_import_receipts.go:26-31), and the upgrade's capture records every issue that is not done with
+	// all of its step_starts runs (store/migrations/20261228153458_task_workflow_imports.up.sql:72-74, 162).
 	work.give(X, claim.RoleImplementer)
 	xWorkflow := "/api/v2/issues/" + X + "/workflow"
 	r.board.startCountingReads()
