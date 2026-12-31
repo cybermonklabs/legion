@@ -463,8 +463,6 @@ accounts {
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_fanout"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}
-      {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.INFO.KV_envoy_transfers"}
       {"accounts": ["CATCHUP_STORE"], "service": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}
       {"accounts": ["READER_STORE"], "response_threshold": "2m0s", "response_type": "singleton", "service": "$JS.API.INFO"}
@@ -972,8 +970,6 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.INFO.KV_envoy_private_projects"}}
       {"service": {"account": "CISTATE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_session_marks"}}
-      {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_marks"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_transfers"}}
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_transfers"}}
     ]
