@@ -126,7 +126,8 @@ func addListedIssueFields(ctx context.Context, tx pgx.Tx, items []issueListItemV
 	}
 	for index := range items {
 		if first, seen := read[items[index].Key]; seen {
-			items[index].Steps, items[index].StepCount = &first.records, &first.runs
+			count := first.runs - 1
+			items[index].Steps, items[index].StepCount = &first.records, &count
 		}
 	}
 	if billingOwner {
