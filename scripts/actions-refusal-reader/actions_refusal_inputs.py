@@ -86,7 +86,7 @@ def read_actions_events(end):
                                 ({in_hour}) AND notEmpty(receipt_names)) AS job_receipts,
                length(arrayExcept(
                    groupUniqArrayIf(job_id, ({in_hour}) AND conclusion != 'failure' AND steps_read = 0),
-                   groupUniqArrayIf(job_id, ({in_hour}) AND (steps_read = 1 OR conclusion IN ('failure')))
+                   groupUniqArrayIf(job_id, ({in_hour}) AND (steps_read = 1 OR conclusion = 'failure'))
                )) AS steps_unread_jobs,
                formatDateTime(max(received_at), '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS latest_receipt,
                argMax(dateDiff('second', received_at, written_at), received_at) AS projection_lag_seconds

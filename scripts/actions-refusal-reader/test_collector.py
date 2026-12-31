@@ -18,6 +18,23 @@ HERE = Path(__file__).resolve().parent
 REPO = 'example/widgets'
 INSTALLATION = 42
 REFUSAL = 'gh: API rate limit exceeded for installation ID 77. (HTTP 403)'
+# A failed job's log whose only 403 is a permission answer that names "Too Many Requests": in the
+# body gh printed after its line, and in a gh line of its own. The reader counts none of them.
+PERMISSION_LOG = ''.join(f'2026-12-30T00:59:5{second}Z {line}\n' for second, line in (
+    (0, '##[group]Run bash .github/scripts/read-runs.sh'), (0, '##[endgroup]'), (1, 'HTTP/2 403'),
+    (1, 'gh: Resource not accessible by integration (HTTP 403)'),
+    (1, '{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest",'
+        '"note":"Too Many Requests"}'),
+    (2, 'gh: Resource not accessible by integration. Too Many Requests (HTTP 403)')))
+# A passing job's log with two refusals gh-read.sh marked, neither with a request ID, and its count
+# step's copies of both marks.
+MARK = 'github-rate-refusal class=secondary credential=actions-job-token answer={} words=gh: Forbidden (HTTP 403)'
+MARKS_LOG = ''.join(f'2026-12-30T00:59:5{second}Z {line}\n' for second, line in (
+    (0, '##[group]Run bash .github/scripts/read-runs.sh'), (0, '##[endgroup]'),
+    (1, MARK.format(1)), (1, 'gh: Forbidden (HTTP 403)'), (2, MARK.format(2)), (2, 'gh: Forbidden (HTTP 403)'),
+    (3, '##[group]Run marks=$RUNNER_TEMP/github-rate-refusals state=whole count=0'), (3, '##[endgroup]'),
+    (3, MARK.format(1)), (3, MARK.format(2))))
+RATE_LOG = '2026-12-30T00:59:51Z gh: API rate limit exceeded for installation ID 4242424242. (HTTP 403)\n'
 SCANNER_RUNFILE = os.environ.get('ACTIONS_TEST_SCANNER_RUNFILE')
 SCANNER = str(Path(os.environ['TEST_SRCDIR'], SCANNER_RUNFILE)) if SCANNER_RUNFILE else 'event-jobs'
 SCANNER_STUBS = ('broken', 'killed', 'garbled', 'incomplete', 'clean', 'record', 'two-record')
@@ -42,7 +59,7 @@ if name == 'tq':
     assert args[:3] == ['--format', 'JSONEachRow', 'sql']
     sql = args[-1]
     if 'FROM events.ci_jobs_public' in sql:
-        assert sql.count("conclusion = 'failure'") == 2
+        assert sql.count("conclusion = 'failure'") == 3
         jobs = [11, 12] if case == 'warm' else [] if case in ('unaffected', 'check-only') else [11]
         receipts, unread = [], 0
         if case.startswith('receipt-'):
@@ -91,8 +108,12 @@ elif name == 'curl':
                              '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)\\n200')
         elif case == 'quiet':
             sys.stdout.write('2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.\\n200')
-        elif case == 'receipt-permission':
-            sys.stdout.write('2026-12-30T00:59:51Z gh: Resource not accessible by integration (HTTP 403)\\n200')
+        elif case == 'receipt-permission' or case == 'receipt-mixed' and signed.endswith('=11'):
+            sys.stdout.write({permission_log} + '200')
+        elif case == 'receipt-mixed':
+            sys.stdout.write({marks_log} + '200')
+        elif case == 'receipt-rate':
+            sys.stdout.write({rate_log} + '200')
         elif case.startswith('receipt-'):
             sys.stdout.write('2026-12-30T00:59:51Z completed job\\n200')
         else:
@@ -156,7 +177,8 @@ class CollectorTest(unittest.TestCase):
                        'outcome TEXT NOT NULL, rate_receipt TEXT)')
         self.trace = self.root / 'wire'
         stub = self.root / 'wire-stub'
-        stub.write_text(WIRE.format(python=sys.executable, refusal=repr(REFUSAL)))
+        stub.write_text(WIRE.format(python=sys.executable, refusal=repr(REFUSAL), permission_log=repr(PERMISSION_LOG),
+                                    marks_log=repr(MARKS_LOG), rate_log=repr(RATE_LOG)))
         stub.chmod(0o700)
         for cmd in ('agent-secrets', 'curl', 'tq', *(f'{name}-scanner' for name in SCANNER_STUBS)):
             (self.root / cmd).symlink_to(stub)
@@ -219,13 +241,37 @@ class CollectorTest(unittest.TestCase):
         self.assert_receipt_counts(report, 0, 0, 0, 0, 0, 0)
         self.assertEqual(report['observed_result'], 'NO_OBSERVED')
 
-    def test_permission_only_log_with_zero_whole_receipt_stays_unread(self):
-        self.receipt_events([91, 12, 1012, ['github-rate-refusals 0 whole']])
-        report, calls = self.run_case('receipt-permission', scanner='clean-scanner')
-        self.assertEqual(calls, [])
-        self.assert_receipt_counts(report, 0, 0, 0, 0, 0, 0)
-        self.assertEqual(report['refusals_found'], 0)
-        self.assertEqual(report['observed_result'], 'NO_OBSERVED')
+    def test_permission_only_log_read_through_a_lost_receipt_counts_zero(self):
+        # The real reader reads the log; its twin below, a rate refusal on the same path, is counted.
+        for case, records, refusal_lines, observed in (('receipt-permission', 0, 0, 'UNKNOWN'),
+                                                       ('receipt-rate', 1, 1, 'OBSERVED')):
+            with self.subTest(case=case):
+                self.fresh_state()
+                self.receipt_events([91, 12, 1012, ['github-rate-refusals 0 lost']])
+                report, calls = self.run_case(case)
+                self.assertEqual(calls, ['api 12', 'broker', 'signed 12'])
+                self.assert_receipt_counts(report, 0, 1, 0, 1, records, 1)
+                self.assertEqual((report['refusals_found'], report['observed_result']), (refusal_lines, observed))
+                scan, = report['repositories'][REPO]['job_log_scans']
+                self.assertEqual((len(scan['records']), scan['scan_complete']), (records, False))
+
+    def test_failed_permission_log_and_passing_marks_are_read_once_each(self):
+        # A failed job whose only 403 is a permission answer naming "Too Many Requests", and a
+        # passing job whose receipt counts two marked refusals with no request ID, read by the real
+        # reader in one pass: one log request and one download each, and complete coverage.
+        name = 'github-rate-refusals 2 whole'
+        self.receipt_events([91, 12, 1012, [name]], failed=[11])
+        report, calls = self.run_case('receipt-mixed')
+        self.assertEqual(calls, ['api 11', 'api 12', 'broker', 'signed 11', 'signed 12'])
+        self.assert_receipt_counts(report, 1, 1, 0, 2, 2, 0)
+        self.assertEqual((report['refusals_found'], report['observed_result']), (0, 'OBSERVED'))
+        self.assertEqual(report['identifiable_job_log_coverage_percent'], 100.0)
+        scans = {scan['job_id']: scan for scan in report['repositories'][REPO]['job_log_scans']}
+        self.assertEqual((scans[11]['records'], scans[11]['scan_complete'], scans[11].get('receipt')), ([], True, None))
+        self.assertEqual([(record['Class'], record['Credential'], record['Request'], record['Identity'])
+                          for record in scans[12]['records']],
+                         [('secondary', 'actions-job-token', '', 'mark')] * 2)
+        self.assertEqual((scans[12]['scan_complete'], scans[12]['receipt']), (True, [name]))
 
     def test_lost_unknown_and_malformed_receipts_make_clean_scans_unavailable(self):
         for receipt in ('0 lost', 'unknown', 'count missing'):

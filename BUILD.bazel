@@ -736,7 +736,22 @@ harness_test(
 filegroup(
     name = "workflows",
     srcs = glob([".github/workflows/*.y*ml"]),
-    visibility = ["//packages/envoy/internal/dispatch/mergebot:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/dispatch/joblogrefusals:__pkg__",
+        "//packages/envoy/internal/dispatch/mergebot:__pkg__",
+    ],
+)
+
+# keep
+# The scripts and local actions a workflow step can run, for the test that derives which jobs
+# mark GitHub rate refusals (joblogrefusals, receipt_producer_test.go).
+filegroup(
+    name = "workflow_step_sources",
+    srcs = glob([
+        ".github/actions/**",
+        ".github/scripts/*.sh",
+    ]),
+    visibility = ["//packages/envoy/internal/dispatch/joblogrefusals:__pkg__"],
 )
 
 # keep

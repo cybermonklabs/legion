@@ -5,21 +5,25 @@
 #
 # Sourced, never run: `source "$(dirname "${BASH_SOURCE[0]}")/gh-read.sh"`.
 #
-# gh_wait_reset [--stderr <file>] <command>...: runs the command once. When it fails on one of
-# GitHub's rate limits, it works out when GitHub will answer again and, when that falls before the
-# job's limit (or the step's, below) by at least GH_WAIT_MARGIN seconds, logs one ::warning:: line
-# naming the wait and the limit, sleeps until then and runs the command once more; when that time
-# has passed by the moment it would sleep (a slow host), it runs the command once more at once and
-# logs no wait. When that time falls past the limit, or no limit can be read, it runs nothing more
-# and fails by name at once. Any other failure keeps the command's status and stderr, not its
-# stdout: a failed call can print an error body or only the first pages of a list. The helper
-# returns the final run's status, the copy's status if the saved stdout cannot be read, or 75 if
-# the helper cannot wait for the rate limit or the retry hits it again. Its own lines go to
-# stderr. It copies stdout only after a successful run.
+# gh_wait_reset [--once] [--stderr <file>] <command>...: runs the command once. When it fails on
+# one of GitHub's rate limits, it works out when GitHub will answer again and, when that falls
+# before the job's limit (or the step's, below) by at least GH_WAIT_MARGIN seconds, logs one
+# ::warning:: line naming the wait and the limit, sleeps until then and runs the command once
+# more; when that time has passed by the moment it would sleep (a slow host), it runs the command
+# once more at once and logs no wait. When that time falls past the limit, or no limit can be
+# read, it runs nothing more and fails by name at once. Any other failure keeps the command's
+# status and stderr, not its stdout: a failed call can print an error body or only the first pages
+# of a list. The helper returns the final run's status, the copy's status if the saved stdout
+# cannot be read, or 75 if the helper cannot wait for the rate limit or the retry hits it again.
+# Its own lines go to stderr. It copies stdout only after a successful run.
 #
 # --stderr <file> writes the stderr of the run it ended on to <file> instead of stderr, for a
 # caller that reads gh's words (a 404 told apart from a refusal); an earlier run's stderr, and
 # every line of the helper's own, still reach stderr, where the job log holds them.
+#
+# --once runs the command once and marks a refused answer (below) with no wait, no read of GitHub's
+# rate_limit route and no second run: a caller that made one plain call before it marked makes one
+# call still. It returns the command's status, or 74 where a mark could not be kept.
 #
 # The two limits, told apart by the answer alone, its status and its headers, as GitHub's
 # documentation defines each (REST API, "Rate limits for the REST API", and GraphQL API, "Rate
@@ -39,10 +43,11 @@
 #     by its message alone, so the helper does not wait for one: it is the command's own failure,
 #     which gh_read's ladder, or the caller, answers. gh_read reads the response message only
 #     to retain retries for a headerless secondary limit, never to choose a rate-limit wait.
-# Any other answer, a 504 whatever its message says, is the command's own failure. One message
-# does decide: a 403 or a 429 whose words are a documented answer other than a rate limit
+# Any other answer, a 504 whatever its message says, is the command's own failure. The headers
+# alone decide the wait. A 403 whose words are a documented answer other than a rate limit
 # ("Resource not accessible by integration", "Must have admin rights") is no rate limit whatever
-# its headers say, and is waited for no more than any other failure.
+# its headers say, so it is not marked (_gh_read_class), but its retry-after or
+# x-ratelimit-remaining: 0 is waited for as any 403's is.
 #
 # Each refused answer the helper meets is marked for Dispatch's job-log reader, waited for or not
 # (_gh_read_mark), under the class that reader's one rule gives it (_gh_read_class).
@@ -270,19 +275,29 @@ _gh_read_said() {
 # `set -e` (and inherit_errexit) reaches the decision below rather than leaving at the first
 # refused run.
 gh_wait_reset() {
-  local into='' dir status=0 kind again class lost='' reset=0 seconds until wake now pause limit deadline why failure=''
-  if [ "${1:-}" = --stderr ]; then
-    into=$2
-    shift 2
-  fi
+  local into='' once='' dir status=0 kind again class lost='' reset=0 seconds until wake now pause limit deadline why failure=''
+  while :; do
+    case ${1:-} in
+      --once)
+        once=yes
+        shift
+        ;;
+      --stderr)
+        into=$2
+        shift 2
+        ;;
+      *) break ;;
+    esac
+  done
   dir=$(mktemp -d) || return 1
   _gh_read_shim "$dir"
   _gh_read_run "$dir" "$@" || status=$?
   _gh_read_note "$dir" || :
   # What to wait for (kind) and the refusal's class (the mark) are read apart: a refusal the reader
   # counts may name no wait (a 403 whose words alone tell it), and a wait follows GitHub's own
-  # order (retry-after first) where the class follows the reader's (remaining 0 first).
-  kind=$(_gh_read_refusal "$status" "$dir")
+  # order (retry-after first) where the class follows the reader's (remaining 0 first). --once
+  # reads no kind: it asks the rate_limit route nothing and waits for nothing.
+  [ -n "$once" ] || kind=$(_gh_read_refusal "$status" "$dir")
   class=$(_gh_read_class "$status" "$dir" "$kind")
   if [ -n "$class" ]; then
     _gh_read_mark "$class" "$dir" || lost=yes
@@ -770,9 +785,8 @@ _gh_read_permanent() {
 # route such as repos/o/graphql only ends in it), with a retry-after in seconds; `budget` for one
 # with x-ratelimit-remaining: 0; nothing for any other answer (a REST 200 that spent the last unit
 # before gh failed on its own, say), or where no gh ran by name (an empty answer). A 403 whose own
-# message is a documented answer other than a rate limit (_gh_read_own_permission) asks for no
-# wait, whatever its headers say, unless its answer names a limit (_gh_read_names_limit); a 429 is
-# a refusal whatever its message. A 422, or a Retry-After given as a date, asks for no wait:
+# message is a documented answer other than a rate limit is waited for by its headers as any 403
+# is: _gh_read_class leaves it unmarked. A 422, or a Retry-After given as a date, asks for no wait:
 # _gh_read_class marks it for the job's receipt, and the helper sends no second call for it. An
 # unread answer is decided by GitHub's rate_limit route: `budget <reset>` when it shows a budget the
 # command spends at 0, nothing when it shows none or does not answer. It is asked only when the
@@ -799,8 +813,7 @@ _gh_read_refusal() {
       fi
       return 0
       ;;
-    403) ! _gh_read_own_permission "$2" || _gh_read_names_limit "$2" || return 0 ;;
-    429) ;;
+    403 | 429) ;;
     200) [ "$path" = /graphql ] || [ "$path" = /api/graphql ] || return 0 ;;
     *) return 0 ;;
   esac

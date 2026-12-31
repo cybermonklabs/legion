@@ -352,13 +352,15 @@ exit 1
 `
 
 // frontDoorList is front-door's read of its earlier runs (frontdoor-tailscale-image.yaml, job ref,
-// step cancel-older), which passes whatever gh_wait_reset answers.
+// step cancel-older), which runs it with gh_wait_reset --once and passes whatever that answers.
 const frontDoorList = `gh api repos/example/widgets/actions/workflows/frontdoor-tailscale-image.yaml/runs --method GET --paginate -f event=pull_request -f branch=feature -F per_page=100`
 
 // A paginated call may fail after printing an earlier page. The wrapper classifies the failed
-// page from gh's diagnostic and uses a loss token when it lacks enough evidence. The separate
-// /rate_limit request can itself leave a mark. Mutants m-PAGEp and m-PROBEp drop those marks.
-// Mutants m-UNREADp and m-422LOSTp drop the loss token, giving a false "0 whole" receipt.
+// page from gh's diagnostic and uses a loss token when it lacks enough evidence. Plain
+// gh_wait_reset asks /rate_limit once after the failed page, and that request can itself leave a
+// mark; gh_wait_reset --once, front-door's form, asks it nothing, so a refused probe leaves nothing.
+// Mutants m-PAGEp and m-PROBEp drop those marks. Mutants m-UNREADp and m-422LOSTp drop the loss
+// token, giving a false "0 whole" receipt.
 func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
 	const secondary = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
 	const primary = "API rate limit exceeded for installation ID 1."
@@ -386,35 +388,53 @@ func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
 			`{"message":"Validation Failed","errors":[{"resource":"WorkflowRun","field":"branch","code":"invalid"}],"documentation_url":"https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow","status":"422"}`,
 			"", "", "", "0 lost", ErrMarksLost},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			rateCalls := filepath.Join(t.TempDir(), "rate-calls")
-			script := `source "$1"; if ! gh_wait_reset ` + frontDoorList + ` > /dev/null; then echo "::warning::Could not list older front-door runs; none were cancelled."; fi`
-			run := runJob(t, t.TempDir(), pagesGH, script, "source .github/scripts/gh-read.sh\ngh_wait_reset "+frontDoorList,
-				"PAGE_WORDS="+c.words, "PAGE_ANSWER="+c.answer, "RATE_WORDS="+c.rateWords, "RATE_ANSWER="+c.rateAnswer,
-				"RATE_CALLS="+rateCalls)
-			if run.status != 0 {
-				t.Fatalf("the step exited %d, want 0 (front-door passes)\n%s", run.status, run.log)
+		for _, mode := range []string{"", "--once "} {
+			label := "gh_wait_reset plain"
+			if mode != "" {
+				label = "gh_wait_reset --once"
 			}
-			if asked, err := os.ReadFile(rateCalls); err != nil || strings.Count(string(asked), "\n") != 1 {
-				t.Errorf("gh-read.sh asked GET /rate_limit %q (%v); want once\n%s", asked, err, run.log)
-			}
-			kept := strings.Count(run.marks, "github-rate-refusal class=")
-			if c.class == "" && kept != 0 || c.class != "" && (kept != 1 || !strings.HasPrefix(run.marks, "github-rate-refusal class="+c.class+" ")) {
-				t.Errorf("gh-read.sh kept the marks %q; want %q\n%s", run.marks, c.class, run.log)
-			}
-			if run.receipt != c.receipt {
-				t.Errorf("the count step's receipt is %q, want %q\n%s", run.receipt, c.receipt, run.log)
-			}
-			records, err := Scan(strings.NewReader(run.log))
-			if !errors.Is(err, c.scanErr) {
-				t.Errorf("Scan: %v, want %v\n%s", err, c.scanErr, run.log)
-			}
-			if c.class == "" && len(records) != 0 ||
-				c.class != "" && (len(records) != 1 || records[0].Class != c.class) {
-				t.Errorf("the job's log scans to %+v; want only a record of class %q when there is a mark\n%s",
-					records, c.class, run.log)
-			}
-		})
+			t.Run(c.name+"/"+label, func(t *testing.T) {
+				t.Parallel()
+				class, receipt, scanErr, probes := c.class, c.receipt, c.scanErr, 1
+				if mode != "" {
+					// --once asks the rate_limit route nothing: a refused probe is never met.
+					probes = 0
+					if c.rateWords != "" {
+						class, receipt, scanErr = "", "0 whole", nil
+					}
+				}
+				rateCalls := filepath.Join(t.TempDir(), "rate-calls")
+				script := `source "$1"; if ! gh_wait_reset ` + mode + frontDoorList + ` > /dev/null; then echo "::warning::Could not list older front-door runs; none were cancelled."; fi`
+				run := runJob(t, t.TempDir(), pagesGH, script, "source .github/scripts/gh-read.sh\ngh_wait_reset "+mode+frontDoorList,
+					"PAGE_WORDS="+c.words, "PAGE_ANSWER="+c.answer, "RATE_WORDS="+c.rateWords, "RATE_ANSWER="+c.rateAnswer,
+					"RATE_CALLS="+rateCalls)
+				if run.status != 0 {
+					t.Fatalf("the step exited %d, want 0 (front-door passes)\n%s", run.status, run.log)
+				}
+				asked, err := os.ReadFile(rateCalls)
+				if errors.Is(err, os.ErrNotExist) {
+					err = nil
+				}
+				if err != nil || strings.Count(string(asked), "\n") != probes {
+					t.Errorf("gh-read.sh asked GET /rate_limit %q (%v); want %d times\n%s", asked, err, probes, run.log)
+				}
+				kept := strings.Count(run.marks, "github-rate-refusal class=")
+				if class == "" && kept != 0 || class != "" && (kept != 1 || !strings.HasPrefix(run.marks, "github-rate-refusal class="+class+" ")) {
+					t.Errorf("gh-read.sh kept the marks %q; want %q\n%s", run.marks, class, run.log)
+				}
+				if run.receipt != receipt {
+					t.Errorf("the count step's receipt is %q, want %q\n%s", run.receipt, receipt, run.log)
+				}
+				records, err := Scan(strings.NewReader(run.log))
+				if !errors.Is(err, scanErr) {
+					t.Errorf("Scan: %v, want %v\n%s", err, scanErr, run.log)
+				}
+				if class == "" && len(records) != 0 ||
+					class != "" && (len(records) != 1 || records[0].Class != class) {
+					t.Errorf("the job's log scans to %+v; want only a record of class %q when there is a mark\n%s",
+						records, class, run.log)
+				}
+			})
+		}
 	}
 }

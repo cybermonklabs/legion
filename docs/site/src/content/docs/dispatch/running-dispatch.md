@@ -1162,13 +1162,16 @@ Stop the old collector before replacing it, and keep that directory on the same 
 Start `watch` at the hour after the last hour whose `actions-report.json` has `phase: final`; an earlier hour sends no request for a log that the ledger already holds.
 The lock excludes a concurrent collector on that state, and an interrupted request keeps its reservation and remains unread.
 To roll back, stop this collector and start the previous script's command on the same directory.
+The previous script reads every job this one deferred, a marked job too, as a failed job: its requests stay within the cap, and its `failed_jobs_seen` counts those marked jobs.
 
 Each hour's `report.json` receives the Actions section from `actions-report.json`.
 The collector reads the logs of failed jobs, and of other jobs whose `github-rate-refusals` receipt step reports a positive count, `lost`, `unknown` or a name it cannot parse.
-A job whose only receipt is `0 whole` needs no log read.
-The report counts the jobs a receipt admits, and no failure, in `marked_jobs_seen`. A failed job with a receipt is read once and counts in `failed_jobs_seen`.
+A job that did not fail and whose only receipt is `0 whole` needs no log read.
+The report counts the jobs a receipt admits, and no failure, in `marked_jobs_seen`.
+A failed job with a receipt is read once and counts in `failed_jobs_seen`.
 If the event store has no step data for a non-failed job, the collector counts it in `steps_unread_jobs`, leaves its log unread and adds an unknown reason, so the hour reads `UNKNOWN` unless a refusal was observed.
-Failed and marked jobs share the paced installation's `--hourly-request-cap`. A log past the cap is deferred and unread until a later pass reads it.
+Failed and marked jobs share the paced installation's `--hourly-request-cap`.
+A log past the cap is deferred and unread until a later pass reads it.
 Under `actions_job_tokens.repositories`, `job_log_scans` contains each selected job's identifier, original report hour, structured refusal records and receipt step names (`null` for no receipt).
 The original report hour lets census readers count a reused result once.
 `records: null` means the scan is unavailable, and `scan_complete: false` means the records may be incomplete.

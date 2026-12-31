@@ -105,14 +105,15 @@ echo call >> "${FAKE_GH_CALLS:?}"
 exit 1
 SH
 chmod +x "$work/fake-gh/gh"
-# fake_read <status> <header or ''> <words>: one gh_wait_reset read of the stand-in, in a job.
+# fake_read <status> <header or ''> <words> [--once]: one gh_wait_reset read of the stand-in, in a
+# job, with gh_wait_reset's --once where given.
 fake_read() {
   rm -rf "$RUNNER_TEMP" "$GITHUB_ENV" "$work/fake-gh/calls"
   mkdir -p "$RUNNER_TEMP"
   status=0
   out=$(FAKE_GH_CALLS="$work/fake-gh/calls" FAKE_GH_STATUS=$1 FAKE_GH_HEADER=$2 FAKE_GH_WORDS=$3 \
-    PATH="$work/fake-gh:$PATH" bash -c 'source "$1" && gh_wait_reset gh api repos/example/widgets' _ \
-    "$script_dir/gh-read.sh" 2>&1) || status=$?
+    PATH="$work/fake-gh:$PATH" bash -c 'source "$1" && shift && gh_wait_reset "$@" gh api repos/example/widgets' _ \
+    "$script_dir/gh-read.sh" ${4:+"$4"} 2>&1) || status=$?
   marks=$(cat "$RUNNER_TEMP/github-rate-refusals" 2> /dev/null || :)
   calls=$(wc -l < "$work/fake-gh/calls")
 }
@@ -127,9 +128,14 @@ check "a 429 with no limit header and a secondary limit's words is marked second
 fake_read '403 Forbidden' '' 'API rate limit exceeded for installation ID 1. (HTTP 403)'
 check "a 403 with no limit header and the limit's sentence is marked primary, asked once" \
   "$(is "$marks|$calls" 'github-rate-refusal class=primary credential=actions-job-token answer=1 words=gh: API rate limit exceeded for installation ID 1. (HTTP 403)|1')"
+# The headers decide the wait, as before gh-read.sh marked: a permission 403's retry-after asks for
+# one, which this job (no JOB_TIMEOUT_MINUTES) has no limit to wait within, so it fails by name.
 fake_read '403 Forbidden' 'Retry-After: 1' 'Resource not accessible by integration (HTTP 403)'
-check "a permission 403 with a retry-after is no refusal: no mark, no wait, asked once" \
-  "$(is "$status|$marks|$calls|$(contains "$out" 'waiting')" '1||1|false')"
+check "a permission 403 with a retry-after is no refusal: no mark; its retry-after is read as before, asked once" \
+  "$(is "$status|$marks|$calls|$(contains "$out" "^::error::GitHub's secondary rate limit asks this call to wait 1 s")" '75||1|true')"
+fake_read '403 Forbidden' 'X-Ratelimit-Remaining: 0' 'API rate limit exceeded for installation ID 1. (HTTP 403)' --once
+check "with --once, a spent budget's 403 is marked primary and fails as gh failed: no rate_limit read, no wait, asked once" \
+  "$(is "$status|$marks|$calls|$(contains "$out" rate_limit)|$(contains "$out" waiting)" '1|github-rate-refusal class=primary credential=actions-job-token answer=1 words=gh: API rate limit exceeded for installation ID 1. (HTTP 403)|1|false|false')"
 fake_read '403 Forbidden' '' 'Must have admin rights to Repository. (HTTP 403)'
 check "a permission 403 with no header is no refusal either" "$(is "$status|$marks" '1|')"
 unset GITHUB_ENV RUNNER_TEMP GITHUB_ACTIONS GH_TOKEN

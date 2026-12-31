@@ -46,8 +46,6 @@ jobs:
       pull-requests: read
     outputs:
       main: ${{ steps.ref.outputs.main }}
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
       - id: ref
         run: |
@@ -72,12 +70,12 @@ jobs:
           PR_BRANCH: ${{ github.event.pull_request.head.ref }}
         shell: bash
         run: |
-          # gh_wait_reset marks a rate refusal for the job's refusal receipt: this step passes
-          # whatever GitHub answers.
+          # gh_wait_reset --once runs each call once, as a plain gh call does, and marks a rate
+          # refusal for the job's refusal receipt: this step passes whatever GitHub answers.
           # shellcheck source=.github/scripts/gh-read.sh
           source .github/scripts/gh-read.sh
           repo="repos/$GITHUB_REPOSITORY"
-          if ! candidates=$(gh_wait_reset gh api "$repo/actions/workflows/frontdoor-tailscale-image.yaml/runs" \
+          if ! candidates=$(gh_wait_reset --once gh api "$repo/actions/workflows/frontdoor-tailscale-image.yaml/runs" \
             --method GET --paginate -f event=pull_request -f branch="$PR_BRANCH" -F per_page=100 |
             jq -r --arg sha "$PR_HEAD" --argjson pr "$PR_NUMBER" --argjson run "$GITHUB_RUN_ID" '
               .workflow_runs[] | select(.event == "pull_request" and .status != "completed" and
@@ -87,10 +85,10 @@ jobs:
           fi
           while IFS= read -r id; do
             [[ $id =~ ^[0-9]+$ ]] || continue
-            if ! head=$(gh_wait_reset gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
+            if ! head=$(gh_wait_reset --once gh api "$repo/pulls/$PR_NUMBER" --jq .head.sha) || [[ $head != "$PR_HEAD" ]]; then
               break
             fi
-            gh_wait_reset gh api -X POST "$repo/actions/runs/$id/cancel" ||
+            gh_wait_reset --once gh api -X POST "$repo/actions/runs/$id/cancel" ||
               echo "::warning::Could not cancel front-door run $id."
           done <<< "$candidates"
       # The job's refusal receipt, for Dispatch's job-log reader, which downloads the log of every
