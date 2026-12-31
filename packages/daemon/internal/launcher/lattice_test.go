@@ -377,6 +377,110 @@ func TestLatticeSocketReportsDurability(t *testing.T) {
 	}
 }
 
+// TestALatticeSaveAnswerNamesARoleWhoseOwnRepositoryConfigChanged: the contained save loads the
+// provisioned Jujutsu repository config, so a role's change to its own copy is not in the save. The
+// answer names that role's config and no role whose copy matches, and the launcher copies no config.
+func TestALatticeSaveAnswerNamesARoleWhoseOwnRepositoryConfigChanged(t *testing.T) {
+	t.Parallel()
+	dir, task := latticeTestWorkspaces(t)
+	const id = "4f1c0de"
+	if err := os.WriteFile(filepath.Join(dir, ".jj/repo/config-id"), []byte(id+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rolesDir, homeMounts := t.TempDir(), t.TempDir()
+	repoConfig := func(configHome string) string { return filepath.Join(configHome, "jj", "repos", id, "config.toml") }
+	own := func(role string) string {
+		return repoConfig(filepath.Join(rolesDir, RoleHomesDir, role, RoleConfigHomeDir))
+	}
+	write := func(path, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	provisioned, changed := "[user]\nname = \"Legion\"\n", "[user]\nname = \"Legion\"\n[aliases]\nmine = [\"log\"]\n"
+	write(repoConfig(filepath.Join(homeMounts, ConfigHomeDir)), provisioned)
+	write(own("implementer"), changed)
+	write(own("tester"), provisioned)
+	if err := os.MkdirAll(filepath.Dir(own("planner")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(own("tester"), own("planner")); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var logs []string
+	run := latticeLoopRunner(func(workspace.Command) workspace.Result { return workspace.Result{Stdout: `{"state":"RECORDED"}`} })
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	cfg := Config{
+		Workspace: dir, WatchmanDir: testtmp.Dir(t, "lattice-roles/sock"), RolesDir: rolesDir,
+		Roles: []string{"implementer", "planner", "reviewer", "tester"}, roleHomeMounts: homeMounts, containerInit: func() bool { return true },
+	}
+	socket, done := serveLattice(ctx, cfg, "https://lattice.example.test", run, func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+		t.Logf(format, args...)
+	})
+	defer func() { cancel(); <-done }()
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	defer transport.CloseIdleConnections()
+	uncovered := func(cwd string) []string {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"cwd": cwd})
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://localhost/save", strings.NewReader(string(payload)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := (&http.Client{Transport: transport}).Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var answer struct {
+			State      string
+			NotCovered []string
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&answer); err != nil || answer.State != "recorded" {
+			t.Fatalf("the save from %s answered %+v, %v; want recorded", cwd, answer, err)
+		}
+		return answer.NotCovered
+	}
+	named := func(role string) string { return role + " role's jj repository config" }
+	got := uncovered(filepath.Join(task, "subdir"))
+	for _, role := range []string{"implementer", "planner"} {
+		if !slices.Contains(got, named(role)) {
+			t.Errorf("the task's answer names %q as not covered; want %s's config, which differs or cannot be read", got, role)
+		}
+	}
+	for _, role := range []string{"reviewer", "tester"} {
+		if slices.Contains(got, named(role)) {
+			t.Errorf("the task's answer names %s's config as not covered (%q); its copy matches or does not exist", role, got)
+		}
+	}
+	for path, want := range map[string]string{repoConfig(filepath.Join(homeMounts, ConfigHomeDir)): provisioned, own("implementer"): changed, own("tester"): provisioned} {
+		if body, err := os.ReadFile(path); err != nil || string(body) != want {
+			t.Errorf("the save changed %s to %q, %v; want %q", path, body, err, want)
+		}
+	}
+	mu.Lock()
+	planner := slices.ContainsFunc(logs, func(line string) bool { return strings.Contains(line, "planner") && strings.Contains(line, "symlink") })
+	mu.Unlock()
+	if !planner {
+		t.Errorf("the launcher logged %q; want the reason it cannot read the planner's config", logs)
+	}
+	write(own("implementer"), provisioned)
+	if got := uncovered(dir); slices.Contains(got, named("implementer")) || !slices.Contains(got, named("planner")) {
+		t.Errorf("after the implementer's config matched again, the answer names %q; want the planner's config only", got)
+	}
+}
+
 // latticeRigSave is one save the rig's command started. Its snapshot reads the workspace when the
 // test closes capture, and the command returns when the test closes finish.
 type latticeRigSave struct{ capture, finish chan struct{} }

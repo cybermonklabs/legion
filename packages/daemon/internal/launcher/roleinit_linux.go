@@ -1084,13 +1084,9 @@ func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home strin
 		if !ws.Lattice {
 			return "", nil, fmt.Errorf("the workspace %s has no Lattice repository", dir)
 		}
-		id, err := rolefile.Read(filepath.Join(ws.Clone, ".jj", "repo", "config-id"), 256)
+		configID, err = latticeRepoConfigID(ws.Clone)
 		if err != nil {
-			return "", nil, fmt.Errorf("read the Lattice repository configuration id: %w", err)
-		}
-		configID = strings.TrimSpace(string(id))
-		if !filepath.IsLocal(configID) || configID == "." || filepath.Base(configID) != configID {
-			return "", nil, fmt.Errorf("invalid Lattice repository configuration id %q", configID)
+			return "", nil, err
 		}
 		config := filepath.Join(cover.HomeMounts, ConfigHomeDir, "jj", "repos", configID, "config.toml")
 		repoConfig, err = rolefile.Read(config, workspaceReadAnswerBytes)
