@@ -718,6 +718,7 @@ func (r *Runtime) openPane(ctx context.Context, spec runtime.SpawnSpec, ghDefaul
 		Runtime:     runtime.RuntimeTmux,
 		Claim:       spec.Claim,
 		Incarnation: incarnation{pid: report.pid, ticks: ticks}.String(),
+		OutsideTask: spec.TaskScope,
 		Tmux:        &own,
 	}
 	if own.Generation != 0 {
