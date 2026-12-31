@@ -1011,6 +1011,7 @@ export function IssueTree({
       <div
         aria-label={CONTROL_LABELS.tree}
         className="@container/issue-tree flex min-w-0 flex-col [&>[data-text-margin-row]]:grid [&>[data-text-margin-row]]:gap-3 @min-[56rem]/issue-tree:[&>[data-text-margin-row]]:grid-cols-[minmax(0,1fr)_minmax(260px,30%)]"
+        data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
         onBlur={releaseFocus}
         onMouseDown={press.onMouseDown}
         ref={body}

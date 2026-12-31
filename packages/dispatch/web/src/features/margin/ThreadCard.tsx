@@ -4,7 +4,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Actor } from "../../api/types";
-import { ownStopOf } from "../../components/focus-place";
+import { causedByReader, ownStopOf } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { Pill } from "../../components/Pill";
@@ -419,12 +419,10 @@ export function ThreadCard({
       ? root.anchor !== null
       : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim()));
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
+  const undecided = rootSuggestion?.accepted === null;
+  const decisionUnread = undecided && actionFailure?.decided === true;
   const actionableSuggestion =
-    !isClosed &&
-    rootSuggestion !== null &&
-    rootSuggestion.accepted === null &&
-    !thread.resolved &&
-    root.anchor?.orphaned !== true;
+    !isClosed && undecided && !decisionUnread && !thread.resolved && root.anchor?.orphaned !== true;
   const resolutionLabel =
     rootSuggestion?.accepted === true
       ? "Accepted"
@@ -528,42 +526,50 @@ export function ThreadCard({
   const replyClosed = useRef(false);
   const expandButton = useRef<HTMLButtonElement>(null);
   const replyLeft = useFocusHandOff(() => expandButton.current, replyClosed);
+  const cardUnlessPressed = (left: HTMLElement) =>
+    articleRef.current === null || causedByReader(left) ? undefined : ownStopOf(articleRef.current);
+  const replyTaken = useFocusHandOff((left) =>
+    expandButton.current === null ? cardUnlessPressed(left) : undefined
+  );
+  const failureLeft = useFocusHandOff(cardUnlessPressed);
   const closeReply = (byReader: boolean) => {
     replyClosed.current = byReader;
     onToggle();
   };
   const replyComposer =
     expanded && replyOpen && replyDeleted === null && !decidedWithNoSend ? (
-      <div
-        className="contents"
-        data-thread-reply-editor={replyParent.id}
-        hidden={hideReplyComposer}
-        ref={replyLeft}
-      >
-        <MentionComposer
-          box="margin-thread-reply"
-          closed={isClosed}
-          finishing={terminalSuggestion}
-          focusOnReply={reply?.focus}
-          frame={composerClassName}
-          inline
-          key={`${replyParent.id}:${replyMentions !== undefined}`}
-          kind="comment"
-          mutationKey={replyMutationKey}
-          onCancelReply={() => closeReply(true)}
-          onClose={closeReply}
-          onSent={() => {}}
-          owner={composerOwner(owner)}
-          replyParent={replyParent}
-          replyTo={{
-            actor: replyAuthor,
-            excerpt: "",
-            id: replyParent.id,
-            parentKind: "comment",
-            questionDocument: replyParent.question_document,
-            mentions: replyMentions,
-          }}
-        />
+      <div className="contents" ref={replyTaken}>
+        <div
+          className="contents"
+          data-thread-reply-editor={replyParent.id}
+          hidden={hideReplyComposer}
+          ref={replyLeft}
+        >
+          <MentionComposer
+            box="margin-thread-reply"
+            closed={isClosed}
+            finishing={terminalSuggestion}
+            focusOnReply={reply?.focus}
+            frame={composerClassName}
+            inline
+            key={`${replyParent.id}:${replyMentions !== undefined}`}
+            kind="comment"
+            mutationKey={replyMutationKey}
+            onCancelReply={() => closeReply(true)}
+            onClose={closeReply}
+            onSent={() => {}}
+            owner={composerOwner(owner)}
+            replyParent={replyParent}
+            replyTo={{
+              actor: replyAuthor,
+              excerpt: "",
+              id: replyParent.id,
+              parentKind: "comment",
+              questionDocument: replyParent.question_document,
+              mentions: replyMentions,
+            }}
+          />
+        </div>
       </div>
     ) : null;
   const keptReply =
@@ -736,7 +742,7 @@ export function ThreadCard({
             {otherKeptReply(root)}
             {isClosed && !canOpenReply ? null : (
               <div className="mt-2 flex flex-wrap items-center gap-3 text-sm xl:any-pointer-coarse:has-[button]:mt-3">
-                {isClosed || actionableSuggestion ? null : thread.resolved &&
+                {isClosed || actionableSuggestion || decisionUnread ? null : thread.resolved &&
                   !terminalSuggestion ? (
                   <Button key="reopen" onClick={() => onAction(root.id, "reopen")} variant="link">
                     Reopen
@@ -934,7 +940,7 @@ export function ThreadCard({
         {composerFirst ? null : replyComposer}
         {expanded ? null : renderDeliveries?.(root)}
         {actionFailure === undefined ? null : (
-          <div className="mt-2">
+          <div className="mt-2" ref={failureLeft}>
             <QueryError
               message={actionFailure.message}
               onRetry={actionFailure.retryable ? onRetryAction : undefined}

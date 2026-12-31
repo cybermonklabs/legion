@@ -682,7 +682,7 @@ export function useMarginItems(
     [items, needsYou]
   );
   const { actionFailures, editComment, mutateItem, pendingActionIds, retryItem } =
-    useMarginCommentActions(owner, commentsQueryKey);
+    useMarginCommentActions(owner, commentsQueryKey, comments.data);
 
   const answeredAskError = answeredAsks.error;
   const retryAnsweredAsk =
@@ -718,13 +718,15 @@ export function useMarginItems(
 
 export function useMarginCommentActions(
   owner: MarginOwner | undefined,
-  commentsQueryKey: readonly unknown[]
+  commentsQueryKey: readonly unknown[],
+  comments: readonly ThreadComment[] | undefined
 ) {
   const queryClient = useQueryClient();
   const actions = useCommentActionQueue<{
     key: readonly unknown[];
     previous: Comment[] | undefined;
   }>({
+    comments,
     holds: ({ id, kind }) => ({ endsOn: commentWritten(id, kind), keys: [commentsQueryKey] }),
     issue: owner?.kind === "issue" ? owner.key : undefined,
     onError: (_error, _input, context) => {

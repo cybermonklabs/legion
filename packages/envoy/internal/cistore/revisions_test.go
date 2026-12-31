@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package cistore
 
 import (
@@ -1077,15 +1079,6 @@ func bucketEntry(t *testing.T, conn *natsgo.Conn, key string) (uint64, time.Time
 		t.Fatalf("read %s: %v", key, err)
 	}
 	return entry.Revision(), entry.Created()
-}
-
-func ciBucketConfig() *natsgo.KeyValueConfig {
-	return &natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: time.Hour}
-}
-
-func ciBucketOn(t *testing.T, conn *natsgo.Conn) natsgo.KeyValue {
-	t.Helper()
-	return testnats.CreateKeyValueOn(t, conn, ciBucketConfig())
 }
 
 func putFirst(t *testing.T, kv natsgo.KeyValue, key string) {

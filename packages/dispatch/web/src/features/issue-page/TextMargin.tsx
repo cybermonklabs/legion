@@ -100,7 +100,10 @@ export function TextMargin({
 }): ReactNode {
   const { artifactSlug, issueKey, named, thread } = landing;
   const owner: MarginOwner = { key: issueKey, kind: "issue" };
-  const actions = useMarginCommentActions(owner, issueCommentsKey(issueKey));
+  const actions = useMarginCommentActions(owner, issueCommentsKey(issueKey), [
+    thread.root.comment,
+    ...thread.replies,
+  ]);
   const viewerLogin = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login ?? "";
   const [editing, setEditing] = useState<string>();
   const { onEdit, savingCommentEditId } = useMarginCommentEdit(actions.editComment);
