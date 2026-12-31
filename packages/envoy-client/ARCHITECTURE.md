@@ -837,7 +837,7 @@ Once a page has settled the newest read and no try of it is out, any other answe
 An answer to a read from before the mailbox was left or the list was lost ends no pause of the reads that came after it.
 A read from before the host put a message off is no such one: the next read asks the same.
 Where an older try ends without an answer while a newer one is out, the lane keeps both its running pause and the wait that the older try heard, so the newer try has its time.
-A new connection, an answer and the next regular heartbeat end a pause of the library's own, and never a wait that the service named.
+A new connection, an answer and the next regular heartbeat end a pause of the library's own, but not the one after a call that heard of another mailbox, and never a wait that the service named.
 The first heartbeat of a new connection can be the regular one, and then does what any other regular one does, also while the session's rights have ended.
 The session's own heartbeat goes once on each new connection at once, and only its next try waits out what the service named.
 A wait that the service named holds for the service.
@@ -872,7 +872,8 @@ Such a lower answer is progress of the receipts, and of nothing else: the silenc
 A receipt, a refusal or a read that names a mailbox and hears of another one starts a pause for that kind of call and that mailbox (`session-elsewhere.ts`), or two copies of the service that differ would send the library round as fast as they answer.
 That pause grows each time, and only an answer that says how such a call went ends it: for a read that is a page of the mailbox that it named.
 No other page ends such a pause, and no change of the mailbox.
-A new connection lets the next receipt and the next refusal go at once, one time, and their pauses go on growing.
+A new connection lets the next receipt and the next refusal go at once, one time.
+The pause that runs then holds those after it, and the next ones go on growing.
 The pause of a read runs on over it, and the first read of the connection goes at once without a name, since it would else keep back mail and receipts for the rest of that pause.
 A list that finds another program's list goes again at once the first time, and then with growing pauses until it is stored or nothing is left to send.
 A wish that has to wait for a save of the host is still left to send, and a list with nothing left to send takes the pause of those tries with it.
@@ -903,6 +904,7 @@ A receipt and a refusal wait for the first page of the connection and for no lis
 The end of the list waits for the roles of the program as well, so that the end of the presence follows it at once and no regular heartbeat goes between the two.
 An end for good goes after them, except on a connection without a page whose sign-in is owed: there none can go, so the end waits for the open calls alone.
 It waits for no receipt or refusal that can go only when the presence has to end, two seconds before the end of the host's time, unless that call is out or has something to say that none has said yet.
+Where only a further page can show the number of a refused message, the session reads on for it, also while the host has put off a copy or never gets one: once the session ends, neither holds a read.
 A receipt that is out holds it also where a copy below its place has come since, though the library would send no such receipt now.
 For the same reason it waits for none while the first page can no longer come before that: a pause of the library's own or the wait of a page holds the read, or the service has closed the lane, and the only read still out is from before a `no_list` or from a mailbox that was left, which makes its page worthless.
 While the lane is not closed so, such a read holds the end, because its answer lets the first read go.

@@ -215,7 +215,7 @@ function reset(turn: Turn, rights: boolean): void {
       receipt: reconnect(state.lanes.receipt, turn.now),
       end: reconnect(state.lanes.end, turn.now),
     },
-    elsewhere: reconnectElsewhere(state.elsewhere, turn.now),
+    elsewhere: reconnectElsewhere(state.elsewhere),
     refusals: reconnectRefusals(state.refusals, turn.now),
   });
 }
