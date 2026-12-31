@@ -1121,6 +1121,9 @@ func (f *filler) changes() ([]agentwire.PlanChange, string, error) {
 	if f.row != "" {
 		return changes, f.row, nil
 	}
+	if verb, noun, counts := strings.Cut(f.operation.Count, " "); counts {
+		return changes, verb + " " + counted(len(changes), noun), nil
+	}
 	return changes, f.summary(), nil
 }
 
