@@ -12,7 +12,7 @@ import (
 
 type unnamedFact struct{ intake.DispatchIssue }
 
-func TestAFactOfATypeTheWorkflowDoesNotNameFailsAndHoldsUpNoOther(t *testing.T) {
+func TestAFactOfATypeTheWorkflowDoesNotNameFailsAndIsLeftForItsNextDelivery(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 1)
@@ -50,7 +50,7 @@ func TestAFactOfATypeTheWorkflowDoesNotNameFailsAndHoldsUpNoOther(t *testing.T) 
 	}
 
 	if processed, err := deliver("dispatch", "moved", moved); err != nil || !processed {
-		t.Fatalf("the event behind it = processed %v, %v, want it processed", processed, err)
+		t.Fatalf("the event after it = processed %v, %v, want it processed", processed, err)
 	}
 	if queued := issue(t, pool, "LEGION-209"); queued.Phase != phase.Admitted {
 		t.Fatalf("LEGION-209 stands in %s, want admitted", queued.Phase)

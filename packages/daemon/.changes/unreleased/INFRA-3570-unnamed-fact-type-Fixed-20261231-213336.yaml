@@ -2,8 +2,7 @@ kind: Fixed
 body: |-
   An event of a fact type that the workflow does not name now fails and is tried again. Before,
   the workflow answered it with nothing and the intake marked it as processed, so it was lost
-  without a sign. A message that keeps failing is given up as any other: its record keeps the
-  whole message, and the architect of the issue it names is told.
+  without a sign.
 time: 2026-12-31T21:33:36Z
 custom:
   Issue: INFRA-3570
