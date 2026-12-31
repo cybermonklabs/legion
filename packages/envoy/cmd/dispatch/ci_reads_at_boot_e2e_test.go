@@ -346,6 +346,16 @@ func (s *bootReadsServer) gap(first *dispatchProcess) {
 		t.Fatalf("read the copy stream once R2 resolved: %v", err)
 	}
 	s.repairCopyTail = copies.State.LastSeq
+	// The record marks a status known before the lane gap's end (status_before_lane_gap), by its
+	// GitHub time or a later time that a read proved. ci-purge ended the gap on Dispatch's clock,
+	// and this run's GitHub times start bootReadsBaseAhead later (s.base), so ci/gapped and
+	// ci/merge-group, made at s.base before the gap and at s.base+1m in it, would read as made after
+	// it. End the gap after them, as a gap that held those copies ends, once the repair of R2 has
+	// used the row as ci-purge wrote it.
+	if tag, err := s.database.Pool.Exec(t.Context(), `update ci_event_gaps set gap_to = $1 where stream_epoch = $2 and last_seq = $3`,
+		s.base.Add(2*time.Minute), epoch, int64(raw)); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("end the lane gap after the statuses it held (%v rows): %v", tag.RowsAffected(), err)
+	}
 }
 
 func (s *bootReadsServer) purge(seq uint64) string {
@@ -691,9 +701,12 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		if stored := rows[fmt.Sprintf("check_run %d", bootReadsRunR2)]; stored.delivery != answer.id {
 			t.Errorf("R2 carries %q, want the exact repair answer's ID %q", stored.delivery, answer.id)
 		}
+		// The listener stores a receipt before its copy, naming a lower bound of the copy's sequence,
+		// and a second one naming the sequence the stream acknowledged. The row keeps the lower bound
+		// in raw_seq and the acknowledged sequence, the one s.lostRun names, in copy_seq.
 		var answered int64
 		if err := s.database.Pool.QueryRow(t.Context(), `select answered_through from ci_receipt_debts
-			where stream_epoch = $1 and raw_seq = $2 and delivery_guid = $3`,
+			where stream_epoch = $1 and copy_seq = $2 and delivery_guid = $3`,
 			s.lostRunEpoch, int64(s.lostRun.RawSequence), s.lostRun.DeliveryGUID).Scan(&answered); err != nil {
 			t.Fatalf("read the retained R2 receipt after applying the answer: %v", err)
 		}
