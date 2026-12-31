@@ -47,7 +47,6 @@ const (
 	savedTimeout = 4 * time.Second
 	leaveTimeout = 5 * time.Second
 
-	// commandTry is how long the dispatch command has for the one send of its own.
 	commandTry = time.Minute
 )
 
