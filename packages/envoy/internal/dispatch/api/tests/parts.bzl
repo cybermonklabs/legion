@@ -252,6 +252,10 @@ _PARTS = {
         ["personal_tokens"],
         check = _SKIPS_CHECK,
     ),
+    "plan_deliveries_test": _part(
+        ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
     "reads_rest_on_test": _part(
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
