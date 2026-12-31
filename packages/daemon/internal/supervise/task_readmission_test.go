@@ -71,21 +71,25 @@ func TestATaskReadmissionQueuesAFailedTaskClaimAgainOnce(t *testing.T) {
 // that has not failed keeps what it counted.
 func TestANewTaskAttemptQueuesAFailedTaskClaimAgain(t *testing.T) {
 	t.Parallel()
-	t.Run("a failed claim is queued with its budgets whole", func(t *testing.T) {
-		h := windowHarnessOf(t, failedWithinTheHour(failureLimit), false)
-		if err := h.m.TakeNewTaskAttempt(h.ctx); err != nil {
-			t.Fatalf("take the new attempt: %v", err)
-		}
-		h.wantState(StateQueued)
-		h.wantBudgets(Budgets{})
-		h.wantNoFailure()
-		for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
-			if c.State != StateQueued || len(c.LaunchFailureTimes) != 0 {
-				t.Fatalf("%s is %s counting the failed launches %v, want queued with none counted", whose, c.State, c.LaunchFailureTimes)
+	for _, state := range []ClaimState{StateFailed, StateExhausted} {
+		t.Run("a claim in "+string(state)+" is queued with its budgets whole", func(t *testing.T) {
+			held := failedWithinTheHour(failureLimit)
+			held.State = state
+			h := windowHarnessOf(t, held, false)
+			if err := h.m.TakeNewTaskAttempt(h.ctx); err != nil {
+				t.Fatalf("take the new attempt: %v", err)
 			}
-		}
-		h.wantStarts(h.token, 0)
-	})
+			h.wantState(StateQueued)
+			h.wantBudgets(Budgets{})
+			h.wantNoFailure()
+			for whose, c := range map[string]Claim{"the claim": h.claim(), "the store": h.store.load(h.token)} {
+				if c.State != StateQueued || len(c.LaunchFailureTimes) != 0 {
+					t.Fatalf("%s is %s counting the failed launches %v, want queued with none counted", whose, c.State, c.LaunchFailureTimes)
+				}
+			}
+			h.wantStarts(h.token, 0)
+		})
+	}
 	t.Run("control: a claim that has not failed keeps its count", func(t *testing.T) {
 		held := failedWithinTheHour(failureLimit - 1)
 		held.State, held.Failure, held.FailureCause, held.FailedAt = StateQueued, "", "", time.Time{}
