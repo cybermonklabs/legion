@@ -201,7 +201,7 @@ func RenameIssueRepository(ctx context.Context, tx pgx.Tx, issue, from, to strin
 	}{
 		{RenameTableProductionChecks, "update production_checks set repo = $3 where issue = $1 and lower(repo) = lower($2)"},
 		{RenameTableRepoNotes, "update repo_notes set resolved_repo = $3 where issue = $1 and lower(resolved_repo) = lower($2)"},
-		{RenameTableMergeSnapshot, `update issues set
+		{RenameTableMergeSnapshot, `update issues set row_version = row_version + 1,
 			merge_repo = case when lower(merge_repo) = lower($2) then $3 else merge_repo end,
 			next_change_follows_repo = case when lower(next_change_follows_repo) = lower($2) then $3 else next_change_follows_repo end
 			where key = $1 and (lower(merge_repo) = lower($2) or lower(next_change_follows_repo) = lower($2))`},
