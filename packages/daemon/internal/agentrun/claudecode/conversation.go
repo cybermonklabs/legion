@@ -197,7 +197,27 @@ func (r row) is(sought agentrun.Sought) bool {
 		return r.ID == sought.ID || r.prompt() == sought.ID
 	}
 	want, whole := written(sought.Blocks)
-	return whole && sought.At(r.Timestamp) && reflect.DeepEqual(r.content(), want)
+	if !whole || !sought.At(r.Timestamp) {
+		return false
+	}
+	held, before := r.content(), beforeAnother(want)
+	for first := range len(held) - len(want) + 1 {
+		end := first + len(want)
+		if reflect.DeepEqual(held[first:end], want) || end < len(held) && reflect.DeepEqual(held[first:end], before) {
+			return true
+		}
+	}
+	return false
+}
+
+// beforeAnother gives the message as it is in a row that another one follows in.
+func beforeAnother(message []any) []any {
+	last, _ := message[len(message)-1].(map[string]any)
+	words, ends := last["text"].(string)
+	if !ends {
+		return message
+	}
+	return append(slices.Clone(message[:len(message)-1]), text(words+"\n"))
 }
 
 func (r row) content() []any {
@@ -218,7 +238,8 @@ func (r row) content() []any {
 		return []any{text(content)}
 	case []any:
 		for i, block := range content {
-			if block, ok := block.(map[string]any); ok && block["type"] == "image" {
+			block, _ := block.(map[string]any)
+			if words, _ := block["text"].(string); block["type"] == "image" || strings.HasPrefix(words, lostPicture) {
 				content[i] = picture
 			}
 		}
@@ -229,6 +250,9 @@ func (r row) content() []any {
 }
 
 var picture any = map[string]any{"type": "image"}
+
+// lostPicture begins the text that Claude Code 2.1.355 writes in the place of a picture that it cannot use.
+const lostPicture = "[Image could not be processed: "
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }
 
