@@ -894,16 +894,16 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 			const trials = 40
 			started := time.Now()
 			var bodyEnded time.Time
-			var setupTime, seedTime, writerTime, editTime, lockTime, finishTime, rollbackTime, closeTime time.Duration
+			var setupTime, createTime, seedTime, writerTime, editTime, lockTime, finishTime, rollbackTime, closeTime time.Duration
 			var trialsStarted int
 			var newConns int64
 			defer func() { bodyEnded = time.Now() }()
 			t.Cleanup(func() {
 				bodyTime := bodyEnded.Sub(started)
 				teardownTime := time.Since(bodyEnded)
-				otherTime := bodyTime - (setupTime + seedTime + writerTime + editTime + lockTime + finishTime + rollbackTime + closeTime)
-				t.Logf("publish timing: trials=%d/%d total=%s setup=%s seed=%s writer=%s edit=%s lock=%s finish=%s rollback=%s writer_close=%s other=%s teardown=%s new_conns=%d",
-					trialsStarted, trials, bodyTime+teardownTime, setupTime, seedTime, writerTime, editTime, lockTime, finishTime,
+				otherTime := bodyTime - (setupTime + createTime + seedTime + writerTime + editTime + lockTime + finishTime + rollbackTime + closeTime)
+				t.Logf("publish timing: trials=%d/%d total=%s setup=%s create=%s seed=%s writer=%s edit=%s lock=%s finish=%s rollback=%s writer_close=%s other=%s teardown=%s new_conns=%d",
+					trialsStarted, trials, bodyTime+teardownTime, setupTime, createTime, seedTime, writerTime, editTime, lockTime, finishTime,
 					rollbackTime, closeTime, otherTime, teardownTime, newConns)
 			})
 			service, database := newRetiringRoomService(t, nil)
@@ -918,6 +918,8 @@ func TestAWriteSurvivesItsIssueClosingAsItPublishes(t *testing.T) {
 				phase := time.Now()
 				number := 100 + trial
 				artifactID := createIssueDocument(t, database, number, markdown(paragraphs, "before"))
+				createTime += time.Since(phase)
+				phase = time.Now()
 				seedServiceText(t, service, artifactID, markdown(paragraphs, "before"))
 				seedTime += time.Since(phase)
 				phase = time.Now()
