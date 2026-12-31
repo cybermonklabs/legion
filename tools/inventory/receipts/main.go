@@ -774,22 +774,42 @@ func currentOutcome(packages map[string][]*packageRun, target testID, historical
 			return
 		}
 	case !incomplete && len(missing) == 0:
-		var passing *row
+		var agreed *row
+		var negative []observedTerminal
+		partial := false
 		consistent := true
 		for _, run := range found {
 			observation := row{Verdict: "UNKNOWN", Equivalence: result.Equivalence}
 			currentRunOutcome(run, target, historical, approval, renamed, false, &observation)
 			switch {
-			case observation.Verdict == "PASS":
-				passing = &observation
+			case observation.Verdict != "UNKNOWN":
+				if agreed != nil && agreed.Verdict != observation.Verdict {
+					consistent = false
+				}
+				if observation.Verdict != "PASS" {
+					evidence := observedTerminals([]*packageRun{run}, target)
+					if !run.invocation.coversTree(target.name) || len(evidence) == 0 ||
+						negative != nil && !slices.EqualFunc(negative, evidence, func(a, b observedTerminal) bool {
+							return a.Test == b.Test && a.Verdict == b.Verdict
+						}) {
+						consistent = false
+					}
+					negative = evidence
+				}
+				agreed = &observation
 			case observation.ObservedCurrentVerdict == "" && (observation.CurrentStatus == "missing-replacement-observation" ||
 				observation.CurrentStatus == "missing-historical-subtest" || observation.CurrentStatus == "filtered-current-test"):
+				partial = true
 			default:
 				consistent = false
 			}
 		}
-		if passing != nil && consistent {
-			result.Verdict, result.CurrentStatus, result.Equivalence = passing.Verdict, passing.CurrentStatus, passing.Equivalence
+		if agreed != nil && consistent && (!partial || agreed.Verdict == "PASS") {
+			result.Verdict, result.CurrentStatus, result.Equivalence = agreed.Verdict, agreed.CurrentStatus, agreed.Equivalence
+			if agreed.Verdict != "PASS" {
+				result.ObservedCurrentTerminals = terminals
+				result.ObservedCurrentFailures = observedFailures(terminals)
+			}
 			return
 		}
 	}
