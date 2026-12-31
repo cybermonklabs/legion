@@ -15,12 +15,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
+// A generated merger or retro launches again at a new head only when that head holds the approved
+// report, and a retro also once the work it serves is delivered. A merged pull request is no
+// delivery by itself (R51: unknown evidence is not delivery): the protected merge at a later
+// commit delivers the approved work only once the post-merge read finds the approved commit in it.
 func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *testing.T) {
 	t.Parallel()
 	const approved, next = apitest.TaskWorkflowHead, apitest.LifecycleNextHead
 	for _, tc := range []struct {
 		name, role, head, state string
-		closeIssue              bool
+		closeIssue, delivered   bool
 		want                    int
 	}{
 		{name: "the head is unchanged", role: "merger", head: approved, state: "open", want: http.StatusOK},
@@ -29,7 +33,8 @@ func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *test
 		{name: "an ordinary commit is pushed", role: "retro", head: next, state: "open", want: http.StatusConflict},
 		{name: "an ordinary commit is pushed and the issue is closed", role: "merger", head: next, state: "open", closeIssue: true, want: http.StatusConflict},
 		{name: "an ordinary commit is pushed and the issue is closed", role: "retro", head: next, state: "open", closeIssue: true, want: http.StatusConflict},
-		{name: "the pull request merged at a later commit", role: "retro", head: next, state: "merged", want: http.StatusOK},
+		{name: "the pull request merged at a later commit that delivered the approved work", role: "retro", head: next, state: "merged", delivered: true, want: http.StatusOK},
+		{name: "the pull request merged at a later commit not yet known to hold the approved work", role: "retro", head: next, state: "merged", want: http.StatusConflict},
 	} {
 		t.Run(tc.role+"/"+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -40,7 +45,11 @@ func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *test
 				map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
 			see := func(head, state string) {
 				t.Helper()
-				apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, state, f.Issue.Key)
+				if state == "merged" {
+					apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, f.Issue.Key, "main", apitest.MergeCommit)
+				} else {
+					apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, state, f.Issue.Key)
+				}
 				if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
 					where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key); err != nil {
 					t.Fatal(err)
@@ -65,6 +74,26 @@ func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *test
 			if tc.closeIssue {
 				if _, err := f.Database.Pool.Exec(t.Context(), `update issues set closed_at = clock_timestamp() where key = $1`, f.Issue.Key); err != nil {
 					t.Fatal(err)
+				}
+			}
+			if tc.state == "merged" {
+				if tc.delivered {
+					stored, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+					if err != nil {
+						t.Fatal(err)
+					}
+					key, _, _ := stored.ReportMergeInclusion(stored.Attempt(work))
+					if !key.CanCompare() || key.Reported != approved || key.Head != tc.head || key.Merge != apitest.MergeCommit {
+						t.Fatalf("the protected merge of #%d at %s asks no read of the approved commit %s: %+v", apitest.SettlementPull, tc.head, approved, key)
+					}
+					apitest.SeedExec(t, f.Database, "the post-merge read finds the approved commit in the protected merge",
+						`insert into workflow_merge_inclusions (repo, reported_sha, head_sha, merge_sha, accepted_attempt,
+							repository_id, pull_number, accepted_report, pull_request_id, included)
+						values ($1, $2, $3, $4, $5::text::uuid, $6, $7, $8::text::uuid, $9, true)`, key.Repository, key.Reported, key.Head, key.Merge,
+						key.AcceptedAttempt, key.RepositoryID, key.PullNumber, key.AcceptedReport, key.PullRequestID)
+				}
+				if got := apitest.TaskAttemptIn(t, f.Workflow(t), work).Delivered; got != tc.delivered {
+					t.Fatalf("the protected merge at %s delivered the approved work: %t, want %t", tc.head, got, tc.delivered)
 				}
 			}
 			apitest.WantStatus(t, "the daemon retires the "+tc.role+"'s launch 1", f.Call(t, http.MethodDelete,
