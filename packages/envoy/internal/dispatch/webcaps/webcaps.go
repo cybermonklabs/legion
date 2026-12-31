@@ -35,8 +35,13 @@ func RequestPredatesUnsubscribeRequests(r *http.Request) bool {
 	return pageLacks(r, UnsubscribeRequest)
 }
 
+// RequestNamesPageBuild reports whether r names a page build (contracts.DispatchWebBuildHeader).
+func RequestNamesPageBuild(r *http.Request) bool {
+	return r.Header.Get(contracts.DispatchWebBuildHeader) != ""
+}
+
 func pageLacks(r *http.Request, capability string) bool {
-	return r.Header.Get(contracts.DispatchWebBuildHeader) != "" && !RequestHasCapability(r, capability)
+	return RequestNamesPageBuild(r) && !RequestHasCapability(r, capability)
 }
 
 // DocumentSocketIsEarlierPage reports whether no value of a document socket's
