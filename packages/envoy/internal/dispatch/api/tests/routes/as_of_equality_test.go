@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -64,7 +65,8 @@ import (
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
 func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest) {
-	rig := testserver.NewAsOfRig(t)
+	visits := apptest.VisitsOf(t, true, testserver.RowAnswersAsOf)
+	rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
@@ -200,6 +202,7 @@ func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []
 			if !moved {
 				t.Errorf("%s: the writes after the cut changed nothing this row reads at the present, so it cannot tell an answer at the cut from the present's", row.Route)
 			}
+			visits.AddNamed(row.Route)
 		})
 	}
 }

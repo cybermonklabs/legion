@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"bytes"
-	"cmp"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -324,14 +323,10 @@ func TestCallerIntrospectionAdmissionAndInventory(t *testing.T) {
 		rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 		caller := testserver.NewBrokerCaller(t)
 		routeNames := regexp.MustCompile(`(?:GET|POST|PUT|PATCH|DELETE) /[^ ,;)]+`)
-		routes, mounted := testserver.ServedRoutes(rig.Served), api.ServerRoutesForTest(rig.Served)
-		place := func(route core.ApiRouteForTest) int {
-			return slices.IndexFunc(mounted, func(each core.ApiRouteForTest) bool {
-				return each.Method == route.Method && each.Pattern == route.Pattern
-			})
-		}
-		// A refusal names the routes in the order its server mounts them.
-		slices.SortStableFunc(routes, func(a, b core.ApiRouteForTest) int { return cmp.Compare(place(a), place(b)) })
+		routes := testserver.ServedRoutes(rig.Served)
+		// The whole deploys-only message is compared, and it names the routes in the order of package
+		// api's table.
+		apptest.SortAsServed(routes, rig.Served)
 		for _, row := range []struct {
 			name, code, prefix string
 			answer             ciphertoken.Introspection

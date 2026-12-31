@@ -48,7 +48,7 @@ func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 
 func TestNoCorrectionEventCarriesTextOfAnotherPost(t *testing.T) {
 	t.Parallel()
-	documentService, handler, database := testserver.BrowserDocumentService(t)
+	documentService, handler, database := testserver.BrowserDocumentServiceServing(t, apptest.RegisterModules)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Every correction event", "The zarquoninsertedwords quick brown fox")
 	routes := correctionDeleteRoutes(t)
 	visits := apptest.VisitsOf(t, false, deletesAPost)

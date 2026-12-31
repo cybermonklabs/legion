@@ -170,7 +170,6 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 		}
 		name := route.Method + " " + route.Pattern
 		probed++
-		visits.Add(route)
 		t.Run(name, func(t *testing.T) {
 			path := apitest.RouteProbePath(route.Pattern)
 			var body any
@@ -189,6 +188,7 @@ func TestNoJobTokenReachesARowThatNeedsAPerson(t *testing.T) {
 						name, token.name, refusal.Error, challenge, model.ScopePerson)
 				}
 			}
+			visits.Add(route)
 		})
 	}
 	if probed == 0 {

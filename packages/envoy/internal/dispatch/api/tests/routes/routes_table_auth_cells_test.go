@@ -215,6 +215,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	visits := apptest.VisitsOf(t, false, apptest.EveryRoute)
 	for _, route := range apptest.Table(false) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+			defer visits.Add(route)
 			rule := route.Caller
 			if rule.Kind == core.CallerNoneForTest {
 				expectAdmitted(t, route, anonymous)
@@ -442,7 +443,6 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, api.CallerKindNameForTest(rule.Kind))
 			}
 		})
-		visits.Add(route)
 	}
 }
 
