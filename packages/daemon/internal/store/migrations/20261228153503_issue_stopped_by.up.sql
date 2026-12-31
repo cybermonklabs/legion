@@ -46,13 +46,13 @@
 --
 -- The refusals read claims.state and the outbox as the newer ways back leave them, and those ways
 -- back drop and rewrite what this release added since, so a refusal after they committed would leave
--- the store changed. So the lock and the read run in the one grouped transaction ("The ways back a
--- rollback runs", docs/kubernetes/the-ways-back-a-rollback-runs.md): put every printed way back from
--- the first through this one, or through a later printed one whose header asks the same, in a
--- temporary SQL file in the printed order, each block's own begin; and commit; lines taken off, with
+-- the store changed. So the lock and the read run in the one grouped transaction:
+-- put every way back from
+-- the first through this one, or through a later one whose header asks the same, in a
+-- temporary SQL file, each block's own begin; and commit; lines taken off, with
 -- BEGIN; before the first block and COMMIT; after the last, and run it once with ON_ERROR_STOP. A
 -- refusal then rolls back every block of the group. Rerun the whole group after a failure, and run
--- none of its blocks again at its separate printed position.
+-- none of its blocks again at its separate position.
 --
 -- begin;
 -- do $way_back$

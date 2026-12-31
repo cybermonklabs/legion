@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch's CI intakes of `ENVOY_CI_COPIES` and `ENVOY_CI_RECEIPTS` no longer take a stream for a new one when a NATS server that sees no leader answers from an old copy. They refuse such an answer and ask again. On `ENVOY_CI_COPIES` it could record a gap that did not happen, and commit statuses from before a gap no longer count as passed.
+time: 2026-12-30T23:00:00Z
+custom:
+  Issue: INFRA-7368

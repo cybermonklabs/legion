@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -32,6 +33,9 @@ func sessionEntryFromSubscribe(body listenerwire.SubscribeRequest, machineID str
 		entry.ConfirmsGap = subscribeDelivery(body).ConfirmsGap
 		if delivery.toldResume != nil {
 			entry.ToldResumeGap = delivery.toldResume
+		}
+		if delivery.pastEnd {
+			entry.EndDoubt = id.New()
 		}
 	}
 	return entry
