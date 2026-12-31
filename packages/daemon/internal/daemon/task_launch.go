@@ -1123,15 +1123,6 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	binding.Repository, binding.Revision, binding.PullRequest = confirmed.Placement.Repository, confirmed.Placement.Revision, confirmed.Placement.PullRequest
 	launchAllowed := func(ctx context.Context) error {
-		if afterClose {
-			lost, err := w.retroLostToCleanup(ctx, issue, attempt.ID)
-			if err != nil {
-				return err
-			}
-			if lost {
-				return runtime.ErrProjectReleased
-			}
-		}
 		if err := w.taskLaunchHold(ctx, issue); err != nil {
 			return err
 		}
