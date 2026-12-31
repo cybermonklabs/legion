@@ -126,7 +126,7 @@ func TestTwoProjectsOnOneDatabaseReadOnlyTheirOwnSentinel(t *testing.T) {
 					t.Fatalf("Q's fixed name %s is not on the stream", name)
 				}
 			}
-			for _, logical := range fixedNames(p.Project) {
+			for _, logical := range changingNames(p.Project) {
 				if !isFresh(logical, currentName(t, pool, logical)) {
 					t.Fatalf("P's %s selects no fresh name", logical)
 				}

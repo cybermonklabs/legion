@@ -33,7 +33,7 @@ const budgetTakeOverWithin = 15 * time.Second
 
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind both durables), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
+//nolint:paralleltest // it holds a step to a wall-clock bound load could break (budgetTakeOverWithin, within which the standby must bind the delivery durable), and its testlimits.MaxProcessesAtOnce processes take every slot of dispatchSlots.
 func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *testing.T) {
 	phase := time.Now()
 	ctx := context.Background()
@@ -216,7 +216,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		holderExited.Sub(phase).Round(time.Millisecond), time.Since(holderExited).Round(time.Millisecond))
 	phase = time.Now()
 	storetest.WaitForLockWaiters(t, locker, len(holds))
-	t.Logf("both takeover attempts queued behind the hold-row locks in %v", time.Since(phase).Round(time.Millisecond))
+	t.Logf("the takeover attempt queued behind the hold-row lock in %v", time.Since(phase).Round(time.Millisecond))
 	if err := locker.Rollback(ctx); err != nil {
 		t.Fatalf("let the standby's takings of the holds go: %v", err)
 	}
@@ -224,19 +224,19 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 	for _, durable := range deliveryDurables {
 		for !processes[1].loggedLine(logLine(bound, "name", durable)) {
 			if time.Since(released) > budgetTakeOverWithin {
-				t.Fatalf("the standby did not bind %s within %v of taking its hold, with both durables' take-overs under way at once\n%s",
+				t.Fatalf("the standby did not bind %s within %v of taking its hold\n%s",
 					durable, budgetTakeOverWithin, processes[1].Output.String())
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}
-	t.Logf("the standby bound both durables %v after it took both holds at once", time.Since(released).Round(time.Millisecond))
+	t.Logf("the standby bound the delivery durable %v after it took the hold", time.Since(released).Round(time.Millisecond))
 	phase = time.Now()
 	waitForEveryEventPublished(t, database)
 	outboxDrained := time.Now()
 
 	byProcess, total, samples := peaks()
-	t.Logf("outbox drained in %v after both takeover binds", outboxDrained.Sub(phase).Round(time.Millisecond))
+	t.Logf("outbox drained in %v after the takeover bind", outboxDrained.Sub(phase).Round(time.Millisecond))
 	failures.Range(func(request, failure any) bool {
 		t.Errorf("%s answered %s, want 200", request, failure)
 		return true

@@ -17,6 +17,7 @@ import {
 } from "./api";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
+import { FIELD_STATES, topOf, wordsPlace, writeUntilTwoLines } from "./tree-words-place";
 
 const PROJECT = "ACTS";
 
@@ -118,10 +119,6 @@ function rowOf(page: Page, id: string): Locator {
 
 function nodeRow(address: string): string {
   return address.replace(/^dispatch:\/\//, "");
-}
-
-async function topOf(row: Locator): Promise<number> {
-  return row.evaluate((element) => element.getBoundingClientRect().top);
 }
 
 async function watchTops(row: Locator): Promise<void> {
@@ -349,6 +346,74 @@ test("tree-answer-still: an open question draws its answer field at load, so pre
   }
 });
 
+for (const { height, line, touch, width } of FIELD_STATES) {
+  test.describe(`${touch ? "with a finger" : "with a mouse"} at ${width} px`, () => {
+    test.use({ hasTouch: touch, viewport: { height, width } });
+
+    // SLOW(>=2s): one page load; an answer started, grown, refused by the server and sent.
+    test("tree-answer-place: the answer's field is one line high, grows by one line, and keeps its words in their place when the server refuses them; sending them leaves the rows above and below where they stand", async ({
+      page,
+    }) => {
+      await setLiveSessions([{ session_id: sessionIds.planner, title: "Architect" }]);
+      const key = await newIssue(`An answer that stays put at ${width} px`);
+      const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+      const id = await ask(key, `dispatch://${key}/comment/${post}`, "When do we meet?", OPTIONS);
+      const later = await comment(key, `dispatch://${key}`, "A post after the question.");
+      await ask(key, `dispatch://${key}/comment/${later}`, "And where do we meet?", OPTIONS);
+      await page.route("**/api/v1/asks/*/answer", (route) =>
+        route.fulfill({
+          json: { code: "ASK_INPUT", error: "Dispatch refused the answer" },
+          status: 400,
+        })
+      );
+      await page.goto(`/issues/${key}/conversation?conversation=tree`);
+      const above = rowOf(page, `comment/${post}`);
+      const question = rowOf(page, `ask/${id}`);
+      const below = rowOf(page, `comment/${later}`);
+      const field = question.locator("[data-ask-answer]");
+      await expect(field).toBeVisible();
+      await expect(below).toBeVisible();
+      const drawn = await wordsPlace(field);
+      const [aboveTop, belowTop] = [await topOf(above), await topOf(below)];
+      expect(drawn, "the field is as high as one line of text").toMatchObject({
+        height: line,
+        line,
+      });
+
+      await question.getByRole("radio", { name: "Other" }).click();
+      await expect(field).toBeFocused();
+      expect(await wordsPlace(field), "starting the answer moved the field").toEqual(drawn);
+      expect(await topOf(below), "starting the answer moved the row below").toBe(belowTop);
+
+      const words = await writeUntilTwoLines(field);
+      const grown = { ...drawn, height: drawn.height + line };
+      expect(await wordsPlace(field), "the field grew by one line, downwards").toEqual(grown);
+      expect(await topOf(above), "the second line moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the row below went down by one line").toBe(belowTop + line);
+
+      await field.press("Control+Enter");
+      await expect(question.getByRole("alert")).toContainText("Could not save your answer.");
+      await expect(field).toHaveValue(words);
+      expect(await wordsPlace(field), "the refusal moved the words").toEqual(grown);
+      expect(await topOf(above), "the refusal moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "the refusal's own line moves the row below").toBe(
+        belowTop + line + 24
+      );
+
+      await page.unroute("**/api/v1/asks/*/answer");
+      await field.press("Control+Enter");
+      const answer = rowOf(page, `ask/${id}/answer`).locator(".dispatch-markdown");
+      await expect(answer).toHaveText(words);
+      await expect(field).toHaveCount(0);
+      expect((await wordsPlace(answer)).height, "the answer is as high as its field").toBe(
+        grown.height
+      );
+      expect(await topOf(above), "sending moved the row above").toBe(aboveTop);
+      expect(await topOf(below), "sending moved the row below").toBe(belowTop + line);
+    });
+  });
+}
+
 // SLOW(>=2s): one page load; the window is set so that the answer's count change pulls a tab up, and every frame is measured.
 test("tree-answer-tabs: an answer that takes the Threads count away pulls a tab up into the tab bar's first row, and nothing under the tab bar moves", async ({
   page,
@@ -445,6 +510,27 @@ test("tree-keys-option: keys alone answer as in the Inbox: a digit chooses an op
   await page.keyboard.press("Enter");
   const field = question.locator("[data-ask-answer]");
   await expect(field, "Enter on the chosen option puts the caret in the field").toBeFocused();
+  await page.emulateMedia({ forcedColors: "active" });
+  const button = await question
+    .locator("[data-ask-action]")
+    .evaluate((element) => element.getBoundingClientRect().top);
+  const frame = await field.evaluate((element) => {
+    const { outlineOffset, outlineStyle, outlineWidth } = getComputedStyle(element);
+    const width = Number.parseFloat(outlineWidth);
+    const foot = element.getBoundingClientRect().bottom + Number.parseFloat(outlineOffset) + width;
+    const around = getComputedStyle(element.parentElement as Element).outlineStyle;
+    return { around, foot, style: outlineStyle, width };
+  });
+  expect(frame, "in forced colours the field has a focus frame of one colour").toMatchObject({
+    around: "none",
+    style: "solid",
+    width: 2,
+  });
+  expect(
+    frame.foot,
+    "the frame goes no further than the edge of the button under it"
+  ).toBeLessThanOrEqual(button);
+  await page.emulateMedia({ forcedColors: null });
   await page.keyboard.press("Control+Enter");
   await expect
     .poll(

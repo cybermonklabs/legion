@@ -424,7 +424,6 @@ func (r *reader) project(project string, read *storedKeys) {
 		{"AssignmentsFor", func(ctx context.Context, tx pgx.Tx) error { return got(s.AssignmentsFor(ctx, tx, keys)) }},
 		{"DispatchIssuesOf", func(ctx context.Context, tx pgx.Tx) error { return got(s.DispatchIssuesOf(ctx, tx, keys)) }},
 		{"DispatchChildren", func(ctx context.Context, tx pgx.Tx) error { return got(s.DispatchChildren(ctx, tx, keys)) }},
-		{"OpenPersonRequests", func(ctx context.Context, tx pgx.Tx) error { return got(s.OpenPersonRequests(ctx, tx, keys)) }},
 		{"LiveIssues", func(ctx context.Context, tx pgx.Tx) error { return got(s.LiveIssues(ctx, tx, project)) }},
 		{"PublicationIssues", func(ctx context.Context, tx pgx.Tx) error { return got(s.PublicationIssues(ctx, tx, project)) }},
 		{"IssuesOf", func(ctx context.Context, tx pgx.Tx) error { return got(s.IssuesOf(ctx, tx, project, keys)) }},
