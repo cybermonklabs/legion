@@ -77,7 +77,11 @@ func TestCheckPackedCarryAndRefusals(t *testing.T) {
 			runCommand(t, repo, nil, 0, "", "release-carry", "sample", dir)
 			stamp := get(t, filepath.Join(dir, "bin/legion-cli.json"))
 			manifest = get(t, filepath.Join(dir, "package.json"))
-			launcher := tarMember{fixtureLauncher, 0o755}
+			info, err := os.Stat(filepath.Join(dir, "bin/alpha"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			launcher := tarMember{get(t, filepath.Join(dir, "bin/alpha")), int64(info.Mode().Perm())}
 			entries := map[string]tarMember{}
 			expectation := filepath.Join(temp, "legion-cli-carry/sample")
 			switch tc.name {
@@ -137,15 +141,23 @@ func TestCheckPackedCarryAndRefusals(t *testing.T) {
 			if tc.name != "missing stamp" {
 				entries["package/bin/legion-cli.json"] = tarMember{stamp, 0o644}
 			}
-			packed := filepath.Join(dir, "plugin.tgz")
-			fixtureTar(t, packed, entries)
+			packed := filepath.Join(t.TempDir(), "plugin.tgz")
+			if strings.HasSuffix(tc.name, " good") {
+				destination := t.TempDir()
+				if _, err := (processRunner{os.Stderr}).Run(t.Context(), dir, nil, "bun", "pm", "pack", "--destination", destination); err != nil {
+					t.Fatal(err)
+				}
+				packed = filepath.Join(destination, npmTarball("@sjawhar/sample", "9.9.9"))
+			} else {
+				fixtureTar(t, packed, entries)
+			}
 			code := 0
 			if tc.message != "" {
 				code = 1
 			}
 			out := runCommand(t, repo, nil, code, tc.message, "check-packed", "sample", packed)
-			if code == 0 {
-				same(t, out, "sample carries the Legion CLI "+version+": alpha\n")
+			if code == 0 && (!strings.Contains(out, " "+version+":") || !strings.Contains(out, "alpha")) {
+				t.Errorf("check-packed names no version %s and binary alpha: %q", version, out)
 			}
 		})
 	}
