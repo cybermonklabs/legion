@@ -88,9 +88,7 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 		}, true},
 		{"an own priority", requesting(http.MethodPatch, "v2", "issue", "", func(dependencyRoles) map[string]any {
 			return map[string]any{"priority": 1}
-		}), func(roles dependencyRoles) func(string) { return roles.makesWait("blocker") }, func(_ dependencyRoles, far string) (string, string, string) {
-			return far, far + "-4", far + "-1"
-		}, false},
+		}), func(roles dependencyRoles) func(string) { return roles.makesWait("blocker") }, nil, false},
 		{"a create", creating("v2", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"needs": []string{roles.key("unranked")}, "priority": 1, "parent": roles.key("issue root")}
 		}), func(roles dependencyRoles) func(string) { return roles.waitedOn("unranked") }, func(roles dependencyRoles, _ string) (string, string, string) {
@@ -112,6 +110,12 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 			answer := linkWhileItWaits(t, rig, roles.project, write.link(roles), []string{far}, begin)
 			if answer.Code/100 != 2 {
 				t.Fatalf("the write answered %d %s", answer.Code, answer.Body)
+			}
+			if write.ranked == nil {
+				if orders := rankOrderEventsOf(t, rig.Database, far); len(orders) != 0 {
+					t.Errorf("%s published the orders %v, want none: a priority orders no project", far, orders)
+				}
+				return
 			}
 			wantRankedOnce(t, roles, far)
 		})
