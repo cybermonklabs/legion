@@ -214,7 +214,6 @@ go_test(
         "//packages/envoy/clitest",
         "//packages/envoy/envoyops/envoyopstest",
         "//packages/envoy/envoysettings",
-        "//packages/envoy/envoytools",
         "//packages/envoy/envoytools/envoytoolstest",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/cmdtest",
