@@ -368,6 +368,26 @@ func TestTheRefreshKeepsTheCAOfALiveLatticePodThatUsesAnotherServer(t *testing.T
 			if kept != tc.kept {
 				t.Errorf("a log line names the pod with both servers: %t, want %t: %s", kept, tc.kept, logs.String())
 			}
+
+			// The next pod starts on the configuration that the runtime holds now: its server and
+			// the new CA of its trust source. Under system trust the ConfigMap is no source, so it
+			// gets the first CA back: a next pod that read it would hold the live pod's first CA.
+			if tc.system {
+				if _, err := g.kube.CoreV1().ConfigMaps(testNamespace).Update(g.ctx, latticeClient(older), metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next := g.spawn(childSpec(t))
+			nextPod, nextBoot := g.pod(next.Sandbox.Name), g.secret(secretName(next.Sandbox.Name))
+			if nextPod == nil || nextBoot == nil {
+				t.Fatalf("the next launch, of %s, started no pod or wrote no provisioning Secret", childToken)
+			}
+			if got := envOf(nextPod.Spec.Containers[0])[latticeServerVariable]; got != tc.server {
+				t.Errorf("the next pod starts on %s, want the configured server %s", got, tc.server)
+			}
+			if !slices.Equal(nextBoot.Data[latticeCASecretKey], newer) {
+				t.Errorf("the next pod, on %s, holds another CA than the configured source's new CA", tc.server)
+			}
 		})
 	}
 }
