@@ -229,6 +229,7 @@ type rigServiceEntry struct {
 
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
+	{natsgrant.KindDispatchListener, "dispatch-listener/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
@@ -255,10 +256,10 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
+	{natsgrant.KindSessionMove, "session-move/-/*", natscred.ServiceUser, natsgrant.SessionMoveInbox},
 }
 
-// Every kind the auth service admits at the hub has an entry in rigServices: each kind config
-// declares (config.NATSServiceKinds) but session-move, whose entry has no grant.
+// Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	t.Parallel()
 	var missing []string
@@ -267,7 +268,7 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 			missing = append(missing, string(kind))
 		}
 	}
-	require.Equal(t, []string{natsgrant.KindSessionMove}, missing, "the kinds that rigServices holds no entry of, want the one the hub refuses")
+	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
 func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }

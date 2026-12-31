@@ -31,7 +31,7 @@ type Policy struct {
 	IDs                     *IDRoute
 	HidesRow                func(id string) error
 	ApproveOnly             bool
-	ApproveState            string
+	ApproveStates           []string
 	ApproveApprovalAsks     bool
 	Delegation              DelegationWrite
 	DelegationState         string
@@ -84,20 +84,12 @@ type Freshness int
 // Deadline is how long a route's request may run. Its zero value is every route's today.
 type Deadline int
 
-// RefusalForm is the form of a route's refusals on /api/v2. Its zero value states none, and the
-// route takes its module's default form. On /api/v1 a route answers /api/v1's form whatever it
-// states.
+// RefusalForm is the type of a row's word about the form of its refusals. Nothing reads the word:
+// the route's version and the rules that bind it decide the form (ApiRoute.RefusalFormForAPI).
 type RefusalForm int
 
-const (
-	// RefusalPlain answers a refusal as its code and message, {code, error}, beside the members a
-	// richer refusal body carries, under application/json.
-	RefusalPlain RefusalForm = iota + 1
-	// RefusalProblem answers a refusal as an RFC 9457 problem under application/problem+json. Only
-	// a row the rules of /api/v2 bind states it, and the route's refusal policy and its document
-	// hold each refusal it answers.
-	RefusalProblem
-)
+// RefusalProblem is the one word a row states.
+const RefusalProblem RefusalForm = 1
 
 // JudgeAdmission admits the Dispatch judge's credential to a route: the judge's read-only,
 // project-free credential calls only the GET routes that state one and the caller-introspection
@@ -138,8 +130,10 @@ func (row RouteRow) policy() Policy {
 		DataChecks: row.DataChecks, Freshness: row.Freshness, Deadline: row.Deadline,
 		StatusChangeForm: row.StatusChangeForm,
 		RefusesCut:       row.RefusesCut, RefusesClosedOwner: row.RefusesClosedOwner,
-		AbsentFields: row.AbsentFields, DelegationRead: row.DelegationRead,
-		Judge: row.Judge, PublisherReads: row.PublisherReads, DeploysScope: row.DeploysScope,
+		AbsentFields: row.AbsentFields,
+		ApproveOnly:  row.ApproveOnly, ApproveStates: row.ApproveStates, ApproveApprovalAsks: row.ApproveApprovalAsks,
+		Delegation: row.Delegation, DelegationState: row.DelegationState, DelegationRead: row.DelegationRead,
+		Judge: row.Judge, PublisherReads: row.PublisherReads, ResultsScope: row.ResultsScope, DeploysScope: row.DeploysScope,
 		TargetsPathIssue: row.TargetsPathIssue, SendsOnLaterPost: row.SendsOnLaterPost, OutsideTeam: row.OutsideTeam, OwnProjectOnly: row.OwnProjectOnly, CacheControl: row.CacheControl,
 	}
 }

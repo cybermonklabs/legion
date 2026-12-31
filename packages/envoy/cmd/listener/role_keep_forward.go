@@ -88,7 +88,7 @@ func holderTook(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, ho
 		if (held.DedupeKey != callersForwardKey(forward) && held.DedupeKey != contracts.RoleForwardDedupeKey(forward, holder)) || !sameKeptMessage(forward, kept.Keep, held) {
 			continue
 		}
-		if withdrawn, err := lateFrameWithdrawn(ctx, cfg, held, stored, frameRole(held, role)); err != nil || !withdrawn {
+		if withdrawn, err := lateFrameWithdrawn(ctx, cfg, held, stored, roleframe.RoleOf(held)); err != nil || !withdrawn {
 			return err == nil, err
 		}
 	}
@@ -113,7 +113,7 @@ func readHoldersCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, hol
 		return contracts.Envelope{}, bus.StoredMessage{}, fmt.Errorf("%w: decode sequence %d of %s: %v", errStoredCopyRefused, seq, subject, err)
 	}
 	stored.Time = cfg.takeoverFaults.frameStoredAt(subject, seq, stored.Time)
-	return held, stored, nil
+	return held, stored, refuseForgedCopy(cfg, stored)
 }
 
 func sequenceGone(ctx context.Context, client *bus.Client, seq uint64) bool {
@@ -188,7 +188,6 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 		if err != nil && !refused {
 			return contracts.Envelope{}, 0, true, err
 		}
-		heldRole := frameRole(held, role)
 		ours := !refused && (named || sameKeptMessage(forward, kept, held) || sameKeptEvent(forward, kept, held))
 		if ours {
 			duplicate = true
@@ -196,7 +195,7 @@ func forwardKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, rol
 			if err != nil || stands {
 				return held, ack.Sequence, true, err
 			}
-			if heldRole == role {
+			if roleframe.RoleOf(held) == role {
 				held.HolderEpoch = forward.HolderEpoch
 				sent, keep = sentAgain(held, keepPastWithdrawn(cfg, originCopyDrain, keep, copied), cfg.now())
 				recovered, msgID = true, withdrawnForwardMsgID(msgID, ack.Sequence)
@@ -221,7 +220,7 @@ func keptCopyStands(ctx context.Context, cfg listenerDeliveryHandlerConfig, role
 		}
 	}
 	if !named {
-		role = frameRole(held, role)
+		role = roleframe.RoleOf(held)
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, cfg, held, copied, role)
 	return !withdrawn, err
@@ -236,5 +235,15 @@ func readForwardedFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		err = fmt.Errorf("%w: the stream no longer holds sequence %d of %s", errStoredCopyRefused, seq, subject)
 	}
+	if err == nil {
+		err = refuseForgedCopy(cfg, stored)
+	}
 	return frame, stored, err
+}
+
+func refuseForgedCopy(cfg listenerDeliveryHandlerConfig, stored bus.StoredMessage) error {
+	if judged := judgeSource(cfg, stored.Subject, stored.Keep.Origin, stored.Data); judged.reason != "" {
+		return fmt.Errorf("%w: sequence %d of %s: %s", errStoredCopyRefused, stored.Sequence, stored.Subject, judged.reason)
+	}
+	return nil
 }

@@ -345,6 +345,25 @@ func (f *CodeFlow) Refresh(ctx context.Context, refreshToken string) (Session, e
 	return session, nil
 }
 
+type revocationRefusedError struct {
+	status int
+	code   string
+}
+
+func (e *revocationRefusedError) Error() string {
+	if e.code == "" {
+		return fmt.Sprintf("oidc: revoke: the issuer answered HTTP %d", e.status)
+	}
+	return fmt.Sprintf("oidc: revoke: the issuer answered HTTP %d %s", e.status, e.code)
+}
+
+func (e *revocationRefusedError) RefusalLogFields() []any {
+	if e.code == "" {
+		return []any{"upstream_status", e.status}
+	}
+	return []any{"upstream_status", e.status, "upstream_code", e.code}
+}
+
 func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	issuer, err := f.discovery.discover(ctx)
 	if err != nil {
@@ -372,10 +391,10 @@ func (f *CodeFlow) Revoke(ctx context.Context, refreshToken string) error {
 	var body struct {
 		Error string `json:"error"`
 	}
-	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil || redact.Code(body.Error) == "" {
-		return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d", response.StatusCode)
+	if json.NewDecoder(io.LimitReader(response.Body, 4096)).Decode(&body) != nil {
+		return &revocationRefusedError{status: response.StatusCode}
 	}
-	return fmt.Errorf("oidc: revoke: the issuer answered HTTP %d %s", response.StatusCode, redact.Code(body.Error))
+	return &revocationRefusedError{status: response.StatusCode, code: redact.Code(body.Error)}
 }
 
 func (f *CodeFlow) session(ctx context.Context, issuer *codeFlowIssuer, token *oauth2.Token) (Session, error) {

@@ -4,9 +4,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount, generation string) (map[string]Permissions, error) {
+func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonAccount string) (map[string]Permissions, error) {
 	session, err := Session(sessionID)
 	if err != nil {
 		return nil, err
@@ -17,6 +18,10 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	}
 	contextID := strings.Repeat("0", 64)
 	roleSession, err := RoleSession(sessionID, contextID)
+	if err != nil {
+		return nil, err
+	}
+	nativeSession, err := NativeSession(sessionID, contextID)
 	if err != nil {
 		return nil, err
 	}
@@ -41,6 +46,7 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		"RoleService()":       RoleService(),
 		"RolePassListener()":  RolePassListener(),
 		"RoleStorage()":       RoleStorage(),
+		"SessionMove()":       SessionMove(),
 		"AuditRead()":         AuditRead(),
 		"AuditDrill()":        AuditDrill(),
 		"AuditDrillControl()": AuditDrillControl(),
@@ -60,29 +66,13 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 	}
 	grants["Session("+sessionID+")"] = session
 	grants["RoleSession("+sessionID+", "+contextID+")"] = roleSession
+	grants["NativeSession("+sessionID+", "+contextID+")"] = nativeSession
 	grants["ProofFrontier("+list+")"] = frontier
 	scoped, err := WithinProjects(Daemon(), projects, daemonAccount)
 	if err != nil {
 		return nil, err
 	}
 	grants["WithinProjects(Daemon(), "+list+", "+daemonAccount+")"] = scoped
-	for _, project := range projects {
-		rows, err := DaemonConsumers(project)
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if row.NoGenerations {
-				continue
-			}
-			connection := row.Name + "/" + generation
-			grant, err := DaemonGenerationGrant(projects, daemonAccount, connection)
-			if err != nil {
-				return nil, err
-			}
-			grants["DaemonGenerationGrant("+list+", "+daemonAccount+", "+connection+")"] = grant
-		}
-	}
 	for _, phase := range OperatorPhases() {
 		grants[operatorBuilder(phase)] = Operator(phase)
 	}
@@ -96,12 +86,25 @@ func Grants(sessionID string, machineIDs, projects, storeWords []string, daemonA
 		grants["WebhookListener("+id+")"] = WebhookListener(id, storeWords)
 		grants["WebhookListenerHost("+id+")"] = WebhookListenerHost(id, storeWords)
 		grants["Dispatch("+id+")"] = Dispatch(id, storeWords)
+		grants["DispatchListener("+id+")"] = DispatchListener(id, storeWords)
 		grants["Host("+id+")"] = Host(id)
 		grants["Edge("+id+", "+list+")"] = edge
-		// A machine id that is not one subject token gives a Dispatch no caller at the role service.
 		if roleDispatch, err := RoleDispatch(id); err == nil {
 			grants["RoleDispatch("+id+")"] = roleDispatch
 		}
+		scope, err := RoleListenerScope(id, true, nil)
+		if err != nil {
+			return nil, err
+		}
+		listenerContext, err := native.ListenerContextID(bus.ListenerSpelling(id), scope)
+		if err != nil {
+			return nil, err
+		}
+		roleListener, err := RoleListener(id, scope)
+		if err != nil {
+			return nil, err
+		}
+		grants["RoleListener("+id+", "+listenerContext+")"] = roleListener
 	}
 	return grants, nil
 }

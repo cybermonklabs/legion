@@ -45,6 +45,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/envoy-native/fanout-numbers.json",
     "fixtures/envoy-native/lane-message-id.json",
     "fixtures/envoy-native/marks.json",
+    "fixtures/envoy-native/role-pass.json",
     "fixtures/envoy-native/role-push.json",
     "fixtures/envoy-native/role-question.json",
     "fixtures/envoy-native/role-service.json",
@@ -292,6 +293,7 @@ filegroup(
         "fixtures/envoy-native/role-mail-runs.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/session-mail-runs.json",
         "fixtures/envoy-native/source-session.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
@@ -370,8 +372,8 @@ all_files()
 # keep
 exports_files(
     [
-        "fixtures/approval-readers/v1-artifact.json",
-        "fixtures/approval-readers/v1-reviews.json",
+        "fixtures/approval-readers/v2-artifact.json",
+        "fixtures/approval-readers/v2-reviews.json",
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
@@ -413,9 +415,9 @@ exports_files(
 exports_files(
     [
         "fixtures/approval-readers/v1-artifact-trees.json",
+        "fixtures/approval-readers/v1-artifact.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
-        "fixtures/approval-readers/v2-artifact.json",
-        "fixtures/approval-readers/v2-reviews.json",
+        "fixtures/approval-readers/v1-reviews.json",
         "fixtures/approval-readers/write-answers.json",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
@@ -578,6 +580,7 @@ exports_files(
         "fixtures/envoy-native/role-calls.json",
         "fixtures/envoy-native/role-chain.json",
         "fixtures/envoy-native/role-lease-read.json",
+        "fixtures/envoy-native/role-pass.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
@@ -603,7 +606,10 @@ exports_files(
 
 # keep
 exports_files(
-    ["fixtures/envoy-native/role-mail-runs.json"],
+    [
+        "fixtures/envoy-native/role-mail-runs.json",
+        "fixtures/envoy-native/session-mail-runs.json",
+    ],
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
@@ -831,6 +837,7 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/nativeclient:__pkg__",
+        "//packages/envoy/natsgrant:__pkg__",
     ],
 )
 
@@ -956,7 +963,6 @@ filegroup(
     name = "files_fixtures_dispatch_results_any",
     srcs = glob(["fixtures/dispatch-results/*"]),
     visibility = [
-        "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
