@@ -30,14 +30,11 @@ export function PhaseTrack({
   const rounds: Readonly<Partial<Record<TrackStep, StepRounds>>> = roundCounts(handoffs);
   return (
     <section aria-label={DASHBOARD_WORDS.parts.phase} className="space-y-2">
-      <h2
-        className={`text-xs font-semibold tracking-wide uppercase ${pageQuietText}`}
-        {...pageChrome}
-      >
+      <h2 className={`text-xs font-semibold ${pageQuietText}`} {...pageChrome}>
         {DASHBOARD_WORDS.parts.phase}
       </h2>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-        <ol className="flex flex-wrap gap-1.5">
+        <ol className="flex flex-wrap gap-1">
           {TRACK_STEPS.map((step) => {
             const marked = track.marked === step;
             const round = rounds[step];
