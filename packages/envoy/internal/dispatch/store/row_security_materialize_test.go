@@ -68,6 +68,11 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	matchContentMigration(t, "migrations/20261229080300_role_holder_revision_keys.up.sql", revisions)
+	forwards, err := RowSecurityKeptForwardsSQL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	matchContentMigration(t, "migrations/"+keptDeliveryForwardsKeysMigration+".up.sql", forwards)
 	matchCoverageStamps(t)
 	matchIssueListStamps(t)
 }
