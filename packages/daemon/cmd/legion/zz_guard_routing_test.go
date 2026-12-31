@@ -48,7 +48,7 @@ var agentIDGuardRE = regexp.MustCompile(
 )
 
 var transcriptPathGuardRE = regexp.MustCompile(
-	`(?ms)if\s*\(\s*!\s*\(\s*"transcript_path"\s*in\s+input\s*\)\s*\|\|\s*rolloutThreadId\s*\(\s*input\.transcript_path\s*\)\s*!==?\s*sessionId\.toLowerCase\s*\(\s*\)\s*\)\s*return;?`,
+	`(?ms)if\s*\(\s*typeof\s+rollout\s*!==?\s*"string"\s*\|\|\s*rolloutThreadId\s*\(\s*rollout\s*\)\s*!==?\s*sessionId\.toLowerCase\s*\(\s*\)\s*\)\s*return;?`,
 )
 
 const (

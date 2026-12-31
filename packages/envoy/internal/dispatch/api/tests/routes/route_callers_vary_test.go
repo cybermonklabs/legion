@@ -48,6 +48,22 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
 var callerValueChecks = []callerValueCheck{
+	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
+		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
+		mounts:  []string{"GET /api/v1/reference-rows", "GET /api/v2/reference-rows", "GET /api/v1/reference-row-count", "GET /api/v2/reference-row-count"},
+		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
+		},
+		unvaried: func(t *testing.T, v callerVary) string {
+			_, raw, _ := strings.Cut(v.built.send.target, "?")
+			query, _ := url.ParseQuery(raw)
+			issue := callerSend{method: http.MethodGet, target: "/api/v2/issues/" + strings.TrimPrefix(query.Get("to"), "dispatch://")}
+			if reply := v.w.Send(t, v.mount, v.kind.present(t, v.w, issue, v.built.target)); reply.status == http.StatusNotFound {
+				return "the caller may not read the issue the query names, which GET /api/v2/issues/{key} answers 404, so the read answers 404 whatever session the query names"
+			}
+			return ""
+		}},
 	{code: apicode.ActorSessionMismatch, check: "the person rule of a session's answers (refuseAnswersOfAnotherPerson)",
 		value: "the session the path names", why: "a credential without the person scope reads no answers of a session that a secrets-broker token proved last for another person",
 		mounts: callerSessionAnswersMounts, witness: callerMounted{mount: callerSessionAnswersMounts[0]},
@@ -539,7 +555,7 @@ func (v callerVary) Recorded(t *testing.T, built callerBuilt) []byte {
 			_ = json.Unmarshal(raw, &body)
 		}
 	}
-	if written, err := api.ServerRecordedActorForTest(v.w.served, presented, actor, human, body.Actor); err == nil {
+	if written, _, err := v.w.served.ResolveRecordedActor(presented, actor, human, body.Actor); err == nil {
 		actor = written
 	}
 	encoded, err := json.Marshal(actor.Recorded())

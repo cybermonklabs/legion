@@ -208,9 +208,6 @@ func writeRepositoryBranch(ctx context.Context, pool *store.Pool, broker *events
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return err
-	}
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
 		from (values ($1::text)) named(repo)`, repo); err != nil {
 		return err

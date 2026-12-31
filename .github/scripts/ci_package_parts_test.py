@@ -43,6 +43,26 @@ class RoutingTest(unittest.TestCase):
         self.assertCountEqual(parts, expected.keys())
         self.assertEqual(ROUTER['divide'](labels, parts), expected)
 
+    def test_root_checks_with_plugins_client_and_bus(self):
+        self.assert_parts(plugins=['//packages/claude-envoy:unit', '//packages/envoy-client:unit',
+                                   '//packages/pi-envoy:unit'],
+                          other=['//:guard', '//packages/envoy/internal/bus:bus_test', '//scripts:unit'])
+        packages = {'', 'scripts', 'packages/claude-envoy', 'packages/pi-envoy', 'packages/envoy-client',
+                    'packages/envoy/internal/bus'}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
+    def test_root_checks_with_daemon_and_cloud_infrastructure(self):
+        self.assert_parts(tools=['//:guard', '//packages/daemon/internal/daemon:daemon_test'],
+                          other=['//packages/envoy/infra/gcp:gcp_test'])
+        packages = {'', 'packages/daemon/internal/daemon', 'packages/envoy/infra/gcp'}
+        for package in packages:
+            with self.subTest(without=package):
+                self.assertEqual(ROUTER['plan'](packages - {package}), [])
+                self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
     def test_mixed_web(self):
         self.assert_parts(
             layout=LAYOUT, web=[WEB], scripts=['//packages/envoy/scripts:smoke_test'],
@@ -207,6 +227,21 @@ class RoutingTest(unittest.TestCase):
         for package in packages:
             with self.subTest(sibling=package + '-old'):
                 self.assertEqual(ROUTER['plan'](packages - {package} | {package + '-old'}), [])
+
+    def test_listener_shares_tools_when_client_bus_and_api_change(self):
+        client = '//packages/envoy-client:client_test'
+        bus = '//packages/envoy/internal/bus:bus_test'
+        listener = '//packages/envoy/cmd/listener:listener_test'
+        sibling = '//packages/envoy/cmd/listener-old:test'
+        self.assert_parts(tools=[client, listener], other=[sibling, bus, API])
+        labels = [client, bus, API, listener]
+        for label in (client, bus, API):
+            with self.subTest(sibling=label):
+                changed = [value if value != label else value.replace(':', '-old:') for value in labels]
+                groups = ROUTER['divide'](changed, ['tools', 'other'])
+                self.assertIn(listener, groups['other'])
+        groups = ROUTER['divide'](labels, ['tools', 'programs', 'other'])
+        self.assertEqual(groups['programs'], [listener])
 
     def test_listener_with_client_and_bus(self):
         listener = 'packages/envoy/cmd/listener'
