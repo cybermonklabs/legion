@@ -56,6 +56,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 				t.Fatalf("migrate as the next release's boot does: %v", err)
 			}
 			qmRequireHistoryAnswers(t, database)
+			qmRequireUnreadHistoryAnswers(t, database)
 
 			down, err := fs.ReadFile(store.Migrations(), "migrations/20261203165018_question_map_revisions.down.sql")
 			if err != nil {
@@ -139,4 +140,35 @@ func qmRequireHistoryAnswers(t *testing.T, database *store.Store) {
 		values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'After the upgrade?', $3::uuid, 'after')
 	`, afterAsk, issueA.Key, document)
 	requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", document, documentTag, "document new version", http.StatusOK, qmIssueMap(document, issueA.Key, "after", afterAsk), &documentAnswer, true)
+}
+
+func qmRequireUnreadHistoryAnswers(t *testing.T, database *store.Store) {
+	t.Helper()
+	root, reply := uuid.NewString(), uuid.NewString()
+	apitest.SeedExec(t, database, "direct message after migration", `
+		insert into messages (id, author, body, target)
+		values ($1::uuid, '{"kind":"user","id":"alice"}'::jsonb, 'Status?', 'session:qm-history-first')
+	`, root)
+	apitest.SeedExec(t, database, "session reply after migration", `
+		insert into messages (id, author, body, target, in_reply_to)
+		values ($1::uuid, '{"kind":"session","id":"qm-history-first"}'::jsonb,
+		        'All clear', 'session:qm-history-first', $2::uuid)
+	`, reply, root)
+	requireCounts := func(what string, first, next int) {
+		t.Helper()
+		live := testserver.LiveUnread(t, database)
+		if live[apitest.UnreadPair{Login: "alice", Session: "qm-history-first"}] != first || live[apitest.UnreadPair{Login: "alice", Session: "qm-history-next"}] != next {
+			t.Fatalf("after %s, live unread = %v, want alice/qm-history-first = %d and alice/qm-history-next = %d", what, live, first, next)
+		}
+		testserver.RequireUnreadKept(t, database, what)
+	}
+	requireCounts("a session reply after migration", 1, 0)
+
+	apitest.SeedExec(t, database, "retarget direct message after migration", `
+		update messages set target = 'session:qm-history-next' where id = $1::uuid
+	`, root)
+	requireCounts("retargeting a direct message after migration", 0, 1)
+
+	apitest.SeedExec(t, database, "delete session reply after migration", `delete from messages where id = $1::uuid`, reply)
+	requireCounts("deleting a session reply after migration", 0, 0)
 }

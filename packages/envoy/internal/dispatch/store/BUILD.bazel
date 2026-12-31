@@ -5,6 +5,12 @@ load(":request_role_tests.bzl", "REQUEST_ROLE_TESTS", "request_role_tests")  # k
 # gazelle:build_tags testhooks
 
 # keep
+exports_files(
+    ["README.md"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+)
+
+# keep
 ISOLATED = {
     "store_drop_index_wait_test": "TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts",
 }
