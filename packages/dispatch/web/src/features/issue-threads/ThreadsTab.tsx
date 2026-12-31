@@ -225,37 +225,53 @@ function showTheRow(
   jump: HTMLElement | null
 ): boolean {
   for (let pass = 0; pass < 3; pass += 1) {
-    const foot = jump?.getBoundingClientRect().top ?? document.documentElement.clientHeight;
+    const client = document.documentElement.clientHeight;
     if (scroller !== null) {
       const list = scroller.getBoundingClientRect();
-      scroller.scrollTop += rowMove(row, Math.max(0, list.top), Math.min(foot, list.bottom));
+      const foot = Math.min(jump?.getBoundingClientRect().top ?? client, list.bottom);
+      scroller.scrollTop += rowMove(row, Math.max(0, list.top), foot);
       if (jump === null && scroller.scrollTop > AWAY_PX) return false;
     }
-    const moved = rowMove(row, 0, foot);
+    const away = jump !== null && scroller !== null && scroller.scrollTop > AWAY_PX;
+    const moved = rowMove(row, 0, away ? jump.getBoundingClientRect().top : client);
     moveTheBox(null, moved);
     if (moved === 0 || !footPassNow()) return true;
   }
   return true;
 }
 
-const PRESSES = ["pointerdown", "pointercancel", "mousedown", "click"] as const;
+const PRESSES = ["pointerdown", "pointerup", "pointercancel", "mousedown", "click"] as const;
 
 function useOneBackPress(box: HTMLElement | null, reading: boolean): void {
   const stop = useRef(() => {});
+  useEffect(() => () => stop.current(), []);
   useEffect(() => {
     if (reading) stop.current();
     if (box === null) return;
     const pressed = (first: MouseEvent) => {
       if (first.detail === 0 || !(first.target instanceof Element)) return;
       if (first.target.closest("[data-inbox-back]") === null) return;
-      let held = false;
+      const atTheSpot = (event: PointerEvent) =>
+        Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY) <=
+        (event.pointerType === "touch" ? SAME_TOUCH_PX : SAME_SPOT_PX);
+      let held: PointerEvent | undefined;
       const drop = (event: MouseEvent) => {
         if (event instanceof PointerEvent && event.type === "pointerdown") {
-          const apart = Math.hypot(event.clientX - first.clientX, event.clientY - first.clientY);
-          const near = event.pointerType === "touch" ? SAME_TOUCH_PX : SAME_SPOT_PX;
-          held = event.timeStamp - first.timeStamp < SECOND_PRESS_MS && apart <= near;
+          const soon = event.timeStamp - first.timeStamp < SECOND_PRESS_MS;
+          held = soon && event.button === 0 && atTheSpot(event) ? event : undefined;
         }
-        if (!held || event.type === "pointercancel") return stop.current();
+        if (
+          held === undefined ||
+          event.type === "pointercancel" ||
+          event.timeStamp - held.timeStamp >= SECOND_PRESS_MS
+        ) {
+          return stop.current();
+        }
+        if (event instanceof PointerEvent && event.type === "pointerup") {
+          if (event.pointerId === held.pointerId && !atTheSpot(event)) held = undefined;
+          return;
+        }
+        if (event.type === "click" && event.detail === 0) return;
         event.preventDefault();
         event.stopPropagation();
         if (event.type === "click") stop.current();
@@ -349,11 +365,13 @@ function useSingleView(
       (row ?? listOf(box))?.focus({ preventScroll: true });
       const stepped = back !== undefined && back.row !== id;
       if (row === null || !(covered || stepped)) return;
-      if (!showTheRow(scroller, row, jump.current)) {
+      const look = () => {
+        if (showTheRow(scroller, row, jump.current)) return;
         showing.current = row;
         setAway(true);
-      }
-      const frame = requestAnimationFrame(() => showTheRow(scroller, row, jump.current));
+      };
+      look();
+      const frame = requestAnimationFrame(look);
       return () => cancelAnimationFrame(frame);
     }
     if (phone && placed.current !== record) {

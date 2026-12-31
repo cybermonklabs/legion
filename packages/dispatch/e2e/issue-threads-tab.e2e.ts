@@ -1854,6 +1854,58 @@ test("on a phone the back arrow after three presses on Next leaves the row of th
   }
 });
 
+// SLOW(>=2s): it seeds 30 threads, opens the 5th from its row on a phone and steps back four times.
+test("on a phone the back arrow after four presses on Previous, from the 5th row of a list scrolled away from its top to its first row, leaves the page at its top, the first row whole and no Jump to latest @phone", async ({
+  browser,
+}) => {
+  const { key, newest } = await seedMirrors(30);
+  const alice = await asUser(browser, "alice", { hasTouch: true, isMobile: true });
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 664, width: 390 });
+    const scroller = page.locator("[data-issue-threads-scroller]");
+    const jump = page.locator("[data-issue-threads-jump]");
+    const [first, fifth] = [nth(newest, 0), nth(newest, 4)];
+    await page.goto(threadsAt(key));
+    await expect(list(page).locator("[data-inbox-row]")).toHaveCount(20);
+    await scroller.evaluate((element, id) => {
+      const at = element.querySelector(`[data-inbox-row="${id}"]`)?.getBoundingClientRect();
+      if (at !== undefined) element.scrollTop += at.top - element.getBoundingClientRect().top - 8;
+    }, replyRowId(fifth));
+    await expect(jump, "Jump to latest once the list is away from its top").toBeVisible();
+    expect(await settledScrollTop(page), "the page's place before the tap").toBe(0);
+    const spot = await row(page, fifth).evaluate((element) => {
+      const at = element.getBoundingClientRect();
+      const y = Math.min(at.bottom, document.documentElement.clientHeight) - 12;
+      const hit = document.elementFromPoint(at.left + 24, y);
+      return { onTheRow: hit !== null && element.contains(hit), x: at.left + 24, y };
+    });
+    expect(spot.onTheRow, `a tap at ${spot.x}, ${spot.y} lands on the 5th row`).toBe(true);
+    await page.touchscreen.tap(spot.x, spot.y);
+    await expectAt(page, threadsAt(key, fifth));
+    for (const place of [4, 3, 2, 1]) {
+      await page.getByRole("button", { name: "Previous item" }).tap();
+      await expectAt(page, threadsAt(key, nth(newest, place - 1)));
+    }
+    await page.getByRole("button", { name: "Back to the issue's threads" }).tap();
+    await expectAt(page, threadsAt(key));
+    await expect(row(page, first), "the first row takes the focus").toBeFocused();
+    const listAt = Math.round(await settledScrollTop(scroller));
+    await settledScrollTop(page);
+    await nextFrames(page);
+    expect(
+      {
+        jump: await jump.count(),
+        page: Math.round(await settledScrollTop(page)),
+        seen: await inTheListsView(page, first),
+      },
+      `the first row after the back arrow, with the list at ${listAt}`
+    ).toEqual({ jump: 0, page: 0, seen: "whole" });
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds three threads and opens them at two widths.
 test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row; a caret in a box keeps Escape", async ({
   browser,
