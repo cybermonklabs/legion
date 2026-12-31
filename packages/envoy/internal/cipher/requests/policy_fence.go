@@ -150,7 +150,7 @@ func (m *Machine) fenceGeneration(ctx context.Context, tx pgx.Tx, set *policy.Se
 	switch {
 	case captured.Revision == 0:
 		return policyrev.Head{}, fmt.Errorf("%w: this process decides under no committed policy revision", policy.ErrPolicyStale)
-	case !head.Admits(captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest):
+	case !head.Exactly(captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest):
 		// Prepared is read first: a selection that ends between the two reads is seen by the second.
 		if m.Policy.Prepared(head) || m.adopted(head) {
 			return policyrev.Head{}, preparedAhead{head: head}

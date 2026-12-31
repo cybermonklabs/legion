@@ -197,6 +197,7 @@ func (s *server) registerPaneSession(w http.ResponseWriter, r *http.Request) {
 			refusal = fmt.Sprintf("the session name %s is bound to %s, which registered it first and whose exchange entry names no person now, and no other machine registers it", held.Session, held.Holder)
 		}
 		writeError(w, http.StatusConflict, "SESSION_NAME_HELD_BY_ANOTHER_REGISTRAR", refusal)
+	case writePolicyUnusable(w, "register the pane's session name", err):
 	case err != nil:
 		writeInternal(w, "register the pane's session name", err)
 	default:

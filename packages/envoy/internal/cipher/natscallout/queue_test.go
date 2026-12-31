@@ -874,6 +874,34 @@ func TestCloseWaitsForTheRequestItWasDeliveringWhenItUnsubscribed(t *testing.T) 
 	require.True(t, testwait.Receive(t, "Close to return", closed), "Close returned before the decision ended")
 }
 
+func TestCloseStopsAdmittingCallbacksThatResumeAfterTheQueueLeaves(t *testing.T) {
+	t.Parallel()
+	hold := newDeliveryHold()
+	keys := testnats.NewCalloutKeys(t)
+	_, url := startQuickCalloutServer(t, keys)
+	service := startTuned(t, url, keys, Deps{Clock: clocktest.Held()}, Decide, replicaHoldDelivery(hold))
+	t.Cleanup(hold.release)
+
+	msg := &nats.Msg{Data: []byte("unreadable request")}
+	service.deliver(msg)
+	testwait.Returns(t, "the live callback to finish", service.wait.Wait)
+	require.EqualValues(t, 1, service.answer.drops.pending[dropUnreadable].Load(),
+		"the same callback should be processed before Close")
+
+	hold.arm()
+	resumed := make(chan struct{})
+	go func() {
+		service.deliver(msg)
+		close(resumed)
+	}()
+	testwait.Receive(t, "the callback to pause before it admits work", hold.entered)
+	testwait.Returns(t, "Close to leave its subscription and finish admitted work", service.Close)
+	hold.release()
+	testwait.Receive(t, "the paused callback to return", resumed)
+	testwait.Returns(t, "any work admitted by the late callback to finish", service.wait.Wait)
+	require.Zero(t, service.answer.drops.pending[dropUnreadable].Load(), "a callback processed a request after Close")
+}
+
 func TestARequestTheHubHasGivenUpOnIsDroppedWhateverTheBrokersClockReads(t *testing.T) {
 	t.Parallel()
 	for name, skew := range map[string]time.Duration{

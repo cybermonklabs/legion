@@ -35,7 +35,6 @@ func TestEveryRouteIsClassifiedForThePolicyLine(t *testing.T) {
 			"POST /v1/oauth/introspect",
 			"POST /v1/oauth/introspect/batch",
 			"POST /v1/oauth/revoke",
-			"POST /v1/oauth/exchange/pane-sessions",
 			"POST /v1/oauth/exchange/pane-sessions/release",
 		},
 		"a machine login read or ended by a caller no policy proves: ending one ends its grants, and no grant or decision changes its answer": {
@@ -60,6 +59,14 @@ func TestEveryRouteIsClassifiedForThePolicyLine(t *testing.T) {
 			"DELETE /v1/nats-hold/records",
 			"PUT /v1/nats-hold/cutover",
 			"GET /v1/nats-hold/cutover",
+		},
+		"ending a pod or account uses the NATS operator entry and writes to the login database": {
+			"POST /v1/nats/ends",
+		},
+		"reading or moving session mail paths uses the NATS operator and mover entries, stack path settings and the login database": {
+			"GET /v1/nats/sessions/{session}/path",
+			"PUT /v1/nats/sessions/{session}/path",
+			"GET /v1/nats/sessions",
 		},
 		"a period closed at least an hour ago, whose rows no later decision changes": {
 			"GET /v1/grant-log",

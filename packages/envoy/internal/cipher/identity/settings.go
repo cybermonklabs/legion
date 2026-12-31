@@ -8,11 +8,12 @@ import (
 )
 
 type Shared struct {
-	Callers      map[Kind]bool
-	SignInDomain string
-	NATSServices []NATSService
-	ProfilesFile string
-	PersonPods   PersonPods
+	Callers            map[Kind]bool
+	SignInDomain       string
+	NATSServices       []NATSService
+	ProfilesFile       string
+	PersonPods         PersonPods
+	AllowUnusedAWSOIDC bool
 }
 
 type PersonPods interface {

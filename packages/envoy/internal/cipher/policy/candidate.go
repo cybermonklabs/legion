@@ -691,13 +691,11 @@ func (c *Current) adoptPrepared(ctx context.Context, before *Set) (bool, error) 
 }
 
 // AtHeadGeneration is the set an operation that writes nothing under the policy head's lock decides
-// under, where the committed head's profile generation, profile file and configuration admit it:
-// the live set, captured once. It reads the head once, under no lock, so an activation that commits
-// after that read does not stop the operation. Where the head does not admit the set, the process
-// publishes the load it holds prepared of that head (SelectPrepared), and the answer is the live
-// set captured after it, which is also where it finds a load another operation published first. A
-// head the process still does not reach is ErrPolicyStale, and so is one that could not be read: a
-// check that did not run is no pass.
+// under. It reads the committed head once without a lock, so an activation that commits after that
+// read does not stop the operation. When the live set matches the head's generation, profile file
+// and configuration, the operation uses it. Otherwise the process publishes a prepared set for
+// that head if it holds one (SelectPrepared) and checks the resulting live set again. A head the
+// process still does not reach or could not read is ErrPolicyStale.
 //
 // It compares no revision, so the set can be behind a later revision of the same generation until
 // this process rereads: a caller holds what that leaves open by other checks, or takes
@@ -721,20 +719,27 @@ func (c *Current) readHead(ctx context.Context) (policyrev.Head, error) {
 	return policyrev.Head{}, fmt.Errorf("%w: the committed policy head could not be read: %w", ErrPolicyStale, err)
 }
 
-// HoldsGeneration reports whether the committed head still admits decided, the head of the set
-// AtHeadGeneration answered: an operation asks it after its slow steps, immediately before the
+// HoldsGeneration reports whether the committed head still matches decided, the head of the set
+// AtHeadGeneration answered. An operation asks it after its slow steps, immediately before the
 // effect it decided on, and decides again where the answer is false. It reads the head once, under
 // no lock, so an activation that commits after that read is not seen.
 func (c *Current) HoldsGeneration(ctx context.Context, decided policyrev.Head) (bool, error) {
 	head, err := c.readHead(ctx)
-	return err == nil && head.Admits(decided.ProfileGeneration, decided.ProfileFileDigest, decided.ConfigurationDigest), err
+	return err == nil && c.matchesGeneration(head, decided), err
 }
 
 // HoldsRevision is HoldsGeneration for an operation that decided under AtHeadRevision: the
 // committed head must be of decided's revision too.
 func (c *Current) HoldsRevision(ctx context.Context, decided policyrev.Head) (bool, error) {
 	head, err := c.readHead(ctx)
-	return err == nil && head.Revision == decided.Revision && head.Admits(decided.ProfileGeneration, decided.ProfileFileDigest, decided.ConfigurationDigest), err
+	return err == nil && head.Revision == decided.Revision && c.matchesGeneration(head, decided), err
+}
+
+func (c *Current) matchesGeneration(head, decided policyrev.Head) bool {
+	if c.loader.Revisions == nil {
+		return head.Admits(decided.ProfileGeneration, decided.ProfileFileDigest, decided.ConfigurationDigest)
+	}
+	return head.Exactly(decided.ProfileGeneration, decided.ProfileFileDigest, decided.ConfigurationDigest)
 }
 
 // atHeadGeneration is AtHeadGeneration, with the head it read.
@@ -744,10 +749,7 @@ func (c *Current) atHeadGeneration(ctx context.Context) (*Set, policyrev.Head, e
 	if err != nil {
 		return nil, policyrev.Head{}, err
 	}
-	admits := func(s *Set) bool {
-		return head.Admits(s.Head.ProfileGeneration, s.Head.ProfileFileDigest, s.Head.ConfigurationDigest)
-	}
-	if admits(set) {
+	if c.matchesGeneration(head, set.Head) {
 		return set, head, nil
 	}
 	if c.Prepared(head) {
@@ -758,7 +760,7 @@ func (c *Current) atHeadGeneration(ctx context.Context) (*Set, policyrev.Head, e
 			return nil, policyrev.Head{}, fmt.Errorf("%w: publishing the policy this process holds prepared: %w", ErrPolicyStale, err)
 		}
 	}
-	if set = c.Get(); admits(set) {
+	if set = c.Get(); c.matchesGeneration(head, set.Head) {
 		return set, head, nil
 	}
 	return nil, policyrev.Head{}, fmt.Errorf("%w: the committed head is profile generation %d (file %s, configuration %s), which this process, at generation %d (file %s, configuration %s), cannot reach",

@@ -30,7 +30,8 @@ const (
 
 const policyActivationForm = policyActivationCommand + " --" + policyActivationRequestFlag + " <request id> | --" + policyActivationRequestFileFlag + " <request file>"
 
-const policyActivationUsage = "broker: usage: broker " + policyActivationForm + ", one of the two, the request file holding the activation request the apply rendered, and nothing else"
+const policyActivationUsage = "broker: usage: broker " + policyActivationForm +
+	", one of the two. The request file's generation, profile-file digest, configuration digest and addresses must match the receipt."
 
 const policyActivationVersion = 1
 
@@ -70,7 +71,7 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 	flags.SetOutput(stderr)
 	flags.Usage = func() { fmt.Fprintln(stderr, policyActivationUsage) }
 	named := flags.String(policyActivationRequestFlag, "", "the request_id of the activation request")
-	file := flags.String(policyActivationRequestFileFlag, "", "the activation request file, whose request_id is read")
+	file := flags.String(policyActivationRequestFileFlag, "", "the activation request file whose policy identity and addresses must match the receipt")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
@@ -79,8 +80,10 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 		flags.Usage()
 		return 2
 	}
+	var request policyrev.ActivationRequest
 	if path != "" {
-		request, err := readActivationRequest(path)
+		var err error
+		request, err = readActivationRequest(path)
 		if err != nil {
 			fmt.Fprintf(stderr, "%s: --%s %v\n", policyActivationCommand, policyActivationRequestFileFlag, err)
 			return 2
@@ -107,6 +110,12 @@ func runPolicyActivation(ctx context.Context, args []string, stdout, stderr io.W
 	if !found {
 		fmt.Fprintf(stderr, "%s: %s holds no receipt of request %s: no activation of it has committed\n", policyActivationCommand, database, id)
 		return 1
+	}
+	if path != "" {
+		if err := receipt.CheckRequest(request); err != nil {
+			fmt.Fprintf(stderr, "%s: --%s %s: %v\n", policyActivationCommand, policyActivationRequestFileFlag, path, err)
+			return 2
+		}
 	}
 	line, err := policy.CanonicalJSON(newPolicyActivationReceipt(receipt))
 	if err != nil {

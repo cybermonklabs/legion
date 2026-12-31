@@ -7,7 +7,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/fold"
@@ -95,12 +97,7 @@ func firstPart(entry string) string {
 
 func lastPart(entry string) string { return entry[strings.LastIndexByte(entry, '=')+1:] }
 
-// ownEntries is own without the boundEntries entries of an account or secret that other's policy
-// settings list and own's do not, and those entries' settings. One environment holds the entries of
-// both generations, and each refuses one that is about an account or secret it does not list. One
-// that neither lists stays, to be refused. A nil other is a generation whose settings are unknown:
-// it can list anything, so every entry own does not list goes.
-func ownEntries(own, other func(string) string, ownAWS, otherAWS map[string]string) (getenv func(string) string, settings []string) {
+func ownEntries(own, other func(string) string) (getenv func(string) string, settings []string) {
 	lists := func(getenv func(string) string, setting, subject string) bool {
 		return slices.ContainsFunc(strings.Fields(getenv(setting)), func(entry string) bool {
 			return slices.Contains(strings.Split(entry, "="), subject)
@@ -117,16 +114,30 @@ func ownEntries(own, other func(string) string, ownAWS, otherAWS map[string]stri
 			kept[bound.setting], settings = strings.Join(held, " "), append(settings, bound.setting)
 		}
 	}
-	if len(otherAWS) != 0 {
-		entries := strings.Fields(own(exchangeIntrospectorsSetting))
-		held := slices.DeleteFunc(entries, func(entry string) bool {
-			role := firstPart(entry)
-			return ownAWS[role] == "" && otherAWS[role] != ""
-		})
-		if len(held) < len(entries) {
-			kept[exchangeIntrospectorsSetting] = strings.Join(held, " ")
-			settings = append(settings, exchangeIntrospectorsSetting)
+	entries := strings.Fields(own(exchangeIntrospectorsSetting))
+	held := slices.DeleteFunc(entries, func(entry string) bool {
+		subject, readers, bound := strings.Cut(entry, "=")
+		if other == nil && (!bound || readers == "") {
+			return false
 		}
+		account, err := introspectorAccount(exchangeIntrospectorsSetting, entry, subject)
+		if err != nil {
+			return false
+		}
+		var setting string
+		switch account.Kind {
+		case "aws":
+			setting = "BROKER_AWS_MACHINE_ROLES"
+		case google.Kind:
+			setting = "BROKER_VM_SERVICES"
+		default:
+			return false
+		}
+		return !listsMachine(own, setting, account) && (other == nil || listsMachine(other, setting, account))
+	})
+	if len(held) < len(entries) {
+		kept[exchangeIntrospectorsSetting] = strings.Join(held, " ")
+		settings = append(settings, exchangeIntrospectorsSetting)
 	}
 	return func(name string) string {
 		if value, split := kept[name]; split {
@@ -136,9 +147,19 @@ func ownEntries(own, other func(string) string, ownAWS, otherAWS map[string]stri
 	}, settings
 }
 
-func awsGenerationMachines(getenv func(string) string) (*boot.Settings, map[string]string) {
+func listsMachine(getenv func(string) string, setting string, account identity.Account) bool {
+	if account.Kind == google.Kind && firstPart(strings.TrimSpace(getenv("BROKER_ACTOR_PILOT"))) == account.Address {
+		return true
+	}
+	return slices.ContainsFunc(strings.Fields(getenv(setting)), func(entry string) bool {
+		_, address, _ := strings.Cut(entry, "=")
+		return address == account.Address
+	})
+}
+
+func awsGenerationMachines(getenv func(string) string) *boot.Settings {
 	if strings.TrimSpace(getenv("BROKER_AWS_MACHINE_ROLES")) == "" {
-		return nil, nil
+		return nil
 	}
 	settings, err := boot.Load(func(name string) string {
 		switch name {
@@ -147,14 +168,10 @@ func awsGenerationMachines(getenv func(string) string) (*boot.Settings, map[stri
 		}
 		return ""
 	})
-	if err != nil {
-		return nil, nil
+	if err != nil || len(settings.MachineServices()) == 0 {
+		return nil
 	}
-	roles := settings.MachineServices()
-	if len(roles) == 0 {
-		return nil, nil
-	}
-	return &settings, roles
+	return &settings
 }
 
 // LoadGenerations loads the policy generation this deployment serves and, where
@@ -170,10 +187,11 @@ func awsGenerationMachines(getenv func(string) string) (*boot.Settings, map[stri
 // private destinations a generation uses is in its profiles file, which Load does not read: the
 // caller keeps those with UpstreamsOf. The candidate's Config holds its own certificate authority
 // where the deployment gives it one (candidateAuthority), and otherwise this broker's. Each Config
-// holds the entries of its own generation's accounts and secrets (ownEntries).
-// The process's AWS issuer and audience can serve either generation's machines. The settings
-// check sees both lists of AWS roles. Each Config holds its own roles and the introspector
-// bindings of those roles.
+// holds the entries of its own generation's accounts and secrets, including which other accounts
+// can read back its machines' tokens. The process's AWS issuer and audience can serve either
+// generation's machines, so the settings check sees both lists of AWS roles.
+// Each machine declaration is checked separately for partitioning so a malformed candidate entry
+// does not hide a machine declared in a valid entry beside it.
 //
 // An error that is ErrCandidate comes with active loaded, so the broker can serve it and hold
 // nothing. Any other error is active's own, with no Config.
@@ -199,19 +217,23 @@ func LoadGenerations(getenv func(string) string, candidateSettings map[string]st
 		}
 		return getenv(name)
 	}
-	activeAWS, activeRoles := awsGenerationMachines(getenv)
-	candidateAWS, candidateRoles := awsGenerationMachines(next)
-	served, servedWithout := ownEntries(getenv, next, activeRoles, candidateRoles)
-	prepared, preparedWithout := ownEntries(next, getenv, candidateRoles, activeRoles)
+	activeAWS := awsGenerationMachines(getenv)
+	candidateAWS := awsGenerationMachines(next)
+	served, servedWithout := ownEntries(getenv, next)
+	prepared, preparedWithout := ownEntries(next, getenv)
 	activeOut, candidateOut := turnedOff(getenv, next), turnedOff(next, getenv)
-	if active, err = load(without(served, activeOut), candidateAWS); err != nil {
+	if active, err = load(without(served, activeOut), loadOptions{otherAWSMachines: candidateAWS}); err != nil {
 		// What a candidate that does not load would use is unknown: one that misspells its store uses
 		// no store's settings. So a setting active turns off is then no proof of a wrong deployment.
-		_, unsound := load(without(prepared, turnedOff(next, nil)), activeAWS)
+		_, unsound := load(without(prepared, turnedOff(next, nil)), loadOptions{otherAWSMachines: activeAWS})
 		if unsound == nil {
 			return Config{}, nil, err
 		}
-		if active, err = loadActive(served, servedWithout, candidateAWS); err != nil {
+		fallback := loadOptions{
+			otherAWSMachines:   candidateAWS,
+			allowUnusedAWSOIDC: strings.TrimSpace(next("BROKER_AWS_MACHINE_ROLES")) != "",
+		}
+		if active, err = loadActive(served, servedWithout, fallback); err != nil {
 			return Config{}, nil, err
 		}
 		return active, nil, fmt.Errorf("%w: %w", ErrCandidate, unsound)
@@ -225,7 +247,7 @@ func LoadGenerations(getenv func(string) string, candidateSettings map[string]st
 	if err := candidateAuthorityFault(getenv); err != nil {
 		return active, nil, fmt.Errorf("%w: %w", ErrCandidate, err)
 	}
-	held, err := load(without(prepared, candidateOut), activeAWS)
+	held, err := load(without(prepared, candidateOut), loadOptions{otherAWSMachines: activeAWS})
 	if err != nil {
 		return active, nil, fmt.Errorf("%w: %w", ErrCandidate, err)
 	}
@@ -235,19 +257,20 @@ func LoadGenerations(getenv func(string) string, candidateSettings map[string]st
 // LoadActive loads the generation this deployment serves beside a mounted candidate whose policy
 // settings cannot be read. Nothing then says which runtime settings and entries the candidate uses,
 // so it leaves out every setting that active's own policy settings turn off and every entry of an
-// account or secret they do not list. The caller refuses or logs the candidate itself. Where no
-// candidate is mounted it is Load, which refuses both.
+// account or secret they do not list. It accepts a valid unused AWS issuer and audience for the
+// candidate. The caller refuses or logs the candidate itself. Where no candidate is mounted it is
+// Load, which refuses unused settings.
 func LoadActive(getenv func(string) string) (Config, error) {
 	if strings.TrimSpace(getenv("BROKER_CANDIDATE_PROFILES_FILE")) == "" {
 		return Load(getenv)
 	}
-	own, entries := ownEntries(getenv, nil, nil, nil)
-	return loadActive(own, entries, nil)
+	own, entries := ownEntries(getenv, nil)
+	return loadActive(own, entries, loadOptions{allowUnusedAWSOIDC: true})
 }
 
-func loadActive(getenv func(string) string, entries []string, otherAWSMachines *boot.Settings) (Config, error) {
+func loadActive(getenv func(string) string, entries []string, options loadOptions) (Config, error) {
 	out := turnedOff(getenv, nil)
-	active, err := load(without(getenv, out), otherAWSMachines)
+	active, err := load(without(getenv, out), options)
 	if err != nil {
 		return Config{}, err
 	}

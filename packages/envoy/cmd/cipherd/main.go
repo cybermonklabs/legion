@@ -347,8 +347,9 @@ func main() {
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
+	var deferredMachines []string
 	if gens.held != nil {
-		cfg.Identity, _ = cfg.Identity.WithMachinesOf(gens.held.cfg.Identity)
+		cfg.Identity, deferredMachines = cfg.Identity.WithMachinesOf(gens.held.cfg.Identity)
 	}
 	identities, err := identityboot.Open(ctx, cfg.Identity.WithWaitArm(giveUp), issuerKeys(giveUp))
 	fatal(err)
@@ -496,6 +497,9 @@ func main() {
 	}
 	if gens.held != nil {
 		readers := maps.Collect(maps.All(gens.held.cfg.Introspectors))
+		for _, account := range deferredMachines {
+			delete(readers, identity.Account{Kind: "google", Address: account})
+		}
 		maps.Copy(readers, cfg.Introspectors)
 		cfg.Introspectors = readers
 	}
@@ -710,9 +714,11 @@ func main() {
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
 		deps := natscallout.Deps{
+			DaemonProjects:       identities.Registry.ProjectsForAccount,
+			DaemonProjectsAtHead: gens.daemonProjects(current, identities.Registry),
+
 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
-			DaemonProjects: gens.daemonProjects(liveSet, identities.Registry),
-			Paths:          paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
+			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,
 			Log: slog.Default(), Metrics: natsMetrics,
 			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 			ClickHouseIssuer:    cfg.NATS.ClickHouseIssuer,
@@ -1683,8 +1689,8 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ScopeTokenCheck:   githubApp.TokenLive,
 		AirlockProxyURL:   cfg.AirlockProxyURL,
 		ProxyRoots:        proxyRoots,
-		ProjectsUnder:    requests.ProjectsByPolicy,
-		Groups:           groupReader,
+		ProjectsUnder:     requests.ProjectsByPolicy,
+		Groups:            groupReader,
 		BoxRequesterRoles: cfg.BoxRequesterRoles,
 		PodRequesterRoles: cfg.PodRequesterRoles,
 		GoogleMintSources: cfg.PolicyConfiguration.GoogleMintSources,

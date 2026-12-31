@@ -247,7 +247,7 @@ func headHolds(tx context.Context, set *policy.Set) (bool, error) {
 		return false, errors.New("oauth: the policy is held in the store's transaction")
 	}
 	head, err := store.SharePolicyHead(tx, held)
-	return err == nil && head.Admits(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest), err
+	return err == nil && head.Exactly(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest), err
 }
 
 // ErrRegistrationOvertaken is a registration whose registrar was checked under a policy that is no

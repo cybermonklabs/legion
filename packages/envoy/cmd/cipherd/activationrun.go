@@ -70,7 +70,7 @@ func (a *activationRequests) beat(ctx context.Context, head policyrev.Head) {
 	if generation, err := request.Generation(); err == nil && head.Exactly(generation, request.ProfileFileDigest, request.ConfigurationDigest) {
 		// Every process that finds the activation reports it, since the one that committed it may
 		// have ended before it could.
-		a.settled[request.ID] = a.reportFound(ctx, request.ID, head)
+		a.settled[request.ID] = a.reportFound(ctx, request, head)
 		return
 	}
 	candidate, err := a.policy.CandidateRequest(request)
@@ -127,9 +127,8 @@ func (a *activationRequests) activate(ctx context.Context, request policyrev.Act
 	return a.store.ActivatePolicy(ctx, request, candidate)
 }
 
-// reportFound reports the receipt of request id, whose policy head is, and answers false where it
-// could not be read.
-func (a *activationRequests) reportFound(ctx context.Context, id string, head policyrev.Head) bool {
+func (a *activationRequests) reportFound(ctx context.Context, request policyrev.ActivationRequest, head policyrev.Head) bool {
+	id := request.ID
 	bounded, cancel := context.WithTimeout(ctx, replicaBeat)
 	defer cancel()
 	receipt, found, err := a.store.ReadPolicyActivation(bounded, id)
@@ -138,6 +137,10 @@ func (a *activationRequests) reportFound(ctx context.Context, id string, head po
 		a.once(slog.LevelWarn, policyActivationReceiptMessage, id, "request_id", id, "error", err)
 	case err != nil:
 	case found:
+		if err := receipt.CheckRequest(request); err != nil {
+			a.log.Warn(policyActivationRefusedMessage, "request_id", id, "error", err)
+			return true
+		}
 		a.report(policyActivationFoundMessage, receipt)
 	default:
 		a.log.Warn(policyActivationNoReceiptMessage, "request_id", id, "revision", head.Revision, "generation", head.ProfileGeneration)

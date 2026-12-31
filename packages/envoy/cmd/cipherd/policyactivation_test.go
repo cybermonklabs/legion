@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -26,6 +27,13 @@ const activationRequestJSON = `{
   "apply": {"repository": "example/deploy", "commit": "0123abcd", "workflow_run": "77", "attempt": "1"}
 }
 `
+
+const (
+	activationTargetRefusal          = "the activation request does not name the candidate this process prepared"
+	committedActivationTarget        = "committed revision 2, generation 2 (file sha256:f2, configuration sha256:c2) at https://a.example, https://b.example"
+	activationWithDifferentAddresses = "generation 2 (file sha256:f2, configuration sha256:c2) at https://a.example, https://c.example"
+	activationWithDifferentConfig    = "generation 2 (file sha256:f2, configuration sha256:other-configuration) at https://a.example, https://b.example"
+)
 
 func fixtureActivationRequest() policyrev.ActivationRequest {
 	return policyrev.ActivationRequest{
@@ -138,6 +146,85 @@ func TestPolicyActivationThatCannotReadTheDatabaseIsUnknown(t *testing.T) {
 	code := runPolicyActivation(t.Context(), []string{"--" + policyActivationRequestFlag, "activate-2-f2-c2"}, &stdout, &stderr)
 	if code != exitUnknown || stdout.Len() != 0 || !strings.Contains(stderr.String(), "connect to Postgres") {
 		t.Fatalf("policy-activation on an unreachable database = exit %d, stdout %q, stderr %q; want exit %d and the connect error", code, stdout.String(), stderr.String(), exitUnknown)
+	}
+}
+
+func TestPolicyActivationRequestFileMustMatchTheCommittedTarget(t *testing.T) {
+	t.Parallel()
+	base := fixtureRevision(1, "ada@example.com", time.Now())
+	database, st := seedHead(t, 1, base)
+	request := fixtureActivationRequest()
+	candidate := fixtureRevision(2, "bea@example.com", time.Now())
+	candidate.Base = 1
+	candidate.ProfileFileDigest, candidate.ConfigurationDigest = request.ProfileFileDigest, request.ConfigurationDigest
+	for i, address := range request.Addresses {
+		process := fmt.Sprintf("broker-%d", i+1)
+		row := store.PolicyReplica{
+			Process: process, Pod: process, Serves: address, AccessDigest: "sha256:fixture-access",
+			ProfileGeneration: base.ProfileGeneration, ProfileFileDigest: base.ProfileFileDigest,
+			ConfigurationDigest: base.ConfigurationDigest, SnapshotDigest: base.SnapshotDigest,
+			PreparedGeneration: candidate.ProfileGeneration, PreparedProfileFileDigest: candidate.ProfileFileDigest,
+			PreparedConfigurationDigest: candidate.ConfigurationDigest, PreparedSnapshotDigest: candidate.SnapshotDigest,
+			PreparedAt: candidate.Started, Serving: true, LiveFor: time.Minute,
+		}
+		if _, err := st.RegisterPolicyReplica(t.Context(), row); err != nil {
+			t.Fatalf("register %s: %v", process, err)
+		}
+	}
+	if _, committed, err := st.ActivatePolicy(t.Context(), request, candidate); err != nil || !committed {
+		t.Fatalf("seed the activation receipt: committed %t, %v", committed, err)
+	}
+	binary := buildBroker(t)
+	run := func(args ...string) (int, string, string) {
+		t.Helper()
+		return runBinary(t, binary, []string{"BROKER_DATABASE_URL=" + database}, append([]string{"policy-activation"}, args...)...)
+	}
+	mount := func(request policyrev.ActivationRequest) string {
+		t.Helper()
+		data, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return writeTempFile(t, "request.json", data)
+	}
+
+	code, original, stderr := run("--request", "activate-2-f2-c2")
+	if code != 0 || stderr != "" || strings.Count(original, "\n") != 1 || !strings.HasSuffix(original, "\n") {
+		t.Fatalf("policy-activation --request = exit %d, stdout %q, stderr %q; want one receipt line and exit 0", code, original, stderr)
+	}
+	fields := identityObject(t, original)
+	if got := string(fields["apply"]); got != `{"attempt":"1","commit":"0123abcd","repository":"example/deploy","workflow_run":"77"}` {
+		t.Fatalf("the stored receipt reports apply %s; want the original deploy, commit 0123abcd, run 77, attempt 1", got)
+	}
+	if got := string(fields["addresses"]); got != `["https://a.example","https://b.example"]` {
+		t.Fatalf("the stored receipt reports addresses %s; want https://a.example and https://b.example", got)
+	}
+
+	retry := request
+	retry.Addresses = []string{"https://b.example", "https://a.example"}
+	retry.Apply = policyrev.ActivationApply{Repository: "example/retry", Commit: "abcd0123", WorkflowRun: "78", Attempt: "2"}
+	if code, stdout, stderr := run("--request-file", mount(retry)); code != 0 || stdout != original || stderr != "" {
+		t.Errorf("policy-activation --request-file after a later apply = exit %d, stdout %q, stderr %q; want exit 0 and the original receipt %q", code, stdout, stderr, original)
+	}
+
+	otherAddresses, otherConfiguration := request, request
+	otherAddresses.Addresses = []string{"https://c.example", "https://a.example"}
+	otherConfiguration.ConfigurationDigest = "sha256:other-configuration"
+	for _, row := range []struct {
+		name    string
+		request policyrev.ActivationRequest
+		target  string
+	}{
+		{"different addresses", otherAddresses, activationWithDifferentAddresses},
+		{"different configuration", otherConfiguration, activationWithDifferentConfig},
+	} {
+		code, stdout, stderr := run("--request-file", mount(row.request))
+		wantTargets := committedActivationTarget + ", and this one names " + row.target
+		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "policy-activation: --request-file ") ||
+			!strings.Contains(stderr, activationTargetRefusal) || !strings.Contains(stderr, wantTargets) {
+			t.Errorf("policy-activation --request-file with %s = exit %d, stdout %q, stderr %q; want exit 2, empty stdout and %q naming %q",
+				row.name, code, stdout, stderr, activationTargetRefusal, wantTargets)
+		}
 	}
 }
 

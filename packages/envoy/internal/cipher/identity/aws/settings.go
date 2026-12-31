@@ -80,9 +80,10 @@ func ParseServiceBindings(getenv func(string) string) (ServiceBindings, error) {
 type Config struct {
 	Issuer, Audience, NATSAudience string
 	ServiceBindings
-	namedAsCaller bool
-	namedForNATS  bool
-	arm           oidc.WaitArm
+	namedAsCaller   bool
+	namedForNATS    bool
+	allowUnusedOIDC bool
+	arm             oidc.WaitArm
 }
 
 func LoadConfig(getenv func(string) string) (Config, error) {
@@ -143,6 +144,7 @@ func (c Config) Serves(use identity.Use, site identity.Site) error {
 func (c Config) WithShared(shared identity.Shared) identity.ProviderConfig {
 	c.namedAsCaller = shared.Callers[Kind]
 	c.namedForNATS = slices.ContainsFunc(shared.NATSServices, func(entry identity.NATSService) bool { return entry.Kind == Kind })
+	c.allowUnusedOIDC = shared.AllowUnusedAWSOIDC
 	return c
 }
 
@@ -160,7 +162,7 @@ func (c Config) Check() error {
 	if c.NATSAudience != "" && !c.namedForNATS {
 		return fmt.Errorf("%s needs an IAM role in BROKER_NATS_SERVICES", NATSAudienceVariable)
 	}
-	if c.Audience != "" && !c.namedAsCaller && !c.namedForNATS && !c.Exchanges() {
+	if !c.allowUnusedOIDC && c.Audience != "" && !c.namedAsCaller && !c.namedForNATS && !c.Exchanges() {
 		return fmt.Errorf("%s needs an IAM role in BROKER_API_ACCOUNTS, BROKER_NATS_SERVICES or %s", AudienceVariable, MachineRolesVariable)
 	}
 	return nil

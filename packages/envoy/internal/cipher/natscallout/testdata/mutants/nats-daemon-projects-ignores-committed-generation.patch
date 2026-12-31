@@ -1,0 +1,13 @@
+# nats-daemon-projects-ignores-committed-generation: a scoped daemon can sign in through a broker that is still serving an earlier policy.
+# package: ./cmd/cipherd/
+# must fail: TestBrokerBinaryRefusesAScopedDaemonWhileItCannotFollowActivation/stale_scoped_login
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -711,7 +711,6 @@
+ 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
+ 		deps := natscallout.Deps{
+ 			DaemonProjects:       identities.Registry.ProjectsForAccount,
+-			DaemonProjectsAtHead: gens.daemonProjects(current, identities.Registry),
+ 
+ 			Introspect: natsIntrospect(provider, natsMetrics), ServiceToken: natsTokens.Verify,
+ 			Paths: paths.atTheHub, NativeGrant: nativeGrant(), Lists: paths.holdList, Label: login.connectionLabel,

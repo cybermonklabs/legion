@@ -97,9 +97,15 @@ type PaneSessionRegistration struct {
 // nothing over.
 //
 // It is one read-committed transaction of its own, for the reasons RegisterPodSession gives:
-// the binding's read must see the binding a write it waited on committed. So a ctx already
-// carrying a transaction is refused; no caller passes one.
+// the binding's read must see the binding a write it waited on committed. A context that already
+// carries a transaction is refused.
 func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
+	return s.RegisterPaneSessionWithFence(ctx, registrant, session, jkt, generation, nil)
+}
+
+// RegisterPaneSessionWithFence runs fence on the registration's transaction before it checks or
+// writes the binding. A fence error ends the transaction and is returned to the caller.
+func (s *Store) RegisterPaneSessionWithFence(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64, fence func(context.Context) error) (PaneSessionRegistration, error) {
 	if registrant.Machine == "" || registrant.Person == "" || jkt == "" {
 		return PaneSessionRegistration{}, errors.New("register the pane's session name: the write names no machine, no person or no key, and a registration naming none admits nothing")
 	}
@@ -111,7 +117,13 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 		return PaneSessionRegistration{}, fmt.Errorf("register the pane's session name: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stored, err := s.writePaneSession(WithTx(ctx, tx), registrant, session, jkt, generation)
+	txCtx := WithTx(ctx, tx)
+	if fence != nil {
+		if err := fence(txCtx); err != nil {
+			return PaneSessionRegistration{}, err
+		}
+	}
+	stored, err := s.writePaneSession(txCtx, registrant, session, jkt, generation)
 	if err == nil {
 		err = tx.Commit(ctx)
 	}
@@ -127,9 +139,9 @@ func (s *Store) RegisterPaneSession(ctx context.Context, registrant PaneRegistra
 
 // writePaneSession is RegisterPaneSession's write, in the transaction ctx carries: it binds the
 // name to registrant's machine and person when nothing is bound to it yet, refuses a name that
-// belongs to another person, and records registrant's person on a name bound with none; then it
-// locks the machine's row of the name and inserts it, applies the generation rule to a live,
-// unreleased row, or sets a lapsed or released row whole.
+// belongs to another person, and records registrant's person on a name bound with none. The
+// permanent binding is locked before reading the lease so two first writes of a missing lease
+// cannot both decide to create it.
 func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant, session, jkt string, generation int64) (PaneSessionRegistration, error) {
 	machine := registrant.Machine
 	if _, err := s.db(ctx).Exec(ctx, `insert into pane_session_registrars (session_name, machine, person) values ($1, $2, $3) on conflict (session_name) do nothing`,
@@ -137,7 +149,7 @@ func (s *Store) writePaneSession(ctx context.Context, registrant PaneRegistrant,
 		return PaneSessionRegistration{}, fmt.Errorf("bind the session name: %w", err)
 	}
 	var holder, person string
-	if err := s.db(ctx).QueryRow(ctx, `select machine, coalesce(person, '') from pane_session_registrars where session_name = $1`, session).Scan(&holder, &person); err != nil {
+	if err := s.db(ctx).QueryRow(ctx, `select machine, coalesce(person, '') from pane_session_registrars where session_name = $1 for update`, session).Scan(&holder, &person); err != nil {
 		return PaneSessionRegistration{}, fmt.Errorf("read the person the session name belongs to: %w", err)
 	}
 	owner := person

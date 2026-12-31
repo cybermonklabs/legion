@@ -262,7 +262,8 @@ func TestARequestWhoseCommandLeftIsAnsweredToNobody(t *testing.T) {
 // decided under every one of them and reaches its service once. Under one policy the tries are
 // bounded all the same, and another policy starts them again.
 func TestActivationsOneAfterAnotherRefuseNoRequest(t *testing.T) {
-	const activations = triesPerPolicy + 2
+	const decisionsPerPolicy = 3
+	const activations = decisionsPerPolicy + 2
 	r := newRig(t, Options{})
 	client := r.client(workerPlaceholder)
 	if answer, body, _ := onConnection(t, client, "/v1/before", workerPlaceholder); answer.StatusCode != http.StatusOK {
@@ -290,13 +291,13 @@ func TestActivationsOneAfterAnotherRefuseNoRequest(t *testing.T) {
 
 	var tries policyTries
 	one := requests.AirlockPolicy{Head: policyrev.Head{ProfileGeneration: 1}}
-	for try := range triesPerPolicy {
+	for try := range decisionsPerPolicy {
 		if !tries.under(one) {
-			t.Fatalf("try %d under one policy is refused; want %d", try+1, triesPerPolicy)
+			t.Fatalf("try %d under one policy is refused; want %d", try+1, decisionsPerPolicy)
 		}
 	}
 	if tries.under(one) {
-		t.Errorf("try %d under one policy is allowed; want it refused", triesPerPolicy+1)
+		t.Errorf("try %d under one policy is allowed; want it refused", decisionsPerPolicy+1)
 	}
 	if !tries.under(requests.AirlockPolicy{Head: policyrev.Head{ProfileGeneration: 2}}) {
 		t.Error("the first try under the next policy is refused")

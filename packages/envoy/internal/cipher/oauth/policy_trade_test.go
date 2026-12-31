@@ -333,7 +333,7 @@ func TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder(t *testing.T) {
 		}, func(t *testing.T, f *signInFixture, tx pgx.Tx) error {
 			other := pilotBinding(t, newKey(t), 1)
 			other.Registrar, other.Owner = registrar, pilotOwner
-			_, err := f.store.RegisterActorBinding(oauthstore.WithTx(t.Context(), tx), other)
+			_, _, err := f.store.RegisterActorBinding(oauthstore.WithTx(t.Context(), tx), other, pilotSettings().Principal())
 			return err
 		}},
 	} {
@@ -392,6 +392,15 @@ func TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder(t *testing.T) {
 				t.Fatalf("the registration under the committed policy: %v", err)
 			}
 			holds("after the registration under the committed policy", 1)
+
+			if _, err := f.pool.Exec(ctx, `update policy_head set revision=$1, validated_revision=$1, validated_at=$2 where singleton`,
+				before.Head.Revision, before.Head.ValidatedAt); err != nil {
+				t.Fatalf("restore the generation 1 head: %v", err)
+			}
+			if err := register(ctx, under); !errors.Is(err, oauth.ErrRegistrationOvertaken) {
+				t.Errorf("a registration decided under generation 2 after restoring generation 1: %v; want ErrRegistrationOvertaken", err)
+			}
+			holds("after restoring the earlier head", 1)
 		})
 	}
 }

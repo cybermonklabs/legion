@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -132,6 +134,22 @@ type ActivationReceipt struct {
 	Revision       int64               `json:"revision"`
 	Processes      []ActivationProcess `json:"processes"`
 	CommittedAt    time.Time           `json:"committed_at"`
+}
+
+// CheckRequest checks the target of a validated request against the receipt read for its ID.
+// The request's generation is canonical decimal, and the receipt stores its addresses in sorted
+// order. A later apply can ask for the same activation and receive the original provenance.
+func (r ActivationReceipt) CheckRequest(request ActivationRequest) error {
+	held := r.Request
+	addresses := slices.Sorted(slices.Values(request.Addresses))
+	if held.ProfileGeneration == request.ProfileGeneration && held.ProfileFileDigest == request.ProfileFileDigest &&
+		held.ConfigurationDigest == request.ConfigurationDigest && slices.Equal(held.Addresses, addresses) {
+		return nil
+	}
+	return fmt.Errorf("%w: request %s committed revision %d, generation %s (file %s, configuration %s) at %s, and this one names generation %s (file %s, configuration %s) at %s",
+		ErrActivationRequest, held.ID, r.Revision, held.ProfileGeneration, held.ProfileFileDigest,
+		held.ConfigurationDigest, strings.Join(held.Addresses, ", "), request.ProfileGeneration, request.ProfileFileDigest,
+		request.ConfigurationDigest, strings.Join(addresses, ", "))
 }
 
 // Exactly reports whether h is a head of exactly this identity: the same generation, profile file

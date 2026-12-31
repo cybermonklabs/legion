@@ -256,7 +256,7 @@ func holdPolicy(ctx context.Context, tx pgx.Tx, set *policy.Set) error {
 	if err != nil {
 		return err
 	}
-	if !head.Admits(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest) {
+	if !head.Exactly(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest) {
 		return ErrPolicyMoved
 	}
 	return nil

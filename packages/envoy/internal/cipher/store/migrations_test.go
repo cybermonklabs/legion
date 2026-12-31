@@ -2,8 +2,8 @@ package store
 
 import (
 	"context"
-	"maps"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -51,8 +51,8 @@ func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {
 	}
 }
 
-// An older image's process leaves nothing that proves its exit, and from 0073 on no age takes its
-// row off, so 0073 must not run over a silent one: that row would refuse every later activation.
+// An older image's process leaves nothing that proves its exit. The activation migration refuses
+// to run over a silent process, whose row would otherwise block every later activation.
 func TestPolicyActivationRefusesADatabaseWithASilentProcess(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
@@ -60,18 +60,19 @@ func TestPolicyActivationRefusesADatabaseWithASilentProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const activation = "0079_policy_activation.up.sql"
 	older, newer := fstest.MapFS{}, fstest.MapFS{}
 	for _, migration := range migrations {
+		name := "migrations/" + migration.Name
 		file := &fstest.MapFile{Data: []byte(migration.SQL)}
-		if migration.Version < 73 {
-			older["migrations/"+migration.Name] = file
+		newer[name] = file
+		if migration.Name == activation {
+			break
 		}
-		if migration.Version <= 73 {
-			newer["migrations/"+migration.Name] = file
-		}
+		older[name] = file
 	}
 	if len(newer) != len(older)+1 {
-		t.Fatalf("%d migrations precede 0073 and %d end with it; want one more", len(older), len(newer))
+		t.Fatalf("migration set is missing %s", activation)
 	}
 	if err := s.migrate(ctx, older); err != nil {
 		t.Fatalf("migrate to the schema of the older image: %v", err)

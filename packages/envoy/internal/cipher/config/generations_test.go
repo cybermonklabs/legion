@@ -637,22 +637,26 @@ func TestLoadGenerationsAWSMachineRoles(t *testing.T) {
 }
 
 func TestLoadGenerationsRejectsUnusedOrMalformedAWSPair(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
-		name          string
-		mounted       bool
-		issuer        string
-		candidateRole string
-		wantFault     string
+		name             string
+		mounted          bool
+		issuer, audience string
+		candidateRole    string
+		wantFault        string
 	}{
-		{"unused_without_candidate", false, awsGenerationIssuer, "", "BROKER_AWS_OIDC_AUDIENCE"},
-		{"unused_in_both_generations", true, awsGenerationIssuer, "", "BROKER_AWS_OIDC_AUDIENCE"},
-		{"unpaired_without_candidate", false, "", "", "BROKER_AWS_OIDC_ISSUER"},
-		{"invalid_issuer_with_first_role", true, "https://issuer.example?invalid=1", "worker=" + awsGenerationRole, "BROKER_AWS_OIDC_ISSUER"},
+		{"unused_without_candidate", false, awsGenerationIssuer, awsGenerationAudience, "", "BROKER_AWS_OIDC_AUDIENCE"},
+		{"unused_in_both_generations", true, awsGenerationIssuer, awsGenerationAudience, "", "BROKER_AWS_OIDC_AUDIENCE"},
+		{"missing_issuer_without_candidate", false, "", awsGenerationAudience, "", "BROKER_AWS_OIDC_ISSUER"},
+		{"missing_audience_without_candidate", false, awsGenerationIssuer, "", "", "BROKER_AWS_OIDC_AUDIENCE"},
+		{"invalid_issuer_without_candidate", false, "https://issuer.example?invalid=1", awsGenerationAudience, "", "BROKER_AWS_OIDC_ISSUER"},
+		{"invalid_issuer_with_first_role", true, "https://issuer.example?invalid=1", awsGenerationAudience, "worker=" + awsGenerationRole, "BROKER_AWS_OIDC_ISSUER"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			e := validEnv()
 			awsGenerationEnv(t, e)
-			e["BROKER_AWS_OIDC_ISSUER"] = row.issuer
+			e["BROKER_AWS_OIDC_ISSUER"], e["BROKER_AWS_OIDC_AUDIENCE"] = row.issuer, row.audience
 			if !row.mounted {
 				delete(e, "BROKER_CANDIDATE_PROFILES_FILE")
 			}
@@ -664,7 +668,45 @@ func TestLoadGenerationsRejectsUnusedOrMalformedAWSPair(t *testing.T) {
 	}
 }
 
+func TestAnUnusableCandidateCanIntroduceTheFirstAWSRole(t *testing.T) {
+	t.Parallel()
+	e := validEnv()
+	awsGenerationEnv(t, e)
+	e["BROKER_EXCHANGE_INTROSPECTORS"] = awsGenerationRole + "=nats"
+
+	assertActive := func(t *testing.T, active Config) {
+		t.Helper()
+		if active.ProfilesFile != "/etc/broker/profiles.json" {
+			t.Errorf("served profiles = %q, want the active generation", active.ProfilesFile)
+		}
+		if machines := active.Identity.MachineServices(); len(machines) != 0 {
+			t.Errorf("served machine identities = %v, want none", machines)
+		}
+		if len(active.Introspectors) != 0 {
+			t.Errorf("served introspectors = %v, want none", active.Introspectors)
+		}
+	}
+	t.Run("unreadable_settings", func(t *testing.T) {
+		t.Parallel()
+		active, err := LoadActive(env(e))
+		if err != nil {
+			t.Fatalf("LoadActive with only the candidate's AWS issuer, audience and binding: %v", err)
+		}
+		assertActive(t, active)
+	})
+	t.Run("malformed_roles", func(t *testing.T) {
+		t.Parallel()
+		settings := map[string]string{awsGenerationRoleSetting: "worker=" + awsGenerationRole + " malformed-role-entry"}
+		active, candidate, err := LoadGenerations(env(e), settings)
+		if candidate != nil || !errors.Is(err, ErrCandidate) || !strings.Contains(err.Error(), "malformed-role-entry") {
+			t.Fatalf("LoadGenerations = candidate %v, %v, want ErrCandidate naming the malformed role entry", candidate != nil, err)
+		}
+		assertActive(t, active)
+	})
+}
+
 func TestLoadGenerationsAWSIntrospectors(t *testing.T) {
+	t.Parallel()
 	const (
 		setting  = "BROKER_EXCHANGE_INTROSPECTORS"
 		retained = "arn:aws:iam::111122223333:role/workloads/Retained"
@@ -674,20 +716,20 @@ func TestLoadGenerationsAWSIntrospectors(t *testing.T) {
 	pod := identity.Account{Kind: "kubernetes", Address: introspectedWorker}
 	listener := identity.Account{Kind: "kubernetes", Address: testDispatch}
 	for _, row := range []struct {
-		name                string
-		activeHasRestricted bool
+		name, activeRoles, candidateRoles string
+		activeHasRestricted               bool
 	}{
-		{"candidate_role", false},
-		{"active_role", true},
+		{"candidate_role", "worker=" + retained, "worker=" + retained + " worker=" + awsGenerationRole, false},
+		{"active_role", "worker=" + retained + " worker=" + awsGenerationRole, "worker=" + retained, true},
+		{"first_role_added", "", "worker=" + awsGenerationRole, false},
+		{"last_role_removed", "worker=" + awsGenerationRole, "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			e := introspectorsEnv()
 			awsGenerationEnv(t, e)
-			e[awsGenerationRoleSetting] = "worker=" + retained
-			next := map[string]string{awsGenerationRoleSetting: e[awsGenerationRoleSetting] + " worker=" + awsGenerationRole}
-			if row.activeHasRestricted {
-				e[awsGenerationRoleSetting], next[awsGenerationRoleSetting] = next[awsGenerationRoleSetting], e[awsGenerationRoleSetting]
-			}
+			e[awsGenerationRoleSetting] = row.activeRoles
+			next := map[string]string{awsGenerationRoleSetting: row.candidateRoles}
 			e[setting] = awsGenerationRole + "=" + testDispatch + ",nats " + introspectedWorker + "=" + testDispatch
 
 			active, candidate, err := LoadGenerations(env(e), next)
@@ -701,7 +743,7 @@ func TestLoadGenerationsAWSIntrospectors(t *testing.T) {
 			}{{"active", active, row.activeHasRestricted}, {"candidate", *candidate, !row.activeHasRestricted}} {
 				want := map[identity.Account][]identity.Account{pod: {listener}}
 				if generation.hasRole {
-					want[role] = []identity.Account{listener, NATSAuthReader()}
+					want[role] = []identity.Account{listener, {Kind: "nats", Address: "auth"}}
 				}
 				if got := generation.cfg.Introspectors; !maps.EqualFunc(got, want, slices.Equal) {
 					t.Errorf("%s introspectors = %v, want %v", generation.name, got, want)
@@ -711,6 +753,104 @@ func TestLoadGenerationsAWSIntrospectors(t *testing.T) {
 			if _, candidate, err := LoadGenerations(env(e), next); candidate != nil || err == nil || errors.Is(err, ErrCandidate) || !strings.Contains(err.Error(), unknown) {
 				t.Errorf("LoadGenerations = candidate %v, %v, want the binding to the unknown role %s refused", candidate != nil, err, unknown)
 			}
+			e[setting] = "arn:aws:iam::111122223333:user/NotARole=nats"
+			if _, candidate, err := LoadGenerations(env(e), next); candidate != nil || err == nil || errors.Is(err, ErrCandidate) || !strings.Contains(err.Error(), "complete IAM role ARN") {
+				t.Errorf("LoadGenerations with a malformed role = candidate %v, %v, want the malformed role refused", candidate != nil, err)
+			}
 		})
+	}
+}
+
+func TestLoadActiveAWSIntrospectorsWithUnreadableCandidateSettings(t *testing.T) {
+	t.Parallel()
+	const activeRole = "arn:aws:iam::111122223333:role/workloads/Active"
+	e := introspectorsEnv()
+	awsGenerationEnv(t, e)
+	e[awsGenerationRoleSetting] = "worker=" + activeRole
+	e["BROKER_EXCHANGE_INTROSPECTORS"] = activeRole + "=nats " + awsGenerationRole + "=nats"
+
+	legacy := maps.Clone(e)
+	delete(legacy, "BROKER_CANDIDATE_PROFILES_FILE")
+	if _, err := LoadActive(env(legacy)); err == nil || !strings.Contains(err.Error(), awsGenerationRole) {
+		t.Fatalf("LoadActive without a mounted candidate = %v, want refusal naming %s", err, awsGenerationRole)
+	}
+
+	active, err := LoadActive(env(e))
+	if err != nil {
+		t.Fatalf("LoadActive with unreadable candidate settings: %v", err)
+	}
+	want := map[identity.Account][]identity.Account{
+		{Kind: "aws", Address: activeRole}: {{Kind: "nats", Address: "auth"}},
+	}
+	if !maps.EqualFunc(active.Introspectors, want, slices.Equal) {
+		t.Errorf("active introspectors = %v, want %v", active.Introspectors, want)
+	}
+
+	for _, bad := range []string{activeRole + "=", awsGenerationRole, "arn:aws:iam::111122223333:user/NotARole=nats"} {
+		e["BROKER_EXCHANGE_INTROSPECTORS"] = bad
+		if _, err := LoadActive(env(e)); err == nil || !strings.Contains(err.Error(), "BROKER_EXCHANGE_INTROSPECTORS") {
+			t.Errorf("LoadActive with malformed binding %q = %v, want an introspector refusal", bad, err)
+		}
+	}
+}
+
+func TestLoadGenerationsAWSIntrospectorsWithMalformedCandidateRoles(t *testing.T) {
+	t.Parallel()
+	const activeRole = "arn:aws:iam::111122223333:role/workloads/Active"
+	e := introspectorsEnv()
+	awsGenerationEnv(t, e)
+	e[awsGenerationRoleSetting] = "worker=" + activeRole
+	e["BROKER_EXCHANGE_INTROSPECTORS"] = activeRole + "=nats " + awsGenerationRole + "=nats"
+	next := map[string]string{awsGenerationRoleSetting: "worker=" + awsGenerationRole}
+	if _, candidate, err := LoadGenerations(env(e), next); err != nil || candidate == nil {
+		t.Fatalf("LoadGenerations before the candidate role list was malformed = candidate %v, %v", candidate != nil, err)
+	}
+
+	next[awsGenerationRoleSetting] += " malformed-role-entry"
+	active, candidate, err := LoadGenerations(env(e), next)
+	if candidate != nil || !errors.Is(err, ErrCandidate) || !strings.Contains(err.Error(), "malformed-role-entry") {
+		t.Fatalf("LoadGenerations = candidate %v, %v, want ErrCandidate naming the malformed role entry", candidate != nil, err)
+	}
+	want := map[identity.Account][]identity.Account{
+		{Kind: "aws", Address: activeRole}: {{Kind: "nats", Address: "auth"}},
+	}
+	if !maps.EqualFunc(active.Introspectors, want, slices.Equal) {
+		t.Errorf("active introspectors = %v, want %v", active.Introspectors, want)
+	}
+
+	const unknown = "arn:aws:iam::111122223333:role/workloads/Unknown"
+	e["BROKER_EXCHANGE_INTROSPECTORS"] += " " + unknown + "=nats"
+	if _, candidate, err := LoadGenerations(env(e), next); candidate != nil || err == nil || errors.Is(err, ErrCandidate) || !strings.Contains(err.Error(), unknown) {
+		t.Errorf("LoadGenerations with a binding neither generation declares = candidate %v, %v, want the active refusal naming %s", candidate != nil, err, unknown)
+	}
+}
+
+func TestLoadGenerationsGoogleIntrospectors(t *testing.T) {
+	t.Parallel()
+	const (
+		activeAccount    = "old-fleet@example-project.iam.gserviceaccount.com"
+		candidateAccount = "new-fleet@example-project.iam.gserviceaccount.com"
+	)
+	e := introspectorsEnv()
+	e["BROKER_PROFILES_FILE"] = "/etc/broker/profiles.json"
+	e["BROKER_CANDIDATE_PROFILES_FILE"] = "/etc/broker/candidate/profiles.json"
+	e["BROKER_GOOGLE_OIDC_AUDIENCE"] = "example-broker"
+	e["BROKER_VM_SERVICES"] = "old-fleet=" + activeAccount
+	e["BROKER_VM_EXCHANGE_ACCOUNTS"] = activeAccount + "=EXAMPLE=ada@example.com " + candidateAccount + "=EXAMPLE=ada@example.com"
+	e["BROKER_EXCHANGE_INTROSPECTORS"] = "google:" + candidateAccount + "=nats"
+	next := map[string]string{"BROKER_VM_SERVICES": "new-fleet=" + candidateAccount}
+
+	active, candidate, err := LoadGenerations(env(e), next)
+	if err != nil || candidate == nil {
+		t.Fatalf("LoadGenerations = candidate %v, %v, want both configurations", candidate != nil, err)
+	}
+	if len(active.Introspectors) != 0 {
+		t.Errorf("active introspectors = %v, want none", active.Introspectors)
+	}
+	want := map[identity.Account][]identity.Account{
+		{Kind: "google", Address: candidateAccount}: {{Kind: "nats", Address: "auth"}},
+	}
+	if !maps.EqualFunc(candidate.Introspectors, want, slices.Equal) {
+		t.Errorf("candidate introspectors = %v, want %v", candidate.Introspectors, want)
 	}
 }

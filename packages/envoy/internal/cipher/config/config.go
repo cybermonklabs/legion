@@ -3228,10 +3228,15 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 var lookupStore = backends.Lookup
 
 func Load(getenv func(string) string) (Config, error) {
-	return load(getenv, nil)
+	return load(getenv, loadOptions{})
 }
 
-func load(getenv func(string) string, otherAWSMachines *boot.Settings) (Config, error) {
+type loadOptions struct {
+	otherAWSMachines   *boot.Settings
+	allowUnusedAWSOIDC bool
+}
+
+func load(getenv func(string) string, options loadOptions) (Config, error) {
 	for _, removed := range removedVars {
 		if getenv(removed.name) != "" {
 			return Config{}, fmt.Errorf("%s is removed; %s", removed.name, removed.reason)
@@ -3664,10 +3669,13 @@ func load(getenv func(string) string, otherAWSMachines *boot.Settings) (Config, 
 			natsServices = append(natsServices, identity.NATSService{Kind: entry.Account.Kind, Name: entry.Name()})
 		}
 	}
-	shared := identity.Shared{Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile}
+	shared := identity.Shared{
+		Callers: callerKinds, NATSServices: natsServices, ProfilesFile: cfg.ProfilesFile,
+		AllowUnusedAWSOIDC: options.allowUnusedAWSOIDC,
+	}
 	identityCheck := cfg.Identity.WithShared(shared)
-	if otherAWSMachines != nil {
-		identityCheck, _ = identityCheck.WithMachinesOf(*otherAWSMachines)
+	if options.otherAWSMachines != nil {
+		identityCheck, _ = identityCheck.WithMachinesOf(*options.otherAWSMachines)
 	}
 	if err := identityCheck.Check(); err != nil {
 		return Config{}, err

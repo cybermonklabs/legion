@@ -42,21 +42,26 @@ import (
 // without it no service is asked about.
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
+// DaemonProjects sizes a scoped daemon's grant before policy activation. A standalone callout
+// also uses it for logins if it has no DaemonProjectsAtHead. When provided, DaemonProjectsAtHead
+// decides scoped daemon logins under the committed policy, and its error refuses the login.
 type Deps struct {
-	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
-	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
-	DaemonProjects func(account, issuer string) ([]string, bool)
-	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
-	NativeGrant    func(session string) (natsgrant.Permissions, error)
-	Lists          func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
-	Label          func() (label func(kind, id string) string, unread ReadResult)
-	Ended          func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
-	Now            func() time.Time
-	LoginDraw      func() float64
-	Clock          clock.Clock
-	Log            *slog.Logger
-	Metrics        *Metrics
-	Hold           *HoldView
+	DaemonProjects       func(account, issuer string) ([]string, bool)
+	DaemonProjectsAtHead func(ctx context.Context, account, issuer string) ([]string, bool, error)
+
+	Introspect   func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	ServiceToken func(ctx context.Context, raw string) (identity.Caller, error)
+	Paths        func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
+	NativeGrant  func(session string) (natsgrant.Permissions, error)
+	Lists        func(ctx context.Context, session string, list sessionlist.List, lasts time.Duration) (id string, differs []string, err error)
+	Label        func() (label func(kind, id string) string, unread ReadResult)
+	Ended        func(ctx context.Context, pod, account string, issued time.Time) (bool, error)
+	Now          func() time.Time
+	LoginDraw    func() float64
+	Clock        clock.Clock
+	Log          *slog.Logger
+	Metrics      *Metrics
+	Hold         *HoldView
 	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
 	// and the topology service is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
@@ -751,7 +756,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
 	}
-	grant, err := entryGrant(deps, *entry, caller.Issuer, req.ClientName)
+	grant, err := liveEntryGrant(ctx, deps, *entry, caller.Issuer, req.ClientName)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -790,6 +795,21 @@ func decideConnectionCut(ctx context.Context, deps Deps, entry config.NATSServic
 	return decision, nil
 }
 
+func liveEntryGrant(ctx context.Context, deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {
+	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjectsAtHead == nil {
+		return entryGrant(deps, entry, issuer, clientName)
+	}
+	account := entry.Account.Address
+	projects, listed, err := deps.DaemonProjectsAtHead(ctx, account, issuer)
+	if err != nil {
+		if ctx.Err() != nil {
+			return natsgrant.Permissions{}, budgetRefusal("the daemon's policy generation")
+		}
+		return natsgrant.Permissions{}, refuse(labelBrokerUnreachable, "broker unreachable: the daemon's committed policy could not be checked").because(err)
+	}
+	return daemonGrant(account, issuer, clientName, projects, listed)
+}
+
 func serviceDecision(entry config.NATSService, user string, grant natsgrant.Permissions, layout natslayout.Layout) Decision {
 	account := layout.Place(natslayout.Occupant{Kind: string(entry.Kind), User: user})
 	if entry.Kind == config.NATSConnectionCut {
@@ -803,8 +823,12 @@ func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) 
 		return scopeGrant(entry, serviceGrant(entry))
 	}
 	account := entry.Account.Address
-	projects, ok := deps.DaemonProjects(account, issuer)
-	if !ok || len(projects) == 0 {
+	projects, listed := deps.DaemonProjects(account, issuer)
+	return daemonGrant(account, issuer, clientName, projects, listed)
+}
+
+func daemonGrant(account, issuer, clientName string, projects []string, listed bool) (natsgrant.Permissions, error) {
+	if !listed || len(projects) == 0 {
 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account has no exchange projects").because(fmt.Errorf("no exchange entry of %s under the issuer %q names a project", account, issuer))
 	}
 	var grant natsgrant.Permissions

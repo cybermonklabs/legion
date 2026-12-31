@@ -423,14 +423,16 @@ no such address, or when any process is registered at it, a silent one included.
 process off.
 It reads no broker setting but `BROKER_DATABASE_URL`, binds nothing and migrates nothing; a usage
 error or a `BROKER_DATABASE_URL` it refuses exits 2 and a database error 3.
-`envoy-broker policy-activation --request <request id>`, or `--request-file <request file>` for the
-id that file holds, prints the receipt the activation of that request left, on one RFC 8785 line:
-`identity_version` 1, `request_id`, `generation`, `profile_file_digest`, `configuration_digest`,
-`snapshot_digest`, `revision`, `committed_at`, `apply` (`repository`, `commit`, `workflow_run`,
-`attempt`), `addresses`, and `processes`, the `process`, `pod`, `serves` and `snapshot_digest` of
-each process the activation counted; `generation` and `revision` are base-10 strings.
+`envoy-broker policy-activation --request <request id>` looks up the committed receipt by ID.
+`--request-file <request file>` also checks that the receipt names the file's generation, profile-file
+and configuration digests, and full address set. Address order and apply metadata may differ.
+The command prints the original receipt on one RFC 8785 line with `identity_version` 1, `request_id`,
+`generation`, `profile_file_digest`, `configuration_digest`, `snapshot_digest`, `revision`,
+`committed_at`, `apply` (`repository`, `commit`, `workflow_run`, `attempt`), `addresses`, and
+`processes` (`process`, `pod`, `serves`, `snapshot_digest`, `access_digest`). The `generation` and
+`revision` fields are base-10 strings.
 It exits 0 with the receipt, 1 when no activation of that request has committed, 2 on a usage error
-or a request file it refuses, and 3 on a database error; it reads the one setting `policy-addresses`
+or a request file it refuses, and 3 on a database error. It reads the one setting `policy-addresses`
 reads, binds nothing and migrates nothing.
 Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
 nine-member identity string; a later validation of that same revision writes no new adoption line.

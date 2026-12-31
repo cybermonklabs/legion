@@ -72,6 +72,8 @@ type Service struct {
 	answer               *answerer
 	slots                chan struct{}
 	clock                clock.Clock
+	deliveryMu           sync.Mutex
+	deliveryEnded        bool
 	wait                 sync.WaitGroup
 	waiting, refusing    atomic.Int64
 	beat                 atomic.Int64
@@ -284,6 +286,11 @@ func (s *Service) deliver(msg *nats.Msg) {
 	if s.settings.holdDelivery != nil {
 		s.settings.holdDelivery()
 	}
+	s.deliveryMu.Lock()
+	defer s.deliveryMu.Unlock()
+	if s.deliveryEnded {
+		return
+	}
 	if len(msg.Data) > maxRequestBytes {
 		if s.answer.drops.add(dropTooLarge) {
 			s.answer.drops.note(dropTooLarge, fmt.Sprintf("%d bytes, over the limit of %d", len(msg.Data), maxRequestBytes))
@@ -338,6 +345,9 @@ func (s *Service) close() {
 		s.stopLogin()
 		<-s.loginStopped
 	})
+	s.deliveryMu.Lock()
+	s.deliveryEnded = true
+	s.deliveryMu.Unlock()
 	s.wait.Wait()
 	s.countDrops()
 	close(s.stopReport)

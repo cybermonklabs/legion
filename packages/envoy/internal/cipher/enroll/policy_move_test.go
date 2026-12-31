@@ -129,6 +129,36 @@ func TestAnEnrollmentAnActivationOvertakesWritesNothing(t *testing.T) {
 	}
 }
 
+func TestAnEnrollmentCannotWriteUnderTheGenerationAHeadRestoreRemoved(t *testing.T) {
+	ctx := t.Context()
+	r := newDaemonRig(t)
+	activate := twoPolicies(t, r, nil, map[string]string{"legion-daemon": "legion-worker"}, true)
+	daemon := r.login(t, launcherAccount, "pod-uid-daemon")
+	first := r.svc.Live.Get().Head
+	activate()
+	decided, err := r.svc.CapturedPolicy(ctx)
+	if err != nil || decided.Head.ProfileGeneration != 2 {
+		t.Fatalf("CapturedPolicy after activation = %v, %v; want generation 2", decided, err)
+	}
+	before := r.podEnrollment(t, daemon, workerPodAccount, "pod-before-restore")
+	before.SessionID = str("worker-before-restore")
+	if _, err := r.svc.createUnder(ctx, decided, daemon, before); err != nil {
+		t.Fatalf("write with generation 2 still committed: %v", err)
+	}
+	if _, err := r.svc.Store.Pool.Exec(ctx, `update policy_head set revision=$1, validated_revision=$1, validated_at=$2 where singleton`,
+		first.Revision, first.ValidatedAt); err != nil {
+		t.Fatalf("restore the generation 1 head: %v", err)
+	}
+	after := r.podEnrollment(t, daemon, workerPodAccount, "pod-after-restore")
+	after.SessionID = str("worker-after-restore")
+	if enr, err := r.svc.createUnder(ctx, decided, daemon, after); !errors.Is(err, ErrPolicyMoved) {
+		t.Errorf("write under generation 2 after the restore = %+v, %v; want ErrPolicyMoved", enr, err)
+	}
+	if got := r.rows(t, "pod-after-restore"); got != 0 {
+		t.Errorf("enrollments of the pod after the refused write = %d; want none", got)
+	}
+}
+
 // TestALoginEndsWhileTheSecretStoreIsDown: another process recorded a changed secret under the new
 // generation, the secret store is down, and this process has not switched yet. A person's revoke of her
 // pod's login still ends the login and the pod's enrollment, under the policy at the head.

@@ -25,6 +25,7 @@ var policyRoutes = []string{
 	http.MethodPost + " /v1/oauth/token",
 	http.MethodPost + " /v1/oauth/exchange/pod-sessions",
 	http.MethodPost + " /v1/oauth/exchange/pod-sessions/release",
+	http.MethodPost + " /v1/oauth/exchange/pane-sessions",
 	http.MethodPost + " /v1/oauth/exchange/actor-bindings",
 	http.MethodPost + " /v1/oauth/exchange/actor-bindings/end",
 	http.MethodPost + " /v1/oauth/exchange/actor-bindings/{id}/renew",

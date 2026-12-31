@@ -445,22 +445,25 @@ func (p liveProjects) KeptHold(ctx context.Context, person string) (projectacces
 	return p.of().KeptHold(ctx, person)
 }
 
-// daemonProjects uses the issuer-qualified exchange lookup, after checking that a machine
-// included in the process-wide registry is also listed in the generation serving the hub.
-func (g *generations) daemonProjects(live func() *policy.Set, registry *identity.Registry) func(string, string) ([]string, bool) {
-	if g.held == nil {
-		return registry.ProjectsForAccount
+func (g *generations) daemonProjects(current *policy.Current, registry *identity.Registry) func(context.Context, string, string) ([]string, bool, error) {
+	var active, candidate map[string]string
+	if g.held != nil {
+		active = g.served.cfg.Identity.MachineServices()
+		candidate = g.held.cfg.Identity.MachineServices()
 	}
-	active := g.served.cfg.Identity.MachineServices()
-	candidate := g.held.cfg.Identity.MachineServices()
-	return func(account, issuer string) ([]string, bool) {
+	return func(ctx context.Context, account, issuer string) ([]string, bool, error) {
+		set, err := current.AtHeadGeneration(ctx)
+		if err != nil {
+			return nil, false, err
+		}
 		_, served := active[account]
 		_, held := candidate[account]
-		servesCandidate := g.of(live()) == g.held
+		servesCandidate := g.of(set) == g.held
 		if served != held && held != servesCandidate {
-			return nil, false
+			return nil, false, nil
 		}
-		return registry.ProjectsForAccount(account, issuer)
+		projects, listed := registry.ProjectsForAccount(account, issuer)
+		return projects, listed, nil
 	}
 }
 

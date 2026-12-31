@@ -192,12 +192,8 @@ func (s *Store) ActivatePolicy(ctx context.Context, request policyrev.Activation
 		if found {
 			// The candidate's snapshot is not compared: a process whose activation lost its answer
 			// loads its candidate again before it retries, and the request it retries is the same.
-			if held.Request.ProfileGeneration != strconv.FormatInt(generation, 10) || held.Request.ProfileFileDigest != request.ProfileFileDigest ||
-				held.Request.ConfigurationDigest != request.ConfigurationDigest || !slices.Equal(held.Request.Addresses, expected) {
-				return fmt.Errorf("%w: request %s committed revision %d, generation %s (file %s, configuration %s) at %s, and this one names generation %s (file %s, configuration %s) at %s",
-					policyrev.ErrActivationRequest, held.Request.ID, held.Revision, held.Request.ProfileGeneration, held.Request.ProfileFileDigest,
-					held.Request.ConfigurationDigest, strings.Join(held.Request.Addresses, ", "), request.ProfileGeneration, request.ProfileFileDigest,
-					request.ConfigurationDigest, strings.Join(expected, ", "))
+			if err := held.CheckRequest(request); err != nil {
+				return err
 			}
 			receipt = held
 			return nil
@@ -923,8 +919,8 @@ func readPolicyAddresses(ctx context.Context, q policyReader) ([]PolicyAddress, 
 
 // RetirePolicyAddress takes an address with no registered process off the inventory. It refuses one
 // with any, a silent one included, since silence does not prove that its process cannot still
-// answer, and the table refuses to lose such a row with its address too (0073). It answers whether
-// the address went and how many processes were registered at it.
+// answer. Since migration 0079, the table also keeps that row when its address is retired.
+// The method answers whether the address went and how many processes were registered at it.
 func (s *Store) RetirePolicyAddress(ctx context.Context, serves string) (retired bool, registered int, err error) {
 	err = s.retiring(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select from policy_addresses where serves = $1 for update`, serves); err != nil {

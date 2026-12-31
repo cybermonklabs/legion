@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -721,7 +722,7 @@ var errNoReceipt = errors.New("the database holds no receipt of the request")
 
 func fixtureReceipt() policyrev.ActivationReceipt {
 	return policyrev.ActivationReceipt{Request: fixtureActivationRequest(), SnapshotDigest: "sha256:s2", Revision: 2,
-		Processes: []policyrev.ActivationProcess{{Process: "a-1", Pod: "broker-1", Serves: "https://a.example", SnapshotDigest: "sha256:s2"}}}
+		Processes: []policyrev.ActivationProcess{{Process: "a-1", Pod: "broker-1", Serves: "https://a.example", SnapshotDigest: "sha256:s2", AccessDigest: "sha256:access-a"}}}
 }
 
 func (s *fakeActivationStore) PolicyPreparedFor(context.Context, policyrev.ActivationRequest) (bool, string, []string, error) {
@@ -825,43 +826,87 @@ func TestARequestThatWaitsForAProcessLocksNothing(t *testing.T) {
 
 func TestAnActivationIsReportedOnceByEveryProcessThatFindsIt(t *testing.T) {
 	t.Parallel()
+	const (
+		committed = "broker: this process committed a policy activation"
+		found     = "broker: this activation request had already committed"
+		noReceipt = "broker: the committed policy is the one the activation request names, and the database holds no receipt of that request"
+		refused   = "broker: the activation request is refused, and this process does not try it again"
+	)
 	request := writeTempFile(t, "request.json", []byte(activationRequestJSON))
+	otherAddresses := fixtureActivationRequest()
+	otherAddresses.Addresses = []string{"https://a.example", "https://c.example"}
+	retry := fixtureActivationRequest()
+	retry.Addresses = []string{"https://b.example", "https://a.example"}
+	retry.Apply = policyrev.ActivationApply{Repository: "example/retry", Commit: "abcd0123", WorkflowRun: "78", Attempt: "2"}
+	requestJSON := func(request policyrev.ActivationRequest) []byte {
+		t.Helper()
+		data, err := json.Marshal(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	changed := requestJSON(otherAddresses)
 	before, after := headAt(1, 1), headAt(2, 2)
+	otherPolicy := after
+	otherPolicy.ConfigurationDigest = "sha256:other-configuration"
+	otherConfiguration := fixtureActivationRequest()
+	otherConfiguration.ConfigurationDigest = otherPolicy.ConfigurationDigest
 	type reported struct {
 		name           string
 		answers, reads []error
 		found          bool
 		heads          []policyrev.Head
 		says           []string
+
+		mounted, replacement []byte
+		conflictingTarget    string
 	}
 	rows := []reported{
 		{name: "this process committed it", answers: []error{nil}, heads: []policyrev.Head{before, after, after},
-			says: []string{policyActivationCommittedMessage}},
+			says: []string{committed}},
 		{name: "another process committed it first", answers: []error{nil}, found: true, heads: []policyrev.Head{before, after, after},
-			says: []string{policyActivationFoundMessage}},
+			says: []string{found}},
 		{name: "its answer was lost", answers: []error{errDatabase}, reads: []error{nil}, heads: []policyrev.Head{before, after, after},
-			says: []string{policyActivationFoundMessage}},
+			says: []string{found}},
 		{name: "its answer was lost and one read of the receipt failed", answers: []error{errDatabase}, reads: []error{errDatabase, nil},
-			heads: []policyrev.Head{before, after, after, after}, says: []string{policyActivationFoundMessage}},
+			heads: []policyrev.Head{before, after, after, after}, says: []string{found}},
 		{name: "its answer was lost and a repeat found the receipt", answers: []error{errDatabase, nil}, found: true,
-			heads: []policyrev.Head{before, before, after}, says: []string{policyActivationFoundMessage}},
+			heads: []policyrev.Head{before, before, after}, says: []string{found}},
 		{name: "it never asked, as when another process committed and died", reads: []error{nil}, heads: []policyrev.Head{after, after},
-			says: []string{policyActivationFoundMessage}},
+			says: []string{found}},
+		{name: "the same request ID names other addresses", reads: []error{nil}, heads: []policyrev.Head{after, after},
+			says: []string{refused}, mounted: changed, conflictingTarget: activationWithDifferentAddresses},
+		{name: "the same request ID names another configuration", reads: []error{nil}, heads: []policyrev.Head{otherPolicy, otherPolicy},
+			says: []string{refused}, mounted: requestJSON(otherConfiguration), conflictingTarget: activationWithDifferentConfig},
+		{name: "another apply names the same addresses in a different order", reads: []error{nil}, heads: []policyrev.Head{after, after},
+			says: []string{found}, mounted: requestJSON(retry)},
+		{name: "the request target changes after settlement", reads: []error{nil}, heads: []policyrev.Head{after, after},
+			says: []string{found}, mounted: []byte(activationRequestJSON), replacement: changed},
 		{name: "the head has no receipt of the request", reads: []error{errNoReceipt}, heads: []policyrev.Head{after, after},
-			says: []string{policyActivationNoReceiptMessage}},
+			says: []string{noReceipt}},
 	}
 	for _, refusal := range []error{policyrev.ErrActivationIncomplete, policyrev.ErrActivationAddresses, policyrev.ErrActivationStale,
 		policyrev.ErrHeadMoved, policyrev.ErrIncomplete} {
 		rows = append(rows, reported{name: "refused for now, then committed elsewhere: " + refusal.Error(), answers: []error{fmt.Errorf("%w: for now", refusal)},
-			reads: []error{nil}, heads: []policyrev.Head{before, after, after}, says: []string{policyActivationFoundMessage}})
+			reads: []error{nil}, heads: []policyrev.Head{before, after, after}, says: []string{found}})
 	}
 	for _, row := range rows {
+		file := request
+		if row.mounted != nil {
+			file = writeTempFile(t, "request.json", row.mounted)
+		}
 		var log bytes.Buffer
 		st := &fakeActivationStore{answers: row.answers, reads: row.reads, found: row.found}
-		requests := newActivationRequests(request, st, servingPolicy(before, candidateAt(2)), func(context.Context, policyrev.Head) {})
+		requests := newActivationRequests(file, st, servingPolicy(before, candidateAt(2)), func(context.Context, policyrev.Head) {})
 		requests.log = slog.New(slog.NewJSONHandler(&log, nil))
-		for _, head := range row.heads {
+		for i, head := range row.heads {
 			requests.beat(t.Context(), head)
+			if i == 0 && row.replacement != nil {
+				if err := os.WriteFile(file, row.replacement, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 		if st.asked != len(row.answers) || st.read != len(row.reads) {
 			t.Errorf("%s: %d activations and %d receipt reads; want %d and %d", row.name, st.asked, st.read, len(row.answers), len(row.reads))
@@ -874,10 +919,19 @@ func TestAnActivationIsReportedOnceByEveryProcessThatFindsIt(t *testing.T) {
 			}
 			message, _ := fields["msg"].(string)
 			switch message {
-			case policyActivationNoReceiptMessage:
+			case refused:
+				says = append(says, message)
+				diagnostic, _ := fields["error"].(string)
+				wantTargets := committedActivationTarget + ", and this one names " + row.conflictingTarget
+				if fields["level"] != "WARN" || fields["request_id"] != "activate-2-f2-c2" ||
+					!strings.HasPrefix(diagnostic, activationTargetRefusal+": ") || !strings.HasSuffix(diagnostic, wantTargets) {
+					t.Errorf("%s: refusal logged %v; want a warning for activate-2-f2-c2 naming %q", row.name, fields, wantTargets)
+				}
+				continue
+			case noReceipt:
 				says = append(says, message)
 				continue
-			case policyActivationCommittedMessage, policyActivationFoundMessage:
+			case committed, found:
 				says = append(says, message)
 			default:
 				continue
@@ -888,7 +942,7 @@ func TestAnActivationIsReportedOnceByEveryProcessThatFindsIt(t *testing.T) {
 			if want := map[string]any{
 				"request_id": "activate-2-f2-c2", "generation": "2", "profile_file": "sha256:f2", "configuration": "sha256:c2",
 				"snapshot": "sha256:s2", "revision": 2.0, "addresses": []any{"https://a.example", "https://b.example"},
-				"processes":        []any{map[string]any{"process": "a-1", "pod": "broker-1", "serves": "https://a.example", "snapshot_digest": "sha256:s2"}},
+				"processes":        []any{map[string]any{"process": "a-1", "pod": "broker-1", "serves": "https://a.example", "snapshot_digest": "sha256:s2", "access_digest": "sha256:access-a"}},
 				"apply_repository": "example/deploy", "apply_commit": "0123abcd", "apply_workflow_run": "77", "apply_attempt": "1",
 			}; !reflect.DeepEqual(fields, want) {
 				t.Errorf("%s: the line %q holds %v; want %v", row.name, message, fields, want)

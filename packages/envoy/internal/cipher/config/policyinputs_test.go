@@ -93,9 +93,20 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 			t.Fatal(err)
 		}
 		ast.Inspect(file, func(node ast.Node) bool {
-			if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
-				if value, err := strconv.Unquote(literal.Value); err == nil && named.MatchString(value) {
-					read[value] = true
+			switch node := node.(type) {
+			case *ast.ValueSpec:
+				if len(node.Names) == 1 && node.Names[0].Name == "accessSettings" {
+					return false
+				}
+			case *ast.FuncDecl:
+				if node.Name.Name == "accessDigest" {
+					return false
+				}
+			case *ast.BasicLit:
+				if node.Kind == token.STRING {
+					if value, err := strconv.Unquote(node.Value); err == nil && named.MatchString(value) {
+						read[value] = true
+					}
 				}
 			}
 			return true
@@ -115,6 +126,22 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 			readSettings(source, nil)
 		}
 	}
+
+	var explained []string
+	for _, setting := range accessDigestInputs {
+		if !read[setting] {
+			t.Errorf("%s is expected to change access, but no configuration source names it outside the digest", setting)
+			continue
+		}
+		both := env(map[string]string{setting: "kept dropped"})
+		one := env(map[string]string{setting: "kept"})
+		if accessDigest(both) == accessDigest(one) {
+			t.Errorf("changing %s leaves the access digest unchanged", setting)
+			continue
+		}
+		explained = append(explained, setting)
+	}
+
 	values := env(validEnv())
 	if _, err := Load(func(setting string) string {
 		if strings.HasPrefix(setting, "BROKER_") {
@@ -125,9 +152,8 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	explained := slices.Clone(accessSettings)
 	for _, setting := range PolicySettings() {
-		if change, given := policySettingChanges[setting]; given && !slices.Contains(accessSettings, setting) {
+		if change, given := policySettingChanges[setting]; given && !slices.Contains(accessDigestInputs, setting) {
 			before, after := validEnv(), validEnv()
 			for name, value := range change.beside {
 				before[name], after[name] = value, value
@@ -149,6 +175,7 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 	for _, backend := range backends.All() {
 		explained = append(explained, backend.OpenVariables()...)
 	}
+	emptyAccessDigest := accessDigest(env(nil))
 	for why, settings := range outsideTheDigests {
 		for _, setting := range settings {
 			if !read[setting] {
@@ -162,14 +189,11 @@ func TestEverySettingIsInADigestOrSaysWhyNot(t *testing.T) {
 	}
 	var unexplained []string
 	for _, setting := range slices.Sorted(maps.Keys(read)) {
+		if !slices.Contains(accessDigestInputs, setting) && accessDigest(env(map[string]string{setting: "kept"})) != emptyAccessDigest {
+			t.Errorf("changing %s changes the access digest, but the setting does not give access", setting)
+		}
 		if !slices.Contains(explained, setting) {
 			unexplained = append(unexplained, setting)
-		}
-	}
-	for _, setting := range givesAccess {
-		both, one := env(map[string]string{setting: "kept dropped"}), env(map[string]string{setting: "kept"})
-		if read[setting] && accessDigest(both) == accessDigest(one) {
-			t.Errorf("%s gives a caller something, and the access digest is the same with an entry of it dropped: put it in accessSettings", setting)
 		}
 	}
 	if !slices.Equal(unexplained, []string{planted}) {
@@ -358,19 +382,35 @@ func TestDatabaseCredentialsAreOutsideTheAccessDigest(t *testing.T) {
 	}
 }
 
-// givesAccess records grant settings that require an access digest even where a source scan finds them.
-var givesAccess = []string{
-	"BROKER_PERSON_ROSTER_GROUPS",
-	// Which repositories' events an edge listener relays for a project.
-	"BROKER_PROJECT_REPOSITORIES_URL",
-	// Which Google session secrets the broker signs for, and with which key.
-	"BROKER_GOOGLE_SESSION_ISSUE", "BROKER_GOOGLE_SESSION_SECRETS",
-	// Whose protected consumers the NATS auth service denies to a grant.
-	"BROKER_NATS_LEGION_PROJECTS", "BROKER_NATS_LISTENER_MACHINE_IDS",
-	// Which Google accounts may read a NATS hold.
-	"BROKER_NATS_HOLD_READERS",
-	// The name that a permit and a trust rule belong to.
-	"BROKER_NAME",
+var accessDigestInputs = []string{
+	"BROKER_ACTOR_PILOT", "BROKER_AIRLOCK_CLUSTER_RANGES", "BROKER_API_ACCOUNTS",
+	"BROKER_AWS_MACHINE_ROLES", "BROKER_AWS_OIDC_AUDIENCE", "BROKER_AWS_OIDC_ISSUER", "BROKER_AZURE_ISSUER",
+	"BROKER_DIRECTORY_ACCOUNT", "BROKER_DIRECTORY_URL", "BROKER_DISPATCH_SIGNIN",
+	"BROKER_EXCHANGE_ACCOUNTS", "BROKER_EXCHANGE_DEPLOY_WORKFLOWS", "BROKER_EXCHANGE_GITHUB_AUDIENCE",
+	"BROKER_EXCHANGE_GITHUB_ISSUER", "BROKER_EXCHANGE_INTROSPECTORS", "BROKER_EXCHANGE_ISSUE_CREATE_PODS",
+	"BROKER_EXCHANGE_JOB_ACCOUNTS", "BROKER_EXCHANGE_JOB_WORKFLOWS", "BROKER_EXCHANGE_K8S_AUDIENCE",
+	"BROKER_EXCHANGE_K8S_ISSUER", "BROKER_EXCHANGE_READ_ACCOUNTS", "BROKER_EXCHANGE_RESULT_WORKFLOWS",
+	"BROKER_EXCHANGE_WORKFLOWS", "BROKER_GITHUB_APP_OPERATIONS", "BROKER_GITHUB_APP_REPOSITORIES",
+	"BROKER_GOOGLE_OIDC_AUDIENCE", "BROKER_GOOGLE_OIDC_ISSUER", "BROKER_HOLD_REQUIRES_DEADLINE",
+	"BROKER_JUDGE_DISPATCH_URL", "BROKER_JUDGE_MODEL", "BROKER_JUDGE_MODEL_URL",
+	"BROKER_K8S_OIDC_AUDIENCE", "BROKER_K8S_OIDC_ISSUER", "BROKER_KMS_APP_SECRETS",
+	"BROKER_NATS_ACCOUNT", "BROKER_NATS_AWS_AUDIENCE", "BROKER_NATS_CLICKHOUSE_ISSUER",
+	"BROKER_NATS_GOOGLE_AUDIENCE", "BROKER_NATS_HOLD_READ", "BROKER_NATS_HOLD_READERS",
+	"BROKER_NATS_HOLD_SIGNING_KEYS", "BROKER_NATS_K8S_AUDIENCE", "BROKER_NATS_LEGION_PROJECTS",
+	"BROKER_NATS_LISTENER_MACHINE_IDS", "BROKER_NATS_NATIVE_SESSIONS", "BROKER_NATS_NEW_SESSION_PATH",
+	"BROKER_NATS_SERVER_NAMES", "BROKER_NATS_SERVICES", "BROKER_NATS_SESSION_PROFILES", "BROKER_NATS_STREAMS_OPERATOR_MADE",
+	"BROKER_PANE_REGISTRARS", "BROKER_PERSON_CONTAINERS", "BROKER_PERSON_DOMAIN",
+	"BROKER_PERSON_POD_ACCOUNT", "BROKER_PERSON_POD_API", "BROKER_PERSON_POD_ATTESTED_AFTER",
+	"BROKER_PERSON_POD_ISSUER", "BROKER_PERSON_ROSTER_GROUPS", "BROKER_POD_OPERATORS",
+	"BROKER_POD_REGISTRATION_AUDIENCE", "BROKER_POD_REGISTRARS",
+	"BROKER_PROJECT_ACCESS_URL", "BROKER_PROJECT_REPOSITORIES_URL", "BROKER_PROXY_PRIVATE_UPSTREAM",
+	"BROKER_REQUESTER_PLACEMENTS", "BROKER_RESTRICTED_POD_SERVICES", "BROKER_SERVICES",
+	"BROKER_SERVICE_ACCOUNT_MINT_SOURCES", "BROKER_SERVICE_LOGINS", "BROKER_SESSION_ACCOUNT_PAIRS",
+	"BROKER_SESSION_HANDOVERS", "BROKER_SIGNIN_CLIENT_ID", "BROKER_SIGNIN_DEVICE_AUDIENCE",
+	"BROKER_SIGNIN_DOMAIN", "BROKER_SIGNIN_ISSUER", "BROKER_SIGNIN_WORKSPACE_DOMAINS",
+	"BROKER_SLACK_CHAIN_KMS_KEY", "BROKER_TAILSCALE_FEDERATION_SECRET",
+	"BROKER_VM_EXCHANGE_ACCOUNTS", "BROKER_VM_EXCHANGE_JOB_ACCOUNTS", "BROKER_VM_INSTANCES", "BROKER_VM_PROJECTS",
+	"BROKER_VM_SERVICES",
 }
 
 func TestPolicyInputsAndLoadShareOneResolvedDescriptor(t *testing.T) {

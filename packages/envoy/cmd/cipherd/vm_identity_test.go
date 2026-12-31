@@ -245,3 +245,61 @@ func TestTheSettingsNameOnlyAnAudienceAMachineCanTradeFor(t *testing.T) {
 		t.Fatalf("a broker whose only Google caller is an API account publishes google_exchange_audience %q; want none, since no machine can trade a token there", audience)
 	}
 }
+
+func TestBrokerStartsWithADeferredGoogleMachineIntrospector(t *testing.T) {
+	t.Parallel()
+	const (
+		active       = "example-active@example-project.iam.gserviceaccount.com"
+		deferred     = "example-deferred@example-project.iam.gserviceaccount.com"
+		added        = "example-added@example-project.iam.gserviceaccount.com"
+		fixedSession = "example-fixed-session"
+	)
+	databaseURL := storetest.URL(t)
+	binary := buildBroker(t)
+	issuer := oidctest.New(t)
+	issuer.PublishKey(t, "google-key")
+	secretsFile := writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": []}`))
+	candidateSettings := settingsFile(t, binary, map[string]string{
+		"BROKER_SECRETS_STORE":       "memory",
+		"BROKER_SECRETS_PREFIX":      testSecretsPrefix,
+		"BROKER_MEMORY_SECRETS_FILE": secretsFile,
+		"BROKER_VM_SERVICES":         "example-fleet=" + deferred + " example-added=" + added,
+	})
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: []string{
+		"BROKER_DATABASE_URL=" + databaseURL,
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + secretsFile,
+		"BROKER_PROFILES_FILE=" + profilesFile(t, `{"generation": 1, "profiles": []}`),
+		"BROKER_CANDIDATE_PROFILES_FILE=" + profilesFile(t, `{"generation": 2, "profiles": []}`),
+		"BROKER_CANDIDATE_POLICY_SETTINGS_FILE=" + candidateSettings,
+		"BROKER_GOOGLE_OIDC_ISSUER=" + issuer.URL(),
+		"BROKER_GOOGLE_OIDC_AUDIENCE=example-vm-audience",
+		"BROKER_VM_SERVICES=example-fleet=" + active,
+		"BROKER_VM_EXCHANGE_ACCOUNTS=" + active + "=EXAMPLE=ada@example.com=" + fixedSession +
+			" " + deferred + "=EXAMPLE=ada@example.com=" + fixedSession + " " + added + "=EXAMPLE=ada@example.com",
+		"BROKER_EXCHANGE_INTROSPECTORS=google:" + active + "=nats google:" + deferred + "=nats google:" + added + "=nats",
+	}})
+	log := testwait.Until(t, "the broker to finish OAuth startup", func() (string, bool) {
+		log := broker.Log()
+		if faults := recordsWith(log, "broker: fatal", nil); len(faults) != 0 {
+			t.Fatalf("broker failed before it could serve: %v", faults)
+		}
+		return log, len(recordsWith(log, "machine login device grant", nil)) != 0
+	})
+	requireHealthy(t, broker.Addr)
+	if warning := recordsWith(log, candidateFixedMessage, nil); !strings.Contains(log, "BROKER_VM_SERVICES="+deferred) || len(warning) != 1 {
+		t.Fatalf("boot did not defer the replacement machine %s:\n%s", deferred, log)
+	}
+	got := map[string]string{}
+	for _, binding := range recordsWith(log, "introspection binding", nil) {
+		account, _ := binding["account"].(string)
+		readers, _ := binding["introspectors"].(string)
+		got[account] = readers
+	}
+	want := map[string]string{active: "nats", added: "nats"}
+	if !maps.Equal(got, want) {
+		t.Errorf("process introspectors = %v, want %v", got, want)
+	}
+}

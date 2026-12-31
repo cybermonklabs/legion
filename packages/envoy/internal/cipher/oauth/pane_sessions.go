@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -131,16 +132,16 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // the machine's write of generation (oauthstore.Store.RegisterPaneSession). The caller holds
 // session, jkt and generation to their shape first: the route's decode refuses any other. A
 // machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; the actor
-// pilot, and one whose exchange entry names no person or gives a job list, whose panes paneDecision
-// would refuse every trade, ErrMachineRefused; and a session that is another caller's own, a Legion
-// daemon's, a person's pod's, or one an exchange entry fixes (the machine's own, another machine's
-// or the actor pilot's), exchange.ErrSessionInvalid. Only a name none of those refuses is read for
-// who holds it: one whose live session binding an identity acting for another person than the
-// machine's holds is refused heldForAnotherPerson's *oauthstore.PaneSessionHeldError. The store
-// then binds the name to the person the machine's entry names, and a name that belongs to another
+// pilot, a machine the committed policy does not list, and one whose exchange entry names no
+// person or gives a job list are refused ErrMachineRefused. A session that is another caller's
+// own, a Legion daemon's, a person's pod's, or one an exchange entry fixes (the machine's own,
+// another machine's or the actor pilot's) is refused exchange.ErrSessionInvalid. Only a name
+// none of those refuses is read for who holds it: a live binding that an identity acting for
+// another person holds is refused with *oauthstore.PaneSessionHeldError. The store then binds
+// the name to the person the machine's entry names, and a name that belongs to another
 // person is its *oauthstore.PaneSessionHeldError (oauthstore.Store.RegisterPaneSession); a name
-// bound before names were bound to a person belongs to the person its machine's entry names now
-// (panePerson).
+// bound before names were bound to a person belongs to the person its machine's entry names under
+// the deciding policy (panePerson). The registration holds that policy's head through its write.
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
@@ -152,6 +153,27 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	if !paneEntry(listing, listed) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s's exchange entry names no person or gives a job list, and a pane's token acts for its entry's person", ErrMachineRefused, machine)
 	}
+	set, err := p.policySet(ctx)
+	if err != nil {
+		return oauthstore.PaneSessionRegistration{}, err
+	}
+	for tries := (policy.Tries{}); tries.Under(set); {
+		stored, err := p.registerPaneUnder(ctx, set, listing, session, jkt, generation)
+		if !errors.Is(err, ErrRegistrationOvertaken) {
+			return stored, err
+		}
+		if set, err = p.repinPolicy(ctx); err != nil {
+			return oauthstore.PaneSessionRegistration{}, err
+		}
+	}
+	return oauthstore.PaneSessionRegistration{}, policyUnusable(errPolicyMoved)
+}
+
+func (p *Provider) registerPaneUnder(ctx context.Context, set *policy.Set, listing exchange.Listing, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
+	machine := listing.Principal
+	if !machineListed(set, listing) {
+		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the committed policy lists %s for no service", ErrMachineRefused, machine)
+	}
 	switch {
 	case exchange.DaemonNamed(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, machine, exchange.DaemonSessionRule)
@@ -160,10 +182,23 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 	case p.fixedSession(session):
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: the registration of %s names %s, a session an exchange entry fixes, which only that entry's own exchange is granted", exchange.ErrSessionInvalid, machine, session)
 	}
-	if err := p.heldForAnotherPerson(ctx, session, listing.Person); err != nil {
-		return oauthstore.PaneSessionRegistration{}, err
+	registrant := oauthstore.PaneRegistrant{
+		Machine: machine,
+		Person:  listing.Person,
+		PersonOf: func(holder string) string {
+			return p.panePerson(set, holder)
+		},
 	}
-	return p.store.RegisterPaneSession(ctx, oauthstore.PaneRegistrant{Machine: machine, Person: listing.Person, PersonOf: p.panePerson}, session, jkt, generation)
+	return p.store.RegisterPaneSessionWithFence(ctx, registrant, session, jkt, generation, func(tx context.Context) error {
+		holds, err := headHolds(tx, set)
+		if err != nil {
+			return err
+		}
+		if !holds {
+			return ErrRegistrationOvertaken
+		}
+		return p.heldForAnotherPerson(tx, set, session, listing.Person)
+	})
 }
 
 // heldForAnotherPerson answers a *oauthstore.PaneSessionHeldError (Bound) when the live binding of
@@ -171,12 +206,12 @@ func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jk
 // than person (holdingPerson). A holder acting for no person refuses nothing here: no pane's trade
 // takes the name from it (samePersonHolder). The read takes no lock, since the registration grants
 // no name: the trade's claim decides who holds it.
-func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person string) error {
+func (p *Provider) heldForAnotherPerson(ctx context.Context, set *policy.Set, session, person string) error {
 	held, err := p.store.LiveSessionHolder(ctx, session)
 	if err != nil || held.Holder == "" {
 		return err
 	}
-	acting := p.holdingPerson(held)
+	acting := p.holdingPerson(set, held)
 	if acting == "" || fold.Login(acting) == fold.Login(person) {
 		return nil
 	}
@@ -186,18 +221,18 @@ func (p *Provider) heldForAnotherPerson(ctx context.Context, session, person str
 // holdingPerson answers the person the identity holding a session name's live binding acts for,
 // as held reads it. For a holder that last claimed the name through a pane's trade it is the
 // person the name's pane registration records, or, where the registration records none, the one
-// its first machine's entry names now (panePerson), as the registration's own check reads it
+// its first machine's entry supplies under set (panePerson), as the registration's own check reads it
 // (oauthstore.Store.RegisterPaneSession): a pane's trade is admitted only while its machine's
 // entry names the person the registration records (paneDecision), so that is the person the
 // holder acted for when it claimed the name, whatever its entry names now. For any other holder,
 // a pod's among them, it is the person the holder's exchange entry names, or that of its own or
 // Dispatch sign-in principal (oauthstore.KindOf), and "" for none.
-func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
+func (p *Provider) holdingPerson(set *policy.Set, held oauthstore.LiveSessionHolding) string {
 	if held.Pane {
 		if held.Person != "" {
 			return held.Person
 		}
-		return p.panePerson(held.Registrar)
+		return p.panePerson(set, held.Registrar)
 	}
 	if acting, _ := p.exchange.Registry.Policy().Listed(held.Holder); acting.Person != "" {
 		return acting.Person
@@ -206,12 +241,11 @@ func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
 	return person
 }
 
-// panePerson answers the person the exchange entry of the machine identity machine names now,
-// whom its panes trade for, or "" for the actor pilot and a machine whose entry, if any, is no
-// pane registrar's (paneEntry).
-func (p *Provider) panePerson(machine string) string {
+// panePerson answers the person the exchange entry of machine names under set, or "" for the
+// actor pilot or a machine with no qualifying exchange entry under set.
+func (p *Provider) panePerson(set *policy.Set, machine string) string {
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
-	if p.isActorPilot(machine) || !paneEntry(listing, listed) {
+	if p.isActorPilot(machine) || !paneEntry(listing, listed) || !machineListed(set, listing) {
 		return ""
 	}
 	return listing.Person
@@ -323,7 +357,11 @@ func (p *Provider) samePersonHolder(ctx context.Context, subjectTokenType, princ
 	if held.Holder == "" || held.Holder == principal {
 		return "", nil
 	}
-	if person := p.holdingPerson(held); person == "" || fold.Login(person) != fold.Login(decided.Person) {
+	set, err := p.policySet(ctx)
+	if err != nil {
+		return "", err
+	}
+	if person := p.holdingPerson(set, held); person == "" || fold.Login(person) != fold.Login(decided.Person) {
 		return "", nil
 	}
 	return held.Holder, nil

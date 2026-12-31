@@ -511,6 +511,35 @@ func TestACandidateIsPreparedAndSwitchedToWhileTheStoreStalls(t *testing.T) {
 	}
 }
 
+func TestOperationRefusesTheServedGenerationAfterTheHeadIsRestored(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r := newSwitchRig(t, time.Hour, nil, nil)
+	first, err := r.revisions.PolicyHead(ctx)
+	if err != nil || first.ProfileGeneration != 1 || first.Revision == 0 {
+		t.Fatalf("initial committed head = %+v, %v; want generation 1", first, err)
+	}
+	r.revisions.activate(r.prepared)
+	second, err := r.serving.AtHeadGeneration(ctx)
+	r.requireNext(t, second, err)
+	if holds, err := r.serving.HoldsGeneration(ctx, second.Head); err != nil || !holds {
+		t.Fatalf("generation 2 still holds after activation = %t, %v; want true", holds, err)
+	}
+
+	r.revisions.mu.Lock()
+	r.revisions.head = first
+	r.revisions.mu.Unlock()
+	if got, err := r.serving.AtHeadGeneration(ctx); got != nil || !errors.Is(err, policy.ErrPolicyStale) {
+		t.Errorf("decision with restored generation 1 and served generation 2 = %v, %v; want ErrPolicyStale", got != nil, err)
+	}
+	if holds, err := r.serving.HoldsGeneration(ctx, second.Head); err != nil || holds {
+		t.Errorf("a decision under generation 2 still holds after restore = %t, %v; want false", holds, err)
+	}
+	if got := r.serving.Get(); got != second {
+		t.Errorf("the process switched back to generation %d; want its published generation 2", got.Head.ProfileGeneration)
+	}
+}
+
 // TestAnOwnersChangeSupersedesThePreparedCandidate: a reread of a changed secret moves the head to a
 // revision no full load has validated. The candidate is not prepared from it: it stays the one of the
 // revision before, which an activation refuses (policyrev.ErrHeadMoved). Once a reload has validated

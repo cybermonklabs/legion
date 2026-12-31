@@ -12,6 +12,6 @@
 -	head, err := store.SharePolicyHead(tx, held)
 +	// MUTANT: the head is read and not shared.
 +	head, err := store.ReadPolicyIdentity(tx, held)
- 	return err == nil && head.Admits(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest), err
+ 	return err == nil && head.Exactly(set.Head.ProfileGeneration, set.Head.ProfileFileDigest, set.Head.ConfigurationDigest), err
  }
  
