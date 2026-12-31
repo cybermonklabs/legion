@@ -178,13 +178,21 @@ func (l *link) register(ctx context.Context) error {
 	return nil
 }
 
+// refusedText says to the sender why a message never goes in.
+func refusedText(reason string) string {
+	switch reason {
+	case "plan_mode":
+		return "it begins with /plan, and an agent of Legion does not go into plan mode. It does not go in when you send it again"
+	case "program_died":
+		return "the agent's program ended three times while it began to work on it, so it is not tried again. If you send it again, it counts as a new message"
+	}
+	return reason
+}
+
 // refused tells the agent that sent a message why it never goes in. It answers false when the program
 // ends before the listener took that; the next one tells it again, with the same key.
 func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
-	if reason == "plan_mode" {
-		reason = "it begins with /plan, and an agent of Legion does not go into plan mode"
-	}
-	text := "Your message " + e.EventID + " did not go into this session's conversation, and it does not when you send it again: " + reason + "."
+	text := "Your message " + e.EventID + " did not go into this session's conversation: " + refusedText(reason) + "."
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
 		err := l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
 			TargetSession: e.SourceSession,

@@ -19,9 +19,11 @@ import (
 	"github.com/sjawhar/envoy/legionacp"
 )
 
-// The update that says what became of a message, by its delivery ID.
+// updateMessageState says what became of a message, by its delivery ID. updateUserMessage is the message
+// itself: the launcher says it once, when it has the message and before it answers.
 const (
 	updateMessageState = "_message_state"
+	updateUserMessage  = "user_message_chunk"
 	messageSaved       = "saved"
 	messageWaiting     = "waiting"
 )
@@ -75,6 +77,7 @@ type entry struct {
 	Message
 	settled []func(refused string)
 	state   entryState
+	stops   int // the stops before it was sent
 	refused int
 	after   time.Time
 }
@@ -84,7 +87,7 @@ type entryState uint8
 const (
 	// toSend: the launcher is not known to have it.
 	toSend entryState = iota
-	// sending: it is on its way. A line of the launcher can say more of it before the answer comes.
+	// sending: it is on its way. The launcher's lines can say more of it before its answer comes.
 	sending
 	// sent: the launcher took it and has not said yet what became of it.
 	sent
@@ -305,7 +308,7 @@ func (c *Conversation) send(ctx context.Context, conn *acpclient.Conn, session *
 	}
 	c.mu.Lock()
 	at := c.at
-	e.state = sending
+	e.state, e.stops = sending, at.stops
 	c.mu.Unlock()
 	err := session.Steer(ctx, blocks, meta)
 	if errors.Is(err, acpclient.ErrIdle) && c.starts(e, at) {
@@ -323,8 +326,8 @@ func (c *Conversation) starts(e *entry, at moment) bool {
 }
 
 // answered notes what the launcher said to a message that was sent at that moment. When a turn began or
-// ended since, a refusal is of before, and the message is offered again. When the launcher took the message
-// and a stop came since, nobody knows what became of it.
+// ended since, a refusal is of before, and the message is offered again. A message that the launcher has
+// taken from an earlier connection has no line of its own again, so after a stop nobody knows what became of it.
 func (c *Conversation) answered(ctx context.Context, e *entry, err error, at moment) {
 	if errors.Is(err, acpclient.ErrNeverTaken) {
 		c.settle(e.ID, acpclient.Reason(err))
@@ -361,6 +364,16 @@ func (c *Conversation) forATurn(e *entry) {
 		e.state = toSend
 	}
 	c.change()
+}
+
+// took notes that the launcher has the message. A stop since it was sent came before that, and says nothing
+// of it, unless no turn runs: then the message was on its way into the turn that was stopped. The caller holds
+// c.mu.
+func (c *Conversation) took(e *entry) {
+	e.state = sent
+	if !c.runs && c.at.stops != e.stops {
+		e.state = held
+	}
 }
 
 func (e *entry) wait() time.Duration {
@@ -423,11 +436,12 @@ func (h *handler) Update(u acpclient.Update) {
 		Update struct {
 			Message    string         `json:"messageId"`
 			State      string         `json:"state"`
+			Reason     string         `json:"reason"`
 			StopReason acp.StopReason `json:"stopReason"`
 		} `json:"update"`
 	}
 	switch u.Kind {
-	case updateMessageState, legionacp.UpdateTurnStarted, legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
+	case updateMessageState, updateUserMessage, legionacp.UpdateTurnStarted, legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 	default:
 		return
 	}
@@ -440,15 +454,19 @@ func (h *handler) Update(u acpclient.Update) {
 		h.c.mu.Unlock()
 		return
 	}
-	if u.Kind == updateMessageState && line.Update.State == messageSaved {
+	if u.Kind == updateMessageState && (line.Update.State == messageSaved || line.Update.State == legionacp.MessageRefused) {
 		h.c.mu.Unlock()
-		h.c.settle(line.Update.Message, "")
+		h.c.settle(line.Update.Message, line.Update.Reason)
 		return
 	}
 	defer h.c.mu.Unlock()
 	switch u.Kind {
+	case updateUserMessage:
+		if e := h.c.entry(line.Update.Message); e != nil && e.state == sending {
+			h.c.took(e)
+		}
 	case updateMessageState:
-		// While the message is on its way, the answer says more than a state of before.
+		// A state that comes before the message's own line is one of before.
 		switch e := h.c.entry(line.Update.Message); {
 		case e == nil:
 		case line.Update.State == messageWaiting:
