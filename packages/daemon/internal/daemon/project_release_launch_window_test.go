@@ -113,8 +113,8 @@ func TestProjectReleaseStopsTheArchitectLaunchedBeforeBacklogDelivery(t *testing
 	if err != nil || len(page.Events) != 1 || string(page.Events[0]) != string(stop.raw) {
 		t.Fatalf("Dispatch history at revision %d: %+v, %v, want the committed Backlog event", stop.seq, page, err)
 	}
-	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the boot's first task roster pass to end while Dispatch refuses the issue's workflow reads", func() bool {
-		return rig.logged(bootPassLine, nil) > 0
+	testwait.WithinPolling(t, time.Minute, idleRigPoll, "the boot's first task roster pass to end, or its listing to be refused, while Dispatch refuses the issue's workflow reads", func() bool {
+		return rig.logged(bootPassLine, nil) > 0 || rig.logged("could not reconcile the task issue roster", nil) > 0
 	})
 	delivered := rig.publish("notifications.dispatch.issue."+issue.key+".issue.updated", "dispatch", stop.id, string(stop.raw))
 	rig.board.refuseWorkflowReads(issue.key, false)
