@@ -43,6 +43,8 @@ type sessionHub struct {
 	admits    []string
 	presented []string
 	trades    []url.Values
+	// shownAt holds, for each trade, how many tokens the hub had been shown when the trade came.
+	shownAt []int
 }
 
 type tradeAnswer struct {
@@ -69,6 +71,7 @@ func newSessionHub(t *testing.T, answers ...tradeAnswer) *sessionHub {
 		}
 		hub.mu.Lock()
 		hub.trades = append(hub.trades, r.PostForm)
+		hub.shownAt = append(hub.shownAt, len(hub.presented))
 		trade := len(hub.trades)
 		hub.mu.Unlock()
 		answer := tradeAnswer{status: http.StatusOK}
@@ -121,6 +124,23 @@ func (h *sessionHub) asked() []url.Values {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.trades)
+}
+
+// tradesAroundShown counts the trades that came before the hub was shown any token, and the trades
+// that came after. The keeper trades once as soon as the connection is made (cipherclient.Client.Run),
+// in a goroutine of its own and so after the hub was shown a token: a test counts the trades of its
+// dials once a trade after has come.
+func (h *sessionHub) tradesAroundShown() (before, after int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, shown := range h.shownAt {
+		if shown == 0 {
+			before++
+		} else {
+			after++
+		}
+	}
+	return before, after
 }
 
 type hostHandlers struct {
@@ -432,7 +452,11 @@ func TestALoginWithoutAnAnswerIsNoRefusal(t *testing.T) {
 	t.Cleanup(nc.Close)
 	require.EqualValues(t, 3, ended.Load())
 	require.Equal(t, []string{"tok-1"}, hub.seen())
-	require.Len(t, hub.asked(), 1, "a connection that ended before the server's answer had the client drop its live token")
+	dials := testwait.Until(t, "the keeper's trade once the connection is made", func() (int, bool) {
+		before, after := hub.tradesAroundShown()
+		return before, after > 0
+	})
+	require.Equal(t, 1, dials, "a connection that ended before the server's answer had the client drop its live token")
 }
 
 func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.T) {
