@@ -884,6 +884,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       } else if (isCommand(entry) && (word?.kind !== "card" || entry.recipient !== sessionId))
         tellNotRun = () => saveAndSend(entry, person, NOT_RUN_NOW);
     }
+    entry.signal.throwIfAborted();
     const shown = handTo(() => harness.show(messageOf(entry)));
     entry.placed = shown;
     return shownAs(shown, async (effect) => {
@@ -1034,6 +1035,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     const work = line(
       again,
       () => {
+        signal.throwIfAborted();
         const placed = handTo(() => harness.show({ ...messageOf(entry), identity: again }));
         entry.placed = placed;
         return placed;

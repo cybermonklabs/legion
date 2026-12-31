@@ -14,7 +14,7 @@ import type {
 import { readRoleCopy } from "../native/read-copy";
 import { taskSubagentAddress } from "../task-subagent-address";
 import { MAY_BE_A_REPEAT } from "./identity";
-import { COMMAND_LATE_REPLY } from "./record-delivery";
+import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
 import { type HostRecordPayloads, projectRecords } from "./records";
 import {
   type NativeSessionPayload,
@@ -2735,6 +2735,33 @@ describe("mail that the session may not see any more", () => {
     await world.becomeFree();
     expect(world.read).toEqual([]);
   });
+
+  test.each([
+    ["the library gives", {}],
+    ["an operator gives again", { givenAgain: true, givenAt: T0 }],
+  ] as const)(
+    "one that %s does not show where its project goes right before",
+    async (_who, given) => {
+      const world = new World();
+      const { waiting, ...hold } = createStoreHold({ awaitRetry: noWord });
+      let rightBefore = (): void => undefined;
+      const process = await world.start({
+        hold: {
+          ...hold,
+          waiting: () => {
+            queueMicrotask(rightBefore);
+            return waiting();
+          },
+        },
+      });
+      rightBefore = () => {
+        process.mail.host.tellSession({ kind: "project-gone", project: "SECRET" });
+      };
+      const secret = message("m-1", "secret", { ...given, mail: { origin_project: "SECRET" } });
+      expect(await process.handle(secret)).toBe("not-now");
+      expect(world.read).toEqual([]);
+    }
+  );
 
   test("of a lost role it is taken back, and a command that waits does not start", async () => {
     const world = new World();
