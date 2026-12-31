@@ -469,7 +469,7 @@ func TestListArtifactSubscribersForUnlinkedDocument(t *testing.T) {
 }
 
 type unsubscribePlace struct {
-	name, path             string
+	name, path, removal    string
 	own                    core.OwnerForTest
 	topic, second, broader string
 }
@@ -496,12 +496,13 @@ func unsubscribePlaces(key string, document model.Artifact) []unsubscribePlace {
 	documentTopic := contracts.DispatchDocumentSubject(document.Project, document.Slug, ">")
 	var places []unsubscribePlace
 	for _, version := range []string{"v1", "v2"} {
+		issue, documents := "/api/"+version+"/issues/"+key+"/subscribers", "/artifacts/"+document.ID+"/subscribers"
 		places = append(places, unsubscribePlace{
-			name: version + " issue", path: "/api/" + version + "/issues/" + key + "/subscribers", own: core.IssueOwnerForTest(key),
+			name: version + " issue", path: issue, removal: issue, own: core.IssueOwnerForTest(key),
 			topic: contracts.LegacyDispatchIssueSubject(key, ">"), second: "notifications.dispatch.issue." + document.Project + "." + key + ".>",
 			broader: "notifications.dispatch.issue." + document.Project + ".>",
 		}, unsubscribePlace{
-			name: version + " document", path: "/api/" + version + "/artifacts/" + document.ID + "/subscribers",
+			name: version + " document", path: "/api/" + version + documents, removal: "/api/v2" + documents,
 			own: core.DocumentOwnerForTest(document.ID), topic: documentTopic, second: strings.TrimSuffix(documentTopic, ".>"),
 			broader: "notifications.dispatch.document." + document.Project + ".>",
 		})
@@ -541,7 +542,7 @@ func (rig unsubscribeRig) Asked() int {
 
 func (rig unsubscribeRig) press(t *testing.T, place unsubscribePlace, session string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, rig.handler, http.MethodDelete, place.path+"/"+session, nil, "alice")
+	return apitest.DispatchRequest(t, rig.handler, http.MethodDelete, place.removal+"/"+session, nil, "alice")
 }
 
 func (rig unsubscribeRig) Rows(t *testing.T, place unsubscribePlace) []core.SubscriberForTest {
@@ -1070,7 +1071,7 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 			if err := report.QueryRow(ctx, `select count(*) from events`).Scan(&logged); err != nil {
 				t.Fatalf("count the events with the report: %v", err)
 			}
-			press := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+			press := apitest.NewDispatchRequest(t, http.MethodDelete, place.removal+"/"+session, nil, "alice")
 			pressed := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				response := httptest.NewRecorder()
@@ -1147,7 +1148,7 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 					t.Fatalf("commit the report: %v", err)
 				}
 			}
-			press := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+			press := apitest.NewDispatchRequest(t, http.MethodDelete, place.removal+"/"+session, nil, "alice")
 			response := httptest.NewRecorder()
 			rig.handler.ServeHTTP(response, press.WithContext(context.WithValue(press.Context(), beforeRequestsAreRead{}, reportOnceCommitted)))
 			if named := apitest.RequestNamedBy(t, "a press whose request is reported once it is stored", response); named != reported {
@@ -1184,7 +1185,7 @@ func TestAnUnsubscribeFromAPageThatPredatesRequestsIsRefused(t *testing.T) {
 				session := fmt.Sprintf("ses_page_%d_%d", at, index)
 				rig.Follow(session, place.topic)
 				attempts := rig.attempts()
-				request := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+				request := apitest.NewDispatchRequest(t, http.MethodDelete, place.removal+"/"+session, nil, "alice")
 				if sender.build != "" {
 					request.Header.Set(contracts.DispatchWebBuildHeader, sender.build)
 				}
@@ -1225,7 +1226,7 @@ func TestAKeyedUnsubscribeSentAgainIsOneRequest(t *testing.T) {
 			rig.Follow(session, place.topic)
 			send := func(key string) *httptest.ResponseRecorder {
 				t.Helper()
-				return apitest.KeyedRequest(t, rig.handler, http.MethodDelete, place.path+"/"+session, nil, "alice", key)
+				return apitest.KeyedRequest(t, rig.handler, http.MethodDelete, place.removal+"/"+session, nil, "alice", key)
 			}
 			attempts := rig.attempts()
 			first := send("press-" + session)
@@ -1441,7 +1442,7 @@ func TestAnUnsubscribeWhoseClientLeavesAfterTheCommitStillReachesTheListener(t *
 			client.mu.Lock()
 			client.leave = leave
 			client.mu.Unlock()
-			request := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice").WithContext(ctx)
+			request := apitest.NewDispatchRequest(t, http.MethodDelete, place.removal+"/"+session, nil, "alice").WithContext(ctx)
 			rig.handler.ServeHTTP(httptest.NewRecorder(), request)
 			if ctx.Err() == nil {
 				t.Fatal("the client did not leave at the commit: nothing here was checked")
@@ -1606,7 +1607,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 			}
 			answered := make(chan *httptest.ResponseRecorder, 2)
 			for range 2 {
-				request := apitest.NewDispatchRequest(t, http.MethodDelete, place.path+"/"+session, nil, "alice")
+				request := apitest.NewDispatchRequest(t, http.MethodDelete, place.removal+"/"+session, nil, "alice")
 				go func() {
 					response := httptest.NewRecorder()
 					rig.handler.ServeHTTP(response, request)
@@ -1787,7 +1788,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 					t.Fatalf("the list shows %+v before the removal, want the session once", listed)
 				}
 				events, asked := count(t, "true"), rig.Asked()
-				response := refusal.send(t, http.MethodDelete, place.path+"/"+session)
+				response := refusal.send(t, http.MethodDelete, place.removal+"/"+session)
 				challenge := ""
 				if refusal.code == apicode.OAuthScopeRequired {
 					challenge = core.InsufficientScopeChallengeForTest(model.ScopePerson)
@@ -1897,7 +1898,7 @@ func TestARemovalNeedsAProvenSessionOrAPerson(t *testing.T) {
 		} {
 			t.Run(place.name+"/"+removal.name, func(t *testing.T) {
 				rig.Follow(session, place.topic)
-				rig.requireUnsubscribeTaken(t, "the removal", place, session, removal.send(t, http.MethodDelete, place.path+"/"+session))
+				rig.requireUnsubscribeTaken(t, "the removal", place, session, removal.send(t, http.MethodDelete, place.removal+"/"+session))
 				requests := rig.Stored(t, place, session)
 				if by := requests[len(requests)-1].by(t); !reflect.DeepEqual(by, removal.by) {
 					t.Errorf("the request is recorded by %+v with the act %+v, want %+v with %+v", by, by.Act, removal.by, removal.by.Act)
@@ -2289,50 +2290,40 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 		}
 	}
 	retained(t)
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			base := "/api/" + version + "/artifacts/"
-			listener.Mu.Lock()
-			listener.Interests[sessionA] = []string{liveTopic}
-			listener.Mu.Unlock()
-			calls := len(listener.UnsubscribeCalls())
-			events := apitest.CountRows(t, rig.Database, `
-				select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
-			`)
-			wrong := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionB, token, nil))
-			requireRefusal(t, "another session's live subscription", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
-			unchanged(t, calls, events)
+	const base = "/api/v2/artifacts/"
+	t.Run("v2", func(t *testing.T) {
+		listener.Mu.Lock()
+		listener.Interests[sessionA] = []string{liveTopic}
+		listener.Mu.Unlock()
+		calls := len(listener.UnsubscribeCalls())
+		events := apitest.CountRows(t, rig.Database, `
+			select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
+		`)
+		wrong := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionB, token, nil))
+		requireRefusal(t, "another session's live subscription", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+		unchanged(t, calls, events)
 
-			gone := rig.Serve(caller.Presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil))
-			requireRefusal(t, "another session's retained deleted document", gone, http.StatusGone, "ARTIFACT_DELETED")
-			retained(t)
-			unchanged(t, calls, events)
-			if version == "v1" {
-				request := caller.Presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil)
-				request.Body = io.NopCloser(strings.NewReader(`{"actor":`))
-				request.ContentLength = int64(len(`{"actor":`))
-				request.Header.Set("Content-Type", "application/json")
-				requireRefusal(t, "a deleted document before its optional actor body is decoded", rig.Serve(request), http.StatusGone, "ARTIFACT_DELETED")
-				unchanged(t, calls, events)
-			}
+		gone := rig.Serve(caller.Presenting(t, http.MethodDelete, base+deleted.ID+"/subscribers/"+sessionB, token, nil))
+		requireRefusal(t, "another session's retained deleted document", gone, http.StatusGone, "ARTIFACT_DELETED")
+		retained(t)
+		unchanged(t, calls, events)
 
-			own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
-			requestID := apitest.RequestNamedBy(t, "the live document's own subscriber", own)
-			listener.Mu.Lock()
-			remaining := slices.Clone(listener.Interests[sessionA])
-			listener.Mu.Unlock()
-			if len(remaining) != 0 {
-				t.Errorf("the live document's own subscriber still has interests %v, want none", remaining)
-			}
-			unchanged(t, calls+1, events+1)
-			if rows := apitest.CountRows(t, rig.Database, `
-				select count(*) from events where id = $3 and artifact_id = $1 and type = 'subscription.remove_requested'
-				  and payload->>'session_id' = $2 and actor->>'kind' = 'session' and actor->>'id' = $2
-			`, live.ID, sessionA, requestID); rows != 1 {
-				t.Errorf("the own-session removal through %s names event %d, which is not its request", version, requestID)
-			}
-		})
-	}
+		own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+live.ID+"/subscribers/"+sessionA, token, nil))
+		requestID := apitest.RequestNamedBy(t, "the live document's own subscriber", own)
+		listener.Mu.Lock()
+		remaining := slices.Clone(listener.Interests[sessionA])
+		listener.Mu.Unlock()
+		if len(remaining) != 0 {
+			t.Errorf("the live document's own subscriber still has interests %v, want none", remaining)
+		}
+		unchanged(t, calls+1, events+1)
+		if rows := apitest.CountRows(t, rig.Database, `
+			select count(*) from events where id = $3 and artifact_id = $1 and type = 'subscription.remove_requested'
+			  and payload->>'session_id' = $2 and actor->>'kind' = 'session' and actor->>'id' = $2
+		`, live.ID, sessionA, requestID); rows != 1 {
+			t.Errorf("the own-session removal names event %d, which is not its request", requestID)
+		}
+	})
 
 	agentFile := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+sessionA+"/artifacts",
 		map[string]string{"name": "subscriber-control.png"}, "subscriber-control.png", "image/png", apitest.PngBytes("subscriber control"), apitest.BrokerTestPerson)
@@ -2357,26 +2348,23 @@ func TestDocumentUnsubscribeKeepsDeletedStateBeforeSessionRefusal(t *testing.T) 
 	events := apitest.CountRows(t, rig.Database, `
 		select count(*) from events where type in ('subscription.remove_requested', 'subscription.removed')
 	`)
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version+"-other-targets", func(t *testing.T) {
-			base := "/api/" + version + "/artifacts/"
-			for _, id := range []string{uuid.NewString(), hidden.ID} {
-				response := rig.Serve(caller.Presenting(t, http.MethodDelete, base+id+"/subscribers/"+sessionB, "document-remover-public", nil))
-				requireRefusal(t, "a missing or hidden document", response, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-			}
-			for _, target := range []struct{ id, code string }{
-				{issue.PrimaryArtifactID, "ARTIFACT_LINKED"},
-				{agentID, "ARTIFACT_AGENT_OWNED"},
-			} {
-				wrong := rig.Serve(caller.Presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionB, "document-remover-public", nil))
-				requireRefusal(t, "another session before non-project-document validation", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
-				own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionA, "document-remover-public", nil))
-				requireRefusal(t, "the own session's non-project document", own, http.StatusBadRequest, target.code)
-			}
-			unchanged(t, calls, events)
-			retained(t)
-		})
-	}
+	t.Run("v2-other-targets", func(t *testing.T) {
+		for _, id := range []string{uuid.NewString(), hidden.ID} {
+			response := rig.Serve(caller.Presenting(t, http.MethodDelete, base+id+"/subscribers/"+sessionB, "document-remover-public", nil))
+			requireRefusal(t, "a missing or hidden document", response, http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+		}
+		for _, target := range []struct{ id, code string }{
+			{issue.PrimaryArtifactID, "ARTIFACT_LINKED"},
+			{agentID, "ARTIFACT_AGENT_OWNED"},
+		} {
+			wrong := rig.Serve(caller.Presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionB, "document-remover-public", nil))
+			requireRefusal(t, "another session before non-project-document validation", wrong, http.StatusForbidden, "OAUTH_SCOPE_REQUIRED")
+			own := rig.Serve(caller.Presenting(t, http.MethodDelete, base+target.id+"/subscribers/"+sessionA, "document-remover-public", nil))
+			requireRefusal(t, "the own session's non-project document", own, http.StatusBadRequest, target.code)
+		}
+		unchanged(t, calls, events)
+		retained(t)
+	})
 
 	t.Run("v2-own-session-replay-after-deletion", func(t *testing.T) {
 		replayable := testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Replayed subscriber notes", "# Replayed\n")

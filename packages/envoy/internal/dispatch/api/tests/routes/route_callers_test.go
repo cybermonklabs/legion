@@ -357,6 +357,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		Credential: &model.Credential{Session: "s-controller", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"ACME"}, Scopes: []string{model.ScopeIssueCreate}}}})
 	const (
 		hiddenAsk             = "0f16f503-1cb8-4776-85ac-d20c96c54c95"
+		followedDocument      = "00000000-0000-0000-0000-000000000001"
 		controllerClear       = `{"session":null}`
 		controllerPublication = `{"session":"s-new","revision":2}`
 		listedRosterReader    = "roster-reader"
@@ -698,9 +699,19 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 		AccessAccounts:         []core.ServiceSubject{{Subject: listedAccessAccount}},
 		SessionMoveConsumers:   []core.ServiceSubject{{Subject: listedSessionMoveConsumer}},
 		ExclusionRosterReaders: map[string]string{"ACME": listedRosterReader}, Admins: []string{"alice@example.com"}}})
+	documents := storetest.Open(t)
+	apitest.SeedExec(t, documents, "the document whose subscribers a session removes", `
+		with project as (insert into projects (key, name, default_assignee) values ('ACME', 'Acme', 'alice') returning key)
+		insert into artifacts (id, project_key, slug, name, kind, created_by)
+		select '`+followedDocument+`', key, 'notes-md', 'notes.md', 'doc', '{"kind":"user","id":"alice"}' from project`)
+	holder := api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: documents}})
 	var gated []gatedRoute
 	for _, rule := range rules {
-		gated = append(gated, gatedRoute{readers, rule.route, rule.cases})
+		served := readers
+		if rule.route == "DELETE /api/v2/artifacts/{id}/subscribers/{session_id}" {
+			served = holder
+		}
+		gated = append(gated, gatedRoute{served, rule.route, rule.cases})
 	}
 	gated = append(gated, gatedRoute{api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{Store: storetest.Open(t)}}), "PUT /api/v2/projects/{key}/controller", []callerCase{
 		{why: "a personal token that holds person, naming the session it writes as", caller: personToken, path: map[string]string{"key": "ACME"},
@@ -795,8 +806,7 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 						request = request.WithContext(core.WithHeldViewerForTest(request.Context(), *c.viewer))
 					}
 					if route.Caller.Kind == core.CallerSubscriptionRemoverForTest && core.PatternNames(route.Pattern, "id") {
-						request.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
-						request = request.WithContext(context.WithValue(request.Context(), core.SeenDocumentKeyForTest{}, model.Artifact{ID: request.PathValue("id")}))
+						request.SetPathValue("id", followedDocument)
 					}
 					return request
 				}

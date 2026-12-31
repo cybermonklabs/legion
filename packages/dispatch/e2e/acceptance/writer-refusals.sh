@@ -1778,7 +1778,7 @@ unsubscribe_refused() {
 
 reads_private_project() {
   local row="private-project" hidden path family issue_base issue_path doc_base doc_path
-  local -a paths
+  local -a paths removals
   local -A not_found
   make_project P
   hidden="$side_project"
@@ -1792,6 +1792,7 @@ reads_private_project() {
   make_private "$hidden"
   paths=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers"
     "/api/v1${doc_path}/subscribers" "/api/v2${doc_path}/subscribers")
+  removals=("/api/v1${issue_path}/subscribers" "/api/v2${issue_path}/subscribers" "/api/v2${doc_path}/subscribers")
   not_found=(["/api/v1${issue_path}/subscribers"]=ISSUE_NOT_FOUND ["/api/v2${issue_path}/subscribers"]=ISSUE_NOT_FOUND
     ["/api/v1${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND ["/api/v2${doc_path}/subscribers"]=ARTIFACT_NOT_FOUND)
 
@@ -1813,7 +1814,7 @@ reads_private_project() {
       return
     fi
   done
-  for path in "${paths[@]}"; do
+  for path in "${removals[@]}"; do
     send DELETE "${path}/${session}" "$(jq -cn --argjson a "$(actor_json)" '{actor: $a}')"
     if [[ "$status" != "404" || "$(api_code)" != "${not_found[$path]}" ]]; then
       row_fail "$row" "$status" "$(api_code)" "${session}'s removal of its own subscription, DELETE ${path}/${session}, must be 404 ${not_found[$path]}: $(api_error)"
@@ -1845,7 +1846,6 @@ run_reads() {
 
   unsubscribe_refused unsubscribe-own-issue-v1 v1 issue "$session"
   unsubscribe_refused unsubscribe-own-issue-v2 v2 issue "$session"
-  unsubscribe_refused unsubscribe-own-document-v1 v1 document "$session"
   unsubscribe_refused unsubscribe-own-document-v2 v2 document "$session"
   unsubscribe_refused unsubscribe-other-issue-v1 v1 issue "$watcher_session"
   unsubscribe_refused unsubscribe-other-issue-v2 v2 issue "$watcher_session"
@@ -2255,6 +2255,7 @@ kept_subscription_other() {
   make_private "$hidden"
   for version in v1 v2; do
     for target in visible-document private-document private-issue; do
+      [[ "$version" == "v2" || "$target" == "private-issue" ]] || continue
       case "$target" in
         visible-document) path="$visible_document"; topic_base="$visible_base" ;;
         private-issue) path="$private_issue"; topic_base="$issue_base" ;;

@@ -115,4 +115,7 @@ func TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincip
 			repeat.Code, apitest.Replayed(repeat), repeat.Body.String(), first.Body.String())
 	}
 	signedIn("alice's repeat under her key", recordedSignIn{person: "alice"})
+
+	account("bob's unkeyed disconnect", apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, "bob"), github.GithubAccountUnlinkedForTest, "2")
+	signedIn("bob's unkeyed disconnect", recordedSignIn{person: "bob"})
 }

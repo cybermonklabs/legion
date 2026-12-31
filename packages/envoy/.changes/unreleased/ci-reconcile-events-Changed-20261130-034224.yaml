@@ -48,7 +48,7 @@ body: |-
   `heads_too_large`, `defaults_skipped`, `repositories_without_app`, `pace`, `cycle_complete` and
   the GraphQL and cursor fields, and adds `heads_unread`, `heads_recorded`, `heads_failed`,
   `heads_waiting`, `heads_held`, `heads_given_up`, `read_requests_read` and
-  `read_request_requests`; `GET /api/v1/ci-reconcile/passes` drops the GraphQL, 304, REST-head and
+  `read_request_requests`; the list of the reconcile passes drops the GraphQL, 304, REST-head and
   cursor fields, and its `heads_known` now counts the unread heads a pass took up rather than the
   open heads a listing knew. One migration adds the column null, so the first passes take up every
   open head once and read each from GitHub, since no record written before this release carries

@@ -12,7 +12,6 @@ go_library(
         "bridge_shared_testhooks.go",
         "check_states.go",
         "check_states_ci.go",
-        "ci_reconcile_passes.go",
         "ci_reconcile_passes_read.go",
         "ci_verification.go",
         "covered_repositories.go",

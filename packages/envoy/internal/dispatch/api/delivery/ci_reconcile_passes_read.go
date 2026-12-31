@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,27 +26,20 @@ func ciPassesWithin(ctx context.Context, pool *store.Pool, liveWindow time.Durat
 	if err != nil {
 		return nil, err
 	}
-	return readCIPasses(ctx, pool, func(rows pgx.Rows) (core.PassRecord, error) {
-		var newest bool
-		pass, live, err := core.ScanCIPass(rows, &newest)
-		pass.State = core.CiPassStateOf(pass, live && held && newest)
-		return pass, err
-	}, ciPassesWithinStatement, liveWindow.Seconds(), from, to, core.CiPassWindow.Seconds())
-}
-
-func readCIPasses(ctx context.Context, pool *store.Pool, scan func(pgx.Rows) (core.PassRecord, error), statement string, arguments ...any) ([]core.PassRecord, error) {
 	passes := []core.PassRecord{}
-	err := store.AsOwnerIn(ctx, pool, store.OwnerReadsCIReconcilePasses, func(q store.Queryer) error {
-		rows, err := q.Query(ctx, statement, arguments...)
+	err = store.AsOwnerIn(ctx, pool, store.OwnerReadsCIReconcilePasses, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, ciPassesWithinStatement, liveWindow.Seconds(), from, to, core.CiPassWindow.Seconds())
 		if err != nil {
 			return fmt.Errorf("read the CI reconcile passes: %w", err)
 		}
 		defer rows.Close()
 		for rows.Next() {
-			pass, err := scan(rows)
+			var newest bool
+			pass, live, err := core.ScanCIPass(rows, &newest)
 			if err != nil {
 				return err
 			}
+			pass.State = core.CiPassStateOf(pass, live && held && newest)
 			passes = append(passes, pass)
 		}
 		if err := rows.Err(); err != nil {
