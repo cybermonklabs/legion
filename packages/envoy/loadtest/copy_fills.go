@@ -294,7 +294,7 @@ func invalidateCopySearchFill(ctx context.Context, progress copyProgress, out st
 			where copy_id=$1 and step=$2 and table_name='' and replica=0`, progress.copyID, copyStepSearchFill); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(withoutRowText(refusal).Error())
+		raw, err := json.Marshal(refusal.Error())
 		if err != nil {
 			return err
 		}
