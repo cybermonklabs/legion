@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# gazelle:build_tags memory
+# gazelle:build_tags memory,testhooks
 # gazelle:exclude heap_bound_test.go
 
 go_library(
@@ -14,6 +14,7 @@ go_library(
         "loop.go",
         "pending_jobs.go",
         "read_requests.go",
+        "read_watch.go",
         "reader.go",
         "render.go",
         "suites_whole.go",
@@ -68,6 +69,7 @@ go_test(
         "open_listener_test.go",
         "pending_jobs_test.go",
         "read_requests_test.go",
+        "read_watch_test.go",
         "reader_test.go",
         "record_apps_test.go",
         "record_bound_test.go",

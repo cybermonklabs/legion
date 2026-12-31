@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	readKeyPrefix = "read"
+	readKeyPrefix   = "read"
+	readRequestKeys = readKeyPrefix + ".*.*.*.*"
 
 	readAskMax   = 6 * time.Hour
 	readAskRetry = time.Minute
