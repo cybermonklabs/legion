@@ -9,7 +9,7 @@
  		return false, err
  	case newest != nil && newest.To.Known():
 -		return true, s.setPath(ctx, tx, r.Session, newest.To, newest.Link, now)
-+		return true, s.setPath(ctx, tx, r.Session, newest.To, newLink(), now)
++		return true, s.setPath(ctx, tx, r.Session, newest.To, logindb.NewID(), now)
  	case made != nil:
  		return true, s.setPath(ctx, tx, r.Session, made.To, made.Link, now)
  	case r.From == FromNone:

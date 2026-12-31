@@ -10,15 +10,59 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Merge through a pull request.
   `ci` is the required check for `main`.
 
-- On a pull request, the `ci` job builds the affected targets and runs their tests in Bazel's `small` size category.
+- On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
+  The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
+  It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
+  A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
+  For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
+  A change that removes or renames either of those two tests fails the check, as a demotion does, unless the comparison base's `DEMOTION_EXCEPTIONS` lists that label.
+  A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
+  The required job runs `//packages/envoy:edited_migrations` and `//packages/envoy:squawk_migrations` once each on every pull request, even when the changed packages already select them.
+  When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs the docs site's checks, `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test`, on every pull request that is not a draft, because they read sources from most of the repository.
+  GitHub gives no repository secret to a pull request from a fork or from Dependabot, so the workflow does not list them there; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them.
+  The build service's cache holds their inputs; without it, building those inputs on the runner would add about nine minutes to each run, so the job leaves the docs site build to the docs workflow on `main`.
+  `//docs/site:build` carries `no-remote`: it runs on the runner, reads its inputs from the cache and stores no result there.
+  A changed changelog entry, `.changes/unreleased/<entry>.yaml`, selects `//:changelog_fragments_test` and not its package if the comparison base's `.github/changelog-packages` names the package and the entry is a regular file before and after the change, where it exists.
+  Each other changed path still selects its own package.
+  A mapped package need not exist yet.
+  Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
+  Remove a label from `KNOWN_FAILURES` with its repair.
+
+- For some large selections, `prepare-packages` divides that work among `package-part` jobs.
+  The required `ci` job checks their results against its own selection of the same merge.
+  The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
+  To repeat a split run, rerun all jobs.
+  Results from an earlier attempt cannot complete a later one.
+  A rerun of all jobs tests the head merged into the target branch's current tip, unless that merge conflicts or changes `.github/workflows/ci.yaml`, whose first-attempt copy a rerun runs; `prepare-packages` names the merge it tests, and after a `ci.yaml` change it says to push a new head.
+
+- A push to a pull request cancels the first attempt of `ci` on the head it replaced, also when the new head conflicts with the base and GitHub starts no run for it.
+  A reopen or a ready for review of the same head starts a new first attempt and cancels the older one.
+  A push leaves the first attempt of `Full CI` running, and a later first attempt replaces it only if the larger tests start.
+  A rerun and a merge bot staging run are never cancelled this way.
+  GitHub does not promise to deliver two pushes in order.
+  If a push's cancel arrives after a later push has restored the head it replaced, it cancels that head's new `ci` run, and the head shows only a cancelled `ci`: rerun all jobs.
+  If it arrives before the old run starts, or GitHub sends no push event for it, the old run goes on to its end.
+
+- A draft that is marked ready runs `ci` on the merge that GitHub stored at its last push or reopening, which can stand on an older `main`.
+  If that `main` does not build and no push is due, close the draft and reopen it, read the first parent of `refs/pull/<n>/merge`, and mark it ready once that parent is the `main` you need.
+
+- The separate `Full CI` workflow runs the changed packages' larger tests without the omissions of the required `ci` job.
+  It does not block merging.
+  It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
+  After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
+  It also runs the affected shards of the daemon test, at most 14 shards to a job.
   Explicit timeouts already in the budget ledger still apply.
   GitHub checks the merge of the pull request and its base, and Bazel compares it with that merge commit's first parent.
   The job takes its helper scripts from that parent too, once it has found the parent in the target branch's history.
   The base that GitHub stores for the pull request can be days older, so the job does not take its helpers from there.
   The job fails if that first parent lacks a helper that the job lists, so merge a new helper before the pull request that lists it.
-  The job checks out the merge in `source/`, so it refuses a pull request whose merge tracks a top-level `source`.
+  Some files come from the merge instead: the selection step runs its script, `.github/scripts/ci-steps/select-affected-targets.sh`, and `.github/scripts/ci-larger-parts.py` from `.worktrees/source`, as the build step runs `ci-package-results.py`, so a pull request tests its own copy.
+  A step script in `.github/scripts/ci-steps` stands in for a `run:` block of `ci.yaml` and `main-cache.yaml`, so a change to one selects every target, as a change to those workflows does.
+  The job checks out the merge in `.worktrees/source` so the base's Bazel query ignores the second checkout.
+  It refuses the run if the base or the merge tracks `.worktrees`.
   GitHub reports merge conflicts and does not start this job until they are resolved.
-  Bazel-diff selects the affected targets.
+
+- Bazel-diff selects the affected targets for `Main cache` and the merge bot.
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The full suite checks these cases after each merge.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
@@ -26,12 +70,26 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The merge bot tests a group by pushing it to `automation/merge-bot/<staging>/<n>`; `ci` runs on that push and compares the group with the `main` commit the group is built on.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
-  `.github/scripts/main-cache-parts.py` divides the selection by directory, and one `main-cache` job builds and tests each part.
+  `.github/scripts/main-cache-parts.py` divides the selection by directory.
+  Dispatch telemetry, the listener, the listener's controls (`control_*`) and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
+  Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
+  The Dispatch API and store packages share a job apart from the other Dispatch packages.
+  The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
+  The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
+  The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
+  The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
+  One `main-cache` job builds and tests each nonempty part.
   The run succeeds, and so becomes the next comparison base, only when every part does.
-  The `ci` job starts without a restored Bazel repository cache and uses the remote action cache when configured.
+  The GitHub `ci` job builds and tests locally on its runner without restoring a Bazel repository cache.
   The build service runs the full suite.
   Releases do not wait for these GitHub checks.
-  Run a test yourself with `bazel test --config=ci <label>`.
+  Run a named Go test yourself with [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md).
+  Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
+
+- `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
+  A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
+  To get it for a later head, add the `full-ci` label; the run removes the label, so the next add starts another run, and if the label stays (the run's log warns), remove it and add it again.
+  A run starts no tests when an earlier `Full CI` run of the same merge commit of the head and base is still running or has a result, and its log names that run.
 
 - Every tracked path has a `quality-class` in `.gitattributes`.
   Lint and format checks use Bazel test targets.
@@ -50,6 +108,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Without a command-line pin, `--config=ci` uses `.bazelrc` and other commands use Bazel defaults.
   Test deadlines must fit those limits.
   If committed checker files change, the comparison base's checker runs on both committed trees concurrently.
+  For comparisons from `2121ea967` that include `face9e6d2`, both replays use the latter commit's verified `bazel/slow_tests.py` for moved shards.
+  That rule charges each extra shard to a removed or shortened test.
+  Neither replay reads the candidate's checker.
   Before the candidate's checker starts, the comparison saves new findings from the base checker.
   A new finding from either checker fails the check.
   Run `LEGION_BASE_SHA=<commit> bash bazel/check-inventory.sh` to compare with that commit and check changes to the checker.
@@ -61,11 +122,34 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
   `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
   Then `go test ./internal/api -update`, run in `packages/daemon`, writes the entry's fixture, `packages/contracts/fixtures/daemon-api/contracts/<id>_<slug>.json`.
+  Run this one command in your checkout, because [the daemon Go build Job](scripts/e2e/docs/daemon-go-job.md) cannot pass `-update` to the test and writes no file into your checkout.
+  Run the tests of `./internal/api` with the Job.
   A build's contract number is 275 plus its count of entries, and an entry's number is 275 plus its place in the order in which `main` merged the entries, an order the release and worker-image builds write into `legion`.
   `legion version --contracts` prints each entry's number in the build it runs from.
   So a pull request, a document or a changelog fragment names a new entry by its id, and the contract check refuses a numbered entry added to `internal/api/version.go`.
   A merged entry and its fixture are never renamed or deleted, and a change of what an entry means, a revert among them, is a new entry.
   An entry that changes a key another entry added must follow that entry: its branch stacks on the other's branch, and where its id is the earlier of the two, the script is run again for a new id.
+
+- Release Packages checks daemon archives, worker images, and distribution images before publication, including commit-tagged test images from manual runs.
+  The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
+  A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
+  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  It reports the migration and affected object, earlier query, or unsupported statement.
+  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
+  It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
+  It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.
+  For a new non-unique B-tree index on an existing table, replay checks the previous catalog for a byte bound on each key and included column.
+  It refuses an index whose combined width can exceed PostgreSQL's B-tree limit or whose column widths the previous catalog cannot bound.
+  For tables the previous daemon already has, plain hash indexes may pass because their stored keys have fixed width.
+  Replay refuses other non-B-tree access methods on those tables.
+  Whenever there are new migrations, the check runs the previous daemon's store and record tests on its original PostgreSQL schema and again on that schema after applying the candidate migrations.
+  It refuses new or changed test failures and missing test results.
+  It reports identical failures on both schemas as uncovered cases.
+  Tests that use the migrated template can exercise SQL assembled at runtime or stored outside Go source.
+  The check reports how many passing tests used that template.
+  For a local comparison, run `CGO_ENABLED=1 go run ./packages/daemon/cmd/migration-rollback-check <previous-image-commit> <candidate-commit>` from the repository root.
+  Set `LEGION_TEST_PG_DSN` to an isolated PostgreSQL server and add `--replay` before the commit arguments to run the database tests and check index compatibility locally.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

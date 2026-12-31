@@ -194,6 +194,7 @@
     "/children/*/plan_needs",
     "/components/ids",
     "/components/unknown",
+    "/conversation_nodes",
     "/design_gates",
     "/holder_state",
     "/last_seen",

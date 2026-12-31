@@ -68,7 +68,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 	if again, err := Render(doc); err != nil || again != markdown {
 		t.Fatalf("second Render = %q, %v, want %q", again, err, markdown)
 	}
-	if reading, refused, err := storedMisread(doc, markdown); reading.misread().reason != "" || refused != nil || err != nil {
+	if reading, refused, err := storedMisread(doc, markdown, nil); reading.misread().reason != "" || refused != nil || err != nil {
 		t.Fatalf("%q reads back otherwise: %q, %v, %v", markdown, reading.misread().reason, refused, err)
 	}
 	for _, edit := range []struct {
@@ -100,7 +100,7 @@ func TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes(t *testing.
 				t.Errorf("%s: block %d and those before it changed bytes: %q", edit.name, index, spliced)
 			}
 		}
-		if reading, refused, err := storedMisread(next, spliced); reading.misread().reason != "" || refused != nil || err != nil {
+		if reading, refused, err := storedMisread(next, spliced, nil); reading.misread().reason != "" || refused != nil || err != nil {
 			t.Errorf("%s: %q reads back otherwise: %q, %v, %v", edit.name, spliced, reading.misread().reason, refused, err)
 		}
 	}
@@ -124,7 +124,7 @@ func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.
 	if limit := 6 * len(rendered); read > limit {
 		t.Errorf("rendering %d bytes read back %d bytes, want at most %d", len(rendered), read, limit)
 	}
-	if reading, refused, err := storedMisread(doc, rendered); reading.misread().reason != "" || refused != nil || err != nil {
+	if reading, refused, err := storedMisread(doc, rendered, nil); reading.misread().reason != "" || refused != nil || err != nil {
 		t.Errorf("the rendering reads back otherwise: %q, %v, %v", reading.misread().reason, refused, err)
 	}
 }

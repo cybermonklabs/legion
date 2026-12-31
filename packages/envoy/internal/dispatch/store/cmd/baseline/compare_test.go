@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -246,10 +248,101 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		over := copyDatabase(t, server, c0)
 		ran := execInTransaction(ctx, over.URL(), text)
 		findings := upgrade(t, over, ran, fresh1, fresh2, text, head)
-		if !hasFinding(findings, "migration", "42P07", "a_t") {
+		if !hasFinding(findings, "migration", pgerrcode.DuplicateTable, "a_t") {
 			t.Errorf("the upgrade half does not fail on the existing table a_t; findings:%s", findingsOf(findings))
 		}
 	})
+}
+
+const graphFacts = "create table graph_tuples (seq bigserial primary key, from_kind text not null, from_id text not null, kind text not null, " +
+	"to_kind text not null, to_id text not null, source_event bigint not null default 0, at timestamptz not null default '2026-01-01');\n" +
+	"insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id) values "
+
+func TestTheProofComparesASchemaFactByItsPlaceInItsHistory(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	const (
+		role     = "('attribute', 'plan_task/role', 'since', 'value', '24')"
+		roleNext = "('attribute', 'plan_task/role', 'since', 'value', '25')"
+		task     = "('supertag', 'plan_task', 'since', 'value', '24')"
+		early    = "('block', 'early', 'part_of', 'lens', 'one-lens')"
+		late     = "('block', 'late', 'part_of', 'lens', 'one-lens')"
+	)
+	for _, row := range []struct {
+		name            string
+		fresh, upgraded []string
+		renumber        string
+		words           []string
+	}{
+		{"two subjects' facts in another order", []string{role, task, roleNext}, []string{task, role, roleNext}, "", nil},
+		{"two facts of one subject and predicate in another order", []string{role, roleNext}, []string{roleNext, role}, "", []string{"to_id", "plan_task/role", "since"}},
+		{"a missing fact", []string{role, roleNext, task}, []string{role, task}, "", []string{"plan_task/role", "in the fresh database and not in C"}},
+		{"an extra fact", []string{role, task}, []string{role, task, roleNext}, "", []string{"plan_task/role", "in C and not in the fresh database"}},
+		{"a fact numbered above the sequence", []string{role, task}, []string{role, task}, "update graph_tuples set seq = 9 where from_id = 'plan_task'", []string{`number ["9"]`, "plan_task", "in C and not in the fresh database"}},
+		{"two findings of a lens in another order", []string{early, late}, []string{late, early}, "", []string{"from_id", "early", "late"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fresh, upgraded := testDatabase(t, server), testDatabase(t, server)
+			execOn(t, fresh.URL(), graphFacts+strings.Join(row.fresh, ", "))
+			execOn(t, upgraded.URL(), graphFacts+strings.Join(row.upgraded, ", ")+";\n"+row.renumber)
+			findings, err := compareRows(ctx, "the fresh database", fresh.URL(), "C", upgraded.URL(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.words == nil && len(findings) > 0 {
+				t.Errorf("the rows differ:%s", findingsOf(findings))
+			}
+			if row.words != nil && !hasFinding(findings, "rows", row.words...) {
+				t.Errorf("no finding names %q; findings:%s", row.words, findingsOf(findings))
+			}
+		})
+	}
+}
+
+func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	const (
+		versions = "create table schema_migrations (version bigint primary key, applied_at timestamptz not null);\ninsert into schema_migrations values (1, now());\n"
+		stamped  = "('attribute', 'stamped', 'since', 'value', '24')"
+		dated    = "('attribute', 'dated', 'since', 'value', '24')"
+		stamp    = ";\nupdate graph_tuples set at = now() where from_id = 'stamped'"
+	)
+	first, second, c := testDatabase(t, server), testDatabase(t, server), testDatabase(t, server)
+	for _, fresh := range []testdb.Scratch{first, second} {
+		execOn(t, fresh.URL(), versions+graphFacts+stamped+", "+dated+stamp)
+	}
+	execOn(t, c.URL(), versions+graphFacts+dated+", "+stamped+stamp)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), readPlacedTables)
+	if err != nil || problem != "" {
+		t.Fatalf("read the varying cells of the fresh databases: %v %s", err, problem)
+	}
+	at := column{Schema: "public", Table: "graph_tuples", Column: "at"}
+	if len(varying) != 1 || len(varying[at]) != 1 {
+		t.Fatalf("the fresh databases vary at %v; want one cell of %s", varying, at)
+	}
+	check := func() []finding {
+		t.Helper()
+		findings, err := checkKind(ctx, c.URL(), "C", at, varyingKind{&transactionTime, []int{1}}, varying[at])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return findings
+	}
+	if findings := check(); len(findings) > 0 {
+		t.Errorf("the stamped fact fails its assertion where another number holds it:%s", findingsOf(findings))
+	}
+	execOn(t, c.URL(), "update graph_tuples set at = '2026-01-01' where from_id = 'stamped'")
+	if findings := check(); !hasFinding(findings, "assertion", "graph_tuples.at in C") {
+		t.Errorf("a stamped fact at a fixed time passes its assertion; findings:%s", findingsOf(findings))
+	}
+	execOn(t, c.URL(), "delete from graph_tuples where from_id = 'stamped'")
+	if findings := check(); !hasFinding(findings, "assertion", "C holds no row", "stamped") {
+		t.Errorf("no finding names the stamped fact that C lacks; findings:%s", findingsOf(findings))
+	}
 }
 
 func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
@@ -297,12 +390,12 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			}
 		}
 		want := []string{"coverage: ok", "migration: ok", "varying: ok", "kind: ok", "assertion: no answer",
-			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "versions: not run"}
+			"rows: not run", "schema: not run", "extensions: not run", "indexes: not run", "sequences: not run", "settings: not run", "version rights: not run", "versions: not run"}
 		if !slices.Equal(got, want) {
 			t.Errorf("report prints %q; want %q", got, want)
 		}
 
-		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL())
+		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), readPlacedTables)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +408,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			{"checkKinds", func() ([]finding, error) { return checkKinds(ctx, [][2]string{{"B", b.URL()}}, varying, kinds) }},
 			{"compareRows", func() ([]finding, error) { return compareRows(ctx, "A1", a1.URL(), "B", b.URL(), varying) }},
 			{"compareSchemas", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1.URL(), "B", b.URL()) }},
-			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
+			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
 			{"compareIndexUse", func() ([]finding, error) { return compareIndexUse(ctx, "B", b.URL(), "A1", a1.URL()) }},
 			{"compareHistoryVersions", func() ([]finding, error) { return compareHistoryVersions(ctx, log, a1.URL(), b.URL(), baseline) }},
 			{"compareUpgradeVersions", func() ([]finding, error) { return compareUpgradeVersions(ctx, log, b.URL(), a1Rows, head) }},

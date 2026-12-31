@@ -53,11 +53,7 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 	maxPayload := c.payloadLimit()
 	header, dropped, err := fitHeader(int64(len(msg.Data)), msg.Header, item, maxPayload)
 	if err != nil || dropped {
-		role, _, kept := ParseKeptRoleSubject(msg.Subject)
-		if attempt := laterAttempt(msg.Header.Get(KeptAttemptHeader)); kept && attempt > 1 &&
-			KeptCopyAttempt(StoredMessage{MsgID: msg.Header.Get(nats.MsgIdHdr)}, item.DedupeKey, role) == attempt {
-			without := maps.Clone(msg.Header)
-			without.Del(KeptAttemptHeader)
+		if without, named := withoutNamedAttempt(msg, item.DedupeKey); named {
 			header, dropped, err = fitHeader(int64(len(msg.Data)), without, item, maxPayload)
 		}
 	}
@@ -71,12 +67,27 @@ func (c *Client) fitForward(msg *nats.Msg, item contracts.Envelope, originDroppe
 	return nil
 }
 
+func withoutNamedAttempt(msg *nats.Msg, dedupeKey string) (header nats.Header, named bool) {
+	role, _, kept := ParseKeptRoleSubject(msg.Subject)
+	attempt := laterAttempt(msg.Header.Get(KeptAttemptHeader))
+	if !kept || attempt == 0 || KeptCopyAttempt(StoredMessage{MsgID: msg.Header.Get(nats.MsgIdHdr)}, dedupeKey, role) != attempt {
+		return nil, false
+	}
+	header = maps.Clone(msg.Header)
+	header.Del(KeptAttemptHeader)
+	return header, true
+}
+
 // OriginNamesMore reports whether a reader could withhold a copy or a relay frame of item for origin and
-// show it without: origin names a project or a repository that item's own topic and role do not, or it is on
-// the merge-state form, whose repository the edge rule reads from the payload. The readers are the
+// show it without: origin names a project or a repository that item's own topic and role do not, it is on
+// the merge-state form, whose repository the edge rule reads from the payload, or it is private, which
+// holds the copy to the rule of a private record whatever item names. The readers are the
 // private-project rule and the edge rule of cmd/listener, and an item's role counts only by its claim, and its
 // agent topic not at all, since the private-project rule reads no more than that in a copy on an agent subject.
 func OriginNamesMore(origin string, item contracts.Envelope) bool {
+	if strings.HasPrefix(origin, contracts.PrivatePrefix) {
+		return true
+	}
 	if form, ok := contracts.PerSessionFormOf(origin); ok && form.Kind == contracts.PerSessionFormMergeState {
 		return true
 	}

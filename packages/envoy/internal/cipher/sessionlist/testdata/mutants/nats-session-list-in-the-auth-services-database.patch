@@ -1,0 +1,16 @@
+# nats-session-list-in-the-auth-services-database: the lists stand in the auth service's own database also where the login's database has an address.
+# package: ./cmd/cipherd/
+# must fail: TestEveryUseOfTheLoginsTablesIsInTheDatabaseThatItsSettingNames
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -452,6 +452,10 @@
+ 	introspectionNow, err := introspectionClock(cfg)
+ 	fatal(err)
+ 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
++	_, err = st.Pool.Exec(ctx, `create table if not exists public.session_lists (session text primary key, id text not null, access text not null,
++		projects text[] not null, identity text not null, ends_at timestamptz not null)`)
++	fatal(err)
++	paths.lists.Pool, paths.lists.Schema = st.Pool, "public"
+ 	paths.log()
+ 	provider, err := oauth.New(oauth.Config{
+ 		DeviceLifetime:  machineLoginPendingTTL,

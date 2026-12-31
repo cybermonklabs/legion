@@ -5,15 +5,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: callerRule{Kind: callerPerson},
-		Sight: sightUntilPrivate,
-		Read:  readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory, RefuseReadOnly: true},
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Sight: core.SightUntilPrivateForAPI,
+		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
+			"A cursor that the session gave for a picture is answered with one piece of the picture's bytes in image, " +
+			"the cursor of its next piece, and an empty frames array. " +
 			"A successful probe returns an empty frames array. A valid reply is relayed unchanged, with the optional " +
 			"supported field absent unless the session supplied it. A probe that sends the request header " +
 			contracts.DispatchAgentHistoryProbeHeader + ": true is answered 200 with an empty frames array and supported:false " +
@@ -23,21 +26,22 @@ var _ = declareRow(func(s *server) routeRow {
 			"so a client reads both answers as no history support. " +
 			"Dispatch does not store or cache the page. A relay failure is 503 STREAM_UNAVAILABLE. " +
 			"Like the live socket, this route does not accept read-only credentials.",
-		Handler:  s.getAgentStreamHistory,
-		Resource: "history", Kind: kindSingleton,
+		Handler:  (&server{Server: s}).getAgentStreamHistory,
+		Resource: "history", Kind: core.KindSingletonForAPI,
 		Query: agentStreamHistoryQuery{},
-		Shape: routeShape{
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentStreamHistoryResponse{},
 			NoETag: "Each read relays a request to the live session, which a 304 would send as well, " +
 				"and Dispatch keeps nothing of the page it relays, so no cache may keep it either " +
 				"(private, no-store, getAgentStreamHistory).",
 		},
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal,
+			core.UndeclaredKeyRefusal,
 			{Condition: apicode.HistorySessionNotUUID, Code: apicode.SessionIDInput},
 			{Condition: apicode.HistoryCursorInvalid, Code: apicode.InvalidQuery},
 			{Condition: apicode.HistoryUnanswered, Code: apicode.AgentHistoryNoAnswer},
 			{Condition: apicode.HistoryUnavailable, Code: apicode.StreamUnavailable},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

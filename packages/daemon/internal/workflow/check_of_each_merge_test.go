@@ -147,8 +147,9 @@ func TestEachRowOfACheckActsOnTheCheckItNames(t *testing.T) {
 				child := rig.issue(waitRoot)
 				child.Tree, child.Parent = root.Key, &root.Key
 				seedIssue(t, rig.pool, child)
+				child = rig.issue(waitRoot)
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2})
+					return rig.engine.ReenterChild(ctx, tx, child, intake.DispatchIssue{Key: child.Key, Parent: root.Key, Status: "todo", Title: child.Title, Seq: 2, StatusChanged: true})
 				})
 			}, func(t *testing.T, rig *waitRig, first, second record.ProductionCheck) {
 				retired := superviseRowsOf(t, rig.pool, waitRoot, "retire_look")

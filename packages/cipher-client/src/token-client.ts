@@ -45,6 +45,8 @@ import {
   FORM_SCOPE,
   FORM_SESSION,
   GRANT_TYPE_TOKEN_EXCHANGE,
+  isPathPlace,
+  knownListParts,
   PATH_TRY_AGAIN,
   PLACEHOLDER_PREFIX,
   SCOPE_READ,
@@ -78,7 +80,9 @@ export interface BrokerToken {
     readonly verificationUri?: string;
   } | null;
   readonly path: string;
+  readonly pathPlace: number | null;
   readonly pathProblem: string;
+  readonly listDiffers: string;
   /** What this token may do. A renewed token brings its own, so take it, and whatever is computed
    *  from it, from one token. It is null where the answer named none, as an auth service of an earlier
    *  release does, or one outside the form: such a token serves everything but a role send through
@@ -99,7 +103,7 @@ export interface ProxyPlaceholder {
   readonly names: Readonly<Record<string, { readonly hosts: readonly string[] }>>;
 }
 export const RETRY_FIRST_WAIT_MS = 15_000;
-export const RETRY_MAX_WAIT_MS = 5 * 60_000;
+export const RETRY_MAX_WAIT_MS = 60_000;
 
 export const LIVE_RETRY_LEAST_MS = 1_000;
 
@@ -775,6 +779,12 @@ export class BrokerTokenClient {
         `the broker at ${endpoint} answered a ${name} that is no text`
       );
     };
+    const pathPlace = answered["envoy_path_place"] ?? null;
+    if (pathPlace !== null && !isPathPlace(pathPlace)) {
+      throw new BrokerTradeFailedError(
+        `the broker at ${endpoint} answered an envoy_path_place that is no count`
+      );
+    }
     const request = answered["approve_request"];
     const approveRequest =
       typeof request === "object" &&
@@ -803,7 +813,9 @@ export class BrokerTokenClient {
       scope: answered.scope ?? "",
       approveRequest,
       path: told("envoy_path"),
+      pathPlace,
       pathProblem: told("envoy_path_problem"),
+      listDiffers: knownListParts(told("envoy_list_differs")),
       authority: decodeSignInAuthority(raw.text) ?? null,
     };
   }

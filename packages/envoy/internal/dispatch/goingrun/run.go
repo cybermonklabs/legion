@@ -107,8 +107,16 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 		return Run{}, fmt.Errorf("lock the person's runs: %w", err)
 	}
 	var queued int
-	if err := tx.QueryRow(ctx, `select count(*) from going_runs where author_login = $1 and state = 'queued'`, run.Login).Scan(&queued); err != nil {
-		return Run{}, fmt.Errorf("count the person's queued runs: %w", err)
+	var followed bool
+	// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
+	// this also holds if two start transactions began in a different order than they locked.
+	if err := store.AsOwnerIn(ctx, tx, store.OwnerChecksGoingRunLimits, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select (select count(*) from going_runs where author_login = $1 and state = 'queued'),
+			  exists (select 1 from going_runs where author_login = $1 and continues = $2::uuid)
+		`, run.Login, run.Continues).Scan(&queued, &followed)
+	}); err != nil {
+		return Run{}, fmt.Errorf("check the limits on the person's runs: %w", err)
 	}
 	if queued >= queuedPerPerson {
 		return Run{}, ErrQueueFull
@@ -117,18 +125,13 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	conversation := run.ID
 	if run.Continues != nil {
 		var state string
-		var latest bool
-		// The first child is enough to disqualify its parent. Unlike a timestamp comparison,
-		// this also holds if two start transactions began in a different order than they locked.
-		err := tx.QueryRow(ctx, `
-			select coalesce(r.conversation_id, r.id)::text, r.state,
-			  not exists (select 1 from going_runs n where n.continues = r.id)
-			from going_runs r where `+visibleRun,
-			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state, &latest)
+		// Read with the person's own rights: a run that they no longer see is not found.
+		err := tx.QueryRow(ctx, `select coalesce(r.conversation_id, r.id)::text, r.state from going_runs r where `+visibleRun,
+			*run.Continues, run.Login, kept.Seconds()).Scan(&conversation, &state)
 		if err != nil {
 			return Run{}, err
 		}
-		if !latest {
+		if followed {
 			return Run{}, ErrNotLatest
 		}
 		if !Ended(state) {
@@ -160,10 +163,13 @@ func Create(ctx context.Context, tx pgx.Tx, run NewRun, grant Grant) (Run, error
 	if err := writeGoingRunInteraction(ctx, tx, written.ID, run.Login, project, written.Conversation, written.CreatedAt); err != nil {
 		return Run{}, err
 	}
-	if _, err := tx.Exec(ctx, `
-		insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
-		values ($1::uuid, $2, $3, $4, $5, $6::uuid)
-	`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token); err != nil {
+	if err := store.AsOwner(ctx, tx, store.OwnerRecordsGoingRunGrant, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			insert into going_run_grants (run_id, kind, login, generation, expires_at, token_id)
+			values ($1::uuid, $2, $3, $4, $5, $6::uuid)
+		`, written.ID, grant.Kind, grant.Login, grant.Generation, grant.Expires, grant.Token)
+		return err
+	}); err != nil {
 		return Run{}, fmt.Errorf("record the run's grant: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, RunsChannel, written.ID); err != nil {

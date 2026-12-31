@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -50,7 +51,7 @@ func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, base,
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}

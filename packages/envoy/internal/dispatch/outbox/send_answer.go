@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package outbox
 
 import (
@@ -9,6 +8,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+)
+
+var (
+	errPastHoldDeadline = bus.ErrWindowDeadline
+	// errSendRefused is not envoybus.ErrRefused, which is a missing right: that send is tried again.
+	errSendRefused = bus.ErrRefused
 )
 
 func awaitAnswer(ctx context.Context, answer <-chan error) error {
@@ -31,7 +36,7 @@ func awaitAnswer(ctx context.Context, answer <-chan error) error {
 func refusedAtOnce(answer <-chan error) (refusal error, await <-chan error) {
 	select {
 	case err := <-answer:
-		if errors.Is(err, bus.ErrRefused) {
+		if errors.Is(err, errSendRefused) {
 			return err, nil
 		}
 		return nil, failedAnswer(err)
@@ -45,6 +50,8 @@ type sendOutcome int
 const (
 	sendReached sendOutcome = iota
 	sendRefused
+	// sendEnded: the role service gave the copy up, and would give its stand-in up too.
+	sendEnded
 	sendReleased
 	sendFailed
 )
@@ -58,17 +65,28 @@ func judgeSend(ctx context.Context, deps Deps, err error, what string, attrs ...
 	switch {
 	case err == nil:
 		return sendVerdict{outcome: sendReached}
-	case errors.Is(err, bus.ErrWindowDeadline):
+	case errors.Is(err, bus.ErrWindowDeadline), lostToContextEnd(ctx, err):
 		return sendVerdict{outcome: sendReleased}
+	case errors.Is(err, errKeepHeldBack):
+		return sendVerdict{outcome: sendReleased, delay: retry.BaseDelay}
+	case errors.Is(err, errNoRunningController):
+		return sendVerdict{outcome: sendReleased, delay: mentionPendingDelay}
+	case errors.As(err, new(roleServiceWait)):
+		deps.countPublishFailure("role_service")
+		slog.Info(eventAwaitsRoleService, append(attrs, "error", err)...)
+		return sendVerdict{outcome: sendFailed}
 	case errors.Is(err, bus.ErrPublishDenied):
 		deps.countPublishFailure("denied")
-	case errors.Is(err, bus.ErrRefused):
+	case errors.Is(err, errSendRefused):
 		deps.countPublishFailure("refused")
+		if _, final := endedForGood(err); final {
+			return sendVerdict{outcome: sendEnded}
+		}
 		slog.Error("dispatch outbox: "+what+" refused", append(attrs, "error", err)...)
 		return sendVerdict{outcome: sendRefused}
 	case forwardUnanswered(true, err):
 		deps.countPublishFailure("unanswered")
-	case !lostToContextEnd(ctx, err):
+	default:
 		deps.countPublishFailure("failed")
 	}
 	slog.Error("dispatch outbox: publish "+what, append(attrs, "error", err)...)

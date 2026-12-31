@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -246,25 +247,60 @@ func TestCookieIdentityRejectsCookieWithoutSessionRow(t *testing.T) {
 }
 
 func TestWriteErrorMapsNoIdentityToUnauthorized(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/auth/whoami", nil)
 	w := httptest.NewRecorder()
-	WriteError(w, ErrNoIdentity)
+	WriteError(w, req, apirefusal.V1, ErrNoIdentity)
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), `"code":"NO_IDENTITY"`) {
 		t.Errorf("no identity: status %d body %s, want 401 NO_IDENTITY", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	WriteError(w, fmt.Errorf("%w: %w", ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: oauth2: 503", oidc.ErrIssuerUnavailable)))
+	WriteError(w, req, apirefusal.V1, fmt.Errorf("%w: %w", ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: oauth2: 503", oidc.ErrIssuerUnavailable)))
 	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"code":"SIGNIN_UNAVAILABLE"`) || !strings.Contains(w.Body.String(), "try again in a minute") {
 		t.Errorf("sign-in issuer unreachable: status %d body %s, want 503 SIGNIN_UNAVAILABLE", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	WriteError(w, fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))
+	WriteError(w, req, apirefusal.V1, fmt.Errorf("verify: %w", oidc.ErrIssuerUnavailable))
 	if w.Code != http.StatusInternalServerError || strings.Contains(w.Body.String(), "SIGNIN_UNAVAILABLE") {
 		t.Errorf("another issuer unreachable: status %d body %s, want 500 and not SIGNIN_UNAVAILABLE", w.Code, w.Body.String())
 	}
 	w = httptest.NewRecorder()
-	WriteError(w, errors.New("database down"))
+	WriteError(w, req, apirefusal.V1, errors.New("database down"))
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("other error: status %d, want 500", w.Code)
+	}
+	w = httptest.NewRecorder()
+	WriteError(w, httptest.NewRequest(http.MethodPost, "/api/v2/rum/forward", nil), apirefusal.V2Problem, ErrNoIdentity)
+	if contentType := w.Header().Get("Content-Type"); w.Code != http.StatusUnauthorized || contentType != apirefusal.ProblemContentType ||
+		!strings.Contains(w.Body.String(), `"code":"NO_IDENTITY"`) || !strings.Contains(w.Body.String(), `"title":"Unauthorized"`) {
+		t.Errorf("no identity on /api/v2: status %d, %s, body %s, want a 401 NO_IDENTITY problem", w.Code, contentType, w.Body.String())
+	}
+}
+
+func TestIdentityErrorsKeepTheirWireForm(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		err    error
+		fields *ErrorFields
+		status int
+		want   string
+	}{
+		{"no identity", ErrNoIdentity, nil, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\"}\n"},
+		{"issuer unavailable", ErrSignInUnavailable, nil, http.StatusServiceUnavailable, "{\"code\":\"SIGNIN_UNAVAILABLE\",\"error\":\"the sign-in issuer cannot be reached; try again in a minute\"}\n"},
+		{"other error", errors.New("private detail"), nil, http.StatusInternalServerError, "{\"code\":\"IDENTITY_ERROR\",\"error\":\"identity resolution failed\"}\n"},
+		{"former host", ErrNoIdentity, &ErrorFields{Former: true, Origins: []string{"https://dispatch.example"}}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":true,\"origins\":[\"https://dispatch.example\"]}\n"},
+		{"null origins", ErrNoIdentity, &ErrorFields{Former: true, Origins: nil}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":true,\"origins\":null}\n"},
+		{"empty origins", ErrNoIdentity, &ErrorFields{Former: false, Origins: []string{}}, http.StatusUnauthorized, "{\"code\":\"NO_IDENTITY\",\"error\":\"unauthorized\",\"former\":false,\"origins\":[]}\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := httptest.NewRecorder()
+			WriteErrorWithFields(response, httptest.NewRequest(http.MethodGet, "/auth/me", nil), apirefusal.V1, row.err, row.fields)
+			if response.Code != row.status || response.Body.String() != row.want {
+				t.Fatalf("identity refusal = %d %q, want %d %q", response.Code, response.Body.String(), row.status, row.want)
+			}
+			if got := response.Header().Get("Content-Type"); got != "application/json" {
+				t.Fatalf("identity refusal Content-Type = %q", got)
+			}
+		})
 	}
 }
 

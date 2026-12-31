@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 const priorityIDMax = contracts.PriorityIDMax
@@ -37,12 +39,12 @@ func priorityIDRefusal(id string) string {
 		return fmt.Sprintf("an id is at most %d characters, and this one is %d", priorityIDMax, characters)
 	case !priorityIDPattern.MatchString(id):
 		return fmt.Sprintf("%q is no priority id: an id is lowercase letters and digits in groups joined by single hyphens", id)
-	case id == noAdvancesFilter:
+	case id == core.NoAdvancesFilter:
 		return fmt.Sprintf("%q is no priority id: the issue listing reads advances=%s as the work under no priority, so no filter could ask for the work under a priority of that id",
-			id, noAdvancesFilter)
-	case id == anyAdvancesFilter:
+			id, core.NoAdvancesFilter)
+	case id == core.AnyAdvancesFilter:
 		return fmt.Sprintf("%q is no priority id: the issue listing reads advances=%s as the work under any priority, so no filter could ask for the work under a priority of that id",
-			id, anyAdvancesFilter)
+			id, core.AnyAdvancesFilter)
 	}
 	return ""
 }
@@ -53,7 +55,7 @@ func refusePriorityTitle(w http.ResponseWriter, r *http.Request, title string) b
 	if length <= contracts.IssueTitleMax {
 		return false
 	}
-	writeError(w, r, apicode.PriorityInput, fmt.Sprintf(
+	core.WriteError(w, r, apicode.PriorityInput, fmt.Sprintf(
 		"a title is at most %d characters, as an issue title is, and this one is %d", contracts.IssueTitleMax, length))
 	return true
 }
@@ -72,38 +74,38 @@ func priorityFrom(node prioritystore.Node) displaymodel.Priority {
 }
 
 func priorityAnswer(priority displaymodel.Priority, trees bool) displaymodel.Priority {
-	shapeBuilt(trees, func(reader *displayTreeReader) {
-		reader.textExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
+	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
+		reader.TextExact(&priority.DescriptionTree, &priority.DescriptionTreeExact, priority.Description)
 	})
 	return priority
 }
 
 func (s *server) readPriorityTrees(r *http.Request, rows []displaymodel.PriorityRow) {
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	for index := range rows {
 		row := &rows[index]
-		reader.textExact(&row.DescriptionTree, &row.DescriptionTreeExact, row.Description)
+		reader.TextExact(&row.DescriptionTree, &row.DescriptionTreeExact, row.Description)
 	}
-	reader.resolve()
+	reader.Resolve()
 }
 
 func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.PriorityRow) {
-	if !wantsDisplayTrees(r) {
+	if !texttrees.Wanted(r) {
 		return
 	}
 	cited := make([][]string, len(rows))
 	at := make(map[string]int)
 	var distinct []string
 	for index := range rows {
-		references, err := descriptionReferences(rows[index].Description, s.deps.Origins)
+		references, err := descriptionReferences(rows[index].Description, s.Deps.Origins)
 		if err != nil {
-			s.log().Warn("dispatch: the priorities read names no reference of a description it could not read",
+			s.Log().Warn("dispatch: the priorities read names no reference of a description it could not read",
 				"priority", rows[index].ID, "error", err)
 			continue
 		}
 		cited[index] = references
 		for _, reference := range references {
-			if _, seen := at[reference]; !seen && len(distinct) < referenceTargetsMax {
+			if _, seen := at[reference]; !seen && len(distinct) < core.ReferenceTargetsMax {
 				at[reference] = len(distinct)
 				distinct = append(distinct, reference)
 			}
@@ -113,16 +115,16 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 		return
 	}
 	var answers []displaymodel.ReferenceTarget
-	actor, _, ok := admittedCallerOf(r)
-	err := errNoAdmittedCaller
+	actor, _, ok := core.AdmittedCallerOf(r)
+	err := core.ErrNoAdmittedCaller
 	if ok {
-		trees := s.readDisplayTrees(r.Context(), true)
-		if answers, err = s.referenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
-			trees.resolve()
+		trees := s.ReadDisplayTrees(r.Context(), true)
+		if answers, err = s.ReferenceTargets(r.Context(), actor, actor.Reader(), distinct, trees); err == nil {
+			trees.Resolve()
 		}
 	}
 	if err != nil {
-		s.log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
+		s.Log().Warn("dispatch: the priorities read names no reference, since it could not resolve them", "error", err)
 		return
 	}
 	for index, references := range cited {
@@ -135,7 +137,7 @@ func (s *server) readPriorityReferences(r *http.Request, rows []displaymodel.Pri
 }
 
 func descriptionReferences(description string, origins text.Origins) ([]string, error) {
-	located, err := mentions.Mentions(description, origins, everyKeyIsAnIssue{})
+	located, err := mentions.Mentions(description, origins, core.EveryKeyIsAnIssue{})
 	if err != nil {
 		return nil, err
 	}
@@ -156,27 +158,13 @@ func descriptionReferences(description string, origins text.Origins) ([]string, 
 			continue
 		}
 		seen[reference] = true
-		if _, err := parseRequestRef(reference, origins); err != nil {
+		if _, err := core.ParseRequestRef(reference, origins); err != nil {
 			continue
 		}
 		references = append(references, reference)
 	}
 	return references, nil
 }
-
-type everyKeyIsAnIssue struct{}
-
-func (everyKeyIsAnIssue) Issues(keys []string) (map[string]bool, error) {
-	issues := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		issues[key] = true
-	}
-	return issues, nil
-}
-
-func (everyKeyIsAnIssue) Questions() (map[string]text.Ref, error) { return nil, nil }
-
-func (everyKeyIsAnIssue) Items([]mentions.Prefix) (map[int]string, error) { return nil, nil }
 
 func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
@@ -190,12 +178,12 @@ func (s *server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	accesslog.NotePrioritiesForm(r.Context(), accesslog.PrioritiesV1, accesslog.PrioritiesForm(summary))
 	body, _, err := s.readPriorities(r.Context(), projects, summary)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.readPriorityTrees(r, body.Priorities)
 	s.readPriorityReferences(r, body.Priorities)
-	WriteJSON(w, http.StatusOK, body)
+	core.WriteJSON(w, http.StatusOK, body)
 }
 
 type createPriorityInput struct {
@@ -209,22 +197,22 @@ type createPriorityInput struct {
 
 func (s *server) createPriority(w http.ResponseWriter, r *http.Request) {
 	var input createPriorityInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.createPriorityFrom(w, r, input)
 }
 
 func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, input createPriorityInput) {
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
 	input.Description = pmdoc.LineFeeds(input.Description)
 	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	if input.Title == "" {
-		writeError(w, r, apicode.PriorityInput, "title is required")
+		core.WriteError(w, r, apicode.PriorityInput, "title is required")
 		return
 	}
 	if refusePriorityTitle(w, r, input.Title) {
@@ -235,21 +223,21 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	if id == "" {
 		id = priorityIDFromTitle(input.Title)
 	} else if refusal := priorityIDRefusal(id); refusal != "" {
-		writeError(w, r, apicode.PriorityInput, refusal)
+		core.WriteError(w, r, apicode.PriorityInput, refusal)
 		return
 	}
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
 	order, err := prioritystore.RankAt(r.Context(), tx, id, "", "")
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	at := s.clock().Now().UTC()
+	at := s.Clock().Now().UTC()
 	values := prioritystore.Attributes{
 		Title:       input.Title,
 		Description: input.Description,
@@ -258,23 +246,23 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 	}
 	if err := prioritystore.Create(r.Context(), tx, id, values, actor, at); err != nil {
 		if errors.Is(err, prioritystore.ErrPriorityExists) {
-			writeError(w, r, apicode.PriorityExists,
+			core.WriteError(w, r, apicode.PriorityExists,
 				fmt.Sprintf("a priority with the id %q is already written", id))
 			return
 		}
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityCreated))
+	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityCreated))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.Publish(r.Context(), event)
 	answer := priorityAnswer(displaymodel.Priority{
 		ID:          id,
 		Title:       input.Title,
@@ -284,16 +272,16 @@ func (s *server) createPriorityFrom(w http.ResponseWriter, r *http.Request, inpu
 		State:       prioritystore.StateLive,
 		MadeAt:      at,
 		MadeBy:      actor,
-	}, wantsDisplayTrees(r))
-	s.storeDisplayTrees(r.Context(), id, input.Description)
-	WriteJSON(w, http.StatusCreated, answer)
+	}, texttrees.Wanted(r))
+	s.StoreDisplayTrees(r.Context(), id, input.Description)
+	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
 type patchPriorityInput struct {
 	Title       *string                `json:"title"`
 	Description *string                `json:"description"`
 	Owner       *string                `json:"owner"`
-	Rank        *rankInput             `json:"rank"`
+	Rank        *core.RankInput        `json:"rank"`
 	Expected    *patchPriorityExpected `json:"expected"`
 	Actor       *model.Actor           `json:"actor"`
 }
@@ -337,15 +325,15 @@ func expectedValues(name string, raw json.RawMessage) ([]string, string) {
 
 func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 	var input patchPriorityInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
+	if err := core.DecodeJSON(r, &input); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.patchPriorityFrom(w, r, input)
 }
 
 func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input patchPriorityInput) {
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -353,7 +341,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	if input.Title != nil {
 		title := strings.TrimSpace(pmdoc.LineFeeds(*input.Title))
 		if title == "" {
-			writeError(w, r, apicode.PriorityInput,
+			core.WriteError(w, r, apicode.PriorityInput,
 				"title is required: a write renames a priority or leaves its name alone")
 			return
 		}
@@ -373,11 +361,11 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	expected, refusal := patchExpected(input)
 	if refusal != "" {
-		writeError(w, r, apicode.PriorityInput, refusal)
+		core.WriteError(w, r, apicode.PriorityInput, refusal)
 		return
 	}
 	if patch == (prioritystore.AttributesPatch{}) && input.Rank == nil {
-		writeError(w, r, apicode.PriorityInput,
+		core.WriteError(w, r, apicode.PriorityInput,
 			"a write names at least one of title, description, owner and rank")
 		return
 	}
@@ -390,19 +378,19 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 			after = strings.TrimSpace(*input.Rank.After)
 		}
 		if before == "" && after == "" {
-			writeError(w, r, apicode.RankInput,
+			core.WriteError(w, r, apicode.RankInput,
 				"rank names the priority this one lands above in before, the one it lands below in after, or both")
 			return
 		}
 	}
 	id := r.PathValue("id")
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	at := s.clock().Now().UTC()
+	at := s.Clock().Now().UTC()
 	if len(expected) > 0 {
 		stored, err := prioritystore.ReadForWrite(r.Context(), tx, id)
 		if err != nil {
@@ -410,7 +398,7 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 			return
 		}
 		if refusal := priorityChangedRefusal(id, stored, expected); refusal != "" {
-			writeError(w, r, apicode.PriorityChanged, refusal)
+			core.WriteError(w, r, apicode.PriorityChanged, refusal)
 			return
 		}
 	}
@@ -426,28 +414,28 @@ func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input
 	}
 	node, held, err := prioritystore.Read(r.Context(), tx, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !held {
-		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
+		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityChanged))
+	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityChanged))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
-	answer := priorityAnswer(priorityFrom(node), wantsDisplayTrees(r))
+	s.Publish(r.Context(), event)
+	answer := priorityAnswer(priorityFrom(node), texttrees.Wanted(r))
 	if input.Description != nil {
-		s.storeDisplayTrees(r.Context(), id, *input.Description)
+		s.StoreDisplayTrees(r.Context(), id, *input.Description)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	core.WriteJSON(w, http.StatusOK, answer)
 }
 
 func patchExpected(input patchPriorityInput) (map[string][]string, string) {
@@ -514,11 +502,11 @@ func priorityChangedQuote(value string) string {
 }
 
 func (s *server) deletePriority(w http.ResponseWriter, r *http.Request) {
-	var input actorInput
-	if !s.decodeOptionalJSON(w, r, &input) {
+	var input core.ActorInput
+	if !s.DecodeOptionalJSON(w, r, &input) {
 		return
 	}
-	actor, ok := s.requireActor(w, r, input.Actor)
+	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -527,58 +515,54 @@ func (s *server) deletePriority(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor model.Actor) {
 	id := r.PathValue("id")
-	tx, err := s.begin(r.Context())
+	tx, err := s.Begin(r.Context())
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	defer tx.Rollback(r.Context())
-	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.clock().Now().UTC()); err != nil {
+	if err := prioritystore.SetState(r.Context(), tx, id, prioritystore.StateGone, actor, s.Clock().Now().UTC()); err != nil {
 		s.refusePriorityWrite(w, r, id, err)
 		return
 	}
-	event, err := s.appendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
+	event, err := s.AppendEvent(r.Context(), tx, priorityEvent(actor, id, model.PriorityDeleted))
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if err := tx.Commit(r.Context()); err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.publish(r.Context(), event)
+	s.Publish(r.Context(), event)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func priorityEvent(actor model.Actor, id, change string) model.Event {
-	return model.Event{
-		Type:    "priority.updated",
-		Actor:   actor,
-		Payload: model.PriorityEventPayload{ID: id, Change: change},
-	}
+	return model.PriorityUpdated.New(model.Event{}, actor, model.PriorityEventPayload{ID: id, Change: change})
 }
 
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
 func (s *server) priorityHistory(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	_, held, err := prioritystore.Read(r.Context(), s.deps.Store.Pool, id)
+	_, held, err := prioritystore.Read(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !held {
-		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
+		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 		return
 	}
-	acts, err := priorityActsOf(r.Context(), s.deps.Store.Pool, id)
+	acts, err := priorityActsOf(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	shapePriorityActs(reader, acts)
-	reader.resolve()
-	WriteJSON(w, http.StatusOK, acts)
+	reader.Resolve()
+	core.WriteJSON(w, http.StatusOK, acts)
 }
 
 func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaymodel.PriorityAct, error) {
@@ -590,13 +574,26 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaym
 	for _, tuple := range tuples {
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
-	return acts, nil
+	if !core.ViewerHidesRows(ctx) {
+		return acts, nil
+	}
+	issues := make([]string, 0, len(acts))
+	for _, act := range acts {
+		if act.Issue != "" {
+			issues = append(issues, act.Issue)
+		}
+	}
+	hidden, err := core.HiddenIssueKeys(ctx, q, issues)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(acts, func(act displaymodel.PriorityAct) bool { return hidden[act.Issue] }), nil
 }
 
-func shapePriorityActs(reader *displayTreeReader, acts []displaymodel.PriorityAct) {
+func shapePriorityActs(reader *texttrees.Reader, acts []displaymodel.PriorityAct) {
 	for index := range acts {
 		if acts[index].Field == prioritystore.AttributeDescription {
-			reader.text(&acts[index].ValueTree, acts[index].Value)
+			reader.Text(&acts[index].ValueTree, acts[index].Value)
 		}
 	}
 }
@@ -623,11 +620,11 @@ func priorityActFrom(tuple prioritystore.Tuple, id string) displaymodel.Priority
 func (s *server) refusePriorityWrite(w http.ResponseWriter, r *http.Request, id string, err error) {
 	switch {
 	case errors.Is(err, prioritystore.ErrNoPriority):
-		writeError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
+		core.WriteError(w, r, apicode.PriorityNotFound, fmt.Sprintf("no priority of the id %q", id))
 	case errors.Is(err, prioritystore.ErrRankNeighbor):
-		writeError(w, r, apicode.RankInput, err.Error())
+		core.WriteError(w, r, apicode.RankInput, err.Error())
 	default:
-		s.writeHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, err)
 	}
 }
 
@@ -641,7 +638,7 @@ func priorityIDFromTitle(title string) string {
 		return priorityIDHash(title)
 	}
 	id := priorityIDCut(model.ArtifactSlug(title))
-	if id == noAdvancesFilter || id == anyAdvancesFilter {
+	if id == core.NoAdvancesFilter || id == core.AnyAdvancesFilter {
 		return priorityIDHash(title)
 	}
 	return id

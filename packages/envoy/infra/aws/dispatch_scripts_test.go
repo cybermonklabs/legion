@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testexec"
@@ -214,4 +215,18 @@ func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
 			require.Equal(t, name, env(true)["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
 		})
 	}
+}
+
+func TestDispatchRefusesANameNoMachineIDTakesOnlyWithItsOwnReplyInbox(t *testing.T) {
+	t.Parallel()
+	args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	owning := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+	owning.OwnReplyInbox = true
+	require.NoError(t, envoyaws.ResolveDispatch("dispatch", owning), "control: the oracle's name is taken")
+	refused := []string{"", "dispatch one", "dispatch*", "dispatch>", "dispatch\tone", "dispatch\x00", `dispatch"1`, "dispatch\u200b1", "dispatch%2e1"}
+	for _, name := range refused {
+		requireInputError(t, envoyaws.ResolveDispatch(name, owning), "name")
+		require.NoError(t, envoyaws.ResolveDispatch(name, args), "%q with no machine id to give", name)
+	}
+	requireInputError(t, envoyaws.ResolveDispatch(strings.Repeat("a", 250), owning), "name")
 }

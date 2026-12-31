@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -31,7 +32,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 		t.Fatalf("index the document's references: %v", err)
 	}
 	located := text.ExtractAt(markdown, text.NewOrigins(server))
-	blocks := []model.ArtifactBlock{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(markdown)}}
+	blocks := []pmdoc.BlockOffset{{ID: "b-stamp", Type: "paragraph", From: 0, To: len(markdown)}}
 	if _, _, _, err := IndexBlocks(ctx, tx, versions.HeadForm, document, 1, time.Now(), markdown, blocks, located, nil, text.NewOrigins(server), TypedFacts{}); err != nil {
 		t.Fatalf("index the document's blocks: %v", err)
 	}
@@ -42,7 +43,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	var stamping, after model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { stamping = written }); err != nil {
+		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{}}, func(written model.Event) { stamping = written }); err != nil {
 			return err
 		}
 		QueueStamp(b, "artifact", document)

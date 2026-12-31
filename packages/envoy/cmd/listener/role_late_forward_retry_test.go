@@ -421,7 +421,7 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 		{what: "a duplicate of a frame stored promptly, 61 minutes after it", later: 2 * time.Minute},
 	} {
 		rig.clock.advance(phase.later)
-		cost := watchSendCost(t, rig, role, a)
+		cost := watchSendCost(t, rig, role)
 		started := time.Now()
 		retry := requireAnswered(t, phase.what, rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), a)
 		took := time.Since(started)
@@ -429,10 +429,10 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 		if retry.EventID != first.EventID {
 			t.Fatalf("%s names event %s, the first publish's is %s", phase.what, retry.EventID, first.EventID)
 		}
-		t.Logf("%s, with %d kept copies on the lane, made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
+		t.Logf("%s, with %d kept copies on the lane, made %d reads of the frame, %d reads of the kept lane and %d publishes on it, answered in %s",
 			phase.what, copies, frameReads, laneReads, lanePublishes, took)
 		if frameReads != 1 || laneReads != phase.laneReads || lanePublishes != 0 {
-			t.Fatalf("%s made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, %d and 0",
+			t.Fatalf("%s made %d reads of the frame, %d reads of the kept lane and %d publishes on it, want 1, %d and 0",
 				phase.what, frameReads, laneReads, lanePublishes, phase.laneReads)
 		}
 	}
@@ -443,15 +443,15 @@ func TestWhatADuplicateReadsOfTheKeptLane(t *testing.T) {
 	back := comeBack(t, rig, lateA, lateRole, lateMessage, withdrawn.seq, true)
 	rig.idle(rig.cfg(), lateRole)
 
-	late := watchSendCost(t, rig, lateRole, lateA)
+	late := watchSendCost(t, rig, lateRole)
 	started := time.Now()
 	answer := requireAnswered(t, "the retry of the withdrawn forward", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", withdrawn.body), lateA)
 	took := time.Since(started)
 	frameReads, laneReads, lanePublishes := late.counts(t, rig)
-	t.Logf("a duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, answered in %s",
+	t.Logf("a duplicate of a frame stored late made %d reads of the frame, %d reads of the kept lane and %d publishes on it, answered in %s",
 		frameReads, laneReads, lanePublishes, took)
 	if frameReads != 1 || laneReads > 1 || lanePublishes != 1 {
-		t.Fatalf("the duplicate of a frame stored late made %d reads of the holder's subject, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
+		t.Fatalf("the duplicate of a frame stored late made %d reads of the frame, %d reads of the kept lane and %d publishes on it, want 1, at most 1 and 1", frameReads, laneReads, lanePublishes)
 	}
 	heardOnce(t, back, lateA, lateMessage, answer.EventID)
 }

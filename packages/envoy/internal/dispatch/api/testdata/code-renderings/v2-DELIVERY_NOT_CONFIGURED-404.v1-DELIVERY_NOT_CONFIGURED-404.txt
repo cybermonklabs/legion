@@ -1,0 +1,3 @@
+v1 v2 DELIVERY_NOT_CONFIGURED 404, v1 DELIVERY_NOT_CONFIGURED 404	404	application/json	{}	{"code":"DELIVERY_NOT_CONFIGURED","error":"m"}
+v2 problem v2 DELIVERY_NOT_CONFIGURED 404, v1 DELIVERY_NOT_CONFIGURED 404	404	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#delivery_not_configured","title":"Not Found","status":404,"detail":"m","code":"DELIVERY_NOT_CONFIGURED","error":"m"}
+v2 v2 DELIVERY_NOT_CONFIGURED 404, v1 DELIVERY_NOT_CONFIGURED 404	404	application/json	{}	{"code":"DELIVERY_NOT_CONFIGURED","error":"m"}

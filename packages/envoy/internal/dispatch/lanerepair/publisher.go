@@ -1,4 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7349
 package lanerepair
 
 import (
@@ -12,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -64,10 +64,9 @@ var publishWaits = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second
 // mints o's repository's installation token, reads the selected stream's last sequence and epoch
 // as the read's boundary (the notification stream if RawStream is unset), and reads o with
 // Readers[o.Kind]. It publishes nothing and keeps each answer as GitHub gave it: Publish removes a
-// check run's output.text when it publishes it. A
-// token GitHub refused to mint answers one Answer of phase contracts.RepairPhaseToken with
-// GitHub's status and no body. An error is a read with no answer to publish: no reader for o's
-// kind, the stream's info unread, or no answer from GitHub.
+// check run's output.text when it publishes it. A complete refusal to mint an installation
+// token answers one Answer of phase contracts.RepairPhaseToken with GitHub's status and no
+// body. An error is a read with no answer to publish, including a cut-off token refusal.
 func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read, error) {
 	stream := p.RawStream
 	if stream == "" {
@@ -152,7 +151,7 @@ func mintStatus(err error) (int, bool) {
 	if errors.As(err, &status) {
 		return status.Status, true
 	}
-	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && limited.Status != 0 {
+	if limited, ok := githubapp.AsRateLimit(err); ok && !limited.Held && !limited.Incomplete && limited.Status != 0 {
 		return limited.Status, true
 	}
 	if errors.Is(err, githubapp.ErrNoInstallation) {
@@ -221,12 +220,8 @@ func (p *Publisher) PublishIDs(ctx context.Context, subject string, r Read, f Fi
 			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish %d of the %d answers of %s %d of %s: %w",
 				len(inputs)-next, len(inputs), r.Object.Kind, r.Object.ID, r.Object.Repo, err)
 		}
-		timer := time.NewTimer(publishWaits[again])
-		select {
-		case <-timer.C:
-		case <-ctx.Done():
-			timer.Stop()
-			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ctx.Err()))
+		if ended := clock.Real().Sleep(ctx, publishWaits[again]); ended != nil {
+			return acks[:next], ids[:next], fmt.Errorf("lanerepair: publish the answers of %s %d of %s: %w", r.Object.Kind, r.Object.ID, r.Object.Repo, errors.Join(err, ended))
 		}
 	}
 }

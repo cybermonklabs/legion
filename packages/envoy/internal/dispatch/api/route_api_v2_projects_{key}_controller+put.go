@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: callerRule{Kind: callerProjectController},
-		Sight: sightProjectSettings,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/projects/{key}/controller", Caller: core.CallerRule{Kind: core.CallerProjectControllerForAPI},
+		Sight: core.SightProjectSettingsForAPI,
 		Description: "Publish a Legion controller with status_session for status writes and session for P0 writes and its own project's settings writes. " +
 			"Both fields accept null; two non-null values must name the same session. If status_session is omitted, it takes the value of session. " +
 			"Only this project's daemon, with its own broker credential naming the project and holding legion-status, may publish either non-null binding. " +
@@ -21,17 +22,18 @@ var _ = declareRow(func(s *server) routeRow {
 			"A lower revision or different bindings at the same revision return 200 with the current record and change nothing. " +
 			"At the same revision, only the same daemon intent can restore the bindings after a manual clear. " +
 			"A change to session also appends a quiet project.controller_changed event.",
-		Handler:     s.putProjectController,
+		Handler:     (&server{Server: s}).putProjectController,
 		GoingExempt: "publishing needs the project's proven daemon, and the bar must not propose a clear either",
-		Body:        requestBody{Kind: bodyJSON, Type: projectControllerInput{}},
-		Shape:       routeShape{Status: http.StatusOK, Response: projectControllerRecord{}},
-		Scope:       scopeProject,
-		ProjectOf:   projectPathProject,
-		Resource:    "controller", Kind: kindSingleton,
+		Body:        core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ProjectControllerInput{}},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: projectControllerRecord{}},
+		Scope:       core.ScopeProjectForAPI,
+		ProjectOf:   core.ProjectPathProjectForAPI,
+		Resource:    "controller", Kind: core.KindSingletonForAPI,
 		Refusals: []apicode.Refusal{
-			undeclaredKeyRefusal, projectMissingRefusal, projectInputRefusal, actingSessionMismatchRefusal,
+			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal, core.ActingSessionMismatchRefusal,
 			{Condition: apicode.RoleHolderNotTheDaemon, Code: apicode.RoleHolderForbidden},
 			{Condition: apicode.ControllerClearNotTheDaemonOrAPerson, Code: apicode.RoleHolderForbidden},
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

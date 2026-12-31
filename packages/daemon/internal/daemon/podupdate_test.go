@@ -507,6 +507,12 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
+	r.displacedFor(role, pod)
+	r.registerInto(role, pod)
+}
+
+func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
+	r.t.Helper()
 	token := r.tokens[role]
 	ended := r.claimOf(role).Locator
 	if ended == nil {
@@ -519,7 +525,6 @@ func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
 	}})
-	r.registerInto(role, pod)
 }
 
 func (r *podUpdateRig) registerInto(role claim.Role, pod string) {

@@ -257,7 +257,7 @@ func TestCommitIDFormsReadOpeningGitHubReference(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			q := &commitIDFormsQueryer{next: []commitIDFormsRow{
-				{values: []any{json.RawMessage(`{"opening_github_reference":{"repository":"acme/widgets","number":7}}`), created}},
+				{values: []any{int64(7), []byte(`{"opening_github_reference":{"repository":"acme/widgets","number":7}}`), created}},
 				{err: pgx.ErrNoRows},
 				commitIDFormsHeadRow(tc.head, "feature", "", "open", created.Add(time.Hour)),
 			}}

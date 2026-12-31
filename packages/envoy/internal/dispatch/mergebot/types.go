@@ -87,6 +87,7 @@ type WindowVerdict struct {
 	Fact          string
 	Trunk         string
 	DefaultBranch string
+	Named         []int
 }
 
 // The snapshot facts for which the merge window gives a pull request of its read no verdict.
@@ -123,6 +124,8 @@ type Member struct {
 // head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
 // row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
 // unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
+// NamesKnown says that the row's text names no pull request but Behind. It is false where Check copies
+// a name that others chose, and in a row that an older build recorded.
 type LeftOut struct {
 	Number       int
 	Head         string
@@ -132,6 +135,7 @@ type LeftOut struct {
 	Behind       int
 	Fact         string
 	OwnReadiness string
+	NamesKnown   bool
 }
 
 // OwnReadinessReady means Ready found no reason to exclude the layer on its own.
@@ -161,8 +165,10 @@ const (
 	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
 	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
 	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
-	LeftOutFromFork                  LeftOutReason = "from_fork"
-	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
+	LeftOutFromFork = LeftOutReason(mergewindow.BotRefusesFork)
+	// LeftOutDispatchClaimUnknownIssue is a pull request whose body declares an issue key that
+	// names no issue of the repository (mergewindow.BotRefusesUnknownIssue).
+	LeftOutDispatchClaimUnknownIssue = LeftOutReason(mergewindow.BotRefusesUnknownIssue)
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
@@ -404,6 +410,8 @@ type RetryPair struct {
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,
 // not departure rows, and carry Detail rather than a failed Test.
+// Named is each other pull request that Test, Log and Detail may name: nil where that is not
+// known, and empty where they name none.
 type StagingLeft struct {
 	Repo         string
 	Staging      uuid.UUID
@@ -417,6 +425,7 @@ type StagingLeft struct {
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time
+	Named        []int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have
