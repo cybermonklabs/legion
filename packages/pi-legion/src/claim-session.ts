@@ -73,7 +73,6 @@ export function createClaimSession(
     };
     const { sessionFile, agentId } = await deps.persistedTranscript(context);
     recordBootstrappedSession(sessionFile);
-    const retryState = { conditioned: false, legacy: false };
     await bootLegionClaim({
       daemon,
       registration: {
@@ -90,7 +89,7 @@ export function createClaimSession(
       setCapability: (registered) => {
         capability = registered;
       },
-      claimRole: async (role, replaces) => {
+      claimRole: async (role, replaces, retryState) => {
         try {
           await claimEnvoyRole(sessionID, role, context, replaces, retryState);
         } catch (error) {

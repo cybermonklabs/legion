@@ -19,6 +19,7 @@ import { z } from "zod";
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
+  type TakeUnansweredError,
   USER_TURN_ACCEPT_TIMEOUT_MS,
   type UserTurnAcceptFrame,
   type UserTurnAcceptOptions,
@@ -59,6 +60,26 @@ export class StopUnreadError extends Error {
     super(`Dispatch did not say what became of this message: ${messageFor(cause)}`, { cause });
     this.refused = refusedForGood(cause);
   }
+}
+
+function causeKind(cause: Error): string {
+  return cause instanceof DispatchServiceError ? `${cause.status} ${cause.code}` : cause.name;
+}
+
+export function returnsLog(
+  log: (line: string) => void
+): (sessionId: string, error: StopUnreadError | TakeUnansweredError) => void {
+  const logged = new Set<string>();
+  return (sessionId, { cause }) => {
+    if (!(cause instanceof Error)) return;
+    const key = JSON.stringify([sessionId, causeKind(cause)]);
+    if (logged.has(key)) return;
+    logged.add(key);
+    log(
+      `a person's message of session ${sessionId} went back to the listener, since Dispatch did not answer: ` +
+        `${messageFor(cause)}. Later messages that go back for this cause get no line.`
+    );
+  };
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];

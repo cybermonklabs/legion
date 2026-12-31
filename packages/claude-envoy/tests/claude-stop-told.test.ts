@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
 import {
   CLAUDE_STOP_NOT_KNOWN,
   STOP_NOT_SAVED,
@@ -666,6 +666,36 @@ describe("a message whose person was told of a Stop does not come back", () => {
 
       machine.dispatch.silent = false
       await staysAway(machine, process, raw, "stop-not-known")
+    },
+  )
+
+  test.each(HOSTS)(
+    "on %s, messages that go back while Dispatch refuses the sign-in of the session leave one line in the log",
+    async (host) => {
+      const lines: string[] = []
+      const stderr = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+        if (String(chunk).includes("went back to the listener")) lines.push(String(chunk))
+        return true
+      })
+      try {
+        const machine = await new Machine().create()
+        const mails = [personMail(), personMail({ attempt: 2 })]
+        for (const raw of mails) machine.dispatch.storesFailed(raw, STOP_NOT_SAVED)
+        machine.dispatch.refusesReads = { status: 401, code: "UNAUTHENTICATED" }
+        const claude = await claudeProcess(host, machine)
+        const goesBack = async (raw: string): Promise<void> => {
+          const reply = claude.relay(raw, mails.indexOf(raw) + 1)
+          expect(await claude.settled(reply)).toBe("nak")
+        }
+        for (const raw of [...mails, ...mails]) await goesBack(raw)
+        expect(lines).toHaveLength(1)
+
+        machine.dispatch.silent = true
+        for (const raw of mails) await goesBack(raw)
+        expect(lines).toHaveLength(2)
+      } finally {
+        stderr.mockRestore()
+      }
     },
   )
 

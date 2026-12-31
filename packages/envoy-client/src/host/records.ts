@@ -164,10 +164,8 @@ export type CommandPayload = {
   readonly identity: HandledIdentity;
   readonly command: string;
 } & (
-  | {
-      readonly state: "queued" | "started" | "result-not-known";
-      readonly process?: CommandProcess | undefined;
-    }
+  | { readonly state: "queued" | "result-not-known" }
+  | { readonly state: "started"; readonly process?: CommandProcess | undefined }
   | { readonly state: "answered"; readonly answer: DispatchAnswer }
 );
 export type FollowTimes = Readonly<Record<string, number>>;
@@ -582,7 +580,14 @@ export const CommandPayloadSchema = z.discriminatedUnion("state", [
     .object({
       identity: HandledIdentitySchema,
       command: text,
-      state: z.enum(["queued", "started", "result-not-known"]),
+      state: z.enum(["queued", "result-not-known"]),
+    })
+    .passthrough(),
+  z
+    .object({
+      identity: HandledIdentitySchema,
+      command: text,
+      state: z.literal("started"),
       process: z
         .object({ pid: z.number().int().positive(), started: text })
         .passthrough()
@@ -1040,7 +1045,8 @@ export function createRecordProjection(binding: Binding): RecordProjection {
     const earlier = commands.get(key);
     if (outcome.kind === "withdrawn" && earlier?.state === "started") {
       const isItsStart = words !== undefined && wordsKey(earlier.identity) === words;
-      if (isItsStart) commands.set(key, { ...earlier, state: "queued" });
+      const { identity: started, command } = earlier;
+      if (isItsStart) commands.set(key, { identity: started, command, state: "queued" });
     }
     if (outcome.kind !== "answered-command") return;
     setCommand({
