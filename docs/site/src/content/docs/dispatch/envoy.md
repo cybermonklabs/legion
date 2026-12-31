@@ -1486,9 +1486,13 @@ role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
 topic a gone session follows, naming the session and the subject. A shared listener reports a
 followed-topic wake once for a session and a subject in each five minutes, and once more each time
-the session has run and stopped again within them. An edge listener reports none. The listener also
-publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
-controller through the listener's HTTP API, not over NATS.
+the session has run and stopped again within them.
+A stop moves `last_seen` on the session's known-session record, and the report's key holds it, so a session that was woken, ran and stopped again is woken by the next message in the same interval.
+A listener that holds no such record, or an older copy of it, makes another key, so it can store one more report.
+One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
+An edge listener reports none.
+The listener also publishes `listener_ready` to say that it is reporting.
+The daemon sends its own notices to roles and to the controller through the listener's HTTP API, not over NATS.
 
 The listener stores each wake of a known project a second time, on that project's own wake
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
