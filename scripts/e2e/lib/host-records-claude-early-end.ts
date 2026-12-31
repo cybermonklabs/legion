@@ -3063,6 +3063,7 @@ async function requestFails(
 }
 
 const IN_THE_STOP_MS = 1_000;
+const OUTAGE_MS = 3_000;
 /** What the plugin puts in the place of a line that it can't take. */
 const REPLACED = "A message from Dispatch stood here";
 const IGNORED_REFUSAL = unspaced("a deny of a row the engine appends");
@@ -3104,14 +3105,14 @@ const linesOf = ({ model }: Scenarios, words: string, since: number): Json[] =>
 /**
  * A person's message waits in Claude Code's queue while the agent's tool runs. The plugin's server dies meanwhile, the tool ends, and
  * the person starts the server again. The new server does not know the name that the message's line asks it to save, so the plugin refuses that line.
- * The same happens where the store refuses that one save. The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did
- * not run only where no request had it.
+ * The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did not run
+ * only where no request had it. Where only the store is down for a moment, the plugin repeats the save, and refuses no line.
  */
 async function unsavedOnItsLine(
   scenarios: Scenarios,
   dir: string,
-  how: "a-new-server" | "a-failed-save",
-  then: "goes-on" | "goes-on-with-its-request-open" | "a-stop" | "a-stop-at-once"
+  how: "a-new-server" | "a-short-outage",
+  then: "goes-on" | "goes-on-with-its-request-open" | "a-stop"
 ): Promise<void> {
   const { model, relay } = scenarios;
   const host = scenarios.host(join(dir, `${how}-${then}`), true);
@@ -3132,7 +3133,7 @@ async function unsavedOnItsLine(
     const toldBefore = model.toldByThePlugin.length;
     const copies = (): number => relay.deliveries.filter(({ data }) => data.includes(words)).length;
     const { isRead, rows } = shows(scenarios, host, words, asked);
-    if (how === "a-failed-save") steer("mod-before-next", "hold");
+    if (how === "a-short-outage") steer("mod-before-next", "hold");
     const sent = await send(scenarios, host, "person", words);
     await Bun.sleep(SETTLE_MS);
     await host.capture("in-the-queue");
@@ -3144,7 +3145,7 @@ async function unsavedOnItsLine(
       for (const pid of old) signal(pid, "SIGKILL");
       await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
     }
-    const isStopped = then === "a-stop" || then === "a-stop-at-once";
+    const isStopped = then === "a-stop";
     const running = !isStopped ? undefined : await relay.heldTurn(host).catch((error: unknown) => {
       throw new Refusal(`No turn that Dispatch can stop before the server came back: ${error}`);
     });
@@ -3152,6 +3153,7 @@ async function unsavedOnItsLine(
     const letGoAt = Date.now();
     model.release(call);
     let cameBeforeTheServer: number | null = null;
+    let refusedSaves: number | null = null;
     if (how === "a-new-server") {
       // The line comes in while no server runs, so its save waits for the next server, which does not know the line's name yet.
       await Bun.sleep(SETTLE_MS);
@@ -3166,9 +3168,8 @@ async function unsavedOnItsLine(
       );
       const savesBefore = (await events("append")).length;
       steer("append", "unavailable");
-      await orRefuse("The plugin did not save the record of the prompt's line", async () =>
-        (await events("append")).length > savesBefore
-      );
+      await Bun.sleep(OUTAGE_MS);
+      refusedSaves = (await events("append")).length - savesBefore;
       letGo();
     }
     const backAfterMs = Date.now() - letGoAt;
@@ -3182,15 +3183,15 @@ async function unsavedOnItsLine(
       (wasRefused ||= unspaced(await host.file("output")).includes(IGNORED_REFUSAL));
     // A session that goes on is judged to its end, also where the plugin did nothing with the line.
     const comes = !isStopped ? (_: string, read: () => boolean | Promise<boolean>) => soon(read, COMES_AGAIN_MS) : orRefuse;
-    await comes("The plugin refused and replaced no line of the message", async () => (await isRefused()) || isReplaced());
-    if (then !== "a-stop-at-once") {
-      await comes("The turn asked the model nothing after its call", () =>
-        model.requests.slice(asked).some((each) => reads(each, typed))
-      );
-      if (then !== "goes-on") await orRefuse("The request after the call was not held", () => model.hasWorked(typed));
-      await Bun.sleep(SETTLE_MS);
-      await host.capture("the-server-is-back");
-    }
+    if (how === "a-new-server")
+      await comes("The plugin refused and replaced no line of the message", async () => (await isRefused()) || isReplaced());
+    await comes("The turn asked the model nothing after its call", () =>
+      model.requests.slice(asked).some((each) => reads(each, typed))
+    );
+    if (then !== "goes-on") await orRefuse("The request after the call was not held", () => model.hasWorked(typed));
+    await Bun.sleep(SETTLE_MS);
+    await isRefused();
+    await host.capture("the-save-is-over");
     let copiesWhileItWasOpen: number | null = null;
     if (then === "goes-on-with-its-request-open") {
       if (how === "a-new-server") await soon(() => copies() > 1, COMES_AGAIN_MS);
@@ -3221,6 +3222,7 @@ async function unsavedOnItsLine(
       copies: copies(),
       copiesWhileItWasOpen,
       cameBeforeTheServer,
+      refusedSaves,
       backAfterMs,
       lines: linesOf(scenarios, words, letGoAt),
       wasReadBeforeTheStop,
@@ -3273,8 +3275,14 @@ async function unsavedOnItsLine(
       throw new Refusal(`The message did not come again while the request was open: ${JSON.stringify(seen)}`);
     if (cameBeforeTheServer === 0)
       throw new Refusal(`The line came in only after the new server: ${JSON.stringify(seen)}`);
-    if (!wasRefused && !seen.isReplaced)
-      throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
+    if (how === "a-new-server") {
+      if (!wasRefused && !seen.isReplaced)
+        throw new Refusal(`The plugin refused and replaced no line of the message: ${JSON.stringify(seen)}`);
+    } else {
+      assert(!wasRefused && !seen.isReplaced, `The plugin gave the line up in a short outage: ${JSON.stringify(seen)}`);
+      if (refusedSaves === null || refusedSaves < 2)
+        throw new Refusal(`The plugin repeated no save while the store was down: ${JSON.stringify(seen)}`);
+    }
   } finally {
     letGo();
     for (const each of [call, typed, words]) model.release(each);
@@ -3285,10 +3293,15 @@ async function unsavedOnItsLine(
 /**
  * A person's message waits in Claude Code's queue while the agent's tool runs. The turn takes it, and a Stop ends that turn while the
  * plugin still waits for the record of its line. The person hears that the message did not run only where the agent never reads it.
+ * The save is only slow, or the store is down for a part of the Stop, or it stays down until the Stop has its answer.
  */
-async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<void> {
+async function stoppedOnTheWayIn(
+  scenarios: Scenarios,
+  dir: string,
+  save: "slow" | "down-in-the-stop" | "down-past-the-stop"
+): Promise<void> {
   const { model, relay } = scenarios;
-  const host = scenarios.host(join(dir, "a-stop-on-the-way"), true);
+  const host = scenarios.host(join(dir, `a-stop-on-the-way-${save}`), true);
   addSecondPlugin(host, model.url, "first");
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
@@ -3316,15 +3329,27 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
     const turn = await relay.heldTurn(host).catch((error: unknown) => {
       throw new Refusal(`No turn that Dispatch can stop while the line is on its way: ${error}`);
     });
+    const savesBefore = (await events("append")).length;
+    if (save !== "slow") {
+      steer("append", "unavailable");
+      await orRefuse("The plugin did not repeat the save", async () => (await events("append")).length > savesBefore + 1);
+    }
     const stoppedAt = Date.now();
-    const stopping = relay.interrupt(host.id, turn.frame.turnId);
+    let stopAnsweredAfterMs = Number.NaN;
+    const stopping = relay.interrupt(host.id, turn.frame.turnId).finally(() => {
+      stopAnsweredAfterMs = Date.now() - stoppedAt;
+    });
     stopping.catch(() => undefined);
     // Claude Code ends no turn while a hook of the plugin still works, and the Stop's answer says so after 3 seconds.
-    await Bun.sleep(IN_THE_STOP_MS);
+    if (save === "down-past-the-stop") {
+      await stopping;
+      await Bun.sleep(SETTLE_MS);
+    } else await Bun.sleep(IN_THE_STOP_MS);
+    const refusedSaves = save === "slow" ? null : (await events("append")).length - savesBefore;
     const letGoAt = Date.now();
     letGo();
     const stopped = await stopping;
-    const stopAnsweredAfterMs = Date.now() - stoppedAt;
+    const isEnded = stopped.outcome === "stopped";
     const end = await endOf(scenarios, sent, stopped);
     await host.capture("after-the-stop");
     await Bun.sleep(QUIET_MS);
@@ -3333,15 +3358,20 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
     const isReadByItself = isRead();
     const startedByItself = model.requests
       .slice(asked)
-      .some((each) => holds(each, words) && each.at > stoppedAt + stopAnsweredAfterMs + SETTLE_MS);
+      .some((each) => holds(each, words) && each.at > Math.max(stoppedAt + stopAnsweredAfterMs, letGoAt) + SETTLE_MS);
     const next = await typedOn(scenarios, host, "the-session-goes-on", words);
     await Bun.sleep(QUIET_MS);
     const last = model.requests.filter(({ input }) => (input.tools ?? []).length > 0).at(-1)!;
     const seen = {
+      save,
       ...end,
       stopped,
       told: await toldOf(scenarios, sent.messageId!),
       wasAskedInTheCall,
+      refusedSaves,
+      isReplaced: JSON.stringify([model.requests.slice(asked).map(({ input }) => input.messages)]).includes(REPLACED),
+      wasRefused: unspaced(await host.file("output")).includes(IGNORED_REFUSAL),
+      doneAfterMs: (doneAt(scenarios, host, words) ?? Number.NaN) - stoppedAt,
       stopAnsweredAfterMs,
       letGoAfterTheStopMs: letGoAt - stoppedAt,
       isReadByItself,
@@ -3360,7 +3390,7 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
       !isToldNotRun || !isReadByItself,
       `The person reads that the message did not run, and the agent had it: ${JSON.stringify(seen)}`
     );
-    assert(!startedByItself, `The message started a turn by itself after the Stop: ${JSON.stringify(seen)}`);
+    assert(!isEnded || !startedByItself, `The message started a turn by itself after the Stop: ${JSON.stringify(seen)}`);
     if (next.didThePromptCarryIt || next.wasInComposer)
       throw new Refusal(`The composer or the driver's prompt held the message: ${JSON.stringify(seen)}`);
     assert(
@@ -3368,8 +3398,12 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
       `The person reads that the message did not run, and the agent had it later: ${JSON.stringify(seen)}`
     );
     assert(seen.timesInTheLastRequest <= 1, `The agent reads the message twice after the Stop: ${JSON.stringify(seen)}`);
-    assert(isToldNotRun || end.isNotKnown, `The person is told nothing of the message: ${JSON.stringify(seen)}`);
-    if (stopped.outcome !== "stopped") throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
+    assert(
+      isToldNotRun || end.isNotKnown || (seen.isRead && Number.isFinite(seen.doneAfterMs)),
+      `The person is told nothing of the message: ${JSON.stringify(seen)}`
+    );
+    if (!isEnded && save !== "down-past-the-stop")
+      throw new Refusal(`The Stop ended no turn: ${JSON.stringify(seen)}`);
   } finally {
     letGo();
     model.release(call);
@@ -3626,11 +3660,10 @@ export async function claudeUnsavedLine(
       () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on"),
       () => unsavedOnItsLine(scenarios, dir, "a-new-server", "goes-on-with-its-request-open"),
       () => unsavedOnItsLine(scenarios, dir, "a-new-server", "a-stop"),
-      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "goes-on"),
-      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "goes-on-with-its-request-open"),
-      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "a-stop"),
-      () => unsavedOnItsLine(scenarios, dir, "a-failed-save", "a-stop-at-once"),
-      () => stoppedOnTheWayIn(scenarios, dir),
+      () => unsavedOnItsLine(scenarios, dir, "a-short-outage", "goes-on"),
+      () => stoppedOnTheWayIn(scenarios, dir, "slow"),
+      () => stoppedOnTheWayIn(scenarios, dir, "down-in-the-stop"),
+      () => stoppedOnTheWayIn(scenarios, dir, "down-past-the-stop"),
     ],
     1
   );
