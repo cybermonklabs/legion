@@ -1,0 +1,36 @@
+[
+ {
+  "case": "row 11",
+  "build": "one that counts its own follow as a wish of the host",
+  "test": "calls whose answers settle nothing > go at most 304 times in ten minutes, each kind: another topic put off with every stored list",
+  "expects": "error: list",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/call-bound.ts",
+    "from": "const own = event.kind === \"answer\" ? ownWishes(before, turn.state) : [];",
+    "to": "const own: readonly string[] = [];"
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-session-call-bound.test.ts"
+  ],
+  "from": "s3b 37"
+ },
+ {
+  "case": "row 11",
+  "build": "one that is slowed by a full mailbox",
+  "test": "a right service is never held back > a full mailbox is read page by page, a message to each, and every one has its receipt",
+  "expects": "expect(rig.state.mailbox.answered?.seq).toBe(256n);",
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/call-bound.ts",
+    "from": "        ...shown(before, event),\n",
+    "to": ""
+   }
+  ],
+  "files": [
+   "packages/envoy-client/src/__tests__/native-session-call-bound.test.ts"
+  ],
+  "from": "s3b 39"
+ }
+]
