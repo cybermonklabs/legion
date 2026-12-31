@@ -305,6 +305,15 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
+func taskLaunchAgent(issue string, launch dispatch.WorkflowLaunch) string {
+	token := claim.Token(launch.Agent)
+	if own, ok := token.IssueKey(); ok && own == issue {
+		agent, _ := token.Slot()
+		return taskAgentIdentity(string(agent))
+	}
+	return taskAgentIdentity(launch.Agent)
+}
+
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
 	if attempt.Definition.Role == string(claim.RoleArchitect) {
 		return string(claim.RoleArchitect)
@@ -316,7 +325,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 			break
 		}
 		if len(a.Launches) != 0 && a.Launches[len(a.Launches)-1].Agent != "" {
-			key = taskAgentIdentity(a.Launches[len(a.Launches)-1].Agent)
+			key = taskLaunchAgent(snapshot.Issue, a.Launches[len(a.Launches)-1])
 			break
 		}
 		prior = a.Previous
@@ -325,7 +334,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 		for _, input := range attempt.Inputs {
 			a, found := taskAttemptOf(snapshot, input.Attempt)
 			if found && input.Attests && slices.ContainsFunc(a.Launches, func(l dispatch.WorkflowLaunch) bool {
-				return taskAgentIdentity(l.Agent) == key && a.Report != nil && a.Report.Launch == l.Number
+				return taskLaunchAgent(snapshot.Issue, l) == key && a.Report != nil && a.Report.Launch == l.Number
 			}) {
 				key = ""
 				break
