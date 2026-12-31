@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -113,7 +114,7 @@ func (s staleStream) CachedInfo() *jetstream.StreamInfo { return s.info }
 
 func scanningFirst(t *testing.T, kv bus.KeyValue, f *fakeWatcher, into kvwatch.Cache, options ...kvwatch.Option) *kvwatch.Watcher {
 	t.Helper()
-	options = append([]kvwatch.Option{kvwatch.WithStreamProbeInterval(0)}, options...)
+	options = append([]kvwatch.Option{kvwatchtest.WithoutStreamProbe()}, options...)
 	w := kvwatch.New("test cache", scripted(kv, f.step()).handle(), into, options...)
 	t.Cleanup(w.Stop)
 	w.Start()
@@ -180,7 +181,7 @@ func TestADiscardedWatcherIsStoppedAtOnceAndReadUntilItEnds(t *testing.T) {
 				old = test.older(t, conn, kv)
 			}
 			into := newSeen()
-			w := kvwatch.New("test cache", kv, into, kvwatch.WithStreamProbeInterval(0),
+			w := kvwatch.New("test cache", kv, into, kvwatchtest.WithoutStreamProbe(),
 				kvwatch.WithAfterFunc((&pending{}).afterFunc()))
 			t.Cleanup(w.Stop)
 			w.Start()
