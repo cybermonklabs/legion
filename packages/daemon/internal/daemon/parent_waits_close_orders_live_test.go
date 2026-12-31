@@ -156,6 +156,7 @@ type orderTree struct {
 	order       closeOrder
 	root, child string
 	architect   busArchitect
+	childOwn    busArchitect
 	preceding   string
 	refused     treeClose
 	echo        int64
@@ -205,6 +206,9 @@ func (p *parentWaitsTree) childRunning(trees []*orderTree, control controlTree) 
 	for _, tree := range trees {
 		testwait.Eventually(p.t, tree.child+" admitted into a slot", func() bool { return p.slotted(tree.child) })
 		p.waitSpawn(tree.child, claim.RoleImplementer)
+		if tree.order.shown != "" {
+			tree.childOwn = p.registerArchitect(tree.child)
+		}
 		p.takenOnlyWhenReady(tree.root, "waiting")
 		if tree.preceding == "" || len(p.front.takesOf(tree.root, "waiting")) != 0 {
 			p.t.Fatalf("row %d: preceding attempt %q, takes of waiting %+v; want the preceding task taken and the declared consumer of %s not",
@@ -246,7 +250,7 @@ func (p *parentWaitsTree) closeChild(tree *orderTree, holdParent bool) {
 				tree.moveEvents = append(tree.moveEvents, p.front.move(tree.child, status, busPerson, true).ID)
 			}
 			if tree.order.shown != "" {
-				architect := map[string]any{"kind": "session", "id": tree.architect.session}
+				architect := map[string]any{"kind": "session", "id": tree.childOwn.session}
 				tree.moveEvents = append(tree.moveEvents, p.front.move(tree.child, tree.order.shown, architect, true).ID)
 			}
 		}
@@ -412,7 +416,7 @@ func (p *parentWaitsTree) closedAgain(tree *orderTree) {
 		p.t.Fatalf("row %d: the closes of %s = %+v, want the second at a later revision than the first", tree.order.row, tree.child, closes)
 	}
 	p.noBlanketWait(tree.root)
-	p.note("read back: row %d's person moved %s to %v after its close and its architect showed %q; its task stands passed, so the daemon asked Dispatch to close it again at revision %d, and %s kept its slot",
+	p.note("read back: row %d's person moved %s to %v after its close and its own architect showed %q; its task stands passed, so the daemon asked Dispatch to close it again at revision %d, and %s kept its slot",
 		tree.order.row, tree.child, tree.order.moves, tree.order.shown, closes[1].Expected, tree.root)
 }
 
@@ -525,8 +529,8 @@ func TestTheParentsWorkThroughEachStreamOrderOfItsChildsCloseLive(t *testing.T) 
 // daemon's request, after an earlier release's own testing write of the child, and the daemon stops
 // before either event reaches it. Row 4's events reach the stream while the daemon is down. Rows 5 to
 // 7 never reach the stream: the boot's listing and the child's history carry them, with a person's
-// move to in_progress after the close (row 6), and in row 7 the architect that manages the child, the
-// session that released it, then moves it to testing, a display stage no person writes (R47). The case checks which held events of
+// move to in_progress after the close (row 6), and in row 7 the child's own architect then moves it to
+// testing, a display stage no person writes (R47). The case checks which held events of
 // the child and its parent the stand-in sent or discarded. A person's move to in_progress requests no
 // new work, and neither it nor the display stage changes the child's passed task, so the daemon asks
 // Dispatch to close the child again. Each parent keeps its slot and preceding attempt, and its
@@ -569,8 +573,8 @@ func TestTheParentsWorkThroughARestartAroundItsChildsCloseLive(t *testing.T) {
 // before either event reaches it. Rows 8 and 9 list the child at the boot as it stood before its
 // close; its events reach the stream while the daemon is down (row 8) or only after the boot applied
 // the listing (row 9). Rows 10 to 12 list the child as it stands after the close: a person's move to
-// in_progress, then the architect that manages the child, the session that released it, moves it to
-// testing, a display stage no person writes (R47); those events reach the stream after the boot (row 10) or never (row 11), or the close
+// in_progress, then the child's own architect moves it to testing, a display stage no person writes
+// (R47); those events reach the stream after the boot (row 10) or never (row 11), or the close
 // over the earlier echo, whose events reach the stream after the boot (row 12). The case checks which
 // held events of the child and its parent the stand-in sent or discarded. A person's move to
 // in_progress requests no new work, and neither it nor the display stage changes the child's passed
