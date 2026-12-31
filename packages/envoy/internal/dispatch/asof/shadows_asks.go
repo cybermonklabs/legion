@@ -75,7 +75,8 @@ func AsksOfDocuments(ctx context.Context, asks, documents, issue string) string 
 // the select holds every ask of issue too, the key of the documents' issue, which matches none for
 // documents of no issue.
 func blockAskCandidates(documents, issue string) string {
-	return `select a.id from public.asks a
+	return `with all_asks as materialized (select id, block_artifact_id, issue_key from public.asks)
+		select a.id from all_asks a
 		where a.block_artifact_id = any(array(select d.id from public.artifacts d where ` + documents + `)) or a.issue_key = ` + issue
 }
 
