@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -433,10 +434,7 @@ func seedAdmission(t *testing.T, seeded history, admission legion.Admission) {
 	if err != nil {
 		t.Fatalf("encode the admission block: %v", err)
 	}
-	if _, err := seeded.database.Pool.Exec(t.Context(), `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)
-	`, seeded.fixture.Project, legion.AdmissionKey, legion.FieldAdmission, string(value), seeded.now); err != nil {
+	if _, err := seeded.database.Pool.Exec(t.Context(), legionseed.One, seeded.fixture.Project, legion.AdmissionKey, legion.FieldAdmission, string(value), seeded.now); err != nil {
 		t.Fatalf("seed the admission block: %v", err)
 	}
 }

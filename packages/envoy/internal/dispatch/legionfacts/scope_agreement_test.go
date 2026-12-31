@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 )
 
@@ -83,10 +84,7 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWhole(t *testing.
 
 func seedPhase(t *testing.T, seeded history, issue, phase string, at time.Time) {
 	t.Helper()
-	if _, err := seeded.database.Pool.Exec(t.Context(), `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)
-	`, seeded.fixture.Project, issue, legion.FieldPhase, fmt.Sprintf("%q", phase), at); err != nil {
+	if _, err := seeded.database.Pool.Exec(t.Context(), legionseed.One, seeded.fixture.Project, issue, legion.FieldPhase, fmt.Sprintf("%q", phase), at); err != nil {
 		t.Fatalf("seed the %s phase of %s: %v", phase, issue, err)
 	}
 }

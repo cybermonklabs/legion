@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -181,9 +182,11 @@ func (m *farmMeasurement) observe(t *testing.T, issue, field string, value []byt
 	batch := &pgx.Batch{}
 	var locks advisorystore.Batch
 	legion.QueueLockObservations(batch, &locks)
-	batch.Queue(`
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5) returning id`, m.run.fixture.Project, issue, field, string(value), m.run.at).
+	batch.Queue(legionseed.One, m.run.fixture.Project, issue, field, string(value), m.run.at)
+	// A repeated or late value can leave current state unchanged. Clean up the history row by its unique key.
+	batch.Queue(`select id from legion_observations
+		where project = $1 and issue_key = $2 and field = $3 and observed_at = $4`,
+		m.run.fixture.Project, issue, field, m.run.at).
 		QueryRow(func(row pgx.Row) error { return row.Scan(&id) })
 	if err := pgx.BeginFunc(t.Context(), m.run.database.Pool, func(tx pgx.Tx) error {
 		return locks.Send(t.Context(), tx, batch).Close()

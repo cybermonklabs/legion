@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1285,23 +1286,21 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 			select $1 || '-' || (600 + $2::int * 100 + n), $1, 600 + $2::int * 100 + n, 'A grown child', 'in_progress',
 				lpad((600 + $2::int * 100 + n)::text, 8, '0'), case when n <= 22 then $3 end, '{"kind":"user","id":"alice"}'::jsonb, $4
 			from generate_series(1, 44) as n`, project, index, root, run.at.Add(-48*time.Hour))
-		run.exec(t, "observe the grown children of "+root, `
-			insert into legion_observations (project, issue_key, field, value, observed_at)
+		run.exec(t, "observe the grown children of "+root, legionseed.Insert+`
 			select $1, $1 || '-' || (600 + $2::int * 100 + n), observed.field, observed.value, $4
 			from generate_series(1, 44) as n,
 				lateral (values ('phase', '"implementing"'::jsonb), ('tree', case when n > 22 then to_jsonb($3::text) end)) as observed (field, value)
-			where observed.value is not null`, project, index, root, run.at.Add(-47*time.Hour))
+			where observed.value is not null`+legionseed.Project, project, index, root, run.at.Add(-47*time.Hour))
 	}
 	run.exec(t, "write the issues in no tree of the rig", `
 		insert into issues (key, project_key, number, title, status, rank, created_by, created_at)
 		select $1 || '-' || (1000 + n), $1, 1000 + n, 'An issue of its own', 'in_progress', lpad((1000 + n)::text, 8, '0'),
 			'{"kind":"user","id":"alice"}'::jsonb, $2
 		from generate_series(1, 100) as n`, project, run.at.Add(-48*time.Hour))
-	run.exec(t, "observe the issues in no tree of the rig", `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+	run.exec(t, "observe the issues in no tree of the rig", legionseed.Insert+`
 		select $1, $1 || '-' || (1000 + n), observed.field, observed.value, $2
 		from generate_series(1, 100) as n,
-			lateral (values ('phase', '"testing"'::jsonb), ('tree', to_jsonb($1 || '-' || (1000 + n)))) as observed (field, value)`,
+			lateral (values ('phase', '"testing"'::jsonb), ('tree', to_jsonb($1 || '-' || (1000 + n)))) as observed (field, value)`+legionseed.Project,
 		project, run.at.Add(-47*time.Hour))
 	// Each issue in no tree carries Legion phase work, an event of its implementer's session, so it
 	// holds an open row: the rows a move of the admission block owes (openRows).

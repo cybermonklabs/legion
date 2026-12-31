@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -769,14 +770,13 @@ func writeOtherIssues(t *testing.T, run *consumer, project string, first, count 
 			false, $4::timestamptz + n * interval '1 minute' + s * interval '1 second'
 		from generate_series($2::int, $3::int) as n, generate_series(1, 10) as s,
 			lateral (select $2::int + (n - $2::int) % $5::int as filer) filed`, project, first, last, start, otherFilers)
-	run.exec(t, "observe the other issues of "+project, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
+	run.exec(t, "observe the other issues of "+project, legionseed.Insert+`
 		select $1, $1 || '-' || n, observed.field, observed.value, $4::timestamptz + n * interval '1 minute' + m * interval '1 second'
 		from generate_series($2::int, $3::int) as n, generate_series(1, 9) as m,
 			lateral (values
 				('phase', to_jsonb((array['implementing', 'testing', 'reviewing'])[1 + m % 3])),
 				('claim.implementer', to_jsonb((array['working', 'idle'])[1 + m % 2])),
-				('slot', to_jsonb(m % 4))) as observed(field, value)`, project, first, last, start)
+				('slot', to_jsonb(m % 4))) as observed(field, value)`+legionseed.Project, project, first, last, start)
 }
 
 func tracePage(t *testing.T, run *consumer, name string) tracedPage {

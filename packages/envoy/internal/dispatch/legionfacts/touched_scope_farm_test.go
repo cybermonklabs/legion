@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -143,9 +144,8 @@ func (r workloadRig) run(t *testing.T, project, label string, writes []workloadW
 		}
 		began := time.Now()
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(ctx, `
-				insert into legion_observations (project, issue_key, field, value, observed_at)
-				values ($1, $2, $3, $4::jsonb, clock_timestamp())`, project, write.issue, write.field, string(value)); err != nil {
+			if _, err := tx.Exec(ctx, legionseed.Insert+`
+				values ($1, $2, $3, $4::jsonb, clock_timestamp())`+legionseed.Project, project, write.issue, write.field, string(value)); err != nil {
 				return err
 			}
 			return legion.NotifyRead(ctx, tx, project)

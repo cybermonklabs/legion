@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 )
 
 func TestAMoveOfTheAdmissionBlockAloneRewritesTheWaitingReasonItMoves(t *testing.T) {
@@ -108,8 +109,5 @@ func (c *consumer) observe(t *testing.T, key, field string, value any, at time.T
 	if err != nil {
 		t.Fatalf("encode the %s observation: %v", field, err)
 	}
-	c.exec(t, "observe the "+field+" of "+c.fixture.Project+" "+key, `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)
-	`, c.fixture.Project, key, field, string(encoded), at)
+	c.exec(t, "observe the "+field+" of "+c.fixture.Project+" "+key, legionseed.One, c.fixture.Project, key, field, string(encoded), at)
 }

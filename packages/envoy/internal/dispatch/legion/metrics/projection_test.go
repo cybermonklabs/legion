@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -88,8 +89,9 @@ func seedProjectionMetricHistory(t *testing.T, database *store.Store, rows []pro
 	}
 	defer tx.Rollback(t.Context())
 	for _, row := range rows {
-		if _, err := tx.Exec(t.Context(), `insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
-			values ('LEGION', $1, $2, $3::jsonb, $4, $4)`, row.Issue, projectionMetricField(row.Field), projectionMetricValue(t, row), row.At); err != nil {
+		if _, err := tx.Exec(t.Context(), `with written as (
+			insert into legion_observations (project, issue_key, field, value, observed_at, changed_at)
+			values ('LEGION', $1, $2, $3::jsonb, $4, $4)`+legionseed.Project, row.Issue, projectionMetricField(row.Field), projectionMetricValue(t, row), row.At); err != nil {
 			t.Fatal(err)
 		}
 	}

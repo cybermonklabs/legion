@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 )
 
 func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWholeWhenADaemonNamedATree(t *testing.T) {
@@ -79,10 +80,7 @@ func TestEveryIssueComputedAloneHoldsTheFactsTheProjectComputedWholeWhenADaemonN
 
 func seedTree(t *testing.T, seeded history, issue, tree string) {
 	t.Helper()
-	if _, err := seeded.database.Pool.Exec(t.Context(), `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)
-	`, seeded.fixture.Project, issue, legion.FieldTree, fmt.Sprintf("%q", tree), seeded.now); err != nil {
+	if _, err := seeded.database.Pool.Exec(t.Context(), legionseed.One, seeded.fixture.Project, issue, legion.FieldTree, fmt.Sprintf("%q", tree), seeded.now); err != nil {
 		t.Fatalf("seed the tree %s of %s: %v", tree, issue, err)
 	}
 }

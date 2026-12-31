@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/legionseed"
 )
 
 func trackingParentOverAClosedChild(t *testing.T, run *consumer) (parent, child string) {
@@ -179,10 +180,7 @@ func TestTheDaemonsFirstReportOfAParentMovesEveryIssueBeneathIt(t *testing.T) {
 			parent, reported)
 	}
 
-	run.exec(t, "report "+parent+" for the first time", `
-		insert into legion_observations (project, issue_key, field, value, observed_at)
-		values ($1, $2, $3, $4::jsonb, $5)
-	`, run.fixture.Project, parent, legion.FieldPhase, `"implementing"`, run.at.Add(-time.Hour))
+	run.exec(t, "report "+parent+" for the first time", legionseed.One, run.fixture.Project, parent, legion.FieldPhase, `"implementing"`, run.at.Add(-time.Hour))
 	run.at = run.at.Add(time.Minute)
 	run.pass(t)
 
