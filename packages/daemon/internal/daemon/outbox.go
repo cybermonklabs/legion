@@ -864,6 +864,9 @@ func (r *outbox) tellRefusal(ctx context.Context, tx pgx.Tx, key string, notice 
 		if above := record.OwningIssue(route.project, route.issues, issue, true, reads); above != key && reads(architect(above)) {
 			notice.Reason += fmt.Sprintf(" No architect of %[1]s's own runs, so settle what this leaves undone on %[1]s yourself, or ask a person with `dispatch ask`.", key)
 			to, payload = above, notice
+		} else {
+			notice.Kind = record.ArchitectEscalationNotice
+			payload = record.ControllerNotice(notice)
 		}
 	}
 	if failed != nil {
