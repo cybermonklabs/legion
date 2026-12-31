@@ -58,7 +58,6 @@ func TestAFreezeOfAnAdoptedRunStopsWhatIsBelowTheLauncherAndSignalsNoGroupByItsN
 // refused, and role-init, which holdLocked stopped, stays stopped.
 func TestAFreezeOfAMicroVMRunStopsEveryProcessInTheNamespaceTheLauncherHolds(t *testing.T) {
 	t.Parallel()
-	requireRoleNamespaces(t)
 	t.Run("held", func(t *testing.T) {
 		t.Parallel()
 		m, active, tree := namespacedBeatingRun(t)
@@ -129,7 +128,7 @@ func namespacedBeatingRun(t *testing.T) (*manager, *child, beatingTree) {
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
 		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}}}
 	if err := program.Start(); err != nil {
-		t.Fatal(err)
+		skipOutsideCI(t, "start a run in a user namespace of its own: %v", err)
 	}
 	t.Cleanup(func() { _ = program.Wait() })
 	active := &child{generation: 1, pid: program.Process.Pid, process: program.Process, dir: t.TempDir(),
