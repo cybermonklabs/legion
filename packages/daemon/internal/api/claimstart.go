@@ -79,7 +79,7 @@ func (s *server) retryHeldTask(w http.ResponseWriter, r *http.Request, m *superv
 			return store.StartTaskRetryPastStop(ctx, pool, worker, mark)
 		}
 	}
-	if launch != nil && (c.StopHolds() || fresh) && s.endStoppedTaskLaunch != nil {
+	if launch != nil && c.StopHolds() && s.endStoppedTaskLaunch != nil {
 		if err := s.endTheStoppedLaunch(r.Context(), c, *launch); err != nil {
 			s.operationFailure(w, r, by, "retry", token, err)
 			return 0, "", false, false
