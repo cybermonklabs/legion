@@ -80,7 +80,7 @@ import run_edits
 
 HERE = pathlib.Path(__file__).resolve().parent
 PROJECT = HERE / "native"
-COMPARED = ("olean", "olean.server", "olean.private", "ilean", "ir", "ir.sig", "c", "qcontrib", "setup.json", "c.o.export", "so")
+COMPARED = ("olean", "olean.server", "olean.private", "ilean", "ir", "ir.sig", "c", "qcontrib", "c.o.export", "so")
 # a line of `leanplug` about a unit: what became of it, and its name, which may hold a colon
 UNIT = re.compile(r"(kept|restored|ran|failed|no run)\s+(\S+?)(?::\s| \(|:$)")
 # a job that Lake ran, in `lake build -v`
@@ -331,7 +331,9 @@ def modules(units):
 def against_nothing(builds, cases, case, ours, lake, ends):
     """Holds the tree of `ours` against a build from nothing of the same sources, at the same path and with a cache of its
     own: the same modules fail, and each file and message of that build is the same in it. A file that only ours has is
-    wrong unless Lake's own tree `lake`, built the same way, has it too: a file that an earlier build left."""
+    wrong unless Lake's own tree `lake`, built the same way, has it too: a file that an earlier build left. No setup file
+    and no times of a compile may be beside the outputs: Lake leaves them, nothing reads them, and this program writes
+    none."""
     fresh = f"fresh-{case}"
     shutil.copytree(builds.work / ours, builds.work / fresh, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
     _, _, their_failed = builds.lake(case, fresh, check=False)
@@ -354,11 +356,15 @@ def against_nothing(builds, cases, case, ours, lake, ends):
         also = " (so is Lake's own tree)" if one in left else ""
         print(f"     {one}{also}")
     builds.drop(fresh)
+    build = builds.work / ours / ".lake/build"
+    beside = sorted(str(path.relative_to(build)) for path in [*(build / "ir").rglob("*.setup.json"), *(build / "lib").rglob("*.qtimes")])
+    if beside:
+        print(f"   {len(beside)} files beside the outputs that this program does not write: {beside[:6]}")
     compared = sum(n for name, n in counts.items() if name != "messages") > 0 and (their_failed or counts["messages"] > 0)
     if not compared:
         print(f"   UNKNOWN: no file or no message was compared in case {case}")
         return None
-    return not [one for one in wrong if one not in left] and modules(their_failed) == modules(our_failed)
+    return not [one for one in wrong if one not in left] and not beside and modules(their_failed) == modules(our_failed)
 
 
 def loads(builds, cases, number):
@@ -561,8 +567,7 @@ def reads(builds, cases, number):
 
 def taken_back(builds, cases, number):
     """An edit that is taken back: the source goes A, B, A, so the outputs of A are put back out of the store, over
-    those of B. All has to be as after a build from nothing of A, the setup file of each module that was put back
-    among it: that file is of the source that compiled, and the one lying there is B's."""
+    those of B. All has to be as after a build from nothing of A."""
     source, ours, lake = "source-taken-back", f"ours-{number}", f"lake-{number}"
     shutil.rmtree(builds.work / source, ignore_errors=True)
     shutil.copytree(HERE / "loads/import", builds.work / source, symlinks=True, ignore=shutil.ignore_patterns(".lake"))
@@ -581,9 +586,9 @@ def taken_back(builds, cases, number):
         print(f"   {builds.said.get(unit, unit)[:200]}")
     same = against_nothing(builds, cases, number, ours, lake, ends)
     if not put_back:
-        print("   UNKNOWN: nothing was put back, so the case says nothing about a setup file that is put back")
+        print("   UNKNOWN: nothing was put back, so the case says nothing about outputs that are put back")
     holds = None if same is None or not put_back else same
-    cases.say(number, "import: an edit taken back, and all as from nothing, the setup file of what came back too", holds)
+    cases.say(number, "import: an edit taken back, and all as from nothing", holds)
     builds.drop(ours, lake, source)
     return number + 1
 # A C compiler that tells each compile of a `.c` file how long the path of the directory where it runs is: then the object
@@ -835,19 +840,17 @@ def beside(builds, cases, number):
     return number
 
 
-# the output of a module of `Fast` that comes out of the store in a new checkout, and the setup file beside it that
-# `lake build` writes with each compile of that module
+# the output of a module of `Fast` that comes out of the store in a new checkout, and the setup file that `lake build`
+# leaves beside it with each compile of that module, which nothing reads and this program does not write
 BACK = pathlib.Path(".lake/build/lib/lean/Fast/A.olean")
 BACK_SETUP = pathlib.Path(".lake/build/ir/Fast/A.setup.json")
 
 
 def killed_setup(builds, cases, number):
-    """A run that is killed after outputs were put back and before this program writes the setup files of the modules
-    that came back. Two checkouts share one store: the second takes everything out of it, and one module of it is
-    changed, so the run still has work to do while the outputs come back. The run is killed at the first output that
-    is there. The next run keeps those modules, and the tree has then to be what a build from nothing of its sources
-    leaves, the setup file of each module among it: `lake build` writes one with each compile, and an output out of
-    the store brings none."""
+    """A run that is killed after outputs were put back. Two checkouts share one store: the second takes everything out of
+    it, and one module of it is changed, so the run still has work to do while the outputs come back. The run is killed
+    at the first output that is there. The next run keeps those modules, and the tree has then to be what a build from
+    nothing of its sources leaves, with no setup file beside the outputs that came back."""
     source, ours, lake = "source-killed", f"ours-{number}", f"lake-{number}"
     first = f"first-{ours}"
     shutil.rmtree(builds.work / source, ignore_errors=True)
@@ -878,7 +881,7 @@ def killed_setup(builds, cases, number):
     print(f"   killed while it ran: {alive}; the output of Fast.A was back: {back}; its setup file was there: {setup}")
     if not (alive and back):
         print("   UNKNOWN: nothing came back before the run ended, so the kill is not between the two")
-        cases.say(number, "a run killed after an output came back and before the setup files", None)
+        cases.say(number, "a run killed after an output came back", None)
         builds.drop(ours, lake, source, first)
         return number + 1
     builds.lake(f"{number}", lake, check=False)
@@ -886,7 +889,9 @@ def killed_setup(builds, cases, number):
     kept = sorted(unit for unit, end in ends.items() if end == "kept")
     print(f"   the run after the kill: {len(ran(ends))} ran, {len(kept)} kept, {len(restored(ends))} put back")
     same = against_nothing(builds, cases, number, ours, lake, ends)
-    cases.say(number, "a run killed after an output came back and before the setup files of this program", same)
+    left_setup = (builds.work / ours / BACK_SETUP).exists()
+    print(f"   a setup file beside the outputs of Fast.A after that run: {left_setup}")
+    cases.say(number, "a run killed after an output came back", same and not left_setup)
     builds.drop(ours, lake, source, first)
     return number + 1
 

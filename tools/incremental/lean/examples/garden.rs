@@ -11,7 +11,7 @@
 //! It ends with 0 only where it compared files and found every one the same.
 
 use incremental::message::Output;
-use leanplug::compile::{Compiled, compile};
+use leanplug::compile::{Compiled, compile, setup_text};
 use leanplug::dec::Dec;
 use leanplug::graph::{Edge, Graph};
 use leanplug::project::{Project, hex};
@@ -351,11 +351,16 @@ fn garden() -> Result<bool, String> {
                 wrong.push(format!("{name}: its outputs do not name its .{part} at {}", ours.display()));
             }
         }
+        // The setup that the compile gave `lean`, held against the file that Lake leaves; the compile leaves none
         let setup = lib.ir_dir.join(format!("{}.setup.json", module.path));
-        match (std::fs::read(&setup), std::fs::read(theirs_of(&setup))) {
-            (Ok(mine), Ok(lakes)) if mine == lakes => {}
+        match (setup_text(&project, &graph, *node), std::fs::read(theirs_of(&setup))) {
+            (Ok(mine), Ok(lakes)) if mine.as_bytes() == lakes => {}
             (Ok(_), Ok(_)) => wrong.push(format!("{name}: its setup is not Lake's")),
-            _ => wrong.push(format!("{name}: a setup is not there")),
+            (Err(why), _) => wrong.push(format!("{name}: no setup: {why}")),
+            (_, Err(_)) => wrong.push(format!("{name}: Lake left no setup")),
+        }
+        if setup.exists() {
+            wrong.push(format!("{name}: a setup file is in the build directory"));
         }
         *compared.entry("setup.json").or_default() += 1;
         match compiled.keys.as_deref().map(|keys| (keys, identity_of(keys))) {

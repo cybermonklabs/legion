@@ -67,6 +67,14 @@ A `lean` that still runs then writes into its own directory only, and the next p
 The directories for `.olean` and `.c` files are places of the engine: `lib <package>` and `ir <package>`.
 So after another `buildDir`, `leanLibDir` or `irDir` the engine puts the kept files into the new directory, as Lake does.
 
+Lake also writes the setup of each compile (`ir/<module>.setup.json`) and the times of its commands (`lib/lean/<module>.qtimes`) beside the outputs.
+Nothing reads them there: Lake writes the setup anew for each compile, and reads the times from the compile's own directory.
+No record names them, so the plug-in leaves both in the compile's own directory.
+A build directory of an earlier version of the plug-in has them for each module that it compiled.
+Those of a module go when it compiles again; those of a module that is kept or put back from the store stay, and those of a module that left the project stay until somebody deletes them.
+So a module whose compile lists such a directory sees files that a build from nothing does not have; when they go, it compiles again and has what a build from nothing has.
+To get there at once, delete them (`.lake/build/ir/**/*.setup.json` and `.lake/build/lib/**/*.qtimes`) or all of `.lake/build`.
+
 ## When a file of the toolchain changes
 
 Lake trusts the toolchain while each file has the stamp (its place on disk, size and times) that it had when all files were compared with the toolchain's manifest.

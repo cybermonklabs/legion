@@ -178,45 +178,25 @@ pub fn compile(project: &Project, graph: &Graph, node: usize, is_full: bool) -> 
         publish(&staged(&file), &file)?;
         placed.push(file);
     }
-    // Lake keeps these beside the outputs, which no build reads
-    for file in [&files.setup, &files.qtimes] {
-        if staged(file).exists() {
-            publish(&staged(file), file)?;
-        }
-    }
+    // The setup file and the times of the commands (`.qtimes`) go with the compile's own directory. Lake keeps them beside
+    // the outputs, but nothing reads them there: Lake writes the setup anew for each compile and reads the times from the
+    // compile's own directory. No record names them, so they would stay where their module goes, and compile-time code that
+    // lists the directory would see files that a module put back from the store does not have.
     incremental::clock::settle(&placed);
     Ok(Compiled { failed: None, outputs, asked, touched, wrote_unsaid, keys, missing, took_ms: millis(start) })
 }
 
-/// Writes the setup file of the module at `node` where Lake keeps it (`ir/<module>.setup.json`), for a module whose
-/// outputs were put back. Lake writes that file with each compile, and `lake build` from nothing therefore leaves one
-/// for every module; outputs that come from the store bring none, and the file of an earlier compile in this directory
-/// is of the source that compiled then, not of the one these outputs are of: after an edit that is taken back, the
-/// source goes A, B, A, the outputs of A come back, and the file is still of B's compile. The text is the one that a
-/// compile of this module gives `lean` (`--setup`).
-///
-/// No store can hold the file: it names the files of the directory it was written in, so the one of another checkout
-/// would be wrong here. A module that compiled wrote its own, and one that was kept has the file of the compile or of
-/// the putting back that left its outputs here, so neither is asked for.
-///
-/// A file that holds this text already is left alone, so that nothing is written where nothing changed. It says why
-/// there is none where the module's setup can not be told, and writes nothing then.
-pub fn write_setup(project: &Project, graph: &Graph, node: usize) -> std::result::Result<(), String> {
+/// The text of the setup file that a compile of the module at `node` gives `lean` (`--setup`). Lake writes the same text
+/// beside the module's outputs (`ir/<module>.setup.json`), where [`compile`] writes none: this is for a check that holds
+/// the text against Lake's file. It says why where the module's setup can not be told.
+pub fn setup_text(project: &Project, graph: &Graph, node: usize) -> std::result::Result<String, String> {
     let me = graph.nodes.get(node).ok_or_else(|| format!("there is no module {node}"))?;
-    let at = me.module.ok_or_else(|| format!("{} is a module of the toolchain", me.name))?;
-    let module = &project.modules[at];
-    let lib = project.lib(module);
-    let file = Files::of(lib, module).setup;
+    if me.module.is_none() {
+        return Err(format!("{} is a module of the toolchain", me.name));
+    }
     let mut setup = Setup::of(project, graph, node)?;
     setup.libs = loaded(project, graph, node)?.into_iter().map(|(load, _)| load).collect();
-    let text = setup.text();
-    if std::fs::read_to_string(&file).is_ok_and(|then| then == text) {
-        return Ok(());
-    }
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
-    }
-    std::fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+    Ok(setup.text())
 }
 
 fn on(path: &Path, error: impl std::fmt::Display) -> Error {
@@ -294,7 +274,9 @@ impl Files {
 
     /// Removes what an earlier compile of the module left (`Lake.Module.clearOutputArtifacts`), with the files in which
     /// Lake keeps their hashes and the trace that describes them, so that nothing describes the files that come now.
-    /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone.
+    /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone. The setup file
+    /// and the times that Lake, or an earlier version of this program, left beside them go too: no compile here writes
+    /// them any more, so they would describe another compile.
     fn clear(&self) -> Result<()> {
         let gone = |file: PathBuf| match std::fs::remove_file(&file) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(on(&file, error)),
@@ -311,6 +293,7 @@ impl Files {
         for part in ["qkeys", "qtrace", "qtimes"] {
             gone(self.part(part))?;
         }
+        gone(self.setup.clone())?;
         Ok(())
     }
 }
