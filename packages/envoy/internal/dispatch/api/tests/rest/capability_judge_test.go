@@ -189,7 +189,7 @@ func TestJudgeStepRunsTheChecksInTheCallsOrder(t *testing.T) {
 	expect("a token that names the private project for a person who does not read it",
 		verdictOf("scoped unlisted", hiddenScoped, planned(patch, core.StepPathForTest{"key": private}, title)),
 		api.DeniedStepForTest(*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Code: apicode.ProjectScope.Name(),
-			Message: core.OutsideProjectScopeError(apitest.PrivateTestProject).Error()})))
+			Message: core.OutsideProjectScopeError(core.TiedTo(apitest.PrivateTestProject)).Error()})))
 	if judge.calls != 0 {
 		t.Errorf("the route's judge ran %d times for a token whose person does not read the private project, want none", judge.calls)
 	}
