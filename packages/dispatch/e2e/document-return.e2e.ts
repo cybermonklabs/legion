@@ -187,12 +187,10 @@ for (const { name, typed } of [
         expect((await getArtifactText(document)).token).toBe(before.token);
         await typeAtEnd(page, "Typed after.");
       }
-      const words = typed || "Typed after.";
-      await expect.poll(async () => (await getArtifactText(document)).markdown).toContain(words);
-      const { markdown } = await getArtifactText(document);
-      expect([`${words}\n\n${before.markdown}`, `${before.markdown}\n${words}\n`]).toContain(
-        markdown
-      );
+      const added = typed || "\nTyped after.\n";
+      const stored = async () => (await getArtifactText(document)).markdown;
+      await expect.poll(stored).toContain(added);
+      expect((await stored()).replace(added, "")).toBe(before.markdown);
       expect(deletedByThePageItself(transport)).toEqual([]);
     } finally {
       await context.close();

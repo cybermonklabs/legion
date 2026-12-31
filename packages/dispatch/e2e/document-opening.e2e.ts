@@ -4,8 +4,9 @@
 
 import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
 import {
-  AGENTS_BLOCKS,
   AGENTS_LAST_LINE,
+  blocksOf,
+  bringsMark,
   carries,
   cutsABlockFromWhatItHolds,
   deletedByThePageItself,
@@ -69,7 +70,7 @@ async function documentInPieces(): Promise<{
 
 for (const { cut, name } of [
   { cut: false, name: "in pieces" },
-  { cut: true, name: "again after its line broke behind the first piece" },
+  { cut: true, name: "again after its line broke behind the piece with the mark" },
 ]) {
   // SLOW(>=2s): a document of three pieces is written, loaded and typed into.
   test(`a page that opens a document ${name} sends no edit, and every mark stays`, async ({
@@ -80,7 +81,7 @@ for (const { cut, name } of [
     try {
       const page = await context.newPage();
       const transport = await documentTransport(page);
-      if (cut) transport.severAfter(({ sync }) => sync === "update");
+      if (cut) transport.severAfter((piece) => bringsMark(piece, "strong"));
       await openSpec(page, key, "Last line.");
       const closed = new Set(transport.closes().map(({ socket }) => socket));
       expect([...closed]).toEqual(cut ? [0] : []);
@@ -104,8 +105,13 @@ for (const { cut, name } of [
   });
 }
 
-// SLOW(>=2s): a document with 1,800 blocks is written, loaded and typed into.
-test("a page that opens a document whose pieces cut blocks from what they hold sends no edit, and every block stays", async ({
+const LONG_BLOCKS = blocksOf(
+  { items: 30, quotes: 25, rows: 20 },
+  ` ${"lorem ipsum dolor sit amet ".repeat(110)}end.`
+);
+
+// SLOW(>=2s): a document of several pieces is written, loaded and typed into.
+test("a page that opens a document whose pieces cut paragraphs from their words sends no edit, and every block stays", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -113,7 +119,7 @@ test("a page that opens a document whose pieces cut blocks from what they hold s
   const document = issue.primary_artifact_id;
   await editArtifact(
     document,
-    { ops: [{ after: "end", markdown: AGENTS_BLOCKS, op: "insert" }] },
+    { ops: [{ after: "end", markdown: LONG_BLOCKS, op: "insert" }] },
     { as: "agent" }
   );
   const before = await getArtifactText(document);
@@ -122,7 +128,10 @@ test("a page that opens a document whose pieces cut blocks from what they hold s
     const page = await context.newPage();
     const transport = await documentTransport(page);
     await openSpec(page, issue.key, AGENTS_LAST_LINE);
-    expect(cutsABlockFromWhatItHolds(transport), "a piece ends inside a block").toBe(true);
+    expect(
+      cutsABlockFromWhatItHolds(transport),
+      "a piece ends between a paragraph and its words"
+    ).toBe(true);
     expect(transport.clientFrames().filter(carries)).toEqual([]);
     expect(await storedRows(page, document)).toEqual([]);
     expect((await getArtifactText(document)).token).toBe(before.token);

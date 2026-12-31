@@ -8,16 +8,25 @@ const times = (count: number, block: (index: number) => string) =>
 
 export const AGENTS_LAST_LINE = "The agent's last line.";
 
-export const AGENTS_BLOCKS = [
-  times(1200, (index) => `- Item ${index}`).join("\n"),
-  ["| A | B |", "| - | - |", ...times(300, (index) => `| c${index} | d${index} |`)].join("\n"),
-  ...times(150, (index) => `> Quote ${index}.`).flatMap((quote, index) => [
-    quote,
-    `:::callout{#note-${index}}\nNote ${index}.\n:::`,
-  ]),
-  ':::ask{#way urgency="low" multiple="false"}\nWhich way?\n\n- Left: the short one\n- Right: the long one\n:::',
-  AGENTS_LAST_LINE,
-].join("\n\n");
+export function blocksOf(
+  { items, quotes, rows }: { items: number; quotes: number; rows: number },
+  words = ""
+): string {
+  return [
+    times(items, (index) => `- Item ${index}${words}`).join("\n"),
+    ["| A | B |", "| - | - |", ...times(rows, (index) => `| c${index}${words} | d${index} |`)].join(
+      "\n"
+    ),
+    ...times(quotes, (index) => `> Quote ${index}.${words}`).flatMap((quote, index) => [
+      quote,
+      `:::callout{#note-${index}}\nNote ${index}.${words}\n:::`,
+    ]),
+    ':::ask{#way urgency="low" multiple="false"}\nWhich way?\n\n- Left: the short one\n- Right: the long one\n:::',
+    AGENTS_LAST_LINE,
+  ].join("\n\n");
+}
+
+export const AGENTS_BLOCKS = blocksOf({ items: 1200, quotes: 150, rows: 300 });
 
 export const carries = ({ clocks, deletes }: DocumentFrame) => clocks.length + deletes.length > 0;
 
@@ -41,17 +50,25 @@ function itemsOf({ update }: DocumentFrame): Y.Item[] {
   return Y.decodeUpdate(update).structs.filter((struct) => struct instanceof Y.Item);
 }
 
+export function bringsMark(piece: DocumentFrame, mark: string): boolean {
+  return itemsOf(piece).some(
+    ({ content }) => content instanceof Y.ContentFormat && content.key === mark
+  );
+}
+
 export function piecesOfMarkAndWord(
   transport: DocumentTransport,
   mark: string,
   word: string
 ): { readonly mark: number; readonly word: number } {
-  const pieces = transport.serverFrames().filter(carries).map(itemsOf);
-  const pieceWith = (holds: (content: Y.Item["content"]) => boolean) =>
-    pieces.findIndex((items) => items.some(({ content }) => holds(content)));
+  const pieces = transport.serverFrames().filter(carries);
   return {
-    mark: pieceWith((content) => content instanceof Y.ContentFormat && content.key === mark),
-    word: pieceWith((content) => content instanceof Y.ContentString && content.str.includes(word)),
+    mark: pieces.findIndex((piece) => bringsMark(piece, mark)),
+    word: pieces.findIndex((piece) =>
+      itemsOf(piece).some(
+        ({ content }) => content instanceof Y.ContentString && content.str.includes(word)
+      )
+    ),
   };
 }
 
