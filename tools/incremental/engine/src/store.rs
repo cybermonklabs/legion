@@ -2455,6 +2455,191 @@ mod tests {
     use std::io::Read;
     use std::os::fd::FromRawFd;
 
+    /// Outputs of one kind out of these: at one place and at others, a text, a directory, and a link that leads to one place or another.
+    fn outputs(kind: usize) -> BTreeMap<String, Kept> {
+        let path =
+            |name: &str, path: &str, content: &str| (name.to_owned(), Kept::Path(path.into(), content.to_owned()));
+        let link = |to: &str| world::link_content(to.as_bytes());
+        let of = match kind {
+            0 => vec![path("a", "out/a", "1")],
+            1 => vec![path("a", "out/a", "2")],
+            2 => vec![path("a", "out/b", "1")],
+            3 => vec![path("a", "out/a", "1"), path("b", "out/b", "1")],
+            4 => vec![path("b", "out/a", "1")],
+            5 => vec![("a".to_owned(), Kept::Text("out/a".to_owned()))],
+            6 => vec![path("a", "out/a", &link("x"))],
+            7 => vec![path("a", "out/a", &link("y"))],
+            8 => vec![path("a", "out/a", "tree 1")],
+            9 => vec![path("a", "", "1")],
+            _ => Vec::new(),
+        };
+        of.into_iter().collect()
+    }
+
+    fn record(facts: &mut Facts, unit: &str, kind: usize, ended: Ended) -> Record {
+        let first = [Question::MayKeep(unit.to_owned()), Question::Asks(unit.to_owned())];
+        let own = Question::File(format!("src/{unit}/{kind}"));
+        let notes = first.into_iter().chain([own]).map(|question| facts.note(question, Answer::Absent)).collect();
+        Record {
+            id: String::new(),
+            of: None,
+            unit: unit.to_owned(),
+            maker: Rc::default(),
+            at_ms: 0,
+            standpoint: None,
+            under: 0,
+            took_ms: 1 + u64::try_from(kind).unwrap(),
+            ended,
+            complete: Complete::Yes,
+            observed_by: None,
+            outputs: outputs(kind),
+            notes: vec![notes],
+            sees: None,
+            carried: Vec::new(),
+        }
+    }
+
+    /// A store that lives on says of each unit what one says that is opened on the same directory now: when units were met of which only
+    /// another version has results, after another process wrote or took a file out, beside another store. And a collection of the one takes the
+    /// same out as one of the other.
+    #[test]
+    fn a_store_of_two_versions_says_the_same_as_one_that_is_opened_now() {
+        let dir = std::env::temp_dir().join(format!("incremental-versions-{}", std::process::id()));
+        let other = dir.with_extension("other");
+        let of_version =
+            |version: &str| Maker { plugin: "test".to_owned(), version: version.to_owned(), by: BTreeMap::new() };
+        let makers = ["1", "2"].map(|version| Rc::new(of_version(version)));
+        let seed = Cell::new(1_u64);
+        let below = |limit: usize| {
+            seed.set(seed.get().wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407));
+            (seed.get() >> 33) as usize % limit
+        };
+        let (mut of_others, mut taken, mut waits, stated) = (0, 0, 0, Cell::new(0));
+        let (mut went, mut stayed) = (0, 0);
+        for turn in 0..90 {
+            let mut writer = Store::open(&dir).unwrap();
+            // Some units have results of one version alone.
+            let whose: Vec<Option<usize>> = (0..6).map(|_| [None, None, Some(0), Some(1)][below(4)]).collect();
+            let write = |writer: &mut Store, count: usize| {
+                for _ in 0..count {
+                    let mut all = [Vec::new(), Vec::new()];
+                    for (unit, whose) in whose.iter().enumerate().filter(|_| below(3) > 0) {
+                        let (unit, maker) = (format!("u{unit}"), whose.unwrap_or_else(|| below(2)));
+                        let ended = if below(5) > 0 { Ended::Done } else { Ended::Failed };
+                        all[maker].push(record(&mut writer.facts, &unit, below(11), ended));
+                        let known: Vec<_> = writer.all(&unit).iter().filter(|one| one.maker == makers[maker]).collect();
+                        if below(4) == 0 && !known.is_empty() {
+                            let again = known[below(known.len())];
+                            let of = Some(again.first().to_owned());
+                            all[maker].push(Record { of, ..Record::clone(again) });
+                            stated.set(stated.get() + 1);
+                        }
+                    }
+                    for (maker, records) in makers.iter().zip(all).filter(|(_, records)| !records.is_empty()) {
+                        writer.write(maker, records).unwrap();
+                    }
+                }
+            };
+            write(&mut writer, 1 + below(LOOKED_AT * 2));
+            let mut lives = Store::open_to_run(&dir).unwrap();
+            lives.serve(&makers[0]);
+            let is_beside = turn % 3 == 1;
+            for step in 0..6 {
+                let mut now = Store::open(&dir).unwrap();
+                if is_beside && step > 3 {
+                    now.also_from(&other).unwrap();
+                }
+                let units = |store: &Store| -> BTreeSet<String> { store.units().cloned().collect() };
+                assert_eq!(units(&lives), units(&now), "{turn} {step}");
+                let each = |store: &Store| {
+                    let mut each = BTreeSet::new();
+                    store.each_output(|unit, outputs| {
+                        each.insert(format!("{unit} {outputs:?}"));
+                    });
+                    store.each_result(|unit, outputs, began| {
+                        // As long as some of a unit wait, the store cannot say when they began.
+                        let began = began.filter(|_| lives.waiting(unit).is_empty());
+                        each.insert(format!("{unit} {outputs:?}, began {began:?}"));
+                    });
+                    each
+                };
+                assert_eq!(each(&lives), each(&now), "{turn} {step}");
+                for unit in units(&now) {
+                    let of = |store: &Store, maker: usize| -> Vec<(String, String)> {
+                        let all = store.all(&unit).iter().filter(|one| one.maker == makers[maker]);
+                        all.map(|one| (one.id.clone(), format!("{:?}", one.outputs))).collect()
+                    };
+                    let outputs =
+                        |all: Vec<(String, String)>| all.into_iter().map(|(_, one)| one).collect::<BTreeSet<_>>();
+                    assert_eq!(of(&lives, 0), of(&now, 0), "{turn} {step} {unit}: of this version");
+                    let mut there = outputs(of(&lives, 1));
+                    taken += usize::from(!there.is_empty());
+                    let waiting = lives.waiting(&unit);
+                    waits += usize::from(!waiting.is_empty());
+                    there.extend(waiting.iter().map(|one| format!("{one:?}")));
+                    assert_eq!(there, outputs(of(&now, 1)), "{turn} {step} {unit}: of the other version");
+                }
+                match step {
+                    0 => {
+                        let met = ["u1", "u3", "nobody"];
+                        lives.meet(met);
+                        for unit in met {
+                            assert_eq!(lives.all(unit).is_empty(), now.all(unit).is_empty(), "{turn} {unit}");
+                            of_others += usize::from(lives.all(unit).iter().any(|one| one.maker == makers[1]));
+                        }
+                    }
+                    1 => {
+                        write(&mut writer, 2);
+                        lives.refresh().unwrap();
+                        let own = record(&mut lives.facts, "u5", below(11), Ended::Done);
+                        lives.write(&makers[0], vec![own]).unwrap();
+                    }
+                    2 => {
+                        let gone = now.files.iter().min().unwrap();
+                        fs::remove_file(dir.join("records").join(gone)).unwrap();
+                        lives.refresh().unwrap();
+                        lives.meet(["u4"]);
+                    }
+                    // Beside the other store.
+                    4 => {
+                        fs::remove_file(dir.join("records").join(now.files.iter().max().unwrap())).unwrap();
+                        lives.refresh().unwrap();
+                    }
+                    3 if is_beside => {
+                        write(&mut Store::open(&other).unwrap(), 3);
+                        lives.also_from(&other).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            if turn % 3 == 2 {
+                for part in PARTS {
+                    fs::create_dir_all(other.join(part)).unwrap();
+                    for file in fs::read_dir(dir.join(part)).into_iter().flatten().map(|file| file.unwrap()) {
+                        fs::copy(file.path(), other.join(part).join(file.file_name())).unwrap();
+                    }
+                }
+                let mut copy = Store::open(&other).unwrap();
+                let gone =
+                    [&mut lives, &mut copy].map(|store| store.collect(Duration::from_secs(3600), 2).unwrap().records);
+                assert_eq!(gone[0], gone[1], "{turn}");
+                let stay = |dir: &Path| -> BTreeMap<String, Vec<String>> {
+                    let store = Store::open(dir).unwrap();
+                    let of =
+                        |one: &Rc<Record>| format!("{:?} {:?} {:?} {}", one.outputs, one.ended, one.maker, one.at_ms);
+                    store.records.iter().map(|(unit, all)| (unit.clone(), all.iter().map(of).collect())).collect()
+                };
+                assert_eq!(stay(&dir), stay(&other), "{turn}");
+                went += gone[0];
+                stayed += stay(&dir).values().map(Vec::len).sum::<usize>();
+            }
+            fs::remove_dir_all(&dir).unwrap();
+            fs::remove_dir_all(&other).ok();
+        }
+        let counts = [of_others, taken, waits, stated.get(), went, stayed];
+        assert!(counts.iter().all(|count| *count > 40), "{counts:?}");
+    }
+
     /// However many files of records there are, a store has all of them.
     #[test]
     fn a_store_has_all_files_though_they_are_read_a_part_at_a_time() {
