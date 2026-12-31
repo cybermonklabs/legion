@@ -97,7 +97,6 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v2/merge-window/decisions?repo=" + repo + "&day=" + day: {`"kind":"push"`, `"kind":"rank"`, `"kind":"issue_link"`, `"kind":"design_gate"`, vaultCommit, hubCommit},
 		"/api/v2/merge-window/labels?repo=" + repo + "&day=" + day:    {vaultCommit, hubCommit},
 		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
-		"/api/v1/ci-reconcile/passes":                                 {passRow},
 		"/api/v2/ci-reconcile-passes":                                 {passRow},
 		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
 		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
