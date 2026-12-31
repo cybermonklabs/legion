@@ -432,9 +432,32 @@ func (s *server) stepConversationSessions(ctx context.Context, key string, tasks
 	if err != nil {
 		return nil, err
 	}
-	historical = append(historical, slices.Collect(maps.Keys(visible.seen))...)
+	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.seen)))
+	if err != nil {
+		return nil, err
+	}
+	historical = append(historical, readable...)
 	slices.Sort(historical)
 	return historical, nil
+}
+
+// sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
+// readsSessionContent applies, so Steps links no session whose page would show nothing.
+func (s *server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
+	if len(ids) == 0 || access.SeesEveryRow(viewer) {
+		return ids, nil
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx,
+		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which recorded sessions the reader may open: %w", err)
+	}
+	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("collect the recorded sessions the reader may open: %w", err)
+	}
+	return readable, nil
 }
 
 // Match the two root sources and their project visibility in agentConversationRootsCTE.
@@ -451,5 +474,6 @@ var stepConversationRoots = `
 	from (
 		select unnest($1::text[]) as id
 		union
-		select step_session from handoffs where issue_key = $3 and step_session is not null
+		select h.step_session from handoffs h
+		where h.issue_key = $3 and h.step_session is not null and ` + access.IssueProjectClause("h.issue_key", "$2") + `
 	) session`

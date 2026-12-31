@@ -614,10 +614,13 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
       socket.on("framereceived", ({ payload }) => {
         const frame = JSON.parse(String(payload)) as {
           type: string;
+          replay_complete?: boolean;
           event?: { type: string; payload: { name?: string } };
         };
         if (frame.type === "events_start") signals.push(frame.type);
-        if (frame.event?.payload.name === "finish-readers") signals.push(frame.event.type);
+        if (isAccessSignal(frame) || frame.event?.payload.name === "finish-readers") {
+          signals.push("told");
+        }
       });
     });
     const plansPath = "/api/v2/projects/GROUPED/plans";
@@ -646,7 +649,7 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
       "select pg_notify('dispatch_access_changed', '')",
       "commit"
     );
-    await expect.poll(() => signals).toContain("access_group.changed");
+    await expect.poll(() => signals).toContain("told");
     const response = await reader.request.get(plansPath);
     expect(response.status()).toBe(404);
     expect(await response.text()).not.toContain(issue.title);
@@ -686,13 +689,13 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
       socket.on("framereceived", ({ payload }) => {
         const frame = JSON.parse(String(payload)) as {
           type: string;
+          replay_complete?: boolean;
           event?: { type: string; project?: string; payload: { project?: string } };
         };
         if (frame.type === "events_start") signals.push(frame.type);
         const event = frame.event;
-        if (event !== undefined && (event.payload.project ?? event.project) === "DIRECT") {
-          signals.push(event.type);
-        }
+        const named = event !== undefined && (event.payload.project ?? event.project) === "DIRECT";
+        if (isAccessSignal(frame) || named) signals.push("told");
       });
     });
     const heading = page.getByRole("heading", { name: "Directly shared work" });
@@ -715,7 +718,7 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
       { headers: { Origin: origin } }
     );
     expect(removed.status(), await removed.text()).toBe(200);
-    await expect.poll(() => signals).toContain("project.access_changed");
+    await expect.poll(() => signals).toContain("told");
     expect(await (await denied).text()).not.toContain(issue.title);
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
     await expect(heading).toHaveCount(0);
@@ -727,6 +730,14 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
     await Promise.all([owner.close(), reader.close()]);
   }
 });
+
+// A reader who loses a project gets no event that names it: the server ends the feed, and the
+// page subscribes again to a replay that is not complete.
+function isAccessSignal(frame: { type: string; replay_complete?: boolean }): boolean {
+  return (
+    frame.type === "ended" || (frame.type === "events_start" && frame.replay_complete === false)
+  );
+}
 
 async function pinFinishedIssue(page: Page, issue: { key: string; title: string }) {
   const saved = await page.request.put(`/api/v1/me/issues/${issue.key}/state`, {
