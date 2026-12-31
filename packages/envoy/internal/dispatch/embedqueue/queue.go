@@ -23,15 +23,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
+// WakeChannel is the LISTEN channel on which a transaction that queues a text wakes the embedding queue's holder.
 const WakeChannel = "dispatch_embeddings"
 
 const (
 	retryInterval = 5 * time.Second
-	HoldName      = "dispatch-embed-queue"
-	callBound     = 60 * time.Second
-	batchPause    = 200 * time.Millisecond
+	// HoldName names the hold (duty.Hold) under which one process at a time embeds the queued texts.
+	HoldName   = "dispatch-embed-queue"
+	callBound  = 60 * time.Second
+	batchPause = 200 * time.Millisecond
 )
 
+// Deps is what a process needs to embed the queued texts. A nil Embedder takes no hold.
 type Deps struct {
 	Store          *store.Store
 	Embedder       embed.Embedder
@@ -55,6 +58,7 @@ func (d Deps) clock() clock.Clock {
 	return d.Clock
 }
 
+// Paced gives d one rate limit for all of its model calls. Without it each call has only its own time bound.
 func (d Deps) Paced() Deps {
 	if d.Embedder != nil {
 		d.pace = embed.NewRateLimitedEmbedder(embed.Bounded(d.Embedder, callBound, d.clock()), d.clock())

@@ -895,9 +895,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 }
 
 // LeasePoolSize bounds the pool the once-overall leases (duty.Exclusive), the intakes' holds
-// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the
-// keyword fill's hold are taken on, and the keyword fill's batches run on, in a process running all
-// roles at the default size. The requirement is one connection per caller that can be using one at
+// (duty.Hold: the delivery intake's, the Legion state intake's and the CI intake's) and the holds of
+// the keyword fill, the search upkeep and the embedding queue are taken on, and the batches of the
+// keyword fill and of the search upkeep run on, in a process running all roles at the default size. The requirement is one connection per caller that can be using one at
 // the same moment, and it is a caller and not a lease or a hold that needs one. Every caller below is
 // of the worker role, so a process without it reserves none and opens no lease connection
 // (LeaseCallersFor).
@@ -1043,9 +1043,10 @@ const LeasePoolSize = 50
 // the length of the pass and dies with it; a connection of the shared pool held that long would
 // be one fewer for every request, and a pass that then read through the shared pool - which is
 // what a pass does - would be a caller holding two of its connections (poolguard.ErrNestedAcquire). The
-// intakes - the delivery intake and the Legion state intake - and the keyword fill take and renew
-// their holds here too (duty.Hold), so a renewal never waits behind a request for a shared
-// connection, and the keyword fill writes its batches here beside its hold.
+// intakes - the delivery intake and the Legion state intake - the keyword fill, the search upkeep and
+// the embedding queue take and renew their holds here too (duty.Hold), so a renewal never waits behind
+// a request for a shared connection, and the keyword fill and the search upkeep write their batches
+// here beside their holds.
 //
 // The registry is available before its database pool opens. Every call returns
 // the same registry, so all reservations count in the same place.
