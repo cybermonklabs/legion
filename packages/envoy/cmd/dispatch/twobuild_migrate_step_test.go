@@ -359,13 +359,14 @@ func changedMembers(before, after map[string]string) []string {
 	return changed
 }
 
-// Two servers of the previous release serve an open document while this tree's migrations run. Such
-// a server reads the block types again where a change of one is announced and closes the document
-// where what it serves has changed, so the migrations announce none.
-func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrations(t *testing.T) {
+// Two servers of the previous release serve an open document while this tree's migrations run, and
+// beside a server of this build after them. Such a server reads the block types again where a
+// change of one is announced and closes the document where what it serves has changed, so the
+// migrations announce none. Every server closes a page that may drop what a live server creates.
+func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrationsAndBesideThisBuild(t *testing.T) {
 	t.Parallel()
 	b := unmigratedPair(t, openPreviousBuild(t))
-	dispatchSlots.reserve(t, 2)
+	dispatchSlots.reserve(t, 3)
 	old := [2]*dispatchProcess{b.startPrevious(t, nil), b.startPrevious(t, nil)}
 	project := uniqueProjectKey(t, "OPEN")
 	old[0].createProject(t, project, "Typing while a release rolls out")
@@ -401,6 +402,10 @@ func TestAnOpenPageOfThePreviousReleaseWritesThroughTheMigrations(t *testing.T) 
 			changes, b.previousName(), editors[0].CloseCode(), editors[1].CloseCode())
 	}
 	typed("after the migrations")
+
+	b.startCurrent(t, nil)
+	time.Sleep(admissionRecheck())
+	typed("beside a server of this build")
 }
 
 // listenForChangedTypes answers how many changes of the block types were announced since it began.

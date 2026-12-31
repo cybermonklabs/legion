@@ -195,7 +195,7 @@ func TestThisBuildCreatesByItsOwnNumbersFromTheStoreOfAnEarlierBuild(t *testing.
 	if string(served) != string(wanted) {
 		t.Errorf("from the store this build serves\n%s\nwant its own manifest\n%s", served, wanted)
 	}
-	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 26 || creatable != 26 {
-		t.Errorf("this build serves schema version %d and creates up to %d, want 26 and 26", version, creatable)
+	if version, creatable := pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(); version != 26 || creatable != 18 {
+		t.Errorf("this build serves schema version %d and creates up to %d, want 26 and 18", version, creatable)
 	}
 }

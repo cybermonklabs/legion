@@ -776,10 +776,20 @@ func creatable(element Element) bool {
 }
 
 // createsElement reports whether this build may write element now: one its manifest creates, or
-// one it stages while this test process creates what it stages (CreateStagedForTest).
+// one it stages while this test process creates what it stages (CreateStagedForTest), or a
+// picture's link alone (CreateImageLinksForTest).
 func createsElement(element Element) bool {
-	return creatable(element) || createsStaged()
+	return creatable(element) || createsStaged() || isImageLink(element) && createsImageLinks()
 }
+
+func isImageLink(element Element) bool {
+	return element == imageLinkElement || element == imageLinkTitleElement
+}
+
+var (
+	imageLinkElement      = Element{Kind: NodeAttributeElement, Block: "image", Name: "link"}
+	imageLinkTitleElement = Element{Kind: NodeAttributeElement, Block: "image", Name: "linkTitle"}
+)
 
 // bridgesMinutes reports whether this build writes element, a `minutes` attribute of a typed block
 // it reads but cannot create yet (createsElement), as the version-16 build that stored the `m`
@@ -960,7 +970,7 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 	manifest.eachElement(nodes, func(element Element) bool {
 		// A `minutes` attribute this build cannot create is one it bridges (bridgesMinutes), read
 		// off the snapshot loaded above.
-		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) {
+		if manifest.uncreatable[element] && !seen[element] && !manifest.minutesAttribute(element) && !(isImageLink(element) && createsImageLinks()) {
 			seen[element] = true
 			made = append(made, element)
 		}
@@ -975,6 +985,9 @@ func refuseUncreatableIn(nodes []*Node, held func() *Node, whole bool) error {
 			manifest.eachElement([]*Node{source}, func(element Element) bool {
 				if seen[element] {
 					present[element] = true
+				}
+				if element == imageLinkElement {
+					present[imageLinkTitleElement] = true
 				}
 				return true
 			})

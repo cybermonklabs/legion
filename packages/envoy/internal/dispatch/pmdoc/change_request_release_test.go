@@ -13,11 +13,13 @@ const (
 // TestThisBuildReadsTheDefectReferenceAndTheTaskFormAndCreatesNeither pins what this build of
 // schema version 26 does with plan_task.fixes_defect, read from 24, and with role, agent and
 // model, read from 25. It creates none of them, nor attests, read from 20.
-// The image's link, read and created from 26, makes this build's SchemaCreatable 26.
+// The image's link, read from 26 and created from 27, leaves this build's SchemaCreatable at 18, what
+// legion-envoy-v59.3.0 creates. So an open page of that release goes on writing beside this build and
+// after it, and one of this build after a rollback.
 func TestThisBuildReadsTheDefectReferenceAndTheTaskFormAndCreatesNeither(t *testing.T) {
 	t.Parallel()
-	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 26 || creatable != 26 {
-		t.Errorf("this build serves schema version %d, creatable %d, want 26, 26", version, creatable)
+	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 26 || creatable != 18 {
+		t.Errorf("this build serves schema version %d, creatable %d, want 26, 18", version, creatable)
 	}
 	for _, field := range []struct {
 		name, markdown string
