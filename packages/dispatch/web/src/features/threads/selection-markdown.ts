@@ -327,13 +327,15 @@ export function readSelectionMarkdown(range: Range, root: Node) {
     if (
       reference !== null &&
       linked === null &&
+      anchor.hasAttribute("href") &&
       (authored === null || (chip !== null && range.intersectsNode(chip)))
     ) {
       writer.append(reference, ctx, anchor);
       return;
     }
     const address =
-      anchor.getAttribute("data-dispatch-href") ?? (authored || anchor.getAttribute("href") || "");
+      anchor.getAttribute("data-dispatch-href") ??
+      (authored || anchor.getAttribute("href") || reference || "");
     const target = linked !== null && authored === null ? (reference ?? address) : address;
     const href = linked === null && target.startsWith("/") ? target : readerAddress(target, anchor);
     const image = linked === null || linked.matches("img") ? linked : linked.querySelector("img");

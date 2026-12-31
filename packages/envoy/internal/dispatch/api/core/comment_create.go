@@ -431,8 +431,9 @@ func (s *Server) readCommentRoutes(ctx context.Context, owner Owner, askID *stri
 	if owner.IssueKey == nil {
 		return commentRoute{}, false, nil
 	}
-	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
-		return commentRoute{}, false, Errorf(apicode.DatabaseUnavailable, "database unavailable")
+	pool, err := s.ReadyPool()
+	if err != nil {
+		return commentRoute{}, false, err
 	}
 	var ask *string
 	if askID != nil {
@@ -442,7 +443,7 @@ func (s *Server) readCommentRoutes(ctx context.Context, owner Owner, askID *stri
 	}
 	var stored *string
 	var sessionRoutes bool
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
+	err = pool.QueryRow(ctx, `
 		select i.route,
 		       coalesce(i.claimed_by ->> 'kind' = 'session' and coalesce(i.claimed_by ->> 'id', '') <> '', false)
 		       or exists (select 1 from `+askrows.FollowersUnchecked+` f where f.ask_id = $2::uuid)
