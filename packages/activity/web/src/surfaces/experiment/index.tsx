@@ -1073,7 +1073,7 @@ function ExperimentChooser({
                     ? sentence(`Sessions unknown: ${experiment.sessions_unknown}`)
                     : "Sessions unknown."}
                 {experiment.sessions_withheld &&
-                  ` ${withheldSessionsText(experiment.sessions_withheld.count)}`}
+                  ` · ${withheldSessionsText(experiment.sessions_withheld.count)}`}
               </span>
             </li>
           ))}

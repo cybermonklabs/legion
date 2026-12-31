@@ -266,7 +266,7 @@ test("Overview: an experiment's session count says how many of its sessions are 
   const client = activityQueryClient();
   show(client, overview, { scope: { kind: "experiments", ids: ["exp-free"] }, window });
   const intro = () => document.querySelector(".overview-intro")?.textContent ?? "";
-  await waitFor(() => expect(intro()).toContain("sessions in the selected experiments"), {
+  await waitFor(() => expect(intro()).toContain("1 session in the selected experiments,"), {
     timeout: 4_000,
   });
   expect(intro()).not.toContain(withheldSessionsText(1));
@@ -377,9 +377,11 @@ test("Experiment: the experiment list says how many of an experiment's sessions 
   expect(await item()).not.toContain(withheldSessionsText(1));
   hold();
   await client.refetchQueries();
-  await waitFor(async () => expect(await item()).toContain(withheldSessionsText(1)), {
-    timeout: 4_000,
-  });
+  // The count and the withheld sentence are two statements, so a joiner stands between them.
+  await waitFor(
+    async () => expect(await item()).toContain(`1 session · ${withheldSessionsText(1)}`),
+    { timeout: 4_000 }
+  );
 });
 
 const job = { id: "0194224e-0000-7000-8000-0000000000a1", elapsedMs: 900 };

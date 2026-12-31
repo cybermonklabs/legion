@@ -95,7 +95,8 @@ export function OverviewPage({
                 <Claimed figure="sessions" claim={claims.sessions} value={activity.linkedSessions}>
                   {(sessions) => (
                     <>
-                      {formatCount(sessions)} sessions in the selected experiments,{" "}
+                      {formatCount(sessions)} {sessions === 1 ? "session" : "sessions"} in the
+                      selected experiments,{" "}
                       <Period from={receipt.window.from} to={receipt.window.to} />.
                       {activity.withheldSessions && (
                         <>
@@ -119,7 +120,8 @@ export function OverviewPage({
               <Claimed figure="issues" claim={claims.issues} value={activity.issues}>
                 {(issues) => (
                   <>
-                    {formatCount(issues)} issues at <Timestamp at={work.asOf} />
+                    {formatCount(issues)} {issues === 1 ? "issue" : "issues"} at{" "}
+                    <Timestamp at={work.asOf} />
                   </>
                 )}
               </Claimed>

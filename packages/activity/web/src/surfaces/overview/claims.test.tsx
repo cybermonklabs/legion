@@ -783,6 +783,26 @@ test("the experiment line starts its sentence on a new line after an unknown ses
   expect(known.querySelectorAll("[data-figure-break]")).toHaveLength(0);
 });
 
+// Fails if the intro line puts a plural noun after a count of one, as in "1 sessions" or "1 issues".
+test("the intro line counts one session or one issue in the singular", () => {
+  const line = (page: Page, activity: Partial<Page["overview"]["activity"]>) =>
+    show({
+      ...page,
+      overview: { ...page.overview, activity: { ...page.overview.activity, ...activity } },
+    }).querySelector(".overview-intro p")?.textContent ?? expect.unreachable();
+  expect([
+    line(pages.experiments, { linkedSessions: 1 }),
+    line(pages.experiments, { linkedSessions: 2 }),
+    line(pages.ready, { issues: 1 }),
+    line(pages.ready, { issues: 2 }),
+  ]).toEqual([
+    expect.stringMatching(/^1 session in the selected experiments, /),
+    expect.stringMatching(/^2 sessions in the selected experiments, /),
+    expect.stringMatching(/^1 issue at /),
+    expect.stringMatching(/^2 issues at /),
+  ]);
+});
+
 test("a host whose agent records stop between the checkpoint and the window start is listed with the hosts that can hide work since the checkpoint", () => {
   const container = show(pages.hostBeforeWindow);
   const lagging = container.querySelector("[data-lagging-hosts]");
