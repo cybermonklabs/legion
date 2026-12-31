@@ -10,7 +10,7 @@ body: |-
   cannot read, and `GET /api/v1/agents/known` and `GET /api/v2/known-sessions` leave out a session
   that `GET /api/v1/agents` does not list for the caller. A mark on an agent session, on v1 as on v2,
   counts no unread reply that the caller cannot read, and `read_replies` refuses such a reply as one
-  that the session did not write. `POST /api/v1/definitions` and `POST /api/v2/definitions` answer 404
+  that the session did not write. `POST /api/v2/definitions` answers 404
   for a file of a session whose work the person cannot read. An agent of a person no longer gets what
   only that person may see: their marks on such a session, and their own session that no project
   vouches for. While no project is private, every answer is as before.
