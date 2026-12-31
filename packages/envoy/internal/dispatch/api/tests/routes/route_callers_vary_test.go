@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -47,10 +48,12 @@ func callerALayer(callerMount, callerCredential) bool { return true }
 // person (refuseAnswersOfAnotherPerson).
 var callerSessionAnswersMounts = []string{"GET /api/v1/agents/{session_id}/answers", "GET /api/v2/agents/{session_id}/answers"}
 
+const callerAgentMark = "PUT /api/v1/me/agents/{session_id}/state"
+
 var callerValueChecks = []callerValueCheck{
 	{code: apicode.ActorSessionMismatch, check: "the Referenced by page's and count's hold of a session's credential to its own session (referencedByListing)",
 		value: "the session the query names", why: "a credential that proved one session reads as that session; the query's session parameter names another",
-		mounts:  []string{"GET /api/v1/reference-rows", "GET /api/v2/reference-rows", "GET /api/v1/reference-row-count", "GET /api/v2/reference-row-count"},
+		mounts:  []string{"GET /api/v2/reference-rows", "GET /api/v2/reference-row-count"},
 		witness: callerMounted{mount: "GET /api/v2/reference-rows"},
 		vary: func(t *testing.T, v callerVary) callerReply {
 			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("session") }), v.built.target)
@@ -257,6 +260,20 @@ var callerValueChecks = []callerValueCheck{
 			const reassign = `update workflow_task_attempts set team_project = $3 where issue_key = $1 and id = $2::uuid`
 			v.Exec(t, reassign, issue, run, *actor.Project)
 			return v.Send(t, built.send, built.target)
+		}},
+	{code: apicode.SessionScope, check: "the mark of an agent whose conversation the credential reads (requireMarkableSession)",
+		value: "the session the path names", why: "a person marks any agent at their own sign-in, and their token or their agent only one that it reads",
+		mounts:  []string{callerAgentMark},
+		witness: callerMounted{mount: callerAgentMark},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			const turn = `update projects set visibility = $2 where key = $1`
+			v.Exec(t, turn, callerOtherProject, model.ProjectPublic)
+			defer v.Exec(t, turn, callerOtherProject, model.ProjectPrivate)
+			ofPublic := "a-session-of-a-public-project-" + uuid.NewString()
+			v.w.placeSession(t, ofPublic, callerOtherProject)
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": ofPublic}, nil)
+			return v.Send(t, send, v.built.target)
 		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {
@@ -609,14 +626,14 @@ func (v callerVary) ownSearch(t *testing.T) (string, displaymodel.SearchResult) 
 	return answer.SearchID, answer.Items[0]
 }
 
-func (v callerVary) searchToured(t *testing.T) api.SearchResultsV2ForTest {
+func (v callerVary) searchToured(t *testing.T) apiMoveSearch.SearchResultsV2ForTest {
 	t.Helper()
 	response := httptest.NewRecorder()
 	v.w.handler.ServeHTTP(response, v.kind.present(t, v.w, callerSend{method: http.MethodGet, target: "/api/v2/search-results?q=toured+issue"}, v.built.target))
 	if response.Code != http.StatusOK {
 		t.Fatalf("search as %s: status=%d body=%s", v.kind.id, response.Code, apitest.CutBody(response.Body.String()))
 	}
-	return apitest.DecodeBody[api.SearchResultsV2ForTest](t, response)
+	return apitest.DecodeBody[apiMoveSearch.SearchResultsV2ForTest](t, response)
 }
 
 func (mount callerMount) segmentBefore(wildcard string) string {

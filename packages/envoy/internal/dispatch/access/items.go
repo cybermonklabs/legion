@@ -1,5 +1,11 @@
 package access
 
+import (
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
 func IssueProjectClause(keyExpr, viewerParam string) string {
 	return clause("IssueProjectClause", ProjectClause(issueProjectSQL(keyExpr), viewerParam))
 }
@@ -67,8 +73,8 @@ func ResultClause(resultExpr, viewerParam string) string {
 // StoreNodeClause passes a node the graph store holds alone, by its graph_nodes row's project and
 // parties: by the project where the row names one, else by its conversation's party rule where it
 // names parties, else to every reader. Null and empty parties alike name none (a scope write can
-// store either), so a node of neither, such as a command-bar run asked of every project, is every
-// reader's.
+// store either), so a node of neither, such as a command-bar run asked of every project, passes for
+// every reader.
 func StoreNodeClause(projectExpr, partiesExpr, viewerParam string) string {
 	return clause("StoreNodeClause", `(case when (`+projectExpr+`) is not null then `+ProjectClause(projectExpr, viewerParam)+`
 		when coalesce(cardinality(`+partiesExpr+`), 0) > 0 then `+PartyClause(partiesExpr, viewerParam)+`
@@ -85,3 +91,10 @@ func issueProjectSQL(keyExpr string) string {
 // issue's, such as a comment's issue_key: it answers the prefix of any other text as a project,
 // whether or not an issue holds that key.
 func KeyProjectSQL(keyExpr string) string { return `split_part(` + keyExpr + `, '-', 1)` }
+
+// ShowsIssueKey reports whether a read for viewer names the issue that holds key. As KeyProjectSQL,
+// it takes the project from the key, so key is one that an issue holds.
+func ShowsIssueKey(viewer model.Viewer, key string) bool {
+	project, _, _ := strings.Cut(key, "-")
+	return SeesEveryRow(viewer) || viewer.Reads(project)
+}

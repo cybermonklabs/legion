@@ -112,7 +112,7 @@ var visibleProjectsForCredential = `
 // Bind the authenticated credential with CredentialArgument, not a recorded writer.
 func ResolveArgumentSQL(parameter string) string {
 	return `(select jsonb_build_object(
-		'person', credential.person, 'session', credential.session,
+		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end)
 		from jsonb_to_record(` + parameter + `::jsonb)
@@ -139,9 +139,9 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 }
 
 // The clauses below test one row against the viewer a statement binds as jsonb at viewerParam,
-// in the shape of "the visibility argument": {"person", "session", "open", "all", "sees",
-// "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes every
-// clause.
+// in the shape of "the visibility argument": {"person", "session", "own_sign_in", "open", "all",
+// "sees", "private", "lists"}. "all" is the server's own viewer (model.ServerViewer), which passes
+// every clause.
 //
 // Each clause answers true or false, never NULL. A viewer that names no person or session, or a
 // row whose key is NULL, makes a comparison NULL; a NULL clause passes no row in a positive WHERE,
@@ -150,9 +150,9 @@ func CredentialArgument(actor model.Actor) ([]byte, error) {
 // (TestEveryClauseAnswersTrueOrFalseNeverNull).
 func clause(name, sql string) string { return fragment(name, "coalesce("+sql+", false)") }
 
-// ViewerFlag is one boolean member of the visibility argument viewerParam binds - "all", "open" or
-// "private" - false where it is absent. It is the one spelling of that read, which refs' rules
-// share.
+// ViewerFlag is one boolean member of the visibility argument viewerParam binds - "all", "open",
+// "private" or "own_sign_in" - false where it is absent. It is the one spelling of that read, which
+// refs' rules share.
 func ViewerFlag(viewerParam, flag string) string {
 	return fmt.Sprintf(`coalesce((%s::jsonb->>'%s')::boolean, false)`, viewerParam, flag)
 }
@@ -166,6 +166,7 @@ func ViewerPerson(viewerParam string) string { return viewerParam + "::jsonb->>'
 type visibilityArgument struct {
 	Person  *string  `json:"person"`
 	Session *string  `json:"session"`
+	SignIn  bool     `json:"own_sign_in"`
 	Open    bool     `json:"open"`
 	All     bool     `json:"all"`
 	Sees    []string `json:"sees"`
@@ -174,11 +175,12 @@ type visibilityArgument struct {
 }
 
 // VisibilityArgument is viewer as the visibility argument a statement binds as jsonb for every
-// clause of this file: its person and session (null where it names none), whether it is open and
-// whether it is the server's own (all), the projects it sees, whether any project is private, and
-// the projects its credential's list names (Viewer.Lists).
+// clause of this file: its person and session (null where it names none), whether it is a person at
+// their own sign-in, whether it is open and whether it is the server's own (all), the projects it
+// sees, whether any project is private, and the projects its credential's list names (Viewer.Lists).
 func VisibilityArgument(viewer model.Viewer) []byte {
-	argument := visibilityArgument{Open: viewer.Open, All: viewer.All, Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
+	argument := visibilityArgument{SignIn: viewer.AtOwnSignIn, Open: viewer.Open, All: viewer.All,
+		Sees: viewer.Sees, Private: viewer.AnyPrivate, Lists: viewer.Lists}
 	if viewer.Person != "" {
 		argument.Person = &viewer.Person
 	}
@@ -203,7 +205,7 @@ func ArgumentViewer(encoded []byte) (model.Viewer, error) {
 		return model.Viewer{}, fmt.Errorf("read the statement's project access: %w", err)
 	}
 	viewer := model.Viewer{
-		Open: argument.Open, Restricted: !argument.Open, All: argument.All,
+		AtOwnSignIn: argument.SignIn, Open: argument.Open, Restricted: !argument.Open, All: argument.All,
 		Sees: argument.Sees, AnyPrivate: argument.Private, Lists: argument.Lists,
 	}
 	if argument.Person != nil {
@@ -529,8 +531,9 @@ func RoleClause(roleExpr, viewerParam string) string {
 // A conversation that names no party - null parties, a direct message whose node Dispatch does not
 // hold, or an empty list - says nothing of who may read it: it passes an open viewer while no
 // project is private, as every conversation did before one could be (R9), and no viewer but the
-// server's once one is. A node of the graph store that names neither a project nor parties is
-// every reader's instead (StoreNodeClause).
+// server's once one is. A node of the graph store that names neither a project nor parties
+// passes for every reader instead (StoreNodeClause); the reads of references show one that stands on
+// another node to a reader of every project alone.
 // A switch to private does not wait for such a conversation: a deployment runs `envoy-dispatch
 // census --store` before its first project turns private, and backfills the graph store where the
 // census finds one.
@@ -617,7 +620,7 @@ func Resolve(ctx context.Context, q store.Queryer, actor model.Actor) (model.Vie
 	if err != nil {
 		return model.Viewer{}, err
 	}
-	var viewer model.Viewer
+	viewer := model.Viewer{AtOwnSignIn: AtOwnSignIn(actor)}
 	if credential.Person != nil {
 		viewer.Person = *credential.Person
 	}

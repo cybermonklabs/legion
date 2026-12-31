@@ -1,15 +1,12 @@
 kind: Fixed
 body: |-
-  While a project is private, a write that names a filter leaves the conversations that its caller
-  cannot read as they are. `PATCH /api/v2/me/marks` with `filter`, and v1's Inbox routes that mark read,
-  dismiss and restore, no longer read, dismiss or restore a direct conversation with an agent session
-  whose work the caller cannot read, and do not count it. A mark on a file of such a session answers
-  404, as for a file that does not exist. `GET /api/v2/me/threads?state=dismissed&after=` no longer
-  accepts a position that only a dismissal the caller cannot read lies above. A credential other than
-  the person's own sign-in, such as a personal token, gets 403 `SESSION_SCOPE` when it writes the mark of
-  an agent session that it does not read. The two lists of conversations ask once for each agent, and
-  no longer once for each conversation, whether the caller may read it. While no project is private,
-  every answer is as before.
+  While a project is private, three more answers no longer tell that something in it exists. A mark on a
+  file of an agent session's conversation that the caller cannot read answers 404, as for a file that does
+  not exist, and changes nothing. A credential other than the person's own sign-in, such as a personal token
+  or the person's agent, gets 403 `SESSION_SCOPE` when it writes the mark of an agent session that it does
+  not read, whether or not the session exists. `GET /api/v2/me/threads?state=dismissed&after=` refuses a
+  position that only a dismissal the caller cannot read lies above. While no project is private, every
+  answer is as before.
 time: 2026-12-31T05:30:00Z
 custom:
   Issue: INFRA-7293

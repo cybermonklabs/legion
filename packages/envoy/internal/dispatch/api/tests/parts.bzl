@@ -208,6 +208,10 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_lock_test": _part(
+        ["dependency_lock"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
         check = _SKIPS_CHECK,
@@ -250,6 +254,10 @@ _PARTS = {
     "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -363,6 +371,11 @@ _PARTS = {
     ),
     "edit_time_rig_test": _part(
         ["edit_time_rig"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
+    "edit_time_rows_test": _part(
+        ["edit_time_rows"],
         check = _CASES_CHECK,
         plain = True,
     ),
@@ -508,6 +521,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
+    "edit_time_rows",
     "either_ranker",
     "norace",
     "snapshot_grants",
