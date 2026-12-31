@@ -249,9 +249,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 	if !shown {
 		return response, login == caller.ID, nil
 	}
-	if s.BetweenPersonPageReads != nil {
-		s.BetweenPersonPageReads()
-	}
+	s.Hooks.beforePersonPageRows()
 	rows, err := tx.Query(ctx, query, login, seen, limit, offset, projects, viewer)
 	if err != nil {
 		return PersonNodes{}, false, err
