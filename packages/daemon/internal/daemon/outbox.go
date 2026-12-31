@@ -4804,18 +4804,6 @@ func podMade(lack runtime.PodLack, slot claim.Agent, role claim.Role) string {
 	return "before the issue's plan named " + string(role)
 }
 
-func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.NoticeKind, payload record.OutboxPayload) error {
-	row, err := record.NewOutboxRow(issue, payload, r.now().UTC())
-	if err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
-	}
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error { return r.records.Enqueue(ctx, tx, row) }); err != nil {
-		return fmt.Errorf("queue the %s notice of %s: %w", kind, issue, err)
-	}
-	r.wake(issue, payload.OutboxKind())
-	return nil
-}
-
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (
 	check *record.ProductionCheck, worker claim.Token, why string, err error,
 ) {

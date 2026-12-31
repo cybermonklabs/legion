@@ -938,8 +938,8 @@ export function createLegionTool(deps: {
         "  - An unready repository cache that the replacement needs can hold the round past its bound. " +
         "A replacement that reuses a complete checkout of the same repository on its kept volume need not wait for the cache pod to finish cloning. " +
         "Legion still checks the cache resources needed for provisioning. " +
-        "Legion sends the issue's architect one `update-stalled` notice if an open round remains blocked past its bound. " +
-        "A `pod-wait-held` notice can instead report that an automatic round has not opened because its cache is not ready.\n" +
+        "Legion tells the issue's architect once if an open round remains blocked past its bound. " +
+        "You get no notice when an automatic round has not opened because its cache is not ready.\n" +
         "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
         "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
         "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry just because the bound passed. " +
