@@ -158,9 +158,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/asks",
 		map[string]any{"question": "Does the handbook name the cut?"})).ID
 	w.withdrawn = apitest.AsOfUpload(t, handler, "/api/v1/projects/"+apitest.AsOfProject, "withdrawn.md", "# Withdrawn\n\nA document withdrawn before the cut.\n").ID
-	if deleted := apitest.RemoveDocument(t, handler, w.withdrawn); deleted.Code != http.StatusNoContent {
-		t.Fatalf("delete the withdrawn document: status=%d body=%s", deleted.Code, deleted.Body.String())
-	}
+	apitest.MarkDeleted(t, database, w.withdrawn, 1)
 	upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as first sent."), "alice")
 	if upload.Code != http.StatusCreated {
