@@ -108,6 +108,7 @@ function watchLayer(
   let watching = true;
 
   const holderAfterOpener = () => {
+    if (pressedOntoPage || canHoldFocus(opener)) return null;
     const place = around.find((element) => element.isConnected) ?? null;
     return firstHolder(fallbacks.current, { added: [], lost: opener, place, root: region });
   };
@@ -143,9 +144,7 @@ function watchLayer(
     if (layer.isConnected && layer.closest(OUT_OF_REACH) === null) return;
     stop();
     const active = page.activeElement;
-    const dropped = focusOnDocument() || layer.contains(active);
-    if (!dropped || pressedOntoPage || canHoldFocus(opener)) return;
-    holderAfterOpener()?.focus();
+    if (focusOnDocument() || layer.contains(active)) holderAfterOpener()?.focus();
   };
 
   for (let node: Node | null = layer; node !== null; node = node.parentNode) {
@@ -157,11 +156,7 @@ function watchLayer(
     (event) => !(event.target instanceof Node && layer.contains(event.target)),
     readPress
   );
-  return {
-    ownsLoss: () =>
-      watching && !pressedOntoPage && !opener.isConnected && holderAfterOpener() !== null,
-    stop,
-  };
+  return { ownsLoss: () => watching && holderAfterOpener() !== null, stop };
 }
 
 export function useFocusKeeper(

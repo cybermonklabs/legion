@@ -1940,7 +1940,7 @@ test("a need the tree has not named draws no empty need and no '· needs' with n
 // never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
 // from 96 px, four on the column a 1024 px window draws beside the Contents pane, and 12 from
 // 576 px up.
-test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and half as many in a font of 32 px", () => {
+test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
   const widths = [47, 95, 96, 228, 624, 700];
   expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
   expect(widths.map((width) => axisTicksFor(width, 32))).toEqual([0, 0, 1, 2, 6, 7]);
