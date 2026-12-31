@@ -15,7 +15,6 @@ import {
 } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   backdrop40,
   overPageBoxLimit,
@@ -45,7 +44,7 @@ import {
 } from "../inbox/outstanding-answers";
 import { invalidateOwnerReads } from "../inbox/owner-reads";
 import { useQuestionLabel } from "../inbox/question-label";
-import { useAskSubmitGuard } from "../inbox/second-press";
+import { type AskSubmitGuard, useAskSubmitGuard } from "../inbox/second-press";
 import { useDialog } from "../shell/useDialog";
 import {
   endedWithoutVerdict,
@@ -330,7 +329,7 @@ interface DeclineDrawn {
   readonly open: boolean;
   readonly palette: AskPalette;
   readonly setOpen: (open: boolean) => void;
-  readonly submitGuard: SubmitGuard;
+  readonly submitGuard: AskSubmitGuard;
 }
 
 function OwnDeclineControl({
@@ -387,6 +386,7 @@ function DeclineView({
             held?.discard();
             write.reset();
             setOpen(false);
+            submitGuard.cancelled();
           }}
           onRetry={retry}
           onSubmit={(note) =>

@@ -288,6 +288,7 @@ interface WriteSpecBase<D, K> {
   readonly takesPlaceOf?: number;
   readonly onRow?: (id: number) => void;
   readonly press?: WritePress;
+  readonly refused?: () => void;
   readonly unseen?: Unseen;
 }
 
@@ -410,6 +411,7 @@ interface Entry {
   readonly file: File | undefined;
   press: Settlement | undefined;
   follows: ((end: WriteEnd) => void) | undefined;
+  readonly refused?: () => void;
   readonly refreshesUnanswered?: boolean;
   readonly rereads?: QueryKey;
   turn: Turn | undefined;
@@ -572,6 +574,7 @@ export class Writes {
       outdated: false,
       press,
       refreshesUnanswered: spec.refreshesUnanswered,
+      refused: spec.refused,
       rereads: spec.rereads,
       replaces,
       request: request ?? null,
@@ -1335,6 +1338,7 @@ export class Writes {
     const press = entry.press;
     press?.reject(refusal);
     entry.press = undefined;
+    if (!retriesUnderItsKey(refusal)) entry.refused?.();
     if (
       refusal instanceof ApiError &&
       refusal.status === 409 &&

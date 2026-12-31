@@ -210,8 +210,7 @@ export function retryNote(
   return effect === "expired" ? expiredRetryNote(made) : secondTimeNote(made);
 }
 
-interface PressedAgain {
-  readonly method: WriteMethod;
+interface PressedAgain extends SentRequest {
   readonly repeatActsAgain?: boolean | undefined;
   readonly stopped: Error;
 }
@@ -235,11 +234,11 @@ function doubtNote(what: string, made: string, stopped: Error | undefined): stri
 export function stoppedWriteNote(what: string, made: string, control: StoppedControl): string {
   const doubt = doubtNote(what, made, control.stopped);
   if ("anew" in control) return sentences(doubt, control.anew);
-  const { method, repeatActsAgain, stopped } = control;
+  const { repeatActsAgain, stopped } = control;
   return sentences(
     doubt,
     "again" in control ? `Pressing ${control.again} again retries it.` : undefined,
-    repeatActsAgain === true ? undefined : retryNote(goesUnderKey({ method }), stopped, made)
+    repeatActsAgain === true ? undefined : retryNote(goesUnderKey(control), stopped, made)
   );
 }
 
