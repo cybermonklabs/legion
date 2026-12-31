@@ -77,7 +77,7 @@ Lake also writes the setup of each compile (`ir/<module>.setup.json`) and the ti
 Nothing reads them there: Lake writes the setup anew for each compile, and reads the times from the compile's own directory.
 No record names them, so the plug-in leaves both in the compile's own directory.
 A build directory of an earlier version of the plug-in has them for each module that it compiled.
-Those of a module go when it compiles again; those of a module that is kept or put back from the store stay, and those of a module that left the project stay until somebody deletes them.
+Those of a module go when it compiles again, except a symbolic link at their paths, which neither Lake nor the plug-in makes and which stays; those of a module that is kept or put back from the store stay, and those of a module that left the project stay until somebody deletes them.
 So a module whose compile lists such a directory sees files that a build from nothing does not have; when they go, it compiles again and has what a build from nothing has.
 To get there at once, delete them (`.lake/build/ir/**/*.setup.json` and `.lake/build/lib/**/*.qtimes`) or all of `.lake/build`.
 
@@ -223,6 +223,13 @@ A file or directory that a compile makes for itself under a random name is no in
   The next run has to leave what a build from nothing leaves, and the one after it keeps all; `lake build` is shown beside it, and a change that stays is the control.
 - `test/gone.py` plays scenes in which modules leave a project: renamed, deleted and back, a person's file or directory at the old place of their outputs, a second checkout from the store, a build directory of an earlier version, `lake build` in the same build directory before and after, and two projects with one store.
   After each run it holds the tree against a build from nothing; with the faults `gone`, `nolook` and `allgone` of `test/faults.py` some scene must fail.
+- `test/links.py` puts a person's symbolic links below `.lake` and in the store, and checks that no file of the person's changes.
+  A link to a directory (`.lake/build`, a directory of `lib/lean`, `.lake/build/leanplug` on the same file system and on another one, `cache` in the store) has to stay and lead on: the outputs go where it leads, a build from nothing leaves the same, the next run keeps all, and the outputs of a module that leaves the project go there too.
+  Where `.lake/build` becomes a link after a build, each native step runs once more, as what its record asked on the way to its files has another answer now.
+  A module that still imports a module that left the project, or looks for it from compile-time code, has to end as in a build from nothing, with a link to the directory of that module's files and without one, and may not be kept.
+  A link at the path of one file (an output, `runtime.stamps`) leads to a file that no result had: an output takes the place of the link. The plug-in writes no setup file beside the outputs, so a link at that path stays with the file where it leads, where the module compiles and where its outputs are put back.
+  With the fault `copies` (`LINKS_CONTROL`), which copies each output over its path, the cases of a link at an output fail; with `through`, which writes the setup file where a link at its path leads as an earlier version did, and with `clears`, which removes that link when the module compiles, the cases of the setup file fail.
+  A case that the engine does not meet yet is marked open (`OPEN`): it says so in one line, and fails once it behaves in any other way.
 - `test/faulty_edits.py` shows that `test/run_edits.py` can fail: with each of these faults, some edit must leave something else than a build from nothing does.
 - `programs/replay.lean` decides captured builds of another project from their records, and holds each answer against Lake's.
 - `programs/captured.lean` serves the same captured builds as a plug-in, so that the engine decides them itself.

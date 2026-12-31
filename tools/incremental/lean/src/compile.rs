@@ -276,7 +276,8 @@ impl Files {
     /// Lake keeps their hashes and the trace that describes them, so that nothing describes the files that come now.
     /// Lake's record of the outputs' stamps stays: it no longer fits their files, and the trace is gone. The setup file
     /// and the times that Lake, or an earlier version of this program, left beside them go too: no compile here writes
-    /// them any more, so they would describe another compile.
+    /// them any more, so they would describe another compile. A symbolic link at their paths stays: neither Lake nor
+    /// this program puts one there, so it is a person's, and nothing of this program takes its place.
     fn clear(&self) -> Result<()> {
         let gone = |file: PathBuf| match std::fs::remove_file(&file) {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(on(&file, error)),
@@ -290,10 +291,14 @@ impl Files {
             gone(PathBuf::from(format!("{}.hash", self.part(part).display())))?;
         }
         gone(PathBuf::from(format!("{}.commit", self.part("ltar").display())))?;
-        for part in ["qkeys", "qtrace", "qtimes"] {
+        for part in ["qkeys", "qtrace"] {
             gone(self.part(part))?;
         }
-        gone(self.setup.clone())?;
+        for file in [self.qtimes.clone(), self.setup.clone()] {
+            if !file.symlink_metadata().is_ok_and(|meta| meta.file_type().is_symlink()) {
+                gone(file)?;
+            }
+        }
         Ok(())
     }
 }
