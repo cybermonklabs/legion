@@ -157,7 +157,7 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	case writer == "":
 		writer = ServiceLoginPrefix + caller.Service
 	}
-	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
+	accesslog.NoteBrokerToken(r.Context(), writer, caller.Session, notedSession(caller.Session, actor.Credential))
 	return actor, false, nil
 }
 
