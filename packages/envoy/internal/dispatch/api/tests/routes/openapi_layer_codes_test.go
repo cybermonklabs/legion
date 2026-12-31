@@ -190,6 +190,24 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
+			layer: "the writer check, a bearer that names no session", method: http.MethodPut, pattern: "/issues/{key}/state", code: "ACTOR_KIND",
+			request: func(t *testing.T) *http.Request {
+				request := jsonRequest(http.MethodPut, "/api/v2/issues/"+tour.Issue(t).Key+"/state", []byte(`{"state":"backlog"}`))
+				request.Header.Set("Authorization", "Bearer agent-token")
+				return request
+			},
+		},
+		{
+			layer: "the writer check, a session's token that names another", method: http.MethodPut, pattern: "/issues/{key}/state",
+			code: "ACTOR_SESSION_MISMATCH",
+			request: func(t *testing.T) *http.Request {
+				caller, token := brokerToken(t, apitest.PersonScopedTokenAnswer)
+				return caller.Presenting(t, http.MethodPut, "/api/v2/issues/"+tour.Issue(t).Key+"/state", token, map[string]any{
+					"state": "backlog", "actor": map[string]string{"kind": "session", "id": "session-someone-else"},
+				})
+			},
+		},
+		{
 			layer: "the Legion fence's first check, an epoch below the fence", method: http.MethodPatch, pattern: "/issues/{key}",
 			code: contracts.StaleEpochCode,
 			request: func(t *testing.T) *http.Request {
