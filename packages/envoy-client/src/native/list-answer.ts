@@ -237,7 +237,7 @@ export function wholeList(state: Follows, words: readonly TopicChange[] | "not-k
   const topics = isKnown ? words.map(({ topic }) => topic) : [];
   const named: Follows = {
     ...state,
-    ...(isKnown ? { changes: withWhole(state, words) } : {}),
+    ...(isKnown ? withWhole(state, words) : {}),
     refusals: withoutTopics(state.refusals, topics),
   };
   if (!isHostAsked(state)) return named;
