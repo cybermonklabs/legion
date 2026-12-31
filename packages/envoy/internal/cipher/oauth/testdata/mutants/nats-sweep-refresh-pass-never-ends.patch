@@ -1,0 +1,14 @@
+# nats-sweep-refresh-pass-never-ends: a pass over the refresh tokens goes on to those that came in after it began, so that it never returns to one that was held.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepComesBackToAHeldRefreshTokenWhileNewOnesComeIn
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -81,7 +81,7 @@
+ // sweepRefreshPage deletes the spent ones of the next $1 refresh tokens, and answers how many it looked at, the last of them and where the pass ends.
+ // The signatures stay in the database: a sweep looks at every token, and nearly all of them stay.
+ const sweepRefreshPage = `with page as materialized (select signature, expires_at, ` + refreshTokenOver + ` as over from oauth_refresh_tokens
+-		where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3) and expires_at <= coalesce($4::timestamptz, 'infinity')
++		where (expires_at, signature) > (coalesce($2::timestamptz, '-infinity'), $3)
+ 		order by expires_at, signature limit $1),
+ 	spent as materialized (select t.signature from oauth_refresh_tokens t where t.signature = any(array(select signature from page where over))
+ 		and ` + refreshTokenOver + `

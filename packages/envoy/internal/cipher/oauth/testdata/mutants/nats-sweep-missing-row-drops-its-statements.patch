@@ -1,0 +1,14 @@
+# nats-sweep-missing-row-drops-its-statements: a read of a token or of a person that is not stored has its statements prepared again.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAReadOfAMissingRowKeepsItsPreparedStatements
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -201,7 +201,7 @@
+ 		err := row.Scan(into...)
+ 		if errors.Is(err, pgx.ErrNoRows) {
+ 			// pgx drops the prepared statements of a batch that fails.
+-			missing, err = err, nil
++			missing = err
+ 		}
+ 		return err
+ 	})

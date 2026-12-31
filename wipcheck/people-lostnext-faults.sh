@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# people-lostnext-faults.sh [FAULT...]: each planted fault of the follow-up to the lost projects, with the line of the test that catches it
+export BROKER_TEST_DATABASE_URL="${BROKER_TEST_DATABASE_URL:-$LEGION_TEST_PG_DSN}" DISPATCH_TEST_DATABASE_URL="${DISPATCH_TEST_DATABASE_URL:-$LEGION_TEST_PG_DSN}"
+[ -d node_modules ] || bun install --frozen-lockfile 2>&1 | tail -1
+exec python3 -I - "$@" <<'PY'
+import subprocess, sys, os, re
+D, T = "packages/envoy/internal/dispatch/api/", "./internal/dispatch/api/tests/"
+STOP, STREAM, HEART = (T+"going", "TestKeyedCommandReplayChecksProjectVisibility"), (T+"rest", "TestAnEventStreamEndsOnceItsCallersSignInDoes"), (T+"documents", "TestADocumentSocketHeartbeatRefusesABrokerTokenWithNoDecidedCaller")
+def walk(name): return (T+"access", name)
+WHO, CREATE, SECOND = walk("TestTheCallerReadsSayThatATokenLostItsProjectAndNotWhich"), walk("TestARepeatedCreateAnswersNoIssueOfALostProject"), walk("TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne")
+ACTOR, RESULT = walk("TestAnActorNamesNoProjectThatItsTokenLost"), walk("TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsToken")
+ROW = ("./internal/dispatch/store", "TestTheRowKeepsWhoUsedTheSessionWithoutAList")
+SAME = "if err := requireSameBrokerActor(caller, admitted); err != nil {"
+LOST = "core.TieOf(actor).Lost()"
+faults = [
+ ("stop-without-its-hook", D+"route_api_v2_going-runs_{id}_state+put.go", "\t\tAuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredGoingStop,\n", "", STOP),
+ ("a-hidden-row-counts-as-shown", D+"going_plan_review.go", "case errors.As(err, &hidden):\n\t\t\treturn false, nil", "case errors.As(err, &hidden):\n\t\t\treturn true, nil", STOP),
+ ("stop-withholds-an-answer-without-a-plan", D+"going_plan_review.go", "if answer.Plan == nil {\n\t\treturn true\n", "if answer.Plan == nil {\n\t\twriteGoingRunNotFound(w, r)\n\t\treturn false\n", STOP),
+ ("whoami-tells-no-loss", D+"issue_assignee.go", "\t\tProjectLost:    "+LOST+",\n", "", WHO),
+ ("me-tells-no-loss", D+"v2_me.go", "ProjectLost: "+LOST+", ", "", WHO),
+ ("whoami-tells-the-loss-of-a-token-bound-to-none", D+"issue_assignee.go", LOST, "(actor.Credential != nil && actor.Credential.LostProjects)", WHO),
+ ("me-tells-the-loss-of-a-token-bound-to-none", D+"v2_me.go", LOST, "(actor.Credential != nil && actor.Credential.LostProjects)", WHO),
+ ("me-tells-the-loss-of-an-empty-list", D+"v2_me.go", LOST, "(actor.Project == nil)", WHO),
+ ("streams-compare-nothing", D+"broker_token.go", SAME, "if err := requireSameBrokerActor(caller, admitted); err != nil && socket {", STREAM),
+ ("a-check-with-nothing-to-compare-stands", D+"broker_token.go", "\t} else if !found {\n\t\treturn core.ErrNoAdmittedCaller\n\t}\n", "\t} else if !found {\n\t\treturn nil\n\t}\n", HEART),
+ ("sockets-compare-nothing", D+"broker_token.go", SAME, "if err := requireSameBrokerActor(caller, admitted); err != nil && !socket {", walk("TestAnOpenSocketClosesOnce")),
+ ("sockets-compare-only-a-whole-loss", D+"broker_token.go", SAME, "if err := requireSameBrokerActor(caller, admitted); err != nil && core.BrokerSessionActor(caller).Credential.LostProjects {", walk("TestAnOpenSocketClosesOnceItsPersonsTokenLostOneOfTwoProjects")),
+ ("repeated-create-skips-its-check", D+"core/issue_create_read.go", "err = requireCreateProject(r.Context(), s.Database(), writer, issue.Project)", "_ = requireCreateProject(r.Context(), s.Database(), writer, issue.Project)", CREATE),
+ ("a-lost-token-is-told-wrong-words", D+"core/project_scope.go", "return \"no project any more\"", "return \"project \" + tie.project", SECOND),
+ ("no-kind-is-bound-to-its-list-but-results", D+"core/project_scope.go", "return projectScope == ciphertoken.ProjectScopeNamed || resultsOnly", "return resultsOnly", ACTOR),
+ ("every-kind-is-bound-to-its-list", D+"core/project_scope.go", "return projectScope == ciphertoken.ProjectScopeNamed || resultsOnly", "return true", ACTOR),
+ ("a-lost-list-counts-as-none", "packages/envoy/internal/dispatch/store/session_use.go", " and not $6::boolean as without_list", " as without_list", ROW),
+ ("repeated-result-skips-its-check", D+"results.go", "err = refuseHiddenResultCheck(r.Context(), s.Deps.Store.Pool, tie", "_ = refuseHiddenResultCheck(r.Context(), s.Deps.Store.Pool, tie", RESULT),
+ ("carry-without-its-hook", D+"route_api_v2_issues_{key}_result-carries+post.go", "\t\tAuthorizeStoredSuccess: (&server{Server: s}).authorizeStoredResult,\n", "", RESULT),
+ ("client-ignores-the-loss", "packages/envoy-client/src/dispatch-commands/session.ts", "identity.project_lost === true", "false", None),
+]
+wanted, missed = sys.argv[1:], 0
+for name, path, old, new, test in faults:
+    if wanted and name not in wanted: continue
+    text = open(path).read()
+    if text.count(old) != 1:
+        print(f"### {name}: the fault does not apply ({text.count(old)} places)"); missed += 1; continue
+    open(path, "w").write(text.replace(old, new))
+    if test: ran = subprocess.run(["go", "test", "-tags", "testhooks", "-count=1", "-timeout", "15m", "-run", test[1], test[0]], cwd="packages/envoy", capture_output=True, text=True)
+    else: ran = subprocess.run(["bun", "test", "--timeout", "20000", "-t", "dispatch_whoami", "src/__tests__/dispatch-execute.test.ts"], cwd="packages/envoy-client", capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k not in ("AGENT", "CLAUDECODE")})
+    open(path, "w").write(text)
+    out = ran.stdout + ran.stderr
+    lines = [l.strip()[:420] for l in out.splitlines() if re.search(r"_test\.go:\d+:|^\(fail\)|^error: expect", l) and "cloned from" not in l]
+    caught = ran.returncode != 0 and "build failed" not in out and "[setup failed]" not in out and bool(lines)
+    missed += not caught
+    print(f"### {name}: {'CAUGHT' if caught else 'NOT CAUGHT'} by {test[1] if test else 'dispatch_whoami'} (exit {ran.returncode}, {len(lines)} lines)")
+    for l in (lines[:3] if caught else out.splitlines()[-12:]): print("    " + l[:420])
+    sys.stdout.flush()
+print(f"=== {missed} of {len(wanted) or len(faults)} not caught"); sys.exit(1 if missed else 0)
+PY

@@ -50,6 +50,7 @@ go_test(
         "issuer_keys_test.go",
         "old_sessions_test.go",
         "pod_session_test.go",
+        "read_by_key_test.go",
         "refresh_sweep_test.go",
         "result_grants_test.go",
         "session_actor_test.go",

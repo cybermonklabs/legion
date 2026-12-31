@@ -76,7 +76,7 @@ func (s Store) write(ctx context.Context, tx pgx.Tx, kind, record, cause string,
 // one of the session, since a path can have had other links before its last one.
 func (s Store) PathIsCut(session, number string) string {
 	cuts := s.table("nats_cuts")
-	return `(exists (select from ` + cuts + ` cut where cut.number = ` + number + ` and cut.finished_at is not null)
+	return `(coalesce((select cut.finished_at is not null from ` + cuts + ` cut where cut.number = ` + number + `), false)
 		and not exists (select from ` + cuts + ` cut where cut.session = ` + session + ` and cut.number < ` + number + ` and cut.finished_at is null))`
 }
 
@@ -140,9 +140,10 @@ func (s Store) Looked(ctx context.Context, part string) error {
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
-		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
-		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table("nats_cuts"), Key: "number", Order: "finished_at",
+		Condition: "p.finished_at <= clock_timestamp() - interval '1 day' and p.kind in ('token', 'path')",
+	})
 	if err != nil {
 		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
 	}

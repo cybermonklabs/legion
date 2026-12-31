@@ -42,6 +42,7 @@ go_test(
     services = ["postgres"],
     deps = [
         ":logindb",
+        "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",

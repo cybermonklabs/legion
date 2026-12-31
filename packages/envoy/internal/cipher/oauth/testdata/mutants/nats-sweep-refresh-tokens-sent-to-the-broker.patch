@@ -1,0 +1,15 @@
+# nats-sweep-refresh-tokens-sent-to-the-broker: a sweep sends the signature of each refresh token to the broker.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestASweepLeavesTheSignaturesOfRefreshTokensInTheDatabase
+--- a/packages/envoy/internal/cipher/oauthstore/store.go
++++ b/packages/envoy/internal/cipher/oauthstore/store.go
+@@ -89,8 +89,7 @@
+ 			and coalesce(r.grace_until, 'infinity') >= now() and r.active and r.expires_at > now())
+ 		for update of t skip locked),
+ 	gone as (delete from oauth_refresh_tokens t using spent where t.signature = spent.signature)
+-	select count(*), max(expires_at), coalesce(max(signature) filter (where expires_at = (select max(expires_at) from page)), ''),
+-		coalesce($4, (select max(expires_at) from oauth_refresh_tokens)) from page`
++	select count(*) over (), expires_at, signature, (select max(expires_at) from oauth_refresh_tokens) from page order by expires_at desc, signature desc`
+ 
+ // sweepPlans has PostgreSQL plan a sweep's delete, and the deletes that a foreign key adds to it, for the tables as they are now.
+ // A plan that was kept while a table was nearly empty compares each row with the whole batch once the table is full.
