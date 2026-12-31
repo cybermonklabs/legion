@@ -346,9 +346,9 @@ func TestTheWriteOfAnEndPassesNoPlannerSettingOn(t *testing.T) {
 		`insert into comments (issue_key, author, body) select 'PLAN-1', '{"kind":"user","id":"alice"}', 'text ' || n from generate_series(1, ` + strconv.Itoa(comments) + `) n`,
 		`alter table comments enable trigger user`,
 		`analyze comments`,
-		`create table settings_seen (name text)`,
+		`create table public.settings_seen (name text)`,
 		`create function settings_beside() returns trigger language plpgsql as $$ begin
-			insert into settings_seen select s.name from pg_settings s where s.name like 'enable\_%' and s.setting <> s.reset_val; return null; end $$`,
+			insert into public.settings_seen select s.name from pg_settings s where s.name like 'enable\_%' and s.setting <> s.reset_val; return null; end $$`,
 		`create trigger settings_beside after update on search_text_versions for each row execute function settings_beside()`,
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
