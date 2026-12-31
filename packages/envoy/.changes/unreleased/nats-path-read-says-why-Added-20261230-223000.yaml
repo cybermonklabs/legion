@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A read of a session's mail path that fails now says why in the broker's log. The line of a token
+  request without a path, and the first refused sign-in in the line of refused NATS connections, name
+  how much of the request's time was used when the read began, how long the read had, and the
+  connections of its pool at its start and its end. The token's line also names how long the request's
+  calls to the cluster of the persons' pods took, and the line of refused NATS connections gives the
+  time of the first refusal of each reason.
+  `broker_nats_path_pool_connections` and `broker_nats_path_pool_waits_total` show that pool's busy,
+  idle and opening connections and the requests that had to wait for one.
+time: 2026-12-30T22:30:00Z
+custom:
+  Issue: INFRA-9351

@@ -823,6 +823,7 @@ tool_harness_test(
         ".github/scripts/release-bump.sh",
         ".github/scripts/release-current-source.sh",
         ".github/scripts/release-plan.sh",
+        ".github/scripts/release-rollback-target.sh",
     ],
     tools = [
         "changie",
