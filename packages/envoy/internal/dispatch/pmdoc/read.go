@@ -174,12 +174,17 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 }
 
 func readElementNode(name string, raw map[string]any, copyAttrs bool, inexact *inexactNodes) *Node {
-	n := &Node{Type: name, Attrs: decodeNodeAttrs(name, raw, true, copyAttrs)}
 	served := active.Load()
-	if typ, typed := served.types[name]; typed {
+	typ, typed := served.types[name]
+	element := raw
+	if typed && inexact != nil {
+		element = maps.Clone(raw)
+	}
+	n := &Node{Type: name, Attrs: decodeNodeAttrs(name, raw, true, copyAttrs)}
+	if typed {
 		n.Attrs.Block = served.withWrittenDefaults(typ, n.Attrs.Block)
 		if inexact != nil {
-			inexact.note(!equalYElementAttrs(raw, n))
+			inexact.note(!equalYElementAttrs(element, n))
 		}
 	}
 	return n
