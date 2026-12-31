@@ -11,8 +11,6 @@ import {
   type SearchAsk,
   type SearchResponse,
   type SearchResult,
-  type SearchResultsPage,
-  type SearchResultsPageAbsentAs,
   snippetText,
 } from "@legion/contracts";
 import { actorText, deletedMark, withEditedMark } from "./actor-text";
@@ -111,11 +109,6 @@ function searchResultLine(
   return result.kind === "ask" ? [line, ...askStateLines(result.ask)].join("\n") : line;
 }
 
-export type SearchAnswerRead =
-  | Omit<SearchResponse, "filters">
-  | (Omit<SearchResponse, keyof SearchResultsPage | "query" | "filters"> &
-      SearchResultsPageAbsentAs<undefined>);
-
 const searchDegradationNotice = new Map<string, string>([
   [SEARCH_DEGRADED_MEANING_TIMEOUT, "Searched by keyword only: meaning search timed out."],
   [
@@ -133,9 +126,8 @@ const searchDegradationNotice = new Map<string, string>([
 ]);
 
 export function searchAnswer(
-  search: SearchAnswerRead,
+  search: Omit<SearchResponse, "filters">,
   query: string,
-  offset: number | undefined,
   linkBase: string | undefined,
   asOf?: string
 ): { readonly text: string; readonly details: Record<string, unknown> } {
@@ -145,24 +137,6 @@ export function searchAnswer(
   const noun = count === 1 ? "result" : "results";
   const noResults = `No results for "${query}".`;
   const degraded = searchDegradationNotice.get(search.degraded ?? "");
-  if (typeof search.total !== "number") {
-    if (offset !== undefined && offset > 0) {
-      throw new Error(
-        `Dispatch answered without a total: it predates search paging and ignored offset ${offset}, so this would be its first page again.`
-      );
-    }
-    return {
-      text:
-        count === 0
-          ? [noResults, ...(degraded === undefined ? [] : [degraded])].join("\n")
-          : [
-              `${count} ${noun} for "${query}" (${search.took_ms} ms)`,
-              ...(degraded === undefined ? [] : [degraded]),
-              ...lines,
-            ].join("\n"),
-      details: { query, results, ...(degraded === undefined ? {} : { degraded: search.degraded }) },
-    };
-  }
   const { total, reachable, offset: pageOffset } = search;
   const matched = Math.max(total, reachable);
   const counted = search.total_capped === true ? `${matched}+` : `${matched}`;

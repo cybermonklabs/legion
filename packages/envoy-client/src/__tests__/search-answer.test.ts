@@ -9,7 +9,7 @@ import {
   type SearchResponse,
   type SearchResult,
 } from "@legion/contracts";
-import { type SearchAnswerRead, searchAnswer } from "../search-answer";
+import { searchAnswer } from "../search-answer";
 import { fakeSearchResponse } from "./fake-search-response";
 
 const hit: SearchResult = {
@@ -34,7 +34,7 @@ function degradedResponse(
 describe("searchAnswer: degraded wording", () => {
   test("names the degraded reason in the text and carries it in details, with results", () => {
     const search = degradedResponse([hit], { took_ms: 9 });
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
 
     expect(text).toContain(
       "Searched by keyword only: meaning search was unavailable for this request."
@@ -49,14 +49,14 @@ describe("searchAnswer: degraded wording", () => {
 
   test("labels keyword results after the meaning statement times out", () => {
     const search = { ...fakeSearchResponse([hit]), degraded: "meaning_timeout" };
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
     expect(text).toContain("Searched by keyword only: meaning search timed out.");
     expect(details.degraded).toBe("meaning_timeout");
   });
 
   test("labels results read around a search index still being built", () => {
     const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_INDEXES_BUILDING };
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
     expect(text).toContain(
       "Search indexes are still being built after a deploy: keyword results may miss or misrank items."
     );
@@ -65,7 +65,7 @@ describe("searchAnswer: degraded wording", () => {
 
   test("labels results whose meaning search left part of its search out", () => {
     const search = { ...fakeSearchResponse([hit]), degraded: SEARCH_DEGRADED_MEANING_PARTIAL };
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
     expect(text).toContain(
       "Part of the meaning search did not run: some results were found by keyword only."
     );
@@ -75,7 +75,7 @@ describe("searchAnswer: degraded wording", () => {
   test("a busy search's answer prints the keyword-only warning that released clients print", () => {
     const busy = "embedder_unavailable";
     const search = { ...fakeSearchResponse([hit], { took_ms: 9 }), degraded: busy };
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
     expect(text.split("\n").slice(0, 2)).toEqual([
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search was unavailable for this request.",
@@ -91,13 +91,7 @@ describe("searchAnswer: degraded wording", () => {
       ...fakeSearchResponse([leftOut as SearchResult], { took_ms: 9 }),
       degraded: SEARCH_DEGRADED_MEANING_TIMEOUT,
     };
-    const { text, details } = searchAnswer(
-      search,
-      "astrolabe",
-      undefined,
-      "http://dispatch.test",
-      cut
-    );
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test", cut);
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (9 ms)',
       "Searched by keyword only: meaning search timed out.",
@@ -111,7 +105,6 @@ describe("searchAnswer: degraded wording", () => {
     const { text, details } = searchAnswer(
       search,
       "quarterly budget notes",
-      undefined,
       "http://dispatch.test"
     );
 
@@ -124,24 +117,9 @@ describe("searchAnswer: degraded wording", () => {
     expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
   });
 
-  test("names the degraded reason on a legacy no-paging response too", () => {
-    const search: Exclude<SearchAnswerRead, SearchResponse> = {
-      results: [hit],
-      took_ms: 5,
-      degraded: SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
-    };
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
-
-    expect(text.split("\n")[0]).toBe('1 result for "astrolabe" (5 ms)');
-    expect(text).toContain(
-      "Searched by keyword only: meaning search was unavailable for this request."
-    );
-    expect(details.degraded).toBe(SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE);
-  });
-
   test("omits the degraded line and the details field entirely when meaning search ran normally", () => {
     const search = fakeSearchResponse([hit], { took_ms: 9 });
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
 
     expect(text).not.toContain("keyword only");
     expect(details).not.toHaveProperty("degraded");
@@ -166,7 +144,7 @@ const askLine =
 
 function searchText(result: SearchResult): string[] {
   const search = fakeSearchResponse([result], { took_ms: 4 });
-  return searchAnswer(search, "sextant", undefined, "http://dispatch.test").text.split("\n");
+  return searchAnswer(search, "sextant", "http://dispatch.test").text.split("\n");
 }
 
 describe("searchAnswer: where an ask hit stands", () => {
@@ -420,8 +398,8 @@ describe("searchAnswer: the id of the search's record", () => {
       search_id: "0b7f3c1e-5d2a-4c8e-9f61-2a4b6c8d0e1f",
     };
 
-    expect(searchAnswer(carrying, "astrolabe", undefined, "http://dispatch.test")).toEqual(
-      searchAnswer(without, "astrolabe", undefined, "http://dispatch.test")
+    expect(searchAnswer(carrying, "astrolabe", "http://dispatch.test")).toEqual(
+      searchAnswer(without, "astrolabe", "http://dispatch.test")
     );
   });
 });
@@ -431,7 +409,7 @@ describe("searchAnswer: a count that stopped at its cap", () => {
 
   test("shows the count as 1000+ and carries total_capped in the details", () => {
     const search: SearchResponse = { ...fakeSearchResponse([hit], page), total_capped: true };
-    const { text, details } = searchAnswer(search, "astrolabe", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "astrolabe", "http://dispatch.test");
 
     expect(text.split("\n")).toEqual([
       '1 result for "astrolabe" (showing 1-1 of 1000+, 9 ms)',
@@ -446,7 +424,6 @@ describe("searchAnswer: a count that stopped at its cap", () => {
     const { text, details } = searchAnswer(
       fakeSearchResponse([hit], page),
       "astrolabe",
-      undefined,
       "http://dispatch.test"
     );
 
@@ -482,7 +459,7 @@ describe("searchAnswer: an answer whose reachable rows outnumber its total", () 
       offset: 0,
       took_ms: 9,
     });
-    const { text, details } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+    const { text, details } = searchAnswer(search, "zygquxflux", "http://dispatch.test");
 
     expect(text.split("\n")[0]).toBe('2 results for "zygquxflux" (9 ms)');
     expect(text).not.toContain("of 1,");
@@ -498,7 +475,7 @@ describe("searchAnswer: an answer whose reachable rows outnumber its total", () 
       offset: 0,
       took_ms: 9,
     });
-    const { text } = searchAnswer(search, "zygquxflux", undefined, "http://dispatch.test");
+    const { text } = searchAnswer(search, "zygquxflux", "http://dispatch.test");
 
     expect(text.split("\n")[0]).toBe('1 result for "zygquxflux" (showing 1-1 of 2, 9 ms)');
     expect(text).toContain("Next page: offset 1.");
@@ -512,12 +489,7 @@ describe("searchAnswer: a broadened answer", () => {
       ...fakeSearchResponse([hit], { took_ms: 9 }),
       query: { operators: [SEARCH_OPERATOR_PHRASE], broadened: true },
     };
-    const { text, details } = searchAnswer(
-      search,
-      '"astrolabe drift"',
-      undefined,
-      "http://dispatch.test"
-    );
+    const { text, details } = searchAnswer(search, '"astrolabe drift"', "http://dispatch.test");
 
     expect(text.split("\n")).toEqual([
       '1 result for ""astrolabe drift"" (9 ms)',
@@ -531,7 +503,6 @@ describe("searchAnswer: a broadened answer", () => {
     const { text, details } = searchAnswer(
       fakeSearchResponse([hit], { took_ms: 9 }),
       "astrolabe",
-      undefined,
       "http://dispatch.test"
     );
 
