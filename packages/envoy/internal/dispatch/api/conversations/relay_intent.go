@@ -344,6 +344,7 @@ type relayAttemptState struct {
 	claim         AttemptClaim
 	firstTried    *time.Time
 	connectedOnly bool
+	anyPrivate    bool
 	foundNobody   bool
 }
 
