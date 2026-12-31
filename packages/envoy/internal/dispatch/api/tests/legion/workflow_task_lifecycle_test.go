@@ -419,17 +419,21 @@ func TestAnOwnerAloneIssueOpenedFromAPullRequestRecordsItsOwnersAcceptanceOfIt(t
 		_, _ = w.Write([]byte(`{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`))
 	})
 	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
-	imported := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
-		map[string]any{"project": project, "external": "acme/widgets#73"}, "alice")
-	rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "import the issue opened from the pull request", imported, http.StatusCreated)).Key
 	ownerAlone := func(task map[string]any) map[string]any {
 		return map[string]any{"source": "default", "generation": 1, "plan_group": "owner-alone", "tasks": []map[string]any{task}}
 	}
+	acceptance := func() map[string]any {
+		return map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "repository": repo, "pull_request": number, "merges": true}
+	}
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, ownerAlone(acceptance())), http.StatusBadRequest, "PLAN_INPUT")
+	imported := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": project, "external": "acme/widgets#73"}, "alice")
+	rig.Issue.Key = apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "import the issue opened from the pull request", imported, http.StatusCreated)).Key
 	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, ownerAlone(map[string]any{
 		"id": "acceptance", "role": "acceptance", "agent": "owner",
 	})), http.StatusBadRequest, "PLAN_INPUT")
 	apitest.WantStatus(t, "record the owner's acceptance that merges the opening pull request", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
-		ownerAlone(map[string]any{"id": "acceptance", "role": "acceptance", "agent": "owner", "repository": repo, "pull_request": number, "merges": true})), http.StatusOK)
+		ownerAlone(acceptance())), http.StatusOK)
 	read := apitest.DecodeBody[struct {
 		Plan *struct {
 			Group string `json:"plan_group"`

@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/treelocks"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -363,6 +363,11 @@ func (s *Server) putIssuePlanUnderSchema(w http.ResponseWriter, r *http.Request,
 			input.Source == nil || *input.Source != workflowstore.PlanSourceDefault) {
 			core.WriteError(w, r, apicode.RunReportForbidden, "only the issue's daemon may record its owner-alone experiment assignment")
 			return
+		} else if input.PlanGroup == "owner-alone" && len(tasks) == 1 {
+			if err := refuseAnotherOpeningPull(ctx, tx, key, tasks[0]); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
 		}
 	}
 	written, set, err := workflowstore.PutPlan(r.Context(), tx, workflowstore.PlanWrite{
@@ -865,6 +870,21 @@ func daemonPassesOverOwnerPlan(ctx context.Context, tx pgx.Tx, writer core.Issue
 	}
 	steps, err := workflowstore.IssueSteps(ctx, tx, issue)
 	return len(steps) == 0, err
+}
+
+func refuseAnotherOpeningPull(ctx context.Context, tx pgx.Tx, issue string, task workflowstore.PlanTask) error {
+	repository, err := refs.IssueRepository(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	opening, err := workflowstore.ReadOpeningGitHubReference(ctx, tx, issue, repository)
+	if err != nil {
+		return err
+	}
+	if pull := opening.PullRequest(); pull == nil || task.PullRequest != pull.Number || !strings.EqualFold(task.Repository, pull.Repository) {
+		return core.Errorf(apicode.PlanInput, "task %s of the owner-alone plan must merge the pull request %s was opened from", task.ID, issue)
+	}
+	return nil
 }
 
 func refusePlanDefectsAndCancellations(
