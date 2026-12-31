@@ -164,6 +164,7 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 		{id: 7106, number: 9098, branch: "legion/" + world.vault + "-import", ago: 2 * time.Hour, jobs: []string{"degu suite"}},
 		{id: 7107, commitOf: 9997, branch: "legion/wombat-import", ago: 2 * time.Hour, jobs: []string{"jackal suite"}},
 		{id: 7108, commitOf: 9081, branch: "legion/medlar-jelly", ago: 2 * time.Hour, jobs: []string{"tarsier suite"}},
+		{id: 7110, commitOf: 9072, branch: "legion/wombat-import", ago: 2 * time.Hour, jobs: []string{"potto suite"}},
 		{id: 7109, number: 9996, branch: "scratch-import", ago: 2 * time.Hour, jobs: []string{"wallaby suite"}},
 	} {
 		world.failRun(t, run)
@@ -174,8 +175,8 @@ func newOutsiderViewWorldOn(t *testing.T, database *store.Store) *outsiderViewWo
 	names := []string{"VAULT", "Quokka", "narwhal", "wombat", "tapir", "serval", "dingo", "tayra", "fossa", "margay", "caracal", "quoll", "ocelot", "coypu", "Pangolin", "Axolotl", "Potoroo",
 		"#9071", "#9073", "#9074", "#9078", "#9079", "#9080", "#9081", "#9085", "#9087", "#9088", "#9091", "#9092"}
 	names = append(names, vaultSessionWords...)
-	world.vaultJobs = []string{"echidna", "kinkajou", "bilby", "jerboa", "degu", "jackal", "tarsier", "wallaby",
-		"runs/7101", "runs/7102", "runs/7103", "runs/7105", "runs/7106", "runs/7107", "runs/7108", "runs/7109"}
+	world.vaultJobs = []string{"echidna", "kinkajou", "bilby", "jerboa", "degu", "jackal", "tarsier", "wallaby", "potto",
+		"runs/7101", "runs/7102", "runs/7103", "runs/7105", "runs/7106", "runs/7107", "runs/7108", "runs/7109", "runs/7110"}
 	world.vaultMarkers = slices.Concat([]string{"no such session"}, names, world.vaultJobs)
 	world.shownToListed = append([]string{vaultSession}, names...)
 	return world
@@ -306,6 +307,12 @@ func (world *outsiderViewWorld) turnVault(t *testing.T, visibility string) {
 	world.checked(t, "VAULT's change", func() { world.makeVault(t, visibility) })
 }
 
+func (world *outsiderViewWorld) views() int {
+	core.DeliveryHubMuForTest(world.hub.Hub).Lock()
+	defer core.DeliveryHubMuForTest(world.hub.Hub).Unlock()
+	return len(core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(world.hub.Hub)))
+}
+
 func (world *outsiderViewWorld) checked(t *testing.T, change string, write func()) {
 	t.Helper()
 	epoch, mark := api.ServerSocketAccessForTest(world.rig.Served).Epoch(), world.hub.Mark()
@@ -371,6 +378,8 @@ type outsiderPage struct {
 	client *testserver.SocketClient
 	bodies map[string]json.RawMessage
 	frames map[string]int
+
+	taken []outsiderFrame
 }
 
 func (world *outsiderViewWorld) open(t *testing.T, who string, as http.Header) *outsiderPage {
@@ -422,31 +431,53 @@ func (world *outsiderViewWorld) openAll(t *testing.T) (listed *outsiderPage, out
 }
 
 type outsiderFrame struct {
-	sent []byte
-	view string
+	sent  []byte
+	view  string
+	whole bool
 }
 
 func (page *outsiderPage) take(t *testing.T, what string) outsiderFrame {
 	t.Helper()
-	taken := outsiderFrame{sent: page.client.Take(t, what)}
-	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
-	case core.LiveHeartbeat:
-		return page.take(t, what)
-	case core.DeliveryLiveSnapshot:
-		page.bodies[frame.Sub], taken.view = frame.Body, frame.Sub
-	case core.DeliveryLiveDelta:
-		page.bodies[frame.Sub], taken.view = testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame), frame.Sub
-	case dispatchwire.LiveError:
-		t.Fatalf("waiting for %s: the socket sent %+v", what, frame)
+	taken, refused := page.next(t, what)
+	if refused != nil {
+		t.Fatalf("waiting for %s: the socket sent %+v", what, *refused)
 	}
-	page.frames[taken.view]++
 	return taken
 }
 
-func (page *outsiderPage) takeUntil(t *testing.T, what string, reached func(page *outsiderPage) bool) (frames []outsiderFrame) {
+func (page *outsiderPage) next(t *testing.T, what string) (outsiderFrame, *dispatchwire.LiveError) {
+	t.Helper()
+	taken := outsiderFrame{sent: page.client.Take(t, what)}
+	switch frame := testserver.DecodeSocketFrame(t, taken.sent).(type) {
+	case core.LiveHeartbeat:
+		return page.next(t, what)
+	case core.DeliveryLiveSnapshot:
+		page.bodies[frame.Sub], taken.view, taken.whole = frame.Body, frame.Sub, true
+	case core.DeliveryLiveDelta:
+		page.bodies[frame.Sub], taken.view = testserver.ApplyLiveDelta(t, outsiderViews[frame.Sub], page.bodies[frame.Sub], frame), frame.Sub
+	case dispatchwire.LiveError:
+		return taken, &frame
+	}
+	page.frames[taken.view]++
+	page.taken = append(page.taken, taken)
+	return taken, nil
+}
+
+func (page *outsiderPage) takeUntil(t *testing.T, what string, reached func(page *outsiderPage) bool) {
 	t.Helper()
 	for !reached(page) {
-		frames = append(frames, page.take(t, page.who+"'s "+what))
+		page.take(t, page.who+"'s "+what)
+	}
+}
+
+func (page *outsiderPage) takeWithout(t *testing.T, markers []string, what string, reached func(page *outsiderPage) bool) (frames []outsiderFrame) {
+	t.Helper()
+	for !reached(page) {
+		frame := page.take(t, page.who+"'s "+what)
+		if requireNothingOfVault(t, "a frame to "+page.who+" on the way to the "+what, frame.sent, markers); t.Failed() {
+			t.FailNow()
+		}
+		frames = append(frames, frame)
 	}
 	return frames
 }
@@ -468,14 +499,18 @@ func (page *outsiderPage) takeFirstVerdicts(t *testing.T) {
 func (page *outsiderPage) takeWhatWasSent(t *testing.T) {
 	t.Helper()
 	page.client.Send(t, testserver.DeliverySubscribe("fence", core.DeliveryLiveView{Kind: "a view that no socket serves"}))
-	for refused := false; !refused; {
-		_, refused = page.client.Next(t, "the refusal behind the frames that "+page.who+" was sent so far").(dispatchwire.LiveError)
+	for refused := (*dispatchwire.LiveError)(nil); refused == nil; {
+		_, refused = page.next(t, "the refusal behind the frames that "+page.who+" was sent so far")
 	}
 	clear(page.frames)
 }
 
 func (page *outsiderPage) shows(view, words string) bool {
 	return strings.Contains(string(page.bodies[view]), words)
+}
+
+func cameEach(page *outsiderPage) bool {
+	return page.frames["timeline"] > 0 && page.frames["measures"] > 0 && page.frames["pipeline"] > 0
 }
 
 func showsP0(title string) func(page *outsiderPage) bool {
@@ -487,6 +522,16 @@ func requireNothingOfVault(t *testing.T, what string, body []byte, markers []str
 	if fields := apitest.LeakedFields(string(body), markers, apitest.SightCall{}); len(fields) > 0 {
 		t.Errorf("%s holds %q of the private project in %s", what,
 			apitest.HeldMarkers(markers, apitest.SightCall{}, string(body)), strings.Join(fields, ", "))
+	}
+}
+
+func (page *outsiderPage) requireNothingOfVaultSoFar(t *testing.T, when string, markers []string) {
+	t.Helper()
+	for _, frame := range page.taken {
+		requireNothingOfVault(t, "a frame of the "+cmp.Or(frame.view, "freshness")+" to "+page.who+" "+when, frame.sent, markers)
+		if frame.view == "" {
+			requireTheFixedError(t, "a freshness frame to "+page.who+" "+when, frame.sent)
+		}
 	}
 }
 
@@ -557,19 +602,20 @@ func requireTheFixedError(t *testing.T, what string, body json.RawMessage) {
 // link of VAULT's issue, alone, beside a link of HUB's or on a pull request of HUB's, or by a key in
 // the pull request's own title or branch, also one that no issue has, in small letters in a branch, or
 // beside a link of HUB's. Its pipeline counts the runs of three of those, by the run's pull request
-// number, by its commit alone, by its branch alone, or by its commit beside the branch of a pull
-// request of HUB's; two of no known pull request, by the commit and by the number; and two whose own branch names VAULT's
-// issue: on the commit of a pull request of HUB's, and with the number of one that is not stored and
-// that HUB's issue links. Each view tells the listed member the last error, which names VAULT's issue.
-// The outsider's and the agent's views show none of that, nor the key of the VAULT parent that HUB's
-// Fig repair has its priority from: they keep what HUB holds or alone links, the group of HUB's
-// session alone, the two groups that VAULT's session wrote to, without its title and with that of
-// HUB's session, the pull request of HUB's session in the other group under that session's own title,
-// HUB's pull request by VAULT's session without that session's title, the pull request that names no
-// issue, the runs of HUB's pull requests, by the number, the commit or the branch, a failing job of
-// both projects with HUB's run alone, and that there is an error. Another error of VAULT's, a P0, a
-// merge, a new title of its session and a failed run then reach the listed member, and no frame that
-// the two others are sent up to HUB's next P0 and failed run names them.
+// number, by its commit alone, by its branch alone, or by one of these beside the other of a pull
+// request of HUB's; two of no known pull request, by the commit and by the number; and two whose own
+// branch names VAULT's issue: on the commit of a pull request of HUB's, and with the number of one
+// that is not stored and that HUB's issue links. Each view tells the listed member the last error,
+// which names VAULT's issue. The outsider's and the agent's views show none of that, nor the key of
+// the VAULT parent that HUB's Fig repair has its priority from: they keep what HUB holds or alone
+// links, the group of HUB's session alone, the two groups that VAULT's session wrote to, without its
+// title and with that of HUB's session, the pull request of HUB's session in the other group under
+// that session's own title, HUB's pull request by VAULT's session without that session's title, the
+// pull request that names no issue, the runs of HUB's pull requests, by the number, the commit or the
+// branch, a failing job of both projects with HUB's run alone, HUB's slowest job alone, and that there
+// is an error. Another error of VAULT's, a P0, a merge, a new title of its session and a failed run
+// then reach the listed member, and no frame that the two others are sent up to HUB's next P0 and
+// failed run names them.
 func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
@@ -583,7 +629,7 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], append([]string{"no such session", "Mirabelle notes", `"priority_from":"` + world.outage + `"`}, world.shownToListed...))
 	requireAllOf(t, "the listed member's measures", listed.bodies["measures"], []string{`"key":"` + world.outage + `"`, "Axolotl", "no such session"})
 	requireAllOf(t, "the listed member's pipeline", listed.bodies["pipeline"], []string{"no such session"})
-	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+11, []string{
+	requireChecks(t, "the listed member's pipeline", listed.bodies["pipeline"], 2*measures.SlowestMinResults+12, []string{
 		"bilby suite: 1 of 1, last in " + outsiderRunURL(7103),
 		"degu suite: 1 of 1, last in " + outsiderRunURL(7106),
 		"echidna suite: 1 of 1, last in " + outsiderRunURL(7101),
@@ -592,18 +638,19 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 		"kinkajou suite: 1 of 1, last in " + outsiderRunURL(7102),
 		"medlar suite: 1 of 1, last in " + outsiderRunURL(outsiderMedlarRun),
 		"plum suite: 2 of 2, last in " + outsiderRunURL(7101),
+		"potto suite: 1 of 1, last in " + outsiderRunURL(7110),
 		"quandong suite: 1 of 1, last in " + outsiderRunURL(outsiderQuandongRun),
 		"tarsier suite: 1 of 1, last in " + outsiderRunURL(7108),
 		"wallaby suite: 1 of 1, last in " + outsiderRunURL(7109),
 	}, []string{"damson suite", "numbat suite"})
 	for _, page := range outsiders {
+		page.requireNothingOfVaultSoFar(t, "at first", append([]string{"numbat"}, world.vaultMarkers...))
 		for view, body := range page.bodies {
-			requireNothingOfVault(t, page.who+"'s "+view, body, append([]string{"numbat"}, world.vaultMarkers...))
 			requireTheFixedError(t, page.who+"'s "+view, body)
 		}
 		requireAllOf(t, page.who+"'s timeline", page.bodies["timeline"], []string{"Plum harvest", "plum jam", "Fig repair", "fig repair",
 			"Cherry outage", "Orchard", "kiwi bump", "Sorrel backlog", "Damson crew", "Bullace crew", "Mirabelle notes", "Plum notes", "medlar jelly", `"parent_agent":"Medlar notes"`,
-			"loquat link", "rowan jelly", "#9072", "#9075", "#9077", "#9086", "#9089", "#9090"})
+			"loquat link", "rowan jelly", `"created_by":{"kind":"session","id":"` + vaultSession + `"}`, `"updated_by":{"kind":"session","id":"` + vaultSession + `"}`, "#9072", "#9075", "#9077", "#9086", "#9089", "#9090"})
 		requireAllOf(t, page.who+"'s measures", page.bodies["measures"], []string{"Cherry outage", "Fig repair"})
 		requireChecks(t, page.who+"'s pipeline", page.bodies["pipeline"], measures.SlowestMinResults+3, []string{
 			"medlar suite: 1 of 1, last in " + outsiderRunURL(outsiderMedlarRun),
@@ -626,32 +673,35 @@ func TestAnOutsiderFindsNothingOfAPrivateProjectInTheDeliveryViews(t *testing.T)
 	world.failRun(t, outsiderRun{id: 7003, number: 9072, ago: time.Hour, jobs: []string{"quince suite"}})
 	world.hub.PassQuiet(t)
 	for _, page := range outsiders {
-		for _, frame := range page.takeUntil(t, "views with HUB's next P0 and failed run", func(page *outsiderPage) bool {
+		page.takeWithout(t, append([]string{"ibis", "Ibex", "ibex", "numbat", "runs/7104"}, world.vaultMarkers...), "views with HUB's next P0 and failed run", func(page *outsiderPage) bool {
 			return showsP0("Quince outage")(page) && page.shows("pipeline", "quince suite")
-		}) {
-			requireNothingOfVault(t, "a frame to "+page.who+" after VAULT's error, P0, merge and failed run", frame.sent,
-				append([]string{"ibis", "Ibex", "ibex", "numbat", "runs/7104"}, world.vaultMarkers...))
-		}
+		})
 	}
 }
 
 // TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt: VAULT is private and all three
 // pages are open; the listed member's page, which sees every project, has the words of the last error.
-// A third member then starts NEST, private at once or public at first, and the last error names one of
-// its issues. No frame of any page has the words of that error, and each page is sent that there is an
-// error.
+// A third member then starts NEST, private at once or public until each page is sent a P0 of HUB's, and
+// the last error names one of its issues. No frame of any page has the words of that error, and each
+// page is sent that there is an error.
 func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *testing.T) {
 	t.Parallel()
-	for name, start := range map[string]func(t *testing.T, world *outsiderViewWorld){
-		"private at once": func(t *testing.T, world *outsiderViewWorld) {
+	for name, start := range map[string]func(t *testing.T, world *outsiderViewWorld, pages []*outsiderPage){
+		"private at once": func(t *testing.T, world *outsiderViewWorld, _ []*outsiderPage) {
 			world.checked(t, "NEST's start", func() {
 				apitest.AccessWrite(t, world.rig.Database, "start NEST as a private project", func(tx pgx.Tx) error {
 					return cmp.Or(world.addNest(t)(tx), world.hideNest(t)(tx))
 				})
 			})
 		},
-		"public at first": func(t *testing.T, world *outsiderViewWorld) {
+		"public at first": func(t *testing.T, world *outsiderViewWorld, pages []*outsiderPage) {
 			apitest.AccessWrite(t, world.rig.Database, "start NEST", world.addNest(t))
+			world.file(t, "HUB", "Greengage outage", map[string]any{"priority": 0})
+			world.hub.PassQuiet(t)
+			for _, page := range pages {
+				page.takeUntil(t, "views read while NEST is public", showsP0("Greengage outage"))
+				page.takeWhatWasSent(t)
+			}
 			world.checked(t, "NEST's change", func() {
 				apitest.AccessWrite(t, world.rig.Database, "make NEST private", world.hideNest(t))
 			})
@@ -668,18 +718,17 @@ func TestAnErrorOfAProjectThatStartsWhileAPageIsOpenReachesNoOneOutsideIt(t *tes
 				page.takeUntil(t, "freshness with VAULT's error", func(page *outsiderPage) bool { return page.frames[""] > 0 })
 			}
 			for _, page := range append(outsiders, listed) {
-				clear(page.frames)
+				page.takeWhatWasSent(t)
 			}
 
-			start(t, world)
+			start(t, world, append(outsiders, listed))
 			world.fail(t, "record issue.deployed for acme/widgets#9099 on NEST-1: the dugong session ended")
 			world.file(t, "HUB", "Quince outage", map[string]any{"priority": 0})
 			world.hub.PassQuiet(t)
 			for _, page := range append(outsiders, listed) {
-				for _, frame := range page.takeUntil(t, "views with HUB's next P0 and the freshness with NEST's error", func(page *outsiderPage) bool {
+				for _, frame := range page.takeWithout(t, []string{"NEST", "dugong"}, "views with HUB's next P0 and the freshness with NEST's error", func(page *outsiderPage) bool {
 					return showsP0("Quince outage")(page) && page.frames[""] > 0
 				}) {
-					requireNothingOfVault(t, "a frame to "+page.who+" since NEST's start", frame.sent, []string{"NEST", "dugong"})
 					if frame.view == "" {
 						requireTheFixedError(t, "a freshness frame to "+page.who+" since NEST's start", frame.sent)
 					}
@@ -737,10 +786,14 @@ func TestADeliveryPageLosesAProjectThatTurnsPrivateWhileItIsOpen(t *testing.T) {
 			listed.takeUntil(t, "views once "+name, follows.reached)
 			requireAllOf(t, "the listed member's timeline", listed.bodies["timeline"], world.shownToListed)
 			for _, page := range outsiders {
-				for _, frame := range page.takeUntil(t, "views once "+name+" and a pipeline without VAULT", func(page *outsiderPage) bool {
+				came := map[string]bool{"": true}
+				for _, frame := range page.takeWithout(t, append([]string{"Ibex", "ibis"}, world.vaultMarkers...), "views once "+name+" and a pipeline without VAULT", func(page *outsiderPage) bool {
 					return follows.reached(page) && !page.shows("pipeline", "echidna")
 				}) {
-					requireNothingOfVault(t, "a frame to "+page.who+" after VAULT turned private", frame.sent, append([]string{"Ibex", "ibis"}, world.vaultMarkers...))
+					if !came[frame.view] && !frame.whole {
+						t.Errorf("the first %s that %s is sent after VAULT turned private is no snapshot: %.300s", frame.view, page.who, frame.sent)
+					}
+					came[frame.view] = true
 				}
 				for view, body := range page.bodies {
 					requireNothingOfVault(t, page.who+"'s "+view+" once "+name, body, world.vaultMarkers)
@@ -872,9 +925,7 @@ func TestAViewThatIsCheckedFirstTellsNoWordsThatAnotherWouldStillSee(t *testing.
 			testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
 			follows.drive(t, world)
 			for _, page := range outsiders {
-				for _, frame := range page.takeUntil(t, "views once "+name, follows.reached) {
-					requireNothingOfVault(t, "a frame to "+page.who+" whose other views were not checked yet", frame.sent, world.vaultMarkers)
-				}
+				page.takeWithout(t, world.vaultMarkers, "views once "+name, follows.reached)
 				for _, view := range follows.read {
 					requireNothingOfVault(t, page.who+"'s "+view+" once "+name, page.bodies[view], world.vaultMarkers)
 				}
@@ -926,12 +977,19 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	moved := make(chan error, 1)
 	gate.Arm(func(query pgx.TraceQueryStartData) bool { return strings.Contains(query.SQL, "as given(number)") },
 		func(ctx context.Context, _ *pgx.Conn) {
-			_, err := world.rig.Database.Pool.Exec(ctx, `
+			var deliveries, heads int
+			err := world.rig.Database.Pool.QueryRow(ctx, `
 				with delivered as (
 					update delivery_pull_requests set issue_key = $1, title = replace(title, $2, 'it'), attribution_branch_keys = array_remove(attribution_branch_keys, $2)
-					where number in (9071, 9080, 9081)
+					where number in (9071, 9080, 9081) returning number
+				), headed as (
+					update pull_request_heads set issue_key = $1, title = replace(title, $2, 'it'), head_ref = replace(head_ref, $2, 'it')
+					where number in (9071, 9080, 9081) returning number
 				)
-				update pull_request_heads set issue_key = $1, title = replace(title, $2, 'it'), head_ref = replace(head_ref, $2, 'it') where number in (9071, 9080, 9081)`, world.plum, world.vault)
+				select (select count(*) from delivered), (select count(*) from headed)`, world.plum, world.vault).Scan(&deliveries, &heads)
+			if err == nil && (deliveries != 3 || heads != 3) {
+				err = fmt.Errorf("%d deliveries and %d stored heads moved, want 3 of each", deliveries, heads)
+			}
 			moved <- err
 		})
 
@@ -950,19 +1008,22 @@ func TestAPullRequestThatMovesBeforeItIsJudgedStaysOut(t *testing.T) {
 	requireAllOf(t, "the first timeline", page.bodies["timeline"], []string{"plum jam"})
 }
 
-// TestPeopleWhoSeeTheSameShareADeliveryView: VAULT is private, and the outsider holds the three views. A
-// second person who sees as little then opens them and gets the same bytes, but for the clock's times,
-// and the hub reads no view more than once for them.
+// TestPeopleWhoSeeTheSameShareADeliveryView: VAULT is private, and the outsider holds the three views.
+// A second person who sees as little then opens them and gets the same bytes, but for the clock's
+// times. The hub keeps no view of their own for them, and reads views three times for them at most.
 func TestPeopleWhoSeeTheSameShareADeliveryView(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
 	world.makeVault(t, model.ProjectPrivate)
 	_, outsiders := world.openAll(t)
 	world.hub.SettlePastQuiet(t)
-	mark := world.hub.Mark()
+	mark, views := world.hub.Mark(), world.views()
 	second := world.open(t, "the second outsider", apitest.AsUser(secondOutside))
+	if now := world.views(); now != views {
+		t.Errorf("the hub keeps %d views once a second person who sees the same opened three, want the %d of before", now, views)
+	}
 	if reads := world.hub.Count(mark, testserver.NoteIs("recompute begin")); reads > len(outsiderViews) {
-		t.Errorf("the hub read views %d times for a second person who sees the same, want each of the %d once at most", reads, len(outsiderViews))
+		t.Errorf("the hub read views %d times for a second person who sees the same, want %d at most", reads, len(outsiderViews))
 	}
 	for view, body := range second.bodies {
 		if got, want := withoutClock(body), withoutClock(outsiders[0].bodies[view]); got != want {
@@ -971,44 +1032,84 @@ func TestPeopleWhoSeeTheSameShareADeliveryView(t *testing.T) {
 	}
 }
 
-// TestAPersonWhoJoinsADeliveryViewFindsNothingHiddenSinceItsLastRead: VAULT is private, and its list
-// names a second member beside the first. The outsider's views show a pull request that no issue names,
-// and its run. An issue of VAULT's then links that pull request, which has nobody's view of HUB read
-// again, and a newcomer who sees what the outsider sees opens the three views: they hold neither the
-// pull request nor its run. Another issue of VAULT's links a pull request of HUB's, and the
-// second member is taken off the list: no frame that their page is sent from then on, each of the three
-// views among them, holds anything of VAULT or of the two pull requests. The listed member still finds
-// both.
+// TestAPersonWhoJoinsADeliveryViewFindsNothingHiddenSinceItsLastRead: VAULT is private, and two members
+// outside it hold the three views. One of them is put on its list, and their open page gets all of it.
+// The other's views show a pull request that no issue names, and its run. An issue of VAULT's then
+// links that pull request, which has nobody's view of HUB alone read again, and a newcomer who sees
+// what the outsider sees opens the three views: they hold neither the pull request nor its run. Another
+// issue of VAULT's links a pull request of HUB's, and the second member is taken off the list: no frame
+// that their page is sent until each of the three views came again holds anything of VAULT or of the
+// two pull requests. The listed member still finds both.
 func TestAPersonWhoJoinsADeliveryViewFindsNothingHiddenSinceItsLastRead(t *testing.T) {
 	t.Parallel()
 	world := newOutsiderViewWorld(t)
 	world.failRun(t, outsiderRun{id: 7201, number: 9077, ago: 2 * time.Hour, jobs: []string{"kiwi suite"}})
 	world.makeVault(t, model.ProjectPrivate)
-	world.listForVault(t, secondOutside)
+	readsOfHUBAlone := func(since int) int {
+		return world.hub.Count(since, func(note core.DeliveryHubNoteForTest) bool {
+			view := core.DeliveryHubNoteViewForTest(&note)
+			return testserver.NoteIs("recompute begin")(note) && strings.Contains(view, "\x00") && !strings.Contains(view, "VAULT")
+		})
+	}
+	mark := world.hub.Mark()
 	_, outsiders := world.openAll(t)
-	leaving := world.open(t, "the member who leaves VAULT", apitest.AsUser(secondOutside))
-	leaving.takeFirstVerdicts(t)
+	if reads := readsOfHUBAlone(mark); reads < len(outsiderViews) {
+		t.Fatalf("the hub read %d views of HUB alone for the outsider, want each of the %d", reads, len(outsiderViews))
+	}
+	member := world.open(t, "the second member", apitest.AsUser(secondOutside))
+	member.takeFirstVerdicts(t)
+	world.checked(t, "the second member's place on VAULT's list", func() { world.listForVault(t, secondOutside) })
+	member.takeUntil(t, "views with VAULT", func(page *outsiderPage) bool {
+		return page.shows("timeline", "narwhal") && page.shows("measures", "Axolotl") && page.shows("pipeline", "echidna")
+	})
+	requireAllOf(t, "the second member's timeline once VAULT's list names them", member.bodies["timeline"], world.shownToListed)
 	requireAllOf(t, "the outsider's timeline before VAULT links the pull requests", outsiders[0].bodies["timeline"], []string{"kiwi bump", "#9077", "rowan jelly", "#9090"})
 	requireAllOf(t, "the outsider's pipeline before VAULT links the pull requests", outsiders[0].bodies["pipeline"], []string{"kiwi suite", "runs/7201"})
-	requireAllOf(t, "the timeline of the member who leaves VAULT", leaving.bodies["timeline"], world.shownToListed)
 
+	world.hub.SettlePastQuiet(t)
+	mark = world.hub.Mark()
 	world.linkFromVault(t, "Kinglet ledger", 9077)
-	joined := world.open(t, "the newcomer", apitest.AsUser(newcomer))
-	hidden := append([]string{"Kinglet", "kiwi", "#9077", "runs/7201"}, world.vaultMarkers...)
-	for view, body := range joined.bodies {
-		requireNothingOfVault(t, "the newcomer's "+view, body, hidden)
+	if reads := readsOfHUBAlone(mark); reads != 0 {
+		t.Errorf("the hub read %d views of HUB alone after VAULT's link, want the case of views that nothing read again", reads)
 	}
+	joined := world.open(t, "the newcomer", apitest.AsUser(newcomer))
+	joined.takeFirstVerdicts(t)
+	hidden := append([]string{"Kinglet", "kiwi", "#9077", "runs/7201"}, world.vaultMarkers...)
+	joined.requireNothingOfVaultSoFar(t, "after VAULT's link", hidden)
 	requireAllOf(t, "the newcomer's timeline", joined.bodies["timeline"], []string{"plum jam", "rowan jelly"})
 
 	world.linkFromVault(t, "Lapwing ledger", 9090)
-	leaving.takeWhatWasSent(t)
+	member.takeWhatWasSent(t)
 	world.dropFromVault(t, secondOutside)
-	for _, frame := range leaving.takeUntil(t, "views without VAULT", func(page *outsiderPage) bool {
-		return page.frames["timeline"] > 0 && page.frames["measures"] > 0 && page.frames["pipeline"] > 0
-	}) {
-		requireNothingOfVault(t, "a frame to the member who left VAULT", frame.sent, append([]string{"Lapwing", "rowan", "#9090"}, hidden...))
-	}
+	member.takeWithout(t, append([]string{"Lapwing", "rowan", "#9090"}, hidden...), "views without VAULT", cameEach)
 	requireAllOf(t, "the listed member's timeline", world.openListed(t).bodies["timeline"], []string{"kiwi bump", "rowan jelly"})
+}
+
+// TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt: all three pages are open while VAULT
+// is public, and a P0 of VAULT's has views read again, one after the other. Once the rows of the first
+// are read, and before anyone is sent them, VAULT turns private to the listed member. The two others
+// are sent each of the three views, and no frame holds the P0 or anything else of VAULT.
+func TestARunningReadOfAProjectThatTurnsPrivateReachesNoOneOutsideIt(t *testing.T) {
+	t.Parallel()
+	world := newOutsiderViewWorld(t)
+	pause := pauseNotes(world.hub.Hub)
+	_, outsiders := world.openAll(t)
+	world.hub.SettlePastQuiet(t)
+	for _, page := range outsiders {
+		page.takeWhatWasSent(t)
+	}
+
+	read := pause.At(testserver.NoteIs("recompute read"))
+	world.file(t, "VAULT", "Ibex outage", map[string]any{"priority": 0})
+	world.hub.PassQuiet(t)
+	read.Wait(t, "of the read that VAULT's P0 owes")
+	epoch := api.ServerSocketAccessForTest(world.rig.Served).Epoch()
+	world.makeVault(t, model.ProjectPrivate)
+	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
+	read.proceed()
+	for _, page := range outsiders {
+		page.takeWithout(t, append([]string{"Ibex"}, world.vaultMarkers...), "views without VAULT", cameEach)
+	}
 }
 
 // TestASessionFindsItselfInItsOwnDeliveryViewsAndNoOtherReaderDoes: VAULT is private, and one of its
@@ -1031,10 +1132,10 @@ func TestASessionFindsItselfInItsOwnDeliveryViewsAndNoOtherReaderDoes(t *testing
 	for view, body := range itself.bodies {
 		requireNothingOfVault(t, itself.who+"'s "+view, body, append([]string{"VAULT-", "VAULT/"}, ofVault...))
 	}
-	for _, page := range append(world.openOutsiders(t), world.openSession(t, hubSession, "Plum notes")) {
+	others := append(world.openOutsiders(t), world.openSession(t, hubSession, "Plum notes"))
+	others[len(others)-1].takeFirstVerdicts(t)
+	for _, page := range others {
 		requireAllOf(t, page.who+"'s timeline", page.bodies["timeline"], []string{"Plum harvest", "Damson crew"})
-		for view, body := range page.bodies {
-			requireNothingOfVault(t, page.who+"'s "+view+" after the session of the Okapi notes", body, world.vaultMarkers)
-		}
+		page.requireNothingOfVaultSoFar(t, "after the session of the Okapi notes", world.vaultMarkers)
 	}
 }
