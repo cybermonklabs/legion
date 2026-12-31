@@ -514,6 +514,8 @@ test.skipIf(fixture.skip || listener === undefined || nats === undefined)(
       // refusal of the one before, no sooner than the relay's nak ladder allows (1 s after the first
       // refusal, then 2 s, 4 s, ...). How many copies arrive depends on how long the task took, so a
       // count at this moment would prove nothing.
+      // Control: the task settles later than the first back-off rung, so the relay sends the copy again.
+      await Bun.sleep(1_500);
       const early = routineDeliveries.slice(1).flatMap((next, index) => {
         const refusedAt = refusals.get(routineDeliveries[index]?.reply ?? "");
         const rung = 1_000 * 2 ** index;
