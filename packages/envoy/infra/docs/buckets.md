@@ -142,6 +142,7 @@ The hold stays valid over that restart: the server asks the auth service for eac
 A backup that fails leaves the hub unchanged.
 `restore --from DIR` validates that manifest first, before any hold is set, and reads each archive to its end; `recreate` reads them the same way, before its first delete.
 Then, for each bucket, `restore` deletes its stream and restores it; a restore cut part way runs once more from its first chunk after the cut's leftover stream is deleted, and a second cut stops the command, naming the bucket and both errors, with no partial stream left.
+A restore whose first piece gets "no responders" has not started, since the operator's server had not learned yet which server takes the pieces: it starts again after the leftover is deleted, for up to 60 seconds, and that is no cut.
 Each delete of a stream (before its restore, and of a cut run's leftover) is sent once and waited on for the restore's request bound, 30 s.
 `recreate` sends its delete the same way.
 If no answer comes in that time, or the connection closes first, the command reads the hub's stream names: when they do not list the stream, the delete landed and the command continues.

@@ -326,6 +326,11 @@ const (
 	errCreatingStore    = 10049
 )
 
+// errFirstPieceUnheard is a restore the hub accepted and nobody took a piece of. The server that
+// takes the pieces listens for them before it accepts, but the server this client is on can learn
+// of that after the answer, and until then it answers a piece with "no responders".
+var errFirstPieceUnheard = errors.New("no server listened for its first piece yet")
+
 // waits are a run's waits: the clock they run on, and how long each of a restore's own lasts.
 type waits struct {
 	// clock is the clock of the watch for a leftover, of the retry of a start and of create's retry
@@ -451,9 +456,11 @@ func restoreOne(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, b
 	return streamState{}, fmt.Errorf("restore %s stopped, and %s is deleted: %w", bucket, stream, errors.Join(errs...))
 }
 
-// startRestore runs one restore of stream, retrying its start, before the server accepts it,
-// through a cut restore's leftover: 10130 (the leftover deleted first), 10049 and "no responders",
-// within w.start. Any other error, or any once the server accepted the restore, is the run's.
+// startRestore runs one restore of stream, retrying its start within w.start: before the server
+// accepts it, through a cut restore's leftover, 10130 (the leftover deleted first), 10049 and "no
+// responders"; and once it is accepted, while nobody listens for its first piece
+// (errFirstPieceUnheard), after a whole watch for what that restore leaves (deleteLeftover). Any
+// other error of an accepted restore is the run's.
 func startRestore(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer, stream, bucketDir string) (streamState, error) {
 	deadline := w.clock.Now().Add(w.start)
 	for {
@@ -468,7 +475,12 @@ func startRestore(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer,
 		if !retry {
 			return streamState{}, err
 		}
-		if deleteFirst {
+		switch {
+		case errors.Is(err, errFirstPieceUnheard):
+			if err := deleteLeftover(ctx, w, nc, stream); err != nil {
+				return streamState{}, err
+			}
+		case deleteFirst:
 			if err := deleteNow(ctx, w, nc, stream, "delete the leftover of a cut restore of "+stream); err != nil {
 				return streamState{}, err
 			}
@@ -480,7 +492,7 @@ func startRestore(ctx context.Context, w waits, nc *nats.Conn, stdout io.Writer,
 	}
 }
 
-// startRefused sorts the error of a restore the server has not accepted: retry for 10130 (and
+// startRefused sorts the error of a restore that has not started: retry for 10130 (and
 // deleteFirst, since the name is the cut restore's leftover), 10049 and "no responders", read
 // through jsm.go's typed error (api.ApiError) and nats.ErrNoResponders, never through the error's
 // text, which any message holding those digits would match.
@@ -500,7 +512,8 @@ func startRefused(err error) (retry, deleteFirst bool) {
 // the server's restore no longer answers, whose last request jsm.go waits an hour for. started
 // says the server accepted the restore (jsm.go's first progress notice comes after its
 // STREAM.RESTORE is answered and before its first chunk), so an error after it is a cut restore,
-// whose leftover must go before a rerun, and never a start to retry.
+// whose leftover must go before a rerun, and never a start to retry. An accepted
+// restore whose first piece got "no responders" has not started (errFirstPieceUnheard).
 func restoreRun(ctx context.Context, request time.Duration, nc *nats.Conn, stream, bucketDir string) (started bool, state *api.StreamState, err error) {
 	opts := nc.Opts
 	opts.AllowReconnect = false
@@ -517,7 +530,14 @@ func restoreRun(ctx context.Context, request time.Duration, nc *nats.Conn, strea
 		return false, nil, err
 	}
 	var notified atomic.Bool
-	_, state, err = mgr.RestoreSnapshotFromDirectory(ctx, stream, bucketDir, jsm.RestoreNotify(func(jsm.RestoreProgress) { notified.Store(true) }))
+	var taken atomic.Uint32
+	_, state, err = mgr.RestoreSnapshotFromDirectory(ctx, stream, bucketDir, jsm.RestoreNotify(func(p jsm.RestoreProgress) {
+		taken.Store(p.ChunksSent())
+		notified.Store(true)
+	}))
+	if notified.Load() && taken.Load() == 0 && errors.Is(err, nats.ErrNoResponders) {
+		return false, nil, fmt.Errorf("%w: %w", errFirstPieceUnheard, err)
+	}
 	return notified.Load(), state, err
 }
 
