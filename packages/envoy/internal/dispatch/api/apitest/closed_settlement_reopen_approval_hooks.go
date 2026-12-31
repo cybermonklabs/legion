@@ -28,9 +28,7 @@ func SettleClosedEdit(t *testing.T, f ClosedEditFixture, edit func(*pmdoc.Node) 
 
 func ReopenIssue(t *testing.T, f ClosedEditFixture, issue string) {
 	t.Helper()
-	if reopened := DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"status": "todo"}, "alice"); reopened.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopened.Code, reopened.Body.String())
-	}
+	ChangeIssue(t, f.Handler, issue, map[string]string{"status": "todo"}, "alice")
 }
 
 func ReopenAndSettle(t *testing.T, f ClosedEditFixture, issue string) {
