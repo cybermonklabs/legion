@@ -1,0 +1,7 @@
+kind: Added
+body: >-
+  Dispatch sends the source project's daemon each settled test or review verdict and the pull request assigned to that task.
+  Deploy Dispatch before deploying the daemon version that publishes those verdicts.
+time: 2026-12-31T07:44:01Z
+custom:
+    Issue: INFRA-3570
