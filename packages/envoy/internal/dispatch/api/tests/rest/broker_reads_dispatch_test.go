@@ -4,63 +4,78 @@ package rest_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
-	"net/http/httptest"
+	"os/exec"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const judgedPermission = "The release job may read SHARED_KEY."
 
+type judgeOutcome struct{ record, how string }
+
+const (
+	grantedByTheModel  = "granted"
+	refusedByTheModel  = "refused by the model's verdict"
+	refusedByItsChecks = "refused by a check"
+)
+
 type judgeOutcomeProbe struct {
 	judgeHandoffProbe
-	granted chan string
+	outcomes chan judgeOutcome
 }
 
 func (p judgeOutcomeProbe) ApplyJudgeDecision(_ context.Context, record, _ string, _ map[string]any, _ string) (requests.Decision, error) {
-	p.granted <- record
+	p.outcomes <- judgeOutcome{record, grantedByTheModel}
 	return requests.Decision{}, nil
 }
 
-func permittingModel(t *testing.T) *httptest.Server {
+func (p judgeOutcomeProbe) DenyJudged(_ context.Context, record, _ string, _ map[string]any, _, _ string, denial requests.JudgeDenial) (requests.Decision, error) {
+	how := refusedByItsChecks
+	if denial == requests.DeniedByVerdict {
+		how = refusedByTheModel
+	}
+	p.outcomes <- judgeOutcome{record, how}
+	return requests.Decision{}, nil
+}
+
+func (p judgeOutcomeProbe) LogJudged(_ context.Context, record, _ string, row map[string]any) (requests.JudgedLog, error) {
+	p.outcomes <- judgeOutcome{record, fmt.Sprintf("handed to a person: %v", row)}
+	return requests.JudgedLog{Write: requests.JudgedWritten}, nil
+}
+
+func permittingModel(t *testing.T) *modeltest.Model {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
-		data, verdict := judgedData(t, body), judge.Deny
-		if data.Issue != nil && strings.Contains(data.Issue.Spec, judgedPermission) ||
-			data.Ask != nil && strings.Contains(data.Ask.Question, "SHARED_KEY") && slices.Equal(data.Ask.Selected, []string{"Yes"}) {
-			verdict = judge.Grant
-		}
-		content, _ := json.Marshal(fmt.Sprintf(`{"verdict":%q,"reason":"what Dispatch holds"}`, verdict))
-		w.Header().Set("Content-Type", "text/event-stream")
-		for _, chunk := range []string{
-			`{"index":0,"delta":{"role":"assistant","content":` + string(content) + `},"finish_reason":null}`,
-			`{"index":0,"delta":{},"finish_reason":"stop"}`,
-		} {
-			_, _ = fmt.Fprintf(w, "event: chunk\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"test-model\",\"choices\":[%s]}\n\n", chunk)
-		}
-		_, _ = io.WriteString(w, "data: [DONE]\n\n")
-	}))
-	t.Cleanup(server.Close)
-	return server
+	permits := func(request modeltest.Request) bool {
+		data := judgedData(t, request.Body)
+		return data.Issue != nil && strings.Contains(data.Issue.Spec, judgedPermission) ||
+			data.Ask != nil && strings.Contains(data.Ask.Question, "SHARED_KEY") && slices.Equal(data.Ask.Selected, []string{"Yes"})
+	}
+	verdict := func(word string) modeltest.Reply {
+		return modeltest.Reply{Text: fmt.Sprintf(`{"verdict":%q,"reason":"what Dispatch holds"}`, word)}
+	}
+	return modeltest.New(t, modeltest.Rule{Match: permits, Reply: verdict(judge.Grant)}, modeltest.Rule{Reply: verdict(judge.Deny)})
 }
 
 func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *testing.T) {
@@ -73,7 +88,8 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 	}
 	permits := issue("A spec that permits", map[string]any{"spec": "# Release\n\n## Requirements\n\n" + judgedPermission})
 	silent := issue("A spec that permits nothing", map[string]any{"spec": "# Release\n\n## Requirements\n\nShip it."})
-	bare := issue("No spec", nil)
+	bare, unspecified := issue("An empty spec", nil), issue("No documents", nil)
+	f.withoutSpec(t, unspecified)
 	renamed := issue("Another document named spec", nil)
 	uploaded := f.rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+renamed+"/artifacts", map[string]string{"name": "notes.md", "content": judgedPermission})
 	apitest.RequireTaken(t, "a document", uploaded, http.StatusCreated)
@@ -89,8 +105,8 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 	current := policytest.Current(t, memory.New(policytest.Judged(
 		policytest.Secret(key, policy.OwnerShared, policy.TierHuman, "fixture-value"), 900, "Read the cited decision.")))
 	probe := judgeOutcomeProbe{
-		judgeHandoffProbe: judgeHandoffProbe{Machine: broker.RequestMachine, set: current.Get(), handoffs: make(chan map[string]any, 1)},
-		granted:           make(chan string, 1),
+		judgeHandoffProbe: judgeHandoffProbe{Machine: broker.RequestMachine, set: current.Get()},
+		outcomes:          make(chan judgeOutcome, 1),
 	}
 	runner := judge.New(t.Context(), judge.Options{
 		Policy: current, Dispatch: f.dispatch, Requests: probe,
@@ -99,31 +115,77 @@ func TestTheJudgeDecidesOnTheSpecAndTheAskOfADispatchWithoutTheOldRoutes(t *test
 			Token: func(context.Context) (string, error) { return "fixture-model-token", nil },
 		}},
 	})
-	for _, tc := range []struct {
-		name, reason string
-		granted      bool
-	}{
-		{"a spec that permits it", "Release for " + permits, true},
-		{"a spec that permits nothing", "Release for " + silent, false},
-		{"an issue with no spec", "Release for " + bare, false},
-		{"a document named spec under another slug", "Release for " + renamed, false},
-		{"an answered ask that permits it", "Approved at dispatch://" + bare + "/ask/" + allowed, true},
-		{"an answered ask on something else", "Approved at dispatch://" + bare + "/ask/" + other, false},
+	for _, tc := range []struct{ name, reason, want string }{
+		{"a spec that permits it", "Release for " + permits, grantedByTheModel},
+		{"a spec that permits nothing", "Release for " + silent, refusedByTheModel},
+		{"an issue with an empty spec", "Release for " + bare, refusedByTheModel},
+		{"an issue with no spec document", "Release for " + unspecified, refusedByTheModel},
+		{"a document named spec under another slug", "Release for " + renamed, refusedByTheModel},
+		{"an answered ask that permits it", "Approved at dispatch://" + bare + "/ask/" + allowed, grantedByTheModel},
+		{"an answered ask on something else", "Approved at dispatch://" + bare + "/ask/" + other, refusedByTheModel},
 	} {
 		runner.Consider(requests.PendingRequest{RecordID: tc.name, EnrollmentID: enrollment.EnrollmentID,
 			Secrets: []string{key}, Decided: []string{key}, LifetimeSeconds: new(600), Approver: apitest.ContractApprover, Reason: tc.reason})
-		if tc.granted {
-			if record := testwait.Receive(t, tc.name+" to be granted", probe.granted); record != tc.name {
-				t.Errorf("%s granted the record %q", tc.name, record)
-			}
-			continue
-		}
-		if row := testwait.Receive(t, tc.name+" to go to a person", probe.handoffs); row["asked"] != true {
-			t.Errorf("%s was handed over as %v, want the model to have judged it", tc.name, row)
+		if got := testwait.Receive(t, tc.name+" to be judged", probe.outcomes); got != (judgeOutcome{tc.name, tc.want}) {
+			t.Errorf("%s: the record %q is %s; want it %s", tc.name, got.record, got.how, tc.want)
 		}
 	}
-	if len(probe.granted) != 0 || len(probe.handoffs) != 0 {
-		t.Errorf("%d grants and %d handovers more than the requests", len(probe.granted), len(probe.handoffs))
+	if len(probe.outcomes) != 0 {
+		t.Errorf("%d outcomes more than the requests", len(probe.outcomes))
+	}
+}
+
+func (f judgeDispatchFixture) withoutSpec(t *testing.T, issue string) {
+	t.Helper()
+	apitest.SeedExec(t, f.rig.Database, "take the issue's spec from its slug",
+		`update artifacts set slug = 'notes', name = 'notes' where slug = 'spec' and issue_key = $1`, issue)
+	if page := judgeFixtureRead[struct{ Items []any }](t, f, f.judge, judge.SpecPath(issue)); len(page.Items) != 0 {
+		t.Fatalf("the spec read of %s answers %v; want no document", issue, page.Items)
+	}
+}
+
+func TestTheBrokersProgramChecksTheJudgesReadsOfADispatchWithoutTheOldRoutes(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	decision := map[string]any{"spec": "# Decision\n\nShip it."}
+	public := f.rig.Issue(t, apitest.BrokerTestProject, "A public decision", decision)
+	private := f.rig.Issue(t, apitest.PrivateTestProject, "A private decision", decision)
+	unspecified := f.rig.Issue(t, apitest.BrokerTestProject, "No documents", nil)
+	f.withoutSpec(t, unspecified)
+	publicAsk, privateAsk, unspecifiedAsk := f.answeredAsk(t, public, "Ship it?"), f.answeredAsk(t, private, "Ship it?"), f.answeredAsk(t, unspecified, "Ship it?")
+	f.rig.MakePrivate(t)
+	f.ended.Store(true)
+
+	program := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name: "cipherd-test-time-unit", Dir: "../../../../../cmd/cipherd", Flags: []string{"-tags", "cipher_test_time_unit"},
+	})
+	end, bounded := testwait.GiveUpAt(t)
+	env := []string{
+		"BROKER_JUDGE_DISPATCH_URL=" + f.dispatch.BaseURL, "BROKER_JUDGE_DISPATCH_EXCHANGE_TOKEN_FILE=" + f.projected,
+		"BROKER_PUBLIC_URL=" + f.broker, "BROKER_LISTEN_ADDR=" + strings.TrimPrefix(f.broker, "http://"),
+		"BROKER_SECRETS_STORE=memory", "BROKER_TEST_GIVE_UP=" + clock.DeadlineAt(end.Add(wire.OAuthDeadline), bounded).String(),
+	}
+	line := regexp.MustCompile(`resource=(\S*) status=(\d+)`)
+	for _, tc := range []struct {
+		name, issue, ask string
+		reads            []string
+		exit             int
+	}{
+		{"a public issue with a spec and an answered ask", public, publicAsk, []string{"issue 200", "spec 200", "ask 200"}, 0},
+		{"an issue the judge may not read", private, publicAsk, []string{"issue 404", "ask 200"}, 1},
+		{"an ask the judge may not read", public, privateAsk, []string{"issue 200", "spec 200", "ask 404"}, 1},
+		{"an issue with no spec document", unspecified, unspecifiedAsk, []string{"issue 200", "spec 200", "ask 200"}, 1},
+	} {
+		cmd := exec.CommandContext(testwait.Context(t), program, "judge-dispatch-check", "--issue", tc.issue, "--ask", tc.ask)
+		cmd.Env = env
+		output, err := cmd.CombinedOutput()
+		var reads []string
+		for _, read := range line.FindAllSubmatch(output, -1) {
+			reads = append(reads, string(read[1])+" "+string(read[2]))
+		}
+		if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != tc.exit || !slices.Equal(reads, tc.reads) {
+			t.Errorf("%s: the program ended with %v and the reads %q; want exit %d and %q:\n%s", tc.name, err, reads, tc.exit, tc.reads, output)
+		}
 	}
 }
 

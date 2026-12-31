@@ -88,6 +88,8 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 	}{
 		{"no document", documents()},
 		{"a document named spec under another slug", documents(document("spec-2", "# Another document"))},
+		{"a file at the spec's slug", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "file", "version": 1})},
+		{"an image at the spec's slug", documents(map[string]any{"slug": "spec", "name": "spec", "kind": "image", "version": 1})},
 	} {
 		stand := newDispatch(t, "doing", testSpec)
 		stand.spec = c.held
@@ -107,6 +109,11 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 		if _, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
 			t.Errorf("the spec answering %d = %v; want a failure of the read", status, err)
 		}
+	}
+	unread := newDispatch(t, "doing", testSpec)
+	unread.spec = documents(map[string]any{"slug": "spec", "name": "spec", "kind": "doc", "version": 1})
+	if _, err := newDispatchClient(t, unread, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
+		t.Errorf("a spec document with no markdown = %v; want a failure of the read", err)
 	}
 	gone := newDispatch(t, "doing", testSpec)
 	gone.specStatus = http.StatusNotFound

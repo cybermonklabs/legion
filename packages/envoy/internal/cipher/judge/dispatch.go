@@ -21,6 +21,8 @@ const maxDispatchAnswer = 1 << 20
 
 const specSlug = "spec"
 
+const documentKind = "doc"
+
 type Dispatch struct {
 	BaseURL string
 	HTTP    *http.Client
@@ -47,6 +49,7 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	var documents struct {
 		Items []struct {
 			Slug     string  `json:"slug"`
+			Kind     string  `json:"kind"`
 			Markdown *string `json:"markdown"`
 		} `json:"items"`
 	}
@@ -54,7 +57,7 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 		return Issue{}, fmt.Errorf("read the spec: %w", err)
 	}
 	for _, document := range documents.Items {
-		if document.Slug != specSlug {
+		if document.Slug != specSlug || document.Kind != documentKind {
 			continue
 		}
 		if document.Markdown == nil {

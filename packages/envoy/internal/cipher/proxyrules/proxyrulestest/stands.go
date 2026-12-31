@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
@@ -674,7 +675,7 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	case kind == dispatchDocumentsRoute:
 		documents := []any{}
 		if issue.Spec != "" {
-			documents = append(documents, map[string]any{"slug": "spec", "markdown": issue.Spec})
+			documents = append(documents, map[string]any{"slug": "spec", "kind": "doc", "markdown": issue.Spec})
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": documents, "total": len(documents), "limit": 50, "offset": 0})
@@ -738,12 +739,13 @@ func dispatchRoute(seen Request) (name string, kind int, ok bool) {
 	return rest, dispatchIssueRoute, rest != "" && !strings.Contains(rest, "/")
 }
 
-// dispatchError is a refusal in the shape the API writes one (api.writeError), so a caller that
-// reads the code out of a refusal reads the same field here.
+// dispatchError is a refusal as /api/v2 writes one: an application/problem+json document.
 func dispatchError(w http.ResponseWriter, status int, code, message string) {
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/problem+json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "code": code})
+	_ = json.NewEncoder(w).Encode(dispatchwire.Problem{
+		Type: dispatchwire.ProblemType(code), Title: http.StatusText(status), Status: status, Detail: message, Code: code, Error: message,
+	})
 }
 
 // MetadataStand is the Compute Engine metadata server a machine reads its own Google identity

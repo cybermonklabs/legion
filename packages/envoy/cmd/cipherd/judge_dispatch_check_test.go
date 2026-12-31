@@ -22,7 +22,7 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 	const issue = "EX-42"
 	const ask = "0ca0c519-0940-43a0-8d2d-ea8e99a2a34a"
 	const publicIssue = `{"key":"EX-42","title":"Fixture","status":"ready"}`
-	const spec = `{"items":[{"slug":"spec","markdown":"# A spec"}],"total":1,"limit":50,"offset":0}`
+	const spec = `{"items":[{"slug":"spec","kind":"doc","markdown":"# A spec"}],"total":1,"limit":50,"offset":0}`
 	const answered = `{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"A question?","answer":{"user":"ada@example.com","text":"Yes"}}`
 	for _, tc := range []struct {
 		name, issue, spec, ask string
@@ -30,9 +30,9 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 	}{
 		{"all three reads", publicIssue, spec, answered, true},
 		{"wrong issue", `{"key":"EX-41","title":"Fixture","status":"ready"}`, spec, answered, false},
-		{"issue gone before its spec", publicIssue, "", answered, false},
+		{"spec read refused", publicIssue, "", answered, false},
 		{"spec missing", publicIssue, `{"items":[],"total":0,"limit":50,"offset":0}`, answered, false},
-		{"spec malformed", publicIssue, `{"items":[{"slug":"spec"}]}`, answered, false},
+		{"spec malformed", publicIssue, `{"items":[{"slug":"spec","kind":"doc"}]}`, answered, false},
 		{"spec has trailing data", publicIssue, spec + ` null`, answered, false},
 		{"ask missing", publicIssue, spec, "", false},
 		{"ask unanswered", publicIssue, spec, `{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"open"}`, false},
@@ -106,7 +106,7 @@ func TestTheBinaryChecksJudgeDispatchWithoutAModel(t *testing.T) {
 		case "GET /api/v2/issues/" + issue:
 			_, _ = w.Write([]byte(`{"key":"EX-42","title":"Public fixture","status":"ready"}`))
 		case "GET /api/v2/issues/" + issue + "/artifacts":
-			_, _ = w.Write([]byte(`{"items":[{"slug":"spec","markdown":"# Public spec"}],"total":1,"limit":50,"offset":0}`))
+			_, _ = w.Write([]byte(`{"items":[{"slug":"spec","kind":"doc","markdown":"# Public spec"}],"total":1,"limit":50,"offset":0}`))
 		case "GET /api/v2/asks/" + ask:
 			_, _ = w.Write([]byte(`{"id":"0ca0c519-0940-43a0-8d2d-ea8e99a2a34a","issue_key":"EX-42","state":"answered","question":"May the judge read this?","answer":{"user":"ada@example.com"}}`))
 		default:

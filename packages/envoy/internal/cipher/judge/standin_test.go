@@ -96,7 +96,7 @@ func documents(items ...any) map[string]any {
 }
 
 func document(slug, markdown string) map[string]any {
-	return map[string]any{"slug": slug, "name": "spec", "markdown": markdown, "version": 12, "token": "sha256:standin"}
+	return map[string]any{"slug": slug, "name": "spec", "kind": "doc", "markdown": markdown, "version": 12, "token": "sha256:standin"}
 }
 
 type dispatchCall struct{ method, path, authorization string }

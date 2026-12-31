@@ -68,6 +68,8 @@ type judgeDispatchFixture struct {
 	dispatch     judge.Dispatch
 	issuer       *apitest.ServiceTokenIssuer
 	ended        *atomic.Bool
+	broker       string
+	projected    string
 }
 
 func endsOldBrokerRoutes(served http.Handler, ended *atomic.Bool) http.Handler {
@@ -160,16 +162,18 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
 		apitest.RequireTaken(t, "create project "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": project}), http.StatusCreated)
 	}
-	exchange := func(account string) *cipherclient.Client {
+	projected := func(account string) string {
 		claims := issuer.Claims(account, judgeExchangeAudience)
 		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "judge-fixture-pod"}}
-		projected := apitest.AccountTokenFile(t, issuer.Mint(t, issuer.Signing, claims))
+		return apitest.AccountTokenFile(t, issuer.Mint(t, issuer.Signing, claims))
+	}
+	exchange := func(account string) *cipherclient.Client {
 		key, err := proof.NewKey()
 		if err != nil {
 			t.Fatal(err)
 		}
 		trade, err := cipherclient.New(cipherclient.Config{
-			BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: cipherclient.NewProjectedToken(projected), NoLauncherCredential: true,
+			BrokerURL: cipheraddr.New(broker.URL), Key: key, Subject: cipherclient.NewProjectedToken(projected(account)), NoLauncherCredential: true,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -184,6 +188,7 @@ func newJudgeDispatchFixture(t *testing.T) judgeDispatchFixture {
 	return judgeDispatchFixture{rig: rig, judge: judgeHTTP, other: client(exchange(readerFixtureAccount)), issuer: issuer,
 		services: map[string]*cipherclient.Client{judgeFixtureService: judgeTrade, publisherFixtureService: exchange(publisherFixtureAccount)},
 		dispatch: judge.Dispatch{BaseURL: dispatchServer.URL, HTTP: judgeHTTP}, ended: ended,
+		broker: broker.URL, projected: projected(judgeFixtureAccount),
 	}
 }
 
