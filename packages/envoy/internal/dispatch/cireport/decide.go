@@ -20,33 +20,10 @@ func PullRequestHead(repository string, number int64, head string) Basis {
 	return Basis{repository: repository, commit: head, kind: "pull_request", pullRequest: number}
 }
 
-func Staging(repository, commit string, runID int64, attempt int) Basis {
-	return Basis{repository: repository, commit: commit, kind: "group", runID: runID, attempt: attempt}
-}
-
-func MainAt(repository, commit string) Basis {
-	return Basis{repository: repository, commit: commit, kind: "main"}
-}
-
-// WithBranchScope restricts accepted bindings to the check's current scope. The caller resolves
-// scope because it depends on the issue's entire set of checks, not just the check being read.
-func (basis Basis) WithBranchScope(applies func(branch string) bool) Basis {
-	basis.branchApplies = applies
-	return basis
-}
-
 // WithProject restricts the reports, including empty inventories, to one project.
 // An empty project leaves the basis unrestricted.
 func (basis Basis) WithProject(project string) Basis {
 	basis.project = project
-	return basis
-}
-
-// WithRepositoryIdentity pins evidence to the repository's numeric GitHub ID that its settings
-// name, and to its owner's where ownerID is not zero. Older identities with the same name stay in
-// history. A zero id pins nothing.
-func (basis Basis) WithRepositoryIdentity(id, ownerID int64) Basis {
-	basis.repositoryID, basis.repositoryOwnerID = id, ownerID
 	return basis
 }
 

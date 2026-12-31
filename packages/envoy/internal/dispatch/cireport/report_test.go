@@ -16,6 +16,36 @@ const (
 	merge   = "4444444444444444444444444444444444444444"
 )
 
+// The bases below have no reader in production yet: t-test-report-gates reads a check at a merge
+// bot staging commit and at a landed main commit, in the check's branch scope and pinned to the
+// repository identity its settings name, and moves them beside that reader. Until then these tests
+// hold Decide's answers for them.
+
+// Staging is the basis of attempt of the merge bot's staging run runID at commit.
+func Staging(repository, commit string, runID int64, attempt int) Basis {
+	return Basis{repository: repository, commit: commit, kind: "group", runID: runID, attempt: attempt}
+}
+
+// MainAt is the basis of the landed main commit.
+func MainAt(repository, commit string) Basis {
+	return Basis{repository: repository, commit: commit, kind: "main"}
+}
+
+// WithBranchScope restricts accepted bindings to the check's current scope. The caller resolves
+// scope because it depends on the issue's entire set of checks, not just the check being read.
+func (basis Basis) WithBranchScope(applies func(branch string) bool) Basis {
+	basis.branchApplies = applies
+	return basis
+}
+
+// WithRepositoryIdentity pins evidence to the repository's numeric GitHub ID that its settings
+// name, and to its owner's where ownerID is not zero. Older identities with the same name stay in
+// history. A zero id pins nothing.
+func (basis Basis) WithRepositoryIdentity(id, ownerID int64) Basis {
+	basis.repositoryID, basis.repositoryOwnerID = id, ownerID
+	return basis
+}
+
 func wantState(t *testing.T, db *store.Store, basis Basis, want string) Answer {
 	t.Helper()
 	answer, err := Decide(t.Context(), db.Pool, issue, block, revision, basis)
