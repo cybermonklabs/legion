@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"mime"
 	"net/http"
 	"net/url"
 	"testing"
@@ -170,8 +171,10 @@ func TestPasskeyRoutesAnswerWithNoSetting(t *testing.T) {
 				{http.MethodDelete, "/api/v2/members/" + email + "/passkey-set"},
 			} {
 				answer := passkeyRequest(t, process, origin, route.method, route.path, "{}", nil, "", uuid.NewString())
-				if answer.status != http.StatusUnauthorized || answer.code() != "NO_IDENTITY" {
-					t.Errorf("no credential: %s %s answered %s, want 401 NO_IDENTITY", route.method, route.path, answer)
+				media, _, err := mime.ParseMediaType(answer.header.Get("Content-Type"))
+				if answer.status != http.StatusUnauthorized || answer.code() != "NO_IDENTITY" || err != nil || media != "application/problem+json" {
+					t.Errorf("no credential: %s %s answered %s as %q (%v), want 401 NO_IDENTITY as application/problem+json, the refusal media its OpenAPI path declares",
+						route.method, route.path, answer, answer.header.Get("Content-Type"), err)
 				}
 			}
 			if mode == "dev_sign_in" {
