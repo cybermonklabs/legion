@@ -20,7 +20,7 @@ approve_allow_list() {
     {"method": "POST", "pathPrefix": "/api/v1/credential-grants/"},
     {"method": "POST", "pathPrefix": "/api/v1/machine-logins/"},
     {"method": "POST", "pathPrefix": "/api/v1/signins/"},
-    {"method": "DELETE", "pathPrefix": "/api/v1/me/agent-tokens/"},
+    {"method": "DELETE", "pathPrefix": "/api/v2/me/agent-tokens/"},
     {"method": "POST", "pathPrefix": "/api/v1/asks/"},
     {"method": "PUT", "pathPrefix": "/api/v2/asks/"}]'
 }
