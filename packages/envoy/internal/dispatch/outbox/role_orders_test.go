@@ -904,10 +904,14 @@ var orderLimits = []struct {
 	ends orderCounts
 	is   func(o order, wrong string) bool
 }{
-	{"a turn after an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{}, func(o order, wrong string) bool {
+	{"a turn after a kept post or an answer that nobody knows can show the post, or its comment, once more to the session that has it, since each way of sending has keys of its own", orderCounts{}, func(o order, wrong string) bool {
+		again := wrong == "a is shown the comment again as a copy"
+		if o.try == tryKept {
+			return o.turns() && again
+		}
 		readsKept := o.try == stoppedKept && (o.then == thenGives || o.then == thenReplaced)
-		return o.turns() && slices.Contains([]orderTry{tryLost, stoppedDelivered, stoppedKept, tryKept}, o.try) && (wrong == "a is shown the post twice" || wrong == "a is shown the comment again as a copy" ||
-			readsKept && wrong == "f is shown the post twice")
+		return o.turns() && slices.Contains([]orderTry{tryLost, stoppedDelivered, stoppedKept}, o.try) &&
+			(again || wrong == "a is shown the post twice" || readsKept && wrong == "f is shown the post twice")
 	}},
 	{"after a lost answer and a turn to listener only the session that may have the post is asked, and a comment says that Dispatch does not know", orderCounts{}, func(o order, wrong string) bool {
 		return !o.fromListener && o.turns() && o.try == tryVanished && o.read == readsHolder && o.then == thenReplaced && strings.HasPrefix(wrong, "nobody has the post")
