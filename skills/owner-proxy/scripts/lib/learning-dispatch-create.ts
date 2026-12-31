@@ -1,10 +1,10 @@
 import {
   captureCommand,
-  captureKeyedDispatchCreate,
+  captureNonReportDispatchCreate,
   type DispatchGet,
   dispatchApiAnswer,
 } from "./commands.ts";
-import { DispatchDestinationRefused, DispatchPostOmitted } from "./dispatch-visible-write.ts";
+import { DispatchDestinationRefused } from "./dispatch-visible-write.ts";
 import type { ProxyEntry } from "./entry.ts";
 import { asObject } from "./json.ts";
 import { appendRunReportOnce } from "./run-report-file.ts";
@@ -63,9 +63,8 @@ export async function postLearningCreate(
   body: Record<string, unknown>
 ): Promise<LearningCreateOutcome> {
   const options = { timeoutMs: 30_000, keyedOutcome: true } as const;
-  const result = await captureKeyedDispatchCreate(parent, key, body, options);
+  const result = await captureNonReportDispatchCreate(parent, key, body, options);
   if (result.dispatchRefusal) throw new DispatchDestinationRefused(result.dispatchRefusal);
-  if (result.dispatchPostOmitted) throw new DispatchPostOmitted(result.stderr);
 
   let outcome: Record<string, unknown> | null;
   try {

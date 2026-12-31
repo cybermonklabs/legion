@@ -9,11 +9,42 @@ const interval = 5 * 60_000;
 const window = Math.floor(Date.now() / interval);
 const pinned = window * interval + 1000;
 const script = `import { captureCommand } from ${JSON.stringify(`${lib}commands.ts`)};
+import { DispatchDestinationRefused } from ${JSON.stringify(`${lib}dispatch-visible-write.ts`)};
+import { postLearningCreate } from ${JSON.stringify(`${lib}learning-dispatch-create.ts`)};
+import { claimReportPost } from ${JSON.stringify(`${lib}report-post-budget.ts`)};
 const [clock, attempts, mode, name] = process.argv.slice(2);
 Date.now = () => Number(clock);
 if (mode === "race") {
   process.send("ready");
   await Bun.stdin.text();
+}
+if (mode === "learning") {
+  for (let slot = 0; slot < 3; slot++) {
+    const reservation = await claimReportPost({ destination: "dispatch://PROBE-1" });
+    if (!reservation.sent) throw Error("Fixture report slot unavailable");
+  }
+  const sendEdit = () => postLearningCreate(
+    "/api/v1/artifacts/11111111-1111-4111-8111-111111111111/edits",
+    { key: "owner-proxy:" + "a".repeat(64), ref: "dispatch://PROBE/artifact/spec-probe-md",
+      operation: "learning_daily_edit" },
+    { summary: "Apply the selected edit." }
+  );
+  const edit = await sendEdit();
+  const ask = await postLearningCreate(
+    "/api/v1/issues/PROBE-1/asks",
+    { key: "owner-proxy:" + "b".repeat(64), ref: "dispatch://PROBE-1",
+      operation: "learning_daily_ask" },
+    { question: "Which edits do you approve?" }
+  );
+  process.env.DISPATCH_URL = "http://127.0.0.1:32112";
+  try {
+    await sendEdit();
+    throw Error("The keyed edit accepted a different Dispatch origin");
+  } catch (error) {
+    if (!(error instanceof DispatchDestinationRefused)) throw error;
+  }
+  console.log(JSON.stringify([edit.status === "receipt" ? 0 : 1, ask.status === "receipt" ? 0 : 1]));
+  process.exit(0);
 }
 const command = ["dispatch", "comment", "--ref", "dispatch://PROBE-1", "--body-file", "-"];
 const results = [];
@@ -38,9 +69,11 @@ beforeEach(() => {
   writeFileSync(join(dir, "posts.log"), "");
   writeFileSync(join(dir, "claim.ts"), script);
   writeFileSync(join(dir, "reserve.ts"), holderScript);
-  writeFileSync(join(dir, "dispatch"), `#!/bin/sh\nprintf '%s\\n' "$(cat)" >> "$DIR/posts.log"\n`, {
-    mode: 0o700,
-  });
+  writeFileSync(
+    join(dir, "dispatch"),
+    `#!/bin/sh\nprintf '%s\\n' "$(cat)" >> "$DIR/posts.log"\nif [ "$1" = api ]; then printf '%s\\n' '{"status":"created","receipt":{"id":"learning-fixture"}}'; fi\n`,
+    { mode: 0o700 }
+  );
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -92,6 +125,14 @@ const journal = (type: string) =>
     .split("\n")
     .map((line) => JSON.parse(line))
     .filter((row) => row.type === type);
+
+test("the report ceiling leaves a keyed learning edit and ask eligible", async () => {
+  expect(await claim("learning", 0, "learning")).toEqual([0, 0]);
+  expect(posted().map((body) => JSON.parse(body))).toEqual([
+    { summary: "Apply the selected edit." },
+    { question: "Which edits do you approve?" },
+  ]);
+});
 
 test("separate processes share three spawn-gate posts and publish one final overflow count", async () => {
   expect(await claim("review", 2)).toEqual([0, 0]);

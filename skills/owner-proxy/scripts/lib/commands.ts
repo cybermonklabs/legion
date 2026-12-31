@@ -5,6 +5,7 @@ import {
   type DispatchRefusal,
   dispatchVisibleDestination,
   withDispatchPostBudget,
+  withVisibleDispatchWrite,
 } from "./dispatch-visible-write.ts";
 import { admitEnvoyCommand } from "./envoy-command.ts";
 import type { CommandText, DocumentInsert } from "./record-doc.ts";
@@ -35,6 +36,9 @@ interface CaptureOptions {
   stdin?: string;
 }
 
+type KeyedCreateOptions = Omit<CaptureOptions, "stdin"> & { keyedOutcome?: boolean };
+type WriteScope = "report" | "non-report" | "ledger";
+
 export function captureCommand(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
   return captureProcess(cmd, options);
 }
@@ -47,9 +51,28 @@ export function captureKeyedDispatchCreate(
   path: string,
   key: string,
   body: Record<string, unknown>,
-  { keyedOutcome, ...options }: Omit<CaptureOptions, "stdin"> & { keyedOutcome?: boolean }
+  options: KeyedCreateOptions
 ): Promise<CommandResult> {
-  return captureCommand(
+  return captureKeyedCreate(path, key, body, options, "report");
+}
+
+export function captureNonReportDispatchCreate(
+  path: string,
+  key: string,
+  body: Record<string, unknown>,
+  options: KeyedCreateOptions
+): Promise<CommandResult> {
+  return captureKeyedCreate(path, key, body, options, "non-report");
+}
+
+function captureKeyedCreate(
+  path: string,
+  key: string,
+  body: Record<string, unknown>,
+  { keyedOutcome, ...options }: KeyedCreateOptions,
+  scope: "report" | "non-report"
+): Promise<CommandResult> {
+  return captureProcess(
     [
       "dispatch",
       "api",
@@ -63,14 +86,15 @@ export function captureKeyedDispatchCreate(
       "--body-file",
       "-",
     ],
-    { ...options, stdin: JSON.stringify(body) }
+    { ...options, stdin: JSON.stringify(body) },
+    scope
   );
 }
 
 async function captureProcess(
   command: string[],
   options: CaptureOptions,
-  ledger = false
+  scope: WriteScope = "report"
 ): Promise<CommandResult> {
   const cmd = [...command];
   const env = { ...(options.env ?? process.env) };
@@ -80,7 +104,8 @@ async function captureProcess(
     const envoy = await admitEnvoyCommand(cmd, env, options.timeoutMs, options.stdin);
     if (envoy) return envoy;
     const destination = dispatchVisibleDestination(cmd);
-    if (!destination || ledger) return await spawn();
+    if (!destination || scope === "ledger") return await spawn();
+    if (scope === "non-report") return await withVisibleDispatchWrite(destination, spawn, env);
     const result = await withDispatchPostBudget(
       destination,
       env,
@@ -122,7 +147,7 @@ export function captureDispatchLedgerCommand(
 ): Promise<CommandResult> {
   if (cmd[0] !== "dispatch" || (cmd[1] !== "artifact" && cmd[1] !== "doc-edit"))
     throw new Error("Unknown Dispatch ledger operation");
-  return captureProcess(cmd, options, true);
+  return captureProcess(cmd, options, "ledger");
 }
 
 async function collectProcess(cmd: string[], options: CaptureOptions): Promise<CommandResult> {
