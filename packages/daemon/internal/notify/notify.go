@@ -512,6 +512,7 @@ type Message struct {
 	Payload        string
 	InReplyTo      string
 	IdempotencyKey string
+	RolePublishKey string
 	LiveOnly       bool
 	ConnectedOnly  bool
 }
@@ -535,11 +536,15 @@ func (p *HTTPPublisher) Send(ctx context.Context, m Message) error {
 	if m.LiveOnly {
 		send.Handoff = new(false)
 	}
+	route := p.baseURL + "/v1/messages/send"
+	if m.RolePublishKey != "" {
+		route = p.baseURL + listenerwire.ReplayRolePublishPath
+		send.DedupeKey = m.RolePublishKey
+	}
 	body, err := json.Marshal(send)
 	if err != nil {
 		return fmt.Errorf("encode the message to %s: %w", m.Target, err)
 	}
-	route := p.baseURL + "/v1/messages/send"
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build the message to %s: %w", m.Target, redact.RequestError(listenerServer, route, err))

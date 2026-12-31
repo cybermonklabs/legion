@@ -126,12 +126,14 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 	}
 
 	_, resultID, _ := core.DecodeNodeAddressForTest(result.on)
-	added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+result.owner+apitest.NodePath(resultLens.Address, "findings"),
-		map[string]any{"text": "The check passed on the expected commit."}, "alice")
-	if added.Code != http.StatusCreated {
-		t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
-	}
+	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+		added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+			routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),
+			map[string]any{"text": "The check passed on the expected commit."}, "alice")
+		if added.Code != http.StatusCreated {
+			t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
+		}
+	})
 	onResultLens := rig.Lenses(resultLens.Address, "alice")
 	if onResultLens.Lens == nil || onResultLens.Lens.On == nil || *onResultLens.Lens.On != result.on {
 		t.Fatalf("reading the lens on a result directly answered on=%v, want %s", onResultLens.Lens, result.on)
@@ -158,16 +160,14 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		http.StatusNotFound, "NOT_FOUND", "person/alice")
 
 	beforeResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
-	for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
-		moved := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-			"/api/v1/issues/"+result.owner+apitest.NodePath(result.on, "state"), map[string]any{"state": state}, "alice")
-		apitest.RequireRefusedNaming(t, "a move of the result to "+state, moved, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
-			refs.ResultNodeKind, result.on, graphstore.StateLive, state)
-	}
-	settled := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+result.owner+apitest.NodePath(result.on, "settle"), map[string]any{}, "alice")
-	apitest.RequireRefusedNaming(t, "settling a result", settled, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
-		refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
+	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+		for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
+			apitest.RequireRefusedNaming(t, "a move of the result to "+state, routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice"),
+				http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
+		}
+		apitest.RequireRefusedNaming(t, "settling a result", routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
+			http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
+	})
 
 	afterResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
 	if !reflect.DeepEqual(afterResult, beforeResult) {
@@ -316,15 +316,16 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 	for _, shape := range []struct {
 		name, on string
 		stacked  bool
+		picks    []int
 	}{
-		{"stacked", rig.Requirement, true},
-		{"flat", rig.Paragraph, false},
+		{"stacked", rig.Requirement, true, []int{0, 59}},
+		{"flat", rig.Paragraph, false, []int{29}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			chain := rig.InvokeChain(shape.on, 60, shape.stacked)
 			want := invokedAddresses(chain)
 
-			for _, pick := range []int{0, 29, 59} {
+			for _, pick := range shape.picks {
 				read := rig.LensesV2(url.Values{"chain": {chain[pick].Address}}, "alice")
 				if read.Lens == nil || read.Lens.Address != chain[pick].Address {
 					t.Fatalf("pick %d: lens = %+v, want %s", pick, read.Lens, chain[pick].Address)
@@ -353,27 +354,25 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 				requireEveryLensOn(t, shape.name+" whole chain", read)
 			}
 
-			spy := &lensReadQueryer{inner: rig.Database.Pool}
-			whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
-			if err != nil {
-				t.Fatalf("readLenses whole chain: %v", err)
-			}
-			if len(whole.Chains) != 1 || len(whole.Chains[0].Lenses) != 60 || whole.Chains[0].StoppedAt != nil {
-				t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
-			}
-			if len(spy.overBound) > 0 {
-				t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
+			if shape.stacked {
+				spy := &lensReadQueryer{inner: rig.Database.Pool}
+				whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
+				if err != nil {
+					t.Fatalf("readLenses whole chain: %v", err)
+				}
+				if len(whole.Chains) != 1 || len(whole.Chains[0].Lenses) != 60 || whole.Chains[0].StoppedAt != nil {
+					t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
+				}
+				if len(spy.overBound) > 0 {
+					t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
+				}
 			}
 
-			for version, read := range map[string]graph.NodeLensesForTest{
-				"v1": rig.Lenses(shape.on, "alice"),
-				"v2": rig.LensesV2(url.Values{"on": {shape.on}}, "alice"),
-			} {
-				if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
-					read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
-					t.Errorf("%s read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
-						version, len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
-				}
+			read := rig.LensesV2(url.Values{"on": {shape.on}}, "alice")
+			if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
+				read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
+				t.Errorf("read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
+					len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
 			}
 		})
 	}

@@ -42,9 +42,9 @@
 //
 // It also judges NATS header blocks, as maps and raw bytes so it takes no NATS client:
 // CheckMoveBackSender a move-back request's decoded header against its raw length, and
-// ParseStoredHeaderBlock, CheckStoredHeaderBlock, CheckOwnerEndKey and CheckOperatorEndKey a block
-// as a stream stores it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder
-// stops at a block's first empty line, past which nats-server appends a direct get's headers.
+// ParseStoredHeaderBlock, CheckStoredHeaderBlock and CheckOperatorEndKey a block as a stream stores
+// it (bus.Client.StoredHeaderBlock reads one whole), since nats.go's decoder stops at a block's
+// first empty line, past which nats-server appends a direct get's headers.
 //
 // It also holds GET /v1/sessions's query (SessionsQuery), which a client sends with
 // SessionsQuery.Values and the listener reads with ParseSessionsRawQuery, and reads the total of an
@@ -294,6 +294,9 @@ const (
 	ReadsHeader   = "Envoy-Reads"
 	ReadsKeyTaken = "key-taken"
 )
+
+// ReplayRolePublishPath preserves a Legion outbox role publish's dedupe key when replaying to a named session.
+const ReplayRolePublishPath = "/v1/messages/replay-role-publish"
 
 type EdgeRefusal struct {
 	Code     string   `json:"code,omitempty"`

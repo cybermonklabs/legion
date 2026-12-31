@@ -89,7 +89,6 @@ export const TREE_WORDS = {
     move: "Move the row",
     reject: "Reject the proposal",
     reopen: "Reopen the proposal",
-    text: "Save the words",
     undo: "Undo",
   },
 } as const;

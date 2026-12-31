@@ -179,7 +179,7 @@ type ReplacedHold struct {
 // A take that TryHold gave up on can reach the database late too. While a later hold of the same
 // holder has the row, it writes over it (takeHold), and that hold's Release still frees it. While the
 // holder has no hold, or once its hold is released, no hold ends the row it writes, and the name is
-// free at the TTL. One order of three late statements still frees a live hold's row: such a take from
+// free at the TTL. One order of two late statements still frees a live hold's row: such a take from
 // before hold A lands while the same holder's later hold B has the row, and puts its older id there,
 // and then a Release that A gave up on lands. B learns it at its next renewal.
 type Hold struct {
@@ -195,9 +195,9 @@ type Hold struct {
 	done chan struct{}
 
 	// mu guards deadline, expired, the timer that closes lost at the deadline, and newest: the last
-	// write id this hold made, the take's or a SetToken's. A SetToken's counts before its statement
-	// is sent, so a Release or a Lapse frees the row of one that has no answer yet, without waiting
-	// for tokenMu, which that SetToken holds.
+	// write id this hold made, the take's or a SetToken's, but for one the database refused. A
+	// SetToken's counts before its statement is sent, so a Release or a Lapse frees the row of one
+	// that has no answer yet, without waiting for tokenMu, which that SetToken holds.
 	mu       sync.Mutex
 	deadline time.Time
 	timer    clock.Timer
@@ -303,11 +303,18 @@ func (h *Hold) Deadline() time.Time {
 // A row of this holder's that has lapsed is written while nobody has taken it since: its token is
 // what the next holder reads. A row that names another holder, or records a write this hold did not
 // make, answers ErrHoldLost and closes Lost.
+//
+// A Release or a Lapse after ErrHoldLost leaves a later take of the same holder alone. One that runs
+// beside a SetToken that has no answer yet, or after one that ended in another error, still compares
+// with the id of that write, since the write can still land: it ends a take that the same holder made
+// before that SetToken too. No code of the server calls SetToken on a hold whose holder has taken the
+// name again.
 func (h *Hold) SetToken(ctx context.Context, token string) error {
 	h.tokenMu.Lock()
 	defer h.tokenMu.Unlock()
 	write := newWriteID()
 	h.mu.Lock()
+	earlier := h.newest
 	h.newest = write
 	h.mu.Unlock()
 	expected := append([]uuid.UUID{h.write}, h.unanswered...)
@@ -317,6 +324,9 @@ func (h *Hold) SetToken(ctx context.Context, token string) error {
 		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	if tag.RowsAffected() == 0 {
+		h.mu.Lock()
+		h.newest = earlier
+		h.mu.Unlock()
 		h.lose()
 		return fmt.Errorf("set hold %q token: %w", h.name, ErrHoldLost)
 	}

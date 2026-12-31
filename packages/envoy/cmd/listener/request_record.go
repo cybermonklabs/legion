@@ -141,10 +141,13 @@ func beginMessageRoute(w http.ResponseWriter, r *http.Request, logger *logging.L
 func recordMessageRequests(logger *logging.Logger, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		route := r.URL.Path
-		if (route != sendRoute && route != publishRoute) ||
+		if (route != sendRoute && route != publishRoute && route != listenerwire.ReplayRolePublishPath) ||
 			(r.URL.RawPath != "" && strings.Count(r.URL.EscapedPath(), "/") != strings.Count(route, "/")) {
 			next.ServeHTTP(w, r)
 			return
+		}
+		if route == listenerwire.ReplayRolePublishPath {
+			route = sendRoute
 		}
 		answer := &recordedResponse{ResponseWriter: w}
 		rec := &answer.record

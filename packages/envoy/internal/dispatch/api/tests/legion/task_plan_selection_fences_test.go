@@ -146,16 +146,20 @@ func TestANestedIssueAndItsParentEachChangeOnlyTheirOwnPlan(t *testing.T) {
 	}
 	parentPlan, childPlan := selected(parent), selected(child)
 	changedH := apitest.WithFields(h, map[string]any{"role": "reviewer"})
+	const refusal = "only the plan holder's current architect can write the plan"
 	for _, tc := range []struct {
-		name     string
-		response *httptest.ResponseRecorder
+		name, want string
+		response   *httptest.ResponseRecorder
 	}{
-		{"the child's architect changes task h of the parent's plan", relay(parent, parentAttempt, childArchitect, 2, f, g, changedH)},
-		{"the parent's architect removes task f1 of the child's plan", relay(child, childAttempt, parentArchitect, 2, f2)},
+		{"the child's architect changes task h of the parent's plan", refusal + ", so this version cannot change or remove task h of " + parent.Issue.Key,
+			relay(parent, parentAttempt, childArchitect, 2, f, g, changedH)},
+		{"the parent's architect removes task f1 of the child's plan", refusal + ", so this version cannot change or remove task f1 of " + child.Issue.Key,
+			relay(child, childAttempt, parentArchitect, 2, f2)},
+		{"the child's architect gives the parent's plan unchanged", refusal, relay(parent, parentAttempt, childArchitect, 2, f, g, h)},
 	} {
 		apitest.RequireRefused(t, tc.response, http.StatusForbidden, "RUN_REPORT_FORBIDDEN")
-		if _, text := testserver.RefusalOf(t, tc.response); text != "only the plan holder's current architect can write the plan" {
-			t.Fatalf("%s: the refusal says %q", tc.name, text)
+		if _, text := testserver.RefusalOf(t, tc.response); text != tc.want {
+			t.Fatalf("%s: the refusal says %q, want %q", tc.name, text, tc.want)
 		}
 	}
 	if selected(parent) != parentPlan || selected(child) != childPlan {

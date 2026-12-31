@@ -1,0 +1,17 @@
+# nats-visible-no-token-loses-a-public-result: a session without a token does not get the result of a public project.
+# package: ./internal/visible/
+# must fail: TestJudgeShowsOfAnEventWhatItsReaderMaySee/check-decided-by-a-public-project-without-a-token
+# must fail: TestRecordedAsksOfAnEvent/result-of-a-public-project-without-a-token
+# package: ./cmd/listener/
+# must fail: TestThePrivateFrameVerdict
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -363,7 +363,7 @@
+ 	switch {
+ 	case project != "" && (project == owner || r.names(project)):
+ 		return seen
+-	case public && project != "" && (r.NoToken || slices.Contains(r.TokenProjects, project)):
++	case public && project != "" && slices.Contains(r.TokenProjects, project):
+ 		return seen
+ 	case public && r.CheckTooOld:
+ 		return hidden

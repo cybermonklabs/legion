@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
@@ -181,10 +182,16 @@ func (r *outbox) publishKept(ctx context.Context, row record.OutboxRow, topic, m
 }
 
 func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64) (notify.Published, error) {
-	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, launch, "")
+	return r.sendAttemptTo(ctx, row, topic, message, payload, keep, roles, outboxSessionTarget{launch: launch})
 }
 
-func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, launch uint64, session string) (notify.Published, error) {
+type outboxSessionTarget struct {
+	session           string
+	launch            uint64
+	replayRolePublish bool
+}
+
+func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic, message string, payload any, keep bool, roles []claim.Role, target outboxSessionTarget) (notify.Published, error) {
 	key, err := r.sendKey(ctx, row)
 	if err != nil {
 		return notify.Published{}, err
@@ -192,14 +199,15 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 	if err := r.heldBack(ctx, topic, key); err != nil {
 		return notify.Published{}, err
 	}
-	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{Message: message, DedupeKey: key, Launch: launch}, payload, nil)
+	first, payload, err := r.firstPublish(ctx, row, record.FirstPublish{Message: message, DedupeKey: key, Launch: target.launch}, payload, nil)
 	if err != nil {
 		return notify.Published{}, err
 	}
-	return r.sendPublication(ctx, row, topic, first, payload, keep, roles, session)
+	return r.sendPublication(ctx, row, topic, first, payload, keep, roles, target)
 }
 
-func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role, session string) (notify.Published, error) {
+func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topic string, first record.FirstPublish, payload any, keep bool, roles []claim.Role, target outboxSessionTarget) (notify.Published, error) {
+	session := target.session
 	if before, sent := r.sentBefore(ctx, row); sent && (session == "" || before.published.Holder == session) {
 		return before.published, nil
 	}
@@ -219,8 +227,12 @@ func (r *outbox) sendPublication(ctx context.Context, row record.OutboxRow, topi
 		if first.Launch != 0 {
 			key = "task-ci:" + uuid.NewSHA1(uuid.NameSpaceOID, []byte(key+"\x00"+session)).String()
 		}
-		err = r.reportSender(ctx, notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-			Text: first.Message, Payload: first.Payload, IdempotencyKey: key, ConnectedOnly: true})
+		message := notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+			Text: first.Message, Payload: first.Payload, IdempotencyKey: key, ConnectedOnly: true}
+		if target.replayRolePublish {
+			message.RolePublishKey, message.IdempotencyKey = first.DedupeKey, ""
+		}
+		err = r.reportSender(ctx, message)
 		if err == nil {
 			published.Holder = session
 		}
@@ -544,8 +556,17 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		if err := record.SettleRetiredControllerNotice(ctx, tx, row); err != nil {
 			return err
 		}
+		if finished != nil && finished.keepTaskNotice != nil {
+			retry, err := finished.keepTaskNotice(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if retry {
+				return r.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, r.now(), "", nil)
+			}
+		}
 		finish := r.records.FinishOutbox
-		if finished != nil && finished.settleTaskNotice != nil {
+		if finished != nil && (finished.settleTaskNotice != nil || finished.keepTaskNotice != nil) {
 			finish = r.records.FinishLeasedOutbox
 		}
 		if err := finish(ctx, tx, row.ID, row.LeaseToken); err != nil {
@@ -1071,14 +1092,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.LingerClose:
 		return r.linger(ctx, row, value)
 	case record.SelectedClaimRefresh:
-		if r.refreshSelectedClaims == nil {
-			return fmt.Errorf("selected claim publication is not configured")
-		}
-		now := r.now().UTC()
-		if now.Before(value.DueAt) {
-			return wait.Until(value.DueAt, "the selected claim refresh deadline has not arrived")
-		}
-		return r.refreshSelectedClaims(ctx, row.Issue, now)
+		return r.selectedClaimRefresh(ctx, row, value)
 	case record.IssueSuspend:
 		return r.suspendIssue(ctx, row, value)
 	case record.WorkspaceRemove:
@@ -1362,10 +1376,11 @@ type finishedWith struct {
 	successor        record.OutboxRow
 	told             func(context.Context, pgx.Tx) error
 	settleTaskNotice func(context.Context, pgx.Tx) error
+	keepTaskNotice   func(context.Context, pgx.Tx) (bool, error)
 }
 
 func (f *finishedWith) Error() string {
-	if f.settleTaskNotice != nil {
+	if f.settleTaskNotice != nil || f.keepTaskNotice != nil {
 		return "the task CI notice is ready to settle"
 	}
 	return fmt.Sprintf("the row's run is done, and its finish queues a %s row under its id", f.successor.Kind)
@@ -1968,7 +1983,7 @@ func (r *outbox) publishStepRecord(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, stepWriteOf(payload)); err != nil {
+	if err := r.dispatch.PutStep(ctx, row.Issue, payload.ID, report.StepWrite{StepRun: stepRunOf(payload)}); err != nil {
 		return fmt.Errorf("write the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	if payload.Reportable && payload.EndedAt == nil && r.prepareReport != nil {
@@ -1983,7 +1998,8 @@ func (r *outbox) publishStepRating(ctx context.Context, row record.OutboxRow, pa
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStepRating(ctx, row.Issue, payload.ID, stepWriteOf(payload), dispatch.PlanRating(*payload.PlanRating)); err != nil {
+	write := report.StepRatingWrite{StepRun: stepRunOf(payload), Rating: &payload.PlanRating.Rating, RatingReason: &payload.PlanRating.Reason}
+	if err := r.dispatch.PutStepRating(ctx, row.Issue, payload.ID, write); err != nil {
 		return fmt.Errorf("write the rating of the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
@@ -1993,45 +2009,55 @@ func (r *outbox) publishStepExperiment(ctx context.Context, row record.OutboxRow
 	if r.dispatch == nil {
 		return errors.New("step record executor has no Dispatch client")
 	}
-	if err := r.dispatch.PutStepExperiment(ctx, row.Issue, payload.ID, stepWriteOf(payload), dispatch.StepExperiment(*payload.StepExperiment)); err != nil {
+	write := report.StepExperimentWrite{StepRun: report.StepRun{StepIdentity: stepIdentityOf(payload)},
+		Experiment: &payload.StepExperiment.Experiment, Variant: &payload.StepExperiment.Variant}
+	if err := r.dispatch.PutStepExperiment(ctx, row.Issue, payload.ID, write); err != nil {
 		return fmt.Errorf("write the variant of the step record %s of %s: %w", payload.ID, row.Issue, err)
 	}
 	return nil
 }
 
-func stepWriteOf(payload record.StepRecord) dispatch.StepWrite {
-	var answers *[]dispatch.ModelCalls
+func stepIdentityOf(payload record.StepRecord) report.StepIdentity {
+	return report.StepIdentity{Task: &payload.Task, Step: &payload.Step, Kind: &payload.Kind, Role: &payload.Role,
+		Type: &payload.Type, Agent: &payload.Agent, Generation: new(int64(payload.Generation))}
+}
+
+func stepRunOf(payload record.StepRecord) report.StepRun {
+	run := report.StepRun{StepIdentity: stepIdentityOf(payload), Session: payload.Session, Model: payload.Model,
+		SetModel: payload.SetModel, Profile: payload.Profile, StartedAt: payload.StartedAt, EndedAt: payload.EndedAt,
+		Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report}
 	if payload.Answers != nil {
-		converted := make([]dispatch.ModelCalls, len(*payload.Answers))
+		answers := make([]report.StepAnswerInput, len(*payload.Answers))
 		for i, answer := range *payload.Answers {
-			converted[i] = dispatch.ModelCalls(answer)
+			answers[i] = report.StepAnswerInput{Model: answer.Model, Calls: int64(answer.Calls)}
 		}
-		answers = &converted
+		run.Answers = &answers
 	}
-	return dispatch.StepWrite{Task: payload.Task, Step: payload.Step, Kind: payload.Kind, Role: payload.Role,
-		Type: payload.Type, Agent: payload.Agent, Generation: payload.Generation, Session: payload.Session,
-		Model: payload.Model, SetModel: payload.SetModel, Answers: answers, Profile: payload.Profile, StartedAt: payload.StartedAt,
-		EndedAt: payload.EndedAt, Result: payload.Result, ReturnedTo: payload.ReturnedTo, Report: payload.Report,
-		StepPullRequest: (*dispatch.StepPullRequest)(payload.StepPullRequest)}
+	if pull := payload.StepPullRequest; pull != nil {
+		run.Repo, run.PullRequest = &pull.Repo, &pull.Number
+	}
+	return run
 }
 
 func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, payload record.PlanRecord) error {
 	if r.dispatch == nil {
 		return errors.New("plan record executor has no Dispatch client")
 	}
-	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
+	tasks := make([]report.PlanTaskInput, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
+		tasks[i] = report.PlanTaskInput{ID: task.ID, BlockID: task.BlockID, Steps: task.Steps, Needs: task.Needs}
 		if task.Attesters != nil {
-			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
+			attesters := make([]report.PlanAttester, len(*task.Attesters))
 			for j, attester := range *task.Attesters {
-				attesters[j] = dispatch.PlanAttester(attester)
+				attesters[j] = report.PlanAttester(attester)
 			}
 			tasks[i].Attesters = &attesters
 		}
 	}
-	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
-		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
+	plan := report.PlanWrite{Generation: new(int64(payload.Generation)), Source: &payload.Source, Tasks: tasks}
+	if document := payload.PlanDocument; document != nil {
+		plan.ArtifactID, plan.Version = &document.ArtifactID, &document.Version
+	}
 	if err := r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan); err != nil {
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}
@@ -2047,9 +2073,12 @@ func (r *outbox) publishAttestationRecord(ctx context.Context, row record.Outbox
 	err := errAttestationNoStep
 	if payload.Step != "" {
 		key := dispatch.AttestationKey{Generation: payload.Generation, Task: payload.Task, Attester: payload.Attester, Place: payload.Place}
-		write := dispatch.AttestationWrite{Step: payload.Step, Entry: payload.Entry, Attempt: payload.Attempt,
+		write := report.AttestationWrite{Step: &payload.Step, Entry: &payload.Entry, Attempt: new(int64(payload.Attempt)),
 			TaskBlockID: payload.TaskBlockID, AttesterBlockID: payload.AttesterBlockID,
-			SourceHead: payload.SourceHead, ReadHead: payload.ReadHead, Verdict: payload.Verdict, Report: payload.Report}
+			SourceHead: &payload.SourceHead, ReadHead: &payload.ReadHead, Verdict: &payload.Verdict}
+		if payload.Report != "" {
+			write.Report = &payload.Report
+		}
 		err = r.dispatch.PutAttestation(ctx, row.Issue, key, write)
 	}
 	if err != nil {
@@ -2065,7 +2094,7 @@ func recordRefused(err error) bool {
 	}
 	switch refusal.Status {
 	case http.StatusNotFound:
-		return refusal.Code == dispatch.IssueNotFound
+		return refusal.Code == dispatch.IssueNotFound || refusal.Code == dispatch.StepNotFound
 	case http.StatusBadRequest:
 		_, permanent := dispatch.PermanentRefusal(err)
 		return permanent
@@ -2503,7 +2532,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, first.DedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil, "")
+	taken, published := r.sendPublication(ctx, row, topic, first, sent, false, nil, outboxSessionTarget{})
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row, *payload.OwnerStep, told, architect, taken); err != nil {
 			return err
@@ -2519,22 +2548,26 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	if payload.Conflict != nil {
 		return r.conflictRoleMessage(ctx, row, payload)
 	}
+	originalRole := payload.Role
 	check := payload.CheckFailure
-	if check == nil || check.Check == "" {
-		if legacy, ok := workflow.ReadTaskCheckFailureMessage(row.Issue, payload.Body); ok {
-			return r.replaceLegacyTaskCheckFailure(ctx, row, payload.Role, legacy)
-		}
-		if payload.WaitForHolder || check != nil {
+	legacy := check == nil || check.Check == ""
+	replayRolePublish := legacy && row.FirstPublish != nil && row.FirstPublish.Launch == 0 &&
+		(check == nil || check.LegacySession == "")
+	if legacy {
+		if parsed, ok := workflow.ReadTaskCheckFailureMessage(row.Issue, payload.Body); ok {
+			check = &parsed
+		} else if payload.WaitForHolder || check != nil {
 			return nil
 		}
 	}
 	var launch store.SavedTaskLaunch
 	if check != nil {
 		var err error
-		launch, err = r.taskCheckFailureLaunch(ctx, row, payload.Role, *check)
+		payload.Role, launch, err = r.taskCheckFailureDelivery(ctx, row, originalRole, *check, legacy, row.FirstPublish != nil)
 		if err != nil {
 			return err
 		}
+		payload.CheckFailure = check
 	}
 	var stopped int64
 	var recipientRole claim.Role
@@ -2570,7 +2603,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		}
 	}
 	taken, err := r.sendAttemptTo(ctx, row, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body,
-		false, []claim.Role{recipientRole}, launch.Launch, launch.Session)
+		false, []claim.Role{recipientRole}, outboxSessionTarget{session: launch.Session, launch: launch.Launch, replayRolePublish: replayRolePublish})
 	if _, over := unreadEnd(taken, err); over {
 		return nil
 	}
@@ -2594,7 +2627,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 			if open {
 				return wait.Routine(wait.Errorf("%s's role message for %s waits for its holder: %w", row.Issue, payload.Role, err))
 			}
-			return discardTaskCheckFailure(row, payload.Role, *check)
+			return discardTaskCheckFailure(row, originalRole, *check)
 		}
 		r.log.Info("outbox role message finished undelivered: its role has no live holder, or its claim records a session it does not hold",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "error", err)
@@ -2603,14 +2636,14 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		r.log.Info("outbox role message finished undelivered: its role's holder does not advertise the delivery mode",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "holder", refused.Holder)
 		if check != nil {
-			return discardTaskCheckFailure(row, payload.Role, *check)
+			return discardTaskCheckFailure(row, originalRole, *check)
 		}
 		return nil
 	case errors.As(err, &denied):
 		r.log.Error("outbox role message finished undelivered: the listener's own NATS grant denied the forward",
 			"row", row.ID, "issue", row.Issue, "role", payload.Role, "denial", denied.Message)
 		if check != nil {
-			return discardTaskCheckFailure(row, payload.Role, *check)
+			return discardTaskCheckFailure(row, originalRole, *check)
 		}
 		return nil
 	}
@@ -2618,107 +2651,113 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		return fmt.Errorf("publish %s's message to role %s: %w", row.Issue, payload.Role, err)
 	}
 	if launch.Session != "" {
-		return r.settleTaskCheckFailureSend(row, payload, launch)
+		return r.settleTaskCheckFailureSend(ctx, row, originalRole, *check, legacy, launch)
 	}
 	return nil
 }
 
-func (r *outbox) taskCheckFailurePull(ctx context.Context, issue string, check record.TaskCheckFailure) (dispatch.WorkflowSnapshot, dispatch.WorkflowPull, error) {
+func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy, attempted bool) (string, store.SavedTaskLaunch, error) {
+	discard := discardTaskCheckFailure(row, oldRole, check)
 	client, ok := r.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 	})
 	if !ok {
-		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, errors.New("cannot read Dispatch's current pull request for a task CI notice")
+		return "", store.SavedTaskLaunch{}, errors.New("cannot read Dispatch's current pull request for a task CI notice")
 	}
-	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	snapshot, err := client.WorkflowSnapshot(ctx, row.Issue)
 	if dispatch.Missing(err) {
-		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, nil
+		return "", store.SavedTaskLaunch{}, discard
 	}
 	if err != nil {
-		return dispatch.WorkflowSnapshot{}, dispatch.WorkflowPull{}, err
+		return "", store.SavedTaskLaunch{}, err
 	}
 	at := slices.IndexFunc(snapshot.PullRequests, func(pull dispatch.WorkflowPull) bool {
 		return pull.State == "open" && pull.Number == check.Pull && strings.EqualFold(pull.Repository, check.Repository) && pull.Head == check.Head
 	})
-	if !snapshot.Open || at < 0 {
-		return snapshot, dispatch.WorkflowPull{}, nil
+	if !snapshot.Open || at < 0 || !taskCheckStillFails(snapshot, check) {
+		return "", store.SavedTaskLaunch{}, discard
 	}
-	return snapshot, snapshot.PullRequests[at], nil
-}
-
-func (r *outbox) taskCheckFailureLaunch(ctx context.Context, row record.OutboxRow, role string, check record.TaskCheckFailure) (store.SavedTaskLaunch, error) {
-	snapshot, pull, err := r.taskCheckFailurePull(ctx, row.Issue, check)
-	if err != nil {
-		return store.SavedTaskLaunch{}, err
-	}
-	if pull.Number == 0 {
-		return store.SavedTaskLaunch{}, discardTaskCheckFailure(row, role, check)
-	}
-	if check.Attempt == "" {
-		return store.SavedTaskLaunch{}, nil
-	}
-	attempt, found := taskAttemptOf(snapshot, check.Attempt)
-	if !found || attempt.TaskKey != check.Task || !attempt.Current || attempt.Report != nil {
-		return store.SavedTaskLaunch{}, discardTaskCheckFailure(row, role, check)
-	}
-	if !slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
-		return slot.Key == check.Task && slot.Attempt == check.Attempt && !slot.Cancelled && slot.ClosedAt == nil
-	}) {
-		return store.SavedTaskLaunch{}, discardTaskCheckFailure(row, role, check)
-	}
-	launch, found, err := store.LatestTaskLaunch(ctx, r.pool, row.Issue, check.Task, check.Attempt)
-	if err != nil {
-		return store.SavedTaskLaunch{}, err
-	}
-	if !found || launch.EndedAt != nil || launch.ExecutionEndedAt != nil || launch.Session == "" {
-		return store.SavedTaskLaunch{}, wait.Routine(wait.Errorf("the CI notice for %s waits for a session of task attempt %s", row.Issue, check.Attempt))
-	}
-	return launch, nil
-}
-
-func (r *outbox) settleTaskCheckFailureSend(row record.OutboxRow, payload record.RoleMessage, sent store.SavedTaskLaunch) *finishedWith {
-	return &finishedWith{settleTaskNotice: func(ctx context.Context, tx pgx.Tx) error {
-		current, err := store.TaskLaunchStillCurrent(ctx, tx, sent)
-		if err != nil || current {
-			return err
+	pull := snapshot.PullRequests[at]
+	var launch store.SavedTaskLaunch
+	role := oldRole
+	switch {
+	case !legacy && check.Attempt == "":
+		return role, launch, nil
+	case !legacy && taskCheckAttemptCurrent(snapshot, check):
+		launch, _, err = store.LatestTaskLaunch(ctx, r.pool, row.Issue, check.Task, check.Attempt)
+		if launch.Attempt == "" && err == nil {
+			launch.Attempt = check.Attempt
 		}
-		next, err := record.NewOutboxRow(row.Issue, payload, r.now())
-		if err != nil {
-			return err
+	case legacy || attempted:
+		if snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
+			return "", store.SavedTaskLaunch{}, discard
 		}
-		_, err = r.records.EnqueueUnder(ctx, tx, row.ID, next)
-		return err
-	}}
+		role, launch, err = r.selectTaskCheckFailureDelivery(ctx, snapshot, pull, check.Check)
+		if !legacy && launch.Attempt == "" && err == nil {
+			return "", store.SavedTaskLaunch{}, discard
+		}
+	default:
+		return "", store.SavedTaskLaunch{}, discard
+	}
+	if err != nil {
+		return "", store.SavedTaskLaunch{}, err
+	}
+	if launch.Attempt != "" && (launch.EndedAt != nil || launch.ExecutionEndedAt != nil || launch.Session == "") {
+		return "", store.SavedTaskLaunch{}, wait.Routine(wait.Errorf("the CI notice for %s waits for a session of task attempt %s", row.Issue, launch.Attempt))
+	}
+	if launch.Claim != "" {
+		role = string(launch.Claim)
+	}
+	if role == "" {
+		return "", store.SavedTaskLaunch{}, discard
+	}
+	return role, launch, nil
 }
 
-func (r *outbox) replaceLegacyTaskCheckFailure(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure) error {
-	snapshot, pull, err := r.taskCheckFailurePull(ctx, row.Issue, check)
-	if err != nil {
-		return err
-	}
-	finished := discardTaskCheckFailure(row, oldRole, check)
-	failing := slices.ContainsFunc(snapshot.Checks, func(set dispatch.WorkflowCheckSet) bool {
+func taskCheckStillFails(snapshot dispatch.WorkflowSnapshot, check record.TaskCheckFailure) bool {
+	return slices.ContainsFunc(snapshot.Checks, func(set dispatch.WorkflowCheckSet) bool {
 		return set.Head == check.Head && strings.EqualFold(set.Repository, check.Repository) &&
 			slices.ContainsFunc(set.Checks, func(candidate dispatch.WorkflowCheck) bool {
 				return candidate.ID == check.Check && workflow.CIFailed(candidate.State, candidate.Reason, candidate.CI)
 			})
 	})
-	if pull.Number == 0 || snapshot.Plan == nil || !failing || taskMergeOrRetroRuns(snapshot, pull) {
-		return finished
+}
+
+func taskCheckAttemptCurrent(snapshot dispatch.WorkflowSnapshot, check record.TaskCheckFailure) bool {
+	attempt, found := taskAttemptOf(snapshot, check.Attempt)
+	return found && attempt.TaskKey == check.Task && attempt.Current && attempt.Report == nil &&
+		slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+			return slot.Key == check.Task && slot.Attempt == check.Attempt && !slot.Cancelled && slot.ClosedAt == nil
+		})
+}
+
+func (r *outbox) selectTaskCheckFailureDelivery(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pull dispatch.WorkflowPull, check string) (string, store.SavedTaskLaunch, error) {
+	role, launch, err := selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check)
+	if err != nil || launch.Attempt != "" {
+		return "", launch, err
 	}
-	role, launch, err := selectTaskCheckFailureRecipient(ctx, r.pool, r.notices, snapshot, pull, check.Check)
+	worker, err := store.ReadOnly(ctx, r.pool, "read the CI notice's role worker", func(ctx context.Context, tx pgx.Tx) (claim.Token, error) {
+		issue, err := r.records.Issue(ctx, tx, snapshot.Issue)
+		if err != nil || issue == nil || !record.InWorkflow(*issue) {
+			return "", err
+		}
+		return taskCheckFailureRoleWorker(ctx, tx, r.records, *issue, role)
+	})
+	return string(worker), launch, err
+}
+
+func (r *outbox) settleTaskCheckFailureSend(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool, sent store.SavedTaskLaunch) error {
+	_, next, err := r.taskCheckFailureDelivery(ctx, row, oldRole, check, legacy, true)
 	if err != nil {
 		return err
 	}
-	forget := finished.settleTaskNotice
-	finished.settleTaskNotice = func(ctx context.Context, tx pgx.Tx) error {
-		if err := forget(ctx, tx); err != nil {
-			return err
+	return &finishedWith{keepTaskNotice: func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		if next.BindingID != sent.BindingID || next.Session != sent.Session {
+			return true, nil
 		}
-		_, err := queueTaskCheckFailure(ctx, tx, r.records, row.Issue, pull, check.Check, role, launch, r.now())
-		return err
-	}
-	return finished
+		current, err := store.TaskLaunchStillCurrent(ctx, tx, sent)
+		return !current, err
+	}}
 }
 
 func discardTaskCheckFailure(row record.OutboxRow, role string, check record.TaskCheckFailure) *finishedWith {
@@ -3027,7 +3066,7 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 			if err := store.RetainControllerNotice(ctx, r.pool, r.dispatchProject, row.ID, row.Issue, []byte(first.Payload), r.now()); err != nil {
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
-			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController}, "")
+			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController}, outboxSessionTarget{})
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {
@@ -4871,6 +4910,17 @@ func (r *outbox) linger(ctx context.Context, row record.OutboxRow, payload recor
 		return fmt.Errorf("apply linger expiration for %s: %w", row.Issue, err)
 	}
 	return nil
+}
+
+func (r *outbox) selectedClaimRefresh(ctx context.Context, row record.OutboxRow, payload record.SelectedClaimRefresh) error {
+	if r.refreshSelectedClaims == nil {
+		return fmt.Errorf("selected claim publication is not configured")
+	}
+	now := r.now().UTC()
+	if now.Before(payload.DueAt) {
+		return wait.Until(payload.DueAt, "the selected claim refresh deadline has not arrived")
+	}
+	return r.refreshSelectedClaims(ctx, row.Issue, now)
 }
 
 type gateSnapshot struct {

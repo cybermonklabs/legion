@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -296,6 +297,47 @@ func TestCallerKeyObservationAndEnforcementUseTheSameDecision(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRolePublishReplayRequiresTheDaemonAndAnOutboxKey(t *testing.T) {
+	t.Parallel()
+	rig := newPolicyRig(t)
+	rig.deps.legionKeyPolicy = legionKeyEnforce
+	logger := logging.NewWithWriter("test-machine", rig.logs)
+	mux := policyMux(rig.routes, listenerAPIAuth{brokers: rig.brokers}, logger)
+	const daemonToken, agentToken = "replay-daemon-token", "replay-agent-token"
+	rig.broker.Says(daemonToken, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+	rig.broker.Says(agentToken, sessionAnswer("ses_replay_sender", "ada@example.com", rig.caller.JKT()))
+	holder := callerKeyName()
+	claimRoleFor(t, rig.deps.registry, rig.deps.sessions, holder, policyRole(), nil)
+
+	for _, tc := range []struct {
+		name, token, sender, key string
+		status                   int
+	}{
+		{"agent", agentToken, "ses_replay_sender", "legion-outbox:12", http.StatusForbidden},
+		{"non-outbox key", daemonToken, "legion-daemon:INFRA", "ordinary", http.StatusBadRequest},
+		{"daemon", daemonToken, "legion-daemon:INFRA", "legion-outbox:12", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := messageJSON(t, map[string]any{
+				"target_session": holder, "connected_only": true, "source": "agent",
+				"source_session": tc.sender, "dedupe_key": tc.key, "message": "the check failed",
+				"payload": policyTestPayload,
+			}, nil)
+			answer := httptest.NewRecorder()
+			request := brokerTokenRequest(t, rig.caller, http.MethodPost, listenerwire.ReplayRolePublishPath, tc.token, body)
+			mux.ServeHTTP(answer, request)
+			if answer.Code != tc.status {
+				t.Fatalf("replay answered %d, want %d: %s", answer.Code, tc.status, answer.Body)
+			}
+		})
+	}
+
+	stored := storedPayloads(t, rig.client, contracts.LegacyAgentSubject(holder))
+	if len(stored) != 1 || stored[0] != policyTestPayload {
+		t.Fatalf("the stream holds %q, want only the daemon's replay", stored)
 	}
 }
 
