@@ -189,8 +189,9 @@ func TestARefusedTaskStartKeepsItsReceiptWhenTheQueuedClaimWriteIsRepaired(t *te
 	r.sup.deps.Store = fault
 	r.restartFrom(before)
 	r.refuseTheFreshStart(staleLaunch)
-	if err := r.deliver(); !errors.Is(err, fault.cut) || !fault.hit.Load() {
-		t.Fatalf("cut the refused start's claim write before commit: hit=%t, error=%v", fault.hit.Load(), err)
+	if err := r.deliver(); !errors.Is(err, fault.cut) || !fault.hit.Load() || r.w.taskIssues.owesRetry() {
+		t.Fatalf("the failed claim write must return its event to the bus: hit=%t, paced retry=%t, error=%v",
+			fault.hit.Load(), r.w.taskIssues.owesRetry(), err)
 	}
 	bound := r.launch()
 	if bound.ProcessGeneration == 0 || bound.ProcessLocator != nil || len(r.rt.CallsOf("Spawn")) != 0 {
@@ -213,7 +214,7 @@ func TestARefusedTaskStartKeepsItsReceiptWhenTheQueuedClaimWriteIsRepaired(t *te
 		t.Fatalf("the repaired queued claim retained %d exact refusal receipts, error %v, want one", receipts, err)
 	}
 	r.restartFrom(stored)
-	r.nextPacedRead(3)
+	r.deliverSettled()
 	r.startedAfterItsSearch(bound)
 }
 
