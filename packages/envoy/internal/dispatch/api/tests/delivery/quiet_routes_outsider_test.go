@@ -20,13 +20,16 @@ import (
 
 // TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes: a deploy, a label write and the
 // decisions of the merge window belong to a pull request of VAULT's, those that a push and those that
-// a change of its issue in Dispatch caused; it stands past the cap of the merge queue, and a CI
-// reconcile pass stopped at it. Once VAULT is private, alice, whom its list names, is answered on
-// each route what she was answered before, byte for byte but for the time of the read, and bob, whom
-// it does not name, is answered no word of VAULT's: not its key, nor the title of the issue or of the
-// pull request. The number and the commit may stay. While VAULT is public both are answered the same
-// bytes. VAULT's exclusion roster answers the broker service configured for it with its members, and
-// refuses alice and bob alike, naming none.
+// a change of its issue in Dispatch caused; it stands past the cap of the merge queue, a CI reconcile
+// pass stopped at it, and the delivery settings' last error names its issue. Once VAULT is private,
+// alice, whom its list names, is answered on each route what she was answered before, byte for byte
+// but for the time of the read, and bob, whom it does not name, is answered no word of VAULT's: not
+// its key, nor the title of the issue or of the pull request. He still learns that there is an error.
+// The number and the commit may stay. An agent of alice's whose token names HUB alone is answered
+// bob's bytes. While VAULT is public all are answered the same bytes. Alice is shown VAULT's key in
+// the last error alone: on the other routes the test guards against a later field that holds one.
+// VAULT's exclusion roster answers the broker service configured for it with its members, and refuses
+// alice, her agent and bob alike, naming none.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testing.T) {
 	t.Parallel()
 	const (
@@ -37,6 +40,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		ExclusionRosterReaders: map[string]string{"VAULT": service},
 		DeliveryTestOptions:    apitest.DeliveryTestOptions{MergeWindowRepos: []string{repo}, MergeWindowQueueCaps: mergewindow.QueueCaps{repo: 1}},
 	})
+	apitest.SeedHubSettings(t, rig.Database)
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
 	apitest.SeedExec(t, rig.Database, "VAULT's guest", `insert into project_access (project_key, principal_kind, principal, added_by)
@@ -75,6 +79,9 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	pass := apitest.EndedCIPass(t, rig.Database, uuid.NewString(), time.Minute, "complete")
 	apitest.SeedExec(t, rig.Database, "the pull request the pass stopped at", `update ci_reconcile_passes set cursor_from = $1, cursor_number = $1 where id = $2`, vaultRankedPull, pass)
 
+	apitest.SeedExec(t, rig.Database, "the last error of the deliveries", `update delivery_settings set last_error = $1`,
+		fmt.Sprintf("record issue.deployed for %s#%d on VAULT-1: no such session", repo, vaultRankedPull))
+
 	vaultCommit, hubCommit := fmt.Sprintf("%040d", vaultRankedPull), fmt.Sprintf("%040d", hubRankedPull)
 	apitest.SeedExec(t, rig.Database, "a merge queue past its cap", `insert into merge_window_queues (repo, read_at, entries) values ($1, now(), $2)`, repo,
 		fmt.Sprintf(`[{"number": %d, "head": %q, "group": "group-1", "position": 1, "state": "AWAITING_CHECKS"}, {"number": %d, "head": %q, "position": 2, "state": "QUEUED"}]`,
@@ -88,34 +95,25 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
 		"/api/v1/ci-reconcile/passes":                                 {passRow},
 		"/api/v2/ci-reconcile-passes":                                 {passRow},
+		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
+		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
 	}
 	markers := []string{"VAULT", "Quokka", "narwhal", "guest@example.org"}
-	read := func(login string) map[string]string {
+	alice, bob, agent := outsiderPerson(t, "alice"), outsiderPerson(t, "bob"), outsiderAgent(t, rig.Handler, "alice", "HUB")
+	read := func(request func(target string) *http.Request) map[string]string {
 		t.Helper()
 		answers := map[string]string{}
 		for target := range routes {
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, login)
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s as %s = %d %s, want 200", target, login, response.Code, response.Body)
-			}
-			answers[target] = withoutClock(response.Body.Bytes())
+			answers[target] = withoutClock([]byte(outsiderAnswer(t, rig.Handler, request(target))))
 		}
 		return answers
-	}
-	requireSame := func(what string, got, want map[string]string) {
-		t.Helper()
-		for target := range routes {
-			if got[target] != want[target] {
-				t.Errorf("%s: GET %s is\n%s\nwant\n%s", what, target, got[target], want[target])
-			}
-		}
 	}
 	makeVault := func(visibility string) {
 		t.Helper()
 		apitest.SeedExec(t, rig.Database, "VAULT made "+visibility, `update projects set owner = 'alice', visibility = $1 where key = 'VAULT'`, visibility)
 	}
 
-	before := read("alice")
+	before := read(alice)
 	for target, rows := range routes {
 		for _, row := range rows {
 			if !strings.Contains(before[target], row) {
@@ -123,11 +121,14 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 			}
 		}
 	}
-	requireSame("bob before VAULT is private", read("bob"), before)
+	requireSameAnswers(t, "bob before VAULT is private", read(bob), before)
+	requireSameAnswers(t, "alice's agent before VAULT is private", read(agent), before)
 
 	makeVault("private")
-	requireSame("alice once VAULT is private", read("alice"), before)
-	for target, body := range read("bob") {
+	requireSameAnswers(t, "alice once VAULT is private", read(alice), before)
+	outside := read(bob)
+	requireSameAnswers(t, "alice's agent once VAULT is private", read(agent), outside)
+	for target, body := range outside {
 		if fields := apitest.LeakedFields(body, markers, apitest.SightCall{}); len(fields) > 0 {
 			t.Errorf("GET %s shows bob %q of VAULT's in %s", target, apitest.HeldMarkers(markers, apitest.SightCall{}, body), strings.Join(fields, ", "))
 		}
@@ -145,14 +146,14 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		!strings.Contains(response.Body.String(), "guest@example.org") {
 		t.Fatalf("GET %s as the service configured for VAULT = %d %s, want 200 with VAULT's guest", roster, response.Code, response.Body)
 	}
-	for _, login := range []string{"alice", "bob"} {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, roster, nil, login)
+	for who, request := range map[string]func(string) *http.Request{"alice": alice, "bob": bob, "alice's agent": agent} {
+		response := rig.Serve(request(roster))
 		code, _ := testserver.RefusalOf(t, response)
 		if response.Code != http.StatusForbidden || code != apicode.ServiceCallerRequired.Name() || strings.Contains(response.Body.String(), "guest@example.org") {
-			t.Errorf("GET %s as %s = %d %s, want 403 SERVICE_CALLER_REQUIRED naming no member", roster, login, response.Code, response.Body)
+			t.Errorf("GET %s as %s = %d %s, want 403 SERVICE_CALLER_REQUIRED naming no member", roster, who, response.Code, response.Body)
 		}
 	}
 
 	makeVault("public")
-	requireSame("bob once VAULT is public again", read("bob"), before)
+	requireSameAnswers(t, "bob once VAULT is public again", read(bob), before)
 }

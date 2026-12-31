@@ -31,7 +31,9 @@ const (
 )
 
 var proxyPullTitles = map[int]string{
-	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep",
+	801: "narwhal export", 802: "plum jam", 803: "wombat import", 804: "fig repair", 805: "cherry index", 806: "ocelot sweep", 807: "tapir report", 808: "tapir branch", 809: "quince report",
+	810: "serval audit", 811: "dingo audit",
+	901: "lemur import", 902: "lemur report", 903: "medlar report", 904: "medlar branch",
 }
 
 func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
@@ -52,14 +54,20 @@ func proxyGitHub(t *testing.T) (*auth.AppConfig, string) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusOK, `{"id":77,"app_slug":"test-app","permissions":{"pull_requests":"read"}}`)
+		answer(w, http.StatusOK, `{"id":77,"app_slug":"test-app","permissions":{"pull_requests":"read","checks":"read","actions":"read"}}`)
 	})
 	mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusCreated, fmt.Sprintf(`{"token":"ghs_proxy","expires_at":%q,"permissions":{"pull_requests":"read"}}`,
+		answer(w, http.StatusCreated, fmt.Sprintf(`{"token":"ghs_proxy","expires_at":%q,"permissions":{"pull_requests":"read","checks":"read","actions":"read"}}`,
 			time.Now().Add(time.Hour).Format(time.RFC3339)))
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", numbered)
 	mux.HandleFunc("GET /repos/{owner}/{repo}/issues/{number}", numbered)
+	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{commit}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+		answer(w, http.StatusOK, fmt.Sprintf(`{"check_runs":[{"id":1,"name":"the check of %s","status":"completed","conclusion":"failure"}]}`, r.PathValue("commit")))
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/actions/runs", func(w http.ResponseWriter, r *http.Request) {
+		answer(w, http.StatusOK, fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","path":"%s.yaml"}]}`, r.URL.Query().Get("head_sha")))
+	})
 	_, key := githubtest.Key(t)
 	return &auth.AppConfig{ID: 4242, Slug: "test-app", ClientID: "Iv1.test", PEM: key}, githubtest.Server(t, githubtest.Spec{Handle: mux.ServeHTTP})
 }
@@ -109,13 +117,14 @@ func (read proxyRead) String() string {
 }
 
 // TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing: VAULT is private and names one of
-// two full members. A pull request whose stored head or whose delivery names an issue of VAULT's is a
-// 404 to the other member, with no word of its title: as the store answers it or as GitHub does, by
-// its number under pulls or under issues, with the repository in capitals or the number behind a
-// zero, and after the listed member's read has left GitHub's answer in the proxy's cache. A pull
-// request of HUB's, one of no issue, one whose head is not stored and one that does not exist answer
-// both members the bytes they answered before VAULT turned private, and so does each of VAULT's to
-// the listed member.
+// two full members. A pull request whose stored head or whose delivery names an issue of VAULT's,
+// though the other of the two may name one of HUB's, is a 404 to the other member, with no word of its
+// title: as the store answers it or as GitHub does, by its number under pulls or under issues, with
+// the repository in capitals or the number behind a zero, and after the listed member's read has left
+// GitHub's answer in the proxy's cache. So are the check runs at a commit that was its head before. A
+// pull request of HUB's and its former head, one of no issue, one whose head is not stored and one that
+// does not exist answer both members the bytes they answered before VAULT turned private, and so does
+// each of VAULT's to the listed member.
 func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -152,10 +161,19 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	seedProxyHead(t, database, 803, "VAULT-1", false)
 	seedProxyHead(t, database, 804, "", true)
 	seedProxyHead(t, database, 806, "", true)
-	merged, vaultIssue := time.Now().UTC(), "VAULT-1"
-	if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: 806, Title: proxyPullTitles[806],
-		URL: "https://github.com/acme/web/pull/806", Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &vaultIssue}); err != nil {
-		t.Fatalf("store the delivery of acme/web#806: %v", err)
+	seedProxyHead(t, database, 810, "HUB-1", true)
+	seedProxyHead(t, database, 811, "VAULT-1", true)
+	merged := time.Now().UTC()
+	for number, issue := range map[int]string{806: "VAULT-1", 810: "VAULT-1", 811: "HUB-1"} {
+		if err := delivery.UpsertPullRequest(t.Context(), database.Pool, delivery.DeliveryPullRequest{Repo: "acme/web", Number: number, Title: proxyPullTitles[number],
+			URL: fmt.Sprintf("https://github.com/acme/web/pull/%d", number), Author: "octocat", CreatedAt: &merged, MergedAt: &merged, IssueKey: &issue}); err != nil {
+			t.Fatalf("store the delivery of acme/web#%d: %v", number, err)
+		}
+	}
+	formerHead := map[int]string{801: "beef" + strings.Repeat("1", 36), 802: "beef" + strings.Repeat("2", 36)}
+	for number, commit := range formerHead {
+		proxyExec(t, database, fmt.Sprintf("store a former head of acme/web#%d", number),
+			`insert into pull_request_former_heads (repo, number, head_sha) values ('acme/web', $1, $2)`, number, commit)
 	}
 
 	hidden := []proxyRead{
@@ -166,6 +184,9 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 		{"repos/acme/web/issues/801", ""},
 		{"repos/acme/web/pulls/803", ""},
 		{"repos/acme/web/pulls/806", ""},
+		{"repos/acme/web/pulls/810", ""},
+		{"repos/acme/web/pulls/811", ""},
+		{"repos/acme/web/commits/" + formerHead[801] + "/check-runs", ""},
 	}
 	open := []proxyRead{
 		{"repos/acme/web/pulls/802", ""},
@@ -174,6 +195,7 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 		{"repos/acme/web/pulls/804", ""},
 		{"repos/acme/web/pulls/805", ""},
 		{"repos/acme/web/pulls/999", ""},
+		{"repos/acme/web/commits/" + formerHead[802] + "/check-runs", ""},
 	}
 	answers := func(login string, reads []proxyRead) map[proxyRead]string {
 		got := map[proxyRead]string{}
@@ -210,8 +232,8 @@ func TestTheGitHubProxyReadsAPullRequestOfAPrivateProjectAsMissing(t *testing.T)
 	outside := answers(proxyOutside, hidden)
 	for _, read := range hidden {
 		answer := outside[read]
-		if !strings.HasPrefix(answer, "404 ") || slices.ContainsFunc([]string{"narwhal", "wombat", "ocelot", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
-			t.Errorf("the outsider's read of %s, a pull request of VAULT's, answers %q, want a 404 without its title", read, answer)
+		if !strings.HasPrefix(answer, "404 ") || slices.ContainsFunc([]string{"narwhal", "wombat", "ocelot", "serval", "dingo", "the check of", "VAULT"}, func(word string) bool { return strings.Contains(answer, word) }) {
+			t.Errorf("the outsider's read of %s, VAULT's, answers %q, want a 404 without a word of it", read, answer)
 		}
 	}
 
