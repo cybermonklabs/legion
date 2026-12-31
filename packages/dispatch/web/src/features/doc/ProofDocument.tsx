@@ -954,8 +954,7 @@ export function ProofDocument({
         const started = report === undefined ? 0 : performance.now();
         const reads = places.reads;
         if (
-          handle.view.dom.getClientRects().length === 0 ||
-          handle.view.dom.closest(`[${CARDS_WAITING_ATTRIBUTE}]`) !== null
+          handle.view.dom.getClientRects().length === 0
         ) {
           marginRef.current.withdrawPlacements();
           return;
