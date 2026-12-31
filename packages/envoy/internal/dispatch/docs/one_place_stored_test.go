@@ -3,8 +3,10 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -373,6 +375,79 @@ func TestASettlementThatRunsAgainKeepsThePlacesItDecided(t *testing.T) {
 			for _, anchor := range d.anchors {
 				if stored := d.row(t, anchor); !stored.orphaned {
 					t.Errorf("%s is an orphan = false, want true: %s", anchor.name, stored.raw)
+				}
+			}
+		})
+	}
+}
+
+func TestACommentInDoubtGoesBackToTheDecidedOptionThatComesBack(t *testing.T) {
+	t.Parallel()
+	const words, line = "Leaves at eight", "Morning: Leaves at eight from platform two."
+	for _, row := range []struct {
+		name          string
+		busy, inDoubt bool
+	}{
+		{"the option deleted, two copies outside the ask", false, true},
+		{"the option deleted, two copies outside the ask, the copy lock busy", true, true},
+		{"the other option deleted, a copy outside the ask", false, false},
+		{"the other option deleted, a copy outside the ask, the copy lock busy", true, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newTestServiceOn(t, storetest.Open(t))
+			createDocument(t, service.store, "# The issue of the comments")
+			d := &onePlaceDocument{service: service, artifactID: createProjectDocument(t, service.store, "# Parcels")}
+			openParcels(t, service, d.artifactID, parcelsDocument+"\n"+crewAsk)
+			decideParcels(t, service, d.artifactID, true)
+			settleCurrentGeneration(t, service, d.artifactID)
+			for _, kind := range onePlaceComments {
+				d.anchorOn(t, words, kind)
+			}
+			settleCurrentGeneration(t, service, d.artifactID)
+			d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+				from := blockOfText(t, tree, line)
+				copyWords(from, words, blockOfText(t, tree, "Context"), "Context")(t, tree)
+				options := optionsOf(tree)
+				if row.inDoubt {
+					copyWords(from, words, blockOfText(t, tree, "Closing words."), "words.")(t, tree)
+					options.Children = options.Children[1:]
+				} else {
+					options.Children = options.Children[:1]
+				}
+				tree.Children = tree.Children[:len(tree.Children)-1]
+			})
+			if row.busy {
+				settleWhileTheCopyLockIsBusy(t, service, d.artifactID)
+			} else {
+				settleCurrentGeneration(t, service, d.artifactID)
+			}
+
+			settled := d.state(t)
+			settleCurrentGeneration(t, service, d.artifactID)
+			if again := d.state(t); again != settled {
+				t.Errorf("a second settlement changed the document or a row:\n%s\nwas\n%s", again, settled)
+			}
+			tree := persistedProofTree(t, service.store, d.artifactID)
+			at := blockOfText(t, tree, line)
+			for _, anchor := range d.anchors {
+				drawn, stored := drawPlaces(tree, anchor.mark, anchor.id), d.row(t, anchor)
+				if anchor.closed && row.inDoubt {
+					if len(markedBlocks(drawn)) != 0 || !stored.orphaned {
+						t.Errorf("%s stands on\n\t%s\nand its row is %s, want no mark and an orphan", anchor.name, drawn, stored.raw)
+					}
+					continue
+				}
+				if !slices.Equal(markedBlocks(drawn), []int{at}) || stored.orphaned || namedBlock(tree, stored.block) != fmt.Sprintf("block %d", at) {
+					t.Errorf("%s stands on\n\t%s\nand its row is %s, want it on the option that came back, block %d", anchor.name, drawn, stored.raw, at)
+				}
+				var refreshes int
+				if err := service.store.Pool.QueryRow(context.Background(),
+					`select count(*) from events where type = 'comment.anchor_refreshed' and strpos(payload::text, $1) > 0`, anchor.id).Scan(&refreshes); err != nil {
+					t.Fatalf("count the refreshes of %s: %v", anchor.name, err)
+				}
+				if refreshes != 0 {
+					t.Errorf("%s was refreshed %d times, want none: it stands where it stood", anchor.name, refreshes)
 				}
 			}
 		})

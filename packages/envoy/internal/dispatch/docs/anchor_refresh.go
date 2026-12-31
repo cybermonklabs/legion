@@ -372,7 +372,7 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 	}
 	rows := make([]pmdoc.PlaceRow, len(marks))
 	for index, mark := range marks {
-		rows[index] = placeRowOf(mark, settled.blockNamedBy(mark))
+		rows[index] = placeRowOf(mark, settled.blockToFindBy(mark))
 	}
 	finder := pmdoc.NewPlaceFinder(pmdoc.NewQuoteFinder(tree), rows)
 	places := make([]anchorPlace, len(marks))
@@ -383,9 +383,6 @@ func placesOfAnchors(tree *pmdoc.Node, marks []anchoredMark, settled *settledPla
 			continue
 		}
 		places[index].marked = true
-		if settled.leftInDoubt(marks[index]) {
-			continue
-		}
 		place, found, err := finder.Find(row)
 		if err != nil {
 			return nil, nil, documentSchemaError(err)
@@ -450,7 +447,8 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 	var changed []changedAnchor
 	for index, mark := range anchors {
 		refreshed := mark.anchor
-		place, doubtful := found[index], refreshing.settled.leftInDoubt(mark)
+		place := found[index]
+		doubtful := refreshing.settled.leftInDoubt(mark) && !place.found
 		var record markRecord
 		if live != nil {
 			record, _ = live.markRecordOf(mark)
