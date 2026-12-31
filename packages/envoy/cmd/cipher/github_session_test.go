@@ -370,7 +370,7 @@ func startGitHubSessionWith(t *testing.T, underOmp bool, broker, keyDir, fixture
 		program, words = buildAgentSecrets(t), append([]string{"github-session"}, args...)
 	}
 	if underOmp {
-		program, words = underOhMyPi(t, program, words...)
+		program, words = ompShell(t), append([]string{"-c", githubSessionUnderOmp, "omp", program}, words...)
 	}
 	cmd := exec.CommandContext(ctx, program, words...)
 	if underOmp {
@@ -397,6 +397,11 @@ func startGitHubSessionWith(t *testing.T, underOmp bool, broker, keyDir, fixture
 	})
 	return cmd, ready, stop, diagnostics
 }
+
+// githubSessionUnderOmp is the script the shell named omp runs: it starts the relay as its child
+// with its own standard input, closes its copy of the ready descriptor so that the relay alone
+// holds it, and waits for the relay and exits with its status.
+const githubSessionUnderOmp = `exec 4<&0; "$@" <&4 4<&- & exec 3>&- 4<&-; wait $!`
 
 func socketGitHubSessionClient(dir string) *http.Client {
 	return &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
