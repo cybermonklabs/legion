@@ -44,7 +44,7 @@ begin
   end if;
   update public.search_upkeep_state
   set marking = false, activated_at = null, older_seen_at = pg_catalog.clock_timestamp()
-  where id and activated_at is null and not public.search_upkeep_has_switched();
+  where id;
   return null;
 end $$;
 
