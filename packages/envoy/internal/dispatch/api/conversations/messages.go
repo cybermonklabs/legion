@@ -92,7 +92,7 @@ func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 
 type CreateAgentMessageInput struct {
 	Body           string  `json:"body" required:"true"`
-	Delivery       string  `json:"delivery" required:"true"`
+	Delivery       *string `json:"delivery" enum:"btw,aside,steer" default:"steer"`
 	InReplyTo      *string `json:"in_reply_to"`
 	InReplyToBlock *string `json:"in_reply_to_block"`
 	Quote          *string `json:"quote"`
@@ -104,7 +104,7 @@ func (input CreateAgentMessageInput) MessageTo(sessionID string) core.CreateMess
 	target := "session:" + sessionID
 	return core.CreateMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
-		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: &input.Delivery,
+		Quote: input.Quote, Occurrence: input.Occurrence, Target: &target, Delivery: input.Delivery,
 	}
 }
 

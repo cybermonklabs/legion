@@ -744,7 +744,7 @@ func (f *filler) settle(s slot, found answers) {
 	case s.query:
 		f.query[s.name] = goingapi.QueryValues{answer.Choice}
 	case s.member:
-		f.body[s.name] = answer.Choice
+		f.body[s.name] = f.operation.Prefix[s.name] + answer.Choice
 	default:
 		f.path[s.name] = answer.Choice
 	}

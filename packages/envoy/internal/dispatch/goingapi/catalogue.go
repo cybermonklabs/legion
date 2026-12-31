@@ -16,7 +16,10 @@ import (
 // route, makes every write of it wait for the person, and gives it no Undo. Own names the person's
 // own act the route makes, which waits for them whatever Auto says. Records names the body members
 // that name a record, each with the read that lists the records it may name, as its method and
-// pattern ("GET /issues/{key}/comments"); People names the body members that name a person, where
+// pattern ("GET /issues/{key}/comments"), and Prefix the text the write puts before the record it
+// names there ("target": "session:"); Needs names the body members that every write of the route
+// fills though its schema does not require them, so the bar asks the person for one it cannot find;
+// People names the body members that name a person, where
 // the schema's format does not say so. Label, on a read that lists records, names the member of each
 // record that the bar shows a person choosing among them; Of is the pattern of the path that names
 // one of those records ("/artifacts/{id}"), whose last placeholder a record fills from its member of
@@ -42,6 +45,8 @@ type Declared struct {
 	QueryDefaults map[string]string
 	Arms          []Arm
 	Records       map[string]string
+	Prefix        map[string]string
+	Needs         []string
 	People        []string
 	Label         string
 	Of            string
@@ -191,9 +196,9 @@ type Parameter struct {
 // catalogue, and Answer that of a read's answer. Keyed says the route keeps its answer under an
 // Idempotency-Key, so a request repeated under the key it was first sent with replays that answer
 // rather than writing again; a route that chooses per request whether it keys counts as unkeyed.
-// Records, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and Edits are as the route
-// declares them, Records naming each read and Same a write by the name of its operation in the
-// catalogue, and Of a served pattern.
+// Records, Prefix, People, Label, Of, Noun, Row, Words, Example, Same, Beyond and Edits are as the
+// route declares them, Records naming each read and Same a write by the name of its operation in the
+// catalogue, and Of a served pattern; Needs holds the route's and its arm's.
 type Operation struct {
 	Name          string
 	Method        string
@@ -214,6 +219,7 @@ type Operation struct {
 	Undo          Undo
 	Since         Since
 	Records       map[string]string
+	Prefix        map[string]string
 	People        []string
 	Label         string
 	Of            string
@@ -301,6 +307,8 @@ func New(operations []Operation, left []LeftOut, definitions map[string]json.Raw
 			return Catalogue{}, fmt.Errorf("%s names the records it lists by %q and %q: a read that lists records names both a path that ends in a placeholder and a noun", operation.Name, operation.Of, operation.Noun)
 		case operation.Edits != "" && (!operation.Writes() || !slices.Contains([]Edits{EditOps, EditBlocks}, operation.Edits)):
 			return Catalogue{}, fmt.Errorf("%s says it edits a document's text by %q, which is no batch of a write the bar builds", operation.Name, operation.Edits)
+		case slices.ContainsFunc(slices.Collect(maps.Keys(operation.Prefix)), func(member string) bool { return operation.Records[member] == "" }):
+			return Catalogue{}, fmt.Errorf("%s puts a prefix before a member that no read of Records names: %v", operation.Name, operation.Prefix)
 		case len(operation.Beyond) != 0 && operation.Same == "":
 			return Catalogue{}, fmt.Errorf("%s names the members %v that only it carries, and no write that makes its other changes", operation.Name, operation.Beyond)
 		}

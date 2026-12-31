@@ -152,6 +152,8 @@ func goingAPIOperations(
 		Since:         goingAPISince(route.Going.Since),
 		Answer:        answer,
 		Records:       goingAPIRecords(route.Going.Records),
+		Prefix:        route.Going.Prefix,
+		Needs:         route.Going.Needs,
 		People:        route.Going.People,
 		Label:         route.Going.Label,
 		Of:            goingAPIServed(route.Going.Of),
@@ -211,7 +213,7 @@ func goingAPIArms(
 		operation.Name = name
 		operation.Body = raw
 		operation.Picks = map[string]any{member: value}
-		operation.Needs = arm.Needs
+		operation.Needs = append(slices.Clone(shared.Needs), arm.Needs...)
 		operation.Own = cmp.Or(arm.Own, shared.Own)
 		operation.Auto = arm.Auto
 		operation.Row = cmp.Or(arm.Row, shared.Row)

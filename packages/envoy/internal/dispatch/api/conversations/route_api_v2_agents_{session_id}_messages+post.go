@@ -12,7 +12,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Send an issue-less targeted message to a session" +
-			", which needs the person scope: delivery is btw, aside or steer, and a reply names a message " +
+			", which needs the person scope: delivery is btw, aside or steer, steer where it names none, and a reply names a message " +
 			"of this session's conversation in in_reply_to. Answers 201 the message with its attempt " +
 			"as the relay settled it within a second, or pending. A session the Envoy listener knows and that is not running is a recipient: the listener " +
 			"stores the message and hands it over when that session runs again, and the attempt is recorded queued; one " +

@@ -15,14 +15,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.ProjectNamesDescription + core.LimitedLinkMentionDescription +
 			"A reply names the message of this issue it answers in in_reply_to and " +
 			"one block of it in in_reply_to_block; target (role:<name> or session:<id>) with delivery (btw, aside or " +
-			"steer) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is " +
+			"steer, steer where it names none) delivers it, and a person's reply that names no target is delivered as its thread was; urgency is " +
 			"low, med, high or blocking. A closed issue takes it; a reply to a deleted message is 409 POST_DELETED, a " +
 			"withdrawn post taking no new text. Answers 201 the message with a targeted one's first " +
 			"attempt as the relay settled it within a second, or pending, with advice beside it; a repeat under its " +
 			"Idempotency-Key answers the message as it stands. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
-		Handler:  (&Server{Server: s}).createIssueMessageV2,
-		Going:    goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages"}, Row: "Post a message on", Words: goingMessageWords, Example: "tell whoever works on this to rebase on main"},
+		Handler: (&Server{Server: s}).createIssueMessageV2,
+		Going: goingapi.Declared{Records: map[string]string{"in_reply_to": "GET /issues/{key}/messages", "target": "GET /agents"},
+			Prefix: map[string]string{"target": "session:"}, Needs: []string{"target"}, Row: "Post a message on", Words: goingMessageWords, Example: "tell whoever works on this to rebase on main"},
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateMessageInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: displaymodel.WriteAdvice{}},

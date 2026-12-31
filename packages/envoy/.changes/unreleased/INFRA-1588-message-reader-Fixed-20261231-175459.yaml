@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A message the command bar plans on an issue always names the agent session that reads it. The bar chooses the session from the sessions you may see, by their titles, and asks you who when none fits; it never shows a message row with no reader. A targeted message that names no delivery is now delivered as a steer, on an issue and to a session alike, where before the server refused it with 400 MESSAGE_INPUT; `delivery` on `POST /api/v2/agents/{session_id}/messages` is no longer required.
+time: 2026-12-31T17:54:59Z
+custom:
+  Issue: INFRA-1588

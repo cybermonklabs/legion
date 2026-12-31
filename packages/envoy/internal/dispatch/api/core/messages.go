@@ -40,7 +40,7 @@ type CreateMessageInput struct {
 	Quote          *string                                     `json:"quote"`
 	Occurrence     *int                                        `json:"occurrence"`
 	Target         *string                                     `json:"target"`
-	Delivery       *string                                     `json:"delivery"`
+	Delivery       *string                                     `json:"delivery" enum:"btw,aside,steer" default:"steer"`
 	Urgency        *string                                     `json:"urgency" closedset:"urgency"`
 	Actor          *model.Actor                                `json:"actor"`
 	SendRequestKey *string                                     `json:"-" dispatch:"private"`
@@ -420,6 +420,8 @@ func validMessageUrgency(value string) bool {
 	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
+var defaultDelivery = "steer"
+
 func ValidDelivery(value string) bool {
 	return value == "btw" || value == "aside" || value == "steer"
 }
@@ -431,7 +433,10 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 	if target == nil || strings.TrimSpace(*target) == "" {
 		return nil, "", Errorf(apicode.MessageInput, "delivery requires target")
 	}
-	if delivery == nil || !ValidDelivery(*delivery) {
+	if delivery == nil {
+		delivery = &defaultDelivery
+	}
+	if !ValidDelivery(*delivery) {
 		return nil, "", InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)
