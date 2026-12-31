@@ -452,7 +452,8 @@ export function pageShown<Receipt extends ReceiptCall>(
   page: SessionMailPage
 ): Receipt {
   const { session } = state;
-  const named = page.gaps.map(({ gap_id }) => gap_id);
+  const shownGaps = new Set([...(receipt.named ?? []), ...page.gaps.map(({ gap_id }) => gap_id)]);
+  const named = receipt.gaps.map(({ gap_id }) => gap_id).filter((id) => shownGaps.has(id));
   const lower =
     read.after.has(session) || receipt.mailbox_id !== page.mailbox_id
       ? undefined
@@ -461,7 +462,7 @@ export function pageShown<Receipt extends ReceiptCall>(
     lower === undefined || (receipt.shown !== undefined && receipt.shown <= lower)
       ? receipt.shown
       : lower;
-  return { ...receipt, shown, named: [...(receipt.named ?? []), ...named] };
+  return { ...receipt, shown, named };
 }
 
 function shownPlace(page: SessionMailPage, session: string): bigint | undefined {
