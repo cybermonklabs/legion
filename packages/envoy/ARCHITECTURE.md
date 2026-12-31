@@ -1540,6 +1540,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The epoch closes with each change of access, when a session is tied to its person, when the notices connect again, and every five seconds while a project is private or a member is limited: the next question then costs one statement for each person or token that holds a view, also while nothing is private.
   While a project is private, or for a limited member, a second statement asks whether the reader misses one.
   A subscriber whose sight changed goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
+  Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
   Whether a subscriber misses a project is asked with its sight and stays with the subscriber: a private project that it never saw marks no view.
   A subscriber who misses one is answered only from rows that are read after it joined, so each such join costs a read, and it gets the view whole also when it resumes: a new link of a hidden issue, or a project that is private from its start, marks no view, so a kept body can still show a pull request that a read would leave out.
   The pull requests that `PullRequestSights` hides go before anything is counted from them, so the lists, the facets and their counts agree.

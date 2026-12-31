@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  While a project is private, a pull request that one of its issues links by the address of a comment, a review or its files is hidden from a person who does not see that project, as one that the issue links by its own address already is. Before, the GitHub proxy, the merge bot's pages and the live delivery views showed it.
+  While a project is private, a pull request that one of its issues links by the address of a comment, a review or its files is hidden from a person who does not see that project, as one that the issue links by its own address already is. Before, the GitHub proxy, the merge bot's pages and the live delivery views showed it. A person who is put on a private project's list and taken off again at once no longer gets a delivery view of its members.
 time: 2026-12-31T11:00:00Z
 custom:
   Issue: INFRA-10020
