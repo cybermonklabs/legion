@@ -9,6 +9,8 @@ It writes to no store: its caller stops slices, writes gaps, moves places, raise
 It decides over numbers, stored times and identities that it is given, and every age counts on the leader's clock.
 `look.go` reads those through `Store`, which `*logread.Reader` satisfies, and confirms what counts only when the leader shows it twice.
 `leader.go` reads what logread's `Info` leaves out: who leads the stream and since when, and whether any list entry stands in it.
+`read.go` judges each single read of `StreamLeader`: an answer that does not fit the question is an error, and "no such message" counts only where the leader's state or its list of subjects agrees.
+Where they do not agree the read is made once more, and a message that stands but is not found then is an error too.
 
 An identity here is a complete one: the stream's id and the store's loss value.
 `Config.Loss` completes the stream id that `Store.Info` names; empty, that id is taken as it is.

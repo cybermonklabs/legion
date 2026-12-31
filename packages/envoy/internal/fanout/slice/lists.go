@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -39,7 +40,17 @@ func (s *Start) withoutUnread(ctx context.Context, cfg Config, err error) error 
 	return nil
 }
 
-func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, judge Look) (*native.FanoutSign, error) {
+func decodeList(lists ListDecoder, m route.Message) (StoredList, error) {
+	entry, err := lists.DecodeList(m.Subject, m.Header, m.Data)
+	if err != nil {
+		return StoredList{}, err
+	}
+	entry.Seq, entry.StoredAt = m.Seq, m.StoredAt
+	origin, err := lists.ListOrigin(m.Subject, m.Header, m.Data)
+	return StoredList{Entry: entry, Raw: m.Data, Origin: origin}, err
+}
+
+func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, d Takeover, judge Look) (*native.FanoutSign, error) {
 	for session, row := range s.Rows {
 		named := row.Row.List
 		if named == nil || named.LogID != s.Place.LogID || named.RecordsID != cfg.RecordsID || s.reads(session, *named) {
@@ -56,6 +67,16 @@ func (s *Start) lookAtRowLists(ctx context.Context, cfg Config, judge Look) (*na
 			slog.ErrorContext(ctx, "fanout: neither the records nor the log hold the list entry that a row names",
 				"slice", cfg.Slice, "session", session, "list", named.LogSeq, "write", named.WriteID, "stored_at", named.StoredAt)
 			return signAt(known, named.WriteID, nil), nil
+		case verdict == look.NoLoss:
+			m, err := look.NewStreamLeader(d.Log, bus.Stream).Get(ctx, named.LogSeq)
+			if err != nil {
+				return nil, err
+			}
+			list, err := decodeList(d.Lists, m)
+			if err != nil {
+				return nil, err
+			}
+			s.Lists = append(s.Lists, list)
 		}
 	}
 	return nil, nil

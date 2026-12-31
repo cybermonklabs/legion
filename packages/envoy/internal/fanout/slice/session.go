@@ -40,6 +40,7 @@ type session struct {
 	heldBack  bool
 
 	judged, judging bool
+	wanted          bool
 	gapFirst        bool
 	named           *native.FanoutListEntry
 	passed, entry   *StoredList
@@ -162,7 +163,8 @@ func (s *session) takeRow(stored native.FanoutRow) {
 	own := s.row
 	s.row = cloneRow(stored)
 	s.row.List, s.row.PreviousList = own.List, own.PreviousList
-	s.row.FromChange, s.row.SubagentBeforeList, s.row.ReadyOwed = own.FromChange, own.SubagentBeforeList, own.ReadyOwed
+	s.row.FromChange, s.row.FromListLogSeq = own.FromChange, own.FromListLogSeq
+	s.row.SubagentBeforeList, s.row.ReadyOwed = own.SubagentBeforeList, own.ReadyOwed
 	s.row.RemovalSeq = max(own.RemovalSeq, stored.RemovalSeq)
 	s.source, s.tell = "", true
 	if !stored.Gap {
@@ -247,6 +249,7 @@ func (c *core) copied(s *session, o *openCopy, r copywrite.Result) {
 			c.served(s, r.Answer.Seq, d)
 		}
 		c.send(s)
+		c.storeChanged()
 		return
 	case copywrite.NotSent:
 		c.front.cannotLand(o.flight)
@@ -313,12 +316,41 @@ func (c *core) withSource(ctx context.Context, raw *nats.RawStreamMsg, r copywri
 		return c.mail.At(ctx, seq)
 	})
 	entry.gaps = gaps
+	if err == nil && floor != nil && floor.Header.Kind == native.SessionLiveGap {
+		var below []copywrite.Result
+		below, err = c.gapsBelow(ctx, *floor)
+		entry.gaps = append(entry.gaps, below...)
+	}
 	if err != nil || floor == nil || floor.Answer.Seq == r.Answer.Seq {
 		return entry, err
 	}
 	below := c.sourceUnderPresent(*floor)
 	entry.below = &below
 	return entry, nil
+}
+
+func (c *core) gapsBelow(ctx context.Context, gap copywrite.Result) ([]copywrite.Result, error) {
+	var gaps []copywrite.Result
+	stay := native.FanoutRow{LogID: gap.Header.LogID, Change: gap.Header.Change}
+	for r := gap; r.Before != 0 && r.Before < r.Answer.Seq; {
+		raw, err := c.mail.At(ctx, r.Before)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return gaps, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if r, err = resultOf(raw); err != nil {
+			return gaps, nil
+		}
+		switch own := sameStay(&stay, r); {
+		case own && r.Header.Kind == native.SessionLiveGap:
+			gaps = append(gaps, r)
+		case own && r.Header.Kind != native.SessionMailCopyKindProjectRemoved, r.Header.LogID == stay.LogID && r.Header.Change < stay.Change:
+			return gaps, nil
+		}
+	}
+	return gaps, nil
 }
 
 func (c *core) newestCopy(ctx context.Context, name string) (storedEntry, error) {
@@ -392,6 +424,9 @@ func (c *core) writeRow(s *session) {
 
 func (c *core) storeRow(w *rowWrite) {
 	c.work(func(ctx context.Context) func() {
+		if _, err := w.row.Encode(); err != nil {
+			return func() { c.rowHasNoForm(w, err) }
+		}
 		answer, err := c.d.State.WriteRow(ctx, c.cfg.Slice, w.s.name, w.row, w.on)
 		if err == nil && answer.Outcome == state.Stored {
 			return func() { c.rowStored(w, answer.Seq) }
@@ -403,6 +438,14 @@ func (c *core) storeRow(w *rowWrite) {
 		}
 		return func() { c.rowStands(w, stands) }
 	})
+}
+
+func (c *core) rowHasNoForm(w *rowWrite, err error) {
+	slog.ErrorContext(c.ctx, "fanout: a row does not fit its stored form, so it waits for the session's next change and holds its slice's place",
+		"slice", c.cfg.Slice, "session", w.s.name, "copy", w.row.Copy, "error", err)
+	w.s.waiting, w.s.writing = append(w.dues, w.s.waiting...), false
+	c.rowsOpen--
+	c.writeQueued()
 }
 
 type standingRow struct {
@@ -479,6 +522,10 @@ func (c *core) rowStored(w *rowWrite, revision uint64) {
 		c.d.Stored(s.name, cloneRow(w.row))
 	}
 	c.writeRow(s)
+	c.writeQueued()
+}
+
+func (c *core) writeQueued() {
 	for len(c.rowQueue) > 0 && c.rowsOpen < c.cfg.RowWrites {
 		next := c.rowQueue[0]
 		c.rowQueue = c.rowQueue[1:]

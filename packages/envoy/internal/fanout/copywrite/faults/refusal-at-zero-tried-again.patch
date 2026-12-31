@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
 --- a/packages/envoy/internal/fanout/copywrite/copywrite.go
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
-@@ -695,7 +695,8 @@
+@@ -699,7 +699,8 @@
  		return nil, &lowerNumber{seq: at, before: pos.seq}
  	}
  	if numbered && at == 0 {

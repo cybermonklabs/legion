@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -52,13 +51,9 @@ func (s *StreamLeader) Leader(ctx context.Context) (Leadership, error) {
 
 // AnyEntry says whether a list, an end or a handover of any session stands in the stream.
 func (s *StreamLeader) AnyEntry(ctx context.Context) (bool, error) {
-	reads, err := bus.JetStreamOn(s.js.Conn())
-	if err != nil {
-		return false, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, s.js.Options().DefaultTimeout)
 	defer cancel()
-	_, err = reads.GetLastMsg(s.stream, native.SessionListPrefix+">", nats.Context(ctx))
+	_, err := s.Newest(ctx, native.SessionListPrefix+">")
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return false, nil
 	}

@@ -419,7 +419,7 @@ func (s *Start) lookAtStart(ctx context.Context, cfg Config, d Takeover, judge L
 	if err := s.readLists(ctx, cfg, d); err != nil {
 		return nil, err
 	}
-	return s.lookAtRowLists(ctx, cfg, judge)
+	return s.lookAtRowLists(ctx, cfg, d, judge)
 }
 
 func (s *Start) highest() (look.Known, string) {

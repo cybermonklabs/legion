@@ -5,9 +5,9 @@ diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/i
  	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) {
  		st.gap = &native.FanoutGap{Reason: native.FanoutGapBeforeFirstCopy, LastLostLogSeq: first - 1, Since: look.NewJudge().RowLostSince(c.now())}
  	}
--	c.markStart(s, st, max(start, first), nil)
-+	s.row.FromChange = st.list.Entry.Change
-+	c.rowOwed(s, due{then: func() { c.markStart(s, st, max(start, first), nil) }})
+-	c.markStart(s, st, max(min(start+1, st.list.Entry.Seq), first), nil)
++	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
++	c.rowOwed(s, due{then: func() { c.markStart(s, st, max(min(start+1, st.list.Entry.Seq), first), nil) }})
  }
  
  func (c *core) markStart(s *session, st *starting, from uint64, counts *native.FanoutNewSession) {

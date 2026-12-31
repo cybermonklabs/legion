@@ -74,6 +74,7 @@ type memoryLog struct {
 	mu       sync.Mutex
 	messages []route.Message
 	hole     *logread.Hole
+	setBack  bool
 	opened   []uint64
 	writes   int
 	listed   map[string]string
@@ -129,9 +130,11 @@ type memoryReader struct {
 
 func (r *memoryReader) Next(ctx context.Context) (route.Message, error) {
 	r.log.mu.Lock()
-	hole, stored := r.log.hole, r.next <= uint64(len(r.log.messages))
+	hole, stored, setBack := r.log.hole, r.next <= uint64(len(r.log.messages)), r.log.setBack
 	r.log.mu.Unlock()
 	switch {
+	case setBack:
+		return route.Message{}, logread.ErrSetBack
 	case hole != nil && r.next >= hole.First && r.next <= hole.Last:
 		return route.Message{}, &logread.Hole{First: r.next, Last: hole.Last}
 	case !stored:
@@ -340,22 +343,44 @@ func (r *passRig) until(what string, holds func() bool) {
 // nothing is under way at either moment.
 func drive(t testing.TB, clock *clocktest.Fake, what string, holds func() bool) {
 	t.Helper()
-	waiting := func(armed []time.Time) bool { return len(armed) >= 2 }
 	testwait.Eventually(t, what, func() bool {
 		switch {
-		case !waiting(clock.Armed()):
+		case !bothWait(clock.Armed()):
 			return false
 		case holds():
 			return true
 		}
-		clock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-			if !waiting(armed) {
-				return now, false
-			}
-			return armed[0], true
-		})
+		advance(clock)
 		return false
 	})
+}
+
+func bothWait(armed []time.Time) bool { return len(armed) >= 2 }
+
+func advance(clock *clocktest.Fake) {
+	clock.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+		if !bothWait(armed) {
+			return now, false
+		}
+		return armed[0], true
+	})
+}
+
+func driveToEnd(t testing.TB, clock *clocktest.Fake, ended <-chan error, or func() bool) (err error) {
+	t.Helper()
+	testwait.Eventually(t, "the set-back to end the run", func() bool {
+		select {
+		case err = <-ended:
+			return true
+		default:
+		}
+		if or() {
+			return true
+		}
+		advance(clock)
+		return false
+	})
+	return err
 }
 
 func (r *passRig) isLive(sessions ...string) func() bool {
@@ -516,6 +541,55 @@ func TestMarkFollowsTheLastWrittenCopyOnceAMinute(t *testing.T) {
 	marks = r.slice.rewritten()
 	if want := r.log.markAt(third, relisted, native.FanoutBehindCopiesInLine); !sameMark(marks[1].mark, want) || marks[1].at.Sub(marks[0].at) < time.Minute {
 		t.Fatalf("the second mark: %+v, want %+v at least a minute after %s", marks[1], want, marks[0].at)
+	}
+}
+
+func TestARunAfterASetBackGoesOnBehindWhatThePassHasSettled(t *testing.T) {
+	r := newPassRig(t, Config{})
+	name := sessionOf(0, 0)
+	listed := r.log.list(name)
+	first := r.log.mail(name)
+	r.log.mail(sessionOf(0, 1))
+	relisted := r.log.list(name)
+	r.slice.applied, r.slice.apart = relisted, true
+	r.slice.hold(name, true)
+	r.join(name, r.log.markAt(first, listed, native.FanoutBehindCopiesInLine), 1)
+	ended := make(chan error, 1)
+	go func() { ended <- r.Run(testwait.Context(t)) }()
+	r.until("the pass to have read all that the slice has", func() bool {
+		r.slice.mu.Lock()
+		defer r.slice.mu.Unlock()
+		return r.slice.asked >= 2
+	})
+	setBack := func(back bool) {
+		r.log.mu.Lock()
+		r.log.setBack = back
+		r.log.mu.Unlock()
+		r.slice.mu.Lock()
+		r.slice.applied = relisted + 1
+		r.slice.mu.Unlock()
+	}
+	setBack(true)
+	if err := driveToEnd(t, r.clock, ended, func() bool { return false }); !errors.Is(err, logread.ErrSetBack) {
+		t.Fatalf("a reader that was set back ended the run with %v", err)
+	}
+	next := r.log.mail(name)
+	setBack(false)
+	r.run()
+	wait := r.clock.Now().Add(10 * time.Second)
+	r.until("the next run to wait for the copy that is not stored yet", func() bool { return r.clock.Now().After(wait) })
+	if opened := r.log.opened; !slices.Equal(opened, []uint64{first}) {
+		t.Fatalf("with a copy still unwritten the passes began at %v, want only the first at %d", opened, first)
+	}
+	r.slice.sent(name)[0].done(nil)
+	r.until("the next message to be handed over", func() bool { return len(r.slice.seqs(name)) >= 2 })
+	if got, opened := r.slice.seqs(name), r.log.opened; !slices.Equal(got, []uint64{first, next}) || !slices.Equal(opened, []uint64{first, next}) {
+		t.Fatalf("over a set-back behind message %d the session was handed %v by passes from %v, want %v from both", relisted, got, opened, []uint64{first, next})
+	}
+	r.slice.sent(name)[1].done(nil)
+	r.until("the mark to be written", func() bool { return len(r.slice.rewritten()) == 1 })
+	if got, want := r.slice.rewritten()[0].mark, r.log.markAt(next, relisted, native.FanoutBehindCopiesInLine); !sameMark(got, want) {
+		t.Fatalf("the mark after the set-back is %+v, want %+v with the list that counts there", got, want)
 	}
 }
 

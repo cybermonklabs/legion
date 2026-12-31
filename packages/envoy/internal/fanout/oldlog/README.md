@@ -30,6 +30,7 @@ It ends with `ErrLogChanged` when the reader gives a message of another log than
 - A session with 1,000 copies read and not yet written leaves the pass. It gets a later one from the next number on, once those copies and their rows are stored.
 - A session whose rights cannot be read leaves the pass at that message, and the others go on. It comes back at the same message once the list of private projects can be read.
 - A mark moves at most once a minute, to the last message whose copies and rows are all stored, with the list that counted there.
+- When the reader is set back, each session leaves the pass as at its limit of unwritten copies. The next `Run` goes on behind the last message that this one has settled for it, also one that was not for it, and with the list that counted there. That position is kept in memory alone, so a new owner of the slice goes on at the stored mark.
 - A message that the slice gives back ends the session's turn. A later turn starts again from the mark, and answers to an earlier turn count for nothing.
 
 ## The lists at an old number

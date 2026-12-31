@@ -16,7 +16,8 @@ import (
 
 // Run makes one pass after another until ctx ends, another process sets the slice's old-log reader back,
 // which gives logread.ErrSetBack, or the log is another one, which gives ErrLogChanged. After ErrSetBack
-// the claim has to be checked before Run is called again.
+// the claim has to be checked before Run is called again. That Run goes on behind the last message that this
+// one has settled for each session.
 func (p *Pass) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	var marks sync.WaitGroup
@@ -351,6 +352,9 @@ func (p *Pass) endPass() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, s := range p.sessions {
+		if s.on && p.readSeq >= s.from {
+			s.from, s.fromAt = p.readSeq+1, p.readAt
+		}
 		s.on = false
 	}
 	p.readSeq, p.readAt = 0, 0

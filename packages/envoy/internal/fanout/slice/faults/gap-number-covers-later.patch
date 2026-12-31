@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -87,9 +87,6 @@
+ 	if row.Change > c.Change || row.MessageID == c.MessageID {
+ 		return true
+ 	}
+-	if row.GapAt != 0 && m.StoredAt > row.GapAt {
+-		return false
+-	}
+ 	if row.LogSeq != m.Seq || source == "" {
+ 		return row.LogSeq > m.Seq || row.LogSeq == m.Seq && len(earlier) == 0
+ 	}
