@@ -175,6 +175,9 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	}
 	m.claim.State = StateQueued
 	m.claim.EndKeptTask = m.endKeepsTask(kind)
+	if kind != exitEnd {
+		m.claim.ArchitectExitStep = ""
+	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))
