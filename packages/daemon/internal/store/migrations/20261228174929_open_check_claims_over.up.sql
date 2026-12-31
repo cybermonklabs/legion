@@ -13,7 +13,8 @@
 -- have a project's task workflow work, which no earlier release can take back
 -- (docs/rollbacks/20261228153458_task_workflow_imports.md). It refuses each rollback past this
 -- migration, but no release lies between the two: they came in one change (#13801). Run only the
--- read-only do $way_back$ block first, at the two moments that page names.
+-- read-only do $way_back$ block first while the daemons still run, and again after every daemon
+-- stops and before any row is deleted.
 -- SQLSTATE LGW05 names the projects and refuses the rollback for the whole store.
 -- Run the full way back in the grouped transaction that 20261228153509_issue_stopped_by requires.
 -- A refusal in that transaction rolls back every block of the group.

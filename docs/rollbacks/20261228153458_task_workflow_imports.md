@@ -7,8 +7,8 @@ Once a project's work is in Dispatch's task workflow, Dispatch holds its current
 The store's schema rolls back for all of its projects together, so keep the store, with every project in it, on the task release.
 
 Check twice with the `do $way_back$` block from the way back of `20261228174929_open_check_claims_over`, and run only that block.
-Check first in step 1 of [the rollback runbook](../kubernetes/the-ways-back-a-rollback-runs.md), while the daemons still run.
-Check again in step 2, after every daemon stops and before step 3 deletes any row.
+Check first while the daemons still run, before the rollback takes any other step.
+Check again after every daemon stops and before any step deletes a row.
 The block reads the database and refuses with SQLSTATE `LGW05` if any project may have task workflow work.
 Stop the rollback if the block fails.
 
@@ -36,8 +36,8 @@ The block names each project that holds any of the following.
 If the block succeeds, the rollback may pass this migration.
 Its tables stay, as do those of the other migrations that carry no way back.
 
-In step 5, run the full way back in the grouped transaction required by `20261228153509_issue_stopped_by`.
-If the block refuses there, PostgreSQL rolls back the group.
+Then run the full way back in the grouped transaction that `20261228153509_issue_stopped_by` requires.
+If the block refuses there, PostgreSQL rolls back the whole group, with the newer ways back that already ran in it.
 On an allowed rollback, the full way back removes saved empty imports that hold no receipt, report or continuation.
 The next upgrade can then capture a plan the earlier release records for a reopened issue.
 
