@@ -119,13 +119,7 @@ func nativeCreateProofFixtures() []createProofFixture {
 					As:   testserver.TourCaller{Token: rig.Token(nil), Broker: rig.Caller},
 				}
 			},
-			Change: func(t *testing.T, request testserver.TourRequest) testserver.TourRequest {
-				t.Helper()
-				body := maps.Clone(request.Body.(map[string]any))
-				body["observed"] = "ok  \texample.com/m/p\t0.02s"
-				request.Body = body
-				return request
-			},
+			Change: createProofChangedObservation,
 			Status: http.StatusCreated,
 			Stores: map[string]int{"spec_check_results": 1},
 		},
@@ -242,6 +236,14 @@ func createProofOperation(t *testing.T, tour *testserver.RouteTour, issue apites
 		t.Fatalf("one operation answered %d nodes", len(answer.Nodes))
 	}
 	return answer.Nodes[0].Address
+}
+
+func createProofChangedObservation(t *testing.T, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	body := maps.Clone(request.Body.(map[string]any))
+	body["observed"] = "ok  \texample.com/m/p\t0.02s"
+	request.Body = body
+	return request
 }
 
 func createProofChangedOperation(t *testing.T, request testserver.TourRequest) testserver.TourRequest {

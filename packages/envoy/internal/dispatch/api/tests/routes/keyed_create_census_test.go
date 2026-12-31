@@ -170,6 +170,7 @@ func createProofNonCreates() map[string]string {
 		"PUT /api/v2/going-requests/{id}/cancellation":                           "stops the existing answer; creates no Going request or run",
 		"PUT /api/v2/going-runs/{id}/state":                                      "stops the existing run and releases its lease; one going_run_events row records the transition",
 		"PUT /api/v2/issues/{key}/claim":                                         "sets the existing issue's holder; an identical holder claim writes nothing",
+		"PUT /api/v2/issues/{key}/nodes/{id}/state":                              "sets a state tuple on an existing node or subtree without creating a node",
 		"PUT /api/v2/members/{email}":                                            "updates member_kind only on an existing people row; unknown person is refused",
 		"PUT /api/v2/messages/{id}/deliveries/{attempt}/state":                   "accepts the named existing delivery attempt without another attempt or reply",
 		"PUT /api/v2/projects/{key}/access":                                      "changes the visibility or owner of an existing project; project_access_changes and project_privacy_preparations record that change",

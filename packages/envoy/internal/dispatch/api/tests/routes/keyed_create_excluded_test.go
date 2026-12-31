@@ -89,7 +89,8 @@ func createProofExcludedCalls(routes []core.ApiRouteForTest) []createProofFixtur
 				}
 				described := strings.TrimSuffix(toured+": "+step.Name, ": ")
 				if reason == "" || step.Method+" "+step.Pattern != toured || step.Status < 200 || step.Status >= 300 ||
-					createProofIdleSteps[described] || route.Pattern == "/api/v1/me/inbox/dismiss" || route.Pattern == "/api/v1/me/inbox/read" {
+					createProofIdleSteps[described] || route.Pattern == "/api/v1/me/inbox/dismiss" || route.Pattern == "/api/v1/me/inbox/read" ||
+					strings.HasPrefix(route.Pattern, "/api/v1/issues/{key}/nodes/{id}/") {
 					continue
 				}
 				call := createProofFixture{Route: name, Variant: step.Name, Status: step.Status, Setup: step.SetupMethod, Excluded: reason}

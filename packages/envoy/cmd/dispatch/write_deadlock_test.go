@@ -117,7 +117,7 @@ func TestADaemonStatusPatchThatPostgresStopsForADeadlockRunsAgain(t *testing.T) 
 
 	attempts := readBinaryWriteAttempts(t, process, http.MethodPatch, path)
 	requireBinaryAttemptRequest(t, attempts, "", 2)
-	attempts[0].requireConflict(t, "40P01", "", "")
+	attempts[0].requireConflict(t, http.StatusInternalServerError, "40P01", "", "")
 	attempts[1].requireSuccess(t, http.StatusOK)
 	afterMetrics := process.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 	requireWriteCounterDeltas(t, beforeMetrics, afterMetrics, daemonStatusRoute, 1, 0)
@@ -212,11 +212,11 @@ func requireBinaryAttemptRequest(t *testing.T, attempts []binaryWriteAttempt, pr
 	}
 }
 
-func (a binaryWriteAttempt) requireConflict(t *testing.T, state, place, caseID string) {
+func (a binaryWriteAttempt) requireConflict(t *testing.T, status int, state, place, caseID string) {
 	t.Helper()
-	if a.Status != http.StatusInternalServerError || a.CaseID != caseID || len(a.Refusals) != 1 ||
+	if a.Status != status || a.CaseID != caseID || len(a.Refusals) != 1 ||
 		a.Refusals[0].SQLState != state || (place != "" && a.Refusals[0].Place != place) {
-		t.Fatalf("failed attempt %+v, want 500 with SQLSTATE %s at %q, case %q", a, state, place, caseID)
+		t.Fatalf("failed attempt %+v, want %d with SQLSTATE %s at %q, case %q", a, status, state, place, caseID)
 	}
 }
 

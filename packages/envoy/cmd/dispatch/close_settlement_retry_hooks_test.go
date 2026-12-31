@@ -170,7 +170,7 @@ func TestACloseWhoseClientLeavesWhileItsNextAttemptWaitsForARoomDoesNotRunAgain(
 
 			attempts := readBinaryWriteAttempts(t, process, http.MethodPatch, path)
 			requireBinaryAttemptRequest(t, attempts, "", 1)
-			attempts[0].requireConflict(t, "40001", "", fault)
+			attempts[0].requireConflict(t, http.StatusInternalServerError, "40001", "", fault)
 			if len(attempts[0].Rooms) == 0 {
 				t.Fatalf("the client left while the close waited for no room; want the room of %s, which its settlement failed", artifact)
 			}
@@ -264,7 +264,7 @@ func failFirstSettlementCommit(t *testing.T, database *store.Store, artifactID, 
 		fmt.Sprintf(`
 			create constraint trigger %[1]s after insert on doc_updates
 			deferrable initially deferred for each row
-			when (new.artifact_id = '%[2]s' and current_setting('application_name') = '%[3]s')
+			when (new.artifact_id = '%[2]s' and split_part(current_setting('application_name'), ' ', 1) = '%[3]s')
 			execute function %[1]s()`, name, artifactID, docs.SettlementApplicationName),
 	} {
 		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {

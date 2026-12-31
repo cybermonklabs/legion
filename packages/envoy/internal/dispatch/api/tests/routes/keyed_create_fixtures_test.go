@@ -87,6 +87,11 @@ var createProofTourTables = map[string]map[string]int{
 	"PUT /issues/{key}/plans/{id}":                            {"workflow_nodes": 1},
 	"PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      {"workflow_nodes": 2},
 	"PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}": {"workflow_nodes": 2},
+	"POST /issues/{key}/constraints":                  {"graph_nodes/constraint": 1},
+	"POST /issues/{key}/risks":                        {"graph_nodes/risk": 1},
+	"POST /issues/{key}/nodes/{id}/findings":          {"graph_nodes/block": 1},
+	"POST /issues/{key}/nodes/{id}/pointers":          {"graph_tuples/triggered_by": 1},
+	"POST /projects/{key}/spec-check-results":         {"spec_check_results": 1},
 	"PUT /results/{id}/supersession":                  {"check_result_supersessions": 1},
 	"PUT /projects/{key}/legion/fence":                {"legion_fences": 1},
 	"DELETE /issues/{key}/subscribers/{session_id}":   {"events": 1},
@@ -152,6 +157,10 @@ func createProofFixtures(routes []core.ApiRouteForTest) []createProofFixture {
 				fixture.Change = createProofChangedOutage
 			case "POST /issues/{key}/node-operations":
 				fixture.Change = createProofChangedOperation
+			case "POST /issues/{key}/nodes/{id}/pointers":
+				fixture.Names, fixture.Change = createProofPointerNames, createProofRetractedPointer
+			case "POST /projects/{key}/spec-check-results":
+				fixture.Change = createProofChangedObservation
 			case "PUT /projects/{key}/legion/fence":
 				fixture.Change = func(_ *testing.T, request testserver.TourRequest) testserver.TourRequest {
 					request.Body = map[string]any{"epoch": 2}

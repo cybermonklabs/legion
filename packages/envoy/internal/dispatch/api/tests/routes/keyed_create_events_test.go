@@ -295,7 +295,7 @@ func createProofEventContract(fixture *createProofFixture) {
 		fixture.EventAbsence = "definitions.go: define/recordDefineUse and definition_run.go: runDefinition/finishDefinition write definition/model-call rows; sendSystemFrame is a listener frame, not an events append"
 	case "PUT /issues/{key}/attestations/{generation}/{task}/{attester}/{place}", "PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}":
 		fixture.EventAbsence = "attestations.go: recordIssueAttestation calls workflowstore.PutAttestation, which appends no event, and commits without commitRecordWrite"
-	case "POST /projects/{key}/results":
+	case "POST /projects/{key}/results", "POST /projects/{key}/spec-check-results":
 		fixture.EventAbsence = "spec_results.go: recordSpecCheckResult calls specresults.Insert, which inserts spec_check_results without a Dispatch event"
 	case "POST /deploys":
 		fixture.EventAbsence = "results_deploys.go: recordDeploy calls delivery.RecordDeploy; delivery/deploys.go: appendDeployWritten appends only on associated projects, and events.AppendOnProjects returns no events for the pre-request empty project set; deploy.recorded belongs to the separate RunDeployFanOut worker, which this tour does not run"
@@ -308,6 +308,8 @@ func createProofEventContract(fixture *createProofFixture) {
 		fixture.EventAbsence = "reasoning_routes.go: invokeLensFrom (v2_lenses.go: invokeLensV2) calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/nodes/{id}/findings":
 		fixture.EventAbsence = "reasoning_routes.go: addLensFinding calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
+	case "POST /issues/{key}/nodes/{id}/pointers":
+		fixture.EventAbsence = "pointer_routes.go: writePointer writes its tuples with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/risks":
 		fixture.EventAbsence = "reasoning_routes.go: writeRisk calls WriteReasoningNodes with graphstore.NoEvent and commits without an append"
 	case "POST /issues/{key}/constraints":

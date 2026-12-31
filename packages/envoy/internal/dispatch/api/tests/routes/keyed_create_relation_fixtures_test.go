@@ -4,6 +4,7 @@ package routes_test
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -364,10 +365,9 @@ func controllerCreateProofFixtures() []createProofFixture {
 
 func pointerCreateProofFixtures() []createProofFixture {
 	const route = "POST /api/v1/issues/{key}/nodes/{id}/pointers"
-	const absence = "pointer_routes.go: writePointer writes its tuples with graphstore.NoEvent and commits without an append"
 	return []createProofFixture{
 		{
-			Route: route, Variant: "kind-retargeted", Status: http.StatusOK, EventAbsence: absence,
+			Route: route, Variant: "kind-retargeted", Status: http.StatusOK,
 			Stores: map[string]int{"graph_tuples/has_kind": 2},
 			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				issue, lens := createProofLens(t, tour)
@@ -380,7 +380,7 @@ func pointerCreateProofFixtures() []createProofFixture {
 			},
 		},
 		{
-			Route: route, Variant: "constraint-appended", Status: http.StatusOK, EventAbsence: absence,
+			Route: route, Variant: "constraint-appended", Status: http.StatusOK,
 			Stores: map[string]int{"graph_tuples/constrained_by": 1},
 			Setup: func(t *testing.T, tour *testserver.RouteTour) (*testserver.RouteTour, testserver.TourRequest) {
 				issue, requirement, constraint := createProofRequirementAndConstraint(t, tour)
@@ -393,6 +393,27 @@ func pointerCreateProofFixtures() []createProofFixture {
 			},
 		},
 	}
+}
+
+func createProofPointerNames(t *testing.T, _ *testserver.RouteTour, request testserver.TourRequest) map[string]string {
+	t.Helper()
+	names := map[string]string{}
+	for end, address := range map[string]string{"from": request.Path["id"], "to": createProofText(createProofObject(t, request.Body)["to"])} {
+		kind, id, parsed := createProofAddress(address)
+		if !parsed {
+			t.Fatalf("the pointer's end %q is no address", address)
+		}
+		names[end+" kind"], names[end] = kind, id
+	}
+	return names
+}
+
+func createProofRetractedPointer(t *testing.T, request testserver.TourRequest) testserver.TourRequest {
+	t.Helper()
+	body := maps.Clone(request.Body.(map[string]any))
+	body["action"] = core.PointerRetract
+	request.Body = body
+	return request
 }
 
 func createProofRequirementAndConstraint(t *testing.T, tour *testserver.RouteTour) (issue apitest.TourIssue, requirement, constraint string) {

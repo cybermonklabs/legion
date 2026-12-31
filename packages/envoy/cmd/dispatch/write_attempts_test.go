@@ -181,7 +181,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 		requireBinaryAttemptRequest(t, attempts, "", 3)
 		for _, attempt := range attempts {
-			attempt.requireConflict(t, "40001", "", fault)
+			attempt.requireConflict(t, http.StatusServiceUnavailable, "40001", "", fault)
 		}
 		if row := readBinaryKey(t, database, requestKey); row.rows != 0 {
 			t.Fatalf("exhaustion left %+v under the key, want no row", row)
@@ -218,10 +218,10 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		headers := asKeyed(dispatchTestLogin, requestKey)
 		fault := armBinaryConflict(t, process, http.MethodPost, path, "40001", 1, 2, "before_first_write")
 		answer := process.send(t, http.MethodPost, path, body, headers)
-		requireBinaryAnswer(t, answer, http.StatusInternalServerError)
+		requireBinaryConflictAnswer(t, answer)
 		first := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 		requireBinaryAttemptRequest(t, first, "", 1)
-		first[0].requireConflict(t, "40001", "", fault)
+		first[0].requireConflict(t, http.StatusServiceUnavailable, "40001", "", fault)
 		requireBinaryStatusChanges(t, answer, parent)
 		if first[0].WritingTransactions != 2 {
 			t.Fatalf("the trace has %d writing transactions, want the committed parent and the refused child", first[0].WritingTransactions)
@@ -244,7 +244,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 		}
 		requireBinaryAttemptRequest(t, all[1:], first[0].RequestID, 3)
 		for _, attempt := range all[1:] {
-			attempt.requireConflict(t, "40001", "", fault)
+			attempt.requireConflict(t, http.StatusServiceUnavailable, "40001", "", fault)
 		}
 		if kept := readBinaryKey(t, database, requestKey); kept.rows != 1 || kept.recovery != point.recovery || !slices.Equal(kept.steps, point.steps) {
 			t.Fatalf("resumed conflicts left recovery %+v, want unchanged recovery %+v", kept, point)
@@ -310,7 +310,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 					}
 				} else {
 					requireBinaryWriteConflict(t, answer, edit.requestKey)
-					attempts[0].requireConflict(t, "40001", "commit", fault)
+					attempts[0].requireConflict(t, http.StatusInternalServerError, "40001", "commit", fault)
 					if row := readBinaryKey(t, database, edit.requestKey); row.rows != 0 {
 						t.Fatalf("the half-closed edit left %+v under the key, want no row", row)
 					}
@@ -332,11 +332,11 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			conn := sendBinaryHalfCloseRequest(t, process, http.MethodPost, path, body, "write-attempts-half-close-status-change",
 				asKeyed(dispatchTestLogin, requestKey))
 			answer := closeWriteAndReadBinaryAnswer(t, conn)
-			requireBinaryAnswer(t, answer, http.StatusInternalServerError)
+			requireBinaryConflictAnswer(t, answer)
 			requireBinaryStatusChanges(t, answer, parent)
 			attempts := readBinaryWriteAttempts(t, process, http.MethodPost, path)
 			requireBinaryAttemptRequest(t, attempts, "", 1)
-			attempts[0].requireConflict(t, "40001", "", fault)
+			attempts[0].requireConflict(t, http.StatusServiceUnavailable, "40001", "", fault)
 			if point := readBinaryKey(t, database, requestKey); point.rows != 1 || point.recovery == "" || !slices.Equal(point.steps, []string{parent}) {
 				t.Fatalf("the half-closed status change kept %+v, want a recovery point for %s alone", point, parent)
 			}
@@ -354,7 +354,7 @@ func TestTheBinaryRunsAConflictingWriteAgainAsANewAttempt(t *testing.T) {
 			{"DELETE /api/v1/issues/{key}/claim", 1, 0},
 			{"PATCH /api/v2/issues/{key}", 1, 0},
 			{"POST /api/v1/issues/{key}/artifacts", 1, 0},
-			{"POST /api/v1/issues/{key}/status-change", 4, 2},
+			{"POST /api/v1/issues/{key}/status-change", 4, 4},
 		} {
 			requireWriteCounterDeltas(t, beforeMetrics, after, route.name, route.retries, route.conflicts)
 		}
@@ -452,7 +452,7 @@ func requireRetriedBinaryWrite(t *testing.T, process *dispatchProcess, method, p
 	t.Helper()
 	attempts := readBinaryWriteAttempts(t, process, method, path)
 	requireBinaryAttemptRequest(t, attempts, "", 2)
-	attempts[0].requireConflict(t, state, place, fault)
+	attempts[0].requireConflict(t, http.StatusInternalServerError, state, place, fault)
 	attempts[1].requireSuccess(t, status)
 	return attempts
 }
@@ -461,6 +461,13 @@ func requireBinaryAnswer(t *testing.T, answer httpAnswer, status int) {
 	t.Helper()
 	if answer.status != status {
 		t.Fatalf("answered %s, want HTTP %d", answer, status)
+	}
+}
+
+func requireBinaryConflictAnswer(t *testing.T, answer httpAnswer) {
+	t.Helper()
+	if answer.status != http.StatusServiceUnavailable || answer.code() != "WRITE_CONFLICT" || answer.header.Get("Retry-After") != "1" {
+		t.Fatalf("answered %s with headers %v; want 503 WRITE_CONFLICT and Retry-After: 1", answer, answer.header)
 	}
 }
 
