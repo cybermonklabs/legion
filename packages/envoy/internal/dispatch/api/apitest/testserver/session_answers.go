@@ -140,9 +140,7 @@ func (f *AnswersFixture) Direct(t *testing.T, session string, body map[string]an
 
 func (f *AnswersFixture) Route(t *testing.T, route string) {
 	t.Helper()
-	if response := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+f.Issue, map[string]any{"route": route}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("route %s to %s: status=%d body=%s", f.Issue, route, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, f.Handler, f.Issue, map[string]any{"route": route}, "alice")
 }
 
 func (f *AnswersFixture) Follow(t *testing.T, method, askID, session string) {

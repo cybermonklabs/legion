@@ -202,6 +202,12 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	first.kindOf(t, keptBob, projectaccess.MemberRestricted, "before the outage")
 	asOf := keptKind(t, st, keptAda, projectaccess.MemberFull, "the last full answer")
 	keptKind(t, st, keptBob, projectaccess.MemberRestricted, "the last restricted answer")
+	if err := st.KeepPersonAnswer(t.Context(), keptCarol, projectaccess.MemberFull, nil, time.Time{}, nil); err != nil {
+		t.Fatalf("seed a saved full kind with no date: %v", err)
+	}
+	if date := keptKind(t, st, keptCarol, projectaccess.MemberFull, "seeding the undated row"); !date.IsZero() {
+		t.Fatalf("the undated row has as_of %v, want the zero time", date)
+	}
 	dispatch.SetDown(true)
 
 	second := keepingClientOf(dispatch, openStore(t, url))
@@ -209,6 +215,15 @@ func TestAKeptFullServesTwoHoursIntoADispatchOutage(t *testing.T) {
 	second.kindOf(t, keptAda, projectaccess.MemberFull, "two hours into the outage at a fresh client")
 	second.refused(t, keptBob, "two hours into the outage with a saved restricted answer")
 	second.refused(t, keptDave, "two hours into the outage with no saved answer")
+	t.Run("undated-full", func(t *testing.T) {
+		second.refused(t, keptCarol, "two hours into the outage with a saved full answer with no date")
+		if got := second.unchecked(t, "unreadable"); got != 1 {
+			t.Errorf(`broker_member_kind_unchecked_total{kept="unreadable"} for an undated full answer = %d; want 1`, got)
+		}
+		if got := second.warned(projectaccess.KeptFullMessage, keptCarol); len(got) != 0 {
+			t.Errorf("refusing the undated full answer logged %v; want no warning that it served", got)
+		}
+	})
 
 	dispatch.SetDown(false)
 	dispatch.SetMemberKind(keptAda, projectaccess.MemberRestricted)
@@ -487,6 +502,27 @@ func TestOnlyAReadDispatchDidNotAnswerReadsTheKeptKind(t *testing.T) {
 			t.Fatalf("MemberKind(%s) whose caller hung up = %v; want context.Canceled", keptAda, err)
 		}
 		nothingCounted(r, "after a read whose caller hung up")
+	})
+
+	t.Run("caller-canceled-the-direct-read", func(t *testing.T) {
+		r := newKeptRig(stalled, "token", st)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		asked := stalledCalls()
+		done := make(chan error, 1)
+		go func() {
+			_, err := r.client.MemberKind(projectaccess.AskedNow(ctx), keptAda)
+			done <- err
+		}()
+		if !testwait.Holds(time.Minute, 5*time.Millisecond, func() bool { return stalledCalls() > asked }) {
+			t.Fatal("the direct read never reached Dispatch")
+		}
+		cancel()
+		err := testwait.Receive(t, "the canceled caller's answer", done)
+		if !errors.Is(err, context.Canceled) || !errors.Is(err, dispatchread.ErrNoAnswer) {
+			t.Errorf("the canceled direct read returned %v; want cancellation wrapped in Dispatch's no-answer error", err)
+		}
+		nothingCounted(r, "after canceling a direct read")
 	})
 
 	t.Run("Dispatch refusing the broker's own account is refused, and nothing is counted", func(t *testing.T) {
