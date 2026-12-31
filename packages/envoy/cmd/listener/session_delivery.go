@@ -1484,11 +1484,6 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 	}
 }
 
-func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, removal, err, mutation))
-	return err
-}
-
 func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation) error {
 	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
 		return nil

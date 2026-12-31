@@ -895,7 +895,8 @@ func (d *listenerDeps) removeGithubTopics(ctx context.Context, sessionID string,
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "edge_prune")}
 	removal, err := d.registry.RemoveTopics(removeCtx, sessionID, leaving, mutation)
 	if err != nil {
-		return nil, completeInterestRemoval(removeCtx, d, sessionID, store.InterestRemoval{}, err, mutation, logger)
+		warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(removeCtx, d, sessionID, store.InterestRemoval{}, err, mutation))
+		return nil, err
 	}
 	defer removal.End()
 	left, restored, err := d.keepGithubTopicsAllowedSince(removeCtx, sessionID, removal, mutation)
