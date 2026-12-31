@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -832,15 +833,16 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 }
 
 // A failed read of the rules leaves a pull request's facts uncovered. Where a ruleset wake owes the
-// read, the facts stay owed: the readiness repair runs again on its own, with no wake to come, and
-// the read after the rules answer stores them.
+// read, the facts stay owed: the readiness repair runs again on its own, at the time it asked for,
+// with no wake to come, and the read after the rules answer stores them.
 //
 // Fails where the observation the failed read stores, with no rules and newer than the wake, drops
 // the pull request from the repair, or where the repair asks for no later run.
 func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
 	primeReadiness(t, r)
@@ -861,6 +863,7 @@ func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 	fake.rulesRefused = false
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	fake.mu.Unlock()
+	clk.Set(next)
 	_, _ = r.refreshGitHubReadiness(ctx)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
 		t.Fatalf("after the rules answered, the repair stored the rules %v; want [ci-new], read again", required)
