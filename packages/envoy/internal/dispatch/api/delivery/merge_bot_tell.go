@@ -41,41 +41,13 @@ type PullRequestComments interface {
 }
 
 func NewMergeBotTeller(deps core.Deps) *MergeBotTeller {
-	t := &MergeBotTeller{s: (&Server{Server: &core.Server{Deps: deps}}).Server}
-	if deps.GitHub != nil {
-		t.comments = appPullRequestComments{deps.GitHub}
-	}
-	return t
+	return &MergeBotTeller{s: (&Server{Server: &core.Server{Deps: deps}}).Server}
 }
 
 // WithPullRequestComments makes t write the comment of a member with no issue through comments.
 func (t *MergeBotTeller) WithPullRequestComments(comments PullRequestComments) *MergeBotTeller {
 	t.comments = comments
 	return t
-}
-
-type appPullRequestComments struct{ c *githubapp.Client }
-
-func (a appPullRequestComments) Comments(ctx context.Context, repo string, number int) ([]githubapp.IssueComment, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	token, err := a.c.RepositoryToken(ctx, owner, name)
-	if err != nil {
-		return nil, err
-	}
-	return a.c.ListIssueCommentsSince(ctx, token, owner, name, number, time.Time{})
-}
-
-func (a appPullRequestComments) Comment(ctx context.Context, repo string, number int, body string) (githubapp.IssueComment, error) {
-	owner, name, _ := strings.Cut(repo, "/")
-	token, _, err := a.c.RepositoryPullRequestsToken(ctx, owner, name)
-	if err != nil {
-		return githubapp.IssueComment{}, err
-	}
-	return a.c.CreateIssueComment(ctx, token, owner, name, number, body)
-}
-
-func (a appPullRequestComments) AppIdentity(ctx context.Context) (int64, string, error) {
-	return a.c.AppIdentity(ctx)
 }
 
 func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool, error) {
