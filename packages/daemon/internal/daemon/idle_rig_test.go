@@ -1094,11 +1094,10 @@ func idleRigWorking(c api.OperatorClaim) bool {
 	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil)
 }
 
-// idleRigNoUntakenTask says whether the claim of an issue's role holds no task its role has not taken. The daemon
-// launches a seeded role for its task and delivers it that task's text, whose first line names the task, the issue
-// and the role (task_launch_brief.go:52), and a task launch's delivery stays the claim's pending one after the turn
-// that takes it, for the life of the launch (supervise/delivery.go:1612-1614). So the claim holds no delivery, or
-// the one of this role's own task of this issue, which its role confirmed.
+// idleRigNoUntakenTask says whether the claim of an issue's role holds no task its role has not taken: no delivery,
+// or the confirmed delivery of this role's own task of this issue, whose first line names the task, the issue and the
+// role (task_launch_brief.go:52). It reads the task key as the role, as selectTaskPlans keys each role's task.
+// A task worker keeps its task-launch delivery Pending after it confirms it ((*Machine).settle, supervise/delivery.go:1612-1614).
 func idleRigNoUntakenTask(c api.OperatorClaim, issue idleRigIssue, role claim.Role) bool {
 	if c.Pending == nil {
 		return true
@@ -1111,7 +1110,21 @@ func TestIdleRigNoUntakenTaskReadsOnlyTheRolesOwnTakenTask(t *testing.T) {
 	t.Parallel()
 	issue := idleRigIssue{key: "T-1"}
 	confirmed := time.Date(2026, 12, 31, 1, 0, 0, 0, time.UTC)
-	own := "Work on task implementer of T-1 as implementer.\n\nUse acme/widgets at revision 0123456789abcdef0123456789abcdef01234567."
+	// brief renders a task launch's text as the daemon does (renderTaskLaunchBrief, task_launch_brief.go:45-54) for the
+	// role's task of key. The task key is the role: idleRigNoUntakenTask assumes it, as selectTaskPlans sets it.
+	brief := func(key string, role claim.Role) string {
+		t.Helper()
+		c := taskTextOf(string(role))
+		c.snapshot = dispatch.WorkflowSnapshot{Issue: key}
+		c.attempt = dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{Role: string(role)}}
+		c.launch = store.SavedTaskLaunch{TaskLaunch: claim.TaskLaunch{Issue: key, Task: string(role)}}
+		text, err := renderTaskLaunchBrief(c.snapshot, c.attempt, c.launch, c.confirmed, taskTextOptions{})
+		if err != nil {
+			t.Fatalf("render the %s task text of %s: %v", role, key, err)
+		}
+		return text
+	}
+	own := brief(issue.key, claim.RoleImplementer)
 	for _, tc := range []struct {
 		name    string
 		pending *api.DeliveryView
@@ -1120,8 +1133,8 @@ func TestIdleRigNoUntakenTaskReadsOnlyTheRolesOwnTakenTask(t *testing.T) {
 		{"no delivery", nil, true},
 		{"its own task, taken", &api.DeliveryView{Task: own, ConfirmedAt: &confirmed}, true},
 		{"its own task, not taken", &api.DeliveryView{Task: own}, false},
-		{"another role's task, taken", &api.DeliveryView{Task: "Work on task reviewer of T-1 as reviewer.", ConfirmedAt: &confirmed}, false},
-		{"its role's task of another issue, taken", &api.DeliveryView{Task: "Work on task implementer of T-10 as implementer.", ConfirmedAt: &confirmed}, false},
+		{"another role's task, taken", &api.DeliveryView{Task: brief(issue.key, claim.RoleReviewer), ConfirmedAt: &confirmed}, false},
+		{"its role's task of another issue, taken", &api.DeliveryView{Task: brief("T-10", claim.RoleImplementer), ConfirmedAt: &confirmed}, false},
 		{"a phase prompt, taken", &api.DeliveryView{Task: "Continue Workflow. Issue: T-1. Phase: implementing.", ConfirmedAt: &confirmed}, false},
 	} {
 		if got := idleRigNoUntakenTask(api.OperatorClaim{Pending: tc.pending}, issue, claim.RoleImplementer); got != tc.want {
