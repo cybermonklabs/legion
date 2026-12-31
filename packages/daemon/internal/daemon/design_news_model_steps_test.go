@@ -300,8 +300,12 @@ func (m *newsModel) handle(a *newsModelAgent, ev supervise.Event) {
 func (m *newsModel) result(a *newsModelAgent) {
 	m.t.Helper()
 	spent := m.claims.spentCount()
+	ran := a.machine.Claim().Pending
 	m.handle(a, supervise.StreamTurnEnd{Claim: a.token})
 	m.handle(a, supervise.StreamPromptResult{Claim: a.token, DeliveryID: a.turn, AgentInvoked: true})
+	if ran != nil && ran.TaskLaunch != nil && ran.ID == a.turn {
+		m.reportTask(a, *ran.TaskLaunch)
+	}
 	a.took = append(a.took, a.turn)
 	if p := a.row.prompts[a.turn]; p != nil && !a.superseded[a.turn] && p.tells() {
 		a.ranAt[a.turn] = spent
@@ -311,6 +315,35 @@ func (m *newsModel) result(a *newsModelAgent) {
 		m.reviewed = true
 	}
 	a.turn = ""
+}
+
+// reportTask is the agent's report of its task at the end of the turn that ran the task's launch, under the
+// report identity the launch's text gave it, and the daemon's next read of the issue's tasks, which holds
+// that report's receipt.
+func (m *newsModel) reportTask(a *newsModelAgent, ran claim.TaskLaunch) {
+	m.t.Helper()
+	held, err := m.claims.Store.TaskClaimLaunches(m.r.ctx, a.token)
+	if err != nil {
+		m.fail("read the task launches of the %s: %v", a.name, err)
+	}
+	for _, launch := range held {
+		if launch.TaskLaunch != ran {
+			continue
+		}
+		receipt := report.Receipt{ID: fmt.Sprintf("model-report-%d", m.step), Issue: launch.Issue, Run: launch.Attempt, Launch: launch.Launch,
+			Session: launch.Session, Status: report.Accepted}
+		snapshot := dispatch.WorkflowSnapshot{Issue: launch.Issue, Project: "LEGION", Open: true, Status: "in_progress",
+			Attempts: []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task, TeamRun: launch.TeamRun, Current: true, Report: &receipt}}}
+		w := &workflowRuntime{pool: m.r.pool, bootStore: m.claims.Store, dispatch: newsModelBoard{confirmed: &atomic.Int32{}}, dispatchProject: "LEGION",
+			projectID: "legion", outbox: m.r.runner, records: m.r.records, engine: m.r.engine, log: quietLogger(), now: time.Now}
+		if err := w.settleTaskDeliveries(m.r.ctx, snapshot); err != nil && !errors.Is(err, errModelWrite) {
+			m.fail("read the report of the %s's task %s: %v", a.name, launch.Task, err)
+		}
+		m.settle(a)
+		m.t.Logf("DIAG seed %d step %d: the %s reported task %s; it holds %+v", m.seed, m.step, a.name, launch.Task, a.machine.Claim().Pending)
+		return
+	}
+	m.fail("the %s ran task launch %+v, which the task path does not hold: %+v", a.name, ran, held)
 }
 
 func (m *newsModel) providerError(a *newsModelAgent) {
