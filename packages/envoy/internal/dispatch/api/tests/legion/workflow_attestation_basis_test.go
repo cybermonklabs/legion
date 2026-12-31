@@ -79,7 +79,9 @@ func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
 		map[string]any{"id": "left", "role": "implementer", "repository": joinedRepo, "merges": false},
 		map[string]any{"id": "right", "role": "implementer", "repository": joinedRepo, "merges": false},
 		map[string]any{"id": "join", "role": "joiner", "repository": joinedRepo, "needs": []string{"left", "right"}, "merges": false},
-		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}})
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"left", "right"}, "needs": []string{"join"}},
+		map[string]any{"id": "misplaced", "role": "reviewer", "repository": mergewindowtest.Repo,
+			"attests": []string{"left", "right"}, "needs": []string{"join"}})
 
 	for _, task := range []struct{ name, head string }{
 		{"left", apitest.LifecycleNextHead},
@@ -110,6 +112,16 @@ func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm on the captured join", response, http.StatusOK))
 	if p := confirmed.Placement; p == nil || p.Repository != joinedRepo || p.Revision != apitest.TaskWorkflowHead {
 		t.Fatalf("the confirmation did not bind the captured join: %+v", p)
+	}
+	misplaced := r.Take(t, "misplaced", r.Team)
+	binding.Session = r.Worker(t, "session-explicit-misplaced").Token
+	binding.BindingID, binding.ReadinessRevision = uuid.NewString(), r.LaunchRevision(t, misplaced)
+	binding.Repository, binding.Revision = mergewindowtest.Repo, apitest.LifecycleNextHead
+	apitest.RequireRefused(t, r.Call(t, http.MethodPut, "/runs/"+misplaced+"/launches/1"+apitest.DurableReportBind,
+		r.Daemon, binding), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	checker := apitest.TaskAttemptIn(t, r.Workflow(t), misplaced)
+	if launch := checker.LatestLaunch(); launch != nil {
+		t.Fatalf("the explicit repository omitted all the captured producers: %+v", launch)
 	}
 }
 
