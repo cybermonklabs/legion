@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"path"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -33,6 +34,22 @@ var ReferenceReadRoutes = []string{
 	"GET /api/v1/reference-targets",
 	"GET /api/v1/references",
 	"GET /api/v1/references/questions",
+}
+
+// ReferenceReadRoutesV2 are the reads under /api/v2 that GET /api/v2/reference-reads takes besides
+// ReferenceReadRoutes. A name's query is what a read of it must carry to be a single read: a key
+// with a value takes that value alone, and a key with none takes any value but the empty one.
+var ReferenceReadRoutesV2 = []string{
+	"GET /api/v2/agents/{session_id}/artifacts?slug=",
+	"GET /api/v2/asks/{id}",
+	"GET /api/v2/asks?source=",
+	"GET /api/v2/comments/{id}",
+	"GET /api/v2/issues/{key}",
+	"GET /api/v2/messages/{id}",
+	"GET /api/v2/projects/{key}/architecture",
+	"GET /api/v2/projects/{key}/artifacts?issue=none&slug=",
+	"GET /api/v2/reference-targets",
+	"GET /api/v2/references",
 }
 
 const referenceReadsAtOnce = 6
@@ -120,8 +137,8 @@ func (s *Server) ReferenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux *http.ServeMux) (*http.Request, string, error) {
 	target, err := url.Parse(read)
 	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil || target.Fragment != "" ||
-		!strings.HasPrefix(target.Path, "/api/v1/") || path.Clean(target.Path) != target.Path {
-		return nil, "", referenceReadRefusal(read)
+		!servesReadVersion(r, target.Path) || path.Clean(target.Path) != target.Path {
+		return nil, "", referenceReadRefusal(r, read)
 	}
 	sub := r.Clone(apirefusal.WithRoutePolicy(ctx, nil))
 	sub.Method = http.MethodGet
@@ -133,13 +150,38 @@ func referenceReadRequest(ctx context.Context, r *http.Request, read string, mux
 		sub.Header.Del(header)
 	}
 	_, pattern := mux.Handler(sub)
-	if pattern == "" {
-		return nil, "", referenceReadRefusal(read)
+	if pattern == "" || !carriesRequiredQuery(pattern, target.Query()) {
+		return nil, "", referenceReadRefusal(r, read)
 	}
 	return sub, strings.TrimPrefix(pattern, http.MethodGet+" "), nil
 }
 
-func referenceReadRefusal(read string) error {
+func servesReadVersion(r *http.Request, readPath string) bool {
+	return strings.HasPrefix(readPath, "/api/v1/") ||
+		core.RequestAPIVersion(r) == core.ApiV2 && strings.HasPrefix(readPath, "/api/v2/")
+}
+
+func carriesRequiredQuery(pattern string, given url.Values) bool {
+	for _, name := range ReferenceReadRoutesV2 {
+		route, query, _ := strings.Cut(name, "?")
+		if route != pattern || query == "" {
+			continue
+		}
+		for required := range strings.SplitSeq(query, "&") {
+			key, value, _ := strings.Cut(required, "=")
+			if value == "" && given.Get(key) == "" || value != "" && !slices.Equal(given[key], []string{value}) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func referenceReadRefusal(r *http.Request, read string) error {
+	if core.RequestAPIVersion(r) == core.ApiV2 {
+		return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path and its query",
+			read, strings.Join(slices.Concat(ReferenceReadRoutes, ReferenceReadRoutesV2), ", "))
+	}
 	return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
 		read, strings.Join(ReferenceReadRoutes, ", "))
 }

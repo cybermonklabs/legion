@@ -22,7 +22,7 @@ func init() {
 	}
 	for _, path := range []string{
 		"", "/agents", "/agents/states", "/agents/{session_id}/messages", "/artifacts/{id}/blocks/{block_id}",
-		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
+		"/artifacts/{id}/events", "/artifacts/{id}/reviews", "/artifacts/{id}/spec-form", "/artifacts/{id}/subscribers", "/artifacts/{id}/versions/{number}",
 		"/block-links", "/broadcasts", "/broadcasts/{id}", "/credential-requests", "/credential-grants", "/deploys", "/machine-logins",
 		"/handoffs/{id}", "/issues/{key}/collaborators", "/issues/{key}/coverage",
 		"/reference-reads",

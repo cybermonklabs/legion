@@ -192,14 +192,17 @@ func TestAMemberAnswersAsItsV1ReadSentAloneOnEachSideOfTheEnd(t *testing.T) {
 		handler.ServeHTTP(response, sent)
 		return response
 	}
-	reads := []string{"/api/v1/asks/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b", "/api/v1/issues/NOPE-1/summary"}
+	reads := []string{"/api/v1/asks/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b", "/api/v1/issues/NOPE-1/summary", "/api/v2/issues/NOPE-1"}
 	for _, at := range []time.Time{testAPIV1End.Add(-time.Nanosecond), testAPIV1End, testAPIV1End.Add(24 * time.Hour)} {
 		now = at
 		for _, read := range reads {
 			alone := signedIn(read)
-			if at.Before(testAPIV1End) {
+			switch {
+			case strings.HasPrefix(read, "/api/v2/"):
+				requireCodedRefusal(t, read+" sent alone at "+at.String(), alone, http.StatusNotFound, "ISSUE_NOT_FOUND")
+			case at.Before(testAPIV1End):
 				requireCodedRefusal(t, read+" sent alone just before the end", alone, http.StatusNotFound, "NOT_FOUND")
-			} else {
+			default:
 				body := requireCodedRefusal(t, read+" sent alone at "+at.String(), alone, http.StatusGone, "API_V1_ENDED")
 				if body.Error != testEndedReason || body.Hint != "GET /api/v2" {
 					t.Errorf("at %v: %s sent alone answered %s, want error %q and hint GET /api/v2", at, read, alone.Body.String(), testEndedReason)

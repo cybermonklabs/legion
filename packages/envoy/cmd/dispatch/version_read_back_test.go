@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -255,6 +256,9 @@ func answerDifference(route string, base, other versionAnswer, builds readingBui
 			return fmt.Sprintf("it carries no header %s, where the manifest's answer carries %q", name, baseHeader[name]), nil
 		case !slices.Equal(values, baseHeader[name]):
 			if builds == acrossBuilds && name == "Vary" && addsCheckApplicabilityVary(route, baseHeader[name], values) {
+				continue
+			}
+			if builds == acrossBuilds && name == "Link" && namesTheSpecFormSuccessor(route, baseHeader[name], values) {
 				continue
 			}
 			return fmt.Sprintf("its header %s is %q, where the manifest holds %q", name, values, baseHeader[name]), nil
@@ -693,6 +697,45 @@ func TestPreviousChecksComparisonAllowsOnlyApplicabilityVary(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			current := versionAnswer{status: base.status, header: base.header.Clone(), body: []byte(row.body)}
 			current.header["Vary"] = row.vary
+			if difference, _ := answerDifference(row.route, base, current, row.builds); (difference == "") != row.equal {
+				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
+			}
+		})
+	}
+}
+
+var specFormSuccessorLink = regexp.MustCompile(`^</api/v2/artifacts/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/spec-form>; rel="successor-version"$`)
+
+func namesTheSpecFormSuccessor(route string, previous, current []string) bool {
+	return route == "GET /api/v1/artifacts/{id}/spec-form" &&
+		slices.Equal(previous, []string{`</api/v2>; rel="successor-version"`}) &&
+		len(current) == 1 && specFormSuccessorLink.MatchString(current[0])
+}
+
+func TestReadBackAllowsOnlyTheSpecFormSuccessorLink(t *testing.T) {
+	t.Parallel()
+	const route = "GET /api/v1/artifacts/{id}/spec-form"
+	const index = `</api/v2>; rel="successor-version"`
+	const successor = `</api/v2/artifacts/0b6f8d3e-5c1a-4f2e-9a7b-3d4c5e6f7a8b/spec-form>; rel="successor-version"`
+	for _, row := range []struct {
+		name, route string
+		builds      readingBuilds
+		previous    string
+		current     []string
+		body        string
+		equal       bool
+	}{
+		{"the route gains its successor", route, acrossBuilds, index, []string{successor}, `{"version":1}`, true},
+		{"same build changes", route, oneBuild, index, []string{successor}, `{"version":1}`, false},
+		{"different route", "GET /api/v1/artifacts/{id}/text", acrossBuilds, index, []string{successor}, `{"version":1}`, false},
+		{"another successor", route, acrossBuilds, index, []string{strings.Replace(successor, "/spec-form", "/versions", 1)}, `{"version":1}`, false},
+		{"a second link", route, acrossBuilds, index, []string{successor, index}, `{"version":1}`, false},
+		{"the successor lost", route, acrossBuilds, successor, []string{index}, `{"version":1}`, false},
+		{"body changed", route, acrossBuilds, index, []string{successor}, `{"version":2}`, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := versionAnswer{status: http.StatusOK, body: []byte(`{"version":1}`), header: http.Header{"Content-Type": {"application/json"}, "Link": {row.previous}}}
+			current := versionAnswer{status: base.status, body: []byte(row.body), header: http.Header{"Content-Type": {"application/json"}, "Link": row.current}}
 			if difference, _ := answerDifference(row.route, base, current, row.builds); (difference == "") != row.equal {
 				t.Errorf("comparison = %q, want equal %t", difference, row.equal)
 			}

@@ -441,6 +441,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add(w.multibyte.row, "/api/v1/artifacts/"+w.multibyte.id+"/changes?from=1&to=2", false, "")
 	add(chain.row, "/api/v2/artifacts/"+chain.id+"/changes?version_from=3&version_to=9", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/spec-form?version=5", false, "")
+	add(chain.row, "/api/v2/artifacts/"+chain.id+"/spec-form?version=5", false, "")
 	add("the issue's spec", "/api/v1/artifacts/"+w.spec+"/spec-form?version=1", false, "")
 	add("the issue", issue+"/decisions", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue+"/decisions", false, "")
@@ -1180,6 +1181,7 @@ func TestACorruptDeltaIsAnErrorAndNoText(t *testing.T) {
 				{"/api/v1/artifacts/" + doc.id + "/changes?from=1&to=" + newest, false},
 				{"/api/v2/artifacts/" + doc.id + "/changes?version_from=1&version_to=" + newest, false},
 				{"/api/v1/artifacts/" + doc.id + "/spec-form?version=1", false},
+				{"/api/v2/artifacts/" + doc.id + "/spec-form?version=1", false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/versions/1", doc.cut), false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text", doc.cut), false},
 				{testserver.WithAsOf(t, "/api/v1/artifacts/"+doc.id+"/text?blocks=true", doc.cut), false},

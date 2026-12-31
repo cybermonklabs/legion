@@ -239,6 +239,10 @@ func documentsTourSteps() []TourStep {
 			Missing: documentMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/artifacts/{id}/spec-form", Status: http.StatusOK,
+			Setup: onSpec(url.Values{"version": {"1"}}, nil), Missing: documentMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/artifacts/{id}/subscribers", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				document := tour.Document(t)
