@@ -355,6 +355,9 @@ def against_nothing(builds, cases, case, ours, lake, ends):
     for one in wrong:
         also = " (so is Lake's own tree)" if one in left else ""
         print(f"     {one}{also}")
+    # Lake leaves these, and so may our build: that is no fault here, but nobody shall take the tree for one from nothing.
+    if both := [one.removesuffix(" is only in ours") for one in wrong if one in left]:
+        print(f"   not in a build from nothing, and there in both trees: {len(both)} files, {', '.join(both)}")
     builds.drop(fresh)
     build = builds.work / ours / ".lake/build"
     beside = sorted(str(path.relative_to(build)) for path in [*(build / "ir").rglob("*.setup.json"), *(build / "lib").rglob("*.qtimes")])
