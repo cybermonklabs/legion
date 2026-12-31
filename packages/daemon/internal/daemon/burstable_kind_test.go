@@ -255,12 +255,12 @@ func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (st
 	return issue, nil
 }
 
-func (firstLaunchStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+func (firstLaunchStore) ReadIssueHome(_ context.Context, _, issue, _, _ string) (runtime.IssueHome, error) {
 	return runtime.IssueHome{Tree: issue, TreeLive: true, OwnTreeLive: true}, nil
 }
 
-func (s firstLaunchStore) ActOnIssueHome(ctx context.Context, project, issue, _ string, act func(context.Context, runtime.IssueHome) error) error {
-	home, err := s.ReadIssueHome(ctx, project, issue)
+func (s firstLaunchStore) ActOnIssueHome(ctx context.Context, project, issue, tree string, act func(context.Context, runtime.IssueHome) error) error {
+	home, err := s.ReadIssueHome(ctx, project, issue, tree, "")
 	if err != nil {
 		return err
 	}

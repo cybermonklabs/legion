@@ -101,7 +101,7 @@ func (r *Runtime) cleanupTreeSandbox(ctx context.Context, tree string, object *u
 // "" for none), a role of the issue that still runs outside that tree (held), and whether that tree's root waits
 // for its slot to open the tree again (waits), in one snapshot of the store (ReadIssueHome).
 func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, waits bool, err error) {
-	read, err := r.store.ReadIssueHome(ctx, r.project, issue)
+	read, err := r.store.ReadIssueHome(ctx, r.project, issue, "", "")
 	if err != nil {
 		return "", "", false, err
 	}
@@ -109,9 +109,8 @@ func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, h
 	return home, held, waits, nil
 }
 
-// homeFrom decides, from read alone, what sandboxHome returns: the tree the Sandbox of issue labelled with tree label
-// belongs to (home, "" for none), a role of the issue that still runs outside that tree (held), and whether that
-// tree's root waits for its slot (waits).
+// homeFrom decides, from read alone, what sandboxHome answers of the Sandbox of issue labelled with tree label; held
+// names read's RunsElsewhere, a role of the issue outside the tree that read was taken for.
 func homeFrom(read runtime.IssueHome, issue, label string) (home, held string, waits bool) {
 	if read.Tree == "" || labelValue(read.Tree) == label {
 		return read.Tree, "", read.TreeWaits
