@@ -11,6 +11,8 @@ import type {
 import { ApiError, api, type WriteBounds, type WriteRequest, writeRequest } from "../../api/client";
 import type { Actor, DisplayTree } from "../../api/types";
 
+export { conversationTreeKey } from "./conversation-tree-key";
+
 export type NodeAnswer = Omit<
   NonNullable<IssueTreeNode["answer"]>,
   "at" | "by" | "first_at" | "selected" | "text_tree"

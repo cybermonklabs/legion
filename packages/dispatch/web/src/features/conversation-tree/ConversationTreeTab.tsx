@@ -65,6 +65,7 @@ import {
 } from "./TreeRow";
 import {
   drawnItems,
+  holdsNoWords,
   isLineKey,
   kindsReachable,
   kindsTyped,
@@ -79,6 +80,7 @@ import {
   storedAddress,
   storedRowId,
   underAddress,
+  unsaved,
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { askAgain, commentAgain } from "./tree-remake";
@@ -110,17 +112,25 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
 }
 
-export default function ConversationTreeTab({
-  issueKey,
-  isClosed,
-  visible = true,
-  target = null,
-}: {
+interface TreeTabProps {
   readonly issueKey: string;
   readonly isClosed: boolean;
   readonly visible?: boolean;
   readonly target?: string | null;
-}): ReactNode {
+}
+
+export default function ConversationTreeTab(props: TreeTabProps): ReactNode {
+  const reader = useQuery(whoAmIQuery()).data?.login;
+  return reader === undefined ? null : <ReadersTree key={reader} {...props} reader={reader} />;
+}
+
+function ReadersTree({
+  issueKey,
+  isClosed,
+  visible = true,
+  target = null,
+  reader,
+}: TreeTabProps & { readonly reader: string }): ReactNode {
   const read = useConversationTree(issueKey, visible);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
@@ -129,7 +139,6 @@ export default function ConversationTreeTab({
   const readAgain = useCallback(() => {
     void client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) });
   }, [client, issueKey]);
-  const reader = useQuery(whoAmIQuery()).data?.login;
   const asks = useQuery(issueAsksQuery(issueKey)).data;
   const treeNow = useRef(assembleTree([]));
   const created = useRef<(key: string, stored: StoredNode) => void>(() => undefined);
@@ -137,7 +146,14 @@ export default function ConversationTreeTab({
     (key: string, stored: StoredNode) => created.current(key, stored),
     []
   );
-  const lines = useTreeLines({ issueKey, onCreated, readAgain, treeNow });
+  const lines = useTreeLines({
+    issueKey,
+    login: reader,
+    onCreated,
+    readAgain,
+    readAt: read.readAt,
+    treeNow,
+  });
   const { drop } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
@@ -147,6 +163,7 @@ export default function ConversationTreeTab({
     isOpen: (row) => editingNow.current?.row === row,
     onUndone: setCameBack,
     treeNow,
+    login: reader,
   });
   created.current = (key, stored) =>
     acts.remember({
@@ -300,7 +317,8 @@ export default function ConversationTreeTab({
         line.key !== lines.live &&
         line.stored !== undefined &&
         line.failed === undefined &&
-        line.text === line.savedText &&
+        line.edit === undefined &&
+        !unsaved(line) &&
         !lines.sending.has(line.key) &&
         tree.rows.has(storedRowId(line.stored))
     );
@@ -707,7 +725,6 @@ export default function ConversationTreeTab({
       const node = row.node;
       if (node.kind !== "comment" && node.kind !== "ask") {
         acts.drop(row, undefined, undefined);
-        acts.say(id, TREE_WORDS.reports.deleted);
         return;
       }
       const key = encodeURIComponent(issueKey);
@@ -741,7 +758,6 @@ export default function ConversationTreeTab({
                   path: `/api/v2/issues/${key}/${node.kind === "comment" ? "comments" : "asks"}`,
                 };
           acts.drop(row, gone, again);
-          acts.say(id, TREE_WORDS.reports.deleted);
         });
     },
     [acts, client, issueKey, mayDelete, select, standingPlace]
@@ -839,7 +855,7 @@ export default function ConversationTreeTab({
     if (selected === null) return;
     const line = lineOf.get(selected);
     if (line !== undefined) {
-      if (line.stored === undefined) lines.reopen(line.key);
+      if (line.stored === undefined || line.failed !== undefined) lines.reopen(line.key);
       return;
     }
     const row = tree.rows.get(selected);
@@ -1040,7 +1056,7 @@ export default function ConversationTreeTab({
         }
         if (event.key === "Escape") {
           event.preventDefault();
-          if (line.text.trim() === "" && line.stored === undefined) {
+          if (holdsNoWords(line) && line.stored === undefined) {
             const back = previousOf(key);
             held.remove(key);
             closeTo(back);
@@ -1053,6 +1069,7 @@ export default function ConversationTreeTab({
         if (
           event.key === "Backspace" &&
           line.text === "" &&
+          holdsNoWords(line) &&
           line.stored === undefined &&
           line.create === undefined
         ) {
