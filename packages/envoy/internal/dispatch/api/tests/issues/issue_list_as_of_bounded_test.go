@@ -197,7 +197,7 @@ func TestAListAtACutAnswersWhatItAnsweredFromTheEventsAlone(t *testing.T) {
 					}
 					head := atCutListingRows(t, database, apitest.BoundAtCut(t, headText, cut), withListingCut(args, cut))
 					main := atCutListingRows(t, database, apitest.BoundAtCut(t, mainListingAtCut(texts.projectFilter, texts.order, paged), cut), args)
-					if pastTheEnd := page[1] > len(keys); pastTheEnd {
+					if paged && pastTheEnd(main) {
 						head, main = listingTotals(head), listingTotals(main)
 					}
 					requireSameAnswers(t, fmt.Sprintf("%s, %s, page %v, at cut %d", texts.name, filter.name, page, index+1), head, main)
@@ -221,6 +221,10 @@ func listingTotals(rows []string) []string {
 		totals[index] = strings.Join(strings.Fields(row)[:2], " ")
 	}
 	return totals
+}
+
+func pastTheEnd(rows []string) bool {
+	return len(rows) == 1 && strings.Fields(rows[0])[1] == "false"
 }
 
 func listFieldsIn(alone bool, fields map[string]any) map[string]any {
