@@ -1058,6 +1058,14 @@ async function seedLongLists(): Promise<string> {
   return key;
 }
 
+async function seedEveryLongList(): Promise<string> {
+  const key = await seedLongLists();
+  for (let index = 1; index <= 6; index += 1) {
+    await createAsk(key, { question: `Question ${index}?` }, asSession());
+  }
+  return key;
+}
+
 // SLOW(>=2s): 21 children and 21 threads seeded, then one load of each of three views.
 test("the buttons that show more rows, New thread, Close in Details and the switch of the Plan view draw only the page's colours, in light and in dark", async ({
   browser,
@@ -1236,10 +1244,7 @@ async function pressedArea(control: Locator) {
 test("on a wide touch screen the press areas of the buttons that show more rows and of New thread stay in their own lines and cover no neighbour", async ({
   browser,
 }) => {
-  const key = await seedLongLists();
-  for (let index = 1; index <= 6; index += 1) {
-    await createAsk(key, { question: `Question ${index}?` }, asSession());
-  }
+  const key = await seedEveryLongList();
   const alice = await asUser(browser, "alice", {
     hasTouch: true,
     viewport: { height: 900, width: 1280 },
@@ -1276,6 +1281,52 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
   } finally {
     await alice.close();
   }
+});
+
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then two loads of each of two views.
+test("on a narrow phone the buttons that show more rows break their words and stay inside their places, the two wide ones also in a font of 32 px", async ({
+  browser,
+}) => {
+  await phase(browser, seedEveryLongList, async (page, key) => {
+    await page.setViewportSize({ height: 800, width: 360 });
+    const view = issuePage(page);
+    const pastPlace = async (control: Locator, place: Locator) =>
+      place.evaluate(
+        (around, button) => {
+          if (!(button instanceof Element)) throw new Error("the button is not on the page");
+          const inner =
+            around.getBoundingClientRect().right -
+            Number.parseFloat(getComputedStyle(around).paddingRight);
+          return Math.max(0, Math.round(button.getBoundingClientRect().right - inner));
+        },
+        await control.elementHandle()
+      );
+    const readIn = async (font: number) => {
+      const content = `html { font-size: ${font}px; }`;
+      await gotoIssue(page, presetPath(key, "dashboard"));
+      await page.addStyleTag({ content });
+      const waiting = waitingOf(view);
+      const tile = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
+      await tile.click();
+      const pastDashboard = {
+        tile: await pastPlace(
+          view.getByRole("button", { name: SHOW_NEXT_NAME }),
+          tile.locator("..")
+        ),
+        waiting: await pastPlace(nextFive(waiting), waiting),
+      };
+      await gotoIssue(page, threadsPath(key));
+      await page.addStyleTag({ content });
+      const more = showNextControl(page);
+      const list = more.locator("xpath=ancestor::*[@data-thread-list]");
+      return { ...pastDashboard, threads: await pastPlace(more, list) };
+    };
+    expect(await readIn(16), "px past its place").toEqual({ threads: 0, tile: 0, waiting: 0 });
+    expect(await readIn(32), "px past its place in a font of 32 px").toMatchObject({
+      threads: 0,
+      waiting: 0,
+    });
+  });
 });
 
 // SLOW(>=2s): an issue with every kind of waiting item seeded, then one load of Dashboard.
