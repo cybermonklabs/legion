@@ -487,6 +487,32 @@ const ListedBlocks = z.array(
   })
 );
 
+test.each(["v1", "v2"])(
+  "a comment posted at /api/%s is stored, and a body Dispatch's decoder refuses is not",
+  async (version) => {
+    const writes = replay(capture, { at });
+    const route = `/api/${version}/issues/DEMO-21/comments`;
+    const unread = await send(writes, "POST", route, { body: 7, actor });
+    expect([unread.status, unread.body.code]).toEqual([400, "INVALID_JSON"]);
+
+    const sent = await send(writes, "POST", route, { body: "Noted.", actor });
+    expect(sent.status).toBe(201);
+    expect(served(writes, "/api/v1/issues/DEMO-21/comments").body).toMatchObject([
+      { body: "Noted.", author: actor },
+    ]);
+  }
+);
+
+test("a write under /api/v2 other than a comment on an issue is not one the stand-in answers", async () => {
+  const sent = await send(replay(capture, { at }), "POST", "/api/v2/issues/DEMO-21/messages", {
+    body: "Sent.",
+    actor,
+  });
+  expect(sent.reason).toBe(
+    "POST /api/v2/issues/DEMO-21/messages is not a write the stand-in answers"
+  );
+});
+
 test("a read of a captured document's blocks whose text the case's parser refuses is not answered", () => {
   const url = "/api/v1/artifacts/art-21/blocks";
   const refused = replay(captureOf("# Plan\n\n::: note\nA Pandoc div.\n:::\n"), { at });

@@ -814,10 +814,10 @@ describe("DispatchClient", () => {
         })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Review" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v1/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
+        routeAnswer("POST /api/v2/issues/{key}/comments", { issue_key: "DSP-1", body: "Use this" })
       ),
       jsonResponse(
         routeAnswer("POST /api/v1/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
@@ -877,8 +877,8 @@ describe("DispatchClient", () => {
       "/api/v1/issues/DSP-1?referenced_by_count=none",
       "/api/v1/issues/DSP-1/events?after=4&limit=10",
       "/api/v1/issues/DSP-1/asks",
-      "/api/v1/issues/DSP-1/comments",
-      "/api/v1/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
+      "/api/v2/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/messages",
       "/api/v1/issues/DSP-1/artifacts",
       "/api/v1/artifacts/artifact-1",
@@ -1931,7 +1931,7 @@ describe("DispatchClient", () => {
       blocks: [{ id: "b1", type: "paragraph", text: "Alpha.", from: 0, to: 6, embedding: "none" }],
     };
     const { fetchImpl, requests } = fakeFetch([
-      jsonResponse(blocks),
+      jsonResponse(routeAnswer("GET /api/v2/comments/{id}", { blocks })),
       jsonResponse({ ...blocks, item: { kind: "message", id: "message-1" } }),
       jsonResponse({ ...blocks, item: { kind: "message", id: "message-2" } }),
     ]);
@@ -1947,7 +1947,7 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/comments/comment-1/blocks",
+      "/api/v2/comments/comment-1?include=blocks",
       "/api/v1/messages/message-1/blocks",
       "/api/v1/messages/message-2/blocks?session=s1",
     ]);
@@ -3641,7 +3641,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment("", actor), "/api/v1/comments/{empty}/resolve"],
+      [() => client.resolveComment("", actor), "/api/v2/comments/{empty}/state"],
       [
         () => client.retractResult("", { actor, reason: "Wrong commit." }),
         "/api/v1/results/{empty}/retract",
@@ -3669,7 +3669,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment(".", actor), '/api/v1/comments/{"."}/resolve'],
+      [() => client.resolveComment(".", actor), '/api/v2/comments/{"."}/state'],
       [
         () => client.retractResult("..", { actor, reason: "Wrong commit." }),
         '/api/v1/results/{".."}/retract',
@@ -3698,7 +3698,7 @@ describe("a path value that is empty", () => {
       fetchImpl
     );
     for (const [call, place] of [
-      [() => client.resolveComment("./", actor), '/api/v1/comments/{"./"}/resolve'],
+      [() => client.resolveComment("./", actor), '/api/v2/comments/{"./"}/state'],
       [
         () => client.retractResult("../", { actor, reason: "Wrong commit." }),
         '/api/v1/results/{"../"}/retract',
@@ -4256,7 +4256,7 @@ describe("a read that gets no answer is asked once more", () => {
 });
 
 describe("a write that Dispatch made just before its kept connection broke", () => {
-  const WARMED = { request: "DELETE /api/v1/comments/c-1", proof: "proof-1", outcome: "answered" };
+  const WARMED = { request: "DELETE /api/v2/comments/c-1", proof: "proof-1", outcome: "answered" };
   const TAKEN = {
     comment_id: "c-2",
     attempt: 1,
@@ -4275,7 +4275,7 @@ describe("a write that Dispatch made just before its kept connection broke", () 
   }
 
   test.each([
-    ["DELETE /api/v1/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
+    ["DELETE /api/v2/comments/c-2", (client: DispatchClient) => client.deleteComment("c-2", actor)],
     [
       "PUT /api/v1/asks/ask-1/followers/session-1",
       (client: DispatchClient) => client.followAsk("ask-1", "session-1", actor),

@@ -2314,7 +2314,7 @@ export class DispatchClient {
   async comment(issue: string, input: CreateCommentInput): Promise<Advised<CommentWriteResponse>> {
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "comments"],
       WRITE_ROWS.comment,
       input
     );
@@ -2366,7 +2366,7 @@ export class DispatchClient {
     const { replace_with, ...comment } = input;
     return this.#write(
       "POST",
-      ["api", "v1", "issues", await this.#resolveIssue(issue), "comments"],
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "comments"],
       WRITE_ROWS.suggest,
       {
         ...comment,
@@ -2735,7 +2735,13 @@ export class DispatchClient {
   }
 
   async commentBlocks(id: string): Promise<ItemBlocks> {
-    return this.#json("GET", ["api", "v1", "comments", id, "blocks"]);
+    const read = await this.#json<{ readonly blocks: ItemBlocks }>(
+      "GET",
+      ["api", "v2", "comments", id],
+      undefined,
+      { include: "blocks" }
+    );
+    return read.blocks;
   }
 
   async messageBlocks(id: string, session?: string): Promise<ItemBlocks> {
@@ -2863,7 +2869,7 @@ export class DispatchClient {
   }
 
   async listCommentThreadFollowers(id: string): Promise<CommentThreadFollowers> {
-    return this.#json("GET", ["api", "v1", "comments", id, "followers"]);
+    return this.#json("GET", ["api", "v2", "comments", id, "followers"]);
   }
 
   async getComment(
@@ -2890,18 +2896,15 @@ export class DispatchClient {
   }
 
   async resolveComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "resolve"],
-      WRITE_ROWS.resolveComment,
-      {
-        actor,
-      }
-    );
+    return this.#write("PUT", ["api", "v2", "comments", id, "state"], WRITE_ROWS.resolveComment, {
+      state: "resolved",
+      actor,
+    });
   }
 
   async reopenComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write("POST", ["api", "v1", "comments", id, "reopen"], WRITE_ROWS.reopenComment, {
+    return this.#write("PUT", ["api", "v2", "comments", id, "state"], WRITE_ROWS.reopenComment, {
+      state: "open",
       actor,
     });
   }
@@ -2910,32 +2913,28 @@ export class DispatchClient {
     id: string,
     actor: Actor
   ): Promise<WithWriteRecipients<AcceptSuggestionResponse>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "accept"],
-      WRITE_ROWS.acceptSuggestion,
-      { actor }
-    );
+    return this.#write("PUT", ["api", "v2", "comments", id, "state"], WRITE_ROWS.acceptSuggestion, {
+      state: "accepted",
+      actor,
+    });
   }
 
   async rejectSuggestion(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#write(
-      "POST",
-      ["api", "v1", "comments", id, "reject"],
-      WRITE_ROWS.rejectSuggestion,
-      { actor }
-    );
+    return this.#write("PUT", ["api", "v2", "comments", id, "state"], WRITE_ROWS.rejectSuggestion, {
+      state: "rejected",
+      actor,
+    });
   }
 
   async editComment(
     id: string,
     input: { readonly body: string; readonly actor: Actor }
   ): Promise<WithWriteRecipients<Comment>> {
-    return this.#write("PATCH", ["api", "v1", "comments", id], WRITE_ROWS.editComment, input);
+    return this.#write("PATCH", ["api", "v2", "comments", id], WRITE_ROWS.editComment, input);
   }
 
   async deleteComment(id: string, actor: Actor): Promise<WithWriteRecipients<Comment>> {
-    return this.#json("DELETE", ["api", "v1", "comments", id], { actor });
+    return this.#json("DELETE", ["api", "v2", "comments", id], { actor });
   }
 
   async commentHistory(id: string, read: AsOfRead = {}): Promise<PostHistoryRead> {

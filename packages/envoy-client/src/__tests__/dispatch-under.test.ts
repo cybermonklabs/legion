@@ -57,7 +57,7 @@ const stubDispatch = (async (input: string | URL | Request, init?: RequestInit) 
   const text = await request.text();
   const body = text === "" ? undefined : (JSON.parse(text) as Record<string, unknown>);
   requests.push({ method: request.method, path: pathname, body });
-  if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/comments") {
+  if (request.method === "POST" && pathname === "/api/v2/issues/DSP-1/comments") {
     return keyed(Response.json(commentAnswer(placedUnder(body)), { status: 201 }), request);
   }
   if (request.method === "POST" && pathname === "/api/v1/issues/DSP-1/messages") {
@@ -146,7 +146,7 @@ describe("dispatch comment --under", () => {
     expect(posted()).toEqual([
       {
         method: "POST",
-        path: "/api/v1/issues/DSP-1/comments",
+        path: "/api/v2/issues/DSP-1/comments",
         body: expect.objectContaining({ body: "Top of the tree.", under: "dispatch://DSP-1" }),
       },
     ]);
@@ -168,7 +168,7 @@ describe("dispatch comment --under", () => {
       `Replied on ask ${ASK} (comment comment-1; ask now waiting on human)`
     );
     const [comment] = posted();
-    expect(comment?.path).toBe("/api/v1/issues/DSP-1/comments");
+    expect(comment?.path).toBe("/api/v2/issues/DSP-1/comments");
     expect(comment?.body).toMatchObject({ body: "On it.", under });
     expect(comment?.body).not.toHaveProperty("ask_id");
   });
@@ -187,7 +187,7 @@ describe("dispatch comment --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith("Posted comment comment-1");
     expect(posted().map((request) => [request.path, request.body?.under])).toEqual([
-      ["/api/v1/issues/DSP-1/comments", under],
+      ["/api/v2/issues/DSP-1/comments", under],
     ]);
   });
 
@@ -224,7 +224,7 @@ describe("dispatch comment --under", () => {
       "Agreed.",
     ]);
     expect(code, stdout).toBe(0);
-    expect(posted().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/comments"]);
+    expect(posted().map((request) => request.path)).toEqual(["/api/v2/issues/DSP-1/comments"]);
   });
 
   test("under a message takes no mentions, also in a dry run, and sends nothing", async () => {
@@ -340,7 +340,7 @@ describe("dispatch comment --under", () => {
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith(`Posted comment comment-1 under ${under}`);
     expect(posted().map((request) => [request.path, request.body?.under])).toEqual([
-      ["/api/v1/issues/DSP-1/comments", under],
+      ["/api/v2/issues/DSP-1/comments", under],
     ]);
   });
 
@@ -361,7 +361,7 @@ describe("dispatch comment --under", () => {
     expect(posted()).toEqual([
       {
         method: "POST",
-        path: "/api/v1/issues/DSP-1/comments",
+        path: "/api/v2/issues/DSP-1/comments",
         body: expect.objectContaining({ under: "dispatch://DSP-1", after }),
       },
     ]);
@@ -409,7 +409,7 @@ describe("dispatch comment --under", () => {
     ]);
     expect(code, stdout).toBe(0);
     expect(stdout).toStartWith("Posted comment comment-1 under dispatch://DSP-1");
-    expect(posted().map((request) => request.path)).toEqual(["/api/v1/issues/DSP-1/comments"]);
+    expect(posted().map((request) => request.path)).toEqual(["/api/v2/issues/DSP-1/comments"]);
     expect(posted()[0]?.body).toMatchObject({ responds_to: respondsTo });
     expect(posted()[0]?.body).not.toHaveProperty("under");
   });

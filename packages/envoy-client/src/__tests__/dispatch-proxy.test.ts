@@ -2143,13 +2143,13 @@ function refusedRequests(): readonly RefusedRequest[] {
       names: "api",
     },
     {
-      what: "PATCH /api/v1/comments/c-1",
-      send: sent("PATCH", "/api/v1/comments/c-1", json, body),
+      what: "PATCH /api/v2/comments/c-1",
+      send: sent("PATCH", "/api/v2/comments/c-1", json, body),
       names: "edit-comment",
     },
     {
-      what: "DELETE /api/v1/comments/c-1",
-      send: sent("DELETE", "/api/v1/comments/c-1"),
+      what: "DELETE /api/v2/comments/c-1",
+      send: sent("DELETE", "/api/v2/comments/c-1"),
       names: "delete-comment",
     },
     {
@@ -2300,7 +2300,14 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
+const COMMENT_STATE_COMMANDS = [
+  "resolve-comment",
+  "reopen-comment",
+  "accept-suggestion",
+  "reject-suggestion",
+];
+
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[] | null>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2320,10 +2327,10 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   suggest: "comment",
   artifactComment: "comment",
   artifactSuggest: "comment",
-  resolveComment: "resolve-comment",
-  reopenComment: "reopen-comment",
-  acceptSuggestion: "accept-suggestion",
-  rejectSuggestion: "reject-suggestion",
+  resolveComment: COMMENT_STATE_COMMANDS,
+  reopenComment: COMMENT_STATE_COMMANDS,
+  acceptSuggestion: COMMENT_STATE_COMMANDS,
+  rejectSuggestion: COMMENT_STATE_COMMANDS,
   editComment: "edit-comment",
   deleteComment: "delete-comment",
   message: "message",
@@ -2356,7 +2363,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | null>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
-  applyConversationNodes: "requirement",
+  applyConversationNodes: ["requirement", "check"],
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2406,12 +2413,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands:
-        call === "applyConversationNodes"
-          ? ["requirement", "check"]
-          : command === null
-            ? []
-            : [command ?? ""],
+      commands: command === null ? [] : [command].flat(),
       methodNamed: true,
     });
   }

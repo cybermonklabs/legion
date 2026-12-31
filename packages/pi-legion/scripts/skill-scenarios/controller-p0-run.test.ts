@@ -894,7 +894,7 @@ test.skipIf(skip)(
           body: expect.objectContaining({ priority: 0 }),
         }),
         expect.objectContaining({
-          path: `${issue}/comments`,
+          path: `/api/v2/issues/${x}/comments`,
           method: "POST",
           status: 201,
           code: null,

@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  `dispatch comment`, `suggest`, `resolve-comment`, `reopen-comment`, `accept-suggestion`,
+  `reject-suggestion`, `edit-comment`, `delete-comment` and `followers --comment` call Dispatch's
+  `/api/v2` comment routes. A repeated `accept-suggestion` or `reject-suggestion` by the writer that
+  already put that state now succeeds and writes nothing; it was refused with `ALREADY_ACTIONED`.
+  An accept of a rejected suggestion, and any decision on one that another writer decided, is still
+  refused. `resolve-comment` on a suggestion that another writer decided is now refused the same
+  way: the decision already resolved its thread.
+time: 2026-12-31T03:18:00Z
+custom:
+  Issue: INFRA-10465

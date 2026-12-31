@@ -279,7 +279,9 @@ function answerFor(
     if (rest === "events") return response([]);
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
-    if (rest === "comments" && method === "POST") return response(commentBody(), 201);
+    if (segments[1] === "v2" && rest === "comments" && method === "POST") {
+      return response(commentBody(), 201);
+    }
     if (rest === "comments") return response([]);
     if (rest === "messages" && method === "POST") return response(messageBody(), 201);
     if (rest === "artifacts" && method === "POST") {
@@ -404,10 +406,11 @@ function answerFor(
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
-      return response(commentBody());
+    if (rest === "") return response(commentBody());
+    if (rest === "state" && method === "PUT") {
+      const { state } = JSON.parse(String(body)) as { state: string };
+      return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
     }
-    if (rest === "accept") return response({ ...commentBody(), lost: false });
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }

@@ -948,7 +948,7 @@ describe("executeDispatchTool", () => {
       if (pathname === "/api/v1/issues/DSP-41") {
         return response({ key: "DSP-41", open_asks: openAsks });
       }
-      if (pathname === "/api/v1/issues/DSP-41/comments" && init?.method === "POST") {
+      if (pathname === "/api/v2/issues/DSP-41/comments" && init?.method === "POST") {
         return response({ id: "comment-1", issue_key: "DSP-41" }, 201);
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -993,7 +993,7 @@ describe("executeDispatchTool", () => {
     const result = await replyToAsk("89abcdef", replyToAskServer(requests));
 
     expect(result.text).toContain("Replied on ask 89abcdef-0000-4000-8000-000000000003");
-    expect(requests).toEqual(["/api/v1/issues/DSP-41", "/api/v1/issues/DSP-41/comments"]);
+    expect(requests).toEqual(["/api/v1/issues/DSP-41", "/api/v2/issues/DSP-41/comments"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -1920,7 +1920,7 @@ describe("executeDispatchTool", () => {
       { method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}?session=ses_reader` },
       {
         method: "POST",
-        path: "/api/v1/issues/DSP-42/comments",
+        path: "/api/v2/issues/DSP-42/comments",
         body: {
           body: "Agreed.",
           reply_to: NAMED_COMMENT,
@@ -1982,7 +1982,7 @@ describe("executeDispatchTool", () => {
 
     expect(dispatch.calls.at(-1)).toMatchObject({
       method: "POST",
-      path: "/api/v1/issues/LEGION-3/comments",
+      path: "/api/v2/issues/LEGION-3/comments",
       body: { reply_to: NAMED_COMMENT, anchor: { artifact: "spec-1", quote: "the dashboard" } },
     });
   });
@@ -17080,7 +17080,7 @@ describe("executeDispatchTool", () => {
           artifacts: [{ id: "artifact-42", slug: "spec", name: "spec.md", primary: true }],
         });
       }
-      if (path === "/api/v1/issues/DSP-42/comments") {
+      if (path === "/api/v2/issues/DSP-42/comments") {
         return response({ id: "comment-42", issue_key: "DSP-42" });
       }
       throw new Error(`unexpected request: ${path}`);
@@ -17471,7 +17471,7 @@ describe("executeDispatchTool", () => {
     });
     expect(requests).toEqual([
       {
-        pathname: "/api/v1/issues/DSP-42/comments",
+        pathname: "/api/v2/issues/DSP-42/comments",
         body: expect.objectContaining({ ask_id: askID, body: "I'd go with JSON." }),
       },
     ]);
@@ -17512,7 +17512,7 @@ describe("executeDispatchTool", () => {
 
     expect(requests).toEqual([
       {
-        pathname: "/api/v1/issues/DSP-42/comments",
+        pathname: "/api/v2/issues/DSP-42/comments",
         body: expect.objectContaining({ ask_id: askID }),
       },
     ]);
@@ -17565,7 +17565,7 @@ describe("executeDispatchTool", () => {
     expect(result.details).toMatchObject({ ask_waiting_on: "agent" });
     expect(requests).toEqual([
       {
-        pathname: "/api/v1/issues/DSP-42/comments",
+        pathname: "/api/v2/issues/DSP-42/comments",
         body: expect.objectContaining({ ask_id: askID, turn: "agent" }),
       },
     ]);
@@ -17638,7 +17638,7 @@ describe("executeDispatchTool", () => {
     );
     expect(result.details).toMatchObject({ ask_waiting_on: "agent" });
     expect(requests).toEqual([
-      { method: "POST", pathname: "/api/v1/issues/DSP-42/comments" },
+      { method: "POST", pathname: "/api/v2/issues/DSP-42/comments" },
       { method: "GET", pathname: `/api/v1/asks/${askID}` },
     ]);
 
@@ -17827,7 +17827,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).not.toContain("request-approval");
-    expect(requests).toEqual(["/api/v1/issues/DSP-42/comments"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-42/comments"]);
   });
 
   test("rejects a comment turn without reply_to_ask before calling the server", async () => {
@@ -17850,7 +17850,7 @@ describe("executeDispatchTool", () => {
   });
 
   test.each([
-    ["an issue", { issue: "DSP-42" }, "DSP-42", "/api/v1/issues/DSP-42/comments"],
+    ["an issue", { issue: "DSP-42" }, "DSP-42", "/api/v2/issues/DSP-42/comments"],
     [
       "a project document",
       { project: "CORE", artifact: "runbook-md" },
@@ -17971,10 +17971,10 @@ describe("executeDispatchTool", () => {
       });
 
     await comment(10);
-    expect(requests).toEqual(["/api/v1/issues/DSP-42/comments"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-42/comments"]);
 
     await expect(comment(11)).rejects.toThrow("- mentions allow at most 10 targets\n");
-    expect(requests).toEqual(["/api/v1/issues/DSP-42/comments"]);
+    expect(requests).toEqual(["/api/v2/issues/DSP-42/comments"]);
   });
 
   // If this test fails because it is brittle, delete it.
@@ -18316,7 +18316,7 @@ describe("executeDispatchTool", () => {
     const bodies: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname !== "/api/v1/issues/DSP-1/comments") {
+      if (target.pathname !== "/api/v2/issues/DSP-1/comments") {
         throw new Error(`unexpected request: ${target.pathname}`);
       }
       bodies.push(JSON.parse(init?.body as string));
@@ -18354,7 +18354,7 @@ describe("executeDispatchTool", () => {
       let joined: string | undefined = thread;
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-1/comments") {
+        if (pathname === "/api/v2/issues/DSP-1/comments") {
           return response({
             id: "comment-2",
             issue_key: "DSP-1",
@@ -18414,7 +18414,7 @@ describe("executeDispatchTool", () => {
     const bodies: unknown[] = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
-      if (target.pathname !== "/api/v1/issues/DSP-1/comments") {
+      if (target.pathname !== "/api/v2/issues/DSP-1/comments") {
         throw new Error(`unexpected request: ${target.pathname}`);
       }
       bodies.push(JSON.parse(init?.body as string));
@@ -22523,7 +22523,7 @@ test("resolves a review comment as the calling session from a dispatch:// commen
     if (pathname === `/api/v1/comments/${commentUuid}`) {
       return response({ comment: { id: commentUuid, issue_key: "DSP-42" }, replies: [] });
     }
-    if (pathname !== `/api/v1/comments/${commentUuid}/resolve`) {
+    if (pathname !== `/api/v2/comments/${commentUuid}/state`) {
       throw new Error(`unexpected request: ${pathname}`);
     }
     return response({
@@ -22564,9 +22564,10 @@ test("resolves a review comment as the calling session from a dispatch:// commen
   expect(requests).toEqual([
     { method: "GET", pathname: `/api/v1/comments/${commentUuid}`, body: undefined },
     {
-      method: "POST",
-      pathname: `/api/v1/comments/${commentUuid}/resolve`,
+      method: "PUT",
+      pathname: `/api/v2/comments/${commentUuid}/state`,
       body: {
+        state: "resolved",
         actor: {
           kind: "session",
           id: "session-42",
@@ -22584,7 +22585,7 @@ test("resolving a document comment by bare id reports the document it lives on",
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push(pathname);
-    if (pathname === `/api/v1/comments/${commentUuid}/resolve`) {
+    if (pathname === `/api/v2/comments/${commentUuid}/state`) {
       return response({
         id: commentUuid,
         issue_key: null,
@@ -22636,7 +22637,7 @@ test("resolving a document comment by bare id reports the document it lives on",
     },
   });
   expect(requests).toEqual([
-    `/api/v1/comments/${commentUuid}/resolve`,
+    `/api/v2/comments/${commentUuid}/state`,
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
 });
@@ -22667,7 +22668,7 @@ test("resolving a comment through a project-document reference resolves a short 
         replies: [],
       });
     }
-    if (pathname === `/api/v1/comments/${commentUuid}/resolve`) {
+    if (pathname === `/api/v2/comments/${commentUuid}/state`) {
       return response({
         id: commentUuid,
         issue_key: null,
@@ -22707,7 +22708,7 @@ test("resolving a comment through a project-document reference resolves a short 
     document: "CORE/design-notes",
     comment: commentUuid,
   });
-  expect(requests).toContain(`/api/v1/comments/${commentUuid}/resolve`);
+  expect(requests).toContain(`/api/v2/comments/${commentUuid}/state`);
 });
 
 test("refuses to resolve a comment named by an ask reference", async () => {
@@ -22858,12 +22859,13 @@ test("edits a comment through its reference and claims nothing of the body it re
       body: "corrected text",
     },
     (pathname, method) => {
-      if (pathname !== `/api/v1/comments/${correctedComment}`) {
-        throw new Error(`unexpected request: ${pathname}`);
+      if (method === "GET" && pathname === `/api/v1/comments/${correctedComment}`) {
+        return { comment: commentRow({ body: "first text" }), replies: [] };
       }
-      return method === "GET"
-        ? { comment: commentRow({ body: "first text" }), replies: [] }
-        : commentRow({ edited_at: "2026-11-11T09:00:00Z" });
+      if (method === "PATCH" && pathname === `/api/v2/comments/${correctedComment}`) {
+        return commentRow({ edited_at: "2026-11-11T09:00:00Z" });
+      }
+      throw new Error(`unexpected request: ${method} ${pathname}`);
     }
   );
 
@@ -22875,7 +22877,7 @@ test("edits a comment through its reference and claims nothing of the body it re
     { method: "GET", pathname: `/api/v1/comments/${correctedComment}`, body: undefined },
     {
       method: "PATCH",
-      pathname: `/api/v1/comments/${correctedComment}`,
+      pathname: `/api/v2/comments/${correctedComment}`,
       body: {
         body: "corrected text",
         actor: {
@@ -22908,7 +22910,7 @@ test("deletes a comment by bare id and says no read of it gives its body again",
   expect(requests).toEqual([
     {
       method: "DELETE",
-      pathname: `/api/v1/comments/${correctedComment}`,
+      pathname: `/api/v2/comments/${correctedComment}`,
       body: {
         actor: {
           kind: "session",
@@ -23337,9 +23339,6 @@ test("an edit an older build takes does not say Dispatch keeps the body it repla
     "dispatch_edit_comment",
     { comment: `dispatch://DSP-42/comment/${correctedComment}`, body: "corrected text" },
     (pathname, method) => {
-      if (pathname !== `/api/v1/comments/${correctedComment}`) {
-        throw new Error(`unexpected request: ${pathname}`);
-      }
       const {
         deleted_at: _at,
         deleted_by: _by,
@@ -23347,9 +23346,11 @@ test("an edit an older build takes does not say Dispatch keeps the body it repla
       } = commentRow({
         edited_at: "2026-11-15T21:00:00Z",
       });
-      return method === "GET"
-        ? { comment: { ...older, body: "first text", edited_at: null }, replies: [] }
-        : older;
+      if (method === "GET" && pathname === `/api/v1/comments/${correctedComment}`) {
+        return { comment: { ...older, body: "first text", edited_at: null }, replies: [] };
+      }
+      if (method === "PATCH" && pathname === `/api/v2/comments/${correctedComment}`) return older;
+      throw new Error(`unexpected request: ${method} ${pathname}`);
     }
   );
 
@@ -23495,6 +23496,77 @@ const commentReadFixture =
     }
     return response({ code: "NOT_FOUND", error: `no route for ${method} ${pathname}` }, 404);
   };
+
+for (const [tool, args, method, part] of [
+  ["dispatch_resolve_comment", {}, "PUT", "/state"],
+  ["dispatch_reopen_comment", {}, "PUT", "/state"],
+  ["dispatch_accept_suggestion", {}, "PUT", "/state"],
+  ["dispatch_reject_suggestion", {}, "PUT", "/state"],
+  ["dispatch_edit_comment", { body: "corrected text" }, "PATCH", ""],
+  ["dispatch_delete_comment", {}, "DELETE", ""],
+] as const) {
+  test.each([
+    [
+      "a whole id no comment has",
+      "11111111-2222-4333-8444-555555555555",
+      "no comment has the id 11111111-2222-4333-8444-555555555555",
+      "NOT_FOUND: not found; this Dispatch holds no comment 11111111-2222-4333-8444-555555555555",
+    ],
+    [
+      "a prefix no comment's id starts with",
+      "11111111",
+      'no comment whose id starts with "11111111"',
+      'NOT_FOUND: no comment whose id starts with "11111111"; this Dispatch holds no comment 11111111',
+    ],
+  ] as const)(`${tool} given %s says so`, async (_what, comment, refusal, said) => {
+    const requests: string[] = [];
+    const error = await runWithFixture(tool, { comment, ...args }, async (url, init) => {
+      requests.push(`${init?.method ?? "GET"} ${new URL(String(url)).pathname}`);
+      return new Response(
+        JSON.stringify({ status: 404, code: "COMMENT_NOT_FOUND", error: refusal }),
+        { status: 404, headers: { "Content-Type": "application/problem+json" } }
+      );
+    });
+
+    expect(requests).toEqual([`${method} /api/v2/comments/${comment}${part}`]);
+    expect(messageFor(error)).toBe(said);
+  });
+}
+
+for (const [tool, state] of [
+  ["dispatch_resolve_comment", "resolved"],
+  ["dispatch_reopen_comment", "open"],
+  ["dispatch_accept_suggestion", "accepted"],
+  ["dispatch_reject_suggestion", "rejected"],
+] as const) {
+  test(`${tool} puts the state ${state}`, async () => {
+    const { requests } = await runCorrection(tool, { comment: correctedComment }, () => ({
+      ...commentRow(),
+      ...(state === "accepted" ? { lost: false } : {}),
+    }));
+
+    expect(requests).toEqual([
+      {
+        method: "PUT",
+        pathname: `/api/v2/comments/${correctedComment}/state`,
+        body: { state, actor: expect.objectContaining({ kind: "session", id: "session-42" }) },
+      },
+    ]);
+  });
+}
+
+test("accepting a suggestion this session accepted before says the document was not checked", async () => {
+  const { result } = await runCorrection(
+    "dispatch_accept_suggestion",
+    { comment: correctedComment },
+    () => ({ ...commentRow({ resolved: true }), lost: null })
+  );
+
+  expect(result.text).toBe(
+    `Accepted suggestion ${correctedComment} on DSP-42: its replacement is in the document, as a new version, and its thread is resolved. ` +
+      "Dispatch could not confirm that the live document still holds the accepted text, because the document is being reloaded or holds a tree too deep to read, or because you had already accepted this suggestion: read it again."
+  );
+});
 
 test("a no-route answer is not read as a comment the Dispatch does not hold", async () => {
   const error = await runWithFixture(

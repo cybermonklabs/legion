@@ -10,6 +10,7 @@ import {
 import type { Owner } from "../dispatch-owner";
 import { messageFor } from "../errors";
 import { optionalString } from "./context";
+import { normalizeUUID } from "./refs";
 import { withWriteRecipients } from "./results";
 
 export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
@@ -188,9 +189,15 @@ export function refuseMissingPost(
   error: unknown,
   post: { readonly kind: "comment" | "message"; readonly id: string }
 ): unknown {
-  return dispatchNotFound(error)
-    ? refusalWithCode(error, `this Dispatch holds no ${post.kind} ${post.id}`)
-    : error;
+  const missing = `this Dispatch holds no ${post.kind} ${post.id}`;
+  if (dispatchAnswered(error, 404) && error.code === "COMMENT_NOT_FOUND") {
+    const said = normalizeUUID(post.id) === undefined ? error.message : "not found";
+    return refusalWithCode(
+      new DispatchServiceError("NOT_FOUND", error.status, said, error, error.retryAfterMs),
+      missing
+    );
+  }
+  return dispatchNotFound(error) ? refusalWithCode(error, missing) : error;
 }
 
 export function writeMayHaveLanded(error: unknown): boolean {

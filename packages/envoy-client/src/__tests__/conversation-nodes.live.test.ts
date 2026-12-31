@@ -42,7 +42,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const issue = await createIssue(PROJECT, "Write the tree");
       const comment = await asPerson<{ id: string }>(
         "POST",
-        `/api/v1/issues/${issue.key}/comments`,
+        `/api/v2/issues/${issue.key}/comments`,
         { body: "Every saved row must survive a reload." }
       );
       const source = `dispatch://${issue.key}/comment/${comment.id}`;
@@ -120,7 +120,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const issue = await createIssue(PROJECT, "Write a requirement with its check");
       const comment = await asPerson<{ id: string }>(
         "POST",
-        `/api/v1/issues/${issue.key}/comments`,
+        `/api/v2/issues/${issue.key}/comments`,
         { body: "The rows keep the order they were saved in." }
       );
 
@@ -152,7 +152,7 @@ describe.skipIf(!dispatchStackEnabled)(
       const issue = await createIssue(PROJECT, "Name what informed a requirement");
       const said = async (body: string) =>
         `dispatch://${issue.key}/comment/${
-          (await asPerson<{ id: string }>("POST", `/api/v1/issues/${issue.key}/comments`, { body }))
+          (await asPerson<{ id: string }>("POST", `/api/v2/issues/${issue.key}/comments`, { body }))
             .id
         }`;
       const source = await said("The rows keep the order they were saved in.");

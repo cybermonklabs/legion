@@ -235,7 +235,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     const commentReply = `ACK-${randomUUID().slice(0, 8)}`;
     const comment = await live.asPerson<{ readonly id: string }>(
       "POST",
-      `/api/v1/issues/${issue.key}/comments`,
+      `/api/v2/issues/${issue.key}/comments`,
       { body: commentWords, delivery: "btw", mentions: [{ target: `session:${controller}` }] }
     );
     const commentTurn = await session.nextTurn("the person's comment side turn");
