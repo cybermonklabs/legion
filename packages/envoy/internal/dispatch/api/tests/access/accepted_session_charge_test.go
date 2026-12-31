@@ -87,14 +87,45 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		charged *apitest.ChargeLog
 		options testserver.TestServerOptions
 	}
-	newRig := func(t *testing.T, tracers ...pgx.QueryTracer) sharesRig {
+	newRigOn := func(t *testing.T, database *store.Store, tracers ...pgx.QueryTracer) sharesRig {
 		t.Helper()
 		logged := apitest.CaptureLog(t)
 		fake := clocktest.New(callerShareStartMinute)
 		registry := metrics.New()
 		shares, charged := apitest.NewObservedShares(registry, fake)
 		return sharesRig{logged: logged, charged: charged,
-			options: testserver.TestServerOptions{Store: tracedStore(t, tracers...), Clock: fake, Metrics: registry, Shares: shares}}
+			options: testserver.TestServerOptions{Store: tracedStore(t, database, tracers...), Clock: fake, Metrics: registry, Shares: shares}}
+	}
+	newRig := func(t *testing.T) sharesRig {
+		t.Helper()
+		return newRigOn(t, storetest.Open(t))
+	}
+	type chargeIssue struct{ Key, PrimaryArtifactID string }
+	newIssueRig := func(t *testing.T, tracers ...pgx.QueryTracer) (sharesRig, chargeIssue) {
+		t.Helper()
+		const project = "ACT"
+		issue := chargeIssue{Key: project + "-1"}
+		database := storetest.OpenFilled(t, storetest.Filled{
+			Key: "access/charge-issue",
+			Fill: func(_ context.Context, database *store.Store) error {
+				handler, _, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
+					Store: database, Clock: clocktest.New(callerShareStartMinute),
+				})
+				defer stop()
+				written := apitest.CreateInteractionIssue(t, handler, project, "An issue whose requests are charged", "A spec")
+				if written.Key != issue.Key || written.PrimaryArtifactID == "" {
+					return fmt.Errorf("seeded charge issue %+v, want %s with a primary artifact", written, issue.Key)
+				}
+				testserver.AwaitBackgroundWrites(t, served)
+				return nil
+			},
+		})
+		if err := database.Pool.QueryRow(t.Context(),
+			`select id::text from artifacts where issue_key = $1 and is_primary`, issue.Key,
+		).Scan(&issue.PrimaryArtifactID); err != nil {
+			t.Fatalf("read primary artifact of seeded charge issue %s: %v", issue.Key, err)
+		}
+		return newRigOn(t, database, tracers...), issue
 	}
 	jsonRequest := func(t *testing.T, method, target, token string, body any) *http.Request {
 		t.Helper()
@@ -146,9 +177,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	}
 
 	t.Run("both calls of a keyed write with its session parameter", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed review names its session", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		write := func() *http.Request {
 			req := jsonRequest(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/reviews?session="+named, token.Token,
@@ -162,9 +192,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("a used key sent with another body, between both calls of a keyed write", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A key sent again with another body", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		write := func(body map[string]any) *http.Request {
 			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token.Token, body)
@@ -179,9 +208,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("both calls of a refused keyed write whose session parameter names the session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed answer to a question it misread names its session", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 		answer := func() *http.Request {
@@ -196,9 +224,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("control: a capability check whose judged call names a session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A check judges a close that names a session", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 		check := func() *http.Request {
@@ -240,9 +267,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			return req
 		}
 		t.Run("both calls of a refused keyed "+route.name+" whose body names another session than its session parameter", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" names two sessions", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 			target := route.target(issue.Key, askID) + "?session=" + named
@@ -251,13 +277,12 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			measured.Send(t, pathWrite(t, target, token.Token, "a-refused-"+key), named)
 		})
 		t.Run("both calls of a keyed "+route.name+" whose body names another session than its path", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			var listener *apitest.FakeListener
 			if route.listener {
 				rig.options.EnvoyURL, listener = testserver.NewFakeListener(t, nil, nil)
 			}
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")
 			if listener != nil {
 				listener.Mu.Lock()
 				listener.Interests[pathSession] = []string{contracts.LegacyDispatchIssueSubject(issue.Key, ">")}
@@ -271,9 +296,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			measured.Send(t, pathWrite(t, target, token.Token, "an-accepted-"+key), bodySession)
 		})
 		t.Run("both calls of a refused keyed "+route.name+" by a token without the person scope whose body names another session than its path", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" its gate refuses", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 			target := route.target(issue.Key, askID)
@@ -284,9 +308,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	}
 
 	t.Run("both calls of a keyed follower write by the session its path names", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A session follows an ask itself", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 		follow := func() *http.Request {
@@ -302,9 +325,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run("both calls of a keyed "+version+" ask whose body names the session that asks", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A session asks", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 			ask := func(query, asking, key string) *http.Request {
 				req := jsonRequest(t, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/asks"+query, token.Token, map[string]any{
@@ -389,9 +411,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			return req
 		}
 		t.Run("both calls of a refused keyed "+route.name+" whose body names another session than its session parameter", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" names two sessions", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusForbidden)
@@ -402,9 +423,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			continue
 		}
 		t.Run("both calls of a keyed "+route.name+" by a token without the person scope whose body names another session than its session parameter", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" acts as its body's session", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK)
@@ -412,9 +432,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 			measured.Send(t, askWrite(t, askID, token.Token, bodySession), bodySession)
 		})
 		t.Run("both calls of a keyed "+route.name+" by the asking session its body names beside another session parameter", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+route.name+" by the session that asked", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 			askID := testserver.OpenAskAs(t, handler, issue.Key, bodySession, "Which option?")
 			measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusOK)
@@ -424,9 +443,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	}
 
 	t.Run("both calls of a refused keyed upload whose body names a session longer than the line keeps", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names an overlong session", "A spec")
 		overlong := strings.Repeat("s", 1<<20)
 		upload := func() *http.Request {
 			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
@@ -448,9 +466,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("both calls of a keyed role-holder write its daemon gate refuses, by the shared token naming a session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A role-holder write by a session that is not its daemon", "A spec")
 		write := func() *http.Request {
 			req := jsonRequest(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/role-holder-set", "agent-token",
 				map[string]any{"holders": []any{}, "actor": map[string]any{"kind": "session", "id": bodySession}})
@@ -470,9 +487,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		{"task plan", map[string]any{"id": "work", "role": "implementer"}},
 	} {
 		t.Run("both calls of a keyed "+plan.form+" its gate refuses, by a token without the person scope naming a session", func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A "+plan.form+" by a session that is not its daemon", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
 			write := func() *http.Request {
 				req := jsonRequest(t, http.MethodPut, "/api/v2/issues/"+issue.Key+"/plans/6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d12", token.Token, map[string]any{
@@ -489,9 +505,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	}
 
 	t.Run("both calls of a keyed controller write its gate refuses, by a token without the person scope naming a session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, _ := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		apitest.CreateInteractionIssue(t, handler, "ACT", "A project whose controller a session cannot name", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", "session-only", []string{model.ScopeIssueCreate})
 		write := func() *http.Request {
 			req := jsonRequest(t, http.MethodPut, "/api/v2/projects/ACT/controller", token.Token,
@@ -505,18 +520,16 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("both calls of a keyed v1 multipart upload whose form names the session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names its session in its form", "A spec")
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
 		measured.Send(t, multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts"), named)
 		measured.Send(t, multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts"), named)
 	})
 
 	t.Run("the replay of a keyed upload whose run committed and never stored its answer", func(t *testing.T) {
-		rig := newRig(t, settleNeverLands{})
+		rig, issue := newIssueRig(t, settleNeverLands{})
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose answer was never stored", "A spec")
 		target := "/api/v1/issues/" + issue.Key + "/artifacts"
 		measured := apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated)
 		measured.Send(t, multipartUpload(t, target), named)
@@ -531,9 +544,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("both calls of a keyed v2 upload whose body names the session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names its session in its body", "A spec")
 		upload := func() *http.Request {
 			req := jsonRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", "agent-token",
 				map[string]any{"name": "notes.md", "content": "# Notes\n", "actor": namedActor})
@@ -546,9 +558,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("both calls of a keyed unchanged v2 answer whose body actor names the session", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A named session answers again under a key", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 		answer := func(key string) *http.Request {
@@ -567,9 +578,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("control: a keyed v2 write whose body carries an actor its route does not declare", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed mark carries an undeclared actor", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		mark := func() *http.Request {
 			req := jsonRequest(t, http.MethodPatch, "/api/v2/me/marks", token.Token, map[string]any{
@@ -600,9 +610,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("control: a key stored with no session replays charged to its credential", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A key the release before stored", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		const key = "a-key-stored-with-no-session"
 		write := func() *http.Request {
@@ -630,9 +639,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		{"an unchanged v2 decline with a body actor", map[string]any{"state": "declined", "reason": "Not now."}},
 	} {
 		t.Run(unchanged.name, func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A named session answers twice", "A spec")
 			token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 			askID := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 			state := func() *http.Request {
@@ -673,9 +681,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("control: a body actor naming another session than a broker token proved", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		broker := testserver.NewBrokerTokenRigOn(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, broker.Handler, "ACT", "A body names a session the credential did not prove", "A spec")
 		caller := testserver.NewBrokerCaller(t)
 		const token = "a-dev-box-token-whose-body-names-another-session"
 		broker.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -736,9 +743,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		},
 	} {
 		t.Run("a personal token repeats what a broker token's session sent: "+repeated.name, func(t *testing.T) {
-			rig := newRig(t)
+			rig, issue := newIssueRig(t)
 			broker := testserver.NewBrokerTokenRigOn(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, broker.Handler, "ACT", "Two credentials of one person send one keyed write", "A spec")
 			caller := testserver.NewBrokerCaller(t)
 			const token = "a-dev-box-token-whose-keyed-write-is-repeated"
 			broker.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -760,9 +766,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	}
 
 	t.Run("a personal token repeats a step of the command that a broker token's session ran, and sends two that are refused", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		broker := testserver.NewBrokerTokenRigOn(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, broker.Handler, "ACT", "Two credentials of one person run one command", "A spec")
 		caller := testserver.NewBrokerCaller(t)
 		const token = "a-dev-box-token-whose-command-is-repeated"
 		broker.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -786,9 +791,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("a repeat answered KEY_IN_FLIGHT after its run committed, and KEY_COMMITTED once the lease lapsed", func(t *testing.T) {
-		rig := newRig(t, settleNeverLands{})
+		rig, issue := newIssueRig(t, settleNeverLands{})
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed review whose answer was never stored", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		const key = "a-keyed-review-whose-answer-was-lost"
 		write := func() *http.Request {
@@ -822,9 +826,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		{"control: names no session", map[string]any{"body": "The harbor opens at noon."}, false},
 	} {
 		t.Run("a personal token repeats a broker token's write that committed and is still in flight: "+unsettled.name, func(t *testing.T) {
-			rig := newRig(t, settleNeverLands{})
+			rig, issue := newIssueRig(t, settleNeverLands{})
 			broker := testserver.NewBrokerTokenRigOn(t, rig.options)
-			issue := apitest.CreateInteractionIssue(t, broker.Handler, "ACT", "A run that has not stored its answer", "A spec")
 			caller := testserver.NewBrokerCaller(t)
 			const token = "a-dev-box-token-whose-run-stores-no-answer"
 			broker.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
@@ -846,9 +849,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 
 	t.Run("control: a repeat answered KEY_IN_FLIGHT before its run committed", func(t *testing.T) {
 		held := &heldQuery{sql: "update request_keys set committed_at", reached: make(chan struct{}), release: make(chan struct{})}
-		rig := newRig(t, held)
+		rig, issue := newIssueRig(t, held)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A run that has not committed", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		write := func() *http.Request {
 			req := jsonRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", token.Token,
@@ -874,9 +876,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("a repeat of a message whose recovery point this build cannot read, answered RECOVERY_UNREADABLE", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A message of a later build", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		const key = "a-keyed-message-of-a-later-build"
 		write := func() *http.Request {
@@ -900,9 +901,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("a repeat of a resolve whose person may no longer read the ask, and a first resolve there", func(t *testing.T) {
-		rig := newRig(t)
+		rig, issue := newIssueRig(t)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A project that turns private between two calls", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		resolved := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which option?")
 		open := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which color?")
@@ -922,9 +922,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 
 	t.Run("a replay that cannot read whether a delete ended its answer", func(t *testing.T) {
 		ended := &failedQuery{sql: api.AnswerEndedQueryForTest}
-		rig := newRig(t, ended)
+		rig, issue := newIssueRig(t, ended)
 		handler, _, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload whose replay fails", "A spec")
 		upload := func() *http.Request { return multipartUpload(t, "/api/v1/issues/"+issue.Key+"/artifacts") }
 		apitest.MeasureCharges(handler, rig.logged, rig.charged, "session", http.StatusCreated).Send(t, upload(), named)
 		ended.armed.Store(true)
@@ -936,10 +935,9 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 		claimAgain := &failedQuery{sql: "insert into request_keys (login"}
 		readAgain := &failedQuery{sql: "select request_digest, method, path, attempt"}
 		lost := &lostTakeOver{}
-		rig := newRig(t, settleNeverLands{}, takeOver, claimAgain, readAgain, lost)
+		rig, issue := newIssueRig(t, settleNeverLands{}, takeOver, claimAgain, readAgain, lost)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		lost.pool = stored.Pool
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A status change that stopped", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		var run string
 		if err := stored.Pool.QueryRow(context.Background(), `
@@ -1017,9 +1015,8 @@ func TestASessionTheServerAcceptsIsChargedOnEveryPathThatAcceptsIt(t *testing.T)
 	})
 
 	t.Run("a take-over of a key that holds a session, whose own run is refused for naming none", func(t *testing.T) {
-		rig := newRig(t, settleNeverLands{})
+		rig, issue := newIssueRig(t, settleNeverLands{})
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
-		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A status change that a session began", "A spec")
 		token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil)
 		const key = "a-keyed-status-change-taken-over"
 		change := func() *http.Request {
@@ -1130,9 +1127,9 @@ func TestARunReportRepeatedPastItsKeyIsChargedToTheSessionItsTokenProves(t *test
 	}
 }
 
-func tracedStore(t *testing.T, tracers ...pgx.QueryTracer) *store.Store {
+func tracedStore(t *testing.T, database *store.Store, tracers ...pgx.QueryTracer) *store.Store {
 	t.Helper()
-	return storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+	return storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.ConnConfig.Tracer = multitracer.New(append([]pgx.QueryTracer{config.ConnConfig.Tracer, apitest.DatabaseTimeFloor{}}, tracers...)...)
 	})
 }
