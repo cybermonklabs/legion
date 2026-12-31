@@ -750,6 +750,7 @@ go_test(
         "room_head_test.go",
         "room_keeps_marks_test.go",
         "room_limit_heap_test.go",
+        "room_limit_hooks_test.go",
         "room_limit_release_hooks_test.go",
         "room_limit_release_test.go",
         "room_limit_test.go",
