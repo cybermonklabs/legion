@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A task the task workflow import captured stays on the claim that ran it when a later project release reopens it.
+    The import records each captured launch with its claim's token as the agent, and the task roster read that token
+    as an agent name, so it started the reopened task on a new task claim: the root architect, or any captured worker,
+    lost its task, and the release's forecast said no start of the architect comes. A task that attests work the import
+    captured from the architect also ran on the architect; it now runs on another worker.
+time: 2026-12-31T04:34:36Z
+custom:
+    Issue: INFRA-10280
