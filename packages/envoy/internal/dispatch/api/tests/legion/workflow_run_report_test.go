@@ -25,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -406,7 +408,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	apitest.WantStatus(t, "give the ordinary sweep a successful report key to expire", writeReport(path, report, ordinaryKey), http.StatusOK)
 	expireReportKey(ordinaryKey)
 	expireReportKey(blockedKey)
-	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatalf("sweep expired request keys: %v", err)
 	}
 	for _, swept := range []string{key, ordinaryKey, refusedKey, blockedKey} {
@@ -425,7 +427,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		select key_owner, request_key, request_digest, 'PUT', $2
 		from workflow_run_report_refusals where request_key = $1
 	`, refusedKey, path)
-	if !api.IsReportRefusalKeyForTest(err) {
+	if !issues.IsReportRefusalKeyForTest(err) {
 		t.Fatalf("the report-only trigger did not refuse a new ordinary claim for the kept key on %s: %v", path, err)
 	}
 	_, err = rig.Database.Pool.Exec(t.Context(), `
@@ -433,7 +435,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		select key_owner, request_key, request_digest, 'PUT', $2
 		from workflow_run_report_acceptances where request_key = $1
 	`, ordinaryKey, path)
-	if !api.IsReportAcceptanceKeyForTest(err) {
+	if !issues.IsReportAcceptanceKeyForTest(err) {
 		t.Fatalf("the report-only trigger allowed a new ordinary claim for the accepted key on %s: %v", path, err)
 	}
 	commentPath := "/api/v1/issues/" + issue + "/comments"
@@ -442,7 +444,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		release := make(chan struct{})
 		defer close(release)
 		api.ServerSlowWritesForTest(rig.Served).Store(http.MethodPost+" "+commentPath,
-			api.NewSlowWriteArmForTest(api.SlowWriteArmFieldsForTest{Delay: contracts.IdempotencyRunLimit, Released: release}))
+			platform.NewSlowWriteArmForTest(platform.SlowWriteArmFieldsForTest{Delay: contracts.IdempotencyRunLimit, Released: release}))
 		commentRequest := func() *http.Request {
 			r := worker.Presenting(t, http.MethodPost, commentPath, "reporting-worker", commentBody)
 			r.Header.Set(contracts.IdempotencyKeyHeader, refusedKey)
@@ -498,7 +500,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 		releaseComment := sync.OnceFunc(func() { close(release) })
 		defer releaseComment()
 		api.ServerSlowWritesForTest(rig.Served).Store(http.MethodPost+" "+commentPath,
-			api.NewSlowWriteArmForTest(api.SlowWriteArmFieldsForTest{Delay: contracts.IdempotencyRunLimit, Released: release}))
+			platform.NewSlowWriteArmForTest(platform.SlowWriteArmFieldsForTest{Delay: contracts.IdempotencyRunLimit, Released: release}))
 		comment := commentRequest()
 		go func() { commentAnswer <- rig.Serve(comment) }()
 		t.Run("while the comment holds the key", func(t *testing.T) {
@@ -550,7 +552,7 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 			t.Fatalf("ordinary comment replay = %+v, replayed %t, want the saved comment %+v", gotComment, apitest.Replayed(commentReplay), savedComment)
 		}
 		expireReportKey(ordinaryKey)
-		if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+		if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 			t.Fatalf("sweep the comment's expired key: %v", err)
 		}
 		if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, ordinaryKey); got != 0 {
@@ -768,7 +770,7 @@ func TestDurableReportKeysKeepEachOwnerAnswerAndRequireLiveAuthority(t *testing.
 	if err != nil || tag.RowsAffected() != 2 {
 		t.Fatalf("expire both owners' ordinary keys: %v (%d rows)", err, tag.RowsAffected())
 	}
-	if err := api.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
+	if err := platform.SweepRequestKeysForTest(t.Context(), rig.Database.Pool); err != nil {
 		t.Fatalf("sweep both owners' ordinary keys: %v", err)
 	}
 	if got := apitest.CountRows(t, rig.Database, `select count(*) from request_keys where idempotency_key = $1`, key); got != 0 {

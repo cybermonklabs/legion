@@ -116,6 +116,26 @@ bun_script_test(
 )
 
 bun_script_test(
+    name = "typecheck_readers",
+    size = "small",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
+        "-p",
+        "tsconfig.readers.json",
+    ],
+    data = [
+        "tsconfig.readers.json",
+        ":srcs",
+    ],
+    overlay = API_GENERATED,
+    tools = ["node"],
+)
+
+bun_script_test(
     name = "build",
     size = "small",
     command = [
@@ -272,6 +292,7 @@ filegroup(
         "fixtures/envoy-native/role-mail-runs.json",
         "fixtures/envoy-native/role-push.json",
         "fixtures/envoy-native/role-service.json",
+        "fixtures/envoy-native/source-session.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
         "fixtures/launcher/lines.json",
@@ -582,7 +603,10 @@ exports_files(
 )
 
 exports_files(
-    ["fixtures/envoy-native/delivery-mode.json"],
+    [
+        "fixtures/envoy-native/delivery-mode.json",
+        "fixtures/envoy-native/source-session.json",
+    ],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
