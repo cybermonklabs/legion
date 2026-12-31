@@ -138,6 +138,10 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
+		if boot && recorded != nil && nothingStarts(*recorded, fact) {
+			w.log.Warn("Dispatch shows this root at todo, and it stands with no stop and no run: nothing starts it until a person parks it and sets it to todo again",
+				"issue", fact.Key, "seq", fact.Seq)
+		}
 		if recorded != nil && !fact.TaskBound {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
@@ -417,6 +421,10 @@ func (w *workflowRuntime) recoverListedTaskChildTodo(ctx context.Context, fact i
 
 func awaitsTodo(recorded record.Issue, listed intake.DispatchIssue) bool {
 	return recorded.StoppedBy != "" || listed.TaskBound && recorded.VerifiedClosedRoot()
+}
+
+func nothingStarts(recorded record.Issue, listed intake.DispatchIssue) bool {
+	return recorded.Readmittable() && recorded.StoppedBy == "" && dispatch.Parked(recorded.Status) && recorded.DispatchStatus == "todo" && !recorded.Behind(listed.Seq)
 }
 
 func (w *workflowRuntime) listingHoldsTodo(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) ([]intake.IssueHint, error) {

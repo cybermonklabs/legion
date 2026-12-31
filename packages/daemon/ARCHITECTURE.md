@@ -297,13 +297,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It also makes the daemon tell the root and the architect of that parent's live tree once that the root stays its own tree.
   It moves nothing else of the record: a close, a stop or a `todo` in Dispatch's log that the daemon has not taken is still read and taken later, as for a root with no parent (`TaskRootNeedsHistory` in `internal/record/record.go`).
   A stop is taken also when the log before it shows a history that the daemon cannot settle; only a failed read of that log makes it wait for the next read.
-  The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, and a verified close from before the binding ends only on a person's own `todo` (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
+  The daemon reads no such history for a root that a parent task binds: it takes a stop or a `todo` at that event alone, which a listing hands to the issue worker where the event was lost, and a verified close from before the binding ends only on a person's own `todo` (`NeedsTaskRootReopen` in `internal/workflow/task_root_reopen.go`).
 
 - A listing that shows the `legion` label gone stops the issue and releases every issue beneath it, as the delivered removal does, though a listing names nobody: Dispatch lets only a person or the project's controller remove that label.
   Where the same listing shows the issue parked or closed too, the daemon takes the removal first and then the status, so the issues beneath are released (`labelRemoved` in `internal/workflow/engine_dispatch.go`).
   A root that lost its label is stopped also where the listing shows it at `todo`, with a parent link or without one.
+  A root that waits for its first slot is stopped where it stands and keeps its place in the line, while the stop ends every run beneath it.
 
 - A stop that the daemon takes from a listing or another read applies only while the record is behind that read: the events that moved the record past it carry whatever stop still holds.
+
+- A `todo` that clears the stop of a root brings the root back in the same transaction, also where the record has already read past that `todo`; admission then takes the title, the parent and the rank from the record (`applyObservation` in `internal/admit/admit.go`).
+  Two steps would leave a root with no stop and no run, which no later read can tell from a finished one.
+  A listing that shows a stopped root at `todo` compares from the last stop that the record applied and not from how far the record has read, so a `todo` whose event never arrives still counts, and a stop after it wins.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.

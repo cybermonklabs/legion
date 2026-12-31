@@ -1,12 +1,51 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
+
+func TestAStartNamesARootThatNothingStarts(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		steps   []rootStep
+		strands bool
+		lines   int
+	}{
+		{"left with no stop and no run", []rootStep{parkRoot}, true, 1},
+		{"stopped, with a todo still to take", []rootStep{parkRoot}, false, 0},
+		{"running", nil, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var logged bytes.Buffer
+			h := newHistoryRig(t, renameOfAFreeRoot)
+			h.w.log = slog.New(slog.NewTextHandler(&logged, nil))
+			for _, step := range tc.steps {
+				h.deliver(h.store(step))
+			}
+			todo := h.store(todoRoot)
+			if tc.strands {
+				h.exec(`update issues set stopped_by = '', stop_seq = 0, dispatch_status = 'todo', last_dispatch_seq = $2 where key = $1`, xpRoot, todo.Revision)
+			}
+			h.restart()
+			h.list(false)
+			if got := strings.Count(logged.String(), "it stands with no stop and no run"); got != tc.lines {
+				t.Errorf("a start and a later listing name the root %d times, want %d: %+v", got, tc.lines, h.end())
+			}
+			if stands := h.end(); tc.strands && (stands.Ends != "stopped" || stands.Generation != 1) {
+				t.Errorf("the root the line names ends at %+v, want it left as it stands", stands)
+			}
+		})
+	}
+}
 
 type overtakenBoard struct {
 	*historyBoard

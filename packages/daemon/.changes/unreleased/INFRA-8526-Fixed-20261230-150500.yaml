@@ -10,6 +10,9 @@ body: |-
   A parent whose last open child a person unlinks goes back to its step. Before, each admission pass failed on it, or the parent kept waiting where that child was in progress.
   When a listing is the first to show that the `legion` label is gone, the run of the root and the runs beneath it end, whatever status the listing shows. Before, the root's agents kept running.
   The architect of a root that a parent task binds does not start after a `todo`, also where the root never closed on its checks. Before, it started.
+  A person's `todo` of a stopped root always starts it again: also when the daemon had already read past it, and when its event never arrives. Before, the root could stay still while Dispatch showed `todo`.
+  At its start the daemon logs each root that an older version left in that state, with what a person does to start it.
+  A root that waits for its first slot keeps its place when its `legion` label is removed, and the runs beneath it end. Before, it left the workflow.
 time: 2026-12-30T15:05:00Z
 custom:
   Issue: INFRA-8526
