@@ -104,12 +104,12 @@ func (p taskLifecyclePayload) changesPriority() bool {
 	})
 }
 
-// ListedTaskStatusReplay returns the stored events to replay when a listing spans multiple
-// status moves or a label removal before a status move.
-func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, through int64) ([]IssueHint, error) {
+// ListedTaskStatusReplay returns a history with multiple status moves, or a move after label
+// removal, when the worker can take a stop or a todo in it. Otherwise the listing decides the todo.
+func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, through int64, child bool) ([]IssueHint, error) {
 	var hints []IssueHint
 	var moves int
-	var removedLabel, movedAfterRemoval bool
+	var removedLabel, movedAfterRemoval, workerDecides bool
 	for _, raw := range events {
 		var event dispatchEvent
 		if err := json.Unmarshal(raw, &event); err != nil {
@@ -123,6 +123,7 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		}
 		switch event.Type {
 		case StopReachedEventType:
+			workerDecides = true
 			hints = append(hints, IssueHint{Issue: event.IssueKey, Event: event.ID, Revision: event.Seq, Kind: event.Type})
 		case "issue.updated", "issue.closed":
 			payload, err := taskLifecyclePayloadOf(event)
@@ -140,6 +141,15 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 			if moved || removesLabel || hint.ParentChanged {
 				hints = append(hints, hint)
 			}
+			if hint.Lifecycle && !workerDecides {
+				change, fact, err := decodeTaskIssueLifecycle(event)
+				if err != nil {
+					return nil, err
+				}
+				// A daemon-authored todo can resume a stop only after the worker has a stop
+				// to clear and the stored write identifies a person. A stop already selects replay.
+				workerDecides = change.Parked || change.RemovedLabel || change.Resumed || fact.ChildSessionTodo(child)
+			}
 		}
 	}
 	if moves < 2 && !movedAfterRemoval {
@@ -151,7 +161,16 @@ func ListedTaskStatusReplay(events []json.RawMessage, issue string, after, throu
 		}
 		after = hint.Revision
 	}
+	if !workerDecides {
+		return nil, nil
+	}
 	return hints, nil
+}
+
+// ChildSessionTodo reports a child's own move to todo by a session other than the daemon.
+// A binding in the current workflow or a parent in the event identifies the child.
+func (i DispatchIssue) ChildSessionTodo(bound bool) bool {
+	return (bound || i.Parent != "") && i.ActorSession != "" && i.StatusChanged && i.Status == "todo"
 }
 
 func taskStatusIssueHint(event dispatchEvent, payload taskLifecyclePayload) IssueHint {

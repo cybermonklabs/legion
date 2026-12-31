@@ -1239,7 +1239,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
-	sessionTodo := (snapshot.Parent != nil || fact.Parent != "") && snapshot.Status == "todo" && fact.ActorSession != "" && fact.StatusChanged && fact.Status == "todo"
+	sessionTodo := snapshot.Status == "todo" && fact.ChildSessionTodo(snapshot.Parent != nil)
 	if sessionTodo && snapshot.Parent == nil && snapshot.Revision > fact.Seq {
 		// No task binds the child, so only the todo's own event names its parent. A later change of its
 		// parent, its status or its legion label, or its close, supersedes the todo; that event applies.
@@ -2101,19 +2101,28 @@ func (q *taskIssueQueue) offerListedStatusReplay(ctx context.Context, replay lis
 }
 
 func (q *taskIssueQueue) applyListedStatusReplay(ctx context.Context, replay *listedReplay) error {
+	issue := replay.listed.Issue
+	behind := false
 	for len(replay.events) > 0 {
 		hint := replay.events[0]
 		if err := q.reconcileWithStopLimit(ctx, hint, hint.Revision); err != nil {
 			return fmt.Errorf("replay status event %d at revision %d: %w", hint.Event, hint.Revision, err)
 		}
+		if len(replay.events) == 1 {
+			// Keep the last event queued if the cursor read fails. Reapplying that event is safe.
+			current, err := q.work.recordOf(ctx, issue)
+			if err != nil {
+				return fmt.Errorf("read %s after replaying its listed status history: %w", issue, err)
+			}
+			behind = current != nil && current.Behind(replay.listed.Revision)
+		}
 		replay.events = replay.events[1:]
 	}
-	issue := replay.listed.Issue
 	q.mu.Lock()
 	relist := q.statusReplayRelists[issue]
 	delete(q.statusReplayRelists, issue)
 	q.mu.Unlock()
-	if relist {
+	if relist || behind {
 		q.work.wakeIssueReconcile(issue)
 	}
 	return nil
