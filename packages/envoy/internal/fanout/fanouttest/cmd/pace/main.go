@@ -420,7 +420,7 @@ func runReplica(ctx context.Context, plan, out, limitsOut string, stderr io.Writ
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return fail(err)
 	}
-	const cgroup, status, meminfo = "/sys/fs/cgroup", "/proc/self/status", "/proc/meminfo"
+	const cgroup, status, meminfo = fanouttest.Cgroup, "/proc/self/status", "/proc/meminfo"
 	limits := pace.Limits{Cores: map[string]string{}, Procs: map[string]fanouttest.Procs{"replica": {GOMAXPROCS: runtime.GOMAXPROCS(0), Visible: runtime.NumCPU()}}}
 	before, err := pace.ReadCgroup(cgroup)
 	if err != nil {
@@ -450,7 +450,7 @@ func runReplica(ctx context.Context, plan, out, limitsOut string, stderr io.Writ
 	if lacking := pace.JudgeLimits(limits, []string{"replica"}); len(lacking) > 0 {
 		return fail(fmt.Errorf("not started without its bound: %s", strings.Join(lacking, "; ")))
 	}
-	stopWatch, err := fanouttest.WatchMachine(ctx)
+	stopWatch, err := fanouttest.WatchMachine(ctx, cgroup)
 	if err != nil {
 		return fail(err)
 	}

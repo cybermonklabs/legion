@@ -75,6 +75,7 @@ type position struct {
 	seq    uint64
 	at     int64
 	unread uint64
+	looked bool
 	read   entries
 }
 
@@ -322,7 +323,20 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		if covered, ok := pos.read.covering(req); ok {
 			return covered, pos
 		}
-		if slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) }) {
+		later := slices.ContainsFunc(pos.read, func(e Result) bool { return e.laterStay(req) })
+		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 && (later || !pos.looked) {
+			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread, later) })
+			if err != nil {
+				r.Err = err
+				return r, pos
+			}
+			pos.unread, pos.looked, pos.read = 0, true, append(pos.read, read...)
+			if len(read) > 0 {
+				pos.unread = read[len(read)-1].Before
+			}
+			continue
+		}
+		if later {
 			r.Err = errors.Join(w.owned(req.copy.Session), errLaterStay)
 			return r, pos
 		}
@@ -330,15 +344,6 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 			if r.Answer.Outcome, r.Err = w.again(&wait, req.copy.Session, failed); r.Err != nil {
 				return r, pos
 			}
-		}
-		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 {
-			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread) })
-			if err != nil {
-				r.Err = err
-				return r, pos
-			}
-			pos.unread, pos.read, failed = 0, append(pos.read, read...), nil
-			continue
 		}
 		r.Before = pos.seq
 		r.Header = native.CopyHeader{MailboxID: w.cfg.MailboxID, MailboxBefore: pos.seq, LogID: req.message.LogID, LogSeq: req.message.Seq, ListSeq: req.copy.ListSeq, MessageID: req.copy.MessageID, Kind: req.copy.Kind, LogTime: req.message.StoredAt, Change: req.copy.Change}
@@ -361,6 +366,11 @@ func (w *Writer) write(req request, pos position) (Result, position) {
 		if err == nil {
 			r.Answer = Answer{Outcome: Stored, Seq: ack.Sequence}
 			pos.seq, pos.at = ack.Sequence, r.At
+			if r.isRemoval() {
+				own := r
+				own.Copy = route.Copy{}
+				pos.read = append(pos.read, own)
+			}
 			return r, pos
 		}
 		if unanswered.Is(err) {
@@ -479,7 +489,7 @@ func (w *Writer) settle(session string, known uint64, failed error) (entries, er
 	})
 }
 
-func (w *Writer) standing(req request, from uint64) (entries, error) {
+func (w *Writer) standing(req request, from uint64, toTheEnd bool) (entries, error) {
 	newest, err := w.stored(from)
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return nil, nil
@@ -489,7 +499,7 @@ func (w *Writer) standing(req request, from uint64) (entries, error) {
 	}
 	read, err := w.down(req.copy.Session, newest, func(e *Result) (bool, error) {
 		word := e.isRemoval() && (e.Header.LogID != req.message.LogID || e.number() >= req.message.Seq)
-		return e.Before != 0 && !e.proves(req) && (e.isGap() || word || e.laterStay(req)), nil
+		return e.Before != 0 && !e.proves(req) && (toTheEnd || e.isGap() || word), nil
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		err = nil

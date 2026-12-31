@@ -40,16 +40,18 @@ The copy is then not written, and its result names the nearest entry that proves
 
 A stay is one `Change` under one complete log identity.
 What the writer read stays with the session, so it also proves copies that are queued later, whether the server refused a write or no answer came.
-A write that the server accepted adds nothing to it.
+Of the writes that the server accepted, only a `project_removed` word is kept with it: a later stay can owe the same word again.
 `Known` drops all of it: a row can name a number below the entries that were read, and then says nothing of the ones between.
 The next write behind them is refused, and reads them again.
 
 A new owner knows the mailbox's newest number from its row, and nothing about the words below it.
-Before its first `project_removed` word the writer therefore reads down from that number, past gaps, later stays and the words of another log, to the first entry that decides.
+Before its first `project_removed` word the writer therefore reads down from that number, past gaps and the words of another log, to the first entry that decides.
 No other kind of copy starts this read, and a session does it once for each `Known`.
+A word that stands only in an earlier stay, below that entry, is written once more for the present stay, under the same `message_id`.
 
 A copy whose session already holds an entry of a later stay is not written: another process has moved the session on.
 The writer asks `Owned` once and ends the copy with `Unknown`, with `Owned`'s error too where it gives one.
+For a `project_removed` word it first reads on down to the mailbox's oldest entry: whoever wrote the later stay had settled the word, perhaps by the one of an earlier stay.
 
 Each settled request receives one callback.
 The `Answer`, `Before`, `At` and `Header` of a proved copy name the entry that stands, possibly later than the queued input in `Copy`.
@@ -88,6 +90,7 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |---|---|
 |`refusal-drops-first-only`: forgets what a refusal showed before the next waiting copy|`TestRefusalDiscardsBothWaitingCopiesWithoutPublishingAgain`|
 |`refusal-floor-not-kept`: forgets it when the queue empties|`TestRefusalFloorCoversCopiesQueuedLater`|
+|`held-before-the-end-is-read`: does not read on below the entry that decided|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`nothing-kept-without-an-answer`: forgets it where no answer came|`TestWhatStandsIsKeptWithoutAnAnswerToo`|
 |`known-keeps-what-was-read`: `Known` keeps the entries above its number, without the ones below them|`TestTwoOwnersStoreEachOwedWordOnceInOrder`|
 |`floor-from-earlier-stay`: a higher number of another stay proves a copy|`TestRefusalFloorDoesNotCoverAnEarlierStay`|
@@ -98,5 +101,6 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`removal-floor-by-number`: an entry with the word's own number proves it|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`known-words-not-read`: the words below the known number are not read|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`words-behind-a-gap-not-read`: that read ends at a gap|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
+|`own-word-not-kept`: forgets a word that it wrote itself|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
