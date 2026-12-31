@@ -138,17 +138,13 @@ export function brokerRedialWaitMs(wait: number, random: () => number): number {
   return Math.round(lowestMs + random() * (highestMs - lowestMs));
 }
 
-function nextBrokerRedialWait(waits: number, listHeld: boolean): number {
-  return listHeld ? 1 : waits + 1;
-}
-
 export type RedialCredential = Pick<
   BrokerNatsCredential,
-  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "listDiffers" | "file"
+  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "file"
 >;
 
 export function brokerRedialDelays(
-  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions" | "listDiffers">,
+  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions">,
   random: () => number = Math.random,
   now: () => number = Date.now,
   pollMs: number = BROKER_REDIAL_POLL_MS
@@ -179,10 +175,6 @@ export function brokerRedialDelays(
     const trade = credential.file ? undefined : credential;
     const unpresented = trade?.needsReconnect() ? trade.tokenGeneration() : undefined;
     const session = trade?.tokenSession();
-    if (credential.listDiffers() !== undefined && dueAt - dialedAt > BROKER_REDIAL_FIRST_MS) {
-      waits = 1;
-      dueAt = dialedAt + brokerRedialWaitMs(waits, random);
-    }
     if (at < dueAt - DUE_SLACK_MS) {
       if (trade === undefined) return dueAt - dialedAt;
       const renewal = session === dialedSession;
@@ -198,7 +190,7 @@ export function brokerRedialDelays(
     if (unpresented !== undefined) rushed = unpresented;
     dialedSession = session;
     rushedInWait = false;
-    waits = nextBrokerRedialWait(waits, credential.listDiffers() !== undefined);
+    waits += 1;
     dialedAt = at;
     dueAt = at + brokerRedialWaitMs(waits, random);
     return 0;
@@ -374,7 +366,7 @@ function brokerDialRefusals(
         },
         ended: () => {
           if (!refused) return undefined;
-          refusedRounds = nextBrokerRedialWait(refusedRounds, listHeld !== undefined);
+          refusedRounds += 1;
           const waitMs = brokerRedialWaitMs(refusedRounds, random);
           const due = asksAgain && !broker.file ? broker.renewsAt?.() : undefined;
           const dueMs = due === undefined ? 0 : due.getTime() - Date.now();

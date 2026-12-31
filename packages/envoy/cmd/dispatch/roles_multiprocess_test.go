@@ -25,7 +25,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -36,7 +35,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/consumernames"
@@ -47,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -1192,7 +1191,7 @@ var workerTakeovers = []workerTakeover{
 	{name: legionfacts.Lease, wake: events.EventsChannel,
 		doneSQL: `select position >= (select id from events where issue_key = 'TAKE-1' and payload->>'title' = '` + takeoverOutboxTitle + `') from issue_facts_cursor where name = 'events'`},
 	{name: "suggestion-outcomes", doneSQL: `select not exists (select from request_keys where idempotency_key = 'takeover-expired') and not exists (select from dpop_proofs where jti = 'takeover-expired')`},
-	{name: api.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
+	{name: conversations.DeliveryResumeLease, doneSQL: `select exists (select from comment_deliveries d join comments c on c.id = d.comment_id where c.body = 'Owed at takeover' and d.state = 'failed')`},
 	{name: "server-processes", doneSQL: `select not exists (select from server_processes where commit = 'takeover-stale')`},
 	{name: "search-items-worker", otherTest: "TestTheSearchQueueDrainsWithinItsBoundAfterTheProcessHoldingItsBatchStops"},
 	{name: "search-index-compaction", otherTest: "TestAStepFrozenBeforeItsCommitLosesItsSessionAndTheLease"},
@@ -2111,7 +2110,6 @@ var workerAloneWork = []workerAloneRow{
 	{job: jobRefsFormsReconciliation, seed: (*workerAloneRig).seedRefsForms, check: (*workerAloneRig).checkRefsForms},
 	{job: jobKeptCounts, seed: (*workerAloneRig).seedKeptCount, check: (*workerAloneRig).checkKeptCount},
 	{job: jobTableSizes, check: (*workerAloneRig).checkTableSizes},
-	{job: jobAccessLosses, seed: (*workerAloneRig).seedAccessLoss, check: (*workerAloneRig).checkAccessLoss},
 	{job: jobIssueAskRepair, wait: 2 * time.Second, after: (*workerAloneRig).seedAsk, check: workerAloneSQL(`select exists (
 		select from asks where issue_key = 'ACME-3' and state = 'resolved' and resolution->>'kind' = 'withdrawn')`)},
 	{job: jobGitHubReadsCopy, seed: (*workerAloneRig).seedGitHubReads, check: (*workerAloneRig).checkGitHubReads},
@@ -2226,7 +2224,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	r := workerAloneRig{
 		t: t, ctx: ctx, db: db, listener: listener, conn: conn, js: js, ci: ciStateBucket(t, natsURL),
 		natsServer: natsServer, webhook: webhook, pulls: pulls, push: webpushtest.New(t),
-		told: new(atomic.Pointer[cipherwire.AccessLosses]),
 	}
 	r.seedIssues()
 	for _, row := range workerAloneWork {
@@ -2237,7 +2234,6 @@ func TestAWorkerAloneDoesTheWorkOfEachLoop(t *testing.T) {
 	maps.Copy(env, devEmbedderOptions.Env)
 	maps.Copy(env, listener.quickSweepEnv())
 	maps.Copy(env, pushSenderEnv(t, r.push))
-	maps.Copy(env, r.serveAccessLosses())
 	for _, name := range []string{
 		"DISPATCH_TEST_LEASE_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL",
 		"DISPATCH_TEST_SUGGESTION_OUTCOME_PERIOD", "DISPATCH_TEST_DECISIONS_STEP_INTERVAL",
@@ -2330,7 +2326,6 @@ type workerAloneRig struct {
 	pulls      *mergedPullRequestFake
 	push       *webpushtest.Service
 	pushDevice webpushtest.Subscription
-	told       *atomic.Pointer[cipherwire.AccessLosses]
 
 	settlement, compaction, excerpt, editNotice, blockIndex, refsForms string
 	compactionHead                                                     int64
@@ -2454,36 +2449,6 @@ func (r *workerAloneRig) checkTableSizes() {
 		served := scrapeSizes(r.t, r.ctx, r.p)
 		return served.tables["issues"] > 0 && len(served.indexes) > 0
 	})
-}
-
-func (r *workerAloneRig) serveAccessLosses() map[string]string {
-	r.t.Helper()
-	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		var losses cipherwire.AccessLosses
-		if req.URL.Path != "/v1/access-losses" || json.NewDecoder(req.Body).Decode(&losses) != nil {
-			http.NotFound(w, req)
-			return
-		}
-		r.told.Store(&losses)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	r.t.Cleanup(broker.Close)
-	token := filepath.Join(r.t.TempDir(), "broker-token")
-	if err := os.WriteFile(token, []byte("account-token"), 0o600); err != nil {
-		r.t.Fatal(err)
-	}
-	return map[string]string{"DISPATCH_AGENT_SECRETS_URL": broker.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": token}
-}
-
-func (r *workerAloneRig) seedAccessLoss() {
-	r.exec(`insert into access_losses (person, project) values ('lost@example.com', 'ACME')`)
-}
-
-func (r *workerAloneRig) checkAccessLoss() {
-	r.waitSQL(`select not exists (select from access_losses)`)
-	if told := r.told.Load(); told == nil || len(told.Losses) != 1 || told.Losses[0].Person != "lost@example.com" || told.Losses[0].Project != "ACME" {
-		r.t.Errorf("the worker deleted the note of a lost project and told the broker %+v", told)
-	}
 }
 
 func (r *workerAloneRig) publishCICopy() {
@@ -3847,12 +3812,12 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	workers.OwnProcessGroup = true
 	resumeGate, err := pgx.Connect(ctx, pair.databaseURL(t))
 	if err != nil {
-		t.Fatalf("connect to hold %s: %v", api.DeliveryResumeLease, err)
+		t.Fatalf("connect to hold %s: %v", conversations.DeliveryResumeLease, err)
 	}
 	t.Cleanup(func() { _ = resumeGate.Close(context.Background()) })
 	var gated bool
-	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, api.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
-		t.Fatalf("hold %s until the owed work is planted: taken %v, %v", api.DeliveryResumeLease, gated, err)
+	if err := resumeGate.QueryRow(ctx, `select pg_try_advisory_lock($1, hashtext($2))`, duty.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+		t.Fatalf("hold %s until the owed work is planted: taken %v, %v", conversations.DeliveryResumeLease, gated, err)
 	}
 	c := startTaggedRole(t, pair.database, tagC, "worker", workers)
 	d := startTaggedRole(t, pair.database, tagD, "worker", workers)
@@ -4036,8 +4001,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		p.waitHealthy(t)
 		roleProcessID(t, p)
 	}
-	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, api.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
-		t.Fatalf("release %s: held %v, %v", api.DeliveryResumeLease, gated, err)
+	if err := resumeGate.QueryRow(ctx, `select pg_advisory_unlock($1, hashtext($2))`, duty.LeaseNamespace, conversations.DeliveryResumeLease).Scan(&gated); err != nil || !gated {
+		t.Fatalf("release %s: held %v, %v", conversations.DeliveryResumeLease, gated, err)
 	}
 	pair.a, pair.b = c, d
 
@@ -4074,7 +4039,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	cutoff := firstClaim.Add(interval)
 	sampledStatements := sampleRoleStatements(t, ctx, pair.database, tagC, tagD)
-	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+	tag, periodRead := roleSweepLeaseHolder(t, ctx, pair.database, conversations.DeliveryResumeLease)
 	var holder, other *dispatchProcess
 	var holderTag, otherTag string
 	switch tag {
@@ -4213,7 +4178,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 
 	var frozen *dispatchProcess
 	testwait.WithinPolling(t, 4*interval, 20*time.Millisecond, "a worker to hold delivery-resume without suggestion-outcomes, the backlog not yet settled", func() bool {
-		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+		resumer, _ := roleSweepLeaseHolder(t, ctx, pair.database, conversations.DeliveryResumeLease)
 		for _, p := range []struct {
 			proc *dispatchProcess
 			tag  string
@@ -4223,7 +4188,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 			}
 			p.proc.signal(t, syscall.SIGSTOP)
 			waitFrozen(t, p.proc, time.Second)
-			resumerNow, _ := roleSweepLeaseHolder(t, ctx, pair.database, api.DeliveryResumeLease)
+			resumerNow, _ := roleSweepLeaseHolder(t, ctx, pair.database, conversations.DeliveryResumeLease)
 			if maintainer, _ := roleSweepLeaseHolder(t, ctx, pair.database, "suggestion-outcomes"); resumerNow == resumer && maintainer != resumer {
 				frozen = p.proc
 				if p.proc == c {
@@ -4389,7 +4354,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 
 func roleResumePassEnd(t *testing.T, p *dispatchProcess, dispatched time.Time) time.Time {
 	t.Helper()
-	for _, line := range p.linesMatching(logLine(leaseRan, "lease", api.DeliveryResumeLease)) {
+	for _, line := range p.linesMatching(logLine(leaseRan, "lease", conversations.DeliveryResumeLease)) {
 		if at := lineTime(t, line); !at.Before(dispatched) {
 			return at
 		}

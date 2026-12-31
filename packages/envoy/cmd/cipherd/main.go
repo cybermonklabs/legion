@@ -46,7 +46,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
-	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/groups"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -258,13 +257,12 @@ func main() {
 	st, err := openStore(ctx, cfg)
 	fatal(err)
 	fatal(st.Migrate(ctx))
-	fatal(sessionUsesStartup(ctx, oauthstore.New(st.Pool), cfg.ProjectAccessURL))
 	registry := metrics.New()
 	natsMetrics := natscallout.NewMetrics(registry)
 	login, err := openLoginDatabase(ctx, cfg, st, natsMetrics)
 	fatal(err)
 	defer login.Close()
-	pathPool, holdPool, endsPool := login.Pool, login.Pool, login.Pool
+	pathPool, holdPool := login.Pool, login.Pool
 	if cfg.NATS.Enabled() {
 		pathPool, err = login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, preparesASignIn(login.Schema))
 		fatal(err)
@@ -274,11 +272,6 @@ func main() {
 		holdPool, err = login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, natshold.Store{Schema: login.Schema}.PrepareRead)
 		fatal(err)
 		defer holdPool.Close()
-	}
-	if cfg.NATS.Enabled() && cfg.NATS.ServerNames != nil {
-		endsPool, err = login.OpenPool("the ended pods and accounts", endsPoolSize, ends.Store{Schema: login.Schema}.PrepareIsEnded)
-		fatal(err)
-		defer endsPool.Close()
 	}
 	fatal(login.start(ctx))
 	holdFloor := &signedrecord.Floor{}
@@ -459,7 +452,7 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, cfg.NATS.ServerNames != nil, natsMetrics)
+	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
 	paths.log()
 	provider, err := oauth.New(oauth.Config{
 		DeviceLifetime:  machineLoginPendingTTL,
@@ -472,14 +465,6 @@ func main() {
 		DispatchSignIn:   cfg.DispatchSignIn,
 		IntrospectionNow: introspectionNow,
 		Paths:            paths.inTokens(),
-		Uses: &oauth.UseSettings{
-			URL:     cfg.ProjectAccessURL,
-			Account: ciphertoken.NewAccountToken("BROKER_PROJECT_ACCESS_TOKEN_FILE", cfg.ProjectAccessTokenFile),
-			HTTP:    projectAccessHTTPClient(),
-			Commit:  buildRelease(),
-			Metrics: registry,
-			Log:     slog.Default(),
-		},
 	}, oauthStore)
 	fatal(err)
 	if provider.DeviceGrant() {
@@ -545,7 +530,6 @@ func main() {
 			}
 		},
 		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
-		NATSEnds:     endRoutes(cfg.NATS, login),
 		SessionPaths: paths.routes(cfg, natsTokens),
 	}
 	if airlockCA != nil {
@@ -638,16 +622,6 @@ func main() {
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
-		var cut *connectionCut
-		if cfg.NATS.ServerNames != nil {
-			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEnded
-			cut, err = newConnectionCut(cfg.NATS, login, endsPool, oauthStore, registry)
-			fatal(err)
-			slog.Info("NATS connection cut", "state", "on", "servers", strings.Join(cfg.NATS.ServerNames, ","))
-		} else {
-			slog.Info("NATS connection cut", "state", "off",
-				"detail", "BROKER_NATS_SERVER_NAMES is unset and BROKER_NATS_SERVICES lists no connection-cut entry, so no connection is cut: one whose right has ended stays until its login ends")
-		}
 		service, err := natscallout.Start(ctx, natscallout.Settings{
 			URLs: cfg.NATS.URLs, SeedFile: cfg.NATS.SeedFile, IssuerSeedFile: cfg.NATS.IssuerSeedFile,
 			XKeySeedFile: cfg.NATS.XKeySeedFile, Services: cfg.NATS.Services, Account: cfg.NATS.Account,
@@ -665,9 +639,6 @@ func main() {
 			}
 			slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services),
 				"login_level", level)
-			if cut != nil {
-				cut.run(ctx)
-			}
 		}()
 	} else {
 		slog.Info("NATS auth service", "state", "off", "edge_listeners", len(edgeListeners),
@@ -709,7 +680,6 @@ func main() {
 	}
 	go sweeper.Run(ctx)
 	go paths.sweep(ctx, sweeper.Interval)
-	go provider.RunSessionUses(serving)
 	close(serveStarted)
 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
 	go clock.Run(serving)
@@ -859,9 +829,9 @@ func fatal(err error) {
 // openStore opens the broker's database as cfg says, signing each new connection in with the
 // minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
-// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, after-restore,
-// issuer-keys, policy-head and policy-addresses subcommands must not. All nine open the store here,
-// so each subcommand reaches the same database and signs in to it the same way as the server.
+// this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, issuer-keys,
+// policy-head and policy-addresses subcommands must not. All eight open the store here, so each
+// subcommand reaches the same database and signs in to it the same way as the server.
 func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 	opts, err := signInOptions(ctx, cfg.DatabaseIAM)
 	if err != nil {
@@ -2087,7 +2057,7 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, arm oidc.Wai
 
 // endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
 // the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `old-sessions`
-// (oldSessionsCommand, old_sessions.go), `after-restore` (afterRestoreCommand, after_restore.go), `issuer-keys`
+// (oldSessionsCommand, old_sessions.go), `issuer-keys`
 // (issuerKeysCommand, issuer_keys.go), `profiles check` (profilesCommand, profilescheck.go),
 // `approvals count` (approvalsCommand, approvals.go), `policy-config` (policyConfigCommand,
 // policyconfig.go), `policy-head` (policyHeadCommand, policyhead.go) and `policy-addresses`
@@ -2127,11 +2097,6 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return 2
 		}
 		return oldSessions(ctx, stdout, stderr)
-	case afterRestoreCommand:
-		if !noArgument(args, stderr) {
-			return 2
-		}
-		return afterRestore(ctx, stdout, stderr)
 	case profilesCommand:
 		if len(args) < 2 || args[1] != profilesCheckCommand {
 			fmt.Fprintln(stderr, profilesCheckUsage)
@@ -2157,8 +2122,8 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
-		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, afterRestoreCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s add|activate <id>|list, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, oldSessionsCommand, issuerKeysCommand, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm, judgeDispatchCheckCommand, policyAddressesForm)
 	return 2
 }
 

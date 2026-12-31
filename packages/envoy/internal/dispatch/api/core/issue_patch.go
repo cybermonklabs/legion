@@ -152,9 +152,7 @@ func closedIssueWriteRefusal(call IssueWriteCall, read issueWriteRead, before mo
 	if before.ClosedAt == nil {
 		return 0, nil
 	}
-	fields := fieldsOnClosedIssue(call, before, read.componentsProvided,
-		read.priorityProvided || read.assigneeProvided || read.parentProvided || read.waits.Provided || read.changesBlockers ||
-			read.repoProvided || read.dueDateProvided)
+	fields := fieldsOnClosedIssue(call, before, read)
 	if !fields.permits(call.Fields.Status != nil && !read.closes) {
 		return fields, Errorf(apicode.IssueClosed, "issue is closed")
 	}
@@ -398,7 +396,7 @@ func ReadIssueWrite(ctx context.Context, q Queryer, call IssueWriteCall) (issueW
 		read.targets = needsAddWaits(read.blockerAdds)
 	}
 	callerProject := call.Writer.CallerProject
-	if (callerProject.Tied() || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
+	if (callerProject != "" || ViewerHidesRows(ctx)) && (read.parentKey != "" || len(read.targets.targets) > 0) {
 		if err := RefuseUnseenDependencies(ctx, q, callerProject, read.targets, read.parentKey); err != nil {
 			return issueWriteRead{}, err
 		}

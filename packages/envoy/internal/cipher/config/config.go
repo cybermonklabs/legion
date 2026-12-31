@@ -1138,9 +1138,8 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
-	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SERVER_NAMES,
-	// BROKER_NATS_SESSION_PROFILES, BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH,
-	// BROKER_NATS_NATIVE_INSTALL: the NATS
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_SESSION_PROFILES,
+	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1207,18 +1206,29 @@ type Config struct {
 	// takes no machine id and refuses -;
 	// consumer-drill, the one job that manages the drill durable and reads the notification
 	// stream (natsgrant.ConsumerDrill); its entry takes no machine id and requires *;
+	// catchup-store and catchup-answer, the two logins of the read service, whose one account has an
+	// entry of each: the first writes the presences (natsgrant.CatchupStore) and the second answers the
+	// sessions' heartbeats (natsgrant.CatchupAnswer), each asked for by the CONNECT user of its kind's
+	// name (natscred.CatchupStoreUser, natscred.CatchupAnswerUser). They take no machine id and require
+	// * and a Kubernetes ServiceAccount, and a release from before them refuses to start on either;
 	// capture-read, which reads stored messages and the state of ENVOY_NOTIFICATIONS and
 	// its clickhouse-notifications consumer (natsgrant.CaptureRead): it takes no machine id,
 	// requires * and a Kubernetes ServiceAccount, and uses the CONNECT user capture-read;
+	// role-service, the role service, which takes each role send and hands it to a listener or
+	// webhook-listener entry of scope * (natsgrant.RoleService, natsgrant.RolePassListener): it
+	// takes no machine id, requires * and uses the CONNECT user role-service
+	// (natscred.RoleServiceUser). A release from before this kind refuses to start on it, so take
+	// the entry out before the auth service goes back to one. A dispatch entry sends to a role
+	// under its machine id (natsgrant.RoleDispatch), which two accounts of one Dispatch may both
+	// name;
+	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
+	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
+	// its account may also hold the entry of the role service's other sign-in;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
 	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
 	// user of its kind's name;
-	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
-	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
-	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused
-	// while the writer hold is held;
 	// session-move, the tool that moves a session's mail to its other path, which calls
 	// /v1/nats/sessions with its platform token as the operator does: its entry takes no machine id
 	// and requires *, and has no grant, so the hub refuses its connection;
@@ -1287,8 +1297,7 @@ type Config struct {
 	// broker's Postgres at every decision: false, it never reads it and decides as if the row held
 	// released; true, the broker refuses to start without an operator entry in
 	// BROKER_NATS_SERVICES and without BROKER_NATS_HOLD_SIGNING_KEYS, and starts with no row,
-	// refusing every client but the operator and the connection-cut login until a row that verifies is
-	// written.
+	// refusing every client but the operator until a row that verifies is written.
 	// BROKER_NATS_STREAMS_OPERATOR_MADE, true or false, default false, is whether the auth service
 	// answers every client but the operator and the topology service without a stream create, update,
 	// delete or restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
@@ -1316,14 +1325,6 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on. BROKER_NATS_PATH_POOL_SIZE is the same for the reads of the sessions' mail
 	// paths and for their lists of projects.
-	//
-	// BROKER_NATS_SERVER_NAMES is the name of every server of the hub, and of no other, parted by commas,
-	// each as the server reports its server_name. The cut of a connection whose right has ended needs it and
-	// a connection-cut entry in BROKER_NATS_SERVICES, and the broker refuses to start with one of the two
-	// alone. With both, it also needs NATS_SERVICE_TOKEN_FILE, the file with the pod's own token for the
-	// audience of BROKER_NATS_K8S_AUDIENCE, by which the broker signs in at the hub to list and end
-	// connections. Without both, no connection is cut, the operator can end no pod and no account, and the
-	// start says so in one log line.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and
@@ -1578,8 +1579,6 @@ type NATSCallout struct {
 	HoldPoolSize, PathPoolSize             int
 	Account                                string
 	ClickHouseIssuer                       string
-	ServerNames                            []string
-	ServiceTokenFile                       string
 	SessionPaths                           NATSSessionPaths
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool

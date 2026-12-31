@@ -16,10 +16,10 @@ import (
 
 type issueWriteScope interface {
 	readProvenSessions(ctx context.Context, tx pgx.Tx, key, project string) (bool, error)
-	lockDependencies(ctx context.Context, tx pgx.Tx, key string, caller ProjectTie, waits IssueWaitsInput, parent string, write treelocks.Write) (*treelocks.Trees, error)
+	lockDependencies(ctx context.Context, tx pgx.Tx, key, callerProject string, waits IssueWaitsInput, parent string, write treelocks.Write) (*treelocks.Trees, error)
 	reachedOwners(ctx context.Context, tx pgx.Tx, key string, reach issueWriteReach) ([]string, error)
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
-	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller ProjectTie) error
+	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, callerProject string) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
 	lockRankOrders(ctx context.Context, tx pgx.Tx, seeds []string, actor model.Actor) (rankOrders, error)
 	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string) ([]model.Event, error)
@@ -43,9 +43,9 @@ func (*loneIssueWrite) readProvenSessions(ctx context.Context, tx pgx.Tx, _, pro
 }
 
 func (lone *loneIssueWrite) lockDependencies(
-	ctx context.Context, tx pgx.Tx, _ string, caller ProjectTie, waits IssueWaitsInput, parent string, write treelocks.Write,
+	ctx context.Context, tx pgx.Tx, _, callerProject string, waits IssueWaitsInput, parent string, write treelocks.Write,
 ) (*treelocks.Trees, error) {
-	if err := RefuseUnseenDependencies(ctx, tx, caller, waits, parent); err != nil {
+	if err := RefuseUnseenDependencies(ctx, tx, callerProject, waits, parent); err != nil {
 		return nil, err
 	}
 	return lone.server.LockDependencyWrite(ctx, tx, write, apicode.DependencyCycle)
@@ -82,12 +82,12 @@ func (*loneIssueWrite) lockOwners(ctx context.Context, tx pgx.Tx, key string, ch
 	return nil, LockPatchOwners(ctx, tx, key, named...)
 }
 
-func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller ProjectTie) error {
+func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, callerProject string) error {
 	rule := lone.server.Deps.ParentStatusRule
 	if !rule.On() {
 		return nil
 	}
-	conflict, err := ParentStatusConflictOf(ctx, tx, plan, rule.Holds, caller)
+	conflict, err := ParentStatusConflictOf(ctx, tx, plan, rule.Holds, callerProject)
 	if err != nil {
 		return err
 	}
@@ -149,7 +149,7 @@ func (joined *IssueWriteTransaction) readProvenSessions(_ context.Context, _ pgx
 }
 
 func (joined *IssueWriteTransaction) lockDependencies(
-	ctx context.Context, _ pgx.Tx, key string, _ ProjectTie, _ IssueWaitsInput, _ string, _ treelocks.Write,
+	ctx context.Context, _ pgx.Tx, key, _ string, _ IssueWaitsInput, _ string, _ treelocks.Write,
 ) (*treelocks.Trees, error) {
 	if joined.Trees != nil {
 		if held, err := joined.Trees.Covers(ctx, treelocks.Write{Exclusive: []string{key}}); err != nil || held {
@@ -167,7 +167,7 @@ func (joined *IssueWriteTransaction) lockOwners(_ context.Context, _ pgx.Tx, key
 	return joined.Chains[key], nil
 }
 
-func (*IssueWriteTransaction) judgeParentStatus(context.Context, pgx.Tx, IssueWritePlan, ProjectTie) error {
+func (*IssueWriteTransaction) judgeParentStatus(context.Context, pgx.Tx, IssueWritePlan, string) error {
 	return nil
 }
 

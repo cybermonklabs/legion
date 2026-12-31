@@ -41,21 +41,8 @@ func judgeAdmits(admission *JudgeAdmission, method string, path PathValues) bool
 type BrokerSocketKeptKey struct{}
 
 type BrokerSocketKept struct {
-	mu       sync.Mutex
-	until    time.Time
-	admitted model.Actor
-}
-
-func (k *BrokerSocketKept) Admit(actor model.Actor, until time.Time) {
-	k.mu.Lock()
-	k.admitted, k.until = actor, until
-	k.mu.Unlock()
-}
-
-func (k *BrokerSocketKept) Admitted() model.Actor {
-	k.mu.Lock()
-	defer k.mu.Unlock()
-	return k.admitted
+	mu    sync.Mutex
+	until time.Time
 }
 
 func (k *BrokerSocketKept) Get() time.Time {
@@ -74,6 +61,7 @@ func (s *Server) CallerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
 		return s.BrokerTokenCheck(r)
 	}
+	defer accesslog.KeepCaller(r.Context())()
 	_, _, err := s.OptionalActor(WithoutResolvedCaller(r))
 	return err
 }
@@ -121,11 +109,11 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, s.VerifyRefusal(r, err)
 	}
 
-	actor := BrokerSessionActor(caller)
 	if kept, ok := r.Context().Value(BrokerSocketKeptKey{}).(*BrokerSocketKept); ok {
-		kept.Admit(actor, keptUntil)
+		kept.Set(keptUntil)
 	}
 
+	actor := BrokerSessionActor(caller)
 	writer := caller.Person
 	switch {
 	case caller.ResultsOnly:
@@ -135,6 +123,23 @@ func (s *Server) BrokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	}
 	accesslog.NoteBrokerToken(r.Context(), writer, notedSession(caller.Session, actor.Credential))
 	return actor, false, nil
+}
+
+// BrokerCallerStands asks whether r's access token is still live, under asking, and whether its
+// session is still assigned to its caller, on q under ctx. It spends no proof, so a request can ask
+// again. The broker's kept answer stands here too, and can run out while q is read.
+func (s *Server) BrokerCallerStands(ctx, asking context.Context, q Queryer, r *http.Request) error {
+	caller, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r)
+	if err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	if err := CheckBrokerSessionAssignment(ctx, q, caller); err != nil {
+		return err
+	}
+	if _, _, err := s.Deps.BrokerTokens.LiveKeptUntil(asking, r); err != nil {
+		return s.VerifyRefusal(r, err)
+	}
+	return nil
 }
 
 func CheckBrokerSessionAssignment(ctx context.Context, q Queryer, caller ciphertoken.Caller) error {
@@ -184,8 +189,7 @@ func BrokerSessionActor(caller ciphertoken.Caller) model.Actor {
 			SignInApprove: caller.Approve,
 			Cut:           caller.Cut,
 			ProjectScope:  caller.ProjectScope,
-			Projects:      append([]string(nil), caller.Projects...),
-			LostProjects:  lostEveryProject(caller),
+			Projects:      caller.Projects,
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			DeploysOnly:   caller.DeploysOnly,

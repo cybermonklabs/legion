@@ -197,9 +197,6 @@ func makeAgain(ctx context.Context, tx pgx.Tx, ev *events.Broker, lost LostPriva
 			err = lost.restoreSwitches(ctx, tx, ProjectPrivacy{Lost: true})
 		}
 		if err == nil {
-			err = noteTurnedPrivate(ctx, tx, lost.Project)
-		}
-		if err == nil {
 			err = store.AnnounceAccessChange(ctx, tx)
 		}
 		if err != nil {
