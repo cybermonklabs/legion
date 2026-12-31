@@ -249,6 +249,8 @@ pub struct Store {
     stated_again: HashMap<String, HashSet<String>>,
     /// How often records were taken away while this store was open ([`Store::times_forgotten`]).
     forgotten: u64,
+    /// How often a record came while it was open.
+    added: u64,
     /// Those that the version before wrote, here or in another store.
     of_before: HashSet<String>,
     /// Each object that this process found to have its content ([`world::check`]), by its digest: the stamp that it had then,
@@ -337,6 +339,7 @@ impl Store {
             other_files: HashMap::new(),
             stated_again: HashMap::new(),
             forgotten: 0,
+            added: 0,
             of_before: HashSet::new(),
             checked: RefCell::default(),
             copies: RefCell::default(),
@@ -633,6 +636,7 @@ impl Store {
     }
 
     fn add(&mut self, record: Record) {
+        self.added += 1;
         self.newest = self.newest.max(record.at_ms);
         let of_unit = self.records.entry(record.unit.clone()).or_default();
         // A unit can have a great many, so they are searched only where one of them has this name.
@@ -735,6 +739,29 @@ impl Store {
     /// Every record of a unit that a decision can use, the newest first.
     pub(crate) fn all(&self, unit: &str) -> &[Rc<Record>] {
         self.records.get(unit).map_or(&[], Vec::as_slice)
+    }
+
+    /// When the run of this record began, at the latest, in milliseconds since 1970: the record was written after the run, up to a
+    /// minute where the plug-in has to be asked first. `None` where nobody can say that of this project: the record states anew what
+    /// an earlier one said, or it is of another store.
+    pub fn began(&self, record: &Record) -> Option<u64> {
+        let is_known = record.of.is_none() && self.files.contains(file_of(record));
+        is_known.then(|| record.at_ms.saturating_sub(record.took_ms))
+    }
+
+    /// Another number as soon as a record came or went.
+    pub(crate) fn changes(&self) -> u64 {
+        self.forgotten + self.added
+    }
+
+    /// Shows the outputs of all results, each with its unit and [`Store::began`].
+    pub(crate) fn each_result(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>, Option<u64>)) {
+        for (unit, all) in &self.records {
+            all.iter().for_each(|record| show(unit, &record.outputs, self.began(record)));
+        }
+        for one in &self.waiting {
+            one.file.all_outputs().iter().for_each(|(unit, outputs)| show(unit, outputs, None));
+        }
     }
 
     /// Writes these records as one file, newer than all in this directory. Their outputs must be in the store.

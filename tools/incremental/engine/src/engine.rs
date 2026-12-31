@@ -7,6 +7,7 @@ use crate::clock::{self, Clock};
 use crate::decide::{Decision, Entry, Failure, decide, holds};
 use crate::facts::{Facts, Map, Note, NoteNo, Notes, QuestionNo, Set};
 use crate::left::{self, Left, Leftover, Leftovers, Marks, Real};
+use crate::links::{self, Had, Known, Link, One};
 use crate::load;
 use crate::makers::Makers;
 use crate::message::{
@@ -114,6 +115,14 @@ const WAITS_TO_ASK: Duration = Duration::from_secs(60);
 /// a hundredth of the time at most.
 const WAITS_TO_VOUCH: u32 = 100;
 
+/// A link was there before a run only if it is older than what [`Store::began`] says by this, in milliseconds: a record is written later
+/// than its run ended ([`WAITS_TO_ASK`]).
+const WRITTEN_WITHIN: u64 = 62_000;
+
+/// The same for who made a link. To take one for somebody's that a unit made costs no file, as what is at its end is looked at then. To
+/// take somebody's for one that a unit left stops units without need.
+const MADE_WITHIN: u64 = 2_000;
+
 /// Something that the plug-in read before this pass.
 struct Loaded {
     question: Question,
@@ -177,6 +186,8 @@ pub struct Engine<'a> {
     left: HashMap<String, BTreeMap<String, Below>>,
     /// The notes of the plug-in for what it left, each said once.
     left_told: BTreeSet<String>,
+    /// The outputs in the store that a link can be ([`Engine::left_by`]), once something was put back below a link.
+    had: RefCell<Option<Had>>,
     /// The units for which the plug-in refused last that anything is put back ([`PutAnswer::Refuse`]).
     refused: BTreeSet<String>,
     /// The units that the project does not have any more ([`Engine::clear_gone`]).
@@ -730,6 +741,7 @@ impl<'a> Engine<'a> {
             back: back::Back::default(),
             left: HashMap::new(),
             left_told: BTreeSet::new(),
+            had: RefCell::default(),
             refused: BTreeSet::new(),
             gone_units: BTreeSet::new(),
             cleared: BTreeSet::new(),
@@ -3943,6 +3955,124 @@ impl<'a> Engine<'a> {
         (world::kind_of(content).0 != world::Kind::Link && self.world.is_link_of_no_checkout(path)).then(why)
     }
 
+    /// Why this output of a unit is not put back, where a symbolic link is on the way to its place: the engine would write where that
+    /// leads, over what somebody has there. `outputs` are those of the result that is put back, and `goes` says which link is taken away
+    /// before.
+    ///
+    /// - Through a link that a unit made and that no result of now has, nothing is put back ([`Engine::left_by`]).
+    /// - Each other link leads on: somebody made it, as where a project has its outputs on another disk, or a unit has it now. One that is
+    ///   older than the run of this result was on the way then, so what is at its end is the place of the output, as without a link. Behind
+    ///   one that is newer, or of which nobody can say that, somebody can have files of his own. There nothing is put over a file or a
+    ///   link that no result had there with that content. What a result had is in the store.
+    ///
+    /// The time is that of the link itself, which no program can set back. A copy of a project has only new links.
+    fn stopped_by_a_link(
+        &self,
+        unit: &str,
+        outputs: &BTreeMap<String, Kept>,
+        (name, path): (&str, &Below),
+        at: &Path,
+        goes: impl Fn(&Path) -> bool,
+    ) -> Option<Unplaced> {
+        let places = self.world.places();
+        let from = if at.starts_with(places.root()) { places.root() } else { places.of(&path.place)? };
+        // Nearly no output has a link on the way.
+        if !at.ancestors().skip(1).take_while(|above| *above != from).any(Path::is_symlink) {
+            return None;
+        }
+        let stopped = |at: &Path, why: String| Some(Unplaced::put(name, at, &std::io::Error::other(why)));
+        let (mut links, end) = match links::on_the_way(from, at) {
+            Ok(found) => found,
+            Err(error) => return Some(Unplaced::put(name, at, &error)),
+        };
+        links.retain(|link| !goes(&link.at));
+        for link in &links {
+            if let Some((other, path)) = self.left_by(unit, outputs, link) {
+                let to = link.to();
+                return stopped(
+                    &link.at,
+                    format!(
+                        "this link leads to {to}, and the output would go there; a result of {other} left it as {path}, and it can be \
+                         deleted if no unit makes it now"
+                    ),
+                );
+            }
+        }
+        let record = self.held.get(unit).and_then(|held| held.record.as_ref());
+        let began = record.and_then(|record| self.store.began(record));
+        let link = links.iter().find(|link| !link.is_older(began, WRITTEN_WITHIN))?;
+        let mut known = Known::default();
+        let waiting = self.store.waiting(unit);
+        let had = self.outputs_of(unit).chain(&waiting).flat_map(BTreeMap::values);
+        had.for_each(|kept| known.add(&self.store, path, kept));
+        let (link, to) = (self.shown(&link.at), link.to());
+        let is = |path: &Below, at: &Path| places.at(path).is_some_and(|is| left::is_one(&is, at));
+        let other_had = |at: &Path, content: &str| links::had_there(&self.store, at, content, is);
+        match known.first_other(&end, &|link| self.world.leads_into_checkout(link), &other_had) {
+            Ok(None) => None,
+            Ok(Some(other)) => stopped(
+                &other,
+                format!(
+                    "the link {link} leads there, to {to}, and no result had what is there now: it can be somebody's. Move it away, or \
+                     delete the link"
+                ),
+            ),
+            Err((at, error)) => stopped(
+                &at,
+                format!(
+                    "the link {link} leads there, to {to}, and nobody can tell whose this is, as it can't be read ({error})"
+                ),
+            ),
+        }
+    }
+
+    /// The unit that made this link, and the path that it had for it, where no result of now has the link: neither the `outputs` that this
+    /// unit gets back, nor what another unit has.
+    ///
+    /// A record says that an output is a link and not who made it: a unit can name one that somebody made. That one is older than each
+    /// run whose result has it, and no unit made it.
+    ///
+    /// Of a unit that is not decided yet nobody knows whether it has the link in the end. What lies there says it then
+    /// ([`Engine::has_now`]), and where that is the link, it leads on: what is at its end is looked at.
+    fn left_by(&self, unit: &str, outputs: &BTreeMap<String, Kept>, link: &Link) -> Option<(String, Below)> {
+        let mut had = self.had.borrow_mut();
+        let had = match had.take().filter(|had| had.changes == self.store.changes()) {
+            Some(known) => had.insert(known),
+            None => had.insert(Had::of(&self.store)),
+        };
+        let is = |path: &Below, at: &Path| self.world.places().at(path).is_some_and(|is| left::is_one(&is, at));
+        let all: Vec<&One> = had.with(link, &self.store, is).collect();
+        let has = |outputs: &BTreeMap<String, Kept>, one: &One, but: Option<&str>| {
+            let is_it =
+                |kept: &Kept| matches!(kept, Kept::Path(path, content) if *path == one.path && *content == one.content);
+            outputs.iter().any(|(name, kept)| Some(name.as_str()) != but && is_it(kept))
+        };
+        let has_now = |one: &One| {
+            let of_unit = || self.held.get(&one.unit).filter(|held| !held.ended)?.kept.as_ref();
+            if one.unit == unit {
+                has(outputs, one, None)
+            } else if self.gone_units.contains(&one.unit) {
+                false
+            } else if let Some(settled) = self.settled.get(&one.unit) {
+                // What it has of another unit is not its own.
+                has(&settled.outputs, one, self.with_others(&one.unit))
+            } else if let Some((_, outputs)) = of_unit() {
+                has(outputs, one, None)
+            } else {
+                has(&self.has_now(&one.unit), one, None)
+            }
+        };
+        if all.iter().any(|one| has_now(one)) {
+            return None;
+        }
+        let made = all.into_iter().find(|one| !link.is_older(one.began, MADE_WITHIN))?;
+        // In a directory that the result had as a whole it is below the path of that.
+        let dir = self.world.places().at(&made.path).and_then(|at| fs::canonicalize(at).ok());
+        let below = dir.and_then(|dir| Some(in_dir(&made.path, link.at.strip_prefix(dir).ok()?)));
+        let is_whole = world::kind_of(&made.content).0 == world::Kind::Tree;
+        Some((made.unit.clone(), below.filter(|_| is_whole).unwrap_or_else(|| made.path.clone())))
+    }
+
     /// Whether the directory that stands at the place of an output is one that this unit wrote itself, and may go to put
     /// a file or a link of another result of it there: one of all records of this unit, of whichever version, has a
     /// directory at that place, and what stands there now is that directory, each entry of it and its bytes. As soon as one
@@ -4083,6 +4213,11 @@ impl<'a> Engine<'a> {
             let dir_goes = is_tree || self.dir_is_its_own(unit, path, &at);
             match if left.takes(&at) { Ok(None) } else { foreseen::can_put(&at, is_tree, dir_goes, writable) } {
                 Ok(chmod) => {
+                    // What is taken away before is not on the way.
+                    if let Some(why) = self.stopped_by_a_link(unit, outputs, (name, path), &at, |link| left.takes(link))
+                    {
+                        return Ok(Placing::Unplaced(why));
+                    }
                     writable.extend(chmod.clone());
                     let by_link = answer == PutAnswer::Link;
                     puts.push(Put { name: name.clone(), at, content: content.clone(), chmod, dir_goes, by_link });
@@ -4447,6 +4582,12 @@ impl<'a> Engine<'a> {
         }
         let (mut names, mut back) = (Vec::with_capacity(puts.len()), Vec::with_capacity(puts.len()));
         for Put { name, at, content, chmod, dir_goes, by_link } in puts {
+            // What was put back before can be a link on the way to it.
+            if let Some(Kept::Path(path, _)) = outputs.get(&name)
+                && let Some(why) = self.stopped_by_a_link(unit, outputs, (&name, path), &at, |_| false)
+            {
+                return Ok(Err(Err(why)));
+            }
             let write = self.writes_at(&at);
             self.note_put(unit, &at);
             if let Some(dir) = chmod {

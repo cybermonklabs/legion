@@ -331,6 +331,26 @@ Some file systems give no time to a file without a name, and the store can be on
 Nothing that units write on such a file system is kept, and the engine says so once in each run.
 
 An output that is put back replaces all that is at its path, so what you add to a directory that is an output is lost.
+Where a symbolic link is on the way to its place, the engine looks at that link first:
+- A link that somebody made leads on, as where `out` is a link to a directory on another disk.
+  What is at its end is the place of the output then, as without a link.
+- Through a link that a result left and that no unit makes now, nothing is put back.
+  The unit fails, and the words name the link, where it leads, and the unit whose result left it.
+  Delete the link, and the next run puts the output back.
+  A link of yours counts as one of these where a result had it as an output, no unit has it now, and it is newer than that run, as after a copy.
+  Then make it again with another text, such as with a slash at its end.
+- A link that is newer than the run of the result leads on too, as each link in a copy of a project.
+  So does one that a unit makes now, or that is there of a unit which the run did not decide about yet.
+  But the engine replaces nothing at its end that no result had there with that content: it can be yours.
+  The unit fails, and the words name that file and the link.
+  Move the file away, or delete the link.
+
+The engine tells this by the change time of the link itself, which no program can set back: a link that is older than each run whose result has it was made by no unit.
+A record is written up to a minute after its run, so a link that is not a minute older than the run counts as newer.
+If a clock was wrong, a link can look older than it is, and a file of yours at its end is replaced, as without a link.
+A run of a unit writes through each link, and the engine can't prevent that: a link that an older result left leads on for each program, and the file to which it leads can be one of yours.
+Delete such a link once a line or a reason names it.
+
 Elsewhere the engine removes only files that other results left.
 When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
@@ -703,6 +723,7 @@ Without a plug-in, the host has to see to it that its own known questions have t
 ## What is in the store
 
 The store is a directory.
+It is the engine's alone, also where it or a directory in it is a link to one elsewhere: that link leads on, and what the engine does not need there goes, so keep no file of your own in it.
 `records`, `layers` and `stamps` start with their format and the SHA-256 of what follows, and a file with anything wrong in it is not used at all.
 An engine also reads the `records` of the version before its own, so nothing runs because the engine is newer.
 Each question of such a record keeps the meaning that it had there, and one that means something else now counts as changed.
