@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentsession"
 	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
+	"github.com/sjawhar/envoy/agentsocket/agentsockettest"
 )
 
 const (
@@ -87,6 +88,42 @@ func TestASocketThatCannotBeReadNamesNoSession(t *testing.T) {
 		!strings.HasPrefix(stderr.String(), "agent-secrets request: ") || !strings.Contains(stderr.String(), agentsessiontest.Socket) ||
 		!strings.HasSuffix(stderr.String(), "; nothing was sent\n") {
 		t.Fatalf("sessionRefused wrote %q; want the refusal naming the socket and that nothing was sent", stderr.String())
+	}
+}
+
+func TestTheSocketNamesTheSession(t *testing.T) {
+	// Not parallel: t.Setenv sets the whole process's environment, and the session seams are package state.
+	socket := agentsockettest.New(t)
+	socket.Script("GET", "/session", agentsockettest.Session(sessionC, ""))
+	env := map[string]string{"ENVOY_AGENT_SOCKET": socket.Path, "OMP_SESSION_ID": sessionA, "DISPATCH_SESSION_ID": sessionB}
+	useSession(t, env, agentsessiontest.Case{Processes: agentsessiontest.UnderOhMyPi}.Ancestry())
+	for range 2 {
+		if got := requestSessionID(); got != sessionC {
+			t.Fatalf("requestSessionID() = %q, want %q, the session the socket names", got, sessionC)
+		}
+	}
+	var stderr strings.Builder
+	if sessionRefused("agent-secrets request", &stderr) {
+		t.Fatalf("a socket that names a session was refused: %q", stderr.String())
+	}
+	if got := socket.Requests(); len(got) != 1 || got[0].Method != "GET" || got[0].Path != "/session" {
+		t.Fatalf("socket requests = %+v, want one GET /session for the process", got)
+	}
+}
+
+func TestASocketThatRefusesNamesNoSession(t *testing.T) {
+	// Not parallel: t.Setenv sets the whole process's environment, and the session seams are package state.
+	socket := agentsockettest.New(t)
+	socket.Script("GET", "/session", agentsockettest.FirstBindingStarts()[0])
+	env := map[string]string{"ENVOY_AGENT_SOCKET": socket.Path, "OMP_SESSION_ID": sessionA}
+	useSession(t, env, agentsessiontest.Case{Processes: agentsessiontest.UnderOhMyPi}.Ancestry())
+	if got := requestSessionID(); got != "" {
+		t.Fatalf("requestSessionID() = %q with a socket that answered no_session; want none", got)
+	}
+	var stderr strings.Builder
+	if !sessionRefused("agent-secrets request", &stderr) || !strings.Contains(stderr.String(), socket.Path) ||
+		!strings.Contains(stderr.String(), "no_session") || !strings.HasSuffix(stderr.String(), "; nothing was sent\n") {
+		t.Fatalf("sessionRefused wrote %q; want the refusal naming the socket, its no_session answer and that nothing was sent", stderr.String())
 	}
 }
 
@@ -240,25 +277,45 @@ func TestASocketThatCannotBeReadRefusesBeforeAnyBrokerCall(t *testing.T) {
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 	broker := newCapturingBroker(t)
-	env := []string{"ENVOY_AGENT_SOCKET=" + agentsessiontest.Socket, "OMP_SESSION_ID=" + sessionA, "DISPATCH_SESSION_ID=" + sessionB}
-	for _, args := range [][]string{
+	refusing := agentsockettest.New(t)
+	refusing.Script("GET", "/session", agentsockettest.FirstBindingStarts()[0])
+	commands := [][]string{
 		{"request", "GRANT_ME"},
 		{"status", "req-own"},
 		{"cancel", "req-own"},
 		{"revoke", "grant-own"},
 		{"grant", "revoke", "grant-own"},
 		{"GRANT_ME", "--", "sh", "-c", "echo the-child-ran"},
+	}
+	for _, c := range []struct {
+		name, socket string
+		commands     [][]string
+	}{
+		{"a socket that answers no_session", refusing.Path, commands},
+		// One command: the client waits out its 10 s bound for a socket that does not answer.
+		{"a socket path where nothing listens", agentsessiontest.Socket, commands[:1]},
 	} {
-		program, argv := underOhMyPi(t, binary, args...)
-		stdout, stderr, exit := runAgentSecrets(t, program, broker.srv.URL, keyDir, env, argv...)
-		if calls := broker.take(); exit != 1 || stdout != "" || !strings.Contains(stderr, agentsessiontest.Socket) ||
-			!strings.Contains(stderr, "nothing was sent") || len(calls) != 0 {
-			t.Errorf("%v with an unreadable socket: exit %d, stdout %q, stderr %q, broker calls %q; want exit 1 naming the socket and no call",
-				args, exit, stdout, stderr, wire(calls))
+		env := []string{"ENVOY_AGENT_SOCKET=" + c.socket, "OMP_SESSION_ID=" + sessionA, "DISPATCH_SESSION_ID=" + sessionB}
+		for _, args := range c.commands {
+			program, argv := underOhMyPi(t, binary, args...)
+			stdout, stderr, exit := runAgentSecrets(t, program, broker.srv.URL, keyDir, env, argv...)
+			if calls := broker.take(); exit != 1 || stdout != "" || !strings.Contains(stderr, c.socket) ||
+				!strings.Contains(stderr, "nothing was sent") || len(calls) != 0 {
+				t.Errorf("%v with %s: exit %d, stdout %q, stderr %q, broker calls %q; want exit 1 naming the socket and no call",
+					args, c.name, exit, stdout, stderr, wire(calls))
+			}
 		}
 	}
+	naming := agentsockettest.New(t)
+	naming.Script("GET", "/session", agentsockettest.Session(sessionC, ""))
 	program, argv := underOhMyPi(t, binary, "request", "GRANT_ME")
-	_, stderr, exit := runAgentSecrets(t, program, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + sessionA}, argv...)
+	_, stderr, exit := runAgentSecrets(t, program, broker.srv.URL, keyDir,
+		[]string{"ENVOY_AGENT_SOCKET=" + naming.Path, "OMP_SESSION_ID=" + sessionA, "DISPATCH_SESSION_ID=" + sessionB}, argv...)
+	if calls := wire(broker.take()); exit != 0 || len(calls) == 0 || calls[0] != `POST /v1/requests {"request":…,"session_id":"`+sessionC+`"}` {
+		t.Fatalf("a socket that names session C: exit %d, stderr %q, broker calls %q; want the request in session C", exit, stderr, calls)
+	}
+	program, argv = underOhMyPi(t, binary, "request", "GRANT_ME")
+	_, stderr, exit = runAgentSecrets(t, program, broker.srv.URL, keyDir, []string{"OMP_SESSION_ID=" + sessionA}, argv...)
 	if calls := wire(broker.take()); exit != 0 || len(calls) == 0 || calls[0] != `POST /v1/requests {"request":…,"session_id":"`+sessionA+`"}` {
 		t.Fatalf("the control without a socket: exit %d, stderr %q, broker calls %q; want the request in session A", exit, stderr, calls)
 	}
