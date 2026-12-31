@@ -295,29 +295,12 @@ func goalCheckEvidence(r *goalRecord, land landedRecord, who string, bases []mer
 			continue
 		}
 		file := land.Evidence.FailedTargets[strconv.FormatInt(j.ID, 10)]
-		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || !file.Complete && !file.IncompleteOnlyForBuildService() || file.Version != mergebot.FailedTargetsVersion || len(file.Targets) == 0 {
-			out.unread("landed commit %s evidence job %s has no complete failed-target file", land.Commit, j.Name)
+		if !cievidence.Conclusion(j.Conclusion).IsExactFailure() || file == nil || file.Version != mergebot.FailedTargetsVersion {
+			out.unread("%s", goalNoFile(land.Commit, j.Name, ""))
 			continue
 		}
-		if !file.HasGraph() {
-			out.unread("landed commit %s evidence job %s has a failed-target file that names no packages or global files", land.Commit, j.Name)
-			continue
-		}
-		if file.Infrastructure != "" && !file.BuildServiceMark() {
-			out.unread("landed commit %s evidence job %s: %s", land.Commit, j.Name, file.Infrastructure)
-			continue
-		}
-		for _, target := range file.Targets {
-			if target.BuildServiceFailure() {
-				out.unread("landed commit %s evidence target %s failed to build for a fault of the build service (%s), and the landed record holds no member change to show that none reaches it", land.Commit, target.Label, target.Class)
-				continue
-			}
-			if why := target.UnknownBuildFailure(); why != "" {
-				out.unread("landed commit %s evidence target %s failed to build %s", land.Commit, target.Label, why)
-				continue
-			}
-			goalCheckFailureKeys(record, land.Commit, who, j.Name, target.Label, target.FailedInputKeys, out)
-		}
+		cause := mergebot.FindCause([]mergebot.FailedJob{{Name: j.Name, Evidence: mergebot.FailedTargetEvidence{File: file}}}, nil)
+		goalCheckLeg(record, true, land.Commit, who, j.Name, cause, nil, "", out)
 	}
 }
 
@@ -334,30 +317,54 @@ func goalCheckBaseEvidence(r *goalRecord, land landedRecord, who string, refs []
 			out.unread("landed commit %s record: %v", land.Commit, err)
 		}
 	}
+	const after = " after comparison with the base"
 	for _, job := range land.Evidence.Jobs {
 		class := cievidence.Conclusion(job.Conclusion).Class()
 		if class == cievidence.ClassPass || class == cievidence.ClassNoResult || job.Name == mergebot.CIOKCheck {
 			continue
 		}
 		leg, ok := legs[job.ID]
-		if !ok || leg.cause.Unknown != "" || len(leg.cause.NoResult) != 0 ||
-			!leg.cause.Complete && !slices.ContainsFunc(leg.cause.Targets, func(t mergebot.CauseTarget) bool { return !t.BuildService }) {
-			out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
+		if !ok {
+			out.unread("%s", goalNoFile(land.Commit, job.Name, after))
 			continue
 		}
-		for _, target := range leg.cause.Targets {
-			if target.BuildService {
-				out.unread("landed commit %s evidence job %s failed target %s failed to build for a fault of the build service, and the landed record holds no member change to show that none reaches it", land.Commit, job.Name, target.Label)
-				continue
+		goalCheckLeg(record, err == nil, land.Commit, who, job.Name, leg.cause, leg.mismatch, after, out)
+	}
+}
+
+func goalNoFile(commit, job, after string) string {
+	return fmt.Sprintf("landed commit %s evidence job %s has no complete failed-target file%s", commit, job, after)
+}
+
+func goalCheckLeg(record mergebotgithub.MainRecord, recordRead bool, commit, who, job string, cause mergebot.Cause, mismatch map[string]bool, after string, out *result) {
+	noFile := goalNoFile(commit, job, after)
+	if cause.Unknown != "" || len(cause.NoResult) != 0 {
+		why := cause.Unknown
+		if why == "" {
+			why = "the job has no result, as its Bazel ended for a fault of the build service"
+		}
+		out.unread("%s: %s", noFile, why)
+		for _, target := range cause.Targets {
+			if target.Unknown != "" && !target.BuildService && !target.NoResult {
+				out.unread("landed commit %s evidence job %s failed target %s failed to build %s", commit, job, target.Label, target.Unknown)
 			}
-			switch {
-			case leg.mismatch[target.Label] && !leg.cause.Complete:
-				out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)
-			case !leg.cause.Complete:
-				out.unread("landed commit %s evidence job %s has no complete failed-target file after comparison with the base", land.Commit, job.Name)
-			case err == nil:
-				goalCheckFailureKeys(record, land.Commit, who, job.Name, target.Label, target.Keys, out)
-			}
+		}
+		return
+	}
+	if !cause.Complete && !slices.ContainsFunc(cause.Targets, func(t mergebot.CauseTarget) bool { return !t.BuildService }) {
+		out.unread("%s", noFile)
+		return
+	}
+	for _, target := range cause.Targets {
+		switch {
+		case target.BuildService:
+			out.unread("landed commit %s evidence job %s failed target %s failed to build for a fault of the build service, and the landed record holds no member change to show that none reaches it", commit, job, target.Label)
+		case mismatch[target.Label] && !cause.Complete:
+			out.fail("%s added failed target %s: its failure records differ from the recorded base", who, target.Label)
+		case !cause.Complete:
+			out.unread("%s", noFile)
+		case recordRead:
+			goalCheckFailureKeys(record, commit, who, job, target.Label, target.Keys, out)
 		}
 	}
 }

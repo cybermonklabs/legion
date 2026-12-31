@@ -35,13 +35,18 @@ query --output=streamed_jsonproto) and the checkout. A file it cannot show compl
 (complete false, reason), and the run then cannot land on it: a failed test that can read a state
 no input shows (outside the sandbox, on the network, on a server the job's tests share, or tagged
 external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
-with a failed status goes in, and only when its files all read; every other target is left out,
-as a reason. A target whose own build failed keeps the verdict's failure class, log line and the
+with a failed status goes in, and only when its files all read, its query naming the BUILD file of
+its package; every other target is left out, as a reason. failed_targets_left_out counts the
+failed targets left out because their files did not read whole or to fit the reader's size.
+A target whose own build failed keeps the verdict's failure class, log line and the
 spawn's exit and whether its class is infrastructure, from which the reader names no member,
 as from a spawn a signal ended. The recorded out-of-memory kill counts (--oom-kills, from
 oom-kills.json) go in as oom_kills. A count it could not read is null; a rise in either marks the file.
-The global names include each checkout file that .bazelrc, or a file it imports, names as an
-option value, such as the --downloader_config file.
+Each checkout file that .bazelrc, or a file it imports, names as an option value, such as the
+--downloader_config file, and each file MODULE.bazel or a .bzl file it loads labels, goes in
+global_files by its path, so a member reaches it only by that path; its base name goes in the
+global names too, for an older reader. A file whose base name is a global name in every
+directory, such as go.mod, stays a global name alone.
 Optional evidence: --outputs identifies each failed target's own test log, and --tree lists
 the targets that depend on //:tree. The file keeps comparable failure records, named paths
 for whole-tree targets, the leg's canonical Bazel options and separate leg and target defects.
@@ -189,7 +194,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	}
 	wholeTree := readWholeTreeLabels(in.tree)
 	outputs := indexFailedTargetOutputs(in.outputs)
-	failed := 0
+	failed, leftOut := 0, 0
 	for _, t := range verdict.Targets {
 		if t.Outcome == "PASS" && t.Complete {
 			continue
@@ -209,6 +214,9 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		own, ok := queried[t.Label]
 		if !ok {
 			legDefect("no query names the inputs of %s", t.Label)
+		} else if !readsOwnBuildFile(t.Label, own) {
+			legDefect("the query of %s names no BUILD file of its package", t.Label)
+			ok = false
 		}
 		inputs, missing := checkoutFiles(in.workspace, append(own, shared...))
 		if len(missing) > 0 {
@@ -216,6 +224,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		}
 		if !ok || len(missing) > 0 || sharedErr != nil {
 			legDefect("%s%s", t.Label, mergebot.LeftOutUnread)
+			leftOut++
 			continue
 		}
 		target := t.failedTarget(inputs)
@@ -248,23 +257,33 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 		legDefect("%v", err)
 	}
 	file.Packages = packages
-	names, err := moduleFileNames(in.workspace)
+	moduleFiles, err := moduleFilePaths(in.workspace)
 	if err != nil {
 		legDefect("%v", err)
 	}
-	rcNames, rcDirs, err := bazelrcFileNames(in.workspace)
+	rcFiles, rcDirs, err := bazelrcFilePaths(in.workspace)
 	if err != nil {
 		legDefect("%v", err)
 	}
-	file.GlobalNames = append(append(slices.Clone(globalNames), names...), rcNames...)
+	file.GlobalNames = slices.Clone(globalNames)
+	for _, p := range append(moduleFiles, rcFiles...) {
+		base := path.Base(p)
+		file.GlobalNames = append(file.GlobalNames, base)
+		if !slices.Contains(globalNames, base) {
+			file.GlobalFiles = append(file.GlobalFiles, p)
+		}
+	}
 	slices.Sort(file.GlobalNames)
 	file.GlobalNames = slices.Compact(file.GlobalNames)
+	slices.Sort(file.GlobalFiles)
+	file.GlobalFiles = slices.Compact(file.GlobalFiles)
 	file.GlobalDirs = append(file.GlobalDirs, rcDirs...)
 	slices.Sort(file.GlobalDirs)
 	file.GlobalDirs = slices.Compact(file.GlobalDirs)
 	file.Complete = len(reasons) == 0
 	file.Reason = strings.Join(reasons, "; ")
 	file.LegDefects = &legDefects
+	file.LeftOut = &leftOut
 	var oom oomReading
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
@@ -390,6 +409,15 @@ func ruleLabel(label string) string {
 	return strings.TrimPrefix(strings.TrimPrefix(label, "@@"), "@")
 }
 
+func readsOwnBuildFile(label string, inputs []string) bool {
+	rest, ok := strings.CutPrefix(ruleLabel(label), "//")
+	if !ok {
+		return false
+	}
+	pkg, _, _ := strings.Cut(rest, ":")
+	return slices.Contains(inputs, path.Join(pkg, "BUILD.bazel")) || slices.Contains(inputs, path.Join(pkg, "BUILD"))
+}
+
 func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.FailedTargetsFile, error) {
 	data, err := json.Marshal(file)
 	if err != nil || len(data)+len("\n") <= limit {
@@ -444,10 +472,14 @@ func limited(file mergebot.FailedTargetsFile, limit int) ([]byte, mergebot.Faile
 		sizes[i], smallest[i] = len(",")+len(encoded), i
 	}
 	slices.SortStableFunc(smallest, func(a, b int) int { return sizes[a] - sizes[b] })
-	all := len(file.Targets)
+	all, before := len(file.Targets), 0
+	if file.LeftOut != nil {
+		before = *file.LeftOut
+	}
 	for keep := all - 1; keep >= 0; keep-- {
 		cut := file
-		cut.Complete, cut.Targets = false, []mergebot.FailedTarget{}
+		leftOut := before + all - keep
+		cut.Complete, cut.Targets, cut.LeftOut = false, []mergebot.FailedTarget{}, &leftOut
 		cut.Reason = fmt.Sprintf("%d of the leg's %d failed targets are left out, those whose entries are largest, so the file fits within the %d bytes the merge bot reads", all-keep, all, limit)
 		if file.Reason != "" {
 			cut.Reason = file.Reason + "; " + cut.Reason
@@ -687,8 +719,8 @@ func bazelPackages(workspace string, deleted []string) ([]string, error) {
 	return packages, nil
 }
 
-func moduleFileNames(workspace string) ([]string, error) {
-	var names []string
+func moduleFilePaths(workspace string) ([]string, error) {
+	var files []string
 	seen := map[string]bool{"MODULE.bazel": true}
 	queue := []string{"MODULE.bazel"}
 	for len(queue) > 0 {
@@ -712,14 +744,14 @@ func moduleFileNames(workspace string) ([]string, error) {
 					queue = append(queue, p)
 				}
 			case base != "BUILD" && base != "BUILD.bazel":
-				names = append(names, base)
+				files = append(files, p)
 			}
 		}
 	}
-	return names, nil
+	return files, nil
 }
 
-func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
+func bazelrcFilePaths(workspace string) (files, dirs []string, err error) {
 	seen := map[string]bool{".bazelrc": true}
 	queue := []string{".bazelrc"}
 	for len(queue) > 0 {
@@ -763,7 +795,7 @@ func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
 						continue
 					}
 					seen[p] = true
-					names = append(names, path.Base(p))
+					files = append(files, p)
 					if fields[0] == "import" || fields[0] == "try-import" {
 						queue = append(queue, p)
 					}
@@ -771,7 +803,7 @@ func bazelrcFileNames(workspace string) (names, dirs []string, err error) {
 			}
 		}
 	}
-	return names, dirs, nil
+	return files, dirs, nil
 }
 
 func checkoutPackageLabeled(workspace, value string) (string, bool) {

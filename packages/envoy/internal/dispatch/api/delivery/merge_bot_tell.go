@@ -103,7 +103,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftOwnFailure:
 		reason = "the failed test reads a file that this pull request changes"
 	case mergebot.LeftCancelledThrice:
-		reason = "the staging work was cancelled 3 times"
+		reason = "the staging ran 3 times with no result: each time, work was cancelled or did not start, or the build service failed"
 	case mergebot.LeftConflict:
 		reason = "it conflicts with main and the pull requests before it in the staging"
 	case mergebot.LeftUnknown:
@@ -139,7 +139,7 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
-		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
+		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Work with no result in the last run:\n"
 	case mergebot.LeftNotReady:
 		body += mergeBotTellRunLine(left) + "Not ready:\n"
 	case mergebot.LeftFailedAlone:
