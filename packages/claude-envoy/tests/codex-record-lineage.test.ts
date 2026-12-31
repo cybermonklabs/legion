@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import {
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { basename, join } from "node:path"
 import { addCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
@@ -220,6 +227,25 @@ test("a fork takes mail although the first row of the rollout behind it is broke
   await run.start(fork)
   expect(run.takesNoMail()).toBe(false)
   expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
+})
+
+test("a fork takes mail although the rollout behind it names a history that nothing can go on from", async () => {
+  const run = open(FORK)
+  const cards = {
+    inherited: run.mail("evt-inherited", "shown to the source before the fork"),
+    unseen: run.mail("evt-unseen", "never shown"),
+  }
+  const source = run.rollout({
+    thread: THREAD,
+    made: 1,
+    base: { thread_id: "no thread", end_ordinal_exclusive: 0, end_byte_offset: 0 },
+  })
+  source.append(...inputRows(run.card(cards.inherited)))
+  await run.start(run.rollout({ made: 2, base: source.here(), forkedFrom: THREAD }))
+  expect(run.takesNoMail()).toBe(false)
+  expect(await run.fates(cards)).toEqual({ inherited: "done", unseen: "queued" })
+  const rollout = realpathSync(source.path)
+  expect(run.logs(`the start of the Codex rollout ${rollout} is damaged`)).toBe(true)
 })
 
 type Conversation = ReturnType<typeof open>

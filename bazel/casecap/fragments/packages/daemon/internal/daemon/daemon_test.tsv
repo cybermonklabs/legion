@@ -199,7 +199,6 @@
 ["TestAListenerReportsMarkThatWaitsOnAWriteOfItsClaimAppliesWhateverTheDatabasesDefault"]	120
 ["TestALiveRecoveryReadClearsAnUnchargedEndAfterItsReplacementIsRefused"]	120
 ["TestALiveRecoveryReadRestoresTheTurnItsFalseDeathClosed"]	120
-["TestALostBacklogMoveStopsTheIssueWhenTheIntakeGivesUpItsEvent"]	120
 ["TestALostDoneClosesTheIssueInTheDaemonsRecord"]	120
 ["TestALostLabelRemovalStopsTheWaitingRootOnTheConsumerGapsRead"]	120
 ["TestALostMessageReplyPostsOnce"]	120
@@ -337,7 +336,6 @@
 ["TestAReplacementWithAMissingSessionReceivesThePhaseTask"]	120
 ["TestAReplayOfAMoveALevelReadPassedStopsNothing"]	120
 ["TestAReplayOfAnUnrecordedRootsTodoAfterItsBacklogRecordsNothing"]	120
-["TestAReplayWaitsForTheReleaseOfAHeldRow"]	120
 ["TestARepositoryCorrectionMovesEachTasksPullRequest"]	120
 ["TestARepositoryGitHubStillRateLimitsIsServedOnItsHeldBranchUntilGitHubAnswers"]	120
 ["TestARepositoryRecoveryLeavesOutAnIssueWhoseOwnWriteLogCannotBeRead"]	120
@@ -792,7 +790,6 @@
 ["TestRunExitsAtOnceWhenPostgresRefusesThePassword"]	120
 ["TestRunFeedsTheStreamAndTheSweepIntoTheClaimsMachine"]	120
 ["TestRunLaunchesWithThePromptInstructionsAndSecretsItWasGiven"]	120
-["TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect"]	120
 ["TestRunReadoptsEveryClaimWithALiveLocatorOnRestart"]	120
 ["TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword"]	120
 ["TestRunRefusesToBootWithoutTheNotificationStream"]	120

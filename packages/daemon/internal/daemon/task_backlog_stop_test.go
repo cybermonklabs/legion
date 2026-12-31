@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -41,6 +43,7 @@ var (
 type backlogStopDispatch struct {
 	eventLogDispatch
 	mu                sync.Mutex
+	listings          int
 	rowReads          map[string]int
 	staleStatusSource map[string]*dispatch.WorkflowPeopleSource
 }
@@ -48,6 +51,7 @@ type backlogStopDispatch struct {
 func (d *backlogStopDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.listings++
 	return slices.Clone(d.listed), nil
 }
 
@@ -129,6 +133,11 @@ func (d *backlogStopDispatch) noWrites(t *testing.T) {
 // and returns its fact.
 func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
+	return d.moveWith(t, key, changed, by, nil, change)
+}
+
+func (d *backlogStopDispatch) moveWith(t *testing.T, key, changed string, by dispatch.Actor, extra map[string]any, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -157,6 +166,7 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 		eventType = "issue.closed"
 		payload["closed_at"] = time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC)
 	}
+	maps.Copy(payload, extra)
 	raw := issueEvent(key, summary.LastSeq, eventType, by, payload)
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
@@ -247,6 +257,7 @@ func (backlogStopTasks) PutTaskPlan(_ context.Context, issue, _ string, _ dispat
 type backlogStopRig struct {
 	w      *workflowRuntime
 	client *backlogStopDispatch
+	stream jetstream.JetStream
 }
 
 // newBacklogStopRig opens the workflow runtime with its task workflow wired as configureTaskWorkflow
@@ -256,7 +267,7 @@ type backlogStopRig struct {
 func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	consumers, _ := bootClaimConsumersOn(t, pool)
+	consumers, stream := bootClaimConsumersOn(t, pool)
 	logger := slog.New(slog.NewJSONHandler(&syncBuffer{}, nil))
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: backlogStopRoot, Tree: backlogStopRoot, Project: "CAPTURE", Title: backlogStopRoot,
@@ -315,7 +326,7 @@ func newBacklogStopRig(t *testing.T, people bool) *backlogStopRig {
 	w.admission.UseTaskAdmission(tasks.WorkflowSnapshot, w.wakeIssueReconcile)
 	w.admission.UseTaskWorkReadiness(w.taskWorkNeedsSlot)
 	w.admission.UseTaskWaitOwnership(w.ownsStandingAdmissionWait)
-	return &backlogStopRig{w: w, client: client}
+	return &backlogStopRig{w: w, client: client, stream: stream}
 }
 
 // settle waits until the task queue has run each reconcile offered to it and the issue reconcile owes
@@ -713,6 +724,11 @@ func TestBacklogStopTheGiveUpsReadTakesTheStatusALostEventSet(t *testing.T) {
 			got, actor := backlogStopPath(t, "the give-up's read", backlogStopRoot, !tc.unnamed, func(t *testing.T, rig *backlogStopRig) {
 				rig.client.move(t, backlogStopRoot, tc.changed, tc.by, tc.change)
 				rig.giveUp(t, backlogStopRoot)
+				if tc.by == backlogStopSession {
+					if rows := outboxRowsOfKind(t, rig.w.pool, backlogStopRoot, record.OutboxKindDispatchStatus); rows != 0 {
+						t.Fatalf("the recovered session's backlog queued %d status writes, want none", rows)
+					}
+				}
 				rig.client.noWrites(t)
 			})
 			if got != want {
