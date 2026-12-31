@@ -182,7 +182,7 @@ The candidate then imports that work in three top-level tests, each in a driver 
 
 - `TestTaskWorkflowImportContinuesAnIdleImplementerLive` imports the `legion-v35.2.2` writer's work while the implementer is idle between two turns.
 
-The imports run one after another, so that each one stays within 60 seconds.
+The imports run one after another, so that they do not compete for the machine.
 An import that fails does not stop the next one.
 `upgrade-exit.tsv` records each release's exit status.
 Each import declares ClickHouse's reader of the notification stream, as a deployment has one, so a daemon stops without a 5-second wait for that reader.

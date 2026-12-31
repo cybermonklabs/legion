@@ -82,6 +82,31 @@ class DriverReportTest(unittest.TestCase):
         self.assertIn(b"unnamed-run.xml", result.stderr)
         self.assertFalse(self.output.exists())
 
+    def test_refuses_a_report_that_could_hide_a_case_time(self):
+        def nest(root):
+            suite = root.find("testsuite")
+            case = suite.find("testcase")
+            suite.remove(case)
+            ET.SubElement(suite, "cases").append(case)
+
+        def split(root):
+            ET.SubElement(root, "testsuite", name="daemon.TestZebra", time="0.1")
+
+        def understate(root):
+            root.find("testsuite").set("time", "0.05")
+
+        for shape in (nest, split, understate):
+            with self.subTest(shape.__name__):
+                self.ledger.unlink(missing_ok=True)
+                self.record("TestZebra")
+                tree = ET.parse(self.reports / "TestZebra.xml")
+                shape(tree.getroot())
+                tree.write(self.reports / "TestZebra.xml")
+                result = self.publish()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(b"TestZebra", result.stderr)
+                self.assertFalse(self.output.exists())
+
     def test_preserves_a_failed_process_and_native_failure_and_skip(self):
         child = subprocess.run([sys.executable, "-c", "raise SystemExit(37)"], check=False)
         self.assertEqual(child.returncode, 37)

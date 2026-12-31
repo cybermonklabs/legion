@@ -22,14 +22,17 @@ def publish(directory, output, status):
         try:
             root = ET.parse(directory / f"{name}.xml").getroot()
             suites = root.findall("testsuite")
-            cases = [case.get("name", "") for suite in suites for case in suite.iter("testcase")]
+            if root.tag != "testsuites" or len(suites) != 1 or len(root.findall(".//testcase")) != len(suites[0].findall("testcase")):
+                raise ValueError("expected one suite whose cases are its direct children")
+            limit = float(suites[0].get("time", ""))
+            cases = [case.get("name", "") for case in suites[0].findall("testcase")]
             if (
-                root.tag != "testsuites"
-                or name not in cases
+                name not in cases
                 or len(cases) != len(set(cases))
                 or any(case != name and not case.startswith(name + "/") for case in cases)
+                or any(float(case.get("time", "")) > limit for case in suites[0].findall("testcase"))
             ):
-                raise ValueError("expected the named case and only its subtests")
+                raise ValueError("expected the named case and only its subtests, none longer than its suite")
             result.extend(suites)
         except (OSError, ValueError, LookupError, ET.ParseError) as error:
             print(f"driver report for {name}: {error}", file=sys.stderr)
