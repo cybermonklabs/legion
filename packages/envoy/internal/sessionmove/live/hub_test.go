@@ -336,6 +336,11 @@ func TestAStoredValueThatDoesNotDecodeIsNotQuoted(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"the listener's note, by its time": func(t *testing.T, s *livetest.Hub) {
+			if _, err := s.JS.Publish(bus.SessionResumeSubject(moved), []byte(`{"floor":1,"stream_id":"log-one","since":"`+livetest.Words+`"}`)); err != nil {
+				t.Fatal(err)
+			}
+		},
 		"the name of the consumer": func(t *testing.T, s *livetest.Hub) {
 			s.Put(t, consumernames.SessionBucket, map[string]int{livetest.Words: 1})
 		},

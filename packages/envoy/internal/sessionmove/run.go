@@ -564,7 +564,7 @@ func (r *run) end(ctx context.Context, why *Reason) *Result {
 	case record.Run == r.id:
 		r.hold(record, entry.Revision)
 		result = r.done()
-	case record.State == native.TransferOpen, held && record.State == native.TransferClosed:
+	case record.State == native.TransferOpen, record.State == native.TransferClosed && (held || r.unsure && entry.Revision != r.revision):
 		result = takenOver(record, r.path)
 	case r.unsure && entry.Revision == r.revision:
 		result = notKnown(r.Session, r.path, "does not show the last write of this run", why, unansweredWrite)

@@ -137,6 +137,16 @@ func TestAnEndSpeaksFromTheStoredRecord(t *testing.T) {
 				w.Answers = func(*sessionmove.Request) error { return &sessionmove.Refused{Code: "not_operator"} }
 			})
 		}, ended},
+		{"a later run has made a whole move, and this one's first write had no answer", func(w *world, stop func()) {
+			w.before("write the record at ask", func() {
+				w.run(context.Background(), sessionmove.Command{})
+				w.unreadable = errDown
+				w.on(aMinuteOn(w), func() {
+					stop()
+					w.before("read the record", func() { w.before("read the record", func() { w.unreadable = nil }) })
+				})
+			})
+		}, "taken over: run " + hex("3") + " has ended move " + hex("4") + ". The record says that native serves ses_moved.\n"},
 		{"the record is gone", whileOpen(func(w *world) { w.raw, w.revision = nil, 0 }),
 			"not known: the record of ses_moved is missing, so a move can be open.\n  record_gone: the record was there and is gone. That is damage in the store: recover the store first\n  The sign-in service says native." + again},
 		{"the record is damaged", whileOpen(func(w *world) { w.damage("{") }),

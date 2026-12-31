@@ -224,7 +224,7 @@ func (o oldSide) note(ctx context.Context, sessionID string, log bus.StreamSumma
 	}
 	var note bus.SessionResumeRecord
 	if err := json.Unmarshal(stored.Data, &note); err != nil {
-		return nil, "", readFault("the listener's note of the place", err)
+		return nil, "", damaged{"the listener's note of the place", err}
 	}
 	switch {
 	case note.StreamID == "":
