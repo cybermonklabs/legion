@@ -9,7 +9,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -35,27 +34,24 @@ func TestAChangeACrashLeftPendingWakesASubscribedViewOnceTheBootDrains(t *testin
 	conn.Snapshot(t, "b")
 	rig.Settle(t)
 
-	mark := rig.Mark()
+	mark, read := rig.Mark(), rig.ChangeCursor()
 	if _, err := rig.Database.Pool.Exec(t.Context(), `
 		insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', 'HUB', 'HUB-1')
 	`); err != nil {
 		t.Fatalf("leave a pending change as a crash between commit and drain leaves it: %v", err)
 	}
-	const later = "OTHER"
-	notified := func(channel string) func(core.DeliveryHubNoteForTest) bool {
-		return func(note core.DeliveryHubNoteForTest) bool {
-			return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == channel
+	for _, later := range []string{"OTHER", "ANOTHER"} {
+		if _, err := rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, legion.StateChannel, later); err != nil {
+			t.Fatalf("notify the hub's listener of project %s, which has no view: %v", later, err)
 		}
+		rig.WaitFor(t, mark, "the hub hearing of project "+later+" after the pending change's commit", func(note core.DeliveryHubNoteForTest) bool {
+			return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel &&
+				core.DeliveryHubNotePayloadForTest(&note) == later
+		})
 	}
-	if _, err := rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, legion.StateChannel, later); err != nil {
-		t.Fatalf("notify the hub's listener of a project with no view: %v", err)
-	}
-	rig.WaitFor(t, mark, "the hub hearing the notification sent after the pending change's commit", func(note core.DeliveryHubNoteForTest) bool {
-		return notified(legion.StateChannel)(note) && core.DeliveryHubNotePayloadForTest(&note) == later
-	})
-	heard, woken, owed := rig.Count(mark, notified(delivery.ChangesChannel)), rig.Count(mark, recomputeOfView(t, frame)), rig.OwesView(keyOfView(t, frame))
-	if heard != 0 || woken != 0 || owed != "" {
-		t.Fatalf("before any drain the hub heard %d changes, recomputed the Legion board %d times and owes it %q, so this test cannot tell what woke it", heard, woken, owed)
+	passed, woken, owed := rig.ChangeCursor()-read, rig.Count(mark, recomputeOfView(t, frame)), rig.OwesView(keyOfView(t, frame))
+	if passed != 0 || woken != 0 || owed != "" {
+		t.Fatalf("before any drain, once the hub had finished with a later notification, it had read %d changes, recomputed the Legion board %d times and owed it %q, so this test cannot tell what woke it", passed, woken, owed)
 	}
 
 	drained := time.Now()
