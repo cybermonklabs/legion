@@ -44,6 +44,9 @@ func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
 // Tied reports whether the credential is bound at all.
 func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
 
+// Lost reports whether the credential is bound to a project that it lost.
+func (tie ProjectTie) Lost() bool { return tie.gone }
+
 // Is reports whether the credential is bound to exactly this project. One that is bound to none
 // meets the empty project of a record that names none, and one that lost its project meets no
 // record at all.

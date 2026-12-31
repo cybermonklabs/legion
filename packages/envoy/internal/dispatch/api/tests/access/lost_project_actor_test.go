@@ -82,6 +82,37 @@ func TestAnAnswerWithoutALossGivesOneActorInEachForm(t *testing.T) {
 	}
 }
 
+func TestTheCallerReadsSayThatATokenLostItsProjectAndNotWhich(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	caller := testserver.NewBrokerCaller(t)
+	testserver.SeedProject(t, rig, veiledProject, "Veiled")
+	seedLossMembers(t, rig.Database, rig.Deps, "")
+	never := projectLoss{name: "an account's token that never named a project", answer: apitest.PersonlessAccountToken}
+	for _, loss := range append(projectLosses(), never) {
+		answer := loss.answer(caller.Jkt)
+		bound := answer.ProjectScope == ciphertoken.ProjectScopeNamed && len(loss.lost) > 0
+		for _, told := range []struct {
+			when   string
+			answer ciphertoken.Introspection
+			lost   bool
+		}{{"before the loss", loss.before(answer), false}, {"after the loss", loss.after(answer), bound}} {
+			token := loss.name + " " + told.when
+			rig.Broker.Says(token, told.answer)
+			for _, path := range []string{"/api/v1/whoami", "/api/v2/me"} {
+				read := rig.Serve(caller.Presenting(t, http.MethodGet, path, token, nil))
+				apitest.WantStatus(t, "GET "+path+" of "+token, read, http.StatusOK)
+				if lost := apitest.DecodeBody[apitest.WhoamiAnswer](t, read).ProjectLost; (lost != nil) != told.lost || told.lost && !*lost {
+					t.Errorf("GET %s of %s answers %s, want a true project_lost: %t, and else none", path, token, read.Body, told.lost)
+				}
+				if told.when == "after the loss" && strings.Contains(read.Body.String(), veiledProject) {
+					t.Errorf("GET %s of %s names the lost project: %s", path, token, read.Body)
+				}
+			}
+		}
+	}
+}
+
 func TestAReaderIsHeldToAListedProjectAndNotToALostOne(t *testing.T) {
 	t.Parallel()
 	reader := model.Viewer{Sees: []string{keptProject}}
