@@ -172,9 +172,9 @@ func (e Envelope) Validate() error {
 		return err
 	}
 	switch e.Source {
-	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon":
+	case "agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon", "program":
 	default:
-		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon")
+		return fmt.Errorf("source must be one of: agent, human, envoy, github, slack, whatsapp, ghostwispr, dispatch, dispatch-repair, legion-daemon, program")
 	}
 	if e.Urgency != "" {
 		switch e.Urgency {
@@ -245,7 +245,7 @@ const WorkerTextSHA256Pattern = "^[0-9a-f]{64}$"
 
 // EnvelopeSources is every source an envelope may carry, as the envelope's schema lists them.
 func EnvelopeSources() []string {
-	return []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon"}
+	return []string{"agent", "human", "envoy", "github", "slack", "whatsapp", "ghostwispr", "dispatch", "dispatch-repair", "legion-daemon", "program"}
 }
 
 // ErrEnvelopeFormat is the refusal of a format that is no JSON integer of at least one. It names no value.

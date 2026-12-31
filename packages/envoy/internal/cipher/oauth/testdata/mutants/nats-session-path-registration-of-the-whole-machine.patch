@@ -11,5 +11,5 @@
 -		decided.Registration = registrationRecord("pane", session.Principal, decided.Session)
 +		decided.Registration = registrationRecord("pane", session.Principal, "")
  	}
- 	var placeholderAnswer map[string]any
- 	var resp oauth2.AccessResponder
+ 	switch {
+ 	case subjectTokenType == oauthwire.SubjectTokenTypePaneSession:

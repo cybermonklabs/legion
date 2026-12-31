@@ -6,7 +6,7 @@
 # must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/containment/resume/callout-dispatch
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
-@@ -692,4 +692,4 @@
+@@ -746,4 +746,4 @@
 -		PublishDeny: append(listener.PublishDeny, resumeLane),
 +		PublishDeny: listener.PublishDeny,
  	})

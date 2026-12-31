@@ -116,6 +116,9 @@ func TestARecordedSlackFrameWaitsForThePrivateListAsItsDeliveryDoes(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			relays := &sessionRelays{sessions: rules.sessions, private: row.list}
+			if handedOff := row.list.handOffVerdict(checkedCopyScope("", subject, frame)); handedOff.action != row.want {
+				t.Errorf("Slack to a Legion daemon with the %s: its hand-off is judged %d, want %d", row.name, handedOff.action, row.want)
+			}
 			for _, sessionID := range []string{rules.sessionID, tokenless} {
 				delivered := relays.privateCheckedWithholds(sessionID, subject, frame)
 				recorded := relays.expiryVerdict(sessionID, relays.expiryCheckedAccessFacts(sessionID, subject, frame))
