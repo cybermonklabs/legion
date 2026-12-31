@@ -61,11 +61,11 @@ func ReadCallerRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pa
 }
 
 func (s *Server) hiddenRowRefusal(r *http.Request, missing error) error {
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		return err
 	}
-	if !scoped {
+	if !covers.Tied() {
 		return missing
 	}
 	delegated, err := DelegatedCaller(r)

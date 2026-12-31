@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/clock"
@@ -23,6 +22,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -197,19 +198,19 @@ func requireEditRefused(t *testing.T, what string, err error, code apicode.Code)
 	}
 }
 
-func newRebuildingEditRig(t *testing.T) (rig *editRig, rebuilds func(t *testing.T, document editedDocument, markdown string)) {
+func newRebuildingEditRig(t *testing.T, customize ...func(*testserver.TestServerOptions)) (rig *editRig, rebuilds func(t *testing.T, document editedDocument, markdown string)) {
 	t.Helper()
 	database, tracer := storetest.Open(t), &editTracer{}
-	hooks := func(options *testserver.TestServerOptions) {
+	customize = append(customize, func(options *testserver.TestServerOptions) {
 		options.DocumentTestHooks, options.RoomQueryDeadline = true, clock.DeadlineAt(testwait.GiveUpAt(t))
-	}
+	})
 	var broken *apitest.InvalidLoadOnceStore
-	rig = newEditRigOn(newEditServer(t, database, tracer, hooks), newEditServer(t, database, nil, hooks, func(options *testserver.TestServerOptions) {
+	rig = newEditRigOn(newEditServer(t, database, tracer, customize...), newEditServer(t, database, nil, append(slices.Clone(customize), func(options *testserver.TestServerOptions) {
 		options.Persistence = func(database *store.Store) docs.VersionedStore {
 			broken = &apitest.InvalidLoadOnceStore{VersionedStore: docs.NewPgVersioned(database), Invalid: make(map[string]bool)}
 			return broken
 		}
-	}), tracer)
+	})...), tracer)
 	return rig, func(t *testing.T, document editedDocument, markdown string) {
 		t.Helper()
 		broken.FailNextLoad(document.id)
@@ -297,26 +298,20 @@ func TestAnEditKeepsWhatAPageTypedSinceItsLoad(t *testing.T) {
 	t.Parallel()
 	rig := newServerEditRig(t, storetest.Open(t), func(options *testserver.TestServerOptions) { options.DocumentTestHooks = true })
 	document := rig.upload(t, "typed.md", "# Typed\n\nThe first place.\n\nThe second place.\n")
-	apitest.RunDocumentRoomSync(t, rig.database, rig.documents)
 
 	err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", "The changed place.")}, func() {
 		page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
 		testcleanup.Add(t, func() {
-			ctx, cancel := context.WithCancel(testwait.Context(t))
-			defer cancel()
-			payload, err := json.Marshal(map[string]string{"id": uuid.NewString(), "s": rig.second.documents.ProcessID(), "room": document.id, "kind": "flush"})
-			if err != nil {
-				t.Errorf("encode the cleanup flush of the held room: %v", err)
-			} else if _, err := rig.database.Pool.Exec(ctx, "select pg_notify('dispatch_doc_query', $1)", string(payload)); err != nil {
+			if err := rig.documents.ReleaseRoomPersistenceHold(document.id); err != nil {
 				t.Errorf("release the held room's persistence: %v", err)
 			}
-			if err := rig.documents.IdleForTest(ctx); err != nil {
+			if err := rig.documents.IdleForTest(testwait.Context(t)); err != nil {
 				t.Errorf("drain the held room before closing its page: %v", err)
 			}
 			page.CloseAndWait(t)
 		})
 		before := rig.stored(t, document)
-		if err := rig.documents.HoldRoomPersistenceUntilFlush(document.id, time.Hour); err != nil {
+		if err := rig.documents.HoldRoomPersistence(document.id, time.Hour); err != nil {
 			t.Fatalf("hold what the server stores of its room: %v", err)
 		}
 		typesInPage(t, page, "The first place.", " Typed by the page.")
@@ -395,6 +390,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 		rig      *editRig
 		document editedDocument
 		page     *apitest.SyncedPeer
+		signals  *docstest.SignalWire
 		rebuilds func(t *testing.T, document editedDocument, markdown string)
 	}
 	closes := func(t *testing.T, b between) {
@@ -433,6 +429,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			meanwhile: func(t *testing.T, b between) {
 				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.documents)
 				apitest.RunDocumentRoomSync(t, b.rig.database, b.rig.second.documents)
+				b.signals.AwaitReceiver(t, b.rig.documents.ProcessID())
 				response := apitest.DispatchRequest(t, b.rig.second.handler, http.MethodPost, "/api/v1/artifacts/"+b.document.id+"/edits",
 					map[string]any{"ops": replaces("The third place.", written)}, "alice")
 				if response.Code != http.StatusOK {
@@ -475,7 +472,9 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			rig, rebuilds := newRebuildingEditRig(t)
+			signals := docstest.NewSignalWire()
+			signals.Transport = roombus.None()
+			rig, rebuilds := newRebuildingEditRig(t, func(options *testserver.TestServerOptions) { options.Rooms = signals })
 			document := rig.upload(t, "open.md", "# Open\n\nThe first place.\n\nThe second place.\n\nThe third place.\n")
 			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
 			testcleanup.Add(t, func() { page.CloseAndWait(t) })
@@ -483,7 +482,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			testcleanup.Add(t, func() { rig.documents.OnForkPointPositionForTest(nil) })
 
 			err := rig.editsAround(t, document, editRequest{ops: replaces("The first place.", changed)}, func() {
-				test.meanwhile(t, between{rig: rig, document: document, page: page, rebuilds: rebuilds})
+				test.meanwhile(t, between{rig: rig, document: document, page: page, signals: signals, rebuilds: rebuilds})
 				rig.documents.OnForkPointPositionForTest(func(room string) {
 					if room == document.id {
 						copies.Add(1)
