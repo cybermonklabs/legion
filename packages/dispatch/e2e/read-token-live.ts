@@ -354,6 +354,17 @@ async function introspects(
     })
   );
   if (validityMatches) want.valid_for = validFor;
+  const use = asObject(answer.session_use);
+  const useMatches = ["session", "person", "project_scope"].every(
+    (name) => typeof want[name] === "string" && use?.[name] === want[name]
+  );
+  report(
+    `POST /v1/oauth/introspect [${what}] session use`,
+    useMatches,
+    useMatches ? "the answer's own" : `session_use=${String(JSON.stringify(answer.session_use))}`,
+    "the answer's own session, person and project scope"
+  );
+  if (useMatches) want.session_use = answer.session_use;
   if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
     const made = answer.credential_created_at;
     const madeMatches =
