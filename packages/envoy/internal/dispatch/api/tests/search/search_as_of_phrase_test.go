@@ -167,6 +167,18 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenFilled(t, phraseFilled(t))
+	if bazel := os.Getenv("GO_TEST_RUN_FROM_BAZEL"); bazel != "1" {
+		t.Fatalf("archive control ran without the Bazel marker: GO_TEST_RUN_FROM_BAZEL=%q, DISPATCH_TEST_BAZEL_FILLED=%q", bazel, os.Getenv("DISPATCH_TEST_BAZEL_FILLED"))
+	}
+	if err := searchcorpus.FromArchive(ctx, database); err != nil {
+		t.Fatalf("the original census must name the archive: %v", err)
+	}
+	const controlSource = "non_archive_census_control"
+	var source string
+	err := database.Pool.QueryRow(ctx, "update "+searchcorpus.CensusTable+" set source_database = $1 returning source_database::text", controlSource).Scan(&source)
+	if err != nil || source != controlSource {
+		t.Fatalf("change the copied archive census: source %q, error %v", source, err)
+	}
 	if os.Getenv("GO_TEST_RUN_FROM_BAZEL") == "1" {
 		if err := searchcorpus.FromArchive(ctx, database); err != nil {
 			t.Fatal(err)
