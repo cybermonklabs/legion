@@ -138,7 +138,7 @@ func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
 	return slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
 		mode := t.known[lock]
 		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
-			o.wants(other, lock, mode) && other.goesBefore(t) && !o.isHeldUp(other))
+			(o.wants(other, lock, mode) || t.found[lock] && o.wants(other, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
 	})
 }
 
