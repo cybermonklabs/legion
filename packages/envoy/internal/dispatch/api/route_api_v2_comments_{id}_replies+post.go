@@ -26,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sent; answers 201 the reply with ask_waiting_on, and appends comment.answered. An attempt already answered " +
 			"posts nothing and answers 200 the stored reply. An error marks the attempt failed and answers 200 the " +
 			"attempt. 404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
-			core.ReplyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
+			core.CommentQuoteDescription(),
 		Handler:  (&server{Server: s}).replyCommentV2,
 		Resource: "replies", Kind: core.KindCollectionForAPI, Key: "{id}",
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: commentReplyInput{}},

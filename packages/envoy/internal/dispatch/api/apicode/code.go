@@ -3,8 +3,6 @@ package apicode
 import (
 	"fmt"
 	"net/http"
-	"path"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +20,7 @@ type Code struct {
 	kind        codeKind
 	otherName   string
 	otherStatus int
+	meaning     string
 }
 
 type codeKind uint8
@@ -68,6 +67,10 @@ func (c Code) Title() string {
 	}
 	return http.StatusText(c.status)
 }
+
+// Meaning is what a refusal under a code /api/v2 answers means, as its declaration states it: its
+// part of its name's entry in ProblemTypes. It is "" for a code /api/v2 does not answer.
+func (c Code) Meaning() string { return c.meaning }
 
 // IsServer reports whether the code is a server code: one answered off the API under one name
 // and one status whatever the version (ServerName, ServerStatus).
@@ -175,15 +178,7 @@ func (c Code) String() string {
 	return fmt.Sprintf("v2 %s, v1 %s", pair(c.name, c.status), pair(c.v1Name, c.v1Status))
 }
 
-var (
-	all   []Code
-	sites []site
-)
-
-type site struct {
-	file string
-	line int
-}
+var all []Code
 
 var sortedCodes = sync.OnceValue(func() []Code {
 	return slices.SortedFunc(slices.Values(all), func(a, b Code) int { return strings.Compare(a.String(), b.String()) })
@@ -192,42 +187,41 @@ var sortedCodes = sync.OnceValue(func() []Code {
 // All is the codes the API can answer, sorted by String.
 func All() []Code { return slices.Clone(sortedCodes()) }
 
-func declare(skip int, c Code) Code {
-	_, file, line, ok := runtime.Caller(1 + skip)
-	if !ok {
-		panic("apicode: cannot find the declaration of " + c.String())
-	}
+func declare(c Code) Code {
 	all = append(all, c)
-	sites = append(sites, site{file: path.Base(file), line: line})
 	return c
 }
 
-func both(name string, status int) Code {
-	return declare(1, Code{name: name, status: status, v1Name: name, v1Status: status})
+func both(name string, status int, meaning string) Code {
+	return declare(sameInBoth(name, status, meaning))
 }
 
-func renamed(v1Name string, status int, name string) Code {
-	return declare(1, Code{name: name, status: status, v1Name: v1Name, v1Status: status})
+func sameInBoth(name string, status int, meaning string) Code {
+	return Code{name: name, status: status, v1Name: name, v1Status: status, meaning: meaning}
 }
 
-func v2Only(name string, status int) Code {
-	return declare(1, Code{name: name, status: status})
+func renamed(v1Name string, status int, name, meaning string) Code {
+	return declare(Code{name: name, status: status, v1Name: v1Name, v1Status: status, meaning: meaning})
+}
+
+func v2Only(name string, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, meaning: meaning})
 }
 
 func v1Only(name string, status int) Code {
-	return declare(1, Code{v1Name: name, v1Status: status})
+	return declare(Code{v1Name: name, v1Status: status})
 }
 
-func statusFromCall(name, title string) Code {
-	return declare(1, Code{name: name, v1Name: name, fromCall: true, title: title})
+func statusFromCall(name, title, meaning string) Code {
+	return declare(Code{name: name, v1Name: name, fromCall: true, title: title, meaning: meaning})
 }
 
 func server(name string, status int) Code {
-	return declare(1, Code{kind: serverKind, otherName: name, otherStatus: status})
+	return declare(Code{kind: serverKind, otherName: name, otherStatus: status})
 }
 
 func frame(name string) Code {
-	return declare(1, Code{kind: frameKind, otherName: name})
+	return declare(Code{kind: frameKind, otherName: name})
 }
 
 // Relayed is the code named name that another system answered with status and Dispatch passes

@@ -1,19 +1,25 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"golang.org/x/sync/errgroup"
+
+	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 func runSeedAsks(args []string) error {
@@ -23,8 +29,9 @@ func runSeedAsks(args []string) error {
 	censusPath := fs.String("census", "", "counts-only ask census JSON")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	preview := fs.Bool("plan-only", false, "print the plan without contacting Dispatch")
-	requireReferences := fs.Bool("require-references", false, "refuse in plan-only mode a census that a seed cannot store: unmeasured references, or a question over the create's cap")
+	requireReferences := fs.Bool("require-references", false, "refuse in plan-only mode a census that a seed cannot store: unmeasured references, or a question over the create's cap with no --dispatch-seed to run")
 	verify := fs.Bool("verify", false, "verify the existing seed through Dispatch's read routes")
+	dispatchSeed := fs.String("dispatch-seed", "", "the dispatch-seed binary that stores the questions over the create's cap (its --stored-questions), built from the harness's tree; required when the plan holds one")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -47,15 +54,15 @@ func runSeedAsks(args []string) error {
 	dir := filepath.Dir(*seedPath)
 	idsPath := filepath.Join(dir, routeSeedIDsFile)
 	ctx := context.Background()
-	openAPI := func() (*api, error) {
+	openAPI := func() (*api, endpoints, error) {
 		ep, err := ef.resolve()
 		if err != nil {
-			return nil, err
+			return nil, endpoints{}, err
 		}
 		if err := checkStack(ctx, ep); err != nil {
-			return nil, err
+			return nil, endpoints{}, err
 		}
-		return refsAPI(ep), nil
+		return refsAPI(ep), ep, nil
 	}
 	if *verify {
 		ids, err := readRouteSeedIDs(idsPath)
@@ -65,7 +72,7 @@ func runSeedAsks(args []string) error {
 		if len(ids.Checks) == 0 {
 			return fmt.Errorf("%s: no seed-asks verification expectations", idsPath)
 		}
-		a, err := openAPI()
+		a, _, err := openAPI()
 		if err != nil {
 			return err
 		}
@@ -103,19 +110,30 @@ func runSeedAsks(args []string) error {
 		}
 	}
 	if overCap > 0 {
-		return fmt.Errorf("the plan holds %d questions over the create's cap of %d UTF-16 units, which seed-asks cannot store; nothing was written", overCap, askQuestionUnits)
+		if _, err := exec.LookPath(*dispatchSeed); err != nil {
+			return fmt.Errorf("the plan holds %d questions over the create's cap of %d UTF-16 units, which --dispatch-seed stores; nothing was written: %w", overCap, asking.MaxQuestionUnits, err)
+		}
 	}
 	if *preview {
 		return nil
 	}
-	a, err := openAPI()
+	a, ep, err := openAPI()
 	if err != nil {
 		return err
 	}
-	s := askSeedWriter{api: a}
+	s := askSeedWriter{api: a, dispatchSeed: *dispatchSeed}
+	if overCap > 0 {
+		if s.databaseURLFile, err = writeDatabaseURLFile(dir, ep.pg); err != nil {
+			return err
+		}
+		defer func() { _ = os.Remove(s.databaseURLFile) }()
+	}
 	ids, err := writeAskSeed(ctx, s, sf, c, plan)
 	if err != nil {
 		return err
+	}
+	if overCap > 0 {
+		log.Printf("seed-asks: stored %d questions over the create's cap through %s", overCap, *dispatchSeed)
 	}
 	if err := os.WriteFile(filepath.Join(dir, seedReadersFile), []byte(strings.Join(plan.checkReaderOrder(), "\n")+"\n"), 0o644); err != nil {
 		return err
@@ -127,7 +145,26 @@ func runSeedAsks(args []string) error {
 	return os.WriteFile(idsPath, append(b, '\n'), 0o644)
 }
 
-type askSeedWriter struct{ api *api }
+type askSeedWriter struct {
+	api                           *api
+	dispatchSeed, databaseURLFile string
+}
+
+func writeDatabaseURLFile(dir, url string) (string, error) {
+	f, err := os.CreateTemp(dir, "seed-asks-database-url-*")
+	if err != nil {
+		return "", err
+	}
+	_, err = f.WriteString(url)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
 
 var askSeedActor = sessionActor("ses-ask-seed")
 
@@ -346,13 +383,19 @@ type seedAskWrite struct {
 func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk) (seedWrittenAsk, error) {
 	var opened seedAskWrite
 	question := seedText(p.question, 0)
-	if err := s.request(ctx, "POST", owner+"/asks", who{}, map[string]any{"question": question, "options": []map[string]string{{"label": seedAnswerOption}}}, &opened); err != nil {
+	created, overCap := dispatchtext.HeadUnits16(question, asking.MaxQuestionUnits)
+	if err := s.request(ctx, "POST", owner+"/asks", who{}, map[string]any{"question": created, "options": []map[string]string{{"label": seedAnswerOption}}}, &opened); err != nil {
 		return seedWrittenAsk{}, err
 	}
 	if opened.ID == "" {
 		return seedWrittenAsk{}, fmt.Errorf("%s/asks: no ask id", owner)
 	}
 	id := opened.ID
+	if overCap {
+		if err := s.storeQuestion(ctx, id, question); err != nil {
+			return seedWrittenAsk{}, err
+		}
+	}
 	path := "/api/v1/asks/" + id
 	if p.askedOf != "" {
 		if err := s.request(ctx, "PUT", path+"/asked-of", who{person: seedPerson}, map[string]any{"asked_of": p.askedOf}, nil); err != nil {
@@ -398,6 +441,23 @@ func (s askSeedWriter) writeAsk(ctx context.Context, owner string, p *plannedAsk
 		}
 	}
 	return seedWrittenAsk{id: id, links: p.links.count, largest: p.largest}, nil
+}
+
+func (s askSeedWriter) storeQuestion(ctx context.Context, id, question string) error {
+	line, err := json.Marshal(map[string]string{"id": id, "question": question})
+	if err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, s.dispatchSeed, "--database-url-file", s.databaseURLFile, "--stored-questions")
+	cmd.Stdin = bytes.NewReader(append(line, '\n'))
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("store the %d-byte question of ask %s with %s: %w: %s", len(question), id, s.dispatchSeed, err, bytes.TrimSpace(out))
+	}
+	path := "/api/v1/asks/" + id
+	if res := s.api.callRawRequest(ctx, "GET", path, who{}, "", nil, requestHeaders{trees: true}); res.err != nil || res.status != http.StatusOK {
+		return fmt.Errorf("GET %s with display trees: status %d: %v", path, res.status, res.err)
+	}
+	return nil
 }
 
 func seedText(n, variation int) string {

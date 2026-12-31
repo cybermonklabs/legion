@@ -102,7 +102,8 @@ func askFlowTourSteps() []TourStep {
 			Method: http.MethodPost, Pattern: "/asks/{id}/approval-review-corrections",
 			Status: http.StatusCreated, Missing: askMissing,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				fixture := ClosedApprovalForCorrection(t, tour.Handler, false)
+				issue := tour.Issue(t)
+				fixture := closedApprovalForIssue(t, tour.Handler, issue.Key, issue.Document, false)
 				return TourRequest{Path: map[string]string{"id": fixture.Ask.ID}, Body: fixture.Body, As: alice}
 			},
 		},

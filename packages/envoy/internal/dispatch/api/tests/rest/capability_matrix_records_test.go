@@ -75,6 +75,7 @@ const matrixPrivateResult = `select id::text from check_results where issue_key 
 const matrixPrivateCheckResult = `select id::text from check_results where issue_key = 'MXREC-6'`
 
 const matrixPrivateRecordingResult = `select id::text from check_results where issue_key = 'MXRECP-2' and verdict = 'pass'`
+
 const matrixPrivateRecordingRetractedResult = `select id::text from check_results where issue_key = 'MXRECP-2' and verdict = 'fail'`
 
 const (
@@ -92,6 +93,7 @@ var (
 )
 
 const matrixRecordsAssignee = "matrix-records-assignee@example.com"
+
 const matrixRecordsRestricted = "matrix-records-restricted@example.com"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{

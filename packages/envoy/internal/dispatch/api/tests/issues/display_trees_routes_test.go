@@ -14,9 +14,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -28,7 +30,7 @@ func kindMode(_, holder map[string]any) pmdoc.DisplayMode {
 }
 
 func replyBlockMode(_, holder map[string]any) pmdoc.DisplayMode {
-	return texttrees.ModeOfKind(string(core.ReplyBlockOwnerForTest(apitest.MemberString(holder, "node"))))
+	return texttrees.ModeOfKind(string(refs.ReplyBlockOwner(apitest.MemberString(holder, "node"))))
 }
 
 func replyRowMode(_, holder map[string]any) pmdoc.DisplayMode { return rowKindMode(holder) }
@@ -104,8 +106,8 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: model.AskAnswer{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "every read that answers an ask's answer", Only: nil},
 	{Row: model.AskResolution{}, Field: "Reason", Form: apitest.TreeSibling, Mode: nil, Reads: "every read that answers an ask's resolution", Only: nil},
 	{Row: model.AskEditPrevious{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask's recorded rewordings", Only: nil},
-	{Row: core.RewriteWordingReadForTest{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
-	{Row: api.OpenAskForTest{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
+	{Row: displaymodel.RewriteWordingRead{}, Field: "Body", Form: apitest.TreeSibling, Mode: nil, Reads: "an ask rewrite's original question", Only: nil},
+	{Row: askroutes.OpenAsk{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/asks/open", Only: nil},
 	{Row: displaymodel.MyAnswerContent{}, Field: "Question", Form: apitest.TreeSibling, Mode: nil, Reads: "the caller's version 1 and version 2 answer history", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Text", Form: apitest.TreeSibling, Mode: kindMode, Reads: "the session answers reads", Only: nil},
 	{Row: displaymodel.SessionAnswerWithTrees{}, Field: "Selected", Form: apitest.TreeSiblingList, Mode: nil, Reads: "the session answers reads", Only: nil},
@@ -305,6 +307,8 @@ var storedTextReads = map[string]storedTextRead{
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 	"GET /api/v1/asks/{id}": {also: []string{"/api/v1/asks/$resolvedAsk"}, why: "the drive names an answered ask, which carries no resolution"},
 	"GET /api/v2/asks/{id}": {also: []string{"/api/v2/asks/$resolvedAsk?include=thread"}, why: "the drive names an answered ask, which carries no resolution"},
+	"GET /api/v2/asks/{id}/my-answers": {also: []string{"/api/v2/asks/$workflowAnswerTextAsk/my-answers"},
+		why: "the drive names an answer with a selected option and no text"},
 	"GET /api/v1/issues/{key}/references": {also: []string{"/api/v1/issues/$issue/references?direction=out", "/api/v1/issues/$issue/references?direction=in"},
 		why: "the drive reads the whole closure, and a page of one direction alone answers its rows as items"},
 	"GET /api/v2/artifacts/{id}/references": {also: []string{"/api/v2/artifacts/$spec/references"},

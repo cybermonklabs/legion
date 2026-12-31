@@ -1429,6 +1429,15 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     `${surface} sent reads absent on main`
   ).toEqual([]);
   if (surface === "Inbox drawer") {
+    const issueReads = traffic.requests.flatMap(({ method, path }) => {
+      if (method !== "GET") return [];
+      if (path === issueRead) return [path];
+      const sent = new URL(path, "http://ask-body.test");
+      return sent.pathname === referenceReads
+        ? sent.searchParams.getAll("read").filter((read) => read === issueRead)
+        : [];
+    });
+    expect(issueReads, "the drawer reads the seeded issue exactly once").toHaveLength(1);
     const threadReads = traffic.requests.flatMap(({ method, path }) => {
       if (method !== "GET") return [];
       if (path === commentThreadRead) return [path];

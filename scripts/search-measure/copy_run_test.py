@@ -74,7 +74,8 @@ def restore_records():
     reports = [{"kind": "night", "night": "2026-01-01", "status": "selected"},
                {"kind": "restore_seconds", "seconds": 600}]
     reports.extend({"kind": "timing", "part": part, "seconds": seconds, "status": 0}
-                   for seconds, part in enumerate(("download", "load", "keys", "rewrite", "indexes", "analyze")))
+                   for seconds, part in enumerate(("download", "load", "version_texts", "keys", "rewrite",
+                                                   "indexes", "analyze")))
     return [{"kind": "restore", "report": row} for row in reports] + [{"kind": "copy_ready", "seconds": 825}]
 
 
@@ -2219,9 +2220,15 @@ class ScoringJoinTest(CommandTest):
             self.assertEqual(issue, "ACME-1")
             self.assertTrue(value.pop("measured_at").endswith("Z"))
             self.assertEqual(value, {"version": 1, "restore_seconds": 825,
-                                     "parts": {"download": 0, "load": 1, "keys": 2, "rewrite": 3, "indexes": 4,
-                                               "analyze": 5},
+                                     "parts": {"download": 0, "load": 1, "version_texts": 2, "keys": 3,
+                                               "rewrite": 4, "indexes": 5, "analyze": 6},
                                      "export_night": "2026-01-01", "job": "example-copy-run-abcde", "tool_commit": HEAD})
+        older = [row for row in restore_records()
+                 if row.get("report", {}).get("part") != "version_texts"]
+        with patch(f"{__name__}.restore_records", return_value=older):
+            self.assertEqual(self.invoke(spec("export")), 0, self.error)
+        historic = [json.loads(data) for _, name, data in self.uploads if name == "copy-run-times.json"][-1]
+        self.assertNotIn("version_texts", historic["parts"])
 
     def test_bucket_report_counts_new_generations_except_nightly_export_files(self):
         prefix = self.profile["export_prefix"]

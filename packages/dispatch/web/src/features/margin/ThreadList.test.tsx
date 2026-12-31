@@ -66,7 +66,7 @@ function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
           editingCommentId={undefined}
           savingCommentEditId={undefined}
           onEditingChange={() => {}}
-          actionFailure={undefined}
+          actionFailures={new Map()}
           artifactSlug="spec"
           expandedThreadKey={open.key}
           hoveredMarkId="open-mark"

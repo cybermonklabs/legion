@@ -2459,6 +2459,22 @@ describe("renderInbound dispatch events", () => {
       expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
     });
 
+    test("a task dependency wake, as Dispatch publishes it, is shown to no session that follows the issue", () => {
+      const wake = JSON.parse(
+        readFileSync(
+          new URL(
+            "../../../contracts/fixtures/dispatch-events/task-dependency-wake.json",
+            import.meta.url
+          ),
+          "utf8"
+        )
+      ) as { topic: string; payload: string };
+      expect(renderInbound(JSON.stringify(wake), reader, wake.topic).skip).toBe(true);
+      const unsigned = { ...JSON.parse(wake.payload), actor: undefined };
+      const shown = { ...wake, payload: JSON.stringify(unsigned) };
+      expect(renderInbound(JSON.stringify(shown), reader, wake.topic).skip).toBe(false);
+    });
+
     describe("a check.state_changed card", () => {
       const fixture = JSON.parse(
         readFileSync(

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -43,9 +44,11 @@ type deployInput struct {
 	ImageDigest       *string    `json:"image_digest"`
 	ConfigFingerprint *string    `json:"config_fingerprint"`
 }
+
 type deployResponse struct {
 	Deploy displaymodel.Deploy `json:"deploy"`
 }
+
 type deploysResponse struct {
 	Repo    string                `json:"repo"`
 	Deploys []displaymodel.Deploy `json:"deploys"`
@@ -191,9 +194,9 @@ func (s *server) recordDeploy(r *http.Request, actor model.Actor, input deployIn
 	if err := deployProvenanceRefusal(input.Generation, input.ImageDigest); err != nil {
 		return displaymodel.Deploy{}, false, err
 	}
-	core.WarnOfALoneCR(r, "url", input.URL)
+	apiform.WarnLoneCR(r.Context(), "url", input.URL)
 	if input.ConfigFingerprint != nil {
-		core.WarnOfALoneCR(r, "config_fingerprint", *input.ConfigFingerprint)
+		apiform.WarnLoneCR(r.Context(), "config_fingerprint", *input.ConfigFingerprint)
 	}
 	if err := deployFingerprintRefusal(input.ConfigFingerprint); err != nil {
 		return displaymodel.Deploy{}, false, err

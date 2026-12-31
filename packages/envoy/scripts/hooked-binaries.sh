@@ -46,5 +46,8 @@ export GOPROXY=file://$proxy
 export GOSUMDB=off
 export GONOSUMDB='' GONOPROXY='' GOPRIVATE='' GOINSECURE=''
 export PATH="${go%/go}:$work/bin:$PATH"
+export XDG_CONFIG_HOME="$HOME/.config"
+mkdir -p "$XDG_CONFIG_HOME/go/telemetry"
+echo off > "$XDG_CONFIG_HOME/go/telemetry/mode"
 
 "$seedcache" exec "$seed" bash "$ws/packages/envoy/scripts/forced-order.sh" -C "$ws/$module" -norace -build-only "$output" "$@"

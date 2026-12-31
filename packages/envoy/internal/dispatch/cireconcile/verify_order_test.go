@@ -13,8 +13,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
@@ -263,7 +263,7 @@ type writtenAgain struct {
 	rewrite func()
 }
 
-func (w writtenAgain) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cistore.VerifyPlace, error) {
+func (w writtenAgain) VerifyPlaces(ctx context.Context, requests []contracts.CIVerifyRequest) ([]cirecord.VerifyPlace, error) {
 	if w.before {
 		w.once.Do(w.rewrite)
 	}
@@ -389,7 +389,7 @@ func TestVerifyReacquiringTheLeasePlacesAnotherHoldersAnswerAfterOlderReads(t *t
 	h.seedHead(gitHubRepository, held.number, held.sha, "open", longAgo)
 	revision := h.askVerify(h.ciBucket(), held)[0]
 	request := h.waitListed(ciHeadOf(held), revision)
-	h.putRecordAt(gitHubOwner, gitHubName, held, cistore.State{})
+	h.putRecordAt(gitHubOwner, gitHubName, held, cirecord.State{})
 	suite := atHead(gitHubRepository, held.sha, checkSuite(2101, "in_progress", "", otherApp, "2026-12-01T00:05:01Z"))
 	suite["latest_check_runs_count"] = 1
 	h.github.setCheckSuites(gitHubRepository, held.sha, suite)
@@ -1398,7 +1398,7 @@ func TestARecreatedRecordsVerifyClaimDoesNotInheritFailure(t *testing.T) {
 				h.hangPastItsBudget(fakePull{number: 7, sha: headSHA})
 				advance(verifyRetry)
 			}
-			if err := h.ci.Delete(cistore.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
+			if err := h.ci.Delete(cirecord.Key(gitHubOwner, gitHubName, pullNumber, headSHA)); err != nil {
 				t.Fatalf("delete the earlier record: %v", err)
 			}
 			before.Claim = nil

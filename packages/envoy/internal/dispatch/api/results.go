@@ -26,9 +26,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type checkBlockRef struct {
@@ -230,7 +232,7 @@ func (s *server) readResultRequest(w http.ResponseWriter, r *http.Request, input
 		return refused(err)
 	}
 	input.RunBranch = branch
-	core.WarnOfALoneCR(r, "screenshots", input.Screenshots...)
+	apiform.WarnLoneCR(r.Context(), "screenshots", input.Screenshots...)
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
 		return resultRequest{}, false
@@ -600,7 +602,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	trees := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	body, _, err := s.ReadIssueChecksView(r.Context(), issueKey, at, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -613,7 +615,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	core.WriteJSON(w, http.StatusOK, body)
 }
 
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *core.DisplayTreeReader) (core.IssueCheckResults, *core.ComparisonReader, error) {
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, readOnly bool, gate *core.CiGate, trees *texttrees.Reader) (core.IssueCheckResults, *core.ComparisonReader, error) {
 	return s.ReadIssueChecksView(ctx, issueKey, at, readOnly, gate, trees, core.ResultsView{})
 }
 

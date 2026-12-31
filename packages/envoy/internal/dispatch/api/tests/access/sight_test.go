@@ -62,6 +62,8 @@ func answersEveryBrowserItsRule(route core.ApiRouteForTest) bool {
 
 func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 	switch rule.Kind {
+	case core.CallerFenceRaiserForTest:
+		return true
 	case core.CallerExclusionRosterReaderForTest, core.CallerAccessAccountForTest, core.CallerAdminForTest, core.CallerAdminApproveForTest, core.CallerSessionMoveConsumerForTest, core.CallerBoxSessionForTest,
 		core.CallerProvenSessionForTest, core.CallerPrivacyStoreForTest, core.CallerNamedSessionForTest, core.CallerWorkflowWaitSessionForTest:
 		return true
@@ -111,7 +113,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(core.SightRowValueForTest(&row))
 						}
-						marked = core.HidesPathTargetForTest(r.Context(), r)
+						marked = access.HidesTarget(r.Context(), r.PathValue("id"), r.PathValue("key"))
 						w.WriteHeader(http.StatusNoContent)
 					}
 					mux := http.NewServeMux()

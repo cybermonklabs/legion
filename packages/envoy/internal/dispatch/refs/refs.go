@@ -63,6 +63,7 @@ type Replacement struct {
 	fromKind, fromID string
 	kinds, ids       []string
 	insertedAt       *time.Time
+	stored           map[Target]struct{}
 	changed          []Target
 	held             []Target
 	forms            bool
@@ -120,7 +121,7 @@ func PlanReplaceFrom(held []Target, fromKind, fromID string, found []text.Ref, i
 			changed = append(changed, target)
 		}
 	}
-	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, changed: changed, held: after}
+	return Replacement{fromKind: fromKind, fromID: fromID, kinds: kinds, ids: ids, insertedAt: insertedAt, stored: stored, changed: changed, held: after}
 }
 
 func (r Replacement) Changed() []Target {
@@ -137,27 +138,40 @@ func (r Replacement) SettlingForms() Replacement {
 }
 
 func (r Replacement) Queue(b *store.WriteBatch) {
-	r.queue(b, 0, nil, nil)
+	r.queueClear(b)
+	r.queueInsert(b, r.kinds, r.ids)
+	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
+// QueueWithExcerpts queues the replacement and records at version the excerpts of the mentions that
+// it adds. It sends no excerpt of a mention the document already held: ExcerptRecord.Queue, queued
+// behind it, writes those that differ.
 func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
-	if excerpts == nil || r.fromKind != "artifact" || len(r.kinds) == 0 {
+	if excerpts == nil || r.fromKind != "artifact" {
 		r.Queue(b)
 		return
 	}
-	n := len(r.kinds)
-	values := make([]string, 2*n)
-	columns := make([]*string, 2*n)
-	blockIDs, texts := columns[:n], columns[n:]
-	for index := range r.kinds {
-		if excerpt, found := excerpts[Target{Kind: r.kinds[index], ID: r.ids[index]}]; found {
-			values[index] = excerpt.BlockID
-			values[n+index] = excerpt.Text
-			blockIDs[index] = &values[index]
-			texts[index] = &values[n+index]
+	var keptKinds, keptIDs, newKinds, newIDs []string
+	var blockIDs, texts []*string
+	for _, target := range r.held {
+		if _, kept := r.stored[target]; kept {
+			keptKinds, keptIDs = append(keptKinds, target.Kind), append(keptIDs, target.ID)
+			continue
 		}
+		var blockID, excerptText *string
+		if excerpt, found := excerpts[target]; found {
+			blockID, excerptText = &excerpt.BlockID, &excerpt.Text
+		}
+		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
+		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
 	}
-	r.queue(b, version, blockIDs, texts)
+	r.queueClear(b)
+	r.queueInsert(b, keptKinds, keptIDs)
+	if len(newKinds) > 0 {
+		b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+			r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
+	}
+	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
 const insertReferencesStatement = `
@@ -174,7 +188,7 @@ const insertReferencesWithExcerptsStatement = `
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 
-func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
+func (r Replacement) queueClear(b *store.WriteBatch) {
 	b.Queue("clear references", `
 		delete from refs
 		where from_kind = $1 and from_id = $2 and to_kind = any($5)
@@ -183,15 +197,12 @@ func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*
 		    where target.kind = refs.to_kind and target.id = refs.to_id
 		  )
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
-	if len(r.kinds) > 0 {
-		if blockIDs == nil {
-			b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-		} else {
-			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-				r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
-		}
+}
+
+func (r Replacement) queueInsert(b *store.WriteBatch, kinds, ids []string) {
+	if len(kinds) > 0 {
+		b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, kinds, ids, r.insertedAt)
 	}
-	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
 
 func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms bool) {

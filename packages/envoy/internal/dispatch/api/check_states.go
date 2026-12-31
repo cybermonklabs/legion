@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/cicase"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
@@ -35,6 +36,8 @@ import (
 )
 
 const CheckStatesOwedChannel = "dispatch_check_states_owed"
+
+const CheckStatesGitHubCaller = "check_states"
 
 const checkStatesLeasePrefix = "check-states:"
 
@@ -387,6 +390,7 @@ func (c *checkStatesSettler) settle(ctx context.Context, issue string) (ran, fai
 }
 
 func (c *checkStatesSettler) settleRound(ctx context.Context, issue string) (more bool, err error) {
+	ctx = githubrate.WithCaller(ctx, CheckStatesGitHubCaller)
 	marks, failures, err := dueMarksOf(ctx, c.pool, issue)
 	if err != nil {
 		return false, err

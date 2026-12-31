@@ -193,25 +193,6 @@ func TestTheIssueCommentListKeepsMentionsAndAttemptsInOrder(t *testing.T) {
 	}
 }
 
-func commentEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/events", nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("list events: status=%d body=%s", response.Code, response.Body.String())
-	}
-	var events []struct {
-		Type string `json:"type"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&events); err != nil {
-		t.Fatalf("decode events: %v", err)
-	}
-	types := make([]string, 0, len(events))
-	for _, event := range events {
-		types = append(types, event.Type)
-	}
-	return types
-}
-
 func TestReopenCommentClearsResolutionAndReprojects(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
@@ -291,7 +272,7 @@ func TestReplyToResolvedRootReopensIt(t *testing.T) {
 	if stored.Resolved || stored.ResolvedBy != nil || stored.ResolvedAt != nil {
 		t.Fatalf("root after reply = %#v, want unresolved without resolution metadata", stored)
 	}
-	types := strings.Join(commentEventTypes(t, handler, issue.Key), ",")
+	types := strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ",")
 	if !strings.Contains(types, "comment.created") || !strings.Contains(types, "comment.reopened") {
 		t.Fatalf("reply event log = %s, want comment.created and comment.reopened", types)
 	}
@@ -326,7 +307,7 @@ func TestReplyToADecidedSuggestionLandsAndKeepsTheDecision(t *testing.T) {
 			if stored.Suggestion == nil || stored.Suggestion.Accepted == nil || *stored.Suggestion.Accepted != (action == "accept") {
 				t.Fatalf("root's suggestion after the reply = %#v, want the %s kept", stored.Suggestion, action)
 			}
-			if types := strings.Join(commentEventTypes(t, handler, issue.Key), ","); strings.Contains(types, "comment.reopened") {
+			if types := strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","); strings.Contains(types, "comment.reopened") {
 				t.Fatalf("event log after the reply = %s, want no comment.reopened", types)
 			}
 		})
@@ -696,7 +677,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 	if projection := apitest.LoadMarkProjection(t, database, issue.PrimaryArtifactID, comment.ID); projection["text"] != "after edit" {
 		t.Fatalf("edited mark projection = %#v, want updated text", projection)
 	}
-	if !strings.Contains(strings.Join(commentEventTypes(t, handler, issue.Key), ","), "comment.edited") {
+	if !strings.Contains(strings.Join(apitest.CommentEventTypes(t, handler, issue.Key), ","), "comment.edited") {
 		t.Fatalf("event log is missing comment.edited")
 	}
 

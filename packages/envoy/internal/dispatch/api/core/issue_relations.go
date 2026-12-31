@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 )
 
 const (
@@ -19,6 +20,7 @@ type IssueWaitsInput struct {
 	targets  []string
 	Provided bool `json:"-" dispatch:"private"`
 	field    string
+	absent   map[string]bool
 }
 
 type IssueDependencyMembers struct {
@@ -120,7 +122,7 @@ func resolveIssueWaits(input IssueWaitsInput) (IssueWaitsInput, error) {
 
 func boundedIssueKeys(code apicode.Code, field string, keys []string) ([]string, error) {
 	if len(keys) > contracts.MaxIssueBlockers {
-		return nil, CountExceededError(code, field, len(keys), contracts.MaxIssueBlockers)
+		return nil, apiform.CountExceeded(code, field, len(keys), contracts.MaxIssueBlockers)
 	}
 	slices.Sort(keys)
 	return slices.Compact(keys), nil

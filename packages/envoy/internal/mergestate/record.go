@@ -153,6 +153,26 @@ func (r Record) Due(now time.Time) bool {
 	return r.Owed || (r.First != nil && t >= r.First.At+ConfirmWait.Milliseconds())
 }
 
+func (r Record) dueAt(now time.Time) (time.Time, bool) {
+	if r.Resolved || r.MovedTo != nil || r.Closed || !r.Owed && r.First == nil {
+		return time.Time{}, false
+	}
+	at := max(ms(now), r.NextReadAt)
+	if r.Claim != nil {
+		at = max(at, r.Claim.Until)
+	}
+	if !r.Owed {
+		at = max(at, r.First.At+ConfirmWait.Milliseconds())
+	}
+	if r.InterestUntil != 0 && at >= r.InterestUntil {
+		return time.Time{}, false
+	}
+	if at == ms(now) {
+		return now, true
+	}
+	return time.UnixMilli(at), true
+}
+
 func (r *Record) Owe(base string) {
 	r.Owed = true
 	r.OwedSeq++

@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 import { disarm } from "../__tests__/armed-press";
 import { realClock, tick } from "../__tests__/fake-clock";
 import { frameAndTasks, nextFrame } from "../__tests__/frames";
-import { COMPOSING, KEY_CODE_229 } from "../__tests__/input-method-keys";
+import { COMPOSING, KEY_CODE_229, pressAsInputMethod } from "../__tests__/input-method-keys";
 import { type WatchedScroll, watchScrolls } from "../__tests__/scroll-box";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS } from "../api/client";
 import { useReadBound } from "../api/read-bound";
@@ -1075,6 +1075,21 @@ test("a key still held from the press does nothing where the focus lands, also a
       "Enter, repeat true",
     ]);
   });
+});
+
+test("a repeated Enter or Space that an input method takes passes where the focus lands, and a plain repeat stays refused", async () => {
+  for (const key of ["Enter", " "]) {
+    await inMain([], async (main) => {
+      const box = main.appendChild(document.createElement("textarea"));
+      focusNoScroll(box);
+      expect({ key, ...pressAsInputMethod(box, key, { held: { repeat: true } }) }).toEqual({
+        composing: true,
+        key,
+        plain: false,
+        safari: true,
+      });
+    });
+  }
 });
 
 test("an armed press whose write is held hands the focus on when the write lands and takes its control away", async () => {

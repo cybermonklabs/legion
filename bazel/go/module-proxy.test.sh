@@ -11,6 +11,10 @@ mkdir -p "$work/sdk/bin"
 cat > "$work/sdk/bin/go" <<'GO'
 #!/usr/bin/env bash
 set -euo pipefail
+if [ "${XDG_CONFIG_HOME:-}" != "$HOME/.config" ] || [ "$(cat "$XDG_CONFIG_HOME/go/telemetry/mode" 2>/dev/null)" != off ]; then
+  echo "stand-in go: go $* ran with no telemetry mode file under the scratch HOME (XDG_CONFIG_HOME=${XDG_CONFIG_HOME:-unset}, HOME=$HOME)" >&2
+  exit 2
+fi
 if [ "$*" = "list -m -f {{.Dir}}" ]; then
   sed -n 's|^use \./\(.*\)$|\1|p' go.work | while IFS= read -r dir; do printf '%s\n' "$PWD/$dir"; done
   exit 0

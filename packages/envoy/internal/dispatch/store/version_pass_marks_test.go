@@ -20,6 +20,7 @@ var demotionSkippingTriggers = []string{
 	"artifact_versions_question_revisions_changed",
 	"artifact_versions_search",
 	"search_coverage_artifact_versions_rows",
+	"search_upkeep_artifact_versions_update",
 }
 
 // Every trigger of artifact_versions that fires on an update is one of
@@ -163,15 +164,16 @@ func rowsOf(t *testing.T, q interface {
 
 var demotionUntouchedTables = []string{
 	"question_document_revisions", "question_owner_revisions", "question_project_revisions", "question_version_revisions",
-	"search_coverage_issues", "document_search", "document_block_versions",
+	"search_coverage_issues", "search_upkeep_marks", "document_search", "document_block_versions",
 }
 
-// A demotion in a transaction of its own writes one updated artifact_versions row and one
-// artifact_version_forms row and nothing else: no question revision, coverage row,
+// A demotion in a transaction of its own writes one updated artifact_versions row, one
+// artifact_version_forms row, its issue's search upkeep slot and the text of the one upkeep mark
+// that waits on the version, and nothing else: no question revision, coverage row, upkeep mark,
 // document_search row or block index row moves. A second demotion of the row writes nothing, and a
 // repoint writes form rows alone. Its control, an update that sets markdown to another text, still
 // bumps the question revision and refreshes the coverage row.
-func TestADemotionWritesOnlyItsRowAndItsFormRow(t *testing.T) {
+func TestADemotionWritesOnlyItsRowsItsSlotAndAWaitingMarksText(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
@@ -194,7 +196,10 @@ func TestADemotionWritesOnlyItsRowAndItsFormRow(t *testing.T) {
 	if demoted != 1 {
 		t.Errorf("the demotion wrote %d form rows, want 1", demoted)
 	}
-	want := map[string][3]int64{"artifact_versions": {0, 1, 0}, "artifact_version_forms": {0, 1, 0}}
+	want := map[string][3]int64{
+		"artifact_versions": {0, 1, 0}, "artifact_version_forms": {0, 1, 0},
+		"search_upkeep_window_slots": {0, 1, 0}, "search_upkeep_mark_texts": {1, 0, 0},
+	}
 	if !maps.Equal(writes, want) {
 		t.Errorf("a demotion wrote %v (inserted, updated, deleted), want %v", writes, want)
 	}

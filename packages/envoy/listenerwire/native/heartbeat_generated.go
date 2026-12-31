@@ -3,8 +3,6 @@
 
 package native
 
-import "regexp"
-
 // HeartbeatVerb is the verb of a session's heartbeat to the read service, as SessionServiceSubject
 // takes it. Generated from ENVOY_HEARTBEAT_VERB.
 const HeartbeatVerb = "heartbeat"
@@ -54,7 +52,3 @@ const (
 
 // heartbeatRefusalCodes is every code, in HEARTBEAT_REFUSAL_CODES's order.
 var heartbeatRefusalCodes = []HeartbeatRefusalCode{HeartbeatRefusalUnavailable, HeartbeatRefusalBadRequest}
-
-// heartbeatRefusalCodePattern is the form of a refusal's code. Generated from
-// HEARTBEAT_REFUSAL_CODE_PATTERN.
-var heartbeatRefusalCodePattern = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)

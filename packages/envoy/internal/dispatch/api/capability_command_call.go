@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -457,7 +458,7 @@ func (s *server) documentNamed(ctx context.Context, q core.Queryer, target core.
 // noneFor is nil for an answer that no row, or no one row, has the name. The lookups' own refusals
 // list the owner's documents, so no word of theirs goes into an answer.
 func noneFor(err error) error {
-	var refusal *core.ApiError
+	var refusal *apicode.Refused
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &refusal) {
 		return nil
 	}

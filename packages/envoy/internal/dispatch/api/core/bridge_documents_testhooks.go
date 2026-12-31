@@ -3,8 +3,6 @@
 package core
 
 import (
-	"encoding/json"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -64,10 +62,6 @@ var ContainerIndexPlaceForTest = (*containerIndex).place
 var ContainerPlacementsForTest = containerPlacements
 
 var ContainerPrefixForTest = containerPrefix
-
-func DecodeTriStateForTest[T any](raw json.RawMessage, null func() *T, parse func(json.RawMessage) (*T, error)) (*T, bool, error) {
-	return DecodeTriState[T](raw, null, parse)
-}
 
 var DeletedForForTest = DeletedFor
 
@@ -135,7 +129,7 @@ const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 
 var SearchPresentTextsForTest = searchPresentTexts
 
-var ShapedCommentShapeForTest = (*ShapedComment).Shape
+var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
 
 type SuccessorForTest = Successor
 

@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -131,7 +132,7 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 	)
 	select k.kind from (
 		select 'comment' kind from comments c where c.id::text=$1 and c.issue_key=$2 and c.deleted_at is null and `+refs.VisibleKind("comment", "c.id::text", "$3")+`
-		union all select 'ask' from asks a where a.id::text=$1 and a.issue_key=$2 and `+refs.VisibleKind("ask", "a.id::text", "$3")+`
+		union all select 'ask' from `+askrows.Judged(askrows.ID, askrows.IssueKey)+` a where a.id::text=$1 and a.issue_key=$2 and `+refs.VisibleKind("ask", "a.id::text", "$3")+`
 		union all select 'message' from messages m where m.id::text=$1 and m.issue_key=$2 and m.deleted_at is null and `+refs.VisibleKind("message", "m.id::text", "$3")+`
 		union all select 'artifact' from artifacts a where a.ref_key=$1 and a.issue_key=$2 and `+visibleDocumentWith("a", "$3", "$4")+`
 		union all select 'block' from document_blocks d join artifacts a on a.id=d.artifact_id
@@ -210,7 +211,7 @@ var candidates = `
 	from comments c where p.kind='ask' and c.issue_key=$6 and c.deleted_at is null and c.answers is null and c.reply_to is null and c.ask_id::text=p.id and ` + visible("comment", "c.id::text") + `
 	union all
 	select 'ask',a.id::text,'1' || a.created_at::text || '/' || a.id::text
-	from asks a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
+	from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt) + ` a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
 	union all
 	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
 	from messages m where $7::timestamptz is null and p.kind='issue' and m.issue_key=p.id and m.deleted_at is null and m.in_reply_to is null and ` + visible("message", "m.id::text") + `
@@ -280,7 +281,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
 	left join messages m on k.kind='message' and m.id::text=k.id
-	left join asks ask on k.kind='ask' and ask.id::text=k.id
+	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt) + ` ask on k.kind='ask' and ask.id::text=k.id
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join artifacts da on da.id=d.artifact_id

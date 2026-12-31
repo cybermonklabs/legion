@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -59,8 +60,8 @@ type issueBlockerPull struct {
 // issueBlockerDependent is one issue that waits on the issue read. An issue whose blocked_by
 // names it carries no via. An issue whose selected task-form plan holds a qualified need into it
 // carries via plan_needs, the waiting task's key in task and the need as the plan stores it in
-// reference; its linked_at is when that plan's newest version was written. A plan-need dependent
-// the caller cannot see is left out.
+// reference; its linked_at is when that plan's newest version was written. A dependent the caller
+// cannot see is left out.
 type issueBlockerDependent struct {
 	Key       string    `json:"key"`
 	LinkedAt  time.Time `json:"linked_at"`
@@ -107,6 +108,9 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 		return nil, err
 	}
 	versions := plansByIssue[key].Versions
+	if err := core.RedactVisiblePlanVersions(ctx, pool, versions); err != nil {
+		return nil, err
+	}
 	plans := make([]issueBlockerPlan, len(versions))
 	for i, version := range versions {
 		tasks := make([]issueBlockerTask, len(version.Plan.Tasks))
@@ -198,6 +202,15 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	}); err != nil {
 		return nil, err
 	}
+	keys := make([]string, len(dependents))
+	for i, dependent := range dependents {
+		keys[i] = dependent.Key
+	}
+	hidden, err := core.HiddenIssueKeys(ctx, pool, keys)
+	if err != nil {
+		return nil, err
+	}
+	dependents = slices.DeleteFunc(dependents, func(dependent issueBlockerDependent) bool { return hidden[dependent.Key] })
 	if planDependents := planNeedDependentsOf(neededBy, plansByIssue); len(planDependents) > 0 {
 		dependents = append(dependents, planDependents...)
 		slices.SortStableFunc(dependents, func(a, b issueBlockerDependent) int {

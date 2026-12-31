@@ -142,7 +142,7 @@ type publishedClosedChildNotice struct {
 // keepClosedChildNotice keeps the key the notice goes out under, before each attempt, with the notice
 // as it was offered: the publish carries the plain notice alone and the row is gone once published,
 // so a listener's exception of the publish is re-held from what the key keeps (closedChildException).
-// Each attempt keeps the same notice, so the key and its notice live 72 hours from the latest.
+// Each attempt keeps the same notice, so it can be re-held for 72 hours from the latest.
 func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow, queued record.ClosedChildCheckNotice) error {
 	offered, _ := queued.Notice.Published(row.ID)
 	offered.Resends = 0
@@ -161,7 +161,7 @@ func (r *outbox) keepClosedChildNotice(ctx context.Context, row record.OutboxRow
 }
 
 // closedChildCopyLapsed reports whether queued is a re-held copy queued more than 72 hours ago
-// (store.PublishedControllerNoticeRetention, the time a published key is kept). The exception path
+// (store.PublishedControllerNoticeRetention, the time a kept notice can be re-held). The exception path
 // writes the copy's mark, reholdMark of the count it copies from, in the transaction that queues it,
 // and never deletes it, so a copy with no mark is lapsed too. Delivery drops a lapsed copy before any
 // read or route, so a copy that can never reach its architect (Dispatch never answers, no ancestor

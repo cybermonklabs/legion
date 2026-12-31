@@ -59,13 +59,17 @@ func OpenAtSendRequestKeyColumn(t testing.TB) *store.Store {
 }
 
 func sendRequestKeyColumnSet() (fs.FS, error) {
-	embedded := pgmigrate.WithoutBaselines(store.Migrations(), "migrations")
+	embedded := store.Migrations()
 	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		return nil, fmt.Errorf("list the embedded migrations: %w", err)
 	}
 	set := fstest.MapFS{}
 	replaced, leftOut, readRoleLeftOut := false, 0, false
+	covers := []string{
+		"-- pgmigrate:covers " + sendRequestKeyColumnFile + " ",
+		"-- pgmigrate:covers " + sendRequestKeysCarryPrefix + "up.sql ",
+	}
 	for _, entry := range entries {
 		name := entry.Name()
 		version, _, _ := strings.Cut(name, "_")
@@ -81,6 +85,9 @@ func sendRequestKeyColumnSet() (fs.FS, error) {
 			data, err := fs.ReadFile(embedded, "migrations/"+name)
 			if err != nil {
 				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
+			}
+			if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+				continue
 			}
 			set["migrations/"+name] = &fstest.MapFile{Data: data}
 		}

@@ -16,10 +16,11 @@ type Read string
 // ReadToken is the record of a session's token, which stands in the broker's own database. The
 // others stand in the login's.
 const (
-	ReadToken      Read = "token"
-	ReadStopRecord Read = "stop_record"
-	ReadPath       Read = "path"
-	ReadLabelKey   Read = "label_key"
+	ReadToken       Read = "token"
+	ReadStopRecord  Read = "stop_record"
+	ReadPath        Read = "path"
+	ReadProjectList Read = "project_list"
+	ReadLabelKey    Read = "label_key"
 )
 
 // ReadResult is how a read ended.
@@ -42,6 +43,7 @@ var readResults = []struct {
 	{ReadToken, []ReadResult{ReadOK, NoAnswer, BadRow}},
 	{ReadStopRecord, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
 	{ReadPath, []ReadResult{ReadOK, NoAnswer, BadRow}},
+	{ReadProjectList, []ReadResult{ReadOK, NoAnswer}},
 	{ReadLabelKey, []ReadResult{ReadOK, NoAnswer, NoRow, BadRow}},
 }
 
@@ -79,7 +81,7 @@ func NewMetrics(registry *metrics.Registry) *Metrics {
 		refused: registry.NewGauge("broker_nats_callout_login_refused",
 			"1 from the hub's refusal of each login level the auth service offers, or of its key, until the hub accepts one; 0 otherwise."),
 		reads: registry.NewCounter("broker_nats_callout_reads_total",
-			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, label_key) and "+
+			"Database reads of a sign-in at the hub or of a token's mail path, by read (token, stop_record, path, project_list, label_key) and "+
 				"result: ok (the database answered, whatever follows for the sign-in), no_answer (it could not be reached, was not in "+
 				"time or answered with an error), no_row (the row that has to be there is missing) and bad_row (the row came, and it "+
 				"does not read or does not pass its check). token stands in the broker's own database, the others in the login's."),

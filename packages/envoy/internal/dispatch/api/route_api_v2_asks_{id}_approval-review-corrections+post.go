@@ -16,10 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -71,18 +77,22 @@ type approvalCorrectionDocument struct {
 }
 
 type approvalReviewCorrectionResponse struct {
-	Ask     core.ShapedAsk         `json:"ask"`
+	Ask     displaymodel.ShapedAsk `json:"ask"`
 	Reviews []model.ArtifactReview `json:"reviews"`
 }
 
 func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if !s.RequireReadV2(w, r, id, core.AskNotFoundV2(id), core.ProjectPathAskForAPI) || s.refusePersonPodDecision(w, r, "correcting an approval") {
+	if !s.RequireReadV2(w, r, id, missingAskV2(id), core.ProjectPathAskForAPI) {
 		return
 	}
 	input := core.V2Body[approvalReviewCorrectionInput](r)
-	_, browser, ok := s.AdmittedCaller(w, r)
+	caller, browser, ok := s.AdmittedCaller(w, r)
 	if !ok {
+		return
+	}
+	if err := askroutes.RefusePersonPod(caller.Credential, "correcting an approval"); err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if (!browser || input.Actor != nil) && (input.Actor == nil || input.Actor.Kind != "session" || strings.TrimSpace(input.Actor.ID) == "") {
@@ -103,22 +113,18 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidAnswer, "expected_answer_at must name the current answer's RFC3339 timestamp")
 		return
 	}
-	editedAt, provided, err := parseAnswerPrecondition("expected_edited_at", input.ExpectedEditedAt)
+	answer, err := askroutes.AnswerOf(askroutes.AnswerAskInput{ExpectedEditedAt: input.ExpectedEditedAt})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if !provided {
-		core.WriteError(w, r, apicode.AskRevisionRequired, "expected_edited_at is required")
-		return
-	}
-	if editedAt != nil {
-		value, err := time.Parse(time.RFC3339Nano, *editedAt)
+	if answer.EditedAt != nil {
+		value, err := time.Parse(time.RFC3339Nano, *answer.EditedAt)
 		if err != nil {
 			core.WriteError(w, r, apicode.InvalidAnswer, "expected_edited_at must be an RFC3339 timestamp or null")
 			return
 		}
-		editedAt = new(core.TimestampValue(value))
+		answer.EditedAt = new(apiform.Timestamp(value))
 	}
 	state := strings.TrimSpace(input.State)
 	var label string
@@ -135,7 +141,7 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		input.Reason = new(pmdoc.LineFeeds(*input.Reason))
 	}
 	selected := []string{label}
-	_, reason, err := core.ReviewFromAnswer(selected, input.Reason)
+	_, reason, err := asking.ReviewOf(selected, input.Reason)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -149,25 +155,14 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	ctx := r.Context()
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
-	defer ledger.Discard()
+	answer.Selected, answer.Text, answer.Replaces = selected, reason, input.ExpectedAnswerAt
 	var artifacts map[string]model.Artifact
-	transition := core.AnswerTransition(actor, selected, reason, core.AnswerOptions{
-		Revision: &core.AnswerRevision{EditedAt: editedAt}, ReplacesAnswer: input.ExpectedAnswerAt,
-		ReviewCorrection: func(ctx context.Context, tx pgx.Tx, ask model.Ask) (err error) {
-			artifacts, err = lockCorrectionDocuments(ctx, tx, ask, expected)
-			return err
-		},
-	})
+	check := func(ctx context.Context, tx pgx.Tx, ask asks.Ask) (err error) {
+		artifacts, err = lockCorrectionDocuments(ctx, tx, ask, expected)
+		return err
+	}
 	var reviews []model.ArtifactReview
-	transition.After = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) ([]*model.Event, error) {
+	writeReviews := func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask asks.Ask) ([]*model.Event, error) {
 		documents, err := s.Deps.SpecForm.ApprovalDocuments(ctx, tx, ask.Approval, ask.Approval.Documents[0], state)
 		if err != nil {
 			return nil, err
@@ -183,16 +178,15 @@ func (s *server) correctClosedApproval(w http.ResponseWriter, r *http.Request) {
 		}
 		return events, nil
 	}
-	ask, events, err := s.CloseAskTx(documentCtx, tx, ledger, id, actor, transition)
-	if err == nil {
-		err = ledger.Commit(ctx)
-	}
+	written, err := s.AskUses().CorrectApproval(r.Context(), id, answer, actor, check, writeReviews)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, core.AppendedEvents(events...)...)
-	core.WriteJSON(w, http.StatusCreated, approvalReviewCorrectionResponse{Ask: core.NewShapedAsk(ask, core.WantsDisplayTrees(r)), Reviews: reviews})
+	s.Publish(r.Context(), written.Events...)
+	core.WriteJSON(w, http.StatusCreated, approvalReviewCorrectionResponse{
+		Ask: texttrees.NewShapedAsk(written.Ask, texttrees.Wanted(r)), Reviews: reviews,
+	})
 }
 
 func correctionDocuments(documents []approvalCorrectionDocument) (map[string]approvalCorrectionDocument, error) {

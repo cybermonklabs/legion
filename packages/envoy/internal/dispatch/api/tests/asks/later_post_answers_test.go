@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -20,25 +21,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// A later build stores a direct post as a comment with no issue and no document, which this build
-// holds as no message. A session that takes such a post as its turn, or answers it, by a message
-// route of this build is answered 503 RECOVERY_UNREADABLE on a connection that closes, which names
-// nothing of the post and is kept under no key: the same request under the same key runs anew, and
-// a server that holds the post's message answers it. Every other caller, id and message route gets
-// exactly the answer that an id no row has gets, and a request that finds its message reads nothing
-// more for the rule. A session whose credential lists its projects is refused outside the handler
-// once some project is private, so each row runs before a project is private and after. From then on
-// no message is in the shared token's sight, so a session that it names is answered as for no row.
-// Another person's personal token that names the session is refused the session, which the
-// session's broker token proved for its own person (refuseSessionOfAnotherPerson): it gets what an
-// id no row has gets, is never sent on, and is answered 403 ACTOR_SESSION_MISMATCH on a message
-// this build holds.
 func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.T) {
 	t.Parallel()
 	statements := &storetest.StatementArgsRecorder{}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: statements})
+	logged, logger := apitest.ServerLog()
+	shares, charged := apitest.NewObservedShares(metrics.New(), nil)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Tracer: multitracer.New(statements, apitest.DatabaseTimeFloor{}), Shares: shares, Logger: logger,
+	})
 	issue := rig.Issue(t, apitest.BrokerTestProject, "The issue of a comment", nil)
 	apitest.LaterBuildComments(t, rig.Database)
 	const (
@@ -70,6 +63,8 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	session := map[string]any{"kind": "session", "id": apitest.BrokerTestSession}
 	shared := func(r *http.Request) { r.Header.Set("Authorization", "Bearer agent-token") }
 	bob := apitest.MintPersonalToken(t, rig.Handler, apitest.SessionPersonOther, "bobs token", nil)
+	alice := apitest.MintPersonalToken(t, rig.Handler, apitest.BrokerTestPerson, "alices other machine", nil)
+	personal := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+alice.Token) }
 	callers := []caller{
 		{name: "a session by its own credential", session: true},
 		{name: "a session by its own credential that names itself", session: true, actor: session},
@@ -80,7 +75,7 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		{name: "a caller without a credential", present: func(*http.Request) {}},
 		{name: "another person's token naming the session", actor: session, present: func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+bob.Token) }},
 	}
-	send := func(who caller, method, pattern, id string, fields map[string]any, key string) *httptest.ResponseRecorder {
+	requestFor := func(who caller, method, pattern, id string, fields map[string]any, key string) *http.Request {
 		t.Helper()
 		path := strings.NewReplacer("{id}", id, "{attempt}", "1", "{block_id}", "b-1").Replace(pattern)
 		var body any
@@ -104,7 +99,11 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 		if key != "" {
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		}
-		return rig.Serve(request)
+		return request
+	}
+	send := func(who caller, method, pattern, id string, fields map[string]any, key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Serve(requestFor(who, method, pattern, id, fields, key))
 	}
 	requireSentOn := func(what, version, post string, answer *httptest.ResponseRecorder) {
 		t.Helper()
@@ -240,8 +239,6 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			t.Errorf("%s: request_keys keeps %d answers of 503, want none", phase, kept)
 		}
 	}
-	// A message this build holds, sent to the session: another person's token that names the
-	// session is refused it on each write, and the write stores nothing.
 	heldRefused := func(phase string) {
 		for _, w := range writes {
 			what := phase + ": " + callers[len(callers)-1].name + ", " + w.method + " " + w.pattern + " of a message this build holds"
@@ -267,10 +264,6 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 			}
 		}
 	}
-	// The later build answered the first request and stored that answer under its key, and the client
-	// lost the response, so its repeat reaches this build. A repeat of a take replays the stored
-	// answer, which holds all of it. A repeat of an answer would read the reply's message, which this
-	// build holds once the message is here, and is sent on until then with the key as it was.
 	keyedByTheLaterBuild := func() {
 		for _, w := range writes {
 			what := "the later build stored its answer of " + w.method + " " + w.pattern
@@ -328,6 +321,46 @@ func TestASessionThatTakesOrAnswersALaterBuildsPostIsSentToThatBuild(t *testing.
 	}
 	apitest.WantStatus(t, "the session's broker token proves it for its person",
 		rig.Serve(rig.Caller.Presenting(t, http.MethodGet, "/api/v1/whoami", apitest.ScopedToken, nil)), http.StatusOK)
+	for _, who := range []struct {
+		name, kind, key, loggedCaller string
+		caller                        caller
+		postStatus                    int
+	}{
+		{"a personal token naming its own session", "session", apitest.BrokerTestSession, apitest.BrokerTestSession,
+			caller{actor: session, present: personal}, http.StatusServiceUnavailable},
+		{"a personal token naming an unclaimed session", "session", apitest.SessionPersonUnprovedID, apitest.SessionPersonUnprovedID,
+			caller{actor: apitest.NamedSession(apitest.SessionPersonUnprovedID), present: personal}, http.StatusServiceUnavailable},
+		{"the shared token naming a session", "session", apitest.BrokerTestSession, apitest.BrokerTestSession,
+			callers[2], http.StatusServiceUnavailable},
+		{"another person's token naming the session", "token", bob.ID, apitest.SessionPersonOther,
+			callers[len(callers)-1], http.StatusNotFound},
+	} {
+		t.Run("database time/"+who.name, func(t *testing.T) {
+			for _, w := range writes {
+				if !strings.HasPrefix(w.pattern, "/api/v2/") {
+					continue
+				}
+				for _, target := range []struct {
+					name, id string
+					status   int
+				}{
+					{"a later build's post", post, who.postStatus},
+					{"a missing message", absent, http.StatusNotFound},
+				} {
+					t.Run(w.method+" "+w.pattern+"/"+target.name, func(t *testing.T) {
+						measured := apitest.MeasureCharges(rig.Handler, logged, charged, who.kind, target.status)
+						beforeLines := len(apitest.AccessLines(t, logged))
+						request := requestFor(who.caller, w.method, w.pattern, target.id, w.body, "")
+						if spent := measured.Send(t, request, who.key); spent.Milliseconds() <= 0 {
+							t.Errorf("the request was charged %v, want positive database time", spent)
+						}
+						apitest.Carries(t, apitest.AccessLines(t, logged)[beforeLines],
+							"caller_kind="+who.kind, "caller="+who.loggedCaller)
+					})
+				}
+			}
+		})
+	}
 	walk("no project is private", false)
 	heldRefused("no project is private")
 	keyed("no project is private", callers[0])

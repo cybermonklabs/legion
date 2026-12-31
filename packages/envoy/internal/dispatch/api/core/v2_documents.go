@@ -18,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -187,7 +190,7 @@ func (s *Server) ArtifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 			row.Asks = text.Asks
 		}
 	}
-	reader := s.ReadDisplayTrees(ctx, WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range rows {
 		if approval := rows[index].Approval; approval != nil {
 			reader.TextOf(&approval.ReasonTree, approval.Reason)
@@ -282,7 +285,7 @@ func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 	} else {
 		body = V2Body[JsonArtifactUpload](r)
 	}
-	WarnOfALoneCR(r, "name", body.Name)
+	apiform.WarnLoneCR(r.Context(), "name", body.Name)
 	var input artifactUploadInput
 	var err error
 	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {

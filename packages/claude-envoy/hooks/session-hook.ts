@@ -214,6 +214,7 @@ async function keepSources(
           claudeSession: input.session_id,
           configDir: dirname(dirname(dirname(transcript))),
           kept,
+          inPane: process.env["LEGION_CLAUDE_BRIDGE_SESSION"] === input.session_id,
           launch: () => commandLine(process.ppid),
           previous,
           readUntil: performance.now() + SOURCES_READ_MS,

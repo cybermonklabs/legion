@@ -175,12 +175,3 @@ func CreateChildIssue(t *testing.T, handler http.Handler, project, parent, spec 
 	Succeeded(t, "rename the child issue as bob", DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"title": "Renamed child"}, "bob"))
 	return child
 }
-
-func StoredText(t *testing.T, database *store.Store, what, query string, args ...any) string {
-	t.Helper()
-	var text string
-	if err := database.Pool.QueryRow(t.Context(), query, args...).Scan(&text); err != nil {
-		t.Fatalf("read %s: %v", what, err)
-	}
-	return text
-}

@@ -1,5 +1,5 @@
 import { Button } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 
 import { focusableIn } from "../../components/focus-place";
 import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -31,23 +31,30 @@ function nextControlAfterDiscard(button: HTMLButtonElement): HTMLElement | null 
   return after ?? controls.at(-1) ?? null;
 }
 
+function loginsOf(rows: readonly Write[]): readonly (string | undefined)[] {
+  return [...new Set(rows.map((row) => row.login))];
+}
+
 function WriteList({
+  id,
   name,
   rows,
   words,
 }: {
+  readonly id?: string;
   readonly name: string;
   readonly rows: readonly Write[];
   readonly words: (login: string | undefined) => string;
 }): ReactNode {
   const writes = useWrites();
   if (rows.length === 0) return null;
-  const logins = [...new Set(rows.map((row) => row.login))];
   return (
     <section aria-label={name} className="mt-6 space-y-3 text-sm">
-      {logins.map((login) => (
+      {loginsOf(rows).map((login) => (
         <div key={login}>
-          <p className={textSecondaryOnSurface}>{words(login)}</p>
+          <p className={textSecondaryOnSurface} id={id === undefined ? undefined : `${id}${login}`}>
+            {words(login)}
+          </p>
           <ul className="mt-2 space-y-1">
             {rows
               .filter((row) => row.login === login)
@@ -92,15 +99,24 @@ function WriteList({
   );
 }
 
-export function KeptWrites(): ReactNode {
+export function KeptWrites({
+  children,
+}: {
+  readonly children?: (describedBy: string | undefined) => ReactNode;
+}): ReactNode {
+  const id = useId();
   const rows = useWriteSelection("kept-while-signed-out", [EVERY_WRITE], keptWrites);
+  const dropped = rows.filter((row) => !row.stored);
+  const wordsIds = loginsOf(dropped).map((login) => `${id}${login}`);
   return (
     <>
+      {children?.(wordsIds.length === 0 ? undefined : wordsIds.join(" "))}
       <WriteList
+        id={id}
         name="Changes not kept"
-        rows={rows.filter((row) => !row.stored)}
+        rows={dropped}
         words={(login) =>
-          `Signing in drops this. Check it after you sign in as ${login}, and do it again if needed:`
+          `Leaving this page drops this. Check it after you sign in as ${login}, and do it again if needed:`
         }
       />
       <WriteList

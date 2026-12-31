@@ -35,11 +35,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Subject is where Dispatch publishes its fleet's build. The TypeScript constant is
-// DISPATCH_SERVER_STARTED_SUBJECT in packages/contracts/src/dispatch-api-limits.ts.
+// Subject is where Dispatch publishes its fleet's build, from the shared contract.
 // JetStream acknowledges the publish because the notification stream serves this subject
 // (bus.StreamSubjects). The stream's duplicate window recognizes a second publish of one announcement.
-const Subject = "notifications.dispatch.server.started"
+const Subject = contracts.DispatchServerStartedSubject
 
 // Source is the envelope source of every Dispatch publish, this one included.
 const Source = "dispatch"

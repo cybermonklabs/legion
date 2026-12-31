@@ -580,6 +580,79 @@ test("a handoff's address opens it from the list, or from its own record when th
   expect(open(other.id)).toEqual({ issueKey: "CORE-2", kind: "elsewhere", thread: other.id });
 });
 
+test("at column width, Escape from New thread's composer gives the focus back to New thread", async () => {
+  const width = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+  Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.hasAttribute("data-issue-threads") ? 1_440 : (width?.get?.call(this) ?? 0);
+    },
+  });
+  try {
+    drawThreads(seededClient({ comments: [commentThread("c-5", 5)] }));
+    await waitFor(() =>
+      expect(document.querySelector('[data-issue-threads="columns"]')).not.toBeNull()
+    );
+    const opener = screen.getByRole("button", { name: "New thread" });
+    act(() => {
+      opener.focus();
+      opener.click();
+    });
+    const box = await screen.findByRole("textbox", { name: "Comment" });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+    act(() => {
+      box.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" })
+      );
+    });
+    await waitFor(() => expect(document.querySelector("[data-issue-threads-new]")).toBeNull());
+    expect(document.activeElement).toBe(opener);
+  } finally {
+    if (width !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", width);
+  }
+});
+
+test("Escape from New thread's composer gives the focus to the New thread drawn now, after a narrow and wide again width drew it anew", async () => {
+  const sizes = installResizeObserver();
+  try {
+    drawThreads(seededClient({ comments: [commentThread("c-5", 5)] }));
+    const tab = document.querySelector<HTMLElement>("[data-issue-threads]");
+    if (tab === null) throw new Error("the Threads tab is not drawn");
+    let width = 1_440;
+    Object.defineProperty(tab, "clientWidth", { configurable: true, get: () => width });
+    act(() => sizes.resize(tab));
+    expect(tab.dataset.issueThreads).toBe("columns");
+    const first = screen.getByRole("button", { name: "New thread" });
+    act(() => {
+      first.focus();
+      first.click();
+    });
+    const box = await screen.findByRole("textbox", { name: "Comment" });
+    await waitFor(() => expect(document.activeElement).toBe(box));
+
+    width = 700;
+    act(() => sizes.resize(tab));
+    expect(tab.dataset.issueThreads).toBe("single");
+    await waitFor(() => expect(first.isConnected).toBe(false));
+    width = 1_440;
+    act(() => sizes.resize(tab));
+    const drawn = screen.getByRole("button", { name: "New thread" });
+    expect(drawn, "the wide width drew New thread anew").not.toBe(first);
+
+    const boxNow = await screen.findByRole("textbox", { name: "Comment" });
+    act(() => boxNow.focus());
+    act(() => {
+      boxNow.dispatchEvent(
+        new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" })
+      );
+    });
+    await waitFor(() => expect(document.querySelector("[data-issue-threads-new]")).toBeNull());
+    expect(document.activeElement).toBe(drawn);
+  } finally {
+    sizes.restore();
+  }
+});
+
 function commentThread(id: string, minute: number) {
   const first = COMMENTS[0];
   if (first === undefined) throw new Error("the recorded page holds no comment thread");

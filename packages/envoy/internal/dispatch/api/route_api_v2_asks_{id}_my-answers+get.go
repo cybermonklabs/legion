@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -16,11 +18,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"answer event ID. Use session for the recorded session and token_id for the stable ID of the " +
 			"recorded credential. When both are supplied, each row must match both. The filters leave the " +
 			"caller's identity and visibility unchanged. The limit is 1 to 200, with a default of 50.",
-		Handler:  (&server{Server: s}).listMyAskAnswersV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().ListMyAskAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
+		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
-		Query:    myAskAnswersV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[myAskAnswerRow]{}},
-		List:     core.ListBoundsForAPI{Default: core.MyAnswersDefaultLimit, Max: core.MyAnswersMaxLimit},
+		Query:    askroutes.MyAnswersV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[askroutes.MyAskAnswerRow]{}},
+		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		IDs:      v2AskIDs(),
 		Refusals: append(core.ListRefusals(), core.AskMissingRefusal),
 	}

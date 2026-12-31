@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -469,7 +470,7 @@ func TestDecisionBlockChecksLeaveASlotForSearch(t *testing.T) {
 	for _, block := range blocks {
 		questions[block.Question] = true
 	}
-	checked := make(chan []core.DecisionBlockCheckForTest, 1)
+	checked := make(chan []displaymodel.DecisionBlockCheck, 1)
 	finished := make(chan struct{})
 	go func() {
 		defer close(finished)
@@ -568,7 +569,7 @@ func requireMeaningSlotsFree(t *testing.T, srv *api.ServerForTest, after string)
 	}
 }
 
-func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome core.CrossProjectOutcomeForTest, wantReason string) {
+func requireStoredRelatedLegDrop(t *testing.T, srv *api.ServerForTest, database *store.Store, project string, outcome *asks.CrossProject, wantReason string) {
 	t.Helper()
 	source := apitest.SeedRelatedTitles(t, database, project, []string{"Ledger close checklist"})[0]
 	core.ServerRecordRelatedCheckForTest(srv.Server, t.Context(),

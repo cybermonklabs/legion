@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -107,7 +108,7 @@ func (s *Server) readIssueCreate(ctx context.Context, q Queryer, caller IssueWri
 		return issueCreate{}, InputErrorf("title", apicode.InvalidIssue, "title is required")
 	}
 	if length := text.Units16(create.title); length > contracts.IssueTitleMax {
-		return issueCreate{}, CapExceededError("title", length, contracts.IssueTitleMax)
+		return issueCreate{}, apiform.CapExceeded("title", length, contracts.IssueTitleMax)
 	}
 	if warn != nil {
 		warn("labels", input.Labels...)

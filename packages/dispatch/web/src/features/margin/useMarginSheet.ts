@@ -18,7 +18,7 @@ import { writePin } from "../issue/pin-write";
 import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { marginlessThreads, parseIssuePath, parseProjectPath } from "../refs/page-routes";
 import { focusOnDocument } from "../shell/roving";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
@@ -114,7 +114,7 @@ export function useMarginSheet(
     readerNavigation.current = false;
   });
   const newPage = useIssuePageChoice()[0] === "outline";
-  const issueRoute = unknownToShell(pathname, newPage)
+  const issueRoute = marginlessThreads(pathname, newPage)
     ? undefined
     : parseIssuePath(pathname, search);
   const projectRoute = parseProjectPath(pathname, search);
@@ -249,7 +249,7 @@ export function useMarginSheet(
     [issueArtifacts, primaryArtifactId, readIssueKey]
   );
   const {
-    actionFailure,
+    actionFailures,
     answeredAsksPending,
     commentsError,
     commentsFetching,
@@ -687,7 +687,7 @@ export function useMarginSheet(
     },
     composer: shownComposer,
     items: {
-      actionFailure,
+      actionFailures,
       answeredAsksPending,
       arriving,
       commentsError,

@@ -11,11 +11,6 @@ type GoingDeps struct {
 	// operator compares deployments; "" where no model is configured.
 	AnswerModel string
 	// Decider serves typed decisions on the leased command-bar socket.
-	Decider *Decider
-	// GoingFrozenSearch, where a test process sets it (cmd/dispatch:
-	// DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE, under the test hooks), gives the card's seeding search
-	// production's frozen answer to the question in place of the local search (goingSearch). Nil
-	// is a deployment's, which searches its own store.
-	GoingFrozenSearch *GoingFrozenSearch
-	GoingRunEvents    *GoingRunEventSignal
+	Decider        *Decider
+	GoingRunEvents *GoingRunEventSignal
 }

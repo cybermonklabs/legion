@@ -44,6 +44,7 @@ func askWrites() []apitest.AskWrite {
 		{Route: "DELETE /api/v1/asks/{id}/followers/{session_id}", Path: "/api/v1/asks/{id}" + follower, Body: `{}`, Followed: true},
 		{Route: "POST /api/v1/asks/{id}/resolve", Path: "/api/v1/asks/{id}/resolve", Body: `{"kind":"resolved","reason":"Answered elsewhere."}`},
 		{Route: "POST /api/v1/asks/{id}/rewrites", Path: "/api/v1/asks/{id}/rewrites", Body: ``},
+		{Route: "POST /api/v1/asks/{id}/instructed-rewrites", Path: "/api/v1/asks/{id}/instructed-rewrites", Body: `{"instructions":"Say it in one line."}`},
 		{Route: "GET /api/v1/asks/{id}/rewrites/stream", Path: "/api/v1/asks/{id}/rewrites/stream"},
 		{Route: "PUT /api/v1/me/asks/{id}/snooze", Path: "/api/v1/me/asks/{id}/snooze", Body: snooze},
 		{Route: "DELETE /api/v1/me/asks/{id}/snooze", Path: "/api/v1/me/asks/{id}/snooze", Body: ``, Snoozed: true},
@@ -53,6 +54,7 @@ func askWrites() []apitest.AskWrite {
 		{Route: "PUT /api/v2/asks/{id}/followers/{session_id}", Path: "/api/v2/asks/{id}" + follower, Body: `{}`},
 		{Route: "DELETE /api/v2/asks/{id}/followers/{session_id}", Path: "/api/v2/asks/{id}" + follower, Body: `{}`, Followed: true},
 		{Route: "POST /api/v2/asks/{id}/rewrites", Path: "/api/v2/asks/{id}/rewrites", Body: ``},
+		{Route: "POST /api/v2/asks/{id}/instructed-rewrites", Path: "/api/v2/asks/{id}/instructed-rewrites", Body: `{"instructions":"Say it in one line."}`},
 		{Route: "GET /api/v2/asks/{id}/rewrites/stream", Path: "/api/v2/asks/{id}/rewrites/stream"},
 		{Route: "PUT /api/v2/asks/{id}/state", Path: "/api/v2/asks/{id}/state", Body: `{"state":"resolved","reason":"Answered elsewhere."}`},
 		{Route: "PATCH /api/v2/me/marks/{kind}/{id}", Path: "/api/v2/me/marks/ask/{id}", Body: snooze},
@@ -79,6 +81,7 @@ func askWrites() []apitest.AskWrite {
 func newPrivateAskRig(t *testing.T) *testserver.PrivateProjectRig {
 	t.Helper()
 	stand := modeltest.New(t,
+		modeltest.Rule{Contains: "<reader_instructions>", Reply: modeltest.Reply{Text: apitest.KeptAgainst(t)}},
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: apitest.KeptRewrite(t)}},
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"node","meaning":"The machine the reviewer runs on.","links":[]}]}`}},
 	)

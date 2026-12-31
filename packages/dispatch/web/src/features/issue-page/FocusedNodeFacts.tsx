@@ -174,7 +174,9 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
       )}
       {tmux === undefined || tmux === "" ? null : (
         <CopyButton value={tmux} what="tmux target">
-          <span {...authorText}>{tmux}</span>
+          <code className="font-mono" {...authorText}>
+            {tmux}
+          </code>
         </CopyButton>
       )}
     </span>
@@ -332,6 +334,7 @@ function ItemControls({
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
+  const actionFailure = actions.actionFailures.get(item.id);
   const deliveries: Delivery[] = [
     ...(comment?.deliveries ?? []).map((row) => {
       const mode = deliveryMode(row.delivery) ?? "steer";
@@ -511,14 +514,14 @@ function ItemControls({
           })}
         </ul>
       )}
-      {actions.actionFailure?.id === item.id ? (
+      {actionFailure === undefined ? null : (
         <div {...authorText}>
           <DetailsErrorLine
-            message={actions.actionFailure.message}
-            onRetry={actions.actionFailure.retryable ? actions.retryItem : undefined}
+            message={actionFailure.message}
+            onRetry={actionFailure.retryable ? actions.retryItem : undefined}
           />
         </div>
-      ) : null}
+      )}
     </div>
   );
 }

@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"syscall"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -90,8 +92,12 @@ func databaseURLOf(t *testing.T, database *store.Store) string {
 	if config.Password != "" {
 		credential = url.UserPassword(config.User, config.Password).String()
 	}
-	return testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
+	dsn := testdb.WithConnectDeadline(t, fmt.Sprintf("postgres://%s@%s:%d/%s?sslmode=disable",
 		credential, config.Host, config.Port, config.Database))
+	if path := config.RuntimeParams["search_path"]; path != "" {
+		dsn += "&search_path=" + url.QueryEscape(path)
+	}
+	return dsn
 }
 
 func (p *dispatchPair) other(one *dispatchProcess) *dispatchProcess {
@@ -110,12 +116,37 @@ func (p *dispatchPair) name(one *dispatchProcess) string {
 
 func stop(t *testing.T, processes ...*dispatchProcess) {
 	t.Helper()
-	for _, p := range processes {
-		p.Terminate(t)
+	signalled := make([]time.Time, len(processes))
+	for i, p := range processes {
+		signalled[i] = p.Terminate(t)
 	}
-	for _, p := range processes {
-		p.WaitExit(t, "SIGTERM")
+	for i, p := range processes {
+		p.awaitStop(t, signalled[i])
 	}
+}
+
+func (p *dispatchProcess) awaitStop(t *testing.T, signalled time.Time) {
+	t.Helper()
+	exited := false
+	defer func() {
+		if !exited {
+			p.logWhereItStands(t, signalled)
+		}
+	}()
+	p.WaitExit(t, "SIGTERM")
+	exited = true
+}
+
+func (p *dispatchProcess) logWhereItStands(t *testing.T, signalled time.Time) {
+	t.Helper()
+	waited := time.Since(signalled)
+	quitErr := p.Cmd.Process.Signal(syscall.SIGQUIT)
+	end := "still running"
+	if _, ended := testwait.Within(p.Exited, testwait.CleanupShare()); ended {
+		end = p.Cmd.ProcessState.String()
+	}
+	t.Logf("pid %d got SIGTERM at %s and had not exited after %s; SIGQUIT, sent for its goroutines (error %v), left it: %s; its whole output:\n%s",
+		p.Cmd.Process.Pid, signalled.UTC().Format(time.RFC3339Nano), waited, quitErr, end, p.Output)
 }
 
 func uniqueProjectKey(t *testing.T, prefix string) string {
@@ -171,7 +202,7 @@ func (p *dispatchProcess) tryCreateIssueIn(project, title, spec string) (key, ar
 
 func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	t.Helper()
-	text, err := p.tryDocumentText(context.Background(), artifactID)
+	text, err := p.tryDocumentText(p.requestContext(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1833,6 +1833,7 @@ describe("a card that delivers a Dispatch message", () => {
       at: 20,
       dispatchMessageId: DELIVERED_ID,
       id: "c20:dispatch-1",
+      imagesOmitted: 1,
       parts: [
         { text: "Envoy message from Architect · CORE-1:", type: "text" },
         { text: body, type: "text" },

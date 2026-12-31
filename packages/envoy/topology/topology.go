@@ -201,7 +201,7 @@ func Declared() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: 3,
 			},
-			Owner:  "dispatch://INFRA-9386",
+			Owner:  "dispatch://INFRA-6179",
 			Source: "internal/bus/private_projects_writer.go, Dispatch's private-projects writer",
 		},
 		{

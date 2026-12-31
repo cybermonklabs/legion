@@ -10,7 +10,29 @@ A redelivery carries the original `X-GitHub-Delivery`, and the listener makes th
 So redelivering a delivery adds no second copy of an envelope that reached `ENVOY_NOTIFICATIONS` within the stream's duplicate window, but for a CI reference or receipt whose webhook secret has changed since.
 
 A delivery that the listener refused with a 4xx is asked for again too, because what the listener cannot take now it may take later.
-If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes, or sooner for a `pull_request` or a `workflow_run` near the end of its 72 hours.
+If no attempt is `OK`, the next request becomes due after nine tenths of an interval that doubles from 2 minutes up to 60 minutes.
+The interval doubles up to 12 hours while the listener's last answer is a 422, because the listener then refuses the delivery's content and a repeat seldom helps.
+Near the end of its 72 hours a delivery becomes due sooner, unless it is a CI result (`check_run`, `check_suite` or `workflow_job`) whose last answer was not a 422.
+
+A sweep asks for due deliveries in this order:
+
+1. Every event that is not a CI result, because nothing else brings back what such an event changes.
+
+2. The CI results.
+
+3. Every delivery whose last answer was a 422, whatever its event.
+
+In each group, a delivery that no sweep has asked for comes before one that a sweep has.
+Among equals, the oldest comes first.
+CI results that no sweep has asked for are the exception: those with 24 hours or less left come first, the oldest first, and then the others, the newest first, so that a backlog does not hold back the result of a job that just ended.
+
+One pass sends at most 300 requests.
+If a request is still due then, the next pass starts at once, and otherwise after about two minutes.
+When a pass finds its NATS connection down, it waits for the next one, for at most two minutes in all, and then goes on.
+A pass that gives up keeps what it has done, and the next pass takes up the rest.
+The line `webhook redelivery sweep` that ends a pass gives the number of due and expired deliveries of each group, in `due_events`, `due_ci_results`, `due_answered_422` and the three `expired_` attributes beside them.
+Its `open_answered_422` is the number of open deliveries whose last answer was a 422 at `open_answered_422_at`, when the same process last read every record.
+
 The sweep skips a delivery whose GUID the bucket cannot hold as a key, because an error there would fail every sweep for as long as GitHub lists the delivery.
 A delivery that waits for its next request can have left the part of the listing that a sweep reads, so the sweep reads its own index of due deliveries too.
 While it owes older pages, the server's sweeps take turns between the newest attempts and those pages, so that neither takes the whole listing budget sweep after sweep.
@@ -33,9 +55,21 @@ envoy-dispatch redeliver-webhooks --since 72h --dry-run   # list what would be r
 envoy-dispatch redeliver-webhooks --since 72h             # redeliver under the sweep's rules
 ```
 
+To work through a backlog with a process of its own, run the server's own passes until one is complete:
+
+```bash
+envoy-dispatch redeliver-webhooks --continuous
+```
+
+It takes no other flag, keeps its state where the server's sweep does, and goes on where that sweep stopped.
+It holds the sweep's lease from its first pass to its last, so no server sweeps meanwhile, and while a server holds the lease it tries again every five seconds.
+Before each request to GitHub it checks that it still holds the lease, and after a loss it asks for nothing until it has the lease again.
+It writes the same line for each pass as the server does, exits 0 after the first complete pass that leaves no claim running, and exits 1 when it is stopped or its NATS connection is closed for good; the next run or the server's sweep then goes on.
+
 A dry run asks for no redelivery, but it is not read-only.
 It opens the redelivery bucket, which can create the bucket or raise its copies, and it records a rate limit that GitHub answers its listing with.
 Where the command's credentials name no App ID (`DISPATCH_APP_ID` where `DISPATCH_APP_CLIENT_ID` is set, else `app.json`), that limit also holds the server's own App calls.
+With `--continuous` it always does, as the limits of the server's sweep do.
 
 Run the command with the server's App credentials, NATS settings, `DATABASE_URL` and, where the server sets them, `DISPATCH_REDELIVERY_HOOK` and `DISPATCH_GITHUB_API_BASE`: without its hook, the command leaves the server's records out and works on, and closes, those of an App whose sweep has no hook.
 It migrates nothing, so its release must have migrated that database first.

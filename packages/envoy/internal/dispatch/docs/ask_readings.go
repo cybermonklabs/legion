@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -59,7 +60,7 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 	for _, blockID := range blockIDs {
 		if ask, own := rows[blockID]; own {
 			if settlementRetracted(ask) {
-				prior, err := stateBeforeRetraction(ctx, tx, ask.ID)
+				prior, err := asks.BeforeRemovalUnchecked(ctx, tx, ask.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -96,10 +97,8 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 
 func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAnswer, error) {
 	rows, err := tx.Query(ctx, `
-		select k.id::text, `+asks.NodeStateOf("k")+`,
-		       k.issue_key, a.project_key, coalesce(a.slug, ''),
-		       k.node_kind is not null and k.node_address is not null
-		from asks k join artifacts a on a.id = k.block_artifact_id
+		select k.id::text, k.state, k.issue_key, a.project_key, coalesce(a.slug, ''), k.named
+		from `+askrows.Unchecked(askrows.ID, askrows.State, askrows.IssueKey, askrows.BlockArtifactID, askrows.Named)+` k join artifacts a on a.id = k.block_artifact_id
 		where k.id = any($1::uuid[])
 	`, ids)
 	if err != nil {
@@ -130,29 +129,6 @@ func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAns
 		return nil, fmt.Errorf("read the answers of the asks readings stand in: %w", err)
 	}
 	return answers, nil
-}
-
-func asksOfBlocks(ctx context.Context, tx pgx.Tx, artifactID string, blockIDs []string) (map[string]model.Ask, error) {
-	rows, err := tx.Query(ctx, `
-		select `+AskColumns+`
-		from asks a where a.block_artifact_id = $1 and a.block_id = any($2::text[])
-	`, artifactID, blockIDs)
-	if err != nil {
-		return nil, fmt.Errorf("read the asks of document %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	found := make(map[string]model.Ask, len(blockIDs))
-	for rows.Next() {
-		ask, err := ScanAsk(rows)
-		if err != nil {
-			return nil, fmt.Errorf("scan an ask of document %s: %w", artifactID, err)
-		}
-		found[*ask.BlockID] = ask
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the asks of document %s: %w", artifactID, err)
-	}
-	return found, nil
 }
 
 func readingWithoutAnswer(reading askReading, answers map[string]askAnswer) error {
@@ -211,7 +187,7 @@ func refuseReadingsWithoutAnswers(ctx context.Context, tx pgx.Tx, artifactID str
 }
 
 func shownAskAnswers(ctx context.Context, tx pgx.Tx, artifactID string, blockIDs []string, blocks []askBlock) (map[string]askAnswer, error) {
-	rows, err := asksOfBlocks(ctx, tx, artifactID, blockIDs)
+	rows, err := asks.InBlocksUnchecked(ctx, tx, artifactID, blockIDs)
 	if err != nil {
 		return nil, err
 	}

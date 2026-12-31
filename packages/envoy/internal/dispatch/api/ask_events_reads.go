@@ -10,10 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 type eventIDRead struct {
@@ -67,7 +68,7 @@ type askEventDetailQuery struct {
 	Kind     string `query:"kind" enum:"approval,ask" required:"true"`
 }
 
-var askEventPerson = `(select ` + inboxsql.AskedOfPersonExpression + `
+var askEventPerson = `(select ` + askrows.AskedOfPersonExpression + `
 	from (select e.payload->>'asked_of' as asked_of, ` + eventProject + ` as project_key) a
 	left join lateral (
 		select h.payload->>'assignee' as assignee
@@ -93,7 +94,7 @@ var askEventPerson = `(select ` + inboxsql.AskedOfPersonExpression + `
 		where project.key = a.project_key
 	) p on a.asked_of is null and i.assignee is null)`
 
-var askEventWaitingOn = `(select ` + inboxsql.WaitingOnExpression + `
+var askEventWaitingOn = `(select ` + askrows.WhoseTurn + `
 	from (select ` + store.CastableUUID(`e.payload->>'id'`) + ` as id) ask
 	left join lateral (
 		select c.id, c.turn, reply.id as event_id
@@ -165,9 +166,9 @@ func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	events, err := s.ReadEventRows(r.Context(), caller, askEventDetailStatement, id, through, kind,
+	events, err := core.AnswerEvents(s.ReadEventRows(r.Context(), s.RequestReader(r), askEventDetailStatement, id, through, kind,
 		model.CanonicalLogin(caller.ID), projectScopeValues(query.Project), projectScopeValues(query.ExcludeProject),
-		query.ExcludeQuestionPrefix, string(credential))
+		query.ExcludeQuestionPrefix, string(credential)))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -176,7 +177,7 @@ func (s *server) getAskEvent(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.NotFound, "event not found")
 		return
 	}
-	reader := s.ReadDisplayTrees(r.Context(), core.WantsDisplayTrees(r))
+	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	core.AttachEventTrees(events, reader)
 	reader.Resolve()
 	core.WriteJSON(w, http.StatusOK, events[0])

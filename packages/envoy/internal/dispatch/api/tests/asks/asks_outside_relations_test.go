@@ -10,6 +10,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
@@ -24,9 +26,13 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 		t.Helper()
 		return ask(t, "/issues/"+issue.Key, map[string]any{"question": "Which way?"})
 	}
+	insert := func(t *testing.T, issue apitest.OutsideIssue, block, question string) {
+		t.Helper()
+		session.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits", apitest.OutsideInsert(apitest.OutsideAskBlock(block, question)), http.StatusOK)
+	}
 	block := func(t *testing.T, issue apitest.OutsideIssue) string {
 		t.Helper()
-		session.Must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits", apitest.OutsideInsert(apitest.OutsideAskBlock("way", "Which way?")), http.StatusOK)
+		insert(t, issue, "way", "Which way?")
 		rig.Settle(t, issue.Spec)
 		return apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"), "way").ID
 	}
@@ -75,10 +81,47 @@ func TestEachWriteStatesItsRelationsInTheGraph(t *testing.T) {
 			t.Helper()
 			another.Must(t, rig.handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.Spec), nil, http.StatusOK)
 		}},
+		{name: "a request that another session asks again", want: joined("ask.handed_back"), ask: request, then: func(t *testing.T, issue apitest.OutsideIssue, _ string) {
+			t.Helper()
+			apitest.UploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "# Revised\n\nTwo.\n")
+			rig.Settle(t, issue.Spec)
+			another.Must(t, rig.handler, http.MethodPost, apitest.ApprovalRequestsAt("v2", issue.Spec), nil, http.StatusCreated)
+		}},
 		{name: "a question's block", want: stated("anchored_to artifact {spec} by ask.opened", "part_of artifact {spec} by ask.opened"), ask: block},
+		{name: "a question's block that settles after a repair of another", want: stated("anchored_to artifact {spec} by ask.opened", "part_of artifact {spec} by ask.opened"), ask: func(t *testing.T, issue apitest.OutsideIssue) string {
+			t.Helper()
+			block(t, issue)
+			insert(t, issue, "day", "Which day?")
+			peer := apitest.ConnectBrowserPeer(t, rig.documents, issue.Spec)
+			testcleanup.Add(t, peer.Close)
+			peer.Edit(t, func(tree *pmdoc.Node) error {
+				for _, child := range tree.Children {
+					if child.ID() == "way" {
+						child.Attrs.Block["state"], child.Attrs.Block["answered_by"] = "answered", "mallory"
+					}
+				}
+				return nil
+			})
+			peer.Barrier(t)
+			rig.Settle(t, issue.Spec)
+			var repairedFirst bool
+			if err := rig.database.Pool.QueryRow(t.Context(), `
+				select exists(
+					select 1 from events repaired join events opened on opened.xmin = repaired.xmin and opened.id > repaired.id
+					where repaired.issue_key = $1 and repaired.type = 'block.repaired' and opened.type = 'ask.opened'
+				)
+			`, issue.Key).Scan(&repairedFirst); err != nil || !repairedFirst {
+				t.Fatalf("one settlement repaired a question's block and then opened another question = %t, %v", repairedFirst, err)
+			}
+			return apitest.OutsideAskOfBlock(t, apitest.OutsideAsksOf(t, rig.handler, issue.Key, "all"), "day").ID
+		}},
 		{name: "a comment by another session", want: joined("comment.created"), ask: question, then: func(t *testing.T, issue apitest.OutsideIssue, ask string) {
 			t.Helper()
 			comment(t, issue, ask, another, map[string]any{"body": "The left one."})
+		}},
+		{name: "a comment by the session that asked", want: stated(), ask: question, then: func(t *testing.T, issue apitest.OutsideIssue, ask string) {
+			t.Helper()
+			comment(t, issue, ask, session, map[string]any{"body": "It has to be today."})
 		}},
 		{name: "a reply by a session that a comment names", want: joined("comment.answered"), ask: question, then: func(t *testing.T, issue apitest.OutsideIssue, ask string) {
 			t.Helper()

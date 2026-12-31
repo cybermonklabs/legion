@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "app",
     srcs = [
@@ -21,6 +23,7 @@ go_test(
     size = "small",
     srcs = [
         "absent_fields_test.go",
+        "modules_hooks_test.go",
         "modules_test.go",
     ],
     data = [

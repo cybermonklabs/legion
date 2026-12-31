@@ -239,12 +239,12 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 		{
 			name:   "no such consumer",
 			answer: func(err error) bool { return errors.Is(err, nats.ErrConsumerNotFound) },
-			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10014}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "deliveryAddress", Code: 10014}},
 		},
 		{
 			name: "a held consumer whose bind read is answered 10008", held: true,
 			answer: refused10008,
-			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "bind", Code: 10008}},
+			want:   []eventlinetest.APIError{{Family: "CONSUMER.INFO", Caller: "deliveryAddress", Code: 10008}},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -260,7 +260,7 @@ func TestABindWritesOneLineForTheAnswerOfItsOwnConsumerRead(t *testing.T) {
 					t.Fatalf("the read of %s before the bind: %v", durable, err)
 				}
 			}
-			_, err := client.Subscribe("", Stream, durable, func(*nats.Msg) {}, nats.ManualAck())
+			_, err := client.Subscribe(PushConsumer{Stream: Stream, Name: durable}, func(*nats.Msg) {})
 			if !row.answer(err) {
 				t.Fatalf("the bind of %s = %v, want the answer of the row", durable, err)
 			}

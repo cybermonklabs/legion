@@ -462,6 +462,9 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if s.databaseUser == master {
 		return dispatchSettings{}, core.InputErrorf("databaseUser", "databaseUser %q is the database server's master login, whose password the bootstrap would replace: give Dispatch a login of its own", s.databaseUser)
 	}
+	if err := core.RefuseDispatchRoleAsLogin("databaseUser", s.databaseUser); err != nil {
+		return dispatchSettings{}, err
+	}
 	if len(args.SecretAdministrators) > 0 && len(args.SecretDeployers) == 0 {
 		return dispatchSettings{}, core.InputErrorf("secretDeployers", "secretAdministrators is given without secretDeployers: each secret's policy then lets no principal that runs pulumi up read the value it writes, and the apply stops there; name that principal in secretDeployers")
 	}

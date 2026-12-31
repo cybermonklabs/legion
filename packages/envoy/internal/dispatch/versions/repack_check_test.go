@@ -305,6 +305,25 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 			 where artifact_id = $1::uuid`, document); err != nil {
 			t.Fatalf("write the summary, authors and render stamp of each version: %v", err)
 		}
+		if err := pgx.BeginFunc(ctx, mapped.Pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				update artifact_versions
+				   set project_key = 'MAP', owner = 'owner ' || number, parties = array['person:party ' || number],
+				       writer_project = 'WRITER', writer_person = 'person ' || number, writer_origin = 'origin', recipient_project = 'RECIPIENT'
+				 where artifact_id = $1::uuid`, document); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, `
+				update artifact_version_forms f
+				   set project_key = 'MAP', owner = 'owner ' || v.number, parties = array['person:party ' || v.number]
+				  from artifact_versions v where v.id = f.version_id and v.artifact_id = $1::uuid`, document)
+			return err
+		}); err != nil {
+			t.Fatalf("write whose row each version and its form is, past the triggers that compute it: %v", err)
+		}
 
 		const versionRows = `
 			  from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
@@ -378,6 +397,16 @@ func TestTheRepackCheckNamesWhatAPassBreaks(t *testing.T) {
 				}
 			})
 		}
+		t.Run("a source whose rows do not say whose they are still copies", func(t *testing.T) {
+			if _, err := mapped.Pool.Exec(ctx, `
+				alter table artifact_versions drop column project_key cascade, drop column owner cascade, drop column parties cascade,
+					drop column writer_project cascade, drop column writer_person cascade, drop column writer_origin cascade,
+					drop column recipient_project cascade;
+				alter table artifact_version_forms drop column project_key cascade, drop column owner cascade, drop column parties cascade`); err != nil {
+				t.Fatalf("remove whose rows they are from the source schema: %v", err)
+			}
+			copyWindows(t, mapped, rowBytes, map[string]map[int]versionFacts{document: facts})
+		})
 		t.Run("a source without task run starts still copies", func(t *testing.T) {
 			if _, err := mapped.Pool.Exec(ctx, `alter table artifact_version_forms drop column task_run_starts`); err != nil {
 				t.Fatalf("remove task run starts from the source schema: %v", err)

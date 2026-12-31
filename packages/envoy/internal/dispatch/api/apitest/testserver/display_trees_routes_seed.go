@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -83,6 +86,7 @@ func (w *DriveWorld) SeedWorkflowStoredTexts(t *testing.T) {
 			"state": "answered", "selected": []string{releaseLabel}, "text": "Ship the **release** branch instead.",
 			"expected_edited_at": nil, "expected_answer_at": first.Answer.At.Format(time.RFC3339Nano),
 		}), http.StatusOK)
+	w.Values["workflowAnswerTextAsk"] = ask.ID
 
 	resolved, _ := f.Wait(t)
 	apitest.WantStatus(t, "resolve a separate declared wait", PeopleRequest(t, f.Tour, http.MethodPut,
@@ -147,7 +151,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, ask)
-	answered := apitest.DecodeBody[core.AskReadForTest](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
+	answered := apitest.DecodeBody[askroutes.AskRead](t, write("the ask read before it is answered", http.MethodGet, "/api/v1/asks/"+ask, nil, http.StatusOK))
 	write("the answer with its text and its chosen label", http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{
 		"selected": []string{"Yes, `keep it`"}, "text": "Keeping it **here**.", "expected_edited_at": answered.Ask.EditedAt,
 	}, http.StatusOK)
@@ -230,7 +234,7 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 		},
 	}, http.StatusOK)
 	w.seedStoredTextRewrite(t, guideAsk.ID)
-	guideEdited := apitest.DecodeBody[core.AskReadForTest](t, write("the guide's ask read before it is answered", http.MethodGet,
+	guideEdited := apitest.DecodeBody[askroutes.AskRead](t, write("the guide's ask read before it is answered", http.MethodGet,
 		"/api/v1/asks/"+guideAsk.ID, nil, http.StatusOK))
 	write("the answer the guide's ask carries", http.MethodPost, "/api/v1/asks/"+guideAsk.ID+"/answer", map[string]any{
 		"selected": []string{"Yes, `it does`"}, "text": "It says so **plainly**.", "expected_edited_at": guideEdited.Ask.EditedAt,
@@ -355,13 +359,13 @@ func (w *DriveWorld) SeedStoredTexts(t *testing.T) {
 
 func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	t.Helper()
-	ask, err := api.ServerLoadAskForTest(w.Rig.Served, t.Context(), w.Raw.Pool, id)
+	ask, err := asks.NewReads(w.Raw.Pool, asks.Settings{RewriteBound: core.AskRewriteBoundForTest()}).AskUnchecked(t.Context(), id)
 	if err != nil {
 		t.Fatalf("load the ask before its seeded rewrite: %v", err)
 	}
 	person := model.Actor{Kind: "user", ID: "alice"}
-	run := *api.NewAskRewriteRunForTest(api.AskRewriteRunFieldsForTest{AskID: id, Run: uuid.NewString(), Person: person})
-	original, err := core.EncodeJSONForTest(api.AskWordingReadForTest(ask))
+	run := uuid.NewString()
+	original, err := core.EncodeJSONForTest(asks.WordingOf(ask))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +375,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	if _, err := w.Raw.Pool.Exec(t.Context(), `
 		insert into ask_rewrites (ask_id, run, state, asked_by, original)
-		values ($1, $2, 'rewriting', $3, $4)`, id, api.AskRewriteRunRunForTest(&run), askedBy, original); err != nil {
+		values ($1, $2, 'rewriting', $3, $4)`, id, run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
 	tx, err := api.ServerBeginForTest(w.Rig.Served, t.Context())
@@ -384,7 +388,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
 			Rewrite: model.TextRewrite{
 				State: model.RewriteRewriting, By: model.RewriteByPerson,
-				At: time.Now().UTC(), Original: api.AskWordingReadForTest(ask),
+				At: time.Now().UTC(), Original: asks.WordingOf(ask),
 			},
 		}))
 	if err != nil {
@@ -399,7 +403,7 @@ func (w *DriveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 	}
 	rewritten := subject.Text
 	rewritten.Body += " Read the original wording."
-	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), run, subject.Text, rewritten,
+	_, refusal, err := api.ServerApplyAskRewriteForTest(w.Rig.Served, t.Context(), api.AskRewriteRunForTest{Run: asking.Run{Rewriting: asks.Rewriting{AskID: id, Run: run}}}, subject.Text, rewritten,
 		model.AskRewriteEdit{By: model.RewriteByPerson, AskedBy: person})
 	if err != nil || refusal != "" {
 		t.Fatalf("seed the rewritten ask: refusal=%q error=%v", refusal, err)

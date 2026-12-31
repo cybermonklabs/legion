@@ -57,8 +57,9 @@ type pendingRun struct {
 	timer      clock.Timer
 }
 
+var jobSubject = contracts.GithubFilter("*.*.job.>")
+
 const (
-	jobSubject       = "notifications.github.*.*.job.>"
 	jobQuiet         = 2 * time.Second
 	jobMaxWait       = 10 * time.Second
 	jobMaxAckPending = 64

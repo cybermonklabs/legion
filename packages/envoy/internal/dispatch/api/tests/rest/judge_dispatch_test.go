@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -442,6 +443,20 @@ func serviceTokenRefusal(t *testing.T, served *api.ServerForTest, service string
 	return api.HandlerRefusalForTest{}
 }
 
+func mountedIntrospectionRoutes(t *testing.T, served *api.ServerForTest) []core.ApiRouteForTest {
+	t.Helper()
+	var marked []core.ApiRouteForTest
+	for _, route := range api.ServerRoutesForTest(served) {
+		if route.CallerIntrospection {
+			marked = append(marked, route)
+		}
+	}
+	if len(marked) == 0 {
+		t.Fatal("the server mounts no caller-introspection route")
+	}
+	return marked
+}
+
 func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
@@ -477,9 +492,13 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 				credential.ProjectScope != oauthwire.BaseProjectScope(row.projectScope) || !slices.Equal(credential.Projects, row.projects) {
 				t.Fatalf("the verifier resolved credential %+v, not the malformed shape under test", credential)
 			}
-			routes := []routeProbe{
-				{apitest.IntrospectionDocument, api.OpenAPIV2Path, nil},
-				{apitest.IntrospectionCheck, apitest.CapabilityChecksPath, body},
+			var routes []routeProbe
+			for _, route := range mountedIntrospectionRoutes(t, rig.Served) {
+				probe := routeProbe{name: route.Method + " " + route.Pattern, path: testserver.ReadOnlyProbePath(route.Pattern)}
+				if probe.name == apitest.IntrospectionCheck {
+					probe.body = body
+				}
+				routes = append(routes, probe)
 			}
 			if row.service == judgeFixtureService {
 				routes = append(routes,
@@ -504,6 +523,47 @@ func TestAMalformedServiceTokenIsRefusedOnItsReadsAndCallerIntrospection(t *test
 						core.NewRuleStepForTest(core.RuleStepFieldsForTest{Route: &route, Path: core.StepPathForTest{"slug": "spec"}}), nil)
 					if got := testserver.JudgeVerdict(t, rig.Served, testserver.VersionedRequest(route, request), judged, err); got != (testserver.LayerVerdict{Refusal: want}) {
 						t.Errorf("the step judge answered %+v, want %+v", got, want)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCallerIntrospectionKeepsEachServiceShapeCondition(t *testing.T) {
+	t.Parallel()
+	f := newJudgeDispatchFixture(t)
+	for _, row := range []struct {
+		name, service string
+		change        func(*model.Credential)
+	}{
+		{"judge-not-read-only", judgeFixtureService, func(credential *model.Credential) { credential.ReadOnly = false }},
+		{"judge-project-scoped", judgeFixtureService, func(credential *model.Credential) { credential.ProjectScope = ciphertoken.ProjectScopePerson }},
+		{"judge-named-project", judgeFixtureService, func(credential *model.Credential) { credential.Projects = []string{apitest.BrokerTestProject} }},
+		{"publisher-not-read-only", publisherFixtureService, func(credential *model.Credential) { credential.ReadOnly = false }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			actor, _, err := api.ServerBrokerTokenActorForTest(f.rig.Served, f.Class(row.service).Request(t, http.MethodGet, "/api/v2/me", nil))
+			if err != nil || actor.Service == nil || *actor.Service != row.service || actor.Credential == nil ||
+				!actor.Credential.ReadOnly || actor.Credential.ProjectScope != ciphertoken.ProjectScopeNone || len(actor.Credential.Projects) != 0 {
+				t.Fatalf("the real broker's %s token resolved to %+v (%v), want its valid read-only shape", row.service, actor, err)
+			}
+			credential := *actor.Credential
+			row.change(&credential)
+			actor.Credential = &credential
+			want := serviceTokenRefusal(t, f.rig.Served, row.service)
+			for _, route := range mountedIntrospectionRoutes(t, f.rig.Served) {
+				name := route.Method + " " + route.Pattern
+				t.Run(name, func(t *testing.T) {
+					request := httptest.NewRequest(route.Method, testserver.ReadOnlyProbePath(route.Pattern), nil)
+					request = request.WithContext(context.WithValue(request.Context(), core.ResolvedCallerKeyForTest{}, *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: actor})))
+					ran := 0
+					gate := api.ServerRefuseLimitedTokenForTest(f.rig.Served, route, func(http.ResponseWriter, *http.Request) { ran++ })
+					response := httptest.NewRecorder()
+					api.WithAPIVersionForTest(route.Version, gate).ServeHTTP(response, request)
+					refusal := apitest.GateRefusalOf(response)
+					if got := (*api.NewHandlerRefusalForTest(api.HandlerRefusalFieldsForTest{Status: response.Code, Code: refusal.Code, Message: refusal.Error})); got != want || ran != 0 {
+						t.Errorf("the shape gate answered %+v and ran its handler %d times, want %+v and no handler run", got, ran, want)
 					}
 				})
 			}
@@ -679,7 +739,7 @@ func requireServiceTokenHeldToItsRoutes(t *testing.T, f judgeDispatchFixture, se
 	if reads != len(own) {
 		t.Errorf("the walk met %d of the %s token's own reads, want %d", reads, service, len(own))
 	}
-	for _, name := range []string{apitest.IntrospectionDocument, apitest.IntrospectionCheck} {
+	for _, name := range []string{apitest.IntrospectionDocument, apitest.IntrospectionCheck, apitest.IntrospectionInvocation} {
 		if !slices.Contains(introspection, name) {
 			t.Errorf("the walk met no caller-introspection route %s, only %v", name, introspection)
 		}

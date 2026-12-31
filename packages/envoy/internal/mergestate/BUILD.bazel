@@ -15,6 +15,7 @@ go_library(
         "resolver.go",
         "run.go",
         "topics.go",
+        "wake.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/mergestate",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -25,6 +26,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -120,6 +122,7 @@ go_test(
         "terminal_review_test.go",
         "unresolved_topic_review_test.go",
         "unsubscribed_trigger_review_test.go",
+        "wake_test.go",
     ],
     args = [
         "-test.skip",
@@ -142,6 +145,7 @@ go_test(
         "//packages/envoy/modelreplay",
         "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 

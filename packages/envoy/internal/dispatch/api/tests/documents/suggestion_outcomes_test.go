@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -88,7 +89,7 @@ func (s *sweepStatements) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d
 	if strings.Contains(data.SQL, "from suggestion_outcome_cursor for update") {
 		s.pages.Add(1)
 	}
-	if data.SQL == api.ReadSuggestionPageForTest && len(data.Args) == 4 {
+	if strings.Contains(data.SQL, "young as (") && len(data.Args) == 4 {
 		if safe, ok := data.Args[3].(int64); ok {
 			s.mu.Lock()
 			s.reading = safe
@@ -269,7 +270,7 @@ func TestAYoungSuggestionIsNotJudgedByAnOlderEventOfItsIssues(t *testing.T) {
 	postOutcomeMessage(t, handler, source, "alice", "Looking into this here first.")
 
 	safe := testserver.SafeHorizon(t, srv)
-	if _, _, err := api.JudgeSuggestionPageForTest(ctx, pass, safe, api.SuggestionOutcomePageForTest, settle); err != nil {
+	if _, _, err := asks.JudgeSuggestions(ctx, pass, safe, api.SuggestionOutcomePageForTest, settle); err != nil {
 		t.Fatalf("judge a page while the suggestion is young: %v", err)
 	}
 	if err := pass.Commit(ctx); err != nil {
@@ -494,7 +495,7 @@ func measureTouchedPass(t *testing.T, pool *store.Pool, safe int64, source, targ
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	before := counter.Count()
-	if _, _, err := api.JudgeSuggestionPageForTest(ctx, tx, safe, api.SuggestionOutcomePageForTest, 0); err != nil {
+	if _, _, err := asks.JudgeSuggestions(ctx, tx, safe, api.SuggestionOutcomePageForTest, 0); err != nil {
 		t.Fatalf("judge the page: %v", err)
 	}
 	cost := touchedPassCost{statements: counter.Count() - before}

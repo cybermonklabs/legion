@@ -153,6 +153,21 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "capability_checks_test": _part(
+        ["capability_checks"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "capability_matrix_issues_test": _part(
+        ["capability_matrix_issues"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
+    "capability_matrix_posts_test": _part(
+        ["capability_matrix_posts"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
@@ -249,6 +264,19 @@ _PARTS = {
     "round_trips_threads_test": _part(
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
+    ),
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
+    # about a third of the package's test time, which its go_test's two shards cannot also run inside
+    # their deadline. The tests need the go_test's tools and memory.
+    "route_tour_test": _part(
+        ["route_tour"],
+        check = _SKIPS_CHECK,
+        tags = ["resources:memory:9600"],
+        tools = [
+            "git",
+            "postgresql",
+            "source_tree",
+        ],
     ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],

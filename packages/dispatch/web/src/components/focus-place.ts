@@ -1215,7 +1215,7 @@ if (typeof window !== "undefined") {
     (event) => {
       if (!event.repeat) {
         refusedRepeats.delete(event.key);
-      } else if (refusedRepeats.has(event.key)) {
+      } else if (refusedRepeats.has(event.key) && !inputMethodKey(event)) {
         event.preventDefault();
         event.stopPropagation();
       }

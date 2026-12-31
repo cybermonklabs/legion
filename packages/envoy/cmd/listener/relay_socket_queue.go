@@ -9,6 +9,11 @@ import (
 	"github.com/nats-io/nats.go"
 )
 
+const (
+	relayHeaderBlockBytes = len("NATS/1.0\r\n\r\n")
+	relayHeaderLineBytes  = len(": \r\n")
+)
+
 type queuedFrame struct {
 	sid   int64
 	msg   *nats.Msg
@@ -16,7 +21,16 @@ type queuedFrame struct {
 }
 
 func (socket *relaySocket) enqueue(sid int64, msg *nats.Msg) {
-	bytes := msg.Size()
+	bytes := len(msg.Subject) + len(msg.Reply) + len(msg.Data)
+	if len(msg.Header) > 0 {
+		bytes += relayHeaderBlockBytes
+	}
+	for key, values := range msg.Header {
+		for _, value := range values {
+			bytes += len(key) + len(value) + relayHeaderLineBytes
+		}
+	}
+	bytes = max(bytes, msg.Size())
 	sockets := socket.sockets
 	socket.queueMu.Lock()
 	if socket.ended.Load() {

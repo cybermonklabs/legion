@@ -4,7 +4,9 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownhistory"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -19,11 +21,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and token_id for the stable ID of the recorded credential. When both are supplied, each row must match both. " +
 			"Dispatch uses the credential to identify the caller and determine access. Needs the person scope. " +
 			"Use limit 1 to 200 (default 50) and offset. Returns {items, total, limit, offset}.",
-		Handler:  (&server{Server: s}).listMyAnswersV2,
+		Handler: func(w http.ResponseWriter, r *http.Request) {
+			(&server{Server: s}).askRoutes().ListMyAnswersV2(w, r, core.V2Query[askroutes.MyAnswersV2Query](r))
+		},
 		Resource: "answers", Kind: core.KindCollectionForAPI,
-		Query:    myAskAnswersV2Query{},
+		Query:    askroutes.MyAnswersV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.MyAnswerItem]{}},
-		List:     core.ListBoundsForAPI{Default: core.MyAnswersDefaultLimit, Max: core.MyAnswersMaxLimit},
+		List:     core.ListBoundsForAPI{Default: ownhistory.DefaultLimit, Max: ownhistory.MaxLimit},
 		Refusals: core.ListRefusals(),
 	}
 })

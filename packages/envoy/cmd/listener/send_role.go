@@ -88,7 +88,7 @@ func refuseRoleClaimRead(w http.ResponseWriter, record *requestRecord, role stri
 		record.refuseRoleClaimUnreadable(w, role, err)
 		return
 	}
-	record.refuseBusUnavailable(w, err)
+	record.refuseBusUnavailable(w, unresolvedHolder(record.logger, role, err))
 }
 
 func dispatchFieldRefusal(r *http.Request, dispatchPrincipal, field string) string {

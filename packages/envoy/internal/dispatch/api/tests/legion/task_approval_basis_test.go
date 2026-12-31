@@ -100,6 +100,30 @@ func TestTaskScopeRequestInvalidatesReadiness(t *testing.T) {
 	apitest.WantStatus(t, "the current revision can confirm after the requested scope is approved", rig.Call(t, http.MethodPut, launchPath, rig.Daemon, confirm), http.StatusOK)
 }
 
+func TestARenewedScopeRequestInvalidatesReadinessForItsNewVersion(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	rig.SetPlan(t, map[string]any{"id": "take", "role": "implementer"})
+	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
+	approved := apitest.ApproveAdviceDocument(t, rig.Handler, rig.Issue.Document)
+	testserver.SupersededByEdit(t, rig.Handler, rig.Issue.Document, "The proposed scope now includes a second deliverable.", approved)
+	request := testserver.OpenApprovalAsk(t, rig.Handler, rig.Issue.Document)
+	replied := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Issue.Key+"/comments",
+		map[string]any{"ask_id": request, "body": "Please name the second deliverable."}, "alice")
+	if replied.Code != http.StatusCreated {
+		t.Fatalf("reply to the request: status=%d body=%s", replied.Code, replied.Body.String())
+	}
+	testserver.EditAdviceDocument(t, rig.Handler, rig.Issue.Document, "The second deliverable is the report.")
+	before := rig.Revision(t, "take")
+
+	if renewed := testserver.OpenApprovalAsk(t, rig.Handler, rig.Issue.Document); renewed != request {
+		t.Fatalf("the second request opened %s, want the open request %s renewed", renewed, request)
+	}
+	if got := rig.Revision(t, "take"); got <= before {
+		t.Fatalf("the renewed request for a newer version did not advance the take revision: got %d after %d", got, before)
+	}
+}
+
 func TestTaskApprovalIgnoresShadowedSourceDocument(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)

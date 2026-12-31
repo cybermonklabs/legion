@@ -27,6 +27,13 @@ describe("consumer delivery", () => {
     inRow(async () => {
       let sideTurns = 0;
       const session = await bootConsumer("consumer-late-btw", {
+        dispatch: (url) =>
+          url.pathname.includes("/messages/")
+            ? response({
+                message: { body: "Can this ship?", id: "11111111-1111-4111-8111-111111111111" },
+                replies: [],
+              })
+            : undefined,
         runEphemeralTurn: async () => {
           sideTurns += 1;
           return { replyText: "too late" };
@@ -226,9 +233,11 @@ describe("consumer delivery", () => {
 
         await clock.run("the interrupt", session.interrupt());
         expect(session.replies(inbox)).toEqual(["received"]);
-        expect(
-          session.entries().filter((entry) => JSON.stringify(entry).includes("evt-cleared"))
-        ).toEqual([]);
+        const naming = session
+          .entries()
+          .map((entry) => JSON.stringify(entry))
+          .filter((entry) => entry.includes("evt-cleared"));
+        expect(naming.filter((entry) => !entry.includes('"kind":"hand-over"'))).toEqual([]);
 
         await session.tick(clock);
         await clock.hold("the frame's done", () => session.replies(inbox).includes("done"));

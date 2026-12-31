@@ -111,7 +111,7 @@ dispatch_live_test() {
       DISPATCH_TEST_HEAD_BIN="$dispatch_bin" \
       DISPATCH_TEST_BASE_BIN="$base_bin" \
       TMPDIR="$work/tmp" \
-      go -C "$root/packages/envoy" test -tags e2e -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$root/packages/envoy" test -tags e2e,testhooks -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
   ) || fail "go test or its log writer exited $?"
   missing=$(go_tests_passed "$log" "$run_test") || fail "$missing printed no --- PASS line"
   run_end

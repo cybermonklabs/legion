@@ -126,6 +126,7 @@ go_test(
         ":registry_maps",
         "//bazel/tools:go",
         "//tools/moves/internal/registryinputs",
+        "@registry_inputs//:biome",
         "@registry_inputs//:bun",
         "@registry_inputs//:comparison.json",
         "@registry_inputs//:trees.idx",
@@ -134,6 +135,7 @@ go_test(
     ],  # keep
     deadline = 30,  # keep
     env = {
+        "LEGION_REGISTRY_BIOME": "$(rlocationpath @registry_inputs//:biome)",
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
         "LEGION_REGISTRY_GO": "$(rlocationpath //bazel/tools:go)",
@@ -180,9 +182,11 @@ go_test_part(
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/patches-base/go.work.sum",
         "//tools/moves/internal/registryinputs:testdata/fold/workspace/go.work.sum",
+        "@registry_inputs//:biome",
         "@registry_inputs//:modules",
     ],
     env = {
+        "LEGION_REGISTRY_BIOME": "$(rlocationpath @registry_inputs//:biome)",
         "LEGION_REGISTRY_BUN": "$(rlocationpath @registry_inputs//:bun)",
         "LEGION_REGISTRY_COMPARISON": "$(rlocationpath @registry_inputs//:comparison.json)",
         "LEGION_REGISTRY_FIXTURE_MODULES": "$(rlocationpath //tools/moves/internal/registryinputs:fixture_modules)",
@@ -199,6 +203,7 @@ _COMPARISON_PROGRAMS = {
     "@com_github_bazelbuild_buildtools//buildifier": "LEGION_REGISTRY_BUILDIFIER",
     "@com_github_bazelbuild_buildtools//buildozer": "LEGION_REGISTRY_BUILDOZER",
     "@registry_head_bazel//:bazel": "LEGION_REGISTRY_BAZEL",
+    "@registry_inputs//:biome": "LEGION_REGISTRY_BIOME",
     "@registry_inputs//:bun": "LEGION_REGISTRY_BUN",
 }
 
@@ -249,6 +254,7 @@ go_test_part(
         "@registry_head_bazel//:repository-cache.txt",
         "@registry_head_bazel//:repository_cache",
         "@registry_head_bazel//:tree.tar",
+        "@registry_inputs//:biome",
     ],
     deadline = 60,
     env = {

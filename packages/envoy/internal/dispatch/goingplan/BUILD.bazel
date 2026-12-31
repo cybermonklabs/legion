@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "goingplan",
     srcs = [
+        "arguments.go",
         "execution_store.go",
+        "observation_values.go",
         "observe.go",
         "plan.go",
         "review.go",
@@ -27,6 +29,8 @@ go_library(
 go_test(
     name = "goingplan_test",
     srcs = [
+        "argument_edges_test.go",
+        "argument_pins_test.go",
         "observe_test.go",
         "plan_test.go",
         "translate_test.go",
