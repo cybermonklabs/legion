@@ -78,6 +78,7 @@ go_library(
         "scope.go",
         "scope_column.go",
         "scope_evidence.go",
+        "scope_questions.go",
         "short_card_sources.go",
         "source_access.go",
         "stale_lenses.go",

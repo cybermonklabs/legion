@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -611,10 +612,10 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // wrote nothing, and its source is left for the next pass to re-index under the installed schema.
 var ErrSchemaOvertaken = errors.New("refs: a block schema install overtook the re-index, which wrote nothing")
 
-func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
+func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins, change ScopeChange) (bool, error) {
 	schema := pmdoc.ServedSchema()
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
-	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
+	if err != nil || !found || !change.Reaches(unlocked, origins) {
 		return false, err
 	}
 	read, err := sourceRead(kind, id)
@@ -633,7 +634,7 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil || !found {
 		return false, err
 	}
-	if !HoldsQuestionCandidate(body, origins) {
+	if !change.Reaches(body, origins) {
 		return false, nil
 	}
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
@@ -657,7 +658,7 @@ func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body str
 	return sourceText(ctx, q, kind, id)
 }
 
-func HoldsQuestionCandidate(body string, origins text.Origins) bool {
+func holdsQuestionCandidate(body string, origins text.Origins) bool {
 	probe := &questionProbe{}
 	_, _ = mentions.Mentions(body, origins, probe)
 	return probe.asked
@@ -685,19 +686,42 @@ func (p *questionProbe) Questions() (map[string]text.Ref, error) {
 
 func (p *questionProbe) Items(prefixes []mentions.Prefix) (map[int]string, error) { return nil, nil }
 
+// CitesQuestions says whether body names one of the questions blocks, or can: a short name that two of
+// them begin with counts, though it leads to neither while both are there.
 func CitesQuestions(body string, origins text.Origins, blocks []string) bool {
-	if len(blocks) == 0 {
-		return false
+	for _, named := range questionsApart(blocks) {
+		located, _ := mentions.Mentions(body, origins, citedQuestions{named: named})
+		if slices.ContainsFunc(located, func(mention text.Located) bool {
+			return mention.Kind == citedQuestionKind && !mention.InCode
+		}) {
+			return true
+		}
 	}
-	probe := citedQuestions{named: make(map[string]text.Ref, len(blocks))}
-	for _, block := range blocks {
-		probe.named[block] = text.Ref{Kind: citedQuestionKind, ID: block}
-	}
-	located, _ := mentions.Mentions(body, origins, probe)
-	return slices.ContainsFunc(located, func(mention text.Located) bool {
-		return mention.Kind == citedQuestionKind && !mention.InCode
-	})
+	return false
 }
+
+// questionsApart divides blocks into sets in which no two can share a short name (mentions.IsIDPrefix).
+// Blocks seldom share one, so there is almost always one set.
+func questionsApart(blocks []string) []map[string]text.Ref {
+	var sets []map[string]text.Ref
+	begun := map[string]int{}
+	for _, block := range blocks {
+		at := 0
+		if len(block) >= shortestIDPrefix {
+			start := strings.ToLower(block[:shortestIDPrefix])
+			at = begun[start]
+			begun[start]++
+		}
+		if at == len(sets) {
+			sets = append(sets, map[string]text.Ref{})
+		}
+		sets[at][block] = text.Ref{Kind: citedQuestionKind, ID: block}
+	}
+	return sets
+}
+
+// shortestIDPrefix is the least length of a name that mentions.IsIDPrefix takes for a short one.
+const shortestIDPrefix = 8
 
 const citedQuestionKind = "cited question"
 

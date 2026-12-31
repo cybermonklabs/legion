@@ -127,6 +127,7 @@ type QuestionMapMeta struct {
 	NoTagUnbackedCopy    bool
 
 	document      string
+	version       int
 	pendingCopies []pendingCopy
 }
 
@@ -360,6 +361,7 @@ func (r documentQuestionsRead) scan(row pgx.Row) (QuestionMapMeta, error) {
 		if versionNumber == nil {
 			return meta, nil
 		}
+		meta.version = int(*versionNumber)
 		var err error
 		if blocks, err = r.cache.versionBlocks(r.cacheKey, *versionNumber, versionStamp, storedMarkdown, !versionOwn && stored, r.cachedByNum); err != nil {
 			return QuestionMapMeta{}, err
