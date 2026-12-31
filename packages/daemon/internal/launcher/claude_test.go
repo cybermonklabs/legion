@@ -1716,7 +1716,8 @@ func TestACodexConversationThatAStartBroughtIsSavedBeforeTheAgentRuns(t *testing
 		return errors.New("the database refuses the write")
 	}
 	k.appendRow, k.replaceRow = refuse, refuse
-	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "holds 0 of the 16 bytes") {
+	// The claim of the generation put one byte, a newline, in the row.
+	if err := k.saveBrought(t.Context()); err == nil || !strings.Contains(err.Error(), "the session database holds 1 of the 16 bytes") {
 		t.Errorf("the save of a conversation that the database does not take: %v, want a refusal that says what it holds", err)
 	}
 	k.appendRow, k.replaceRow = appendRow, replaceRow
