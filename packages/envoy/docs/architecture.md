@@ -256,7 +256,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A frame whose `Envoy-Subject` is under a per-session form's prefix, a claimed notice among them, is no frame the relay sends, since the relay shows every copy on a form and its notice under the session's agent subject: the socket withholds it first, answered `done` and counted under `reason="shown_form_subject"`, and a gap the frame marked is owed to the session's next frame.
   Under one bound of 2 s, inside the relay's 3 s receipt wait, it reads the message at the frame's `Envoy-Stream-Seq` on the subject the frame's headers name, and the stream's identity, which must be the frame's `Envoy-Stream-Id`, each of the three headers named once and in no other case.
   That subject is the session's own per-session form where `Envoy-Scope-Subject` names one, which the relay writes on every copy stored on a form and its notice, and the frame's `Envoy-Subject` otherwise (`bus.RelayFrameCopy`), so a copy stored on the session's agent subject of a project is not taken under the agent subject in its old form.
-  The relay writes the same two headers for a copy on the session's agent subject whose trusted origin is that form, as a message handed from the session to another and back is, so where a read of the form at that sequence gives no message, for whatever reason, the socket reads the agent subject there and takes a copy with that origin alone (`relaySocket.noticeOriginal`).
+  The relay writes the same two headers for a copy on the session's agent subject whose trusted origin is that form, as a message handed from the session to another and back is, so the socket reads that sequence once, by its number, and takes the message there on the form, or on the agent subject with that origin alone (`relaySocket.noticeOriginal`).
+  A read that fails takes neither.
   A frame byte for byte that message is the message relayed as itself, and is judged as every frame is, by the subject the message is stored on.
   Otherwise the stored message is judged under the socket's own token by the edge's frame rule (`edgeFrameVerdict`) on the subject it is stored on: a message the socket withholds is withheld, answered and counted as that message would be, so neither it nor its notice reaches the session.
   The notice of a message that passes reaches the session only when the message's frame, under the frame's own headers but `Envoy-Projects`, is past the max payload of the socket's connection, and the notice is byte for byte one of the two the relay builds of that message, with its holder epoch or as a build before the epoch makes it, built again on the socket's side from the frame's own header bytes, its `Envoy-Subject`, that max payload and the notice's `issued_at` (`claimedNotice.canonical`).
@@ -1336,7 +1337,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   While walking, the listener keeps up to 4 reads by number in flight ahead of its place (`expiryWalkReadAhead`), passes their answers in stream order, stops the place before the first read that fails even when later reads have answered, and waits for none of the reads left over when the walk ends.
   A listener that is not walking reads only the number after the place.
 
-- **How the listener reads the stream by number:** each read of the walk names one sequence and no subject, so the server searches nothing (`bus.Client.StoredMessageAt`, `bus.Client.StoredMessageExists`).
+- **How the listener reads the stream by number:** each read of the walk names one sequence and no subject, so the server searches nothing (`bus.Client.StoredMessageAtInTurn`, `bus.Client.StoredMessageExists`).
   These pass one gate for the whole listener: at most 4 are open at once (`bus.StoredReadsAtOnce`), and one starts each millisecond at most, so 1,000 a second in even steps, whether a number holds a message or not.
   The position of a session without a consumer passes that gate too: it is the session's resume record, read by its subject (`bus.Client.SessionReadFloorInTurn`).
   The server loads one block for it, as for a read by number, and a publish waits for that load in both cases; for this read the server also keeps the store's lock through the load.
@@ -1346,6 +1347,7 @@ A known-session store that is closed, incomplete or unreadable holds the place, 
   One that gets no answer in 10 s holds back every later read at this gate until the listener's next presence cycle, since the server can still be at work on it.
   The presence observer's exact reads do not pass this gate (`bus.Client.ReadSequencePresence`): they go out one after the other once the cycle's walk has ended, so one of them can be open beside the walk's last reads.
   Dispatch makes the same reads, and nothing there opens the gate again after a read that got no answer.
+  The read of a message whose sequence its caller already knows passes no gate either, for the same reason (`bus.Client.StoredMessageAt`).
   The read of a copy that a send or a keep is told of passes no gate either (`bus.Client.StoredCopyAt`): a caller waits for its answer, so a walk's read that got none must not hold it back, and it is asked again each second.
   A registration makes no such read, so it never waits for the walk.
   All it has for the notice is 1 s (`knownRecordWriteBound`): where that runs out, the registration is answered without what the record holds, one WARN says so, and the session's next registration asks again.
@@ -2964,8 +2966,10 @@ before it reads back the one its start rests on. The other way round, that one c
 stream then be restored and filled again, and the walk would start past copies that no pass read. A
 newest message below the one the pass's start rests on is the answer of a server that lost the
 stream's lead. A walk that ended there could hide the copies before the start, so the pass walks to
-the message its start rests on instead. A read of a lane's head or cursor, and the read back below,
-loads the block that holds its message. Reading the head of every lane across the
+the message its start rests on instead, unless the server cannot read that one: then it walks from
+the stream's start, which has no copy before it to hide, to the newest message it was told of.
+A read of a lane's head or cursor, and the read back below, loads the block that holds its message.
+Reading the head of every lane across the
 stream's 72 hours would load about the whole stream into the leader's memory. The next pass
 starts at the oldest copy whose cursor has not passed it or whose lane head the sweep could not
 read, and that the stream still holds. A copy at the stream's 72-hour age limit can leave between
@@ -2986,9 +2990,12 @@ rested on - a copy a pass set the walk start by, or a drain cursor a lane-head r
 found a walked copy finished (one read, near the stream's end unless a lane holds the walk far
 back) - and finds the stream no longer holds it at its sequence with its stored time, as a stream
 restored from an older snapshot under the same identity between two passes does, and as a stream
-does once that message left at its age (the last two at WARN). One case can go unnoticed: a stream
-restored to an older state and then to the newer one again, both under one identity and both within
-one pass, holds every message that pass reads back, though a head was read between the two. Before the walk, a pass checks the
+does once that message left at its age (the last two at WARN). A pass that finds the stream holds a
+message there that the server cannot read walks every kept copy too, at WARN, as does each pass after
+it until one completes: a pass that ended there would leave every role unswept until that message
+left. One case can go unnoticed: a stream restored to an older state and then to the newer one again,
+both under one identity and both within one pass, holds every message that pass reads back, though a
+head was read between the two. Before the walk, a pass checks the
 stream identity and can read back a prior pass's mark even when the kept prefix is empty.
 `envoy_role_kept_sweep_walked_total` counts the copies the walks read, and
 `envoy_role_kept_sweep_hold_age_seconds` is the age of the copy the next walk starts at, 0 when none
@@ -3243,7 +3250,7 @@ its hour, walk, cursor, claims and stale rule. The stream carries the keep-time 
 walks and ends only the default lanes. One send has one copy across all of a role's lanes: a copy
 on a keep-time lane takes the message id the same send's copy on the default lane would take
 (`bus.KeptMsgID`), the stream's duplicate window holds across subjects, and the read at the
-sequence a duplicate names (`readKeptRoleAt`, under the kept prefix) takes the message on
+sequence a duplicate names (`readKeptRoleAt`, which names no subject) takes the message on
 whichever of the role's lanes holds it: a repeat whose copy is still kept names that copy's
 `kept_until` whatever keep time it asks, and a repeat whose copy ended stores a new copy under the
 `:after:<seq>` rule on the lane of the keep time it asks. The copy carries the keep time and the
@@ -3265,7 +3272,9 @@ lanes are walked, so no lane holds another back. A walk reads its lane's head ag
 after the cursor. It takes the next copy that the listener's last sweep walk found on the lane
 (`nextKeptCopyOn`), while the leader that the walk read from still leads and the stream still holds
 that copy and the message the walk ended at, each with its stored time, and searches for it where
-there is none (below). A copy
+there is none (below). A walked copy of the lane that
+the server cannot read fails the pass, so no later copy goes before it. A walk's end that it cannot
+read costs only the walk: the drain searches, since every role's drain rests on that one message. A copy
 that waits for a live holder, and a keep-time lane another walk holds a claim on, end that lane's
 part, the second left to that walk and the sweep. Copies of one lane reach the holder in stream
 order, and two lanes carry no order between them. The sweep reads
@@ -3314,6 +3323,10 @@ leader inside it goes unseen.
 Where the newest message on a subject cannot be read, the newest kept message of any subject ends the
 search in its place. So one damaged expiry notice holds back no older one, of any role. The outbox's read
 then fails with its cursor before the damaged notice, until that notice can be read or a newer one stands.
+A newest message that the stream holds and the server can no longer read back while a search runs is not
+gone (`bus.Client.KeptMessageAt`), so the search fails. Its next try goes on from where it stopped if
+that message reads again. Else it begins past the cursor, so one damaged message cannot stop every
+later try.
 
 A search that ends before it finds a copy keeps how far it got (`bus.KeptSearch`), and the next pass goes
 on from there, or from the end of a sweep's walk that lies further on and still stands.
@@ -3324,6 +3337,23 @@ messages before the copy just kept. It reads the role's holder and the lane's cu
 slice, since the role can change hands meanwhile. The holder's later events wait behind it, so it ends
 at `keptHandoverBound`, 5 seconds, and the listener's sweep hands the copy over. The search for an
 expiry notice goes on in the outbox's next pass.
+
+All handovers of one role in a batch share those 5 seconds, and each role has them for itself, so one
+role's slow reads leave no other role's copy behind.
+Only reads count: the wait for a forward's acknowledgement does not.
+The first keep that finds its role's time used up is logged at WARN, once for each role of a batch,
+since the reads that took the time may all have succeeded.
+The expiry pass starts the keeps of one role side by side, so the record of what a batch handed to a
+holder never moves back to a copy before the one it names.
+
+An event counts as sent once its copy is on the kept lane.
+So a later event of the same issue, forwarded straight to the role's holder, can pass a copy that the
+batch left there:
+- where the role's own reads failed or used up their time, until the listener's sweep hands the copy over;
+- where a session claimed the role only after the batch had looked for a holder, until the drain that the
+  claim starts has reached the copy.
+
+A publisher that takes over between the two events holds the later one back no more than the one before it.
 
 A stored-message read whose request goes unanswered is sent again while its caller waits, since a
 server that lost its leader never answers. The first answer to any of its requests ends it, one that
@@ -3943,15 +3973,35 @@ seconds: a stream created again numbers its notices below a cursor of the one be
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
 notices from the first. It passes over a notice whose role is no valid role name, that was stored
 on another role's expiry subject, whose event was never routed to that role, or that does not
-name that event's copy: the notice's sequence is not below its own; the role's kept lane holds a
-message there that no read can decode, or another copy than Dispatch's copy of that event under
-the notice's dedupe key; or the lane holds nothing there, and the sequence is at or past the
-first message the stream still holds, so the stream's retention did not remove a copy there: the
+name that event's copy: the notice's sequence is not below its own; the stream holds a message
+there on none of the role's kept lanes, one that no read can decode, or another copy than
+Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there, and
+the sequence is at or past the first message that the server can read, so the stream's retention did not
+remove a copy there: the
 stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
 generation>`) covers `notifications.envoy.kept.>`, so no acknowledgement removes one mid-stream; and
 this assumes it has no per-subject limit, which would remove older messages mid-stream. A
 passed-over notice writes no row, so nothing is kept again and no comment is written.
+The outbox reads the copy by its sequence alone (`bus.Client.StoredMessageAt`), so it finds a copy
+on the default lane and on every keep-time lane. A search by a lane's subject from that sequence
+would hold every publish back until it met the lane's next copy. nats-server gives one answer for a
+message it removed and for one it holds and cannot read, so the stream leader's state judges a miss
+between the stream's first and last sequence. With `num_deleted` at 0 the message is there and
+unreadable. Above 0, it is absent only if the leader lists its sequence among the removed ones
+(`deleted_details`). nats-server lists all of them, however many, so the outbox asks for no list above
+100,000. Then it takes a sequence below the first message that the server can read as absent, and
+every other miss counts as unreadable. The stream's first message counts as unreadable too. The other
+damaged messages at the start of the stream count as absent, though the server still holds them.
+
+nats-server's removal by age passes over a message that it cannot read. That message stays the
+stream's first, and every later one that leaves by age counts as removed from inside the stream. So
+before the outbox refuses a notice or fails on its copy, it asks for the first message that the server
+can read. Where that one lies past the copy, the outbox takes the notice: the copy left, or it is part
+of a damaged start of the stream, which never leaves by age and would hold back every notice for good.
+Any other unreadable copy fails the pass: its notice, and every later one behind it, waits for a next
+pass that can read the copy or finds the first readable message past it. Where another server holds the
+copy whole, that is the first pass after that server leads the stream.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
 logged), so a repeated notice reopens the event's delivery to that role once. A notice writes no row

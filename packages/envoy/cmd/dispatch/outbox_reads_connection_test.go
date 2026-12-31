@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -115,9 +118,68 @@ func (p *outboxReadsPair) requireHolderSent(t *testing.T, when string, written .
 	}
 }
 
+func (p *outboxReadsPair) noticeExpiries(t *testing.T, kept model.Event) (held, removed uint64) {
+	t.Helper()
+	js, err := p.admin.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lane, otherLane := bus.KeptRoleSubject(readsRole), bus.KeptRoleSubject("another-role")
+	copied, err := js.GetLastMsg(bus.Stream, lane)
+	if err != nil {
+		t.Fatalf("read the copy the outbox kept on %s: %v", lane, err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(copied.Data, &item); err != nil || item.SourceEventID != fmt.Sprint(kept.ID) {
+		t.Fatalf("%s ends with %s (%v), want the outbox's copy of event %d", lane, copied.Data, err, kept.ID)
+	}
+	put := func(subject string, data []byte) uint64 {
+		t.Helper()
+		ack, err := js.Publish(subject, data)
+		if err != nil {
+			t.Fatalf("store a message on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	put(otherLane, copied.Data)
+	removed = put(lane, copied.Data)
+	put(otherLane, copied.Data)
+	if err := js.DeleteMsg(bus.Stream, removed); err != nil {
+		t.Fatalf("remove the copy at %d: %v", removed, err)
+	}
+	for _, seq := range []uint64{removed, copied.Sequence} {
+		notice, err := json.Marshal(bus.KeptCopyExpiry{
+			NoticedCopy: bus.NoticedCopy{
+				EventID: item.EventID, SourceEventID: item.SourceEventID, Role: readsRole, DedupeKey: item.DedupeKey,
+				Sequence: seq, KeptAt: copied.Time.UnixMilli(),
+			},
+			Attempt: 1, DroppedAt: copied.Time.Add(time.Hour).UnixMilli(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		put(bus.KeptExpiredSubject(readsRole), notice)
+	}
+	return copied.Sequence, removed
+}
+
+func (p *outboxReadsPair) awaitExpiredCopies(t *testing.T, event model.Event) []int64 {
+	t.Helper()
+	return testwait.Until(t, "the expiry of the copy the stream still holds recorded", func() ([]int64, bool) {
+		var sequences []int64
+		if err := p.database.Pool.QueryRow(t.Context(),
+			`select coalesce(array_agg(copy_sequence order by keep_attempt), '{}') from outbox_role_copy_expiries where event_id = $1 and role = $2`,
+			event.ID, readsRole).Scan(&sequences); err != nil {
+			t.Fatalf("read the expiries of event %d: %v", event.ID, err)
+		}
+		return sequences, len(sequences) > 0
+	})
+}
+
 func TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut(t *testing.T) {
 	t.Parallel()
-	pair := startOutboxReadsPair(t, "outbox-reads-shared-cut")
+	const machine = "outbox-reads-shared-cut"
+	pair := startOutboxReadsPair(t, machine)
 	kept, keep := pair.claimUnderAHeldKeep(t)
 	pair.shared.Cut()
 	testwait.Until(t, "Dispatch's shared client reporting itself disconnected", func() (bool, bool) {
@@ -131,8 +193,43 @@ func TestAKeptCopyReachesItsHolderInOrderWhileDispatchsSharedConnectionIsCut(t *
 	next := pair.write(t, "next")
 	pair.awaitPublished(t, next)
 	pair.requireHolderSent(t, "once the next event is published", kept, next)
+
+	inbox := natsgrant.DispatchOutboxInbox(machine)
+	answers, err := pair.admin.SubscribeSync(inbox + ".>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pair.admin.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	before := len(pair.outbox.Traffic().APIRequests)
+	held, removed := pair.noticeExpiries(t, kept)
+	pair.write(t, "after the notices")
+	if expired := pair.awaitExpiredCopies(t, kept); !slices.Equal(expired, []int64{int64(held)}) {
+		t.Fatalf("event %d's expiries are recorded for the copies at %v, want the one the stream holds at %d and none for the one removed at %d", kept.ID, expired, held, removed)
+	}
+	asked := pair.outbox.Traffic().APIRequests[before:]
+	for _, seq := range []uint64{held, removed} {
+		if !slices.ContainsFunc(asked, func(request testnats.APIRequest) bool {
+			return request.Get != nil && *request.Get == testnats.StoredMessageGet{Seq: seq} && strings.HasPrefix(request.Reply, inbox+".")
+		}) {
+			t.Fatalf("the outbox's connection sent no read of sequence %d alone that is answered under %s", seq, inbox)
+		}
+	}
+	for listed := false; !listed; {
+		msg, err := answers.NextMsgWithContext(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("no stream state that lists the copy removed at %d arrived under %s: %v", removed, inbox, err)
+		}
+		var info struct {
+			State struct {
+				Deleted []uint64 `json:"deleted"`
+			} `json:"state"`
+		}
+		listed = json.Unmarshal(msg.Data, &info) == nil && slices.Contains(info.State.Deleted, removed)
+	}
 	if pair.sharedClient.Connected() {
-		t.Fatal("control: Dispatch's shared client is connected again, want it cut until both events are sent")
+		t.Fatal("control: Dispatch's shared client is connected again, want it cut until the events are sent and the expiry is recorded")
 	}
 	if first, second := pair.first.outboxPublisher.Publishing(), pair.second.outboxPublisher.Publishing(); !first || second {
 		t.Fatalf("publishing: the process whose shared connection is cut %t, the standby %t; want the first alone", first, second)

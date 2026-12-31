@@ -6,14 +6,16 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -162,23 +164,33 @@ func roleAttempts(t *testing.T, database *store.Store, post listenerwire.Dispatc
 
 func keepDelivery(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost) envoybustest.StoredMessage {
 	t.Helper()
+	return keepDeliveryFor(t, rig, role, post, 0)
+}
+
+func keepDeliveryFor(t *testing.T, rig *roleRig, role string, post listenerwire.DispatchPost, keepFor time.Duration) envoybustest.StoredMessage {
+	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "For the role's first holder."},
 		contracts.RoleTopicPrefix+role, envoybustest.PublishDedupePrefix+uuid.NewString())
 	item.SourceEventID = envoybustest.DispatchPostEventID(post)
-	return keepCopy(t, rig, role, item)
+	return keepCopyFor(t, rig, role, item, bus.KeepFor(keepFor, item.DedupeKey))
 }
 
 func keepCopy(t *testing.T, rig *roleRig, role string, item contracts.Envelope) envoybustest.StoredMessage {
 	t.Helper()
-	data, err := json.Marshal(item)
-	if err != nil {
-		t.Fatal(err)
+	return keepCopyFor(t, rig, role, item, envoybustest.Keep{})
+}
+
+func keepCopyFor(t *testing.T, rig *roleRig, role string, item contracts.Envelope, keep envoybustest.Keep) envoybustest.StoredMessage {
+	t.Helper()
+	subject := envoybustest.KeptRoleSubject(role)
+	if keep.For > 0 {
+		subject = bus.KeptRoleForSubject(keep.For, role)
 	}
-	ack, err := rig.client.JS().Publish(envoybustest.KeptRoleSubject(role), data, natsgo.MsgId(envoybustest.KeptMsgID(item.DedupeKey, role)))
+	ack, err := rig.client.PublishStoredAckKeptFor(testwait.Context(t), subject, item, envoybustest.KeptMsgID(item.DedupeKey, role), keep)
 	if err != nil {
-		t.Fatalf("keep the copy %s (source event %s) on role %s's kept lane: %v", item.EventID, item.SourceEventID, role, err)
+		t.Fatalf("keep the copy %s (source event %s) on %s: %v", item.EventID, item.SourceEventID, subject, err)
 	}
-	stored, err := rig.client.NextStoredMessage(context.Background(), envoybustest.KeptRoleSubject(role), ack.Sequence)
+	stored, err := rig.client.NextStoredMessage(context.Background(), subject, ack.Sequence)
 	if err != nil || stored.Sequence != ack.Sequence {
 		t.Fatalf("read the kept copy at %d back: sequence %d, %v", ack.Sequence, stored.Sequence, err)
 	}

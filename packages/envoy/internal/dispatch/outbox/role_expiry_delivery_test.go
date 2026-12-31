@@ -6,11 +6,13 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -58,9 +60,11 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 		for _, tc := range []struct {
 			name     string
 			attempts int
+			keepFor  time.Duration
 		}{
-			{"one attempt", 1},
-			{"a second attempt that repeated the key and rode the same copy", 2},
+			{"one attempt", 1, 0},
+			{"a second attempt that repeated the key and rode the same copy", 2, 0},
+			{"one attempt kept for a time of its own", 1, 2 * time.Hour},
 		} {
 			t.Run(kind.post+", "+tc.name, func(t *testing.T) {
 				rig := newRoleRig(t)
@@ -68,7 +72,7 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				rig.silent(t, contracts.RoleTopicPrefix+role)
 				seedIssue(t, rig.database, "T-1", nil)
 				post := seedRolePost(t, rig.database, kind.post, role)
-				kept := keepDelivery(t, rig, role, post)
+				kept := keepDeliveryFor(t, rig, role, post, tc.keepFor)
 				var carried, settled []roleAttempt
 				for attempt := 1; attempt <= tc.attempts; attempt++ {
 					queued := roleAttempt{
@@ -93,12 +97,38 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 				if expiries := copyExpiryCount(t, rig.database); expiries != 0 {
 					t.Fatalf("the outbox recorded %d copy expiries, want none for a delivery's copy", expiries)
 				}
-				if lane := keptLane(t, rig.client, role); len(lane) != 1 {
-					t.Fatalf("role %s's kept lane holds %d messages, want the delivery's one copy and nothing kept again", role, len(lane))
+				if copies := storedCopies(t, rig.client, envoybustest.KeptRoleSubject(role)) + storedCopies(t, rig.client, bus.KeptRoleForSubjects(role)); copies != 1 {
+					t.Fatalf("role %s's kept lanes hold %d messages, want the delivery's one copy and nothing kept again", role, copies)
 				}
 			})
 		}
 	}
+}
+
+func TestATimedPostsExpirySettlesItsDeliveryFromATakeoversCopy(t *testing.T) {
+	rig := newRoleRig(t)
+	const role = "kept-delivery-taken-over"
+	seedIssue(t, rig.database, "T-1", nil)
+	post := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, role)
+	kept := keepDeliveryFor(t, rig, role, post, 2*time.Hour)
+	carried := roleAttempt{
+		attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, kept).EventID,
+		state: model.DeliveryStateQueued, failure: sqlNull,
+	}
+	seedRoleAttempts(t, rig.database, post, role, carried)
+	taken := envelopeOf(t, kept)
+	taken.DedupeKey = envoybustest.PublishDedupePrefix + "takeover." + uuid.NewString()
+	again := keepCopyFor(t, rig, role, taken, kept.Keep)
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	subscription, unsubscribe := rig.broker.Subscribe()
+	defer unsubscribe()
+	if notice := expire(t, rig.client, role, again); notice.DedupeKey == taken.DedupeKey {
+		t.Fatalf("the notice of the takeover's copy names the copy's own key %s, want the key the post was first kept under", notice.DedupeKey)
+	}
+
+	passExpiries(t, outbox)
+
+	checkKeptDeliverySettled(t, rig, subscription, post, role, []roleAttempt{expiredAttempt(carried, role)}, []roleAttempt{carried})
 }
 
 func TestAKeptDeliverysExpiryLeavesAttemptsItsCopyDidNotCarryAsTheyAre(t *testing.T) {
@@ -275,6 +305,11 @@ func TestAKeptDeliverysNoticeThatNamesNoCopyOfItIsPassedOver(t *testing.T) {
 			item := envelopeOf(t, kept)
 			item.DedupeKey = "dispatch-" + uuid.NewString()
 			expire(t, rig.client, role, keepCopy(t, rig, role, item))
+			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
+		}},
+		{"another role's keep-time lane holds the post's copy at the sequence it names", "kept-delivery-other-lane", func(t *testing.T, rig *roleRig, role string, kept envoybustest.StoredMessage) uint64 {
+			copied := envelopeOf(t, kept)
+			expire(t, rig.client, role, keepCopyFor(t, rig, "kept-delivery-elsewhere", copied, bus.KeepFor(2*time.Hour, copied.DedupeKey)))
 			return lastNotice(t, rig, envoybustest.KeptExpiredSubject(role))
 		}},
 	} {
