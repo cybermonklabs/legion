@@ -39,11 +39,9 @@ const (
 // have it send the post again under a new key; the same key with another body answers 422
 // KEY_REUSED and writes nothing. A point that names a message this build holds answers that
 // message, and one that names a broadcast answers it with the sessions the first request left out
-// and the copies it holds in messages, if any, each replayed under 201 whether or not the later
-// build's column of comments that links a broadcast's copy to its broadcast exists; a point that
-// names neither a message nor a comment answers 500 INTERNAL, replayed. Each of these answers, its
-// status, headers and body, is the one the same repeat gets before any post or column of the later
-// build exists.
+// and the copies it holds in messages, if any, each replayed under 201; a point that names neither
+// a message nor a comment answers 500 INTERNAL, replayed. Each of these answers, its status,
+// headers and body, is the one the same repeat gets before any post of the later build exists.
 func TestAMessageReplayWithNoMessageAsksAgain(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
