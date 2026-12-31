@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
 --- a/packages/envoy/internal/fanout/fanouttest/harness.go
 +++ b/packages/envoy/internal/fanout/fanouttest/harness.go
-@@ -802,6 +802,7 @@
+@@ -803,6 +803,7 @@
  
  func (rs *rowSession) apply(change rowChange) {
  	if change.list != nil {
