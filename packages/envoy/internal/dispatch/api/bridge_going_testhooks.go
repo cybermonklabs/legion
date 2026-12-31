@@ -4,6 +4,7 @@ package api
 
 import (
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -46,6 +47,8 @@ const GoingEventsAfterForTest = goingEventsAfter
 
 var GoingHitOfForTest = goingHitOf
 
+var GoingLaterWriterAmongForTest = goingLaterWriterAmong
+
 type GoingLineForTest = goingLine
 
 type GoingLineInputForTest = goingLineInput
@@ -76,6 +79,8 @@ const GoingSentNotUndoneWordsForTest = goingSentNotUndoneWords
 const GoingStreamPollForTest = goingStreamPoll
 
 type GoingToolRouteForTest = goingToolRoute
+
+func GoingUnwrittenKindsForTest() []string { return slices.Clone(goingUnwrittenKinds) }
 
 var KeptGoingFieldForTest = keptGoingField
 

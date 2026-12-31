@@ -63,6 +63,7 @@ go_test(
         "going_plan_store_test.go",
         "going_plan_test.go",
         "going_plan_undo_lasting_test.go",
+        "going_plan_undo_later_writers_test.go",
         "going_plan_words_test.go",
         "going_planned_work_test.go",
         "going_question_test.go",
