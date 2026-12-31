@@ -365,5 +365,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   unit's own `unlink`, `rename` or write, the record still says what was there before. So its result can be kept wrongly once somebody
   puts back what was there. What a stranger puts where the unit took something away is seen, at the unit's next look there and at its
   end.
+  Say a unit runs `rm d/f || echo gone > out`, and somebody outside the work removes `d/f` right before the kernel would. Then `rm`
+  fails and the unit writes `out`, but the record says that `d/f` was there. Once `d/f` is there again, that `out` is kept, and a new
+  run would write none. A search through 121,393 orders of a look, a change and what follows found 52 such results, and none that was
+  kept wrongly for another reason.
 - Where the work mounts something or takes another root (`mount`, `chroot`), a path does not mean to it what it means
   to the recorder, which reads paths from outside. That is a named gap, and the record is incomplete.
