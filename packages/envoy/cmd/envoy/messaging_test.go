@@ -377,12 +377,18 @@ func TestCommandGrant(t *testing.T) {
 			t.Errorf("send body %v; want the grant's key %s", sent, want)
 		}
 	})
-	t.Run("an unknown outcome is not repeated", func(t *testing.T) {
+	t.Run("an unknown outcome is sent once more with the grant's key", func(t *testing.T) {
 		r := envoyopstest.New(t).WithSocket(t, "go-harness", envoyopstest.SocketSession(sessionA, grant))
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
 		problem := expectFailure(t, rigEnvoy(t, r, "omp", "hello", "session", "send", sessionB, "--message-file", "-", "--json"), outcomeUnknown, "SERVER_REFUSED")
-		if problem["idempotency_key"] != want || len(r.Requests("/v1/messages/send")) != 1 {
-			t.Errorf("problem %v after %d sends; want the grant's key after one", problem, len(r.Requests("/v1/messages/send")))
+		sends := r.Requests("/v1/messages/send")
+		if problem["idempotency_key"] != want || len(sends) != 2 {
+			t.Fatalf("problem %v after %d sends; want the grant's key after two", problem, len(sends))
+		}
+		for i, request := range sends {
+			if got := requestBody(t, request.Body)["idempotency_key"]; got != want {
+				t.Errorf("attempt %d key %v; want the grant's key %s", i+1, got, want)
+			}
 		}
 	})
 }

@@ -351,13 +351,23 @@ func TestTheGoHarnessWritesOnlyToTheGrantsDestination(t *testing.T) {
 			t.Errorf("send body %v; want the grant's key %s", sent, want)
 		}
 	})
-	t.Run("an unknown outcome is not repeated", func(t *testing.T) {
+	t.Run("a lost answer is sent again with the grant's key", func(t *testing.T) {
+		r := envoyopstest.New(t).WithSocket(t, "go-harness", envoyopstest.SocketSession(sessionA, grant))
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Drop: true}, listenerclienttest.Answer{Body: `{"recipient":"` + sessionB + `","state":"connected"}`})
+		if _, err := open(t, r).Send(t.Context(), envoyops.SendInput{Session: sessionB, Message: message("hello")}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		expectKeyedAttempts(t, r, want)
+	})
+	t.Run("two lost answers leave the outcome unknown under the grant's key", func(t *testing.T) {
 		r := envoyopstest.New(t).WithSocket(t, "go-harness", envoyopstest.SocketSession(sessionA, grant))
 		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
 		_, err := open(t, r).Send(t.Context(), envoyops.SendInput{Session: sessionB, Message: message("hello")})
-		if applied(err) != listenerclient.AppliedUnknown || len(r.Requests("/v1/messages/send")) != 1 {
-			t.Fatalf("Send: %v after %d attempts; want applied unknown after one", err, len(r.Requests("/v1/messages/send")))
+		var refusal *listenerclient.Error
+		if !errors.As(err, &refusal) || refusal.Applied != listenerclient.AppliedUnknown || refusal.IdempotencyKey != want {
+			t.Fatalf("Send: %v; want applied unknown with the grant's key", err)
 		}
+		expectKeyedAttempts(t, r, want)
 	})
 	t.Run("no turn mode", func(t *testing.T) {
 		r := envoyopstest.New(t).WithSocket(t, "go-harness", envoyopstest.SocketSession(sessionA, ""))
@@ -367,6 +377,57 @@ func TestTheGoHarnessWritesOnlyToTheGrantsDestination(t *testing.T) {
 			t.Fatalf("Send: %v; want refused with no request", err)
 		}
 	})
+}
+
+func expectKeyedAttempts(t *testing.T, r *envoyopstest.Rig, key string) {
+	t.Helper()
+	sends := r.Requests("/v1/messages/send")
+	if len(sends) != 2 {
+		t.Fatalf("%d sends; want two attempts", len(sends))
+	}
+	for i, request := range sends {
+		if got := body(t, request.Body)["idempotency_key"]; got != key {
+			t.Errorf("attempt %d key %v; want the grant's key %s", i+1, got, key)
+		}
+	}
+}
+
+func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
+	for _, tc := range []struct {
+		route  string
+		answer string
+		write  func(context.Context, *envoyops.Ops) (*agentsocket.Session, error)
+	}{
+		{"/subscribe", `{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}`, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+			result, err := ops.Follow(ctx, []string{"notifications.team.example"})
+			return result.Session, err
+		}},
+		{"/role", `{"role":"example-lead","warnings":[]}`, func(ctx context.Context, ops *envoyops.Ops) (*agentsocket.Session, error) {
+			result, err := ops.ClaimRole(ctx, "example-lead")
+			return result.Session, err
+		}},
+	} {
+		for _, start := range agentsockettest.FirstBindingStarts() {
+			t.Run(tc.route+"/"+start.Body, func(t *testing.T) {
+				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+				r.Socket.Script(http.MethodPost, tc.route, agentsockettest.Answer{Body: tc.answer})
+				ops := open(t, r)
+				if _, err := tc.write(t.Context(), ops); err == nil {
+					t.Fatal("the refused start: no error; want a refusal")
+				}
+				session, err := tc.write(t.Context(), ops)
+				if err != nil || session == nil || session.Session != sessionA {
+					t.Fatalf("the first valid session: %+v, %v; want session %s, which the write was checked against", session, err, sessionA)
+				}
+				if reads := len(r.SocketRequests("/session")); reads != 3 {
+					t.Errorf("%d session reads; want three, so the returned session cost no read after the write", reads)
+				}
+				if self, err := ops.ViewSelf(t.Context()); err == nil && self.Session == sessionA {
+					t.Errorf("ViewSelf after the write = %+v; the fixture's next read must show another session", self)
+				}
+			})
+		}
+	}
 }
 
 func TestTheSessionAndTheTrade(t *testing.T) {
@@ -521,8 +582,8 @@ func TestWithoutASocketTheSessionOperationsUseTheListener(t *testing.T) {
 	ops := open(t, r)
 	ctx := t.Context()
 	follow, err := ops.Follow(ctx, []string{"notifications.team.example"})
-	if err != nil || !slices.Equal(follow.Answer.Added, []string{"notifications.team.example"}) || follow.Listener == nil {
-		t.Errorf("Follow = %+v, %v; want the topic added from the listener's answer", follow, err)
+	if err != nil || !slices.Equal(follow.Answer.Added, []string{"notifications.team.example"}) || follow.Listener == nil || follow.Session != nil {
+		t.Errorf("Follow = %+v, %v; want the topic added from the listener's answer and no socket session", follow, err)
 	}
 	unfollow, err := ops.Unfollow(ctx, envoyops.UnfollowInput{Topics: []string{"notifications.team.other"}})
 	if err != nil || !slices.Equal(unfollow.Answer.Removed, []string{"notifications.team.other"}) {
@@ -533,8 +594,8 @@ func TestWithoutASocketTheSessionOperationsUseTheListener(t *testing.T) {
 		t.Errorf("Topics = %+v, %v", topics, err)
 	}
 	claim, err := ops.ClaimRole(ctx, "example-lead")
-	if err != nil || claim.Answer.Role != "example-lead" || claim.Listener == nil || claim.Listener.Value.HolderEpoch != 3 {
-		t.Errorf("ClaimRole = %+v, %v", claim, err)
+	if err != nil || claim.Answer.Role != "example-lead" || claim.Listener == nil || claim.Listener.Value.HolderEpoch != 3 || claim.Session != nil {
+		t.Errorf("ClaimRole = %+v, %v; want the listener's answer and no socket session", claim, err)
 	}
 	for path, want := range map[string]map[string]any{
 		"/v1/interests/subscribe":   {"session_id": sessionA, "topics": []any{"notifications.team.example"}},

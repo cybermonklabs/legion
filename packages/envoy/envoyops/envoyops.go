@@ -186,7 +186,6 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Clien
 		Lookup:       func(name string) string { value, _ := lookup(name); return value },
 		OwnerSession: owner,
 		Managed:      o.detection.Socket != "",
-		NoRetry:      o.detection.GoHarness,
 		Transport:    o.config.Transport,
 	})
 	if err != nil {
@@ -253,10 +252,10 @@ type SendInput struct {
 }
 
 // Send sends one direct message, naming the reply address as source_session. In a Go harness
-// the socket's turn and reply grant decide the key and whether the message may go, and a lost
-// answer is not repeated. A kept message (KEPT) and a taken key (KEY_TAKEN) return the
-// listener's result beside the *listenerclient.Error: Raw, Status and Headers, and for KEPT the
-// decoded Value.
+// the socket's turn and reply grant decide the key and whether the message may go. A keyed send
+// whose first attempt gets no answer is sent once more with the same key. A kept message (KEPT)
+// and a taken key (KEY_TAKEN) return the listener's result beside the *listenerclient.Error:
+// Raw, Status and Headers, and for KEPT the decoded Value.
 func (o *Ops) Send(ctx context.Context, in SendInput) (listenerclient.Result[listenerwire.SendResponse], error) {
 	var none listenerclient.Result[listenerwire.SendResponse]
 	if strings.TrimSpace(in.Session) == "" {
@@ -623,10 +622,12 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 	return result, nil
 }
 
-// FollowResult is a subscription's answer in the socket's form. On the listener path Listener
-// holds the listener's answer.
+// FollowResult is a subscription's answer in the socket's form. With a socket, Session is the
+// GET /session answer that this call read and checked the write against; on the listener path
+// Session is nil and Listener holds the listener's answer.
 type FollowResult struct {
 	Answer   agentsocket.SubscribeAnswer
+	Session  *agentsocket.Session
 	Listener *listenerclient.Result[listenerwire.SubscribeResponse]
 }
 
@@ -636,11 +637,12 @@ func (o *Ops) Follow(ctx context.Context, topics []string) (FollowResult, error)
 		return FollowResult{}, invalid("name a topic to follow")
 	}
 	if o.socket != nil {
-		if _, err := o.resolve(ctx); err != nil {
+		r, err := o.resolve(ctx)
+		if err != nil {
 			return FollowResult{}, err
 		}
 		answer, err := o.socket.Subscribe(ctx, topics)
-		return FollowResult{Answer: answer}, err
+		return FollowResult{Answer: answer, Session: r.socket}, err
 	}
 	if o.detection.Session == "" {
 		return FollowResult{}, o.noSession()
@@ -795,10 +797,12 @@ func (o *Ops) ViewRole(ctx context.Context, role string) (listenerclient.RoleLoo
 	return lookup, nil
 }
 
-// ClaimResult is a role change's answer in the socket's form. On the listener path Listener
-// holds the listener's answer.
+// ClaimResult is a role change's answer in the socket's form. With a socket, Session is the
+// GET /session answer that this call read and checked the write against; on the listener path
+// Session is nil and Listener holds the listener's answer.
 type ClaimResult struct {
 	Answer   agentsocket.RoleAnswer
+	Session  *agentsocket.Session
 	Listener *listenerclient.Result[listenerwire.RoleSetResponse]
 }
 
@@ -808,11 +812,12 @@ func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 		return ClaimResult{}, invalid("name a role")
 	}
 	if o.socket != nil {
-		if _, err := o.resolve(ctx); err != nil {
+		r, err := o.resolve(ctx)
+		if err != nil {
 			return ClaimResult{}, err
 		}
 		answer, err := o.socket.Role(ctx, role)
-		return ClaimResult{Answer: answer}, err
+		return ClaimResult{Answer: answer, Session: r.socket}, err
 	}
 	if o.detection.Session == "" {
 		return ClaimResult{}, o.noSession()
