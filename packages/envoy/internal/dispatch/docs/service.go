@@ -56,7 +56,7 @@ var (
 	// document has been deleted since the caller read the text it wrote against, and maybe
 	// restored, so the write can carry what the delete took away. Nothing is written, and the
 	// caller keeps what it sent. The caller reads DocumentDeletedSinceReadMessage. A count above
-	// the document's is ErrDeleteCountNotRead.
+	// the document's is DeleteCountNotReadError.
 	ErrDocumentDeletedSinceRead = errors.New("the write was refused: the document has been deleted since its text was read")
 	errRoomReloading            = fmt.Errorf("%w: the document's room is reloading", ErrServiceUnavailable)
 )
