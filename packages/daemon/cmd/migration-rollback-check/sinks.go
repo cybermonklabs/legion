@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	pgquery "github.com/pganalyze/pg_query_go/v6"
 )
@@ -89,6 +90,10 @@ const pgxModule = "github.com/jackc/pgx/v5"
 // shape quotes; numberPlaceholders are the integers it judges for strconv's formatted integers.
 const quotedPlaceholder = "'x'"
 
+// escapedPlaceholder is the escape string literal the check judges for a value a function of
+// escapeText's shape writes, which reads the same whatever standard_conforming_strings is.
+const escapedPlaceholder = "E'x'"
+
 var numberPlaceholders = []string{"0", "-1"}
 
 // maxStrings bounds the strings one concatenation, Sprintf call or join gives; past it the check
@@ -106,7 +111,7 @@ const maxRounds = 30
 // another; past it a result is the union over every call. MaxExpansions bounds the call sites
 // an os/exec call's program is followed through.
 const (
-	maxBound      = 4
+	maxBound      = 12
 	maxExecDepth  = 8
 	maxExpansions = 1024
 )
@@ -156,7 +161,11 @@ func loadGoProgram(sources map[string]string, modules goModules) (*goProgram, er
 	importer := importerFunc(func(importPath string) (*types.Package, error) {
 		dir, ok := modules.dirOf(importPath)
 		if !ok {
-			return nil, fmt.Errorf("%s is in no module of the previous release's source", importPath)
+			// A package outside the source has no types the check reads, but its name must be
+			// the one its import declares, so that a selector such as pgx.Identifier names it.
+			pkg := types.NewPackage(importPath, assumedName(importPath))
+			pkg.MarkComplete()
+			return pkg, nil
 		}
 		for _, key := range byDir[dir] {
 			if packages[key].name == "main" {
@@ -193,6 +202,25 @@ func loadGoProgram(sources map[string]string, modules goModules) (*goProgram, er
 		}
 	}
 	return program, nil
+}
+
+// assumedName is the name a package outside the source declares, as Go's tools assume it from the
+// import path: its last element, or the one before a major version element such as v5, without a
+// go- prefix, up to its first character that cannot be in a Go name, as in yaml.v3.
+func assumedName(importPath string) string {
+	base := path.Base(importPath)
+	if strings.HasPrefix(base, "v") {
+		if _, err := strconv.Atoi(base[1:]); err == nil && path.Dir(importPath) != "." {
+			base = path.Base(path.Dir(importPath))
+		}
+	}
+	base = strings.TrimPrefix(base, "go-")
+	if i := strings.IndexFunc(base, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+	}); i >= 0 {
+		base = base[:i]
+	}
+	return base
 }
 
 func (program *goProgram) infoAt(pos token.Pos) *types.Info {
@@ -315,6 +343,8 @@ type flowAssignment struct {
 	index int
 	pos   token.Pos
 	why   string
+	// literal marks a field's value a struct literal gives.
+	literal bool
 }
 
 // flowStep is one assignment to a builder: a local string variable that an assignment gives a value
@@ -760,7 +790,7 @@ func (flow *goFlow) index(info *types.Info, node ast.Node, stack []ast.Node) {
 	case *ast.CallExpr:
 		flow.call(info, n, stack)
 	case *ast.Ident:
-		if v, ok := info.Uses[n].(*types.Var); ok && packageLevel(v) && !readOnlyUse(n, stack) {
+		if v, ok := info.Uses[n].(*types.Var); ok && packageLevel(v) && !readOnlyUse(info, n, stack) {
 			flow.misused[v.Origin()] = true
 		}
 		if flow.called[n] {
@@ -816,8 +846,10 @@ func reads(info *types.Info, expr ast.Node, v *types.Var) bool {
 }
 
 // readOnlyUse says whether the use of a package-level variable, the last of stack, only reads it:
-// as the list a range reads, or as a list one element of which is read.
-func readOnlyUse(ident *ast.Ident, stack []ast.Node) bool {
+// as the list a range reads, directly or through a slice expression; as a list one element of
+// which is read; or as a list a copy is made of, by append after its first argument or by
+// slices.Clone.
+func readOnlyUse(info *types.Info, ident *ast.Ident, stack []ast.Node) bool {
 	var expr ast.Node = ident
 	i := len(stack) - 2
 	if i >= 0 {
@@ -832,6 +864,14 @@ func readOnlyUse(ident *ast.Ident, stack []ast.Node) bool {
 	switch parent := stack[i].(type) {
 	case *ast.RangeStmt:
 		return parent.X == expr
+	case *ast.SliceExpr:
+		if parent.X != expr || i == 0 {
+			return false
+		}
+		holder, ok := stack[i-1].(*ast.RangeStmt)
+		return ok && holder.X == ast.Expr(parent)
+	case *ast.CallExpr:
+		return copies(info, parent, expr)
 	case *ast.IndexExpr:
 		if parent.X != expr || i == 0 {
 			return false
@@ -847,6 +887,24 @@ func readOnlyUse(ident *ast.Ident, stack []ast.Node) bool {
 			return holder.Key != ast.Expr(parent) && holder.Value != ast.Expr(parent)
 		}
 		return true
+	}
+	return false
+}
+
+// copies says whether call copies the list expr is: the spread last argument of append, after its
+// first, or the one argument of slices.Clone.
+func copies(info *types.Info, call *ast.CallExpr, expr ast.Node) bool {
+	n := len(call.Args)
+	if n == 0 || call.Args[n-1] != expr {
+		return false
+	}
+	switch fun := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		_, builtin := info.Uses[fun].(*types.Builtin)
+		return builtin && fun.Name == "append" && n >= 2 && call.Ellipsis.IsValid()
+	case *ast.SelectorExpr:
+		pkg := packageName(info, fun.X)
+		return pkg != nil && pkg.Imported().Path() == "slices" && fun.Sel.Name == "Clone" && n == 1
 	}
 	return false
 }
@@ -1150,14 +1208,14 @@ func (flow *goFlow) structStores(info *types.Info, lit *ast.CompositeLit) {
 		if pair, ok := element.(*ast.KeyValueExpr); ok {
 			if key, ok := pair.Key.(*ast.Ident); ok {
 				if field, ok := info.Uses[key].(*types.Var); ok {
-					flow.assigns[field.Origin()] = append(flow.assigns[field.Origin()], flowAssignment{how: assignValue, expr: pair.Value, pos: pair.Value.Pos()})
+					flow.assigns[field.Origin()] = append(flow.assigns[field.Origin()], flowAssignment{how: assignValue, expr: pair.Value, pos: pair.Value.Pos(), literal: true})
 				}
 			}
 			continue
 		}
 		if i < fields.NumFields() {
 			field := fields.Field(i).Origin()
-			flow.assigns[field] = append(flow.assigns[field], flowAssignment{how: assignValue, expr: element, pos: element.Pos()})
+			flow.assigns[field] = append(flow.assigns[field], flowAssignment{how: assignValue, expr: element, pos: element.Pos(), literal: true})
 		}
 	}
 }
@@ -1718,6 +1776,9 @@ func (flow *goFlow) eval(expr ast.Expr, env flowEnv) originSet {
 		if selection := info.Selections[e]; selection != nil {
 			switch obj := selection.Obj().(type) {
 			case *types.Var:
+				if values, ok := flow.literalField(info, e, obj, env); ok {
+					return values
+				}
 				return flow.variable(obj.Origin())
 			case *types.Func:
 				return flow.function(obj, e.Pos())
@@ -2222,7 +2283,16 @@ func (flow *goFlow) unroll(v *types.Var, loop ast.Node, steps []*flowStep, value
 func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt) ([]ast.Expr, bool) {
 	var lit *ast.CompositeLit
 	info := flow.program.infoAt(rangeStmt.Pos())
-	switch x := ast.Unparen(rangeStmt.X).(type) {
+	x := ast.Unparen(rangeStmt.X)
+	if call, ok := x.(*ast.CallExpr); ok {
+		// A function of the source that returns a copy of a package-level list gives its
+		// elements in order.
+		var found bool
+		if x, info, found = flow.copiedList(info, call); !found {
+			return nil, false
+		}
+	}
+	switch x := x.(type) {
 	case *ast.CompositeLit:
 		lit = x
 	case *ast.Ident, *ast.SelectorExpr:
@@ -2261,6 +2331,120 @@ func (flow *goFlow) unrollItems(rangeStmt *ast.RangeStmt) ([]ast.Expr, bool) {
 		}
 	}
 	return lit.Elts, true
+}
+
+// copiedList gives the list a call copies, with the types of its package: the copy one return of a
+// function of the source gives, by append after its first argument or by slices.Clone.
+func (flow *goFlow) copiedList(info *types.Info, call *ast.CallExpr) (ast.Expr, *types.Info, bool) {
+	if len(call.Args) != 0 {
+		return nil, nil, false
+	}
+	var fn *types.Func
+	switch f := ast.Unparen(call.Fun).(type) {
+	case *ast.Ident:
+		fn, _ = info.Uses[f].(*types.Func)
+	case *ast.SelectorExpr:
+		if packageName(info, f.X) != nil {
+			fn, _ = info.Uses[f.Sel].(*types.Func)
+		}
+	}
+	if fn == nil {
+		return nil, nil, false
+	}
+	decl := flow.decls[fn.Origin()]
+	if decl == nil || decl.Body == nil || len(decl.Body.List) != 1 {
+		return nil, nil, false
+	}
+	ret, ok := decl.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil, nil, false
+	}
+	copied, ok := ast.Unparen(ret.Results[0]).(*ast.CallExpr)
+	if !ok || len(copied.Args) == 0 {
+		return nil, nil, false
+	}
+	declInfo := flow.program.infoAt(decl.Pos())
+	list := copied.Args[len(copied.Args)-1]
+	if !copies(declInfo, copied, list) {
+		return nil, nil, false
+	}
+	if made, ok := ast.Unparen(copied.Args[0]).(*ast.CallExpr); len(copied.Args) == 2 && ok {
+		if maker, ok := ast.Unparen(made.Fun).(*ast.Ident); !ok || maker.Name != "make" {
+			return nil, nil, false
+		}
+	} else if len(copied.Args) != 1 {
+		return nil, nil, false
+	}
+	return ast.Unparen(list), declInfo, true
+}
+
+// literalField gives a field of a value env binds to struct literals, read from each literal, when
+// only struct literals give that field values and no call outside the source can set it.
+func (flow *goFlow) literalField(info *types.Info, e *ast.SelectorExpr, field *types.Var, env flowEnv) (originSet, bool) {
+	ident, ok := ast.Unparen(e.X).(*ast.Ident)
+	if !ok || env == nil {
+		return nil, false
+	}
+	v, ok := info.Uses[ident].(*types.Var)
+	if !ok {
+		return nil, false
+	}
+	bound := env[v.Origin()]
+	selection := info.Selections[e]
+	if len(bound) == 0 || selection == nil || len(selection.Index()) != 1 {
+		return nil, false
+	}
+	field = field.Origin()
+	for _, a := range flow.assigns[field] {
+		if !a.literal {
+			return nil, false
+		}
+	}
+	if owner := flow.owners[field]; owner != nil {
+		_, outside := flow.outside[owner]
+		_, decoded := flow.decoded[owner]
+		if outside || decoded {
+			return nil, false
+		}
+	}
+	index := selection.Index()[0]
+	values := originSet{}
+	for o := range bound {
+		lit, ok := o.node.(*ast.CompositeLit)
+		if o.kind != listOrigin || !ok || o.loose || o.offset != 0 {
+			return nil, false
+		}
+		litInfo := flow.program.infoAt(lit.Pos())
+		typed := litInfo.Types[lit]
+		if typed.Type == nil {
+			return nil, false
+		}
+		fields, ok := typed.Type.Underlying().(*types.Struct)
+		if !ok || index >= fields.NumFields() || fields.Field(index).Origin() != field {
+			return nil, false
+		}
+		var element ast.Expr
+		for i, el := range lit.Elts {
+			if pair, ok := el.(*ast.KeyValueExpr); ok {
+				if key, ok := pair.Key.(*ast.Ident); ok {
+					if named, ok := litInfo.Uses[key].(*types.Var); ok && named.Origin() == field {
+						element = pair.Value
+					}
+				}
+			} else if i == index {
+				element = el
+			}
+		}
+		if element == nil {
+			if !isString(field.Type()) {
+				return nil, false
+			}
+			values[textAt("", lit.Pos())] = struct{}{}
+			continue
+		}
+		values.add(flow.eval(element, nil))
+	}
+	return values, true
 }
 
 // param gives the arguments each call of the parameter's function gives it.
@@ -2521,6 +2705,9 @@ func (flow *goFlow) callFunc(fn *types.Func, call *ast.CallExpr, index int, env 
 	if decl == nil {
 		return unknownAt("the result of "+fn.Name()+", which is outside the source", call.Pos())
 	}
+	if index == 0 && flow.escapeText(decl) {
+		return one(textAt(escapedPlaceholder, call.Pos()))
+	}
 	if index == 0 && flow.quoteText(decl) {
 		if flow.scope.conforming != "" {
 			return unknownAt("a string "+fn.Name()+" quotes, which the check does not read, since "+flow.scope.conforming, call.Pos())
@@ -2536,28 +2723,12 @@ func (flow *goFlow) callFunc(fn *types.Func, call *ast.CallExpr, index int, env 
 //
 // whose result is a string literal whatever s is, while standard_conforming_strings is on.
 func (flow *goFlow) quoteText(decl *ast.FuncDecl) bool {
-	if decl.Recv != nil || decl.Body == nil || len(decl.Body.List) != 1 {
+	ret, info, text, ok := flow.stringReturn(decl)
+	if !ok {
 		return false
 	}
 	signature := flow.signature[decl]
-	if signature == nil || signature.Params().Len() != 1 || signature.Results().Len() != 1 ||
-		!isString(signature.Params().At(0).Type()) || !isString(signature.Results().At(0).Type()) {
-		return false
-	}
-	ret, ok := decl.Body.List[0].(*ast.ReturnStmt)
-	if !ok || len(ret.Results) != 1 {
-		return false
-	}
-	info := flow.program.infoAt(decl.Pos())
-	text := func(expr ast.Expr, want string) bool {
-		lit, ok := ast.Unparen(expr).(*ast.BasicLit)
-		if !ok {
-			return false
-		}
-		typed := info.Types[lit]
-		return typed.Value != nil && typed.Value.Kind() == constant.String && constant.StringVal(typed.Value) == want
-	}
-	outer, ok := ast.Unparen(ret.Results[0]).(*ast.BinaryExpr)
+	outer, ok := ast.Unparen(ret).(*ast.BinaryExpr)
 	if !ok || outer.Op != token.ADD || !text(outer.Y, "'") {
 		return false
 	}
@@ -2578,6 +2749,82 @@ func (flow *goFlow) quoteText(decl *ast.FuncDecl) bool {
 	}
 	param, ok := ast.Unparen(call.Args[0]).(*ast.Ident)
 	return ok && info.Uses[param] == signature.Params().At(0) && text(call.Args[1], "'") && text(call.Args[2], "''")
+}
+
+// escapeText says whether a function has exactly the shape
+//
+//	func f(s string) string { return "E'" + strings.NewReplacer(`\`, `\\`, `'`, `''`).Replace(s) + "'" }
+//
+// with its two pairs in either order, whose result is an escape string literal that reads as s
+// whatever standard_conforming_strings is: each backslash and each quote of s is doubled.
+func (flow *goFlow) escapeText(decl *ast.FuncDecl) bool {
+	ret, info, text, ok := flow.stringReturn(decl)
+	if !ok {
+		return false
+	}
+	outer, ok := ast.Unparen(ret).(*ast.BinaryExpr)
+	if !ok || outer.Op != token.ADD || !text(outer.Y, "'") {
+		return false
+	}
+	inner, ok := ast.Unparen(outer.X).(*ast.BinaryExpr)
+	if !ok || inner.Op != token.ADD || !text(inner.X, "E'") {
+		return false
+	}
+	replace, ok := ast.Unparen(inner.Y).(*ast.CallExpr)
+	if !ok || len(replace.Args) != 1 || replace.Ellipsis.IsValid() {
+		return false
+	}
+	method, ok := ast.Unparen(replace.Fun).(*ast.SelectorExpr)
+	if !ok || method.Sel.Name != "Replace" {
+		return false
+	}
+	replacer, ok := ast.Unparen(method.X).(*ast.CallExpr)
+	if !ok || len(replacer.Args) != 4 || replacer.Ellipsis.IsValid() {
+		return false
+	}
+	constructor, ok := ast.Unparen(replacer.Fun).(*ast.SelectorExpr)
+	if !ok || constructor.Sel.Name != "NewReplacer" {
+		return false
+	}
+	if pkg := packageName(info, constructor.X); pkg == nil || pkg.Imported().Path() != "strings" {
+		return false
+	}
+	pairs := func(first, second int) bool {
+		return text(replacer.Args[first], `\`) && text(replacer.Args[first+1], `\\`) &&
+			text(replacer.Args[second], "'") && text(replacer.Args[second+1], "''")
+	}
+	if !pairs(0, 2) && !pairs(2, 0) {
+		return false
+	}
+	param, ok := ast.Unparen(replace.Args[0]).(*ast.Ident)
+	return ok && info.Uses[param] == flow.signature[decl].Params().At(0)
+}
+
+// stringReturn gives the one expression a function of one string parameter and one string result
+// returns, the types of its package, and a test of whether an expression is a given string literal.
+func (flow *goFlow) stringReturn(decl *ast.FuncDecl) (ast.Expr, *types.Info, func(ast.Expr, string) bool, bool) {
+	if decl.Recv != nil || decl.Body == nil || len(decl.Body.List) != 1 {
+		return nil, nil, nil, false
+	}
+	signature := flow.signature[decl]
+	if signature == nil || signature.Params().Len() != 1 || signature.Results().Len() != 1 ||
+		!isString(signature.Params().At(0).Type()) || !isString(signature.Results().At(0).Type()) {
+		return nil, nil, nil, false
+	}
+	ret, ok := decl.Body.List[0].(*ast.ReturnStmt)
+	if !ok || len(ret.Results) != 1 {
+		return nil, nil, nil, false
+	}
+	info := flow.program.infoAt(decl.Pos())
+	text := func(expr ast.Expr, want string) bool {
+		lit, ok := ast.Unparen(expr).(*ast.BasicLit)
+		if !ok {
+			return false
+		}
+		typed := info.Types[lit]
+		return typed.Value != nil && typed.Value.Kind() == constant.String && constant.StringVal(typed.Value) == want
+	}
+	return ret.Results[0], info, text, true
 }
 
 // boundResults gives what a function returns at index for one call, with its parameters bound to

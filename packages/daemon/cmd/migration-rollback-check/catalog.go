@@ -27,7 +27,7 @@ type replayCatalog struct {
 	Names       []previousName
 	Shipped     shippedSummary
 	Migrations  []embeddedMigration
-	Bounded     string `json:",omitempty"`
+	Bounded     string   `json:",omitempty"`
 	Outside     []string `json:",omitempty"`
 }
 

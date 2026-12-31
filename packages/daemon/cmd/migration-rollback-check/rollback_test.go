@@ -1647,6 +1647,8 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			"func forget() error {\n" + body + "\n}\n")
 	}
 	const sqlTextFunc = "func sqlText(s string) string { return \"'\" + strings.ReplaceAll(s, \"'\", \"''\") + \"'\" }\n"
+	const sqlLiteralFunc = "func SQLLiteral(s string) string { return \"E'\" + strings.NewReplacer(`\\`, `\\\\`, `'`, `''`).Replace(s) + \"'\" }\n" +
+		"func sqlText(s string) string { return SQLLiteral(s) }\n"
 	// goMigrations is a previous release whose store migrations package embeds a migration with
 	// text, and applies each one it embeds through a Go call when apply is set.
 	goMigrations := func(text string, apply bool) map[string]string {
@@ -2041,7 +2043,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			accepted: []string{"the foreign key from public.probe_child to public.claims", "Not proven: a program from the result of os.Getenv at jobs/jobs.go:3:30"}},
 		{name: "a program an outside input names, with an UPDATE the release builds after -c", previous: claimsTable, candidate: probeChild,
 			sources: execJobs("; \"os\"", "\treturn exec.Command(os.Getenv(\"PSQL\"), \"-c\", \"update claims set token = 2 where token = 1\").Run()"),
-			refusal: []string{"public.claims at jobs/jobs.go:7:"}},
+			refusal: []string{"UPDATE of public.claims.token at jobs/jobs.go:7:"}},
 		{name: "a wrapper that runs a program an outside input names, with SQL the release builds", previous: claimsTable, candidate: probeChild,
 			sources: execJobs("; \"os\"", "\treturn exec.Command(\"sudo\", os.Getenv(\"TOOL\"), \"-c\", \"delete from claims\").Run()"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:"}},
@@ -2049,7 +2051,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: execJobs("; \"os\"; \"strings\"", "\tcmd := exec.Command(os.Getenv(\"TOOL\"))\n\tcmd.Stdin = strings.NewReader(\"delete from claims\")\n\treturn cmd.Run()"),
 			refusal: []string{"a standard input jobs/jobs.go:8:2 gives a program an outside input names"}},
 		{name: "a wrapper argument an outside input gives", previous: claimsTable, candidate: probeChild,
-			sources: execJobs("; \"os\"", "\treturn exec.Command(\"kubectl\", \"exec\", os.Getenv(\"POD\"), \"--\", \"true\").Run()"),
+			sources:  execJobs("; \"os\"", "\treturn exec.Command(\"kubectl\", \"exec\", os.Getenv(\"POD\"), \"--\", \"true\").Run()"),
 			accepted: []string{"the foreign key from public.probe_child to public.claims", "Not proven: an argument of kubectl from the result of os.Getenv at jobs/jobs.go:7:"}},
 		{name: "a command a message the release encodes carries to the program that runs it", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" +
@@ -2169,6 +2171,11 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: pgxJobs("v5.13.0", "package jobs\n"+sinkImports+
 				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from \"+pgx.Identifier{\"public\", \"clai\\x00ms\"}.Sanitize()+\" where token = 1\") }\n"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+		{name: "a table a pgx.Identifier sanitizes from a parameter, with pgx imported under its own name", previous: claimsTable, candidate: probeChild,
+			sources: pgxJobs("v5.13.0", "package jobs\nimport (\"context\"; \"github.com/jackc/pgx/v5\")\n"+
+				"func clear(ctx context.Context, tx pgx.Tx, table string) { _, _ = tx.Exec(ctx, \"delete from \"+(pgx.Identifier{table}).Sanitize()) }\n"+
+				"func forget(ctx context.Context, tx pgx.Tx) { clear(ctx, tx, \"claims\") }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
 		{name: "a table a pgx.Identifier sanitizes, under a pgx the check does not model", previous: claimsTable, candidate: probeChild,
 			sources: pgxJobs("v5.5.0", "package jobs\n"+sinkImports+
 				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from \"+pgx.Identifier{\"public\", \"claims\"}.Sanitize()) }\n"),
@@ -2217,6 +2224,23 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from claims where note = \"+sqlText(note)) }\n"),
 				"db/settings.txt", "standard_conforming_strings\n"), "db/notes.sql", "-- an escape string literal reads the same whatever standard_conforming_strings the session sets\n"),
 			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:"}},
+		// An escape string literal a function of SQLLiteral's shape writes reads the same whatever
+		// standard_conforming_strings is: a value it writes resolves, and refuses only where no
+		// literal can stand.
+		{name: "an escape string literal SQLLiteral writes, in a source that pairs standard_conforming_strings with off", previous: claimsTable, candidate: probeChild,
+			sources: withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlLiteralFunc+
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
+				"db/left.go", "package db\n\nvar left = map[string]string{\n\t\"standard_conforming_strings\": \"off\",\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "an escape string literal SQLLiteral writes where a table name stands", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + sqlLiteralFunc +
+				"func forget(ctx context.Context, tx pgx.Tx, table string) { _, _ = tx.Exec(ctx, \"delete from \"+sqlText(table)) }\n"),
+			refusal: []string{"a statement the check cannot parse at jobs/jobs.go:7:"}},
+		{name: "an escape string literal whose backslashes stay single", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func sqlText(s string) string { return \"E'\" + strings.NewReplacer(`'`, `''`).Replace(s) + \"'\" }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
+			refusal: []string{"the result of Replace on a value whose type the check cannot resolve"}},
 		{name: "a string a function of another quoting shape quotes", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
 				"func sqlText(s string) string { return \"'\" + strings.ReplaceAll(s, \"'\", \"\\\\'\") + \"'\" }\n" +
@@ -2271,6 +2295,14 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		{name: "a field of a struct context.WithValue keeps, which no call outside the source changes", previous: claimsTable, candidate: probeChild,
 			sources: goJobs("package jobs\n" + sinkImports + "type key struct{}\ntype state struct{ query string }\n" +
 				"func forget(ctx context.Context, tx pgx.Tx) {\n\ts := &state{query: \"select token from claims\"}\n\tctx = context.WithValue(ctx, key{}, s)\n\t_, _ = tx.Exec(ctx, s.query)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+
+		{name: "a result read with each call's own arguments through five calls", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\t_, _ = tx.Exec(ctx, w4(\"delete from \", \"audit\"))\n\t_, _ = tx.Exec(ctx, w4(\"select * from \", \"claims\"))\n}\n" +
+				"func w4(v, t string) string { return w3(v, t) }\nfunc w3(v, t string) string { return w2(v, t) }\n" +
+				"func w2(v, t string) string { return w1(v, t) }\nfunc w1(v, t string) string { return statement(v, t) }\n" +
+				"func statement(verb, table string) string { return verb + table }\n"),
 			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 
 		// The scan stops following a value after 30 rounds; a call that sends SQL and reads such a
