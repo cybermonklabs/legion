@@ -330,7 +330,11 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 	}
 	recordFixtureSeedPhase(profile, "read changed-after", started)
 	started = time.Now()
-	err = tx.Commit(ctx)
+	if profile == Production {
+		err = ProfileSeedCommit(ctx, db, tx, "production", logFixtureProfile)
+	} else {
+		err = tx.Commit(ctx)
+	}
 	recordFixtureSeedPhase(profile, "commit", started)
 	if err != nil {
 		return Corpus{}, fmt.Errorf("issuelistseed: commit the seed of %s: %w", profile, err)
@@ -342,6 +346,105 @@ func recordFixtureSeedPhase(profile Profile, name string, started time.Time) {
 	if profile == Production || profile.name == "scale" {
 		fmt.Fprintf(os.Stderr, "fixture-phase seed %q %q %.6f\n", profile, name, time.Since(started).Seconds())
 	}
+}
+
+type fixtureFunctionSample struct {
+	name            string
+	calls           int64
+	totalMS, selfMS float64
+}
+
+func fixtureFunctionSamples(ctx context.Context, tx pgx.Tx, transactionLocal bool) (map[int64]fixtureFunctionSample, error) {
+	view := "pg_stat_user_functions"
+	if transactionLocal {
+		view = "pg_stat_xact_user_functions"
+	}
+	rows, err := tx.Query(ctx, `select funcid::bigint, schemaname || '.' || funcname ||
+		'(' || pg_get_function_identity_arguments(funcid) || ')', calls, total_time, self_time
+		from `+view+` where calls > 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	samples := make(map[int64]fixtureFunctionSample)
+	for rows.Next() {
+		var id int64
+		var sample fixtureFunctionSample
+		if err := rows.Scan(&id, &sample.name, &sample.calls, &sample.totalMS, &sample.selfMS); err != nil {
+			return nil, err
+		}
+		samples[id] = sample
+	}
+	return samples, rows.Err()
+}
+
+func enableFixtureFunctionProfile(ctx context.Context, tx pgx.Tx) error {
+	var tracking string
+	if err := tx.QueryRow(ctx, "show track_functions").Scan(&tracking); err != nil {
+		return err
+	}
+	if tracking != "none" {
+		return fmt.Errorf("function tracking was already %q", tracking)
+	}
+	_, err := tx.Exec(ctx, "set local track_functions = 'all'")
+	return err
+}
+
+func logFixtureProfile(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, format+"\n", args...)
+}
+
+func reportFixtureFunctionProfile(label string, before, after map[int64]fixtureFunctionSample, log func(string, ...any)) error {
+	var calls int64
+	var selfMS float64
+	for id, sample := range after {
+		prior := before[id]
+		delta := sample.calls - prior.calls
+		if delta < 0 {
+			return fmt.Errorf("function statistics regressed for %s", sample.name)
+		}
+		if delta == 0 {
+			continue
+		}
+		calls += delta
+		selfMS += sample.selfMS - prior.selfMS
+		log("fixture-functions %q %q %d %.3f %.3f", label, sample.name, delta, sample.totalMS-prior.totalMS, sample.selfMS-prior.selfMS)
+	}
+	if calls > 0 && selfMS <= 0 {
+		return fmt.Errorf("invalid deferred function time for %s", label)
+	}
+	log("fixture-functions-total %q %d %.3f", label, calls, selfMS)
+	return nil
+}
+
+// ProfileSeedCommit times an instrumented fixture commit and records its deferred function calls.
+func ProfileSeedCommit(ctx context.Context, db DB, tx pgx.Tx, label string, log func(string, ...any)) error {
+	before, err := fixtureFunctionSamples(ctx, tx, false)
+	if err != nil {
+		return fmt.Errorf("read pre-commit function statistics: %w", err)
+	}
+	if err := enableFixtureFunctionProfile(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, "select pg_stat_force_next_flush()"); err != nil {
+		return err
+	}
+	log("fixture-deferred-start %q", label)
+	started := time.Now()
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	log("fixture-deferred-wall %q %.6f", label, time.Since(started).Seconds())
+	observation, err := db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer observation.Rollback(ctx)
+	after, err := fixtureFunctionSamples(ctx, observation, false)
+	if err != nil {
+		return fmt.Errorf("read post-commit function statistics: %w", err)
+	}
+	return reportFixtureFunctionProfile(label, before, after, log)
 }
 
 const derivedBatch = 500
@@ -384,14 +487,44 @@ func (l *layout) fillDerived(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
+	profile := l.corpus.Profile
+	tracking := profile == "scale(7558)" || profile == "scale(30000)"
+	if tracking {
+		if err := enableFixtureFunctionProfile(ctx, tx); err != nil {
+			return err
+		}
+		logFixtureProfile("fixture-deferred-start %q", profile)
+	}
+	started := time.Now()
 	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
 		return fmt.Errorf("run the other deferred triggers, whose pending events would refuse the alter table: %w", err)
 	}
+	if tracking {
+		logFixtureProfile("fixture-deferred-wall %q %.6f", profile, time.Since(started).Seconds())
+		samples, err := fixtureFunctionSamples(ctx, tx, true)
+		if err != nil {
+			return err
+		}
+		if err := reportFixtureFunctionProfile(profile, nil, samples, logFixtureProfile); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "set local track_functions = 'none'"); err != nil {
+			return err
+		}
+	}
+	started = time.Now()
 	if err := setDerivedTriggers(ctx, tx, "enable"); err != nil {
 		return err
 	}
+	if tracking {
+		logFixtureProfile("fixture-derived-phase %q %q %.6f", profile, "enable triggers", time.Since(started).Seconds())
+	}
+	started = time.Now()
 	if _, err := tx.Exec(ctx, sessionTitlesStatement); err != nil {
 		return fmt.Errorf("write the title each session last had: %w", err)
+	}
+	if tracking {
+		logFixtureProfile("fixture-derived-phase %q %q %.6f", profile, "session titles", time.Since(started).Seconds())
 	}
 	keys := make([]string, len(l.issues))
 	for index := range l.issues {
@@ -401,10 +534,14 @@ func (l *layout) fillDerived(ctx context.Context, tx pgx.Tx) error {
 		"select public.issue_resolved_recompute($1::text[], false)",
 		"select public.priority_members_recompute($1::text[], null, false)",
 	} {
+		started = time.Now()
 		for batch := range slices.Chunk(keys, derivedBatch) {
 			if _, err := tx.Exec(ctx, recompute, batch); err != nil {
 				return fmt.Errorf("%s from %s: %w", recompute, batch[0], err)
 			}
+		}
+		if tracking {
+			logFixtureProfile("fixture-derived-phase %q %q %.6f", profile, recompute, time.Since(started).Seconds())
 		}
 	}
 	return nil

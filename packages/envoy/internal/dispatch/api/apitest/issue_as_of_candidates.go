@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -81,7 +82,11 @@ func RunCutBulk(t *testing.T, database *store.Store, what string, statements []C
 			t.Fatalf("%s: %v\n%s", what, err, statement.Text)
 		}
 	}
-	err = tx.Commit(ctx)
+	if t.Name() == "TestAListAtACutBuildsNoIssueThatNobodyTouched" {
+		err = issuelistseed.ProfileSeedCommit(ctx, database.Pool, tx, what, t.Logf)
+	} else {
+		err = tx.Commit(ctx)
+	}
 	record("commit", 0)
 	if err != nil {
 		t.Fatalf("commit %s: %v", what, err)
