@@ -419,7 +419,7 @@ func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID st
 				refreshed.Quote = record.quote
 			}
 		}
-		onOtherWords := (mark.closed || record.kind == markRemoved) && record.quote != mark.anchor.Quote
+		onOtherWords := (mark.closed || record.kind == markFound || record.kind == markRemoved) && record.quote != refreshed.Quote
 		if len(places) > 1 || onOtherWords {
 			record = markRecord{kind: markUnknown}
 		}
