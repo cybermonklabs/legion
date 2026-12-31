@@ -4,6 +4,7 @@ package docs
 
 import (
 	"bytes"
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -359,15 +360,6 @@ const SettlementApplicationName = "dispatch-settlement"
 // since a settlement reads it unlocked; an error it returns abandons the settlement.
 func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 	s.afterSettleVersionWrite = hook
-}
-
-// BeforeSettleStartForTest sets the hook every settlement runs as it starts, before it compares
-// the room's generation and before it takes any lock (beforeSettleStart). A test holds a
-// settlement there until the room's own append has landed, which that settlement's lock would
-// otherwise hold back (package api's, once the api piece of INFRA-3149 stages that race). It is set before the service settles anything, since a settlement
-// reads it unlocked.
-func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
-	s.beforeSettleStart = hook
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
@@ -1348,4 +1340,18 @@ func (p *PgVersioned) HoldFoldsForTest() (release func()) {
 // that the session's own idle bound covers.
 func (s *Service) SetWriterWaitForTest(wait, grace time.Duration) {
 	s.writerWait, s.writerGrace = wait, grace
+}
+
+// ForgetColdReads clears renderings whose document stamps can recur after a test restore (the
+// forget test hook, api/core.forgetDatabaseReads).
+func (s *Service) ForgetColdReads() {
+	r := s.reads
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.entries = make(map[string]*list.Element)
+	r.order = list.New()
+	r.bytes = 0
 }

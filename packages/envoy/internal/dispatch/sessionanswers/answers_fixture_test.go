@@ -154,6 +154,7 @@ func writeAnswersFixture(ctx context.Context, database *store.Store) (err error)
 	f.issue("AN-5", 5, "The other sessions' earlier work", new("role:reviewer"), nil)
 	f.items = f.writeItems()
 	f.writeNoise()
+	f.exec(`insert into session_reached_projects (session_id, project_key) select 'reached-' || n, 'AN' from generate_series(1, 2000) n`)
 	f.send()
 	pass, err := f.database.CatchUpRecipients(ctx, model.PersonWordsEventTypesSQL)
 	switch {
