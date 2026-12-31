@@ -21,6 +21,7 @@ go_test(
         "delegation_policy_test.go",
         "delegation_replay_test.go",
         "design_gate_changes_test.go",
+        "generated_role_relaunch_head_test.go",
         "handoff_bodies_test.go",
         "handoffs_test.go",
         "issue_plan_needs_sight_test.go",

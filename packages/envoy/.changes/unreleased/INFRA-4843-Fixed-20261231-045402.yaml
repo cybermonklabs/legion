@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  A retro with a pull request can launch again after its daemon ended its launch at a handoff or
+  A generated retro with a pull request can launch again after its daemon ended its launch at a handoff or
   a restart, also when the pull request's head moved since that launch, as after its merger merged
   main. Dispatch kept the ended launch's place at the old head and refused the next launch at the
   present head with `409 RUN_REPORT_CONFLICT`, so the retro never ran again. As for a merger, the
