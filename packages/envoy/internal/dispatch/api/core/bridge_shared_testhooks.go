@@ -766,6 +766,8 @@ const MaxJSONRequestBytesForTest = MaxJSONRequestBytes
 
 const MaxNewArtifactKeyBytesForTest = MaxNewArtifactKeyBytes
 
+const MaxNewArtifactNameBytesForTest = MaxNewArtifactNameBytes
+
 const MeaningEveryProjectForTest = meaningEveryProject
 
 const MeaningOneProjectForTest = meaningOneProject

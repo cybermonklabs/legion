@@ -49,6 +49,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and is not listed with nothing under it. " +
 			"Each comment on a document's text carries on: the document's address, its slug and the words it quotes. " +
 			"An answered ask carries its answer, a requirement or check its revision, and a check what it serves. " +
+			"A comment that is not deleted carries failed_deliveries where the newest delivery attempt to one of its mentions failed: " +
+			"that attempt for each such mention, as the comment's own read gives it. " +
 			"may_write and may_settle say whether the caller may write and settle the issue's nodes. " +
 			"Once a requirement or check of the issue is made or moved, the cursor of an earlier page is refused: read the first page again. " +
 			"It cannot go with branch, kind or comments_before. " +

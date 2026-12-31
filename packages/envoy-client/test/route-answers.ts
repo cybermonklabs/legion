@@ -11,7 +11,11 @@ interface OpenApiDocument {
       Readonly<
         Record<
           string,
-          { readonly responses: Readonly<Record<string, Schema>>; readonly requestBody?: Schema }
+          {
+            readonly parameters?: readonly { readonly in: string; readonly name: string }[];
+            readonly responses: Readonly<Record<string, Schema>>;
+            readonly requestBody?: Schema;
+          }
         >
       >
     >
@@ -168,6 +172,12 @@ function answerSchema(route: string, status: number): Schema {
   return schema;
 }
 
+export function readsKey(route: string): boolean {
+  return (operationOf(route).operation.parameters ?? []).some(
+    (parameter) => parameter.in === "header" && parameter.name === "Idempotency-Key"
+  );
+}
+
 function memberBranches(part: Schema, held: OpenApiDocument): Schema[] {
   const schema = resolved(part, held);
   const properties = (schema.properties ?? {}) as Record<string, Schema>;
@@ -198,8 +208,9 @@ export interface DeclaredAnswer {
 export function answersOf(route: string): DeclaredAnswer[] {
   const { document: held } = versionOf(route);
   const out: DeclaredAnswer[] = [];
-  const declared = Object.keys(operationOf(route).operation.responses).filter((status) =>
-    status.startsWith("2")
+  const { responses } = operationOf(route).operation;
+  const declared = Object.keys(responses).filter(
+    (status) => status.startsWith("2") && responses[status]?.content !== undefined
   );
   for (const status of declared.map(Number)) {
     const schema = answerSchema(route, status);
