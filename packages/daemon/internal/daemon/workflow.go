@@ -86,11 +86,11 @@ type workflowRuntime struct {
 	agentRuns                                               *taskwayRuns
 	agentProgramRole                                        func(claim.Role) bool
 	custodyRefusals                                         taskCustodyRefusals
+	unprovedEnds                                            sync.Map
 	stateDir                                                string
 	log                                                     *slog.Logger
 	acts                                                    paneActs
 	conn                                                    atomic.Pointer[nats.Conn]
-	dialed                                                  func(name string)
 	consumers                                               *intake.Consumers
 	setRankProjects                                         func(context.Context, []string) error
 	outbox                                                  *outbox
@@ -104,6 +104,7 @@ type workflowRuntime struct {
 	totalsRead                                              func(agents []claim.Token, reads workflow.FactReads)
 	finalsWaitBegan                                         func(agents []claim.Token)
 	taskConfirmedApplied                                    func(token claim.Token, delivery string, err error)
+	beforeAdmissionMove                                     func(ctx context.Context, issue, operation string) error
 	pauses                                                  *projectPause
 	limits                                                  supervise.Limits
 	dropConsumedEvent                                       func(intake.Fact) bool

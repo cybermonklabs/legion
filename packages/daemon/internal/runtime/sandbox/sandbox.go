@@ -3,6 +3,7 @@ package sandbox
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -893,15 +894,32 @@ func (r *Runtime) TaskScopeEnd(ctx context.Context, loc runtime.Locator, generat
 	if connected {
 		return state.LastExit != nil && state.LastExit.Generation == generation && state.LastExit.ScopeEnded, nil
 	}
-	pod, err := r.kube.CoreV1().Pods(r.namespace).Get(ctx, loc.Sandbox.Name, metav1.GetOptions{})
+	pod, err := r.recordedPod(ctx, loc)
+	if errors.Is(err, runtime.ErrPodGone) {
+		return true, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("task %s: cannot read the recorded pod %s: %w", loc.Claim, loc.Sandbox.PodUID, err)
 	}
-	if string(pod.UID) != loc.Sandbox.PodUID {
-		return false, fmt.Errorf("task %s: pod %s is not the recorded pod %s", loc.Claim, pod.UID, loc.Sandbox.PodUID)
-	}
 	status := containerStatus(pod, loc.Sandbox.Container)
 	return terminal(pod) && status != nil && status.State.Terminated != nil, nil
+}
+
+// recordedPod reads the pod of the locator from the cluster itself. ErrPodGone says that the cluster no
+// longer knows that pod, and with it every process in it has ended. A person who takes a pod off by
+// force while its node is cut off breaks that, and nothing here can see it.
+func (r *Runtime) recordedPod(ctx context.Context, loc runtime.Locator) (*corev1.Pod, error) {
+	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return nil, err
+	}
+	if pod != nil && pod.UID == "" {
+		return nil, fmt.Errorf("the answer for the pod %s has no UID, so it is not the cluster's", loc.Sandbox.Name)
+	}
+	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
+		return nil, runtime.ErrPodGone
+	}
+	return pod, nil
 }
 
 func (r *Runtime) NativeIssuePod(ctx context.Context, issue string) (string, error) {
@@ -926,12 +944,9 @@ func (r *Runtime) NativeTaskScopeEnd(ctx context.Context, loc runtime.Locator, g
 	if loc.Sandbox.Generation != generation || loc.Sandbox.Container != runtime.IssuePodContainer {
 		return false, fmt.Errorf("native task %s: the locator does not name the requested issue process generation", loc.Claim)
 	}
-	pod, err := r.apiPod(ctx, loc.Sandbox.Name)
+	pod, err := r.recordedPod(ctx, loc)
 	if err != nil {
 		return false, err
-	}
-	if pod == nil || string(pod.UID) != loc.Sandbox.PodUID {
-		return false, runtime.ErrPodGone
 	}
 	status := containerStatus(pod, loc.Sandbox.Container)
 	if terminal(pod) && status != nil && status.State.Terminated != nil {
@@ -955,7 +970,7 @@ func (r *Runtime) StopTaskScope(ctx context.Context, loc runtime.Locator, genera
 	stopping, cancel := context.WithTimeout(ctx, r.bootTimeout+r.terminationGrace)
 	defer cancel()
 	command := r.stopFrame(generation)
-	command.ID = "prove-" + command.ID
+	command.ID = rand.Text()
 	command.ProveScope = true
 	if err := r.launchers.Stop(stopping, loc.Claim, loc.Sandbox.PodUID, command); err != nil {
 		return err
