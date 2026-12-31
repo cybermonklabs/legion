@@ -101,6 +101,8 @@ func (s *server) goingCallLeft(ctx context.Context, run string, effect *goingpla
 		return left, nil
 	case undo.Method == http.MethodPut && onComment && strings.HasSuffix(comment, "/body"):
 		return []goingplan.UndoField{{Field: "comment", Message: "marked edited; its earlier words stay in its history"}}, nil
+	case undo.Method == http.MethodPut && onComment && strings.HasSuffix(comment, "/state") && undo.Body["state"] == "rejected":
+		return []goingplan.UndoField{{Field: "comment", Message: "rejected; the suggestion stays in the conversation as rejected"}}, nil
 	case undo.Method == http.MethodPost && onArtifact && strings.HasSuffix(artifact, "/block-edits"):
 		var comments, questions int
 		if err := pool.QueryRow(ctx, goingDetachedStatement, strings.TrimSuffix(artifact, "/block-edits"), run).Scan(&comments, &questions); err != nil {
