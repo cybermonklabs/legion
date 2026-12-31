@@ -146,8 +146,6 @@ func (r *WindowReconcile) sweepGitHubReadinessRepository(ctx context.Context, re
 			cost.readinessSubjects++
 			if scope.candidate(p) {
 				cost.readinessCandidates++
-				// The batch keeps the rules read before its facts (githubReadiness).
-				r.readinessRules(ctx, scope, windowReadinessRulesRef(p), cost)
 				candidates = append(candidates, p.Number)
 				listed[p.Number] = scope.censusHead(p)
 				if len(candidates) == cap(candidates) {
