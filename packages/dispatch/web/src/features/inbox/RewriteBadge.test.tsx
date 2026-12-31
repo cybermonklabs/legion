@@ -321,11 +321,28 @@ test("the framed badge of a rewritten question holds the rule it kept and the to
     const panel = await screen.findByRole("dialog", { name: "Rewritten" });
     expect(within(panel).getByText(reason)).toBeTruthy();
     const toggle = within(panel).getByRole("button", { name: "Show the original wording (w)" });
-    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle, "a press whose words change says no pressed state").not.toHaveAttribute(
+      "aria-pressed"
+    );
     await user.click(toggle);
     expect(onToggle).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(badge).toHaveFocus();
+    view.rerender(
+      <RewriteBadge
+        onToggle={onToggle}
+        reasonPanel
+        rewrite={{ reason, state: "rewritten" }}
+        showingOriginal
+        toggleKey="w"
+      />
+    );
+    await user.click(screen.getByRole("button", { name: "Original" }));
+    const shown = await screen.findByRole("dialog", { name: "Original" });
+    expect(
+      within(shown).getByRole("button", { name: "Show the rewrite (w)" }),
+      "the same press, the original shown"
+    ).not.toHaveAttribute("aria-pressed");
   } finally {
     disarm();
     view.unmount();
