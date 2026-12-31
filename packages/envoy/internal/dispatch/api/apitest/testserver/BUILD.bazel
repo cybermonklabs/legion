@@ -360,6 +360,7 @@ go_library(
         "task_continuation.go",
         "task_dependent_notices.go",
         "task_pull_binding_read.go",
+        "task_running_archive.go",
         "task_take_authority.go",
         "testserver_agents.go",
         "testserver_asks.go",
