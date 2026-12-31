@@ -502,7 +502,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 }
 
-// The delivery resume loop runs the sweep: started as cmd/dispatch starts it, with the server's
+// The delivery resume loop runs the sweep: started as cmd/dispatchd starts it, with the server's
 // settle pass, it sends the side question a dead process left owed without anybody asking. It
 // sends no delivery attempt: the outbox's relay sends those (dispatch://INFRA-7343).
 func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {

@@ -21,7 +21,7 @@ import (
 )
 
 // This file is the package's external test: its drives reach the API and the document service,
-// which no test of the package's own imports, through the routes and the calls cmd/dispatch
+// which no test of the package's own imports, through the routes and the calls cmd/dispatchd
 // serves them by. It hands its drives to TestTheSizingCountsEveryTupleTheWritersAppend as the
 // test binary starts.
 func init() { graphcensus.ImportedDrives = importedDrives }

@@ -61,7 +61,11 @@ if [[ $1 == -C ]]; then
   exit
 fi
 printf '%s %s\n' "${*: -1}" "$(cat release.txt)" >>"$GO_CALLS"
-[[ ${*: -1} == ./cmd/released-scalar-client-probe ]] || exit 1
+case ${*: -1} in
+  ./cmd/released-scalar-client-probe) ;;
+  ./cmd/*) [[ -d ${*: -1} ]] || exit 1 ;;
+  *) exit 1 ;;
+esac
 while [[ $1 != -o ]]; do shift; done
 : >"$2"
 SH
@@ -75,6 +79,21 @@ printf 'entry\n' >"$4/web/assets/index.js"
 printf '%s\n' "$2" >"$4/web/assets/lazy.js"
 SH
 chmod +x "$work/bin/gh" "$work/bin/go" "$work/bin/builder"
+mkdir -p "$work/archive-bin"
+cat >"$work/archive-bin/bun" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  -e*) printf gen:go ;;
+  'run gen:go' | 'run build') ;;
+  '--bun run build:web')
+    mkdir -p web/dist/assets
+    printf '<script type="module" crossorigin src="/assets/index.js"></script>\n' >web/dist/index.html
+    printf 'entry\n' >web/dist/assets/index.js
+    ;;
+  *) exit 1 ;;
+esac
+SH
+chmod +x "$work/archive-bin/bun"
 for tool in bun bunx python3; do ln -s "$(type -P true)" "$work/live-bin/$tool"; done
 
 cat >"$work/observe-setup" <<'SH'
@@ -300,4 +319,23 @@ expect 'explicit old client ref: builds that ref' "$(cat "$GO_CALLS")" './cmd/ci
 run live_stop claude-bridge-live
 expect 'live stop without the released plugin check: selects none' "$status $out" '0  token=unset'
 expect 'explicit refs: no release is looked up' "$(cat "$GH_CALLS")" ''
+layout_archive() {
+  local tree=$work/layout-$1 dispatch=$work/layout-$1/packages/envoy/internal/dispatch
+  mkdir -p "$tree/packages/envoy/cmd/$1" "$dispatch/pmdoc/testdata/corpus" "$dispatch/pmdoc/schema" "$dispatch/text/testdata" \
+    "$tree/packages/envoy-client/scripts" "$tree/packages/contracts" "$tree/packages/dispatch"
+  printf 'package main\n' >"$tree/packages/envoy/cmd/$1/main.go"
+  printf '%s\n' "$1" >"$tree/packages/envoy/release.txt"
+  printf '{}\n' >"$dispatch/pmdoc/schema/blocks.json"
+  printf '%s\n' 'printf "bundle\n" >"$1/dispatch.js"' >"$tree/packages/envoy-client/scripts/build-dispatch-cli.sh"
+  tar -C "$tree" -cf "$tree.tar" .
+}
+tar -cf "$work/node-modules.tar" -T /dev/null
+for layout in dispatch dispatchd; do
+  layout_archive "$layout"
+  : >"$GO_CALLS"
+  run env PATH="$work/archive-bin:$PATH" bash "$repo/packages/envoy/scripts/build-dispatch-build.sh" --commit "$published" \
+    --archive "$work/layout-$layout.tar" --node-modules "$work/node-modules.tar" --out "$work/build-$layout"
+  expect "archive build of a tree with packages/envoy/cmd/$layout: builds" "$status" 0
+  expect "archive build of a tree with packages/envoy/cmd/$layout: builds that package" "$(cat "$GO_CALLS")" "./cmd/$layout $layout"
+done
 exit "$failed"

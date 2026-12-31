@@ -21,7 +21,7 @@ PACKAGES = (
     "packages/daemon/internal/daemon",
     "packages/daemon/internal/runtime/sandbox",
     "packages/daemon/internal/runtime/tmux",
-    "packages/envoy/cmd/dispatch",
+    "packages/envoy/cmd/dispatchd",
 )
 
 TEST_FUNC = re.compile(r"^func (Test[A-Z0-9_]\w*)\(", re.M)

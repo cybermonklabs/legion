@@ -12,13 +12,13 @@ import (
 // MaxProcessesAtOnce is the most Dispatch server processes one test binary runs at once against
 // one Postgres. The count is the binary's, not one test's: parallel root tests in the binary share
 // its slots. It is not the server's: a lane can run other package binaries on the same server at
-// once (a CI test leg can run cmd/dispatch's dispatch_basebuild_test and dispatch_twobuild_*
+// once (a CI test leg can run cmd/dispatchd's dispatch_basebuild_test and dispatch_twobuild_*
 // targets, each a binary of its own outside the sandbox, on the job's one Postgres), and their
 // connections take none of these process slots. A process counts from its start until it exits,
 // which is what it holds connections for.
 // Every start takes one of this many slots first (dispatchSlots,
-// cmd/dispatch/process_slots_test.go, says how), and a test that asks for more at once is refused
-// by name. It is also what cmd/dispatch's binary asks of the server's test connection budget
+// cmd/dispatchd/process_slots_test.go, says how), and a test that asks for more at once is refused
+// by name. It is also what cmd/dispatchd's binary asks of the server's test connection budget
 // beside its tests (storetest.RunProcesses), one budget slot per process (testdb.SlotConnections).
 // A binary that takes fewer slots than it asks lowers its -test.parallel and no process count,
 // since FewestProcesses is this number.
@@ -31,11 +31,11 @@ import (
 // MaxProcessesAtOnce is raised to what it runs.
 const MaxProcessesAtOnce = 8
 
-// FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatch, in
+// FewestProcesses is the fewest Dispatch processes at once at which every test of cmd/dispatchd, in
 // any of its builds, can run: the floor below which the binary's take of the test connection
 // budget never lowers MaxProcessesAtOnce (storetest.RunProcesses, testdb.TakeSlots's fewest).
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget
-// (cmd/dispatch/connection_budget_test.go, untagged, so in every build of cmd/dispatch) starts
+// (cmd/dispatchd/connection_budget_test.go, untagged, so in every build of cmd/dispatchd) starts
 // MaxProcessesAtOnce processes at once in a serial test, so the floor is MaxProcessesAtOnce and no
 // take lowers the processes: twobuild's priority-members row needs 2 and multiprocess's rows 3, and
 // no test holds a process across t.Parallel. PoolBudget gives each process its share of a smaller

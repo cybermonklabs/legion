@@ -207,7 +207,7 @@ const (
 	// the log.
 	horizonStallAfter = 5 * time.Second
 	horizonWarnEvery  = 30 * time.Second
-	// StallWarning is the message warnStall logs. A test in another package (cmd/dispatch)
+	// StallWarning is the message warnStall logs. A test in another package (cmd/dispatchd)
 	// matches it to tell "the server is waiting on a transaction" from "the server is wedged",
 	// so rewording it is a contract change, which that test catches.
 	StallWarning = "dispatch: event horizon held back by an open transaction; live event readers wait for it"

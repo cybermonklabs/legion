@@ -432,7 +432,7 @@ At `ci` the depth runs as two legs, each a Bazel target in `internal/mergestate`
 five-minute limit: `quint` (`:formal_model_stall_notice_envoy_quint`) runs the typecheck, the
 Quint tests, the simulator and TLC with every planted fault, and `go-tests`
 (`:formal_model_stall_notice_envoy_go_tests`) runs these Go tests. The Go tests live in
-`internal/mergestate` because a test in `cmd/dispatch` compiles the whole Dispatch server, which
+`internal/mergestate` because a test in `cmd/dispatchd` compiles the whole Dispatch server, which
 took one CI job past five minutes beside the TLC runs.
 
 `TestMergeStateCanonicalDiscoveryAgreesWithTheModel` replays operational namespace traces
@@ -537,8 +537,8 @@ To check the `deep` depth on demand, run `models run stall-notice-envoy --depth 
 Run the non-model Go checks from `packages/envoy`:
 
 ```sh
-go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
-go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatch
+go vet -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatchd
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -p 2 ./internal/mergestate ./internal/webhook ./internal/cistore ./cmd/dispatchd
 go test $(scripts/nats-server-stamp.sh) -count=1 -p 2 ./cmd/listener -run '^TestMergeState'
 ```
 

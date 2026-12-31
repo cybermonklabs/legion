@@ -66,7 +66,7 @@ _PENDING = [
     "internal/dispatch/mergewindow",
     "internal/dispatch/mergewindow/conflicts",
     # keep: server-command
-    "cmd/dispatch",
+    "cmd/dispatchd",
     "internal/dispatch/routes",
     # keep: docs
     "internal/dispatch/docs",
@@ -95,7 +95,7 @@ _PENDING = [
 _PROGRAMS = [
     "cmd/architecture-check",
     "cmd/ci-report",
-    "cmd/dispatch",
+    "cmd/dispatchd",
     "cmd/event-jobs",
     "cmd/merge-bot-check",
     "cmd/merge-groups",
@@ -119,7 +119,7 @@ dead_code_report(
         ":program_srcs",
         "//:go_work",
     ],
-    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatch|internal/dispatch)(/|$)"] +
+    flags = ["-filter=^github.com/sjawhar/envoy/(cmd/dispatchd|internal/dispatch)(/|$)"] +
             ["./" + program for program in _PROGRAMS],
     memory = 7000,
     pending = _PENDING,
@@ -148,7 +148,7 @@ dead_code_report(
         "unused.yml",
         ":testonly_srcs",
         "//:go_work",
-        "//packages/envoy/cmd/dispatch:go_tree",
+        "//packages/envoy/cmd/dispatchd:go_tree",
         "//packages/envoy/internal/dispatch:go_tree",
     ],
     flags = [
@@ -156,7 +156,7 @@ dead_code_report(
         "--allow-parallel-runners",
         "--config=checks/dead-code/unused.yml",
         "--issues-exit-code=0",
-        "./cmd/dispatch/...",
+        "./cmd/dispatchd/...",
         "./internal/dispatch/...",
     ],
     memory = 5000,

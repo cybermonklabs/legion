@@ -399,7 +399,7 @@ const healthApplicationName = "dispatch-health"
 // unbounded case whenever the connection was already open.
 const healthProbeTimeout = 2 * time.Second
 
-// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatch: its shutdown's health probes each
+// HealthProbeTimeout is healthProbeTimeout, for cmd/dispatchd: its shutdown's health probes each
 // run within it (shutdownProbes), its boot refuses a test process's
 // DISPATCH_TEST_SHUTDOWN_PROBE_TIMEOUT longer than it, and a row of its tests
 // (TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound) holds that it ends a
@@ -449,7 +449,7 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 // the highest migration in the commit the image was built from.
 //
 // It answers while Close waits for the connections still in use, so a caller waiting on Close
-// (cmd/dispatch's shutdown) can tell a database still finishing work from one that has stopped
+// (cmd/dispatchd's shutdown) can tell a database still finishing work from one that has stopped
 // answering; once Close has closed every other pool it closes this one and Healthy refuses
 // (ErrPoolClosed).
 func (p *Pool) Healthy(ctx context.Context) (int, error) {
@@ -492,7 +492,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 // answer. healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
 // connection this pool already holds open - and it must stay tight, because the probers that
 // read a slow answer as a dead process are tighter still. The boot's first probe
-// (cmd/dispatch/registry.go) is the opposite case: the health pool opens on its first read
+// (cmd/dispatchd/registry.go) is the opposite case: the health pool opens on its first read
 // (healthPool), so that read always pays a fresh dial, and two seconds bounds the query where it
 // has to bound the dial as well. A caller that is always cold names a bound that covers one.
 func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, error) {
@@ -645,7 +645,7 @@ func rawHealthConn(conn net.Conn) net.Conn {
 // listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
 // connections dial through it - the delivery hub's and the event stream relay's listeners, each
 // held only while something subscribes to them, the events outbox's listener, the process's shared
-// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatch's woken
+// listener hub (pglisten.Hub, on which the document rooms' room sync and cmd/dispatchd's woken
 // background loops are registered, one connection for all of their channels) and the document
 // rooms' NOTIFY sender - and a sixth, the test hooks' (api/test_hooks_fanout.go), in dispatchd-test
 // alone, the build with -tags testhooks that production never runs. Each connection is hijacked as
@@ -764,7 +764,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (api.RunAnchorArtifactSpellingFill).
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens and
 //     fill-review-content-hashes: the three sequential boot repairs (bootRepairJobs in
-//     cmd/dispatch), which share one caller.
+//     cmd/dispatchd), which share one caller.
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window-github-readiness-repair: event-driven reads that can run while a census holds its lease.
 //   - merge-window-github-readiness-sweep: the independent completeness census and check reads.
@@ -839,7 +839,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each caller of a process's roles reserves one of these connections by name before the server
 // starts any of its loops, whether or not this configuration runs that loop (LeaseCallers.For,
-// cmd/dispatch/startup_leases.go), and the server refuses to serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
+// cmd/dispatchd/startup_leases.go), and the server refuses to serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
 // So a leased loop or a hold added without a declared caller, and a declared caller that reserves
 // nothing, stops the process at its start rather than leaving a renewal to wait behind a pass that
 // runs for minutes.
@@ -1201,7 +1201,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
 // start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Four kinds of connection are
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatchd, collectConnectionBudget). Four kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
 // so the pool can open another. A connection whose session-level advisory lock could not be
 // released (duty.FreeSessionLock, duty.FreeSessionUnlock), or whose room append could not be rolled
@@ -1426,7 +1426,7 @@ const relayApplicationName = "dispatch-relay"
 
 // OpenRelay opens the delivery relay's pool, at Sizes().Relay connections, every one of them
 // opened at once (MinConns at the pool's size), and is a no-op once it is open. The boot opens
-// it before it builds the outbox (cmd/dispatch), rather than leaving it to the first relay,
+// it before it builds the outbox (cmd/dispatchd), rather than leaving it to the first relay,
 // because a pool that builds a connection on demand makes the first relay of a burst wait for that
 // build - the 50 ms of a dial here, and far longer where the burst is itself what the dials queue
 // behind. A failure to open it fails the boot, as the outbox pool's does.

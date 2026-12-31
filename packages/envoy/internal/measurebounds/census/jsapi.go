@@ -26,7 +26,7 @@ type programModule struct {
 }
 
 var programModules = []programModule{
-	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatch", "./cmd/intake-receiver"}},
+	{"packages/envoy", "github.com/sjawhar/envoy", []string{"./cmd/listener", "./cmd/dispatchd", "./cmd/intake-receiver"}},
 	{"packages/daemon", "github.com/sjawhar/legion/daemon", []string{"./cmd/legion", "./cmd/legiond"}},
 }
 

@@ -263,7 +263,7 @@ def daemon_test_parts(daemon_test_env):
             "//:go_work",
             "//packages/daemon/cmd/legion",
             "//packages/daemon/cmd/legiond",
-            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
             "//scripts:e2e/step-models-check.sh",
             "//scripts/e2e/lib:dispatch-read.sh",
             "//scripts/e2e/lib:step-models-check.ts",
@@ -272,7 +272,7 @@ def daemon_test_parts(daemon_test_env):
         env = {
             "GO_TEST_RUN_FROM_BAZEL": "1",
             "LEGION_TEST_BUILD_BAZEL": "1",
-            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch_test_plain)",
             "LEGION_TEST_BUILD_LEGION": "$(rlocationpath //packages/daemon/cmd/legion)",
             "LEGION_TEST_BUILD_LEGIOND": "$(rlocationpath //packages/daemon/cmd/legiond)",
             "LEGION_TEST_CHAIN_PLUGINS": "$(rlocationpath :daemon_step_models_chain_plugins)",

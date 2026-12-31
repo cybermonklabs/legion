@@ -3,11 +3,11 @@
 // writes: Difference reads the header's values as an RFC 9651 Dictionary, with a parser written
 // here, and says how they fail to name the caller GET /api/v2/me answers for the same credential.
 // Two packages read the header so: internal/dispatch/routes, whose test serves every mounted route,
-// and cmd/dispatch, whose test boots the built server. It is an ordinary package rather than a
+// and cmd/dispatchd, whose test boots the built server. It is an ordinary package rather than a
 // _test.go file because Go cannot share test-only code across packages
 // (internal/dispatch/accesslog/accesslogtest says the same).
 //
-// cmd/dispatch's lists_built_test.go also runs in the base tree of INFRA-7293, where this package
+// cmd/dispatchd's lists_built_test.go also runs in the base tree of INFRA-7293, where this package
 // is copied with that test and listseed's package, so it imports the standard library alone and
 // nothing the base lacks.
 package callerheadertest

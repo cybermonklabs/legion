@@ -104,7 +104,7 @@ type Deps struct {
 	// IdentityCache is the process's identity cache: the personal tokens this server resolves are
 	// kept there (personalTokenActor), and the revoke and the scope change of one drop it there
 	// once they commit, as Identity keeps and drops each sign-in's in the same cache where the
-	// process shares it (cmd/dispatch's requestIdentityFor). Nil keeps nothing.
+	// process shares it (cmd/dispatchd's requestIdentityFor). Nil keeps nothing.
 	IdentityCache *identity.Cache
 	AgentTokens   *auth.SharedAgentTokens
 	// Origins is the server's web origins, canonical first (text.ServerOrigins of DepsInput's
@@ -130,13 +130,13 @@ type Deps struct {
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
 	// RewriteDefine is a person's Rewrite and Define (rewrite_define.go); nil is
-	// a deployment that sets no model group for them (cmd/dispatch:
+	// a deployment that sets no model group for them (cmd/dispatchd:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine            *RewriteDefine
 	Envoy                    envoy.Directory
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
-	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
+	// Files holds uploaded files' bytes outside Postgres (cmd/dispatchd: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
 	Files files.Store
@@ -145,12 +145,12 @@ type Deps struct {
 	// empty in the production build, which holds no hook; dispatchd-test's main turns it on.
 	TestHooks TestHooks
 	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
-	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
+	// (cmd/dispatchd: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
 	// (uploadTooLarge). Empty is a deployment that names none.
 	LargeFileStorage string
 	// InvocationsDeclared controls the whole-document OpenAPI declaration, never invocation handling.
 	InvocationsDeclared bool
-	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
+	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatchd
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
 	// redial, after which a notice sent while it had no connection is read again. Its handlers are
@@ -173,18 +173,18 @@ type Deps struct {
 	CredentialCheck time.Duration
 	// RouteRosterTTL replaces how long a stored listener answer serves issue reads and agents
 	// lists (routeRosterTTL, issue_route_status.go). Zero keeps five seconds; only a test process
-	// sets another (cmd/dispatch: DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test), so a row
+	// sets another (cmd/dispatchd: DISPATCH_TEST_ROUTE_ROSTER_TTL, in dispatchd-test), so a row
 	// that reads two processes inside one answer's life needs no timing window.
 	RouteRosterTTL time.Duration
 	// ListenerTakeoverWindow replaces how long a sender keeps trying a listener that is being
 	// replaced (listenerTakeoverWindow, envoy_resolve.go). Zero keeps twelve seconds; a
-	// deployment leaves it zero, and only a test process sets another (cmd/dispatch:
+	// deployment leaves it zero, and only a test process sets another (cmd/dispatchd:
 	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, in dispatchd-test), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
 	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
 	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
-	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, in dispatchd-test), so a browser row whose
+	// (cmd/dispatchd: DISPATCH_TEST_DEFINE_BOUND, in dispatchd-test), so a browser row whose
 	// Define the database holds sees Dispatch end it without sleeping the production bound.
 	DefineBound time.Duration
 	AdviceBound time.Duration
@@ -193,7 +193,7 @@ type Deps struct {
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
 	// failed-observation warning and the failed-persist warning (events.Horizon.SetStallWarning).
 	// Zero keeps the horizon's own five and thirty seconds; a deployment leaves both zero, and
-	// only a test process sets another (cmd/dispatch: DISPATCH_TEST_HORIZON_STALL_AFTER and
+	// only a test process sets another (cmd/dispatchd: DISPATCH_TEST_HORIZON_STALL_AFTER and
 	// DISPATCH_TEST_HORIZON_WARN_EVERY, in dispatchd-test), so a test whose wait keys on the
 	// stall warning sees it inside its own patience.
 	HorizonStallAfter time.Duration
@@ -265,7 +265,7 @@ type Deps struct {
 	// serves, "" when it serves none; GET /api/v1/dashboard/builds answers it as serving, and GET
 	// /api/v2/dashboard-builds marks the build whose entry it is as serving.
 	DashboardEntry string
-	// BuildCommit is the legion commit this process was built from, which cmd/dispatch holds in
+	// BuildCommit is the legion commit this process was built from, which cmd/dispatchd holds in
 	// its own `buildCommit` and the image build stamps (docker/Dockerfile's LEGION_COMMIT). It
 	// is hashed into every list validator (listETag), so two builds never answer one ETag for
 	// two bodies; a build nothing stamped - every `go test` binary, a devbox `go run` - leaves
@@ -322,7 +322,7 @@ type Deps struct {
 	// clock.Real(), for a server Register builds and for one built directly alike
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
-	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
+	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatchd:
 	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
 	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
 	// not configured" where the numbers would be (telemetryStatusOf).

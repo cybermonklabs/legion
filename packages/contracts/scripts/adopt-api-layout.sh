@@ -43,7 +43,7 @@ if [ -n "$(unmerged "${documents[@]}")" ]; then
     printf '  %s\n' "${go_conflicts//$'\n'/$'\n'  }" >&2
     exit 1
   fi
-  (cd packages/envoy && go run -tags testhooks ./cmd/dispatch openapi)
+  (cd packages/envoy && go run -tags testhooks ./cmd/dispatchd openapi)
   if [ "$vcs" = git ]; then
     git rm -q --cached -f --ignore-unmatch -- "${documents[@]}"
     git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/ packages/contracts/schemas/dispatch-openapi-test-hooks/

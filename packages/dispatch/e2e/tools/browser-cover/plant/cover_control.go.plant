@@ -1,4 +1,4 @@
-// cover_control.go, a browser-cover plant: copied into packages/envoy/cmd/dispatch by the
+// cover_control.go, a browser-cover plant: copied into packages/envoy/cmd/dispatchd by the
 // browser-cover Job's pod, never committed. Under BROWSERSELECT_COVER_DIR it serves a Unix socket
 // that writes this process's coverage counters to a named directory and clears them, so the
 // browser harness can read what each row executed in the server. The binary is built with

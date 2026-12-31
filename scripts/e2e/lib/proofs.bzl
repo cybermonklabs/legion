@@ -39,7 +39,7 @@ _LEGION = "//packages/daemon/cmd/legion"
 _LEGIOND = "//packages/daemon/cmd/legiond"
 
 _ENVOY_COMMANDS = {
-    "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
 }

@@ -55,7 +55,7 @@ type searchIndexCompactor interface {
 // runs or waits on that index. Such a join holds the search items lock, so nothing else is written
 // until it ends, and the role's default ends a long one unfinished (store.RoleStatementTimeout).
 //
-// Every process whose roles include worker runs it (cmd/dispatch/roles.go), with no lease for the
+// Every process whose roles include worker runs it (cmd/dispatchd/roles.go), with no lease for the
 // pass: each step tries the lease of the steps for its own transaction, and a process that finds it
 // held asks again at its next poll.
 //

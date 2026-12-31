@@ -296,7 +296,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if scenario.OneCIJob {
 		h.jobNames = []string{mergebot.CICheck}
 	} else {
-		jobBytes, err := os.ReadFile(runtimeFixture(t, "packages/envoy/cmd/dispatch/testdata/merge-bot-runtime/jobs.json"))
+		jobBytes, err := os.ReadFile(runtimeFixture(t, "packages/envoy/cmd/dispatchd/testdata/merge-bot-runtime/jobs.json"))
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -298,7 +298,7 @@
 #                 generator needs, so its step is judged though it was set aside, and report.md says
 #                 so; such a step on which every rule holds is no control (4).
 #                 Part 2 runs TestEachV1ListEndsWholeWithNoStatistics and part 3
-#                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase of cmd/dispatch against the Job's own
+#                 TestNoV1ListTakesMoreDatabaseTimeThanTheBase of cmd/dispatchd against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's), with servers built at the head
 #                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
 #                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
@@ -323,12 +323,12 @@
 #   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
 #                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
 #                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
-#                 ./cmd/dispatch/... of packages/envoy at the base (a worktree) and at the head, under
-#                 the GOWORK the adapter gives the module; each count, by linter, and each head
-#                 finding that the base has fewer of (by linter, file and text) are printed and
-#                 written to the bucket. With ISSUE_LIST_QUALITY_REPORT=1 it also builds
-#                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
-#                 commits, and reads its golangci-lint row.
+#                 ./cmd/dispatchd/... (at a base from before that package moved there, its earlier path) of
+#                 packages/envoy at the base (a worktree) and at the head, under the GOWORK the adapter gives
+#                 the module; each count, by linter, and each head finding that the base has fewer of (by
+#                 linter, file and text, the base's files there under their head path) are printed and written
+#                 to the bucket. With ISSUE_LIST_QUALITY_REPORT=1 it also builds tools/quality/cmd/quality and
+#                 runs its report --tools golangci-lint on the two commits, and reads its golangci-lint row.
 #   scale-tests   the issue list's scale tests: the test binaries of
 #                 internal/dispatch/api/tests/issues, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
@@ -530,7 +530,7 @@ api_rel=packages/envoy/internal/dispatch/api
 api_test_rel=$api_rel/tests/issues
 seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
-dispatch_rel=packages/envoy/cmd/dispatch
+dispatch_rel=packages/envoy/cmd/dispatchd
 v1_statistics_test=TestEachV1ListEndsWholeWithNoStatistics
 v1_pairs_test=TestNoV1ListTakesMoreDatabaseTimeThanTheBase
 
@@ -1255,11 +1255,11 @@ lint_gowork() {
 
 
 lint_side() {
-  local side=$1 tree=$2 gowork rc=0 typecheck
+  local side=$1 tree=$2 server=$3 gowork rc=0 typecheck
   gowork=$(lint_gowork "$tree")
   note "golangci-lint at the $side, GOWORK=$gowork"
   (cd -- "$tree/packages/envoy" && GOWORK=$gowork "$lint_bin" run --config "$lint_config" \
-    --output.json.path "$out/lint-$side.json" --output.text.path stderr ./internal/dispatch/... ./cmd/dispatch/...) >"$out/lint-$side.log" 2>&1 || rc=$?
+    --output.json.path "$out/lint-$side.json" --output.text.path stderr ./internal/dispatch/... "./$server/...") >"$out/lint-$side.log" 2>&1 || rc=$?
   upload "$out/lint-$side.log"
   ((rc == 0 || rc == 1)) || fail "golangci-lint exited $rc at the $side (lint-$side.log)"
   jq -e '.Issues | type == "array"' "$out/lint-$side.json" >/dev/null 2>&1 || fail "golangci-lint's JSON report at the $side holds no Issues list (lint-$side.json)"
@@ -1269,7 +1269,7 @@ lint_side() {
 }
 
 run_lint_counts() {
-  local pin base_tree=$work/base-tree version new count_base count_head linters_base linters_head row qrc=0 why=""
+  local pin base_tree=$work/base-tree base_server=cmd/dispatchd version new count_base count_head linters_base linters_head row qrc=0 why=""
   fetch_commit "$base_commit"
   pin=$(sed -nE 's/^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
   [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
@@ -1282,19 +1282,20 @@ run_lint_counts() {
   [ "${version#v}" = "${pin#v}" ] || fail "golangci-lint says it is $version, not $pin"
   git -C "$src" show "$base_commit:.golangci.yml" >"$lint_config" || fail "the base $base_commit holds no .golangci.yml"
   git -C "$src" worktree add -q --detach "$base_tree" "$base_commit" || fail "could not check out the base $base_commit as a worktree"
-  lint_side base "$base_tree"
-  lint_side head "$src"
+  [ -d "$base_tree/packages/envoy/cmd/dispatchd" ] || base_server=cmd/dispatch
+  lint_side base "$base_tree" "$base_server"
+  lint_side head "$src" cmd/dispatchd
   count_base=$(jq '[.Issues[] | select(.FromLinter != "typecheck")] | length' "$out/lint-base.json") || fail "could not count the base's findings"
   count_head=$(jq '[.Issues[] | select(.FromLinter != "typecheck")] | length' "$out/lint-head.json") || fail "could not count the head's findings"
   linters_base=$(jq -c '[.Issues[].FromLinter] | group_by(.) | map({(.[0]): length}) | add // {}' "$out/lint-base.json") || fail "could not count the base's findings by linter"
   linters_head=$(jq -c '[.Issues[].FromLinter] | group_by(.) | map({(.[0]): length}) | add // {}' "$out/lint-head.json") || fail "could not count the head's findings by linter"
-  new=$(jq -n -r --slurpfile b "$out/lint-base.json" --slurpfile h "$out/lint-head.json" '
-    def counted(r): [r.Issues[] | "\(.FromLinter)\t\(.Pos.Filename)\t\(.Text)"] | group_by(.) | map({key: .[0], value: length}) | from_entries;
-    counted($b[0]) as $base | counted($h[0]) | to_entries[] | select(.value > ($base[.key] // 0)) | "\(.value - ($base[.key] // 0))\t\(.key)"') ||
+  new=$(jq -n -r --slurpfile b "$out/lint-base.json" --slurpfile h "$out/lint-head.json" --arg from "$base_server/" --arg to cmd/dispatchd/ '
+    def counted(r; prefix): [r.Issues[] | (.Pos.Filename | if type == "string" and startswith(prefix) then $to + .[(prefix | length):] else . end) as $file | "\(.FromLinter)\t\($file)\t\(.Text)"] | group_by(.) | map({key: .[0], value: length}) | from_entries;
+    counted($b[0]; $from) as $base | counted($h[0]; $to) | to_entries[] | select(.value > ($base[.key] // 0)) | "\(.value - ($base[.key] // 0))\t\(.key)"') ||
     fail "could not compare the head's findings with the base's"
   {
     printf '# golangci-lint counts, run %s\n\n' "$run"
-    printf 'golangci-lint %s with the base'"'"'s .golangci.yml over ./internal/dispatch/... and ./cmd/dispatch/... of packages/envoy.\n\n' "$version"
+    printf 'golangci-lint %s with the base'"'"'s .golangci.yml over ./internal/dispatch/... and the server package of packages/envoy (./%s/... at the base, ./cmd/dispatchd/... at the head, whose path the base'"'"'s findings there are compared under).\n\n' "$version" "$base_server"
     printf '| Side | Commit | Findings | By linter |\n| --- | --- | --- | --- |\n'
     printf '| base | %s | %s | %s |\n' "$base_commit" "$count_base" "$linters_base"
     printf '| head | %s | %s | %s |\n' "$head_commit" "$count_head" "$linters_head"
@@ -3806,17 +3807,18 @@ build_v1_program() {
 }
 
 run_v1_tests() {
-  local t got
+  local t got base_dispatch=./cmd/dispatchd
   start_test_pg
   mkdir -p -- "$work/bin"
-  build_test_binary "$src" "$dispatch_rel" "$work/bin/dispatch.test" dispatch-test || fail "the cmd/dispatch test binary did not build at $head_commit (dispatch-test.build.log)"
-  build_v1_program "$src" "$work/bin/dispatch-head" head ./cmd/dispatch
+  build_test_binary "$src" "$dispatch_rel" "$work/bin/dispatch.test" dispatch-test || fail "the cmd/dispatchd test binary did not build at $head_commit (dispatch-test.build.log)"
+  build_v1_program "$src" "$work/bin/dispatch-head" head ./cmd/dispatchd
   export DISPATCH_V1_TENFOLD_HEAD_SERVER=$work/bin/dispatch-head DISPATCH_V1_TENFOLD_OUT=$out
   [ "$v1_part" = 3 ] || run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-2 "$v1_statistics_test"
   if [ "$v1_part" != 2 ]; then
     fetch_commit "$base_commit"
     export_base "$work/base-tree"
-    build_v1_program "$work/base-tree" "$work/bin/dispatch-base" base ./cmd/dispatch
+    [ -d "$work/base-tree/packages/envoy/cmd/dispatchd" ] || base_dispatch=./cmd/dispatch
+    build_v1_program "$work/base-tree" "$work/bin/dispatch-base" base "$base_dispatch"
     build_v1_program "$src" "$work/bin/loadgen" loadgen ./loadtest
     DISPATCH_V1_TENFOLD_BASE_SERVER=$work/bin/dispatch-base DISPATCH_V1_TENFOLD_LOADGEN=$work/bin/loadgen run_tests "$work/bin/dispatch.test" "$src/$dispatch_rel" part-3 "$v1_pairs_test"
   fi

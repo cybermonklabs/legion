@@ -972,7 +972,7 @@ check=builds
 echo "== builds"
 (cd "$root" && bun install --frozen-lockfile >"$evidence/logs/bun-install.log" 2>&1) ||
   lmr_fail "bun install failed; see $evidence/logs/bun-install.log"
-(cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatch >"$evidence/logs/build-go.log" 2>&1) ||
+(cd "$root/packages/envoy" && go build -tags testhooks -o "$work/dispatch" ./cmd/dispatchd >"$evidence/logs/build-go.log" 2>&1) ||
   lmr_fail "Dispatch did not build; see $evidence/logs/build-go.log"
 printf '#!/bin/sh\nexport DISPATCH_TEST_VERSION_PASS_INTERVAL=200ms\nexec "%s" "$@"\n' "$work/dispatch" >"$work/dispatch-passing"
 printf '#!/bin/sh\nexport DISPATCH_TEST_HOLD_DECISIONS_STEP=1\nexec "%s" "$@"\n' "$work/dispatch-passing" >"$work/dispatch-held"

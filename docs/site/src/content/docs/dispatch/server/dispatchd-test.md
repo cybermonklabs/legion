@@ -3,16 +3,16 @@ title: dispatchd-test
 ---
 ## dispatchd-test
 
-`dispatchd-test` is the Dispatch server built with the Go tag `testhooks`: `go build -tags testhooks -o dispatchd-test ./cmd/dispatch`, run from `packages/envoy`.
+`dispatchd-test` is the Dispatch server built with the Go tag `testhooks`: `go build -tags testhooks -o dispatchd-test ./cmd/dispatchd`, run from `packages/envoy`.
 Every launcher of the test hooks starts it:
-the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, the process tests of `packages/envoy/cmd/dispatch` and the acceptance image, which the `dispatchd-test` stage of [`docker/Dockerfile`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/docker/Dockerfile) builds.
+the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, the process tests of `packages/envoy/cmd/dispatchd` and the acceptance image, which the `dispatchd-test` stage of [`docker/Dockerfile`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/docker/Dockerfile) builds.
 It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
-The production build, `go build ./cmd/dispatch` with no tag, takes neither:
+The production build, `go build ./cmd/dispatchd` with no tag, takes neither:
 it mounts no hook, and it refuses to start when any of dispatchd-test's `DISPATCH_TEST_*` settings is set to a value, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
 It ignores one that is set but empty.
 A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
 
-`dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line ([`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_testhooks.go)).
+`dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line ([`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatchd/settings_testhooks.go)).
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.
 
 `scripts/e2e/envoy-session-delivery.sh --serve` and the browser suite's `run-server.sh` pass `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, the loopback origin of a test's RUM capture, to the `dispatchd-test` they start.
@@ -23,8 +23,8 @@ A test hook answers at its `/api/v1` path and at `/api/v2/_test/` followed by th
 The socket disconnect and rotation hooks, agent relay publishing and document quiescence act on every process serving the database, whichever one the call reached ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
 Each `dispatchd-test` process holds one more Postgres connection outside the shared pool, the one those hooks listen on.
 
-Pass `-tags testhooks` to the module's test and vet commands (the "Tests" section of [`packages/envoy/cmd/dispatch/README.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/README.md#tests)).
-CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatch:openapi_check`), the tests that it refuses each test setting and serves no hook (`//packages/envoy/cmd/dispatch:dispatch_production_build_test`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
+Pass `-tags testhooks` to the module's test and vet commands (the "Tests" section of [`packages/envoy/cmd/dispatchd/README.md`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatchd/README.md#tests)).
+CI's production actions omit it: the untagged vet (`//packages/envoy:go_vet_linux`), the OpenAPI check of the untagged binary (`//packages/envoy/cmd/dispatchd:openapi_check`), the tests that it refuses each test setting and serves no hook (`//packages/envoy/cmd/dispatchd:dispatch_production_build_test`) and the Darwin vet's tag set with no tag (`//packages/envoy:go_vet_darwin`).
 The untagged vet fails if a file names a tag-only symbol without the tag, and the same target vets the files of each Linux tag, `testhooks` among them.
 
 ## Older builds

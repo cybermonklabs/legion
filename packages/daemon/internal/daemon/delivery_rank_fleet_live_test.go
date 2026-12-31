@@ -69,7 +69,7 @@ func (p *deliveryRankProof) branchStamped() string {
 	started := time.Now()
 	stamp := rankRun(t, b.root, "git", "rev-parse", "HEAD")
 	branch := filepath.Join(b.work, "dispatch-branch")
-	rankGo(t, filepath.Join(b.root, "packages/envoy"), nil, "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+stamp, "-o", branch, "./cmd/dispatch")
+	rankGo(t, filepath.Join(b.root, "packages/envoy"), nil, "build", "-tags", "testhooks", "-ldflags", "-X main.buildCommit="+stamp, "-o", branch, "./cmd/dispatchd")
 	p.note("built the branch's Dispatch stamped %s in %s", stamp, time.Since(started).Round(time.Millisecond))
 	return branch
 }
@@ -183,5 +183,5 @@ func (p *deliveryRankProof) startEarlierDaemon(r *rankProject) func() {
 }
 
 func (p *deliveryRankProof) unstampedBranch() string {
-	return testbuild.EnvoyBinary(p.t, "./cmd/dispatch")
+	return testbuild.EnvoyBinary(p.t, "./cmd/dispatchd")
 }

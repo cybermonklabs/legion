@@ -63,7 +63,7 @@ trap cleanup EXIT
 
 CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -trimpath -ldflags='-s -w' -o "$work/bin/cipherd" ./cmd/cipherd ||
   fail 'the broker did not build'
-CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatch ||
+CGO_ENABLED=0 go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-candidate" ./cmd/dispatchd ||
   fail "this checkout's Dispatch did not build"
 scope_control='' scope_bundle=''
 test=TestIssueCreateProductionKind
@@ -77,7 +77,7 @@ if [ "$scope" = true ]; then
     (set -o pipefail; git -C "$root" archive HEAD | tar -x -C "$work/control")
     patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$fixture" || fail 'view control patch did not apply'
     scope_control=$work/bin/dispatch-inline-control
-    CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$scope_control" ./cmd/dispatch ||
+    CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$scope_control" ./cmd/dispatchd ||
       fail 'view control did not build; no behavioral result'
   fi
 else
@@ -85,11 +85,13 @@ else
   mkdir "$work/control"
   (set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
     fail "cannot archive the control's commit $control_commit"
-  CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
+  pkg=./cmd/dispatchd
+  [ -d "$work/control/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" "$pkg" ||
     fail "the control's Dispatch did not build"
-  ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
+  ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/${pkg#./}" "$work/control/packages/envoy/internal/dispatch" ||
     fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
-  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_issues.go" ||
+  grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatchd/boot_config_issues.go" ||
     fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
   note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
 fi

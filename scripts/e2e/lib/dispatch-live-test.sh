@@ -93,7 +93,7 @@ dispatch_live_test() {
   stage=build
   if [ -z "$dispatch_bin" ]; then
     dispatch_bin=$work/bin/envoy-dispatch
-    go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
+    go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatchd || fail "the head's ./cmd/dispatchd did not build"
   else
     dispatch_bin=$(absolute_bin "$dispatch_bin")
   fi
@@ -101,7 +101,9 @@ dispatch_live_test() {
     mkdir -p "$work/base"
     (set -o pipefail; git -C "$root" archive "$base_sha" | tar -x -C "$work/base") || fail "could not take the tree of $base_sha"
     base_bin=$work/bin/envoy-dispatch-base
-    go -C "$work/base/packages/envoy" build -tags testhooks -o "$base_bin" ./cmd/dispatch || fail "the base commit's ./cmd/dispatch did not build"
+    pkg=./cmd/dispatchd
+    [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+    go -C "$work/base/packages/envoy" build -tags testhooks -o "$base_bin" "$pkg" || fail "the base commit's $pkg did not build"
   else
     base_bin=$(absolute_bin "$base_bin")
   fi
@@ -113,7 +115,7 @@ dispatch_live_test() {
       DISPATCH_TEST_HEAD_BIN="$dispatch_bin" \
       DISPATCH_TEST_BASE_BIN="$base_bin" \
       TMPDIR="$work/tmp" \
-      go -C "$root/packages/envoy" test $(nats_server_stamp "$root/packages/envoy") -tags e2e,testhooks -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatch 2>&1 | tee "$log"
+      go -C "$root/packages/envoy" test $(nats_server_stamp "$root/packages/envoy") -tags e2e,testhooks -count=1 -v -run "^$run_test\$" -skip '' ./cmd/dispatchd 2>&1 | tee "$log"
   ) || fail "go test or its log writer exited $?"
   missing=$(go_tests_passed "$log" "$run_test") || fail "$missing printed no --- PASS line"
   run_end

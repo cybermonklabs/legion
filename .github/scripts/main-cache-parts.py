@@ -55,7 +55,7 @@ PARTS = {
     'programs': ('packages/envoy/cmd',),
     'listener': ('packages/envoy/cmd/listener',),
     'events': ('packages/envoy/cmd/event-jobs',),
-    'server': ('packages/envoy/cmd/dispatch',),
+    'server': ('packages/envoy/cmd/dispatchd',),
     'telemetry': ('packages/envoy/internal/dispatch/telemetry',),
     'infra': ('packages/envoy/infra', 'tools/moves/cmd/legion-carry'),
     'clients': ('docs/site', 'packages', 'scripts'),

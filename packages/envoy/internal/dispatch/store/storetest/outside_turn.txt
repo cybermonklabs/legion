@@ -1,7 +1,7 @@
 cmd/dispatch-seed.(*seedRun).ensureMeaningVectorPartitions
 cmd/dispatch-seed.(*seedRun).inTransaction
 cmd/dispatch-seed.storeQuestion
-cmd/dispatch.giveProject
+cmd/dispatchd.giveProject
 going/eval.WriteSeed
 internal/dispatch/api.(*issueStateRun).attempt
 internal/dispatch/api.(*server).writeNodeOperations

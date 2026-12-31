@@ -287,7 +287,7 @@ class RequiredTest(RequiredFixture):
                      'docs/kubernetes.md', 'docs/rollbacks/a.md', 'docs/testing/a.md',
                      'docs/kubernetes/a.md', 'docs/site/src/content/docs/dispatch/server/a.md',
                      'scripts/e2e/docs/nested/a.md', 'packages/envoy/AGENTS.md',
-                     'packages/envoy/cmd/dispatch/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
+                     'packages/envoy/cmd/dispatchd/README.md', 'ARCHITECTURE.md', 'pkg/ARCHITECTURE.md'):
             self.assertTrue(guide(path, 'scripts'), path)
         for path in ('README.md', 'pkg/AGENTS.md', 'docs/testing.md.bak', 'docs/testing/sub/a.md',
                      'docs/testing-other/a.md', 'docs/rollbacks/a.txt', 'pkg/NOT_ARCHITECTURE.md',
@@ -372,7 +372,7 @@ class RequiredTest(RequiredFixture):
             ('packages/daemon/internal/daemon/test_parts.bzl', True),
             ('packages/daemon/internal/daemon/BUILD.bazel', True),
             ('packages/daemon/internal/runtime/tmux/shared_review_live_test.go', True),
-            ('packages/envoy/cmd/dispatch/issue-create.sh', True),
+            ('packages/envoy/cmd/dispatchd/issue-create.sh', True),
             ('scripts/e2e/lib/proofs.bzl', True),
             ('scripts/e2e/lib/unrelated.sh', False),
             ('packages/daemon/internal/daemon/daemon.go', False),
@@ -901,7 +901,7 @@ service_test rule {target}
         self.assertIn('no longer small and nonmanual: ' + target, rejected.stderr)
 
     def test_a_change_of_the_server_selects_the_dead_code_and_import_checks(self):
-        server = 'packages/envoy/cmd/dispatch'
+        server = 'packages/envoy/cmd/dispatchd'
         dead_code = 'packages/envoy/checks/dead-code'
         order = 'packages/envoy/checks/subject-order'
         for package in (server, dead_code, order):
@@ -925,7 +925,7 @@ service_test rule {target}
         server = module | {'//packages/envoy/checks/dead-code:unused_test'}
         for changed, expected in (
             ('packages/envoy', module), ('packages/envoy/internal/bus', module), ('packages/envoy/cmd/dispatch-seed', module),
-            ('packages/envoy/cmd/dispatch', server), ('packages/envoy/cmd/dispatch/routes', server),
+            ('packages/envoy/cmd/dispatchd', server), ('packages/envoy/cmd/dispatchd/routes', server),
             ('packages/envoy/internal/dispatch', server), ('packages/envoy/internal/dispatch/api', server),
             ('packages/envoy/infra', set()), ('packages/envoy/infra/gcp', set()), ('packages/envoy-client', set()),
         ):

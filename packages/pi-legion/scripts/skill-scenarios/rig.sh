@@ -1560,7 +1560,7 @@ current_prebuilt() {
 rig_program() {
   local into=$1 name=$2 checkout=$3 output=$4 pkg=$5 locked=${6:-} log=${7:-} supplied helper flags=()
   supplied=${!name:-}
-  [ "$pkg" = ./cmd/dispatch ] && flags=(-tags testhooks)
+  [ "$name" = SKILL_SCENARIOS_PREBUILT_DISPATCH ] && flags=(-tags testhooks)
   if { [ -n "$supplied" ] || [ "${SKILL_SCENARIOS_REQUIRE_PREBUILT:-}" = 1 ]; } && current_prebuilt "$checkout"; then
     [ -n "$supplied" ] && [ -x "$supplied" ] || { echo "skill-scenarios: $name is missing or not executable: $supplied" >&2; return 1; }
     printf -v "$into" '%s' "$supplied"
@@ -1627,10 +1627,11 @@ start_listening() {
 
 start_dispatch() {
   local url=$1 checkout=${2:-$root} log=$evidence/logs/dispatch.log port=1
-  local listener token_file nats driver binary server
+  local listener token_file nats driver binary server pkg=./cmd/dispatchd
   local RIG_DISPATCH_NATS_URL
   : >"$log"
-  rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" ./cmd/dispatch locked "$log" ||
+  [ -d "$checkout/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  rig_program binary SKILL_SCENARIOS_PREBUILT_DISPATCH "$checkout" "$checkout/packages/envoy/dispatch-e2e" "$pkg" locked "$log" ||
     fail "Dispatch's build failed; see $log"
   server=$binary
   if [ "${3:-}" = with-comments ]; then

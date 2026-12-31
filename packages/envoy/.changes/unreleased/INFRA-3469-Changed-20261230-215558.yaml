@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Dispatch's server moves from `packages/envoy/cmd/dispatch` to `packages/envoy/cmd/dispatchd`,
+  so its Go package is `github.com/sjawhar/envoy/cmd/dispatchd` and a build of it is
+  `go build ./cmd/dispatchd` in `packages/envoy`. The executable keeps its name, `envoy-dispatch`,
+  in the image and in releases. Its Bazel targets follow the package: the server is
+  `//packages/envoy/cmd/dispatchd:dispatchd`, its library `:dispatchd_lib` and its main test
+  `:dispatchd_test` (with `dispatchd_test_shard_<n>`); the other targets of the package keep
+  their names. A script or test that builds the server from an older commit, such as a base, a
+  previous release or a pinned archive, builds `./cmd/dispatchd` where that commit has it and
+  `./cmd/dispatch` otherwise.
+time: 2026-12-30T21:55:58Z
+custom:
+  Issue: INFRA-3469

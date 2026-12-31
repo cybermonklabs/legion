@@ -38,7 +38,7 @@
 #   5. <out>/head-cache-stats.txt: envoy_dispatch_question_blocks_cache_entries and
 #      envoy_dispatch_question_blocks_cache_bytes, read every 30 s from the head polls step's
 #      window start on Dispatch's own /metrics, which this tree serves on Dispatch's HTTP port
-#      (cmd/dispatch's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, so the stack's metrics
+#      (cmd/dispatchd's dispatchHandler; it reads no DISPATCH_METRICS_ADDR, so the stack's metrics
 #      port answers nothing), and the last reading at or before the window's end.
 #   6. <out>/revision-tables-stat.txt: pg_stat_user_tables' relname, n_live_tup, n_dead_tup,
 #      last_autovacuum and autovacuum_count of the four question-map revision tables in the
@@ -92,7 +92,7 @@ checkout=$(git -C "$SRC" rev-parse HEAD)
 [ "$checkout" = "$head" ] ||
   die "run polls-limits.sh from a checkout of the head $head, so that loadgen, stack.sh and routes-polls.txt are the head's; $SRC is at $checkout"
 if [ -n "$control_src" ]; then
-  [ -d "$control_src/packages/envoy/cmd/dispatch" ] || die "--control-src $control_src holds no packages/envoy/cmd/dispatch"
+  [ -d "$control_src/packages/envoy/cmd/dispatchd" ] || die "--control-src $control_src holds no packages/envoy/cmd/dispatchd"
   control_src=$(cd -- "$control_src" && pwd -P)
 fi
 mkdir -p -- "$out"

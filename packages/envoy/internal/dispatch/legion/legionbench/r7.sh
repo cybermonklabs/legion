@@ -33,7 +33,9 @@ psql "$admin_url" -Atc 'select version()'
 psql "$admin_url" -Atc 'create database r7'
 
 cd "$source_dir/packages/envoy"
-go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server" ./cmd/dispatch
+server=./cmd/dispatchd
+[ -d "$source_dir/packages/envoy/cmd/dispatchd" ] || server=./cmd/dispatch
+go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server" "$server"
 go build -o "$work/bin/legionbench" ./internal/dispatch/legion/legionbench/cmd
 go test -c -tags farm,testhooks -o "$work/bin/legionbench.test" ./internal/dispatch/legion/legionbench
 case " ${R7_ARMS:-stated recorded sleep} " in
@@ -49,7 +51,7 @@ case " ${R7_ARMS:-stated recorded sleep} " in
       exit 1
     fi
     echo "RESULT r7 sleep edit store/advisorystore/rows.go:$(grep -nF "$slept" "$changes" | tr -d '\t')"
-    (cd "$work/sleep-src/packages/envoy" && go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server-sleep" ./cmd/dispatch)
+    (cd "$work/sleep-src/packages/envoy" && go build -ldflags "-X main.buildCommit=$commit" -o "$work/bin/server-sleep" "$server")
     ;;
 esac
 mark "built the server, the sleep control's server, legionbench and its test binary at $commit"

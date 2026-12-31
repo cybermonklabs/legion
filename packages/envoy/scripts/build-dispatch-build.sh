@@ -237,9 +237,11 @@ if [[ -z "$web_only" ]]; then
     fail "$sha has no packages/envoy-client/scripts/build-dispatch-cli.sh. This script builds the dispatch command only with that script."
   bash "$cli_script" "$out" || fail "the dispatch command bundle of $sha failed to build."
 
+  server=./cmd/dispatchd
+  [[ -d "$src/packages/envoy/cmd/dispatchd" ]] || server=./cmd/dispatch
   (cd -- "$src/packages/envoy" &&
-    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags "testhooks${gotags:+,$gotags}" -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
-    fail "go build ./cmd/dispatch of $sha failed."
+    GOTOOLCHAIN=${GOTOOLCHAIN:-auto} go build -tags "testhooks${gotags:+,$gotags}" -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" "$server") ||
+    fail "go build $server of $sha failed."
 
   readonly dispatch_dir=$src/packages/envoy/internal/dispatch
   mkdir -p -- "$out/pmdoc/testdata" "$out/pmdoc/schema" "$out/text"

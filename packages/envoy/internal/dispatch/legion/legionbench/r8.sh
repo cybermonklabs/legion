@@ -200,9 +200,10 @@ arm() {
 
 arm_steps() {
   local name=$1 commit=$2 tree=$3 facts=$4
-  local bin=$work/bin/server-$name db=r8_$name
+  local bin=$work/bin/server-$name db=r8_$name server=./cmd/dispatchd
   local url="postgres://postgres@127.0.0.1:$port/$db?sslmode=disable"
-  (cd "$tree/packages/envoy" && go build -ldflags "-X main.buildCommit=$commit" -o "$bin" ./cmd/dispatch) || {
+  [ -d "$tree/packages/envoy/cmd/dispatchd" ] || server=./cmd/dispatch
+  (cd "$tree/packages/envoy" && go build -ldflags "-X main.buildCommit=$commit" -o "$bin" "$server") || {
     echo "FAIL r8 arm=$name the server did not build at $commit"
     return 1
   }

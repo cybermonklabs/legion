@@ -37,7 +37,7 @@ database_now() {
 live_window="interval '15 seconds'"
 
 historical_prerequisites() {
-  local base_file
+  local base_file server_dir
   command -v sha256sum >/dev/null || fail "sha256sum is not on PATH"
   case "$control" in
     '' | graph-dropped | graph-reindexed | graph-recreated | head-without-reader-change) ;;
@@ -50,10 +50,12 @@ historical_prerequisites() {
     fail "packages/envoy holds untracked files, which the head build would compile beside $head_sha"
   git -C "$root" merge-base --is-ancestor "$base_sha" "$head_sha" ||
     fail "--base-commit $base_sha is not an ancestor of this checkout's HEAD $head_sha"
-  base_file=$(git -C "$root" show "$base_sha:packages/envoy/cmd/dispatch/build.go" 2>/dev/null) || base_file=''
+  server_dir=packages/envoy/cmd/dispatchd
+  git -C "$root" cat-file -e "$base_sha:packages/envoy/cmd/dispatchd" 2>/dev/null || server_dir=packages/envoy/cmd/dispatch
+  base_file=$(git -C "$root" show "$base_sha:$server_dir/build.go" 2>/dev/null) || base_file=''
   grep -q '^var buildCommit string' <<<"$base_file" ||
     fail "the base build at $base_sha has no main.buildCommit, so neither its /healthz nor its registry row can name its commit"
-  base_file=$(git -C "$root" show "$base_sha:packages/envoy/cmd/dispatch/embedder.go" 2>/dev/null) || base_file=''
+  base_file=$(git -C "$root" show "$base_sha:$server_dir/embedder.go" 2>/dev/null) || base_file=''
   grep -q DISPATCH_DEV_EMBEDDER <<<"$base_file" ||
     fail "the base build at $base_sha has no dev embedder (DISPATCH_DEV_EMBEDDER), so it cannot search by meaning here"
   head_source=$head_sha

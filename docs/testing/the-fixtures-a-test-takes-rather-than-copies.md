@@ -239,7 +239,7 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   on a server that has dropped closed records past `max_closed_clients` it fails where `testwait.Until` ends, `Margin` before the test binary's deadline;
   and it waits for no connection that has not been made yet, so a test that counts an operation's connections waits for that operation first.
   A reader of open connections alone keeps its own body, since a closed record's lateness does not reach it:
-  `cmd/dispatch`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
+  `cmd/dispatchd`'s `natsSubscribers`, which looks for live subscribers, and `packages/daemon/internal/testnats`'s `Connections`, which lists the open clients its drain and leak check read.
 
 - A test whose subject is a nats-server configuration (a rendered `auth.conf`, a cluster without JetStream, a websocket listener) starts its server with `packages/envoy/internal/testnats`'s `StartOptions`, which takes the `Options` as the test made them and changes none.
   A server that the test creates and shuts down itself can still write in its store directory after `WaitForShutdown` returns, and the removal of that directory then fails with "directory not empty".
@@ -268,6 +268,6 @@ Each bullet says what the helper does not do, so a site that must keep its own b
 - A daemon test that runs a real scratch Dispatch server uses `startScratchDispatchOn` in `packages/daemon/internal/daemon/outbox_scratch_dispatch_test.go`.
   It gives the server its own Postgres database and keeps its listener and database across restarts.
   It runs in the checkout `scratchDispatchOptions.root` names, else the one `LEGION_E2E_REPO_ROOT` (`testbuild.RootEnv`) names, else four directories above the working directory, and by default serves that checkout's web files.
-  `docs/testing/a-database-a-go-test-creates.md` says which binary and database it takes: `testbuild.EnvoyBinary`'s `./cmd/dispatch` on a copy of the template database, or an explicit `scratchDispatchOptions.binary` on an empty one.
+  `docs/testing/a-database-a-go-test-creates.md` says which binary and database it takes: `testbuild.EnvoyBinary`'s `./cmd/dispatchd` on a copy of the template database, or an explicit `scratchDispatchOptions.binary` on an empty one.
   It does not configure daemon overrides or arrange a test's events.
   The caller controls those.

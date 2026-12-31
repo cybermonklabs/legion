@@ -20,10 +20,10 @@ import (
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
 // before each batch a pass reads whether the queue holds a row (store.SearchItemsQueued), which takes
 // no lock, and ends where it holds none. Between passes it sends no statement. The boot registers
-// wake on the process's listener hub before the hub runs (cmd/dispatch's configureWakes), and the
+// wake on the process's listener hub before the hub runs (cmd/dispatchd's configureWakes), and the
 // hub signals it after each LISTEN too (pglisten.Hub.Wake), so rows whose notification reached no
 // process while the hub had no connection are drained then. Every process whose roles include
-// worker starts it (cmd/dispatch/roles.go).
+// worker starts it (cmd/dispatchd/roles.go).
 //
 // A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
 // took every row it asked for, which the time of the one before decides

@@ -67,7 +67,7 @@ func writtenBy(writers map[string]string, build string) []string {
 }
 
 // deliveriesWake is the consumer's Deps.Deliveries as the server wires it: the wake of a real
-// LISTEN on delivery.ChangesChannel (pglisten.Hub, the hub's wake cmd/dispatch hands the loop),
+// LISTEN on delivery.ChangesChannel (pglisten.Hub, the hub's wake cmd/dispatchd hands the loop),
 // once that LISTEN holds. The hub signals every wake once its LISTEN holds, so a subscriber
 // catches up what it missed; that one signal is taken here, and the wake then carries the
 // notifications of changes drained after it alone.

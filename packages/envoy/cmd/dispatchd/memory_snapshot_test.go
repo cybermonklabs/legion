@@ -31,7 +31,7 @@ import (
 var seededMemoryIssue string
 
 var seededMemory = storetest.Built{
-	Key: "cmd/dispatch memory: project MEM and its issue",
+	Key: "cmd/dispatchd memory: project MEM and its issue",
 	Build: func(ctx context.Context, databaseURL string) error {
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
@@ -60,7 +60,7 @@ var seededMemory = storetest.Built{
 func mediumMemorySeed(t *testing.T) *storetest.Built {
 	t.Helper()
 	return &storetest.Built{
-		Key:  "cmd/dispatch memory: shared project vector index",
+		Key:  "cmd/dispatchd memory: shared project vector index",
 		From: &seededMemory,
 		Build: func(_ context.Context, databaseURL string) error {
 			ctx := testwait.Context(t)

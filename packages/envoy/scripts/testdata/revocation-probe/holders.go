@@ -123,7 +123,7 @@ func newHolderTransport() *holderTransport {
 }
 
 // newProductionTransport is a holderTransport over the transport the production consumers'
-// verifiers introspect on. Dispatch's brokerTokenVerifier (cmd/dispatch) and the listener's
+// verifiers introspect on. Dispatch's brokerTokenVerifier (cmd/dispatchd) and the listener's
 // (cmd/listener/brokerauth.go) pass ciphertoken no HTTP client, so it uses one of
 // introspectTimeout on http.DefaultTransport: 2 idle connections per host and 100 in all. The
 // base is a clone of that transport with Proxy nil, so no proxy setting of the run's environment

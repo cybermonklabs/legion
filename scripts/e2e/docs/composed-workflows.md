@@ -6,6 +6,7 @@ The `upgrade` case checks task import on databases written by `legion-v34.1.0` a
 
 `bazel test //scripts:composed_workflows_test` runs the `readers` case.
 The build takes the earlier server, CLI and daemon reader from one pinned archive and its frozen dependencies.
+Each server built from an earlier tree, that archive or a release, comes from the server's directory before the move where the tree predates the move to `cmd/dispatchd`.
 The test uses no Git history or network download.
 `//packages/envoy/internal/dispatch/pmdoc:pmdoc_test` runs the manifest assertion separately.
 

@@ -77,14 +77,14 @@ build() {
   echo "stage=build-$label end status=success"
 }
 
-build dispatch-head ./cmd/dispatch
+build dispatch-head ./cmd/dispatchd
 build write-counts-test ./cmd/dispatch-write-counts-test
 "$output/bin/write-counts-test" --mode mutants --root "$root" --output "$output/wrong-builds"
 cat "$output/wrong-builds/wrong-builds.tsv"
 # Each wrong build's driver is built from the same overlay as its server, so case i races the
 # build's own install code, the function its server runs.
 while IFS=$'\t' read -r name _ _ _ overlay _; do
-  build "dispatch-$name" ./cmd/dispatch -overlay "$overlay"
+  build "dispatch-$name" ./cmd/dispatchd -overlay "$overlay"
   build "write-counts-test-$name" ./cmd/dispatch-write-counts-test -overlay "$overlay"
 done < "$output/wrong-builds/wrong-builds.tsv"
 
