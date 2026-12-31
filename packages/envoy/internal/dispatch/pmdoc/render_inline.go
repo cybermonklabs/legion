@@ -44,7 +44,7 @@ func (r *renderer) tableCellInline(nodes []*Node, prefix string) {
 			r.openers = r.openers[:0]
 			r.markRuns = r.markRuns[:0]
 			r.htmlLine = 0
-			r.writeText(value)
+			r.writeText(value + "!")
 			return
 		}
 	}
