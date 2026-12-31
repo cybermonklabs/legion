@@ -172,6 +172,7 @@ import {
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfArtifactV2,
+  type PageOfHandoffV2,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -186,6 +187,7 @@ import {
   outage,
   retryAfterMs,
 } from "@legion/contracts/http-status";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
@@ -200,21 +202,23 @@ import { rfc3339Millis } from "./rfc3339";
 import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
-const legacyWorkflowMerges = z.object({
-  issue: z.string(),
-  legacy_merged_pulls: z
-    .array(
-      z.object({
-        claim: z.string(),
-        launch: z.number().int().positive(),
-        repository: z.string(),
-        number: z.number().int().positive(),
-        branch: z.string(),
-        head: z.string(),
-      })
-    )
-    .optional(),
-});
+const legacyWorkflowMerges = /* @__PURE__ */ lazySchema("legacyWorkflowMerges", () =>
+  z.object({
+    issue: z.string(),
+    legacy_merged_pulls: z
+      .array(
+        z.object({
+          claim: z.string(),
+          launch: z.number().int().positive(),
+          repository: z.string(),
+          number: z.number().int().positive(),
+          branch: z.string(),
+          head: z.string(),
+        })
+      )
+      .optional(),
+  })
+);
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
 
@@ -3168,16 +3172,19 @@ export class DispatchClient {
     );
   }
 
-  async latestHandoff(issue: string, phase: string): Promise<Handoff> {
-    return this.#json("GET", [
-      "api",
-      "v1",
-      "issues",
-      await this.#resolveIssue(issue),
-      "handoffs",
-      phase,
-      "latest",
-    ]);
+  async latestHandoff(issue: string, phase: string): Promise<Handoff | undefined> {
+    const page: PageOfHandoffV2 = await this.#json(
+      "GET",
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "handoffs"],
+      undefined,
+      { phase, sort: "-version", limit: 1, include: "body" }
+    );
+    const latest = page.items?.[0];
+    if (latest === undefined) return undefined;
+    if (latest.body === undefined) {
+      throw new Error(`Dispatch answered handoff ${latest.id} without its body.`);
+    }
+    return { ...latest, body: latest.body };
   }
 
   async handoff(id: string): Promise<Handoff> {

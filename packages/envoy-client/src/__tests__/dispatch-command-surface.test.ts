@@ -297,8 +297,10 @@ function answerFor(
     if (rest === "results") return response(issueResultsBody());
     if (rest === "coverage") return response(coverageBody());
     if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
+    if (rest === "handoffs" && query.has("phase")) {
+      return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
+    }
     if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
-    if (segments[4] === "handoffs") return response(handoffBody());
     if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
     if (rest === "risks" && method === "POST") return response(riskBody(), 201);
     if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
@@ -833,12 +835,22 @@ const refusals: readonly RefusalCase[] = [
   {
     tool: "dispatch_check",
     call: "create with no served requirement",
-    args: { issue: ISSUE, under: askSource, text: "Count the rows.", negative_control: "Drop one." },
+    args: {
+      issue: ISSUE,
+      under: askSource,
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
   },
   {
     tool: "dispatch_check",
     call: "served address that is no requirement",
-    args: { issue: ISSUE, serves: [checkRef], text: "Count the rows.", negative_control: "Drop one." },
+    args: {
+      issue: ISSUE,
+      serves: [checkRef],
+      text: "Count the rows.",
+      negative_control: "Drop one.",
+    },
   },
   {
     tool: "dispatch_check",
