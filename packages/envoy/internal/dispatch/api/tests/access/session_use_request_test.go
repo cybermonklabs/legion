@@ -499,8 +499,7 @@ func TestASessionsUseRecordedInsideAWriteLeavesTheWriteItsRepeat(t *testing.T) {
 	const session = "ses_recorded_in_a_write"
 	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
-	testserver.SeedSessionProjects(t, database, "OTHER")
-	apitest.SeedExec(t, database, "make a project private", `update projects set visibility = 'private', owner = 'alice' where key = 'OTHER'`)
+	apitest.SeedExec(t, database, "limit a person", `insert into people (email, member_kind) values ('limited@example.com', 'restricted')`)
 	apitest.SeedExec(t, database, "refuse a use that is not recorded under the transaction bound", `
 		create function test_brief_use_refused() returns trigger language plpgsql as $$
 		begin
