@@ -36,7 +36,7 @@ func redeliveryAdmissionListenerBinary(t *testing.T) string {
 		Flags: []string{"-ldflags", "-X main.webhookRedeliveryIntervalBuild=1s -X main.webhookRedeliveryHoldBackoffBuild=10s"}})
 }
 
-func startRedeliveryAdmissionDispatch(t *testing.T, h *handoff, dispatchNATS string) {
+func startRedeliveryAdmissionDispatch(t *testing.T, h *handoff, dispatchNATS string) *dispatchProcess {
 	t.Helper()
 	bustest.ProvisionURL(t, h.natsURL, 1)
 	_, pemText := githubtest.Key(t)
@@ -58,6 +58,7 @@ func startRedeliveryAdmissionDispatch(t *testing.T, h *handoff, dispatchNATS str
 	})
 	dispatch.waitHealthy(t)
 	dispatch.WaitForOutput(t, redeliveryAdmissionGateOpen)
+	return dispatch
 }
 
 func startRedeliveryAdmissionListener(t *testing.T, h *handoff, binary string) *cmdtest.Process {
@@ -188,7 +189,7 @@ func TestScheduledListenerRecordsItsGitHubListingAttemptInDispatch(t *testing.T)
 	t.Parallel()
 	binary := redeliveryAdmissionListenerBinary(t)
 	h := newHandoff(t, "read-attempt-audit")
-	startRedeliveryAdmissionDispatch(t, h, h.natsURL)
+	dispatch := startRedeliveryAdmissionDispatch(t, h, h.natsURL)
 	conn, err := h.pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatalf("open the connection that follows GitHub read attempts: %v", err)
@@ -229,8 +230,11 @@ func TestScheduledListenerRecordsItsGitHubListingAttemptInDispatch(t *testing.T)
 		if string(row.Read) != redeliveryAuditReadName {
 			continue
 		}
-		if row.Succeeded || row.At.Before(started) || !strings.Contains(row.Cause, "/app/hook/deliveries") || !strings.Contains(row.Cause, "status 503") {
-			t.Fatalf("Dispatch recorded %+v, want a fresh failed webhook_redelivery attempt naming GET /app/hook/deliveries and status 503", row)
+		if row.Succeeded || row.At.Before(started) || row.Cause != (githubreads.Failure{Kind: githubreads.NoAnswer}).Public() {
+			t.Fatalf("Dispatch recorded %+v, want a fresh failed webhook_redelivery attempt with the sentence of a read GitHub gave no usable answer", row)
+		}
+		if cause := dispatch.failedReadLogged(t, githubreads.WebhookRedelivery); !strings.Contains(cause, "/app/hook/deliveries") || !strings.Contains(cause, "status 503") {
+			t.Fatalf("Dispatch logged the failed webhook_redelivery read with the cause %q, want one naming GET /app/hook/deliveries and status 503", cause)
 		}
 		return
 	}

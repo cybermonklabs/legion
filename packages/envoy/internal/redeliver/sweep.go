@@ -362,7 +362,7 @@ func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, er
 	}
 	if !report.RateLimitedUntil.IsZero() {
 		attrs = append(attrs, "rate_limited_until", report.RateLimitedUntil.Format(time.RFC3339))
-		githubreads.NoteFailuref(ctx, "a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339))
+		githubreads.NoteFailure(ctx, githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit stopped the webhook redelivery sweep; no sweep asks GitHub anything before %s", report.RateLimitedUntil.Format(time.RFC3339))))
 	}
 	if report.LeaseLost {
 		attrs = append(attrs, "lease_lost", true)
@@ -378,9 +378,9 @@ func (s *Sweeper) sweepAndReport(ctx context.Context, takeIdle bool) (Report, er
 	return report, nil
 }
 
-func (s *Sweeper) recordAttempt(ctx context.Context, _ githubreads.Read, succeeded bool, cause string) error {
+func (s *Sweeper) recordAttempt(ctx context.Context, _ githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	_, err := s.Dispatch.RequestDispatchRedelivery(ctx, bus.DispatchRedeliveryRequest{
-		Operation: bus.RedeliveryAttempt, Hook: s.Hook, Failed: !succeeded, Cause: cause,
+		Operation: bus.RedeliveryAttempt, Hook: s.Hook, Failed: !succeeded, Kind: string(failure.Kind), Cause: failure.Cause,
 	})
 	return err
 }

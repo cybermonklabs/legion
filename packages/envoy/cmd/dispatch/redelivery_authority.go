@@ -56,10 +56,32 @@ func (a redeliveryAuthority) handle(ctx context.Context, request bus.DispatchRed
 		}
 		return answer, recordAppHold(ctx, a.limits, request.Primary, request.Wait)
 	case bus.RedeliveryAttempt:
-		return answer, a.attempts.Record(ctx, githubreads.WebhookRedelivery, !request.Failed, githubreads.Cause(request.Cause))
+		return answer, a.recordAttempt(ctx, request)
 	default:
 		return answer, errors.New("unknown webhook redelivery operation")
 	}
+}
+
+// recordAttempt records the listener's sweep's read of GitHub as Dispatch's own loops record theirs
+// (githubreads.Finish): the server's log keeps the failure's words in the line of a failed read,
+// and GET /healthz reads only the sentence of its kind. A kind this release does not know is read
+// as a failure of no known kind.
+func (a redeliveryAuthority) recordAttempt(ctx context.Context, request bus.DispatchRedeliveryRequest) error {
+	noted, attempt := githubreads.Begin(ctx, githubreads.WebhookRedelivery)
+	githubreads.NoteSent(noted)
+	if request.Failed {
+		kind := githubreads.Kind(request.Kind)
+		if (githubreads.Failure{Kind: kind}).Public() == "" {
+			kind = ""
+		}
+		githubreads.NoteFailure(noted, githubreads.OfKind(kind, errors.New(request.Cause)))
+	}
+	var recorded error
+	githubreads.Finish(ctx, attempt, func(ctx context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
+		recorded = a.attempts.Record(ctx, read, succeeded, failure)
+		return recorded
+	}, nil)
+	return recorded
 }
 
 // recordAppHold holds the App's calls in Dispatch's ledger (githubapp.AppScope) for wait on

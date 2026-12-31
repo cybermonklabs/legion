@@ -250,8 +250,8 @@ func (s *stop) ended(where string) error {
 }
 
 func (s *stop) endedThe(what string) error {
-	return fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
-		s.scope, s.until.UTC().Format(time.RFC3339), what)
+	return githubreads.OfKind(githubreads.RateLimited, fmt.Errorf("a GitHub rate limit on %s in force until %s ended the %s",
+		s.scope, s.until.UTC().Format(time.RFC3339), what))
 }
 
 func (r *Reconciler) limited(ctx context.Context, under ...string) *stop {

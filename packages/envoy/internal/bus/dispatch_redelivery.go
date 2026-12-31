@@ -32,7 +32,9 @@ const (
 // DispatchRedeliveryRequest is a sweep's request to Dispatch. For a hold, Until is when the App's
 // GitHub limit ends on the sweep's clock, and Wait is how long that limit has left on the same clock
 // when the sweep sent it. Dispatch holds the App for Wait on its own clock, so the two clocks need
-// not agree; a hold with no Wait left holds nothing, and Dispatch refuses a hold with no Until.
+// not agree; a hold with no Wait left holds nothing, and Dispatch refuses a hold with no Until. For an
+// attempt, Failed is whether the sweep's read of GitHub failed, Kind is the githubreads.Kind of that
+// failure and Cause its words, which Dispatch logs and does not store (githubreads.Failure.Public).
 type DispatchRedeliveryRequest struct {
 	Operation RedeliveryOperation `json:"operation"`
 	Hook      string              `json:"hook"`
@@ -40,6 +42,7 @@ type DispatchRedeliveryRequest struct {
 	Wait      time.Duration       `json:"wait,omitempty"`
 	Primary   bool                `json:"primary,omitempty"`
 	Failed    bool                `json:"failed,omitempty"`
+	Kind      string              `json:"kind,omitempty"`
 	Cause     string              `json:"cause,omitempty"`
 }
 

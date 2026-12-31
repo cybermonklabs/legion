@@ -161,10 +161,11 @@ func TestSweepRecordsListingAndRedeliveryFailures(t *testing.T) {
 		name   string
 		status int
 		want   string
+		kind   githubreads.Kind
 	}{
-		{"listing refusal", http.StatusUnprocessableEntity, "status 422"},
-		{"malformed successful listing", http.StatusOK, "decode webhook deliveries"},
-		{"redelivery refusal", 0, "status 422"},
+		{"listing refusal", http.StatusUnprocessableEntity, "status 422", githubreads.Refused},
+		{"malformed successful listing", http.StatusOK, "decode webhook deliveries", ""},
+		{"redelivery refusal", 0, "status 422", githubreads.Refused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -180,6 +181,9 @@ func TestSweepRecordsListingAndRedeliveryFailures(t *testing.T) {
 			sent, failedRead, cause := attempt.Outcome()
 			if !sent || !failedRead || !strings.Contains(cause, row.want) {
 				t.Fatalf("read outcome sent=%t failed=%t cause=%q, want a sent, failed read with %q", sent, failedRead, cause, row.want)
+			}
+			if row.kind != "" && attempt.Failure().Kind != row.kind {
+				t.Errorf("the failure %q is of the kind %q, want %q", cause, attempt.Failure().Kind, row.kind)
 			}
 		})
 	}
