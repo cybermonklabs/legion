@@ -463,6 +463,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 		}
 	}
 	hold(t, "the listing at the cut", headBefore, headAfter)
+	hold(t, "the grouped oracle at the cut", oracleBefore, oracleAfter)
 	explaintest.RequireControlFails(t, "the grouped oracle at the cut", "a control",
 		"a listing whose blocks grow with its page, from one that scans every issue in the database",
 		fmt.Appendf(nil, "the grouped oracle read %.0f shared blocks before the noise and %.0f after", oracleBefore, oracleAfter),
