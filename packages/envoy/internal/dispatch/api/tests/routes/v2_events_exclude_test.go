@@ -151,8 +151,9 @@ func TestTheV2EventFeedWithExcludedTypesHidesAPrivateChildsEvents(t *testing.T) 
 	}
 	response := rig.Send(t, apitest.ScopedToken, http.MethodGet, target, nil)
 	outside := feedPageV2Of(t, target, response)
-	if childEvents(outside) != 0 || outside.Total != inside.Total-hidden || strings.Contains(response.Body.String(), child) {
-		t.Errorf("GET %s as a reader without the private project: %s, want the total %d and nothing of %s",
-			target, response.Body.String(), inside.Total-hidden, child)
+	withheld := len(outside.Items) - len(apitest.WithoutTypes(outside.Items, contracts.DispatchWithheldEvent))
+	if childEvents(outside) != 0 || withheld != hidden || outside.Total != inside.Total || strings.Contains(response.Body.String(), child) {
+		t.Errorf("GET %s as a reader without the private project: %s, want the total %d, %d rows withheld and nothing of %s",
+			target, response.Body.String(), inside.Total, hidden, child)
 	}
 }
