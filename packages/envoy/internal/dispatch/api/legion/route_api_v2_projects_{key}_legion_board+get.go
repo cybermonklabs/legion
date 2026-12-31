@@ -24,7 +24,7 @@ var legionBoardColumnsText = func() string {
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
+		Method: http.MethodGet, Pattern: "/projects/{key}/legion/board", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
 		Read:  core.ReadNoHistory,
 		Description: "The Legion board of the project its path names, from what Dispatch recorded of that project's daemon, with the flow numbers of the telemetry store's views. " +

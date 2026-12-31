@@ -26,7 +26,7 @@ func (s *Server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 	population, err := s.ReadLegionBoard(r.Context(), project, scope.Visible, now)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
-			core.WriteError(w, r, apicode.LegionNotConfigured, core.LegionNotConfigured(core.RequestAPIVersion(r)))
+			core.WriteError(w, r, apicode.LegionNotConfigured, core.LegionNotConfigured)
 			return
 		}
 		s.WriteHandlerError(w, r, err)

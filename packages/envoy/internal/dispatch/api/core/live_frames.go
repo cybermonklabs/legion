@@ -108,7 +108,7 @@ func (r viewReads) refusal(err error) (code apicode.Code, message string, refuse
 	case r == viewReadsDelivery && errors.Is(err, delivery.ErrNoSettings):
 		return apicode.DeliveryNotConfigured, deliveryNotConfigured(ApiV2), true
 	case r == viewReadsLegion && errors.Is(err, legion.ErrNoSettings):
-		return apicode.LegionNotConfigured, LegionNotConfigured(ApiV2), true
+		return apicode.LegionNotConfigured, LegionNotConfigured, true
 	case errors.As(err, &answered):
 		return answered.Code, answered.Message, true
 	}

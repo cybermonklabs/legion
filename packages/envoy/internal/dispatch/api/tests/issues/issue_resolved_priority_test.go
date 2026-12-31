@@ -279,7 +279,7 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		apitest.SeedLegionObservation(t, database, "ACME", seed.M0c, legion.FieldPhase, `"`+legion.PhaseImplementing+`"`, now.Add(-time.Hour))
 		apitest.SeedLegionRead(t, database, "ACME", now, "")
 		card := testserver.LegionCard(t, testserver.LegionBoardOf(t, handler, "ACME"), seed.M0c)
-		seed.RequireResolvedAs(t, "GET /api/v1/projects/ACME/legion/board's card", m0c(seed), card.Priority, card.ResolvedPriority, card.PriorityFrom)
+		seed.RequireResolvedAs(t, "GET /api/v2/projects/ACME/legion/board's card", m0c(seed), card.Priority, card.ResolvedPriority, card.PriorityFrom)
 	})
 
 	t.Run("the architecture tree's issue M0c", func(t *testing.T) {

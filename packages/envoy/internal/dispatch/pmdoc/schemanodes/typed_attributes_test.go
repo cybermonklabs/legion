@@ -86,23 +86,6 @@ func TestANewerSchemaStoreInstallsAtTheBuiltVersion(t *testing.T) {
 	}
 }
 
-func TestStoreTypesInReadsAStoreANewerBuildMigrated(t *testing.T) {
-	pool := storetest.Open(t).Pool
-	ctx := context.Background()
-	plantFutureSchemaAttribute(t, ctx, pool, "callout")
-	if err := InstallFromStore(ctx, pool); err != nil {
-		t.Fatalf("install the newer block schema: %v", err)
-	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := StoreTypesIn(ctx, tx); err != nil {
-		t.Fatalf("StoreTypesIn on a newer store: %v", err)
-	}
-}
-
 func TestANewerSupertagThatIsNoBlockTypeKeepsTheDecodeStrict(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	ctx := context.Background()

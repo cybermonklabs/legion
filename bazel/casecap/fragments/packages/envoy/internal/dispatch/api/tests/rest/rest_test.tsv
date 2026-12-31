@@ -164,7 +164,6 @@
 ["TestApprovalRequestSaysWhenTheSpecMarksNoRequirements"]	300
 ["TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold"]	300
 ["TestAskEventQueriesAvoidSequentialEventsScan"]	300
-["TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes"]	300
 ["TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding"]	300
 ["TestCheckRepositoryApplicabilityRoundTrips"]	300
 ["TestClosureBoundHitReadsTheBound"]	300
@@ -236,6 +235,7 @@
 ["TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID"]	300
 ["TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved"]	300
 ["TestTheRewriteEventsAreQuietAndReachNoSession"]	300
+["TestTheSchemaRoutesServeTheInstalledSchemaAndTheLensCatalogue"]	300
 ["TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey"]	300
 ["TestTheStoreHoldsNodesAndAppendedTuples"]	300
 ["TestTheTestModelHeaderIsRefusedWithoutTheTestHooks"]	300

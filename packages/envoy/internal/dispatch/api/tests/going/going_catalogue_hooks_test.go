@@ -91,7 +91,8 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		map[string]any{"project": project, "title": "Another issue of the board", "force": true}, "alice")
 	apitest.RequireTaken(t, "file another issue", filed, http.StatusCreated)
 	other := apitest.DecodeBody[model.Issue](t, filed).Key
-	perform := func(t *testing.T, catalogue core.GoingCatalogue, status int, action string, arguments map[string]any) *httptest.ResponseRecorder {
+	catalogue := api.ServerGoingV2ForTest(tour.Served)
+	perform := func(t *testing.T, status int, action string, arguments map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		sent, err := testserver.GoingCallOf(catalogue, action, arguments, "")
 		if err != nil {
@@ -101,26 +102,22 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 		if response.Code != status {
 			t.Fatalf("%s %v answered %d %s, want %d", action, arguments, response.Code, response.Body.String(), status)
 		}
-		if pattern, v2 := strings.CutPrefix(sent.Route.Pattern, "/api/v2"); v2 {
-			contract.Hold(t, tour.RequireMounted(t, sent.Route.Method, pattern), response)
-		}
+		contract.Hold(t, tour.RequireMounted(t, sent.Route.Method, strings.TrimPrefix(sent.Route.Pattern, "/api/v2")), response)
 		return response
 	}
-	for name, catalogue := range map[string]core.GoingCatalogue{"v1": api.ServerGoingForTest(tour.Served), "v2": api.ServerGoingV2ForTest(tour.Served)} {
-		t.Run(name+" board move", func(t *testing.T) {
-			for _, move := range [][2]string{{issue, other}, {other, issue}} {
-				perform(t, catalogue, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})
-				var above bool
-				if err := tour.Database.Pool.QueryRow(t.Context(), `select moved.rank collate "C" < stays.rank collate "C"
-					from issues moved, issues stays where moved.key = $1 and stays.key = $2`, move[0], move[1]).Scan(&above); err != nil {
-					t.Fatal(err)
-				}
-				if !above {
-					t.Errorf("%s stands below %s after a move above it", move[0], move[1])
-				}
+	t.Run("v2 board move", func(t *testing.T) {
+		for _, move := range [][2]string{{issue, other}, {other, issue}} {
+			perform(t, http.StatusOK, "dispatch_issue_update", map[string]any{"issue": move[0], "before": move[1]})
+			var above bool
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select moved.rank collate "C" < stays.rank collate "C"
+				from issues moved, issues stays where moved.key = $1 and stays.key = $2`, move[0], move[1]).Scan(&above); err != nil {
+				t.Fatal(err)
 			}
-		})
-	}
+			if !above {
+				t.Errorf("%s stands below %s after a move above it", move[0], move[1])
+			}
+		}
+	})
 	for _, call := range []struct {
 		name, action string
 		arguments    map[string]any
@@ -146,7 +143,7 @@ func TestAGoingCallWritesWhatItsArgumentsName(t *testing.T) {
 	} {
 		t.Run("v2 "+call.name, func(t *testing.T) {
 			call.arguments["issue"] = issue
-			response := perform(t, api.ServerGoingV2ForTest(tour.Served), http.StatusCreated, call.action, call.arguments)
+			response := perform(t, http.StatusCreated, call.action, call.arguments)
 			if stored := call.stored(apitest.DecodeBody[core.CommentWriteResponseForTest](t, response)); stored == nil || *stored != call.want {
 				t.Errorf("the stored comment holds no %q; the call answered %s", call.want, response.Body.String())
 			}

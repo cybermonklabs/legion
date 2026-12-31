@@ -12,8 +12,6 @@ const OMITTED: Record<string, string> = {
     "Import action, not a setting; dispatch architecture-sync sends it.",
   "POST /api/v1/projects/{key}/architecture-sources/{owner}/{repo}/sync":
     "Import action, not a setting; dispatch architecture-sync sends it.",
-  "GET /api/v1/projects/{key}/controller":
-    "Operational controller publication, not configuration; the daemon publishes its current controller.",
   "PUT /api/v1/projects/{key}/controller":
     "Operational publication or manual revocation, not a setting; non-null publication requires the project's daemon.",
   "PUT /api/v1/projects/{key}/gated-steps":

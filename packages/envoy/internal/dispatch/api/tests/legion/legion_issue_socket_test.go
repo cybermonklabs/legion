@@ -365,7 +365,7 @@ func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 		route string
 	}{
 		"one issue": {legionIssueSubscription("LIVE-1"), "/api/v1/issues/LIVE-1/legion"},
-		"the board": {testserver.LegionView("LIVE"), "/api/v1/projects/LIVE/legion/board"},
+		"the board": {testserver.LegionView("LIVE"), "/api/v2/projects/LIVE/legion/board"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

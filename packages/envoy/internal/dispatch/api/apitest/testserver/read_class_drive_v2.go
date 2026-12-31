@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 func init() {
@@ -29,7 +28,7 @@ func init() {
 		"/issues/{key}/decisions", "/issues/{key}/references", "/issues/{key}/steps", "/issues/{key}/subscribers", "/lenses",
 		"/me/agent-tokens", "/me/answers", "/me/asks/by-session", "/me/asks/waiting-count", "/me/github-account",
 		"/near-copy-checks/{id}", "/priorities", "/projects/{key}/architecture", "/projects/{key}/architecture-sources",
-		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/board", "/projects/{key}/legion/daemon",
+		"/projects/{key}/asks/waiting-count", "/projects/{key}/legion/daemon",
 		"/projects/{key}/legion/fence", "/projects/{key}/legion/observations", "/projects/{key}/plans", "/reference-targets",
 		"/repositories/{owner}/{repo}/snippet", "/search-records", "/settings/delivery", "/settings/new-issue", "/users",
 	} {
@@ -41,7 +40,6 @@ func init() {
 	copyRead("/artifacts/{id}/changes", "/artifacts/{id}/changes", "/artifacts/$notes/changes?version_from=1&version_to=2")
 	copyRead("/artifacts/{id}/comments", "/artifacts/{id}/comments", "")
 	copyRead("/artifacts/{id}/references", "/artifacts/{id}/references", "/artifacts/$spec/references?direction=out")
-	copyRead("/block-schema", "/schema/blocks", "/block-schema")
 	copyRead("/ci-reconcile-passes", "/ci-reconcile/passes", "/ci-reconcile-passes")
 	copyRead("/comments/{id}", "/comments/{id}", "/comments/$comment?include=blocks")
 	copyRead("/comments/{id}/followers", "/comments/{id}/followers", "")
@@ -49,7 +47,6 @@ func init() {
 	copyRead("/comments/{id}/corrections", "/comments/{id}/history", "/comments/$correctedComment/corrections")
 	copyRead("/dashboard-builds", "/dashboard/builds", "/dashboard-builds")
 	copyRead("/events", "/events/log", "/events?after=0")
-	copyRead("/going-actions", strings.TrimPrefix(core.GoingCataloguePathForTest, "/api/v1"), "/going-actions")
 	copyRead("/issues/{key}", "/issues/{key}", "/issues/$issue?include=design_gates,reach,legion")
 	copyRead("/issues/{key}/asks", "/issues/{key}/asks", "/issues/$issue/asks?include=thread&limit=10")
 	copyRead("/issues/{key}/events", "/issues/{key}/events", "")
@@ -62,7 +59,6 @@ func init() {
 		checks.Volatile[index].Path = strings.Replace(member.Path, "checks.", "items.", 1)
 	}
 	ReadRowDrives["GET /api/v2/issues/{key}/checks"] = checks
-	copyRead("/issues/{key}/role-holder-set", "/issues/{key}/role-holders", "/issues/$issue/role-holder-set")
 	copyRead("/issues/{key}/step-tasks", "/issues/{key}/steps", "/issues/$issue/step-tasks")
 	copyRead("/known-sessions", "/agents/known", "/known-sessions?id=$session")
 	copyRead("/limit-set", "/limits", "/limit-set")
@@ -74,7 +70,6 @@ func init() {
 	copyRead("/nodes", "/people/{login}/nodes", "/nodes?person=$person")
 	copyRead("/priorities/{id}/acts", "/priorities/{id}/history", "/priorities/$priority/acts")
 	copyRead("/search-coverage", "/search/coverage", "/search-coverage")
-	copyRead("/projects/{key}/near-copy-checks", "/near-copy-checks", "/projects/$project/near-copy-checks")
 	copyRead("/references", "/references", "/references?to=$issueRef&after=0")
 	copyRead("/related-check-stats", "/related-checks", "/related-check-stats")
 	copyRead("/search-results", "/search/results", "/search-results?q=drive")
@@ -118,6 +113,9 @@ func init() {
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
+	read("/issues/{key}/role-holder-set", "/issues/$issue/role-holder-set", `\bleft\s+join\s+issue_role_session_holders\b`)
+	read("/projects/{key}/near-copy-checks", "/projects/$project/near-copy-checks", `\bfrom\s+near_copy_checks\b`)
+	read("/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
 	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
 	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
@@ -143,6 +141,12 @@ func init() {
 		Target:     "/api/v2/repositories/acme/widgets/forward-merge?base=main&from=1111111111111111111111111111111111111111&to=2222222222222222222222222222222222222222",
 		FromMemory: "the drive rig has no conflict worker configured, so the read answers read=false without touching Postgres",
 	}
+	ReadRowDrives["GET /api/v2/block-schema"] = apitest.RowDrive{
+		Target: "/api/v2/block-schema", FromMemory: "the block schema is a constant of the document package",
+	}
+	ReadRowDrives["GET /api/v2/going-actions"] = apitest.RowDrive{
+		Target: "/api/v2/going-actions", FromMemory: "the catalogue is built from the table when it is registered",
+	}
 	ReadRowDrives["GET /api/v2/openapi"] = apitest.RowDrive{
 		Target: "/api/v2/openapi", FromMemory: "the OpenAPI document is rendered from the mounted route table and held in memory",
 	}
@@ -156,7 +160,6 @@ func init() {
 		{"/me/definitions", "/me/definitions", `\bfrom\s+definitions\s+where\s+person\b`},
 		{"/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`},
 		{"/ci-verification", "/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=" + strings.Repeat("a", 40), `\brepo_chain\b`},
-		{"/server-processes", "/server-processes", `\bfrom\s+server_processes\s+where\s+heartbeat_at\b`},
 		{"/issues/{key}/attestations", "/issues/$issue/attestations", `\bt\.from_kind\s+in\s+\('attestation',\s*'pull_request_attestation',\s*'attestation_run'\)`},
 	} {
 		read(both.pattern, both.target, both.sql)
@@ -179,12 +182,10 @@ func init() {
 		}
 		ReadRowDrives[key] = drive
 	}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		ReadRowDrives["GET "+version+"/covered-repositories"] = apitest.RowDrive{
-			Target:     version + "/covered-repositories",
-			FromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
-			Status:     http.StatusForbidden,
-		}
+	ReadRowDrives["GET /api/v2/covered-repositories"] = apitest.RowDrive{
+		Target:     "/api/v2/covered-repositories",
+		FromMemory: "it refuses 403 SERVICE_CALLER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
+		Status:     http.StatusForbidden,
 	}
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		ReadRowDrives["GET "+version+"/projects/{key}/access"] = apitest.RowDrive{

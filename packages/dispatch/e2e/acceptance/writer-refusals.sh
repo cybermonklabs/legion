@@ -2385,10 +2385,10 @@ kept_role_holder_forbidden() {
   make_issue
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "$session")"
   kept_refused "$row" 403 ROLE_HOLDER_FORBIDDEN || return 0
-  kept_holds "$row" "/api/v1/issues/${plain_issue}/role-holders" '.holders == []' || return 0
+  kept_holds "$row" "/api/v2/issues/${plain_issue}/role-holder-set" '.holders == []' || return 0
   send PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body "legion-daemon:${project}")"
   kept_admitted "$row" 200 || return 0
-  get "/api/v1/issues/${plain_issue}/role-holders"
+  get "/api/v2/issues/${plain_issue}/role-holder-set"
   if [[ "$status" != "200" ]] || ! holds_architect; then
     row_fail "$row" "$status" "ASSERT_HOLDERS" "the role holders read $(body)"
     return 0
@@ -2407,7 +2407,7 @@ kept_role_holder_not_proven() {
   mint_daemon_token "$side_project"
   request broker:daemon PUT "/api/v1/issues/${plain_issue}/role-holders" "$(role_holders_body)"
   kept_admitted "$row" 200 || return 0
-  get "/api/v1/issues/${plain_issue}/role-holders"
+  get "/api/v2/issues/${plain_issue}/role-holder-set"
   if [[ "$status" != "200" ]] || ! holds_architect; then
     row_fail "$row" "$status" "ASSERT_HOLDERS" "the role holders read $(body)"
     return 0

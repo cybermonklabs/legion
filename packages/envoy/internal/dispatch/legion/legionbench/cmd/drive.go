@@ -399,7 +399,7 @@ type card struct {
 }
 
 func readBoard(ctx context.Context, o driveOptions, token string) ([]byte, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, o.url+"/api/v1/projects/"+o.project+"/legion/board", nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, o.url+"/api/v2/projects/"+o.project+"/legion/board", nil)
 	if err != nil {
 		return nil, err
 	}

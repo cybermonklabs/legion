@@ -15201,7 +15201,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheStateRouteTakesTheFiveValuesWhereTheyApplyAndRefusesTheRest"]]
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest"]]
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestTheV2ChainReadKeepsTheReadersVisibility"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheV2ChainReadKeepsTheReadersVisibility"]]
-//packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes"]]
+//packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestTheV2LensKindsReadAnswersTheStoresCatalogue"]	300	["//packages/envoy/internal/dispatch/api/tests/graph:graph_test","go",["TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes"]]
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestTheWholeChainReadSendsAFixedNumberOfStatements"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheWholeChainReadSendsAFixedNumberOfStatements"]]
 //packages/envoy/internal/dispatch/api/tests/graph:graph_test	go	["TestVersionChangesRefuseByteEndpointsAfterConversion"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestVersionChangesRefuseByteEndpointsAfterConversion"]]
 //packages/envoy/internal/dispatch/api/tests/inbox:inbox_test	go	["TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply"]]
@@ -16196,7 +16196,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestApprovalRequestSaysWhenTheSpecMarksNoRequirements"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestApprovalRequestSaysWhenTheSpecMarksNoRequirements"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAskEditsCannotGrowADocumentPastWhatOneUploadMayHold"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestAskEventQueriesAvoidSequentialEventsScan"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestAskEventQueriesAvoidSequentialEventsScan"]]
-//packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestBothListsVaryOnTheTreesHeaderAndTheAcceptedEncoding"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestCheckRepositoryApplicabilityRoundTrips"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestCheckRepositoryApplicabilityRoundTrips"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestClosureBoundHitReadsTheBound"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestClosureBoundHitReadsTheBound"]]
@@ -16268,6 +16267,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheQuestionMapRouteReadsEveryUuidSpellingAsTheCanonicalID"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheReadBackOfAMoveIntoAParentNamesNoBlockRemoved"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheRewriteEventsAreQuietAndReachNoSession"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheRewriteEventsAreQuietAndReachNoSession"]]
+//packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheSchemaRoutesServeTheInstalledSchemaAndTheLensCatalogue"]	300	["//packages/envoy/internal/dispatch/api/tests/rest:rest_test","go",["TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheStoreHoldsNodesAndAppendedTuples"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheStoreHoldsNodesAndAppendedTuples"]]
 //packages/envoy/internal/dispatch/api/tests/rest:rest_test	go	["TestTheTestModelHeaderIsRefusedWithoutTheTestHooks"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestTheTestModelHeaderIsRefusedWithoutTheTestHooks"]]
@@ -21524,7 +21524,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestEveryStoreNameStaysOffTheBaseAttributes"]	300	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestEverySupertagHasATypedStruct"]	300	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestNoAttributeNodeStoresItsValuesUnderABaseAttribute"]	300	-
-//packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestStoreTypesInReadsAStoreANewerBuildMigrated"]	300	-
 //packages/envoy/internal/dispatch/pmdoc/schemanodes:schemanodes_test	go	["TestTheInstalledSchemaIsOneAtomicValue"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	go	["TestParseIsLinearInFootnoteReferences"]	300	-
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_tables_noinline_test	go	["TestReadForDisplayMatchesItsFixtures"]	300	-

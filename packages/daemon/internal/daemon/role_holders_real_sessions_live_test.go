@@ -616,7 +616,7 @@ func (r *rhrRun) holders(issue string) (int, []rhrPair, string) {
 }
 
 func (r *rhrRun) fold(ctx context.Context, issue string) (int, []rhrPair, string) {
-	return r.readHolders(ctx, "/api/v1/issues/"+issue+"/role-holders")
+	return r.readHolders(ctx, "/api/v2/issues/"+issue+"/role-holder-set")
 }
 
 func (r *rhrRun) readHolders(ctx context.Context, path string) (int, []rhrPair, string) {
@@ -1359,7 +1359,7 @@ func (r *rhrRun) try() {
 		"%s lists %v after its two claims readied, want the session of each: %s", r.t1, got, body)
 	r.note("curl-equivalent: GET %s/api/v2/issues/%s/role-holder-session-set -> %s", r.dispatch.base, r.t1, body)
 	_, _, folded := r.fold(context.Background(), r.t1)
-	r.note("   its fold: GET %s/api/v1/issues/%s/role-holders -> %s", r.dispatch.base, r.t1, folded)
+	r.note("   its fold: GET %s/api/v2/issues/%s/role-holder-set -> %s", r.dispatch.base, r.t1, folded)
 }
 
 func (r *rhrRun) endByStop() {

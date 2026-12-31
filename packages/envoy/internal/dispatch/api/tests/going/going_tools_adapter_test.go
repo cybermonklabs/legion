@@ -36,10 +36,7 @@ func TestGoingRegistryFollowsLiveToolSpec(t *testing.T) {
 		if !ok || !reflect.DeepEqual(tool.Spec.Arguments, spec.Arguments) || len(tool.Routes) == 0 {
 			t.Fatalf("shared registry lost the live field or its route: %+v", tool)
 		}
-		catalogue, err := api.BuildGoingCatalogueForTest(api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})), core.ApiV2ForTest)
-		if err != nil {
-			t.Fatal(err)
-		}
+		catalogue := goingCatalogue(t)
 		action, ok := catalogue.Lookup(spec.Name)
 		if !ok || !reflect.DeepEqual(action.Request, spec.Arguments) {
 			t.Fatalf("served catalogue lost the planted field: %+v", action)

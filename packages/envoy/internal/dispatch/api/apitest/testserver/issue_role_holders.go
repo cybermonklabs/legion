@@ -31,7 +31,7 @@ func PublishRoleHolders(t *testing.T, handler http.Handler, issueKey string, hol
 
 func ReadRoleHolders(t *testing.T, handler http.Handler, issueKey string) issues.IssueRoleHoldersForTest {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issueKey+"/role-holders", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issueKey+"/role-holder-set", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the role holders of %s: status=%d body=%s", issueKey, response.Code, response.Body.String())
 	}

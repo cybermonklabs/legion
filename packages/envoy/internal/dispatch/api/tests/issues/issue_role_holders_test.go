@@ -600,7 +600,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 	if got := pairs(testserver.ReadRoleHolders(t, handler, issue)); !slices.Equal(got, want) {
 		t.Fatalf("the read answered %#v, want %#v", got, want)
 	}
-	bearer := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/role-holders", nil)
+	bearer := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/role-holder-set", nil)
 	if bearer.Code != http.StatusOK {
 		t.Fatalf("the bearer's read: status=%d body=%s", bearer.Code, bearer.Body.String())
 	}
@@ -608,7 +608,7 @@ func TestTheRoleHoldersOfAnIssueReadInWorkflowOrder(t *testing.T) {
 		t.Fatalf("the bearer's read answered %#v, want %#v", got, want)
 	}
 
-	unknown := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/ACME-999/role-holders", nil, "alice")
+	unknown := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/ACME-999/role-holder-set", nil, "alice")
 	if code, _ := testserver.RefusalOf(t, unknown); unknown.Code != http.StatusNotFound || code != "ISSUE_NOT_FOUND" {
 		t.Fatalf("the read of an unknown issue: status=%d body=%s, want 404 ISSUE_NOT_FOUND", unknown.Code, unknown.Body.String())
 	}

@@ -161,30 +161,6 @@ func openItemsRefused(r *doneByChecksRig, c *stepClaimant) {
 	t.Logf("the same edit on the closed %s: %d %s", r.key, status, body)
 }
 
-func (r *doneByChecksRig) fileChild(c *stepClaimant, title string) string {
-	t := r.t
-	t.Helper()
-	r.awaitHolds(c)
-	code, body := r.agent(http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": r.cfg.Project, "title": title, "parent": r.key, "actor": map[string]string{"kind": "session", "id": c.session},
-	})
-	if code != http.StatusCreated {
-		t.Fatalf("%s's child of %s = %d %s, want 201", c.token, r.key, code, body)
-	}
-	var filed struct {
-		Key    string `json:"key"`
-		Status string `json:"status"`
-	}
-	if err := json.Unmarshal(body, &filed); err != nil || filed.Key == "" {
-		t.Fatalf("decode %s's child of %s %s: %v", c.token, r.key, body, err)
-	}
-	if filed.Status != "backlog" {
-		r.sessionStatus(filed.Key, c, "backlog")
-	}
-	t.Logf("%s filed %s under %s after the boot, in backlog", c.token, filed.Key, r.key)
-	return filed.Key
-}
-
 func (r *doneByChecksRig) documentVersions(issue, slug string) int {
 	r.t.Helper()
 	_, numbers, err := r.documentListing(issue, slug)
@@ -306,53 +282,6 @@ func (r *doneByChecksRig) awaitCloseMessage(issue string) {
 		t.Fatalf("the notice of the person's close of %s: %v", issue, why)
 	}
 	t.Logf("Dispatch holds the notice of the person's close of %s, and the outbox holds no notice row of it", issue)
-}
-
-func (r *doneByChecksRig) awaitNoRoleHolders(issue string) {
-	t := r.t
-	t.Helper()
-	began := time.Now()
-	var why error
-	if !testwait.Holds(stepRecordsWait, 200*time.Millisecond, func() bool {
-		var holders []record.RoleHolder
-		if err := store.TransactWith(context.Background(), r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			holders, err = r.records.RoleHolders(ctx, tx, issue)
-			return err
-		}); err != nil {
-			why = err
-			return false
-		}
-		if len(holders) != 0 {
-			why = fmt.Errorf("the daemon's record names the role holders %+v of %s", holders, issue)
-			return false
-		}
-		var queued int
-		if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = $2`,
-			issue, string(record.OutboxKindRoleHoldersPublish)).Scan(&queued); err != nil {
-			why = err
-			return false
-		}
-		if queued != 0 {
-			why = fmt.Errorf("the outbox still holds %d role-holders rows of %s", queued, issue)
-			return false
-		}
-		var held struct {
-			Holders []dispatch.RoleHolder `json:"holders"`
-		}
-		if err := r.personRead("/api/v1/issues/"+issue+"/role-holders", &held); err != nil {
-			why = err
-			return false
-		}
-		if len(held.Holders) != 0 {
-			why = fmt.Errorf("Dispatch names the role holders %+v of %s", held.Holders, issue)
-			return false
-		}
-		return true
-	}) {
-		t.Fatalf("the role holders of %s after a person's done: %v", issue, why)
-	}
-	t.Logf("Dispatch names no role holder of %s, and the daemon publishes none, %s after the wait began", issue, time.Since(began).Round(time.Millisecond))
 }
 
 func (r *doneByChecksRig) forgetMerge(issue string) map[record.DesignStep]record.DesignGate {

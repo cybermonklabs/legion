@@ -578,10 +578,7 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			path := "/api/v1/near-copy-checks?project=" + apitest.BrokerTestProject
-			if version == "v2" {
-				path = "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
-			}
+			path := "/api/v2/projects/" + apitest.BrokerTestProject + "/near-copy-checks"
 			read := func(path string, authorized bool) *httptest.ResponseRecorder {
 				t.Helper()
 				var response *httptest.ResponseRecorder
@@ -595,12 +592,7 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 			}
 			for _, authorized := range []bool{true, false} {
 				response := read(path, authorized)
-				var rows []model.NearCopyCheck
-				if version == "v1" {
-					rows = apitest.DecodeBody[model.NearCopyChecksPage](t, response).Checks
-				} else {
-					rows = apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
-				}
+				rows := apitest.DecodeBody[core.PageForTest[model.NearCopyCheck]](t, response).Items
 				for _, want := range []struct {
 					issue, parent string
 					visible       bool

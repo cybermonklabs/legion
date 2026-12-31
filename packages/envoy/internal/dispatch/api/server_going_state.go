@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 func registerGoingRunEvents(s *server, deps core.Deps) {
@@ -15,20 +16,14 @@ func registerGoingRunEvents(s *server, deps core.Deps) {
 }
 
 func registerGoingState(s *server, routes []core.ApiRoute) {
-	for _, version := range []core.ApiVersion{core.ApiV1, core.ApiV2} {
-		going, err := buildGoingCatalogue(routes, version)
-		if err != nil {
-			// A catalogue entry naming a row this table does not hold at its version or does not
-			// class as a write, a placeholder no argument of the tool fills, or a relation named in
-			// neither edge family, is refused rather than mounted (going_catalogue.go).
-			panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
-		}
-		if version == core.ApiV2 {
-			s.GoingV2 = going
-		} else {
-			s.Going = going
-		}
+	going, err := apigoing.BuildGoingCatalogueWith(routes, goingtools.WritesV2())
+	if err != nil {
+		// A catalogue entry naming a row this table does not hold at /api/v2 or does not class as a
+		// write, a placeholder no argument of the tool fills, or a relation named in neither edge
+		// family, is refused rather than mounted (going_catalogue.go).
+		panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
 	}
+	s.GoingV2 = going
 }
 
 func registerGoingAgentReads(s *server) *http.ServeMux {

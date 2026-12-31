@@ -63,7 +63,7 @@ func TestRoleHoldersAcrossBuilds(t *testing.T) {
 				Session string `json:"session"`
 			} `json:"holders"`
 		}
-		if err := json.Unmarshal(build.call(t, http.MethodGet, "/api/v1/issues/"+root+"/role-holders", "", http.StatusOK), &read); err != nil ||
+		if err := json.Unmarshal(build.call(t, http.MethodGet, "/api/v2/issues/"+root+"/role-holder-set", "", http.StatusOK), &read); err != nil ||
 			len(read.Holders) != 1 || read.Holders[0].Role != "architect" || read.Holders[0].Session != session {
 			t.Fatalf("%s reads %s's role holders as %+v (%v), want architect %s", name, root, read.Holders, err, session)
 		}

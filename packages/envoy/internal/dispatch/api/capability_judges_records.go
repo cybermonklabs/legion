@@ -332,7 +332,7 @@ func (s *server) judgeLensInvocation(ctx context.Context, q core.Queryer, caller
 	if _, err := core.IssueWriterOf(ctx, q, caller, input.Actor); err != nil {
 		return nil, err
 	}
-	if err := apiissues.LensInvocationRefusal(input.Kind, input.On, input.Findings, core.ApiV2); err != nil {
+	if err := apiissues.LensInvocationRefusal(input.Kind, input.On, input.Findings); err != nil {
 		return nil, err
 	}
 	if _, err := graphstore.VisibilityFor(input.Visibility, caller.Actor); err != nil {
