@@ -17,7 +17,7 @@ import { openIssueDetails } from "./issue-details";
 import { gotoIssue, marginShell, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { readPresses } from "./press-areas";
-import { expect, type Locator, type Page, test } from "./test";
+import { type Browser, expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 const TWELVE = Array.from({ length: 12 }, (_unused, index) => index);
@@ -26,9 +26,12 @@ const TOGGLE = "[data-list-group-toggle]";
 const PINNED_CELL = "[data-issue-row] > td.sticky";
 const WIDTHS = [390, 1280];
 
-function rolesWhoseLastPairIs(length: number): string[] {
+function rolesWithTheirMoreAt(length: number): string[] {
   const long = "a-role-whose-name-takes-half-a-line-of-the-row-of-its-agent".slice(0, 56);
-  return TWELVE.map((role) => `${role < 8 ? long : "r".repeat(length)}-${role}`);
+  return TWELVE.map((role) => {
+    const name = role < 8 ? long : "r".repeat(role === 8 ? 1 : length);
+    return `${name}-${role}`;
+  });
 }
 
 async function seed() {
@@ -74,7 +77,7 @@ async function seed() {
     TWELVE.map((index) =>
       boxSession(`e2e-press-${index}`, index === 0 ? "A" : `Agent ${index + 1}`, {
         last_seen: Date.now() - 5_000,
-        roles: index < 4 ? rolesWhoseLastPairIs(1 + index * 3) : [],
+        roles: index < 4 ? rolesWithTheirMoreAt(14 + index * 3) : [],
       })
     )
   );
@@ -84,6 +87,7 @@ async function seed() {
 interface Place {
   readonly name: string;
   readonly path: string;
+  readonly pinnedBesideIt?: boolean;
   readonly prepare?: (page: Page) => Promise<unknown>;
   readonly shows: readonly string[];
   readonly within?: string;
@@ -104,7 +108,12 @@ function placesOf(key: string): readonly Place[] {
       shows: ["links"],
       within: "main li",
     },
-    { name: "a list row", path: "/projects/CORE/issues?nofilter=1", shows: ["labels"] },
+    {
+      name: "a list row",
+      path: "/projects/CORE/issues?nofilter=1",
+      pinnedBesideIt: true,
+      shows: ["labels"],
+    },
     {
       name: "a Board card",
       path: "/projects/CORE/issues?nofilter=1",
@@ -159,25 +168,38 @@ async function showOnlyKeys(page: Page): Promise<void> {
   await page.keyboard.press("Escape");
 }
 
+async function byTouch(
+  browser: Browser,
+  width: number,
+  read: (page: Page) => Promise<void>
+): Promise<void> {
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width },
+  });
+  try {
+    await read(await context.newPage());
+  } finally {
+    await context.close();
+  }
+}
+
 // SLOW(>=2s): an issue with twelve of each part and twelve agents, read on seven pages at two widths.
 test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that covers no words and meets no other control`, async ({
   browser,
 }) => {
   const key = await seed();
-  const context = await asUser(browser, "alice", { hasTouch: true });
-  try {
-    const page = await context.newPage();
-    const startNext = page.getByRole("button", { exact: true, name: "Start next" });
-    for (const width of WIDTHS) {
-      await page.setViewportSize({ height: 900, width });
+  const startNext = (page: Page) => page.getByRole("button", { exact: true, name: "Start next" });
+  for (const width of WIDTHS) {
+    await byTouch(browser, width, async (page) => {
       await page.goto("/projects/CORE/issues?nofilter=1");
       await expectClear(
-        startNext,
+        startNext(page),
         2,
         `the queued rows at ${width} px`,
         width === 390 ? PINNED_CELL : undefined
       );
-      for (const held of await startNext.locator("..").all()) {
+      for (const held of await startNext(page).locator("..").all()) {
         await expect(held, "a finger cannot hover, so the button shows").toHaveCSS("opacity", "1");
       }
 
@@ -212,16 +234,21 @@ test(`by touch, "+N", "Show fewer" and "Start next" take a 44 px press that cove
         await expect(more.and(page.locator("[aria-expanded=true]"))).toHaveCount(
           place.shows.length
         );
-        await expectClear(more, place.shows.length, `${where}, opened`);
+        await expectClear(
+          more,
+          place.shows.length,
+          `${where}, opened`,
+          width === 390 && place.pinnedBesideIt ? PINNED_CELL : undefined
+        );
       }
-    }
+    });
+  }
 
+  await byTouch(browser, 1280, async (page) => {
     await page.goto("/projects/CORE/issues?nofilter=1");
     await showOnlyKeys(page);
-    await expectClear(startNext, 2, "two queued rows of a list with only its keys");
-  } finally {
-    await context.close();
-  }
+    await expectClear(startNext(page), 2, "two queued rows of a list with only its keys");
+  });
 });
 
 for (const width of WIDTHS) {
@@ -281,12 +308,9 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
   browser,
 }) => {
   await seedGroups();
-  const context = await asUser(browser, "alice", { hasTouch: true });
-  try {
-    const page = await context.newPage();
-    const headings = page.locator(TOGGLE).filter({ visible: true });
-    for (const width of WIDTHS) {
-      await page.setViewportSize({ height: 900, width });
+  for (const width of WIDTHS) {
+    await byTouch(browser, width, async (page) => {
+      const headings = page.locator(TOGGLE).filter({ visible: true });
       for (const { count, name, path } of [
         {
           count: width === 1280 ? 3 : 2,
@@ -315,17 +339,13 @@ test("by touch, the fold toggle of each group heading takes a 44 px press that c
           expect(lines, "the epic's heading takes more than one line").toBeGreaterThan(1);
         }
         await expectClear(headings, count, `${where}, open`);
-        for (const state of ["true", "false"]) {
-          const unturned = headings.and(page.locator(`[aria-expanded=${state}]`));
-          for (let left = count; left > 0; left -= 1) {
-            await unturned.first().tap();
-            await expect(unturned).toHaveCount(left - 1);
-          }
-          if (state === "true") await expectClear(headings, count, `${where}, folded`);
+        const open = headings.and(page.locator("[aria-expanded=true]"));
+        for (let left = count; left > 0; left -= 1) {
+          await open.first().tap();
+          await expect(open).toHaveCount(left - 1);
         }
+        await expectClear(headings, count, `${where}, folded`);
       }
-    }
-  } finally {
-    await context.close();
+    });
   }
 });

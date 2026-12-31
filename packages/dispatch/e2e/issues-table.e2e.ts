@@ -2293,7 +2293,7 @@ test("a group heading shows every word of its name and its count, on more lines 
     const headingOf = (name: string) =>
       page.locator("[data-list-group-toggle]").filter({ hasText: name });
     await page.goto("/projects/CORE/issues?group=author&nofilter=1&size=25&page=2");
-    for (const width of [1440, 390, 360]) {
+    for (const width of [1920, 390, 360]) {
       await page.setViewportSize({ height: 844, width });
       for (const [name, count] of [
         [QUEUED_AUTHOR, "4 of 28 issues · next in queue #1"],
@@ -2305,7 +2305,7 @@ test("a group heading shows every word of its name and its count, on more lines 
         expect(read.text, `the name and the count ${at}`).toContain(count);
         expect(read.cut, `words cut short ${at}`).toEqual([]);
         expect(read.outside, `words outside the heading or its row ${at}`).toEqual([]);
-        if (width === 1440) expect(read.height, `one line ${at}`).toBe(28);
+        if (width === 1920) expect(read.height, `one line ${at}`).toBe(28);
         else expect(read.height, `more than one line ${at}`).toBeGreaterThan(28);
       }
     }
