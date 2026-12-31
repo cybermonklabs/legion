@@ -308,7 +308,19 @@ test("an address naming a heading below the question, the question itself or a c
   expect(ask.block_id).toBe(QUESTION_BLOCK);
 });
 
-test("every block that draws the card waits, an answered one too, and an older version or a comparison waits for nothing", async ({
+test("an answered question waits for its card like an open one", async ({ page }) => {
+  const { issueKey } = await seed();
+  const ask = await indexedBlockAsk(issueKey, QUESTION_BLOCK);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["North"] });
+  const code = await cardCode(page);
+  await page.goto(`/issues/${issueKey}/spec`);
+  await expect(paragraph(page, ABOVE)).toBeVisible();
+  await expect(paragraph(page, BELOW)).toBeHidden();
+  code.release();
+  await expect(paragraph(page, BELOW)).toBeVisible();
+});
+
+test("an older version and a comparison draw no card, so they draw whole while the card's script loads", async ({
   page,
 }) => {
   const { artifactId, issueKey } = await seed();
@@ -316,10 +328,6 @@ test("every block that draws the card waits, an answered one too, and an older v
   await createNamedVersion(artifactId, "Before the answer");
   await answerAsk(ask.id, { expected_edited_at: null, selected: ["North"] });
   const code = await cardCode(page);
-  await page.goto(`/issues/${issueKey}/spec`);
-  await expect(paragraph(page, ABOVE)).toBeVisible();
-  await expect(paragraph(page, BELOW)).toBeHidden();
-
   await page.goto(`/issues/${issueKey}/artifacts/spec?v=1`);
   await expect(page.getByTestId("version-view").getByText(BELOW)).toBeVisible();
   await page.getByRole("button", { name: "Diff vs current" }).click();
