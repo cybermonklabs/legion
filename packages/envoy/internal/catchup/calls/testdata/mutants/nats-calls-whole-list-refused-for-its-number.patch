@@ -1,0 +1,15 @@
+# nats-calls-whole-list-refused-for-its-number: a whole list is refused because the entry over it has a higher number.
+# package: ./internal/catchup/calls/
+# must fail: TestAWholeListUndoesNoEnd
+--- a/packages/envoy/internal/catchup/calls/list.go
++++ b/packages/envoy/internal/catchup/calls/list.go
+@@ -141,6 +141,9 @@
+ 	}
+ 	change := c.change
+ 	change.Base, change.BaseWrite = at.Base, at.BaseWrite
++	if change.Base != nil && at.Newest != nil && change.Base.LogSeq < at.Newest.Number {
++		change.Whole = false
++	}
+ 	var verdicts []mailrules.TopicVerdict
+ 	if named := slices.Concat(change.Add, came.old); len(named) != 0 {
+ 		private := c.settings.Private.List(ctx, c.conn, c.store)

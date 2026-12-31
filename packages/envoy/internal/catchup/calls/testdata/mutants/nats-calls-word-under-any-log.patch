@@ -1,0 +1,15 @@
+# nats-calls-word-under-any-log: a word from a log that is gone says that the place is right.
+# package: ./internal/catchup/calls/
+# must fail: TestTheWordOfAMoveComesBack
+--- a/packages/envoy/internal/catchup/calls/move.go
++++ b/packages/envoy/internal/catchup/calls/move.go
+@@ -103,6 +103,9 @@
+ 		LastMove: valueOf(at.NewestList.CameBy), RecordMove: at.Record.PlaceSetFor, FirstListOpen: at.Record.FirstListOpen,
+ 		Saved: readSavedWord(word),
+ 	}
++	if facts.Saved != nil {
++		facts.Saved.LogID = facts.LogID
++	}
+ 	if from := at.NewestList.From; from != nil {
+ 		facts.LastFrom = &mailrules.LogPosition{LogID: from.LogID, LogSeq: from.LogSeq}
+ 	}
