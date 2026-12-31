@@ -55,21 +55,22 @@ func TestEveryGETRowNamesItsAsOfKind(t *testing.T) {
 		}
 	})
 
-	t.Run("register refuses a restricted kind on another row, and an AtACut on a row of the wrong kind", func(t *testing.T) {
+	t.Run("register refuses a restricted kind on another row, an AtACut on a row of the wrong kind, and an answers row that states no absent fields", func(t *testing.T) {
 		for _, row := range []struct {
 			name   string
 			row    string
-			change func(*core.ReadEntryForTest)
+			change func(*core.RouteDeclForTest)
 			want   string
 		}{
-			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
-			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
-			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "" }, want: "AtACut"},
-			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
-			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(entry *core.ReadEntryForTest) { entry.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "asOfCaller on a row but whoami", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfCallerForTest }, want: "asOfCaller"},
+			{name: "asOfMemberReads on a row but reference-reads", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AsOf = core.AsOfMemberReadsForTest }, want: "asOfMemberReads"},
+			{name: "an answers row with no AtACut", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "" }, want: "AtACut"},
+			{name: "an answers row with no AbsentFields", row: "GET /api/v1/issues/{key}", change: func(route *core.RouteDeclForTest) { route.AbsentFields = nil }, want: "AbsentFields"},
+			{name: "a no-history row with an AtACut", row: "GET /api/v1/limits", change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
+			{name: "the caller row with an AtACut", row: access.AsOfCallerRowForTest, change: func(route *core.RouteDeclForTest) { route.Read.AtACut = "At a cut the route answers the present." }, want: "AtACut"},
 		} {
 			t.Run(row.name, func(t *testing.T) {
-				refusal := plantedRefusal(t, routeChange{row.row, func(route *core.RouteDeclForTest) { row.change(&route.Read) }})
+				refusal := plantedRefusal(t, routeChange{row.row, row.change})
 				if !strings.Contains(refusal, "read class") || !strings.Contains(refusal, row.row+": ") || !strings.Contains(refusal, row.want) {
 					t.Errorf("with %s (%s), api.Register refused %q, want a refusal of the read class naming the row and %s", row.name, row.row, refusal, row.want)
 				}
@@ -315,4 +316,78 @@ func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 			return query, true
 		})
 	})
+}
+
+// A member that a row's answer can leave out at a cut is one a client cannot count on, so the
+// /api/v2 document requires only those whose field names the client that needs it (StillRequired).
+func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
+	t.Parallel()
+	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
+	document := tree.(map[string]any)
+	resolve := func(schema map[string]any) []map[string]any {
+		found := []map[string]any{}
+		pending := []map[string]any{schema}
+		for len(pending) > 0 {
+			next := pending[0]
+			pending = pending[1:]
+			if reference, named := next["$ref"].(string); named {
+				pending = append(pending, apitest.OpenAPIAt(document, "components", "schemas", strings.TrimPrefix(reference, api.SchemaPrefix)))
+				continue
+			}
+			found = append(found, next)
+			for _, keyword := range []string{"anyOf", "oneOf", "allOf"} {
+				arms, _ := next[keyword].([]any)
+				for _, arm := range arms {
+					pending = append(pending, arm.(map[string]any))
+				}
+			}
+		}
+		return found
+	}
+	rows, members := 0, 0
+	for _, route := range apptest.Table(false) {
+		name := route.Method + " " + route.Pattern
+		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
+			continue
+		}
+		rows++
+		answer := apitest.OpenAPIAt(document, "paths", route.Pattern, "get", "responses", "200", "content", "application/json", "schema")
+		for _, field := range route.AbsentFields {
+			holders, anyValue := resolve(answer), false
+			segments := strings.Split(strings.TrimPrefix(field.Pointer, "/"), "/")
+			for _, segment := range segments[:len(segments)-1] {
+				var below []map[string]any
+				for _, holder := range holders {
+					next, held := holder["items"].(map[string]any)
+					if segment != "*" {
+						properties, _ := holder["properties"].(map[string]any)
+						next, held = properties[segment].(map[string]any)
+					}
+					if held {
+						below = append(below, resolve(next)...)
+					}
+				}
+				holders = below
+				anyValue = anyValue || slices.ContainsFunc(holders, func(holder map[string]any) bool { return len(holder) == 0 })
+			}
+			member, declared := segments[len(segments)-1], false
+			for _, holder := range holders {
+				if properties, _ := holder["properties"].(map[string]any); properties[member] == nil {
+					continue
+				}
+				declared = true
+				if required := slices.Contains(openAPIRequiredOf(t, name, holder), member); required != (field.StillRequired != "") {
+					t.Errorf("%s can leave %s out at a cut and says that it is still required because %q; the /api/v2 document requires %s: %t",
+						name, field.Pointer, field.StillRequired, member, required)
+				}
+			}
+			if !declared && !anyValue {
+				t.Errorf("%s leaves %s out at a cut, and the /api/v2 document declares no such member of its answer", name, field.Pointer)
+			}
+			members++
+		}
+	}
+	if rows == 0 || members == 0 {
+		t.Fatalf("read %d members of %d /api/v2 rows that answer a past time, so this test proves nothing", members, rows)
+	}
 }

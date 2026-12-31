@@ -79,8 +79,6 @@ func OpenAPIEmitterReflectorForTest(v *openAPIEmitter) *openapi31.Reflector { re
 
 var OpenAPIEmitterSchemaForTest = (*openAPIEmitter).schema
 
-var OpenAPIRequiresAtACutForTest = openAPIRequiresAtACut
-
 var OpenAPIRoutesForTest = openAPIRoutes
 
 var OpenAPITimestampForTest = openAPITimestamp
@@ -202,3 +200,8 @@ var V2DecoderDecodeBodyForTest = (*v2Decoder).decodeBody
 var WithinHandlerScopeForTest = withinHandlerScope
 
 var ServerFenceDaemonWritesForTest = (*server).fenceDaemonWrites
+
+var (
+	UnstatedKeptAnswersForTest   = unstatedKeptAnswers
+	RecoveredNamingWritesForTest = recoveredNamingWrites
+)

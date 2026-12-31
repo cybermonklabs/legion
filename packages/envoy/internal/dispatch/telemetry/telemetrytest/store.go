@@ -409,6 +409,38 @@ func (s *Store) QueryOn(t testing.TB, name string, login telemetry.Login, statem
 	return strings.TrimSuffix(answer, "\n")
 }
 
+// FlushLogs writes the logs of the server that Client reads. ClickHouse answers a statement before it
+// logs the statement's end, so FlushLogs first waits for each statement that runs there to leave.
+func (s *Store) FlushLogs(t testing.TB) {
+	t.Helper()
+	flushLogs(t, s.Client(Admin))
+}
+
+// FlushLogsOn is FlushLogs for the server of that name.
+func (s *Store) FlushLogsOn(t testing.TB, name string) {
+	t.Helper()
+	flushLogs(t, s.ServerClient(t, name, Admin))
+}
+
+func flushLogs(t testing.TB, admin *telemetry.Client) {
+	t.Helper()
+	read := func(statement string) string {
+		answer, err := admin.Query(t.Context(), statement+" FORMAT TabSeparated")
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		return strings.TrimSpace(answer)
+	}
+	running := read("SELECT arrayStringConcat(groupArray(query_id), ' ') FROM system.processes WHERE query_id != queryID()")
+	testwait.Until(t, "the statements that ran before the flush to end", func() (string, bool) {
+		left := read("SELECT arrayStringConcat(groupArray(query_id), ' ') FROM system.processes WHERE has(splitByChar(' ', " + quote(running) + "), query_id)")
+		return left, left == ""
+	})
+	if err := admin.Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("flush the logs: %v", err)
+	}
+}
+
 func (s *Store) StopServer(t testing.TB, name string) { s.takeDown(t, name, "stop", "SIGTERM") }
 
 func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kill", "SIGKILL") }

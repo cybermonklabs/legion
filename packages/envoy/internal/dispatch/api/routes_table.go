@@ -113,6 +113,9 @@ func readClassRefusals(routes []core.ApiRoute) []string {
 		case entry.AsOf != core.AsOfAnswersForAPI && entry.AtACut != "":
 			refused = append(refused, name+": its read class has an AtACut, and the route is not of kind asOfAnswers")
 		}
+		if entry.AsOf == core.AsOfAnswersForAPI && route.AbsentFields == nil {
+			refused = append(refused, name+": a route of kind asOfAnswers stating no AbsentFields; one whose answer at a cut leaves out no member states an empty list")
+		}
 	}
 	sort.Strings(refused)
 	return refused

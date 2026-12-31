@@ -1269,8 +1269,8 @@ func (l *scanLoop) start(t *testing.T, ctx context.Context, deps Deps) (stop fun
 	t.Helper()
 	ctx, cancel := context.WithCancel(ctx)
 	l.ended = ctx.Done()
-	deps.Clock, deps.scanWaiting, deps.enqueued = l.fake, l.waiting, l.enqueued
-	return runQueueUntil(t, ctx, cancel, deps)
+	deps.Clock, deps.enqueued = l.fake, l.enqueued
+	return runQueueUntil(t, ctx, cancel, withBeforeScanWait(t, deps, l.waiting))
 }
 
 func (l *scanLoop) waiting(at time.Time, armed bool) {
@@ -1378,11 +1378,10 @@ func TestRunReturnsWithinItsBoundOnceItsContextEnds(t *testing.T) {
 	booted := fake.Now()
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	stop := loop.start(t, context.Background(), Deps{
-		Store:          database,
-		Embedder:       newSyncEmbedder(configuredIdentity),
-		coverageParked: closeOnceSettled(parked),
-	})
+	stop := loop.start(t, context.Background(), withBeforeCoverageWait(t, Deps{
+		Store:    database,
+		Embedder: newSyncEmbedder(configuredIdentity),
+	}, closeOnceSettled(parked)))
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
 	loop.rest(t, "Run's scan loop to rest once its boot drain is done")
 	if got := pendingCount(t, database); got != 0 {
@@ -1434,11 +1433,10 @@ func TestRunReturnsWhenItsContextEndsDuringAStatement(t *testing.T) {
 	fake := newQueueClock(t, database)
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	stop := loop.start(t, ctx, Deps{
-		Store:          database,
-		Embedder:       newSyncEmbedder(configuredIdentity),
-		coverageParked: closeOnceSettled(parked),
-	})
+	stop := loop.start(t, ctx, withBeforeCoverageWait(t, Deps{
+		Store:    database,
+		Embedder: newSyncEmbedder(configuredIdentity),
+	}, closeOnceSettled(parked)))
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
 	loop.rest(t, "Run's scan loop to rest once its boot drain is done")
 
@@ -1520,27 +1518,26 @@ func TestRunMakesNoStatementOnceItsBootDrainAndPassAreDone(t *testing.T) {
 	idles := make(chan chan struct{})
 	answered := make(chan struct{})
 	answer := sync.OnceFunc(func() { close(answered) })
-	loop.start(t, context.Background(), Deps{
+	deps := withBeforeCoverageWait(t, Deps{
 		Store:    counted,
 		Embedder: newSyncEmbedder(configuredIdentity),
 		Leases:   storetest.RawLeases(t, database.Pool),
-		coverageParked: func(awaitingAnswer bool) {
-			parkReports.Add(1)
-			settle(awaitingAnswer)
-		},
-		idle: func() {
-			idleReports.Add(1)
-			if !asking.Load() {
-				return
-			}
-			release := make(chan struct{})
-			select {
-			case idles <- release:
-				<-release
-			case <-answered:
-			}
-		},
+	}, func(awaitingAnswer bool) {
+		parkReports.Add(1)
+		settle(awaitingAnswer)
 	})
+	loop.start(t, context.Background(), withBeforeScanRest(t, deps, func() {
+		idleReports.Add(1)
+		if !asking.Load() {
+			return
+		}
+		release := make(chan struct{})
+		select {
+		case idles <- release:
+			<-release
+		case <-answered:
+		}
+	}))
 	t.Cleanup(answer)
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
 	asking.Store(true)
@@ -1600,12 +1597,11 @@ func TestAWriteIsEmbeddedOnItsNotification(t *testing.T) {
 	fake := newQueueClock(t, database)
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
-	loop.start(t, context.Background(), Deps{
-		Store:          database,
-		Embedder:       newSyncEmbedder(configuredIdentity),
-		Wake:           wake,
-		coverageParked: closeOnceSettled(parked),
-	})
+	loop.start(t, context.Background(), withBeforeCoverageWait(t, Deps{
+		Store:    database,
+		Embedder: newSyncEmbedder(configuredIdentity),
+		Wake:     wake,
+	}, closeOnceSettled(parked)))
 	testwait.Receive(t, "Run's coverage loop to report itself parked", parked)
 	loop.rest(t, "Run's scan loop to rest once its boot drain is done")
 	if got := pendingCount(t, database); got != 0 {

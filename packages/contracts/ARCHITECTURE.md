@@ -30,6 +30,7 @@ The side that defines a shape holds its source; the other side is generated from
 
 - Written twice by hand, in TypeScript and in Go: the codecs of native delivery, each in a `src/envoy-native-*.ts` file or `src/publisher-source.ts` and in a Go file of `packages/envoy/listenerwire/native` beside it, which the committed vectors of `fixtures/envoy-native/` hold to the same bytes.
   The Go copies are `subjects.go` and `agentinput.go` of `envoy-native-subjects.ts`; `context.go` of `envoy-native-context.ts`; `tokenanswer.go` of `envoy-native-token.ts`; `position.go`, `presence.go`, `transfer.go` and `sizes.go` of `envoy-native-records.ts`; `records.go` of `envoy-native-record-reader.ts`; `json.go` of `envoy-native-text.ts`; `digest.go` of `envoy-native-digest.ts`, and `gap.go` of it and of `envoy-native-context-records.ts`; `header.go`, `frame.go` and `budget.go` of `envoy-native-frames.ts`; `catchup.go` of `envoy-native-catchup.ts`; `context_records.go` of `envoy-native-context-records.ts`; `dead_letter.go` of `envoy-native-dead-letter.ts`; `lane_message_id.go` of `envoy-native-lane-message-id.ts`; `publishersource.go` of `publisher-source.ts`; `role_calls.go` of `envoy-native-role-calls.ts`; `role_chain.go` of `envoy-native-role-chain.ts`; `role_push.go` of `envoy-native-role-push.ts`; `session_mail.go` of `envoy-native-session-mail.ts` and `envoy-native-session-call.ts`; `session_list.go` of `envoy-native-session-list.ts`; `role_service.go` of `envoy-native-role-service.ts`, beside the role service's hand-over to a listener, which only Go speaks; `marks.go` of `envoy-native-marks.ts`; and `leaseread.go` of `envoy-native-roles.ts`.
+  One Go copy stands in `packages/envoy/rolecaller`: `rolecaller.go` of `envoy-native-role-question.ts`, for the rule which callers may ask who holds a role as a service.
 
 - Written twice by hand in the same way: a session's heartbeat to the read service, its answer, and that service's record of itself, in `src/envoy-native-heartbeat.ts` and in `heartbeat.go`.
 
@@ -40,6 +41,9 @@ The side that defines a shape holds its source; the other side is generated from
 - The listener's `frameDeliveryMode` and the native TypeScript reader read `fixtures/envoy-native/delivery-mode.json`.
   A non-JSON payload or one with no exact `delivery` field requests no mode.
   A present delivery request must have an unambiguous, known string `mode`; additive fields are allowed.
+
+- The listener's `sourceSessionNamesPublisher` in `cmd/listener/source_rule.go` and TypeScript's `PUBLISHER_NAME` in `envoy-client/src/delivery.ts` read `fixtures/envoy-native/source-session.json`.
+  They trim and fold a sender's session name the same way before deciding whether it names a publisher.
 
 - Dispatch's HTTP API is written in Go, in the server's route table.
   `go run ./cmd/dispatch openapi` in `packages/envoy` reflects it into the two public trees, `schemas/dispatch-openapi/` and `schemas/dispatch-openapi-v2/`, and `go run -tags testhooks ./cmd/dispatch openapi` into those and the test hooks' `schemas/dispatch-openapi-test-hooks/`; `scripts/gen-api.ts` renders the TypeScript from them on install and before each typecheck.
@@ -61,6 +65,9 @@ The side that defines a shape holds its source; the other side is generated from
   A positive declaration sequence takes precedence.
   At sequence zero, the consumption receipt can carry the exact observed wait from the current generation.
   The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
+
+- An issue's statuses and an ask's urgencies are written twice by hand: `ISSUE_STATUSES` and `ASK_URGENCIES` in `src/dispatch-tools-constants.ts`, and `model.IssueStatuses` and `pmdoc.AskUrgencyChoices` in the Dispatch server.
+  `scripts/gen-go-value-lists.ts` names the pairs, so the generated Go tools take Go's list in place of a third copy, and `src/dispatch-tools.test.ts` holds each pair to the same values in the same order.
 
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
@@ -109,7 +116,10 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
+  A `*` in a row stands for one project key: `dispatch` alone may stand on `private.*.notifications.dispatch.record.`, as its grant lets it, and no source on another subject under `private.`.
+  Dispatch and the Legion daemon may use `notifications.envoy.github_rate.`, which a session can follow even though it is absent from the listener's default filters.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 
 ## Import rules
@@ -128,7 +138,11 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - In either Oh My Pi plugin bundle, define a module-level schema as `/* @__PURE__ */ lazySchema("Name", () => …)` using `src/lazy-schema.ts`, unless a role's start builds the schema.
   The declaration keeps schema construction off the startup path.
-  Startup checks live in `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts` and `packages/pi-legion/extensions/legion.test.ts`.
+  zod reads every option of a discriminated union at its first parse, so one that a start parses goes by its discriminator instead, to one lazy schema for each value, as `recordSchemas` in `packages/envoy-client/src/host/records.ts` does.
+  `extensions/schemas-at-import.test.ts` of each plugin lists the definitions that may build a schema as the plugin's entry loads, and refuses any other.
+  Both plugins bundle a copy of the shared source, so a definition that one plugin's start uses is on the other's list too, wherever the other's entry loads it.
+  `packages/pi-envoy/extensions/lazy-schemas-at-start.test.ts` and `packages/pi-legion/extensions/legion.test.ts` drive a start, and refuse a lazy schema that each start uses.
+  A resumed session also uses the lazy schemas of what its transcript holds, so pi-envoy's test of one names those that it may use.
 
 - Library modules are free of effects at load so the bundler can drop modules whose exports it does not read.
   The exceptions in `package.json`'s `sideEffects` list are the test preload `src/held-secrets-test-preload.ts`, which registers cleanup, and `src/export-surface.ts`, which runs the export check as a script.

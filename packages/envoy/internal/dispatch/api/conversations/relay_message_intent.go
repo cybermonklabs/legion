@@ -228,7 +228,8 @@ func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state re
 				}
 				if now.Before(state.deadline(m.Intent, m.createdAt(), now)) {
 					outcome, answer.cutoff = (&Server{Server: m.S}).QueueForUnknownSession(
-						ctx, m.Message, m.pending, m.Intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
+						ctx, m.Message, m.pending, m.Intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure,
+						state.deadline(m.Intent, m.createdAt(), now))
 					answer.secondarySend = true
 				}
 			}
@@ -441,7 +442,7 @@ func (s *Server) unpinStoppedMessageIntent(
 	}()
 	if err != nil {
 		slog.Error("dispatch: take back the session a message's relay pinned before its turn stopped it",
-			"intent", intent.ID, "message", intent.PostID, "attempt", pending.attempt, "error", err)
+			"intent", intent.ID, "message_id", intent.PostID, "attempt", pending.attempt, "error", err)
 		return fmt.Errorf("take back the session a message's relay pinned before its turn stopped it: %w", err)
 	}
 	return nil

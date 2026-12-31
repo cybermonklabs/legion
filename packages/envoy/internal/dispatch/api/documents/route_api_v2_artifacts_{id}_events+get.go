@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
 		IDs:          &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 		AbsentFields: asof.EventLogFields("/items/*"),
-		Refusals:     core.ListRefusals(core.ProjectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal, core.AsOfUnreadableRefusal)...),
+		Refusals:     core.ListRefusals(core.ProjectDocumentRefusals(core.PositionRefusal, core.EventIDsPastCapRefusal)...),
 		RefusalForm:  core.RefusalProblem,
 	}
 })
