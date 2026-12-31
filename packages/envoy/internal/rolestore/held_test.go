@@ -29,7 +29,7 @@ func TestTheCopyOfTheLeasesLeavesNoneOut(t *testing.T) {
 	t.Run("in a process that has just opened its stores", func(t *testing.T) { openedIsWhole(t, r) })
 	t.Run("of a bucket whose last lease was deleted", func(t *testing.T) { emptiedIsWhole(t, r) })
 	t.Run("while the leader does not find the newest one", func(t *testing.T) { newestIsNotFound(t, r) })
-	t.Run("while the leader cannot open the block of two", func(t *testing.T) { blockDoesNotOpen(t, r) })
+	t.Run("while one server cannot open the block of two", func(t *testing.T) { blockDoesNotOpen(t, r) })
 }
 
 func awaitCopy(t *testing.T, stores roleservice.Stores, want ...string) {
@@ -93,7 +93,7 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 	if os.Geteuid() == 0 {
 		t.Skip("root opens every file")
 	}
-	const broken = 2
+	const healthy, broken = 0, 2
 	small := rolestoretest.Configs()[leasesStream]
 	small.MaxBytes = 100_000
 	rolestoretest.Delete(t, r.conn, leasesStream)
@@ -118,15 +118,12 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 	}
 
 	block := filepath.Join(r.cluster.Servers[broken].StoreDir(), "jetstream", "$G", "streams", leasesStream, "msgs", "1.blk")
-	chmod := func(mode os.FileMode) {
-		if err := os.Chmod(block, mode); err != nil {
-			t.Fatal(err)
-		}
-	}
 	last := r.last(t, leasesStream)
 	r.cluster.AwaitStreamStored(t, "$G", leasesStream, 3, last)
 	r.cluster.Servers[broken].Stop(t)
-	chmod(0)
+	if err := os.Chmod(block, 0); err != nil {
+		t.Fatal(err)
+	}
 	r.cluster.Servers[broken].Start(t)
 	r.cluster.AwaitReady(t)
 	r.cluster.AwaitStreamStored(t, "$G", leasesStream, 3, last)
@@ -143,6 +140,8 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 	if newest == last || newest == 0 {
 		t.Fatalf("the leader finds messages down to %d of %d, want some of them", newest, last)
 	}
+	claims(opens(), "ses_3", "tester")
+	r.cluster.AwaitStreamStored(t, "$G", leasesStream, 3, r.last(t, leasesStream))
 
 	served := func() map[string]string {
 		servers := map[string]string{}
@@ -151,48 +150,64 @@ func blockDoesNotOpen(t *testing.T, r *rig) {
 		}
 		return servers
 	}
-	engine := testwait.Until(t, "a copy whose watch the broken server serves", func() (*roleservice.Engine, bool) {
-		others := served()
-		engine := opens()
-		for consumer, server := range served() {
-			if _, other := others[consumer]; !other && server == r.cluster.Name(broken) {
-				return engine, true
-			}
-		}
-		return engine, false
-	})
-	holders := func() ([]string, bool) {
+	holders := func(engine *roleservice.Engine) []string {
 		answer := engine.Holders(testwait.Context(t), rolelease.Caller{Kind: rolelease.CallerDispatch, SeesAll: true}, native.RoleHoldersRequest{})
 		held := []string{string(answer.Result)}
 		for _, h := range answer.Holders {
 			held = append(held, h.Session)
 		}
 		slices.Sort(held)
-		return held, answer.Result == native.RoleHoldersResultPage
+		return held
 	}
-	unknown := func(when string) {
-		t.Helper()
-		stored := r.last(t, leasesStream)
-		if held, known := holders(); known {
-			t.Errorf("%s the holders are %q, want no answer", when, held)
-		}
-		if err := engine.Pass(testwait.Context(t)); err == nil {
-			t.Errorf("%s a pass is whole", when)
-		}
-		if after := r.last(t, leasesStream); after != stored {
-			t.Errorf("%s a pass wrote: the leases went from %d to %d", when, stored, after)
-		}
+	whole := []string{string(native.RoleHoldersResultPage), "ses_1", "ses_2", "ses_3"}
+	unknown := []string{string(native.RoleHoldersResultUnavailable)}
+	var engines []*roleservice.Engine
+	for _, scene := range []struct {
+		name             string
+		leader           int
+		brokenBringsCopy bool
+		want             []string
+	}{
+		{"it leads and brings the copy", broken, true, unknown},
+		{"it brings the copy and a healthy server leads", healthy, true, whole},
+		{"it leads and a healthy server brings the copy", broken, false, unknown},
+	} {
+		t.Run(scene.name, func(t *testing.T) {
+			r.cluster.MoveStreamLeader(t, leasesStream, scene.leader)
+			engine := testwait.Until(t, "a copy whose watch the right server serves", func() (*roleservice.Engine, bool) {
+				others := served()
+				engine := opens()
+				for consumer, server := range served() {
+					if _, other := others[consumer]; !other && server != "" {
+						return engine, (server == r.cluster.Name(broken)) == scene.brokenBringsCopy
+					}
+				}
+				return engine, false
+			})
+			engines = append(engines, engine)
+			stored := r.last(t, leasesStream)
+			if held := holders(engine); !slices.Equal(held, scene.want) {
+				t.Errorf("the holders are %q, want %q", held, scene.want)
+			}
+			if err := engine.Pass(testwait.Context(t)); (err == nil) != slices.Equal(scene.want, whole) {
+				t.Errorf("a pass that hears %q ends with %v", scene.want, err)
+			}
+			if after := r.last(t, leasesStream); after != stored {
+				t.Errorf("a pass wrote a lease: they went from %d to %d", stored, after)
+			}
+		})
 	}
-	unknown("at the start")
-	claims(engine, "ses_3", "tester")
-	unknown("after a claim of another role")
-	chmod(0o640)
-	want := []string{string(native.RoleHoldersResultPage), "ses_1", "ses_2", "ses_3"}
-	testwait.Until(t, "the holders to be known", func() ([]string, bool) {
-		held, _ := holders()
-		return held, slices.Equal(held, want)
-	})
-	if err := engine.Pass(testwait.Context(t)); err != nil {
-		t.Errorf("a pass once the block opens again: %v", err)
+	if t.Failed() {
+		return
+	}
+	r.cluster.MoveStreamLeader(t, leasesStream, healthy)
+	for _, engine := range engines {
+		testwait.Until(t, "the holders to be known", func() ([]string, bool) {
+			held := holders(engine)
+			return held, slices.Equal(held, whole)
+		})
+		if err := engine.Pass(testwait.Context(t)); err != nil {
+			t.Errorf("a pass once a healthy server leads: %v", err)
+		}
 	}
 }
