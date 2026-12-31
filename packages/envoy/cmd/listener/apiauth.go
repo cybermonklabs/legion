@@ -38,6 +38,7 @@ const (
 	credentialOIDC            = "oidc"
 	credentialGoogle          = "google"
 	credentialBroker          = "broker"
+	credentialRolePass        = "role_pass"
 )
 
 const (
@@ -52,7 +53,7 @@ const refusedWithoutBroker = "refused_without_broker_token"
 
 func newListenerRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
-		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker) and the route it reached")
+		"Requests /v1 admitted, and role sends the role service handed over, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google, broker, or role_pass for a hand-over) and the route it reached")
 }
 
 type listenerAPIAuth struct {

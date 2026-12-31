@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package outbox
 
 import (
@@ -110,7 +112,7 @@ func oldHoldCompatibility(t *testing.T, wrongNewKey bool) {
 	deps.Publisher = publisher
 	newOutbox := New(deps)
 	newOutbox.clock = clocktest.New(time.Time{})
-	waits := standbyWaits(newOutbox)
+	waits := standbyWaits(t, newOutbox)
 	standbyListening := newOutbox.afterListening
 	atRest := restReading(t, newOutbox)
 	restListening := newOutbox.afterListening

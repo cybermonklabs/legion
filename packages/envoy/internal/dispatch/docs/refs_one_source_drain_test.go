@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // oneSourceOwedRows is every row of the one source rule's live queue as "kind id", with its
@@ -65,7 +66,7 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	stored.comment = createRawComment(t, database, "Run `CORE-3` first.\n\n```\ndispatch://CORE-4\n```\n")
 	stored.plain = createRawComment(t, database, "Blocked on CORE-4.")
 
-	runFormsDutyUntilIdle(t, service, newFormsDuty(), "the forms duty indexing the stored texts")
+	runFormsDutyToItsEnd(ctx, t, service)
 	requireFormsQueuesEmpty(t, database, "after this build indexed the texts")
 	if refs := refsFrom(t, database, "ask", stored.ask); len(refs) != 0 {
 		t.Fatalf("this build's index of the block's ask wrote the edges %#v, want none: the document is its question's one source", refs)
@@ -113,6 +114,17 @@ func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	return stored
 }
 
+// runFormsDutyToItsEnd ticks the forms duty until a tick asks for its idle wait. The parts of the one source step share
+// 500 ms of real time, so on a busy machine a tick can leave texts owed and asks for the next one at once.
+func runFormsDutyToItsEnd(ctx context.Context, t *testing.T, service *Service) {
+	t.Helper()
+	duty := newFormsDuty()
+	testwait.Until(t, "the forms duty to index every text that it owes", func() (time.Duration, bool) {
+		wait := service.refsFormsTick(ctx, duty)
+		return wait, wait == BlockIndexReconcileInterval
+	})
+}
+
 // requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
 // named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
@@ -128,21 +140,6 @@ func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	}
 	if len(owed) != 0 {
 		t.Fatalf("the forms queues hold %v %s, want each empty", owed, when)
-	}
-}
-
-func runFormsDutyUntilIdle(t *testing.T, service *Service, duties *formsDuty, what string) {
-	t.Helper()
-	for ticks := 1; ; ticks++ {
-		if service.refsFormsTick(context.Background(), duties) == BlockIndexReconcileInterval {
-			return
-		}
-		if ticks == 16 {
-			t.Errorf("%s still asks for %v after %d ticks: the seed is done %t and the bootstrap drain is done %t",
-				what, blockIndexStep, ticks, duties.one.seeder.done, duties.one.bootstrap.done)
-			requireFormsQueuesEmpty(t, service.store, "after those ticks")
-			t.FailNow()
-		}
 	}
 }
 
@@ -255,7 +252,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			if row.drain {
-				runFormsDutyUntilIdle(t, service, newFormsDuty(), "the forms duty")
+				runFormsDutyToItsEnd(ctx, t, service)
 			} else {
 				for _, drain := range newFormsDuty().drains {
 					service.formsDrainPass(ctx, drain, 0, clock.Real())

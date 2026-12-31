@@ -567,6 +567,9 @@ func (w *orderWalk) freshSteps(s *orderState, i uint8, step func(string, func())
 			s.echo(i)
 		})
 	}
+	if !in.echoed && s.ownTurn && !w.today {
+		step("Claude Code takes "+name+" into the turn that runs, and has not echoed it yet", func() { w.show(s, i) })
+	}
 	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {
 		step("Claude Code starts "+name, func() { s.start(i) })
 	}
@@ -628,6 +631,8 @@ func (w *orderWalk) runningSteps(s *orderState, i uint8, step func(string, func(
 		step("Claude Code says that "+name+" is completed, before its result", func() { w.complete(s, i) })
 	}
 	switch {
+	case in.shown && !in.echoed:
+		step("Claude Code echoes "+name+", which it took into its turn", func() { s.echo(i) })
 	case in.shown:
 	case in.echoed:
 		step(name+" goes into the conversation", func() { w.show(s, i) })
@@ -652,6 +657,12 @@ func (w *orderWalk) lateSteps(s *orderState, i uint8, step func(string, func()))
 	in, name := &s.inputs[i], s.name(i)
 	if in.ran && in.echoed && !in.completed && !w.usual {
 		step("Claude Code says that "+name+" is completed, after its result", func() { w.complete(s, i) })
+	}
+	if in.shown && !in.echoed && in.unsaid {
+		step("Claude Code echoes "+name+" after the result that named it", func() {
+			in.unsaid = false
+			s.echo(i)
+		})
 	}
 	if in.shown {
 		return
@@ -682,6 +693,12 @@ func (w *orderWalk) lateSteps(s *orderState, i uint8, step func(string, func()))
 			in.over, in.unsaid = false, false
 			w.show(s, i)
 			s.echo(i)
+		})
+	}
+	if !in.echoed && s.ownTurn && !w.today {
+		step("Claude Code takes "+name+" late into the turn that runs, and has not echoed it yet", func() {
+			in.over, in.unsaid = false, false
+			w.show(s, i)
 		})
 	}
 	if !s.ownTurn && !s.has(func(other orderInput) bool { return other.started && !other.over }) {

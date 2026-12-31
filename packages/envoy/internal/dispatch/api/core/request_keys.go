@@ -147,6 +147,14 @@ type RequestKeyClaim struct {
 
 type RequestKeyClaimKey struct{}
 
+type DropKeyedAnswerKey struct{}
+
+func DropKeyedAnswer(ctx context.Context) {
+	if drop, ok := ctx.Value(DropKeyedAnswerKey{}).(*atomic.Bool); ok {
+		drop.Store(true)
+	}
+}
+
 type ReadCheckPassedKey struct{}
 
 func markReadCheckPassed(ctx context.Context) {
@@ -702,7 +710,7 @@ func (s *Server) BeforeOutsideWrite(ctx context.Context) error {
 	if !keyed || claim.Generation == "" {
 		return nil
 	}
-	tx, err := s.Begin(ctx)
+	tx, err := s.Begin(withKeyRecord(ctx))
 	if err != nil {
 		return err
 	}
