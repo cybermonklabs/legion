@@ -74,8 +74,8 @@ func TestTheShutdownWritesEveryQueuedAccessLine(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService, database.Pool,
-			func(time.Time) {}, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), lines)
+		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), bootConfig{}, server, startServing(t.Context(), cancel, server, listener), documentService, database.Pool,
+			func(time.Time) {}, nil, func() {}, nil, nil, lines)
 		served <- err
 	}()
 	cancel()
