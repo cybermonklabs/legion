@@ -413,6 +413,10 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	receipt := func(name string, untouched, migrated int) string {
 		return fmt.Sprintf("%s/%s store logger records left out: %d on the untouched schema, %d on the candidate-migrated schema\n", record, name, untouched, migrated)
 	}
+	refusedRecords := func(name string, untouched, migrated int) string {
+		return fmt.Sprintf("%s/%s fails on both schemas with store logger records left out (%d on the untouched schema, %d on the candidate-migrated schema): "+
+			"the check refuses them until https://github.com/cybermonklabs/legion/pull/18250 compares them", record, name, untouched, migrated)
+	}
 	unplaced := func(schema, line string) string {
 		return record + "/" + test + " has a line on the " + schema + " schema that is neither its own output nor a store logger record: " + strconv.Quote(line)
 	}
@@ -422,9 +426,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	const header = "    outbox_project_measure_test.go:221: building the shared outbox fixture at 1x"
 	const captured = "    outbox_project_measure_test.go:223: captured 17 outbox cases, want 18"
 	reported := func(at, duration, elapsed string, lines ...string) string {
-		body := append([]string{header}, logged(at, "2")...)
-		body = append(body, lines...)
-		body = append(body, logged(at, "5")...)
+		body := append([]string{header}, lines...)
 		return framed(test, "=== RUN   "+test) + framed(test, "=== PAUSE "+test) + framed(test, "=== CONT  "+test) +
 			output(test, body...) + framed(test, "--- FAIL: "+test+" ("+duration+")") + finished(test, "fail", elapsed)
 	}
@@ -438,8 +440,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	changed := func(name, untouched, migrated string) string {
 		return record + "/" + name + " failure changed after the candidate migrations\nuntouched: " + untouched + "\nmigrated: " + migrated
 	}
-	panicked := func(at, index string) string {
-		return output(test, append([]string{header}, logged(at, "2")...)...) +
+	panicked := func(index string) string {
+		return output(test, header) +
 			framed(test, "--- FAIL: "+test+" (0.01s)") +
 			output(test,
 				"panic: runtime error: index out of range ["+index+"] with length "+index+" [recovered]",
@@ -470,22 +472,22 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			"goroutine 41 [running]:",
 		}
 	}
-	crashed := func(at, row string) string {
-		return output(test, append([]string{header}, logged(at, "2")...)...) +
+	crashed := func(row string) string {
+		return output(test, header) +
 			framed(test, "--- FAIL: "+test+" (0.01s)") + output(test, payload(row)...) + finished(test, "fail", "0.01s")
 	}
 	crash := func(row string) string {
 		return strings.Join(append(append([]string{header}, payload(row)...), failed), "\n")
 	}
-	timedOut := func(at, state string) string {
-		return output(test, append(append([]string{header}, logged(at, "2")...),
+	timedOut := func(state string) string {
+		return output(test, header,
 			"panic: test timed out after 10m0s",
 			"\trunning tests:",
 			"\t\t"+test+" (10m0s)",
 			"",
 			"goroutine 77 ["+state+"]:",
 			"github.com/sjawhar/legion/daemon/internal/record.(*Postgres).HolderClaims(...)",
-		)...) + result(test, "fail")
+		) + result(test, "fail")
 	}
 	timeout := func(state string) string {
 		return strings.Join([]string{
@@ -499,7 +501,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		}, "\n")
 	}
 	const parent = "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"
-	lanes := func(at string, order []string, results map[string]string) string {
+	lanes := func(order []string, results map[string]string) string {
 		var events strings.Builder
 		for _, lane := range order {
 			name := parent + "/" + lane
@@ -510,7 +512,7 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			}
 			events.WriteString(output(name, lines...) + framed(name, "    --- "+strings.ToUpper(action)+": "+name+" (2.73s)") + finished(name, action, "2.73s"))
 		}
-		events.WriteString(output(parent, append(logged(at, "3"), "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope")...))
+		events.WriteString(output(parent, "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope"))
 		events.WriteString(framed(parent, "--- FAIL: "+parent+" (46.97s)") + finished(parent, "fail", "46.97s"))
 		return events.String()
 	}
@@ -550,10 +552,31 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	}
 	for _, tc := range []comparison{
 		{
-			name:       "only logger lines differ",
+			name:       "a failure with no store logger record is the same on both schemas",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured)),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured)),
-			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantOutput: receipt(test, 0, 0) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+		},
+		{
+			name:       "only logger lines differ",
+			baseline:   run(false, measured("01:00:44", "18.93s", append(logged("01:00:44", "2"), captured)...)),
+			migrated:   run(true, measured("01:14:17", "8.82s", append(logged("01:14:17", "2"), captured)...)),
+			wantError:  refusedRecords(test, 2, 2),
+			wantOutput: receipt(test, 2, 2),
+		},
+		{
+			name:       "a store logger record whose content changed",
+			baseline:   run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=1 kind=goal-check issue=LEGION-801")),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			wantError:  refusedRecords(test, 1, 1),
+			wantOutput: receipt(test, 1, 1),
+		},
+		{
+			name:       "a store logger record only on the candidate-migrated schema",
+			baseline:   run(false, measured("01:00:44", "18.93s", captured)),
+			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
+			wantError:  refusedRecords(test, 0, 1),
+			wantOutput: receipt(test, 0, 1),
 		},
 		{
 			name:      "a test file's line differs",
@@ -664,7 +687,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			name:       "the tree lock's retry records differ",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 WARN tree lock: retrying transaction operation=test reason="needs exclusive"`)),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:14:17 WARN tree lock: retrying transaction operation=claims reason="serialization failure"`, `2026/12/31 01:14:18 WARN tree lock: retrying transaction`)),
-			wantOutput: receipt(test, 5, 6) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 1, 2),
+			wantOutput: receipt(test, 1, 2),
 		},
 		{
 			name:     "a record in the logger's format whose message is not in the set is the same on both schemas",
@@ -742,21 +766,21 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		},
 		{
 			name:       "the same panic on both schemas",
-			baseline:   run(false, panicked("01:00:44", "18")),
-			migrated:   run(true, panicked("01:14:17", "18")),
-			wantOutput: receipt(test, 2, 2) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + trace("18") + "\n",
+			baseline:   run(false, panicked("18")),
+			migrated:   run(true, panicked("18")),
+			wantOutput: receipt(test, 0, 0) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + trace("18") + "\n",
 		},
 		{
 			name:      "a store logger record inside a panic's message differs",
-			baseline:  run(false, crashed("01:00:44", "1")),
-			migrated:  run(true, crashed("01:14:17", "2")),
+			baseline:  run(false, crashed("1")),
+			migrated:  run(true, crashed("2")),
 			wantError: changed(test, crash("1"), crash("2")),
 		},
 		{
 			name:       "a store logger record inside a panic's message is the same on both schemas",
-			baseline:   run(false, crashed("01:00:44", "1")),
-			migrated:   run(true, crashed("01:14:17", "1")),
-			wantOutput: receipt(test, 2, 2) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + crash("1") + "\n",
+			baseline:   run(false, crashed("1")),
+			migrated:   run(true, crashed("1")),
+			wantOutput: receipt(test, 0, 0) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + crash("1") + "\n",
 		},
 		{
 			name:     "a later line of a test's message differs",
@@ -767,28 +791,28 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 		},
 		{
 			name:      "a panic differs",
-			baseline:  run(false, panicked("01:00:44", "18")),
-			migrated:  run(true, panicked("01:14:17", "17")),
+			baseline:  run(false, panicked("18")),
+			migrated:  run(true, panicked("17")),
 			wantError: changed(test, trace("18"), trace("17")),
 		},
 		{
 			name:      "a timeout's goroutine trace differs",
-			baseline:  run(false, timedOut("01:00:44", "select")),
-			migrated:  run(true, timedOut("01:14:17", "chan receive")),
+			baseline:  run(false, timedOut("select")),
+			migrated:  run(true, timedOut("chan receive")),
 			wantError: changed(test, timeout("select"), timeout("chan receive")),
 		},
 		{
 			name:     "a subtest passes only after the migrations",
-			baseline: run(false, lanes("01:00:44", []string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail"})),
-			migrated: run(true, lanes("01:14:17", []string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "pass"})),
+			baseline: run(false, lanes([]string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail"})),
+			migrated: run(true, lanes([]string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "pass"})),
 			wantError: changed(parent,
 				tracer+"\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- FAIL: "+parent+"/lane_2 (<duration>)",
 				tracer+"\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- PASS: "+parent+"/lane_2 (<duration>)"),
 		},
 		{
 			name:       "parallel subtests finish in another order",
-			baseline:   run(false, lanes("01:00:44", []string{"lane_1", "lane_3", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
-			migrated:   run(true, lanes("01:14:17", []string{"lane_2", "lane_1", "lane_3"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
+			baseline:   run(false, lanes([]string{"lane_1", "lane_3", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
+			migrated:   run(true, lanes([]string{"lane_2", "lane_1", "lane_3"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
 			wantOutput: parent + " not covered: fails on the untouched v41.29.0 schema\n" + tracer + "\n--- FAIL: " + parent + " (<duration>)\n--- FAIL: " + parent + "/lane_1 (<duration>)\n--- FAIL: " + parent + "/lane_2 (<duration>)\n--- PASS: " + parent + "/lane_3 (<duration>)\n",
 		},
 		{
@@ -815,20 +839,23 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			name:       "the test's own store logger records differ",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+callers("outbox_project_measure_test.go", "180"))),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("outbox_project_measure_test.go", "181"))),
-			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 1, 1),
+			wantOutput: receipt(test, 1, 1),
 		},
 		{
 			name: "another test's store logger records differ",
 			baseline: run(false, measured("01:00:44", "18.93s", captured,
 				"2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "142"), "2026/12/31 01:00:45 "+queuedOutside+callers("clear_generation_test.go", "252"))),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"))),
-			wantOutput: receipt(test, 6, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 2, 1),
+			wantOutput: receipt(test, 2, 1),
 		},
 		{
 			name:       "a store logger record whose callers value is any quoted string",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 "+queuedOutside+`"not a list"`)),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 "+queuedOutside+`"[/work/a.go:1]"`)),
-			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 1, 1),
+			wantOutput: receipt(test, 1, 1),
 		},
 		{
 			name:     "store logger records whose fields are not in slog's text form",
@@ -842,7 +869,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			name:       "a store logger record with another field key",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured, "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=old")),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured, "2026/12/31 01:14:17 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801 schema=new")),
-			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 1, 1),
+			wantOutput: receipt(test, 1, 1),
 		},
 		{
 			name:     "a store logger record whose quoted value holds an escape that slog does not write differs",
@@ -864,7 +892,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 			name:       "store logger records whose quoted values hold the escapes slog writes",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured, `2026/12/31 01:00:44 INFO outbox notice queued row=2 kind="worker \\q"`)),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured, `2026/12/31 01:14:17 INFO outbox notice queued row=2 kind="worker \\z \" \t \x00 \u2028 \U000e0001"`)),
-			wantOutput: receipt(test, 5, 5) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 1, 1),
+			wantOutput: receipt(test, 1, 1),
 		},
 		{
 			name: "each store logger message the previous releases write",
@@ -880,7 +909,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				"2026/12/31 01:00:44 WARN legion: a session's connection could not be given back clean, so it is closed and not returned to the pool",
 				"2026/12/31 01:00:44 WARN legion: a write transaction committed with no write statement; open it read-only")),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured)),
-			wantOutput: receipt(test, 14, 4) + record + "/" + test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
+			wantError:  refusedRecords(test, 10, 0),
+			wantOutput: receipt(test, 10, 0),
 		},
 		{
 			name: "a test that prints no line of its own, beside store logger records that differ",
@@ -888,7 +918,8 @@ func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 				"2026/12/31 01:00:44 "+queuedOutside+callers("goal_checks_test.go", "139"), "2026/12/31 01:00:44 INFO outbox notice queued row=2 kind=goal-check issue=LEGION-801")),
 			migrated: run(true, quietly("TestAQueueThatOnlyFails", "0.37s", "2026/12/31 01:14:17 "+queuedOutside+callers("goal_checks_test.go", "146"),
 				"2026/12/31 01:14:17 "+queuedOutside+callers("clear_generation_test.go", "252"), "2026/12/31 01:14:17 INFO outbox notice queued row=3 kind=goal-check issue=LEGION-801")),
-			wantOutput: receipt("TestAQueueThatOnlyFails", 2, 3) + record + "/TestAQueueThatOnlyFails not covered: fails on the untouched v41.29.0 schema\n--- FAIL: TestAQueueThatOnlyFails (<duration>)\n",
+			wantError:  refusedRecords("TestAQueueThatOnlyFails", 2, 3),
+			wantOutput: receipt("TestAQueueThatOnlyFails", 2, 3),
 		},
 		{
 			name:      "an attribute that differs",
