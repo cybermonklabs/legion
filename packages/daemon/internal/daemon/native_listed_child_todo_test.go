@@ -3,6 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,6 +127,157 @@ func TestAStoppedChildsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.
 			if !readmitted {
 				t.Errorf("%s was not re-admitted on its own todo (%s first): generation %d, stopped by %q; the rig must re-admit it",
 					writeChild, map[bool]string{true: "listing", false: "event"}[readFirst], got.Generation, got.StoppedBy)
+			}
+		})
+	}
+}
+
+// TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration is the root's case of the test
+// above, on the daemon's task path (newBacklogStopRig): a person's backlog stops the running root, the
+// person sets it back to todo and then retitles it. A listing that reads the root at todo past the
+// retitle, while the stop holds, then the owed admission pass that applies what the listing retained,
+// must leave the todo to its own event (listingHoldsStoppedTodo): had they taken the retitle's
+// revision, the todo's event would be outdated, and the root would stand done at its old generation
+// with no stop once the issue worker's custody write cleared it. The control takes the notifications
+// with no listing before them.
+func TestAStoppedRootsOwnTodoIsNeverLeftUnstoppedAtItsOldGeneration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		reads int
+	}{
+		{name: "control: the notifications with no listing before them"},
+		{name: "the listing reads the root at todo past the retitle first", reads: 1},
+		{name: "two listings read the root at todo past the retitle first", reads: 2},
+	} {
+		reads := tc.reads
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			for pass := range reads {
+				rig.pass(t)
+				if _, err := rig.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("root-todo-%d", pass), intake.OwedPass{Since: time.Now()}); err != nil {
+					t.Fatalf("the admission pass after listing %d of %s: %v", pass+1, backlogStopRoot, err)
+				}
+				rig.settle(t)
+			}
+			rig.receive(t, todo)
+			rig.receive(t, retitle)
+			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after its person's todo and a retitle, with %d listings before their notifications, stands at %s/%s, sequence %d, "+
+					"generation %d, stopped by %q; want it resumed once by its own todo, at generation %d with no stop",
+					backlogStopRoot, reads, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+// failingRootDispatch is the stand-in Dispatch of newBacklogStopRig, except that it fails the next
+// history reads of the root's event log (EventsAfter) and the next reads back of its stored todo by id
+// (IssueEvent), as an unreachable Dispatch does.
+type failingRootDispatch struct {
+	*backlogStopDispatch
+	todo int64
+
+	failMu        sync.Mutex
+	history, read int
+	failed        int
+}
+
+func (d *failingRootDispatch) fails(left *int) bool {
+	d.failMu.Lock()
+	defer d.failMu.Unlock()
+	if *left == 0 {
+		return false
+	}
+	*left--
+	d.failed++
+	return true
+}
+
+func (d *failingRootDispatch) failures() int {
+	d.failMu.Lock()
+	defer d.failMu.Unlock()
+	return d.failed
+}
+
+func (d *failingRootDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	if key == backlogStopRoot && d.fails(&d.history) {
+		return nil, &dispatch.TransientError{Err: errors.New("the stand-in Dispatch does not answer the event log of " + key)}
+	}
+	return d.backlogStopDispatch.EventsAfter(ctx, key, after)
+}
+
+func (d *failingRootDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	if key == backlogStopRoot && id == d.todo && d.fails(&d.read) {
+		return nil, false, &dispatch.TransientError{Err: fmt.Errorf("the stand-in Dispatch does not answer event %d of %s", id, key)}
+	}
+	return d.backlogStopDispatch.IssueEvent(ctx, key, id)
+}
+
+// TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
+// stopped root at its record and hands its person's todo to the issue worker as that event
+// (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
+// after it. A snapshot reload does not hand over that todo while the stop is recorded. So when the
+// listing cannot read the root's event log, the issue reconcile must decide the root again, and when
+// the issue worker cannot read the stored todo back, the same event must be offered again: each
+// once the paced retry is due (runIssueReconciliation), with no other listing. The root resumes
+// once, and the late notifications change nothing. The control has no failed read.
+func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		history, read int
+	}{
+		{name: "control: every read answers"},
+		{name: "the listing cannot read the root's event log", history: 1},
+		{name: "the issue worker cannot read the stored todo back", read: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			rig.receive(t, rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, backlogStopRoot)
+			if stopped == nil || stopped.StoppedBy != backlogStopRoot {
+				t.Fatalf("premise: %s after the person's backlog = %+v, want it stopped by itself", backlogStopRoot, stopped)
+			}
+			todo := rig.client.move(t, backlogStopRoot, "status", backlogStopPerson, backlogStopTo("todo"))
+			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
+			failing := &failingRootDispatch{backlogStopDispatch: rig.client, todo: 1000 + todo.Seq, history: tc.history, read: tc.read}
+			rig.w.dispatch = failing
+			rig.pass(t)
+			queue := rig.w.taskIssues
+			for due := 0; queue.owesRetry() || rig.w.owesIssueReconcile(); due++ {
+				if due == 5 {
+					t.Fatalf("%s still owes a retry after %d paced retries", backlogStopRoot, due)
+				}
+				// What runIssueReconciliation runs each time its paced retry is due.
+				queue.retry(t.Context())
+				rig.w.reconcileOwed(t.Context())
+				rig.settle(t)
+			}
+			if got, want := failing.failures(), tc.history+tc.read; got != want {
+				t.Fatalf("premise: the stand-in Dispatch failed %d reads, want %d", got, want)
+			}
+			got := readIssue(t, rig.w.pool, backlogStopRoot)
+			if got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after a listing past its person's todo and a retitle, whose notifications never arrive, stands at %s/%s, sequence %d, "+
+					"generation %d, stopped by %q; want it resumed once by its own todo, at generation %d with no stop",
+					backlogStopRoot, got.Phase, got.Status, got.LastDispatchSeq, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+			rig.receive(t, todo)
+			rig.receive(t, retitle)
+			if late := readIssue(t, rig.w.pool, backlogStopRoot); late.StoppedBy != "" || late.Generation != stopped.Generation+1 {
+				t.Fatalf("%s after the late notifications stands at generation %d, stopped by %q; want generation %d with no stop",
+					backlogStopRoot, late.Generation, late.StoppedBy, stopped.Generation+1)
 			}
 		})
 	}

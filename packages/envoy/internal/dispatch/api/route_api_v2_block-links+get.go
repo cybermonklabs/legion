@@ -19,8 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"INVALID_REFERENCE, and one naming a document that does not exist 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).getBlockLinksV2,
 		Resource: "block-links", Kind: core.KindCollectionForAPI,
-		Query:    blockLinksV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: blockLinksV2{}},
-		Refusals: core.ListRefusals(core.DocumentMissingRefusal, referenceInvalidRefusal),
+		Query:       blockLinksV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: blockLinksV2{}},
+		Refusals:    core.ListRefusals(core.DocumentMissingRefusal, referenceInvalidRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

@@ -3,6 +3,7 @@
 package going_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,9 +20,11 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
@@ -205,16 +208,66 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		before := w.Issues(t)
 		run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0, 1})
 		create := run.Rows[0]
-		res, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &create.PlanRow, Tool: create.Tool, Arguments: create.Arguments})
-		var failure struct{ Code string }
-		if err != nil || res.Status != http.StatusConflict || json.Unmarshal(res.Body, &failure) != nil || failure.Code != "POSSIBLE_DUPLICATE" {
-			t.Fatalf("the real issue-create route did not refuse the duplicate: HTTP %d %s, %v", res.Status, res.Body, err)
+		createRequest := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &create.PlanRow, Tool: create.Tool, Arguments: create.Arguments}
+		res, firstFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
+		failedBody := `{"code":"POSSIBLE_DUPLICATE","message":"possible duplicate of ` + apitest.DecodeBody[struct{ Key string }](t, bobCreated).Key + `: ` + title + `"}`
+		if res.Status != http.StatusConflict || string(res.Body) != failedBody || res.ContentType != "application/json" ||
+			res.Cut || res.Replayed || res.ETag != "" || res.Decision != nil {
+			t.Fatalf("the real issue-create route did not preserve its failed landing answer: %+v body=%q", res, res.Body)
 		}
+		requireLandings := func(want int) {
+			t.Helper()
+			landings, err := goingplan.Landings(t.Context(), w.Db.Pool, run.ID)
+			if err != nil || len(landings) != want {
+				t.Fatalf("persisted failed/skipped landings = %+v, %v; want %d", landings, err, want)
+			}
+			for i, landing := range landings {
+				status, body, contentType, state := http.StatusConflict, failedBody, "application/json", "failed"
+				if i == 1 {
+					status, body, contentType, state = http.StatusFailedDependency, `{"code":"ROW_SKIPPED","message":"Change 1 was not made, and this one needs it."}`, "", "skipped"
+				}
+				if landing.Plan != plan.Number || landing.Row != i || landing.Step != step+i || landing.Call != 1 ||
+					landing.Answer.Status != status || string(landing.Answer.Body) != body || landing.Answer.ContentType != contentType ||
+					landing.Answer.Cut || landing.Answer.Replayed || landing.Answer.ETag != "" || landing.Answer.Decision != nil ||
+					landing.Effect != nil || landing.Reversal != nil {
+					t.Fatalf("persisted landing %d changed its refusal or acquired an effect: %+v body=%q", i, landing, landing.Answer.Body)
+				}
+				var persistedState string
+				if err := w.Db.Pool.QueryRow(t.Context(), `select state from going_plan_rows where run_id=$1 and plan=$2 and row=$3`,
+					run.ID, plan.Number, i).Scan(&persistedState); err != nil || persistedState != state {
+					t.Fatalf("row %d state = %q, %v; want %q", i, persistedState, err, state)
+				}
+			}
+		}
+		requireLandings(1)
+		replay, replayFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
+		if replay.Status != res.Status || replay.ContentType != res.ContentType || !bytes.Equal(replay.Body, res.Body) ||
+			!bytes.Equal(replayFrame, firstFrame) {
+			t.Fatalf("same-key failed replay changed its sent bytes: first=%q replay=%q", firstFrame, replayFrame)
+		}
+		requireLandings(1)
 		move := run.Rows[1]
-		_, err = client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
-			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments})
-		apitest.RequireAgentCode(t, err, agentwire.CodeRowSkipped)
+		moveRequest := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step + 1, Call: 1, Kind: agentwire.KindRoute, Row: &move.PlanRow, Tool: move.Tool, Arguments: move.Arguments}
+		skipped := apitest.AgentSocketCall(t, client, agentwire.CallCall, moveRequest)
+		const skippedFrame = `{"error":{"code":"ROW_SKIPPED","message":"Change 1 was not made, and this one needs it."}}`
+		if string(skipped) != skippedFrame {
+			t.Fatalf("live skipped-row frame = %q, want %q", skipped, skippedFrame)
+		}
+		requireLandings(2)
+		skippedReplay := apitest.AgentSocketCall(t, client, agentwire.CallCall, moveRequest)
+		const skippedReplayFrame = `{"error":{"code":"ROW_SKIPPED","message":"a required change did not land"}}`
+		if string(skippedReplay) != skippedReplayFrame {
+			t.Fatalf("replayed skipped-row frame = %q, want %q", skippedReplay, skippedReplayFrame)
+		}
+		_, err := client.Call(t.Context(), moveRequest)
+		apitest.RequireAgentCode(t, err, apicode.AgentRowSkipped.FrameName())
+		_, finalReplayFrame := apitest.AgentSocketCallAnswer(t, client, createRequest)
+		if !bytes.Equal(finalReplayFrame, firstFrame) {
+			t.Fatalf("failed-row replay after the dependent skip changed bytes: first=%q replay=%q", firstFrame, finalReplayFrame)
+		}
+		requireLandings(2)
 		w.Unchanged(t, before)
 		read := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
 		apitest.RequireCommandStatus(t, "read the run", read, http.StatusOK)
@@ -223,6 +276,52 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 			!strings.HasPrefix(told.Rows[0].Reason, "possible duplicate of ") || told.Rows[1].Reason != "Change 1 was not made, and this one needs it." {
 			t.Fatalf("the person is not told why the rows failed: %s", read.Body)
 		}
+	})
+
+	t.Run("renamed_canonical_refusal_keeps_its_v2_landing_code", func(t *testing.T) {
+		w := testserver.NewCommandWitness(t)
+		root := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route ownership")
+		child := w.NewChild(t, "Harbour route ownership", root)
+		before := w.Issues(t)
+		change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
+			"issue": root, "parent": child,
+		})}
+		path, client := w.Propose(t, "Move the ferry route under its harbour child", change)
+		plan := w.ReadPlan(t, path)
+		apitest.RequireCommandStatus(t, "approve the parent move", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+		run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+		row := run.Rows[0]
+		request := agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+			Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments}
+		answer, firstFrame := apitest.AgentSocketCallAnswer(t, client, request)
+		want := `{"code":"ISSUE_CYCLE","message":"would create a cycle: ` + root + ` → ` + child + ` → ` + root + `"}`
+		if answer.Status != http.StatusConflict || string(answer.Body) != want || answer.ContentType != "application/json" ||
+			answer.Cut || answer.Replayed {
+			t.Fatalf("canonical v2 parent-cycle refusal changed its landing spelling: %+v body=%q", answer, answer.Body)
+		}
+		landings, err := goingplan.Landings(t.Context(), w.Db.Pool, run.ID)
+		if err != nil || len(landings) != 1 {
+			t.Fatalf("canonical cycle landings = %+v, %v; want one failed landing", landings, err)
+		}
+		landing := landings[0]
+		if landing.Plan != plan.Number || landing.Row != 0 || landing.Step != step || landing.Call != 1 ||
+			landing.Answer.Status != http.StatusConflict || string(landing.Answer.Body) != want ||
+			landing.Answer.ContentType != "application/json" || landing.Effect != nil || landing.Reversal != nil {
+			t.Fatalf("stored canonical cycle refusal = %+v body=%q", landing, landing.Answer.Body)
+		}
+		_, replayFrame := apitest.AgentSocketCallAnswer(t, client, request)
+		if !bytes.Equal(firstFrame, replayFrame) {
+			t.Fatalf("same-key canonical cycle replay changed bytes: first=%q replay=%q", firstFrame, replayFrame)
+		}
+		var state string
+		var count int
+		err = w.Db.Pool.QueryRow(t.Context(), `select state,
+			(select count(*) from going_plan_landings where run_id=$1)
+			from going_plan_rows where run_id=$1 and plan=$2 and row=0`, run.ID, plan.Number).Scan(&state, &count)
+		if err != nil || state != "failed" || count != 1 {
+			t.Fatalf("cycle replay changed the failed row: state=%q landings=%d err=%v", state, count, err)
+		}
+		w.Unchanged(t, before)
 	})
 }
 
