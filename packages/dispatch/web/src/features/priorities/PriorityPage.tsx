@@ -9,7 +9,14 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
-import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { surfaceMutedStrongBg } from "../../theme/classes";
+import {
+  card,
+  linkHoverText,
+  linkText,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "../../theme/shell-classes";
 import {
   type AdvancesListing,
   type ListingRead,
@@ -19,7 +26,7 @@ import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
 import { useLoadedEngine } from "../refs/parsed-references";
 import { useKeymapScope } from "../shell/keymap";
-import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
+import { HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
 import { PriorityIssuesTable } from "./PriorityIssuesTable";
 import { PriorityMargin } from "./PriorityMargin";
@@ -33,6 +40,8 @@ import { PRIORITIES_PATH } from "./priority-routes";
 import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
 const WORK_PREFIX = "w";
+
+const OWNER_READ_ONLY = `inline-flex min-h-9 max-w-full items-center gap-1 rounded-full px-2 py-1 text-xs font-medium wrap-anywhere md:min-h-7 ${surfaceMutedStrongBg} ${textSecondaryOnSurface}`;
 
 const WORK_LAYOUT = {
   key: "priority-page-work",
@@ -187,7 +196,7 @@ const PriorityShown = memo(function PriorityShown({
                 value={owner}
               />
             ) : (
-              <span className={FIELD_CHIP}>
+              <span className={OWNER_READ_ONLY}>
                 {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>
               </span>
