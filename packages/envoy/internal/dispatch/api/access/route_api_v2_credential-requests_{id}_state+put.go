@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"reflect"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -60,8 +60,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"dismissed": reflect.TypeFor[credentialRequestDismissV2Input](),
 		}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: wire.RecordResponse{},
-			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
+			Status: http.StatusOK, Response: cipherwire.RecordResponse{},
+			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: cipherwire.DismissResponse{}}},
 			Refusals: core.BrokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
 		},
 		Authorities: []core.AuthorityRuleForAPI{

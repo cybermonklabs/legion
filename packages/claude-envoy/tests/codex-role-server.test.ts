@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { once } from "node:events"
@@ -11,6 +12,8 @@ import {
 } from "@legion/cipher-client/wire"
 import { daemonContract } from "@legion/contracts/daemon-contract"
 import { LegionWaitNewsRequest, LegionWaitRequest } from "@legion/contracts/legion-api"
+import { RUN_REPORT_PULL_IDENTITY_UNAVAILABLE } from "@legion/envoy-client/dispatch-http"
+import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import { NoRelaySubjectError } from "@legion/envoy-client/relay-registration"
 import { createEnvoyClient, type SetRoleInput } from "@legion/envoy-client/transport"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
@@ -19,7 +22,7 @@ import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
-import type { z } from "zod"
+import { z } from "zod"
 import hookContextWire from "../../contracts/fixtures/codex-phase/hook-context.json"
 import relayConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption.json"
 import observedConsumptionWire from "../../contracts/fixtures/codex-phase/relay-consumption-zero.json"
@@ -52,6 +55,27 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const { scratch, socketScratch, checkNativePhaseWait } = codexRoleFixture()
 const head = "a".repeat(40)
+
+async function codexMcpEnvironment(): Promise<ReadonlySet<string>> {
+  const source = await readFile(
+    new URL("../../daemon/internal/runtime/codex.go", import.meta.url),
+    "utf8",
+  )
+  const openArray = /^\[mcp_servers\.legion\]\n[^`]*?^env_vars = (\[[^`]*)`/mu.exec(source)?.[1]
+  if (openArray === undefined) {
+    throw new Error("The daemon's Codex MCP environment template was not found")
+  }
+  const configWithoutGitPairs = Bun.TOML.parse(`env_vars = ${openArray}]`) as { env_vars?: unknown }
+  const { env_vars: vars } = configWithoutGitPairs
+  if (
+    !Array.isArray(vars) ||
+    vars.length === 0 ||
+    vars.some((name: unknown) => typeof name !== "string")
+  ) {
+    throw new Error("The daemon's Codex MCP environment template did not list variable names")
+  }
+  return new Set(vars)
+}
 
 test("the Codex parent alone can register and complete through the daemon", async () => {
   const root = scratch()
@@ -366,10 +390,30 @@ esac
   }
 })
 
-test.each(["pod", "pane"] as const)(
-  "Codex submits a bound task report only as the native parent (%s)",
-  async (kind) => {
+test.each([
+  ["replays a report", "pod", "configured"],
+  ["replays a report", "pane", "configured"],
+  ["replays a report", "pod", "ENVOY_URL"],
+  ["replays a report", "pod", "LEGION_PROJECT"],
+  ["replays a report", "pod", "disabled"],
+  ["publishes a live report wait notice", "pod", "configured"],
+] as const)(
+  "Codex submits as the native parent and %s (%s, Envoy %s)",
+  async (action, kind, wiring) => {
+    const inherited = await codexMcpEnvironment()
     const root = scratch()
+    const live = action === "publishes a live report wait notice"
+    const preload = join(root, "report-clock.ts")
+    const advanceClock = join(root, "advance-report-clock")
+    if (live) {
+      await writeFile(
+        preload,
+        `import { existsSync } from "node:fs"
+const now = Date.now
+Date.now = () => now() + (existsSync(${JSON.stringify(advanceClock)}) ? 11 * 60_000 : 0)
+`,
+      )
+    }
     const launch = 3
     const marker = join(root, `thread-${launch}.json`)
     const tokenFile = join(root, "boot-token")
@@ -408,7 +452,8 @@ test.each(["pod", "pane"] as const)(
     const run = "00000000-0000-4000-8000-000000000101"
     const binding = "00000000-0000-4000-8000-000000000102"
     const afterReceipt = "00000000-0000-4000-8000-000000000103"
-    const body = JSON.stringify({ head, note: "The change is ready for testing." })
+    const details = { head, note: "The change is ready for testing." }
+    const body = JSON.stringify(details)
     const receipt = {
       id: "00000000-0000-4000-8000-000000000104",
       issue: "LEGION-208",
@@ -424,6 +469,25 @@ test.each(["pod", "pane"] as const)(
     const calls: string[] = []
     let submitted: unknown
     let loseReply = false
+    let unavailable = 0
+    let reopenedNotice = 0
+    const reportKeys: (string | null)[] = []
+    const published: unknown[] = []
+    const stateEnv = { DISPATCH_STATE_DIR: join(root, "dispatch-state") }
+    const reportFile = join(sessionDirectory(stateEnv, threadId), "legion-task-reports.sqlite")
+    const withReports = <T>(read: (db: Database) => T): T => {
+      using db = new Database(reportFile, { create: false })
+      db.run("PRAGMA busy_timeout = 5000")
+      return read(db)
+    }
+    const pullRequest = { repository: "acme/widgets", number: 16 }
+    const expectedNotice = (requestKey: string) => ({
+      source: "agent",
+      source_session: threadId,
+      topic: "notifications.role.legion-fixture-legion-208-architect",
+      idempotency_key: `pull-wait/${requestKey}`,
+      message: expect.stringContaining("acme/widgets#16"),
+    })
     const server = Bun.serve({
       port: 0,
       hostname: loopbackHost(),
@@ -435,6 +499,8 @@ test.each(["pod", "pane"] as const)(
             return Response.json(registration)
           case "POST /legion/v1/claims/ready":
             return new Response(null, { status: 204 })
+          case "POST /legion/v1/claims/owed":
+            return Response.json({ owes: true, work: "task build of LEGION-208" })
           case `POST ${TOKEN_PATH}`: {
             const trade = new URLSearchParams(await request.text())
             if (
@@ -462,7 +528,55 @@ test.each(["pod", "pane"] as const)(
             }
             submitted = await request.json()
             if (loseReply) return new Response(null, { status: 502 })
+            if (unavailable > 0 || reportKeys.length > 0) {
+              reportKeys.push(request.headers.get("Idempotency-Key"))
+            }
+            if (unavailable > 0) {
+              unavailable -= 1
+              if (live) await writeFile(advanceClock, "")
+              if (wiring !== "configured" && unavailable === 0) {
+                reopenedNotice = withReports(
+                  (db) =>
+                    db.run("UPDATE report_wait_notices SET last_attempt = 0 WHERE told = 0")
+                      .changes,
+                )
+              }
+              return Response.json(
+                {
+                  code: RUN_REPORT_PULL_IDENTITY_UNAVAILABLE,
+                  error: "Waiting for pull request identity",
+                },
+                { status: 503 },
+              )
+            }
             return Response.json(receipt)
+          case "POST /v1/messages/publish": {
+            if (
+              request.headers.get("Authorization") !== `DPoP ${brokerToken}` ||
+              !request.headers.has("DPoP")
+            ) {
+              return new Response(null, { status: 403 })
+            }
+            const notice = z
+              .looseObject({
+                topic: z.string(),
+                idempotency_key: z.string(),
+                message: z.string(),
+              })
+              .parse(await request.json())
+            published.push(notice)
+            return Response.json({
+              event_id: "report-wait",
+              source: "agent",
+              source_event_id: "report-wait",
+              source_session: threadId,
+              topic: notice.topic,
+              dedupe_key: notice.idempotency_key,
+              payload_summary: notice.message,
+              issued_at: Date.now(),
+              trace_id: "report-wait",
+            })
+          }
           default:
             return new Response(null, { status: 404 })
         }
@@ -481,7 +595,10 @@ test.each(["pod", "pane"] as const)(
       LEGION_ROLE: registration.role,
       LEGION_WORKSPACE: root,
       LEGION_CODEX_LEGION_BINARY: legion,
-      DISPATCH_STATE_DIR: join(root, "dispatch-state"),
+      ...stateEnv,
+      ENVOY_URL: server.url.origin,
+      LEGION_PROJECT: "fixture",
+      ENVOY_CONFIG_FILE: configFile,
       DISPATCH_TOKEN_BROKER: "1",
       DISPATCH_TOKEN: fixtureSecret("unused"),
       AGENT_SECRETS_URL: server.url.origin,
@@ -494,18 +611,42 @@ test.each(["pod", "pane"] as const)(
             AGENT_SECRETS_MACHINE_TOKEN_FILE: projectedFile,
           }
         : {
-            ENVOY_CONFIG_FILE: configFile,
             AGENT_SECRETS_MACHINE_IDENTITY: "pane",
             LEGION_CODEX_PANE_RECEIPT: paneReceipt,
           }),
     }
+    const roleEnv = {
+      ...NO_TRANSPILER_CACHE,
+      HOME: root,
+      ...Object.fromEntries(
+        Object.entries(env).filter(([name]) => inherited.has(name) && name !== wiring),
+      ),
+    }
+    const commandArgs = ["--no-env-file", "--config=/dev/null", entry]
+    let roleStderr = ""
+    const transport = () => {
+      const stdio = new StdioClientTransport({
+        command: process.execPath,
+        args: live ? ["--preload", preload, ...commandArgs] : commandArgs,
+        cwd: root,
+        env: roleEnv,
+        stderr: "pipe",
+      })
+      stdio.stderr?.on("data", (chunk: Buffer) => {
+        roleStderr += chunk.toString()
+      })
+      return stdio
+    }
     const client = new Client({ name: "codex-app-server-fixture", version: "0" })
     const restarted = new Client({ name: "codex-app-server-fixture", version: "0" })
-    const commandArgs = ["--no-env-file", "--config=/dev/null", entry]
     try {
-      if (kind === "pane") {
-        await writeFile(configFile, JSON.stringify({ dispatch: { serverUrl: server.url.origin } }))
-      }
+      await writeFile(
+        configFile,
+        JSON.stringify({
+          dispatch: { serverUrl: server.url.origin },
+          ...(wiring === "disabled" ? { envoy: { enabled: false } } : {}),
+        }),
+      )
       const register = Bun.spawn([process.execPath, ...commandArgs, "register"], {
         cwd: root,
         env,
@@ -518,9 +659,7 @@ test.each(["pod", "pane"] as const)(
       expect({ code, stderr }).toEqual({ code: 0, stderr: "" })
       expect(calls).toEqual(["POST /legion/v1/claims/register", "POST /legion/v1/claims/ready"])
       calls.length = 0
-      await client.connect(
-        new StdioClientTransport({ command: process.execPath, args: commandArgs, cwd: root, env }),
-      )
+      await client.connect(transport())
       const args = {
         op: "handoff_complete",
         summary: receipt.summary,
@@ -533,6 +672,33 @@ test.each(["pod", "pane"] as const)(
           after_receipt: afterReceipt,
           phase: "implementing",
         },
+      }
+      if (live) {
+        expect(await Bun.file(reportFile).exists()).toBe(false)
+        unavailable = 1
+        const answer = await client.callTool({
+          name: "legion",
+          arguments: { ...args, report: JSON.stringify({ ...details, pull_request: pullRequest }) },
+          _meta: { threadId },
+        })
+        expect(answer.content).toEqual([
+          { type: "text", text: expect.stringContaining('"status":"pending"') },
+        ])
+        await until("the live Codex tool sender to settle its report", () =>
+          withReports((db) => db.query("SELECT 1 FROM pending_reports").get() === null),
+        )
+        const [requestKey] = reportKeys
+        if (typeof requestKey !== "string") throw new Error("The tool report has no request key")
+        expect(reportKeys).toEqual([requestKey, requestKey])
+        expect(
+          withReports((db) => db.query("SELECT request_key FROM report_wait_notices").all()),
+        ).toEqual([{ request_key: requestKey }])
+        await until(
+          "the live Codex tool sender to publish its report wait notice",
+          () => published.length,
+        )
+        expect(published).toEqual([expectedNotice(requestKey)])
+        return
       }
       await expect(
         client.callTool({
@@ -579,23 +745,69 @@ test.each(["pod", "pane"] as const)(
       await expect(
         client.callTool({
           name: "legion",
-          arguments: { ...args, task_report: { ...args.task_report, after_receipt: laterReceipt } },
+          arguments: {
+            ...args,
+            report: JSON.stringify({ ...details, pull_request: pullRequest }),
+            task_report: { ...args.task_report, after_receipt: laterReceipt },
+          },
           _meta: { threadId },
         }),
       ).rejects.toThrow("Dispatch did not confirm the task report.")
       await client.close()
+      expect(roleStderr).not.toContain("Task report wait notice could not be sent")
+      expect(published).toEqual([])
+      const requestKey = withReports((db) => {
+        expect(
+          db.run("UPDATE pending_reports SET submission = json_set(submission, '$.saved_at', ?)", [
+            Date.now() - 11 * 60_000,
+          ]).changes,
+        ).toBe(1)
+        const row = db
+          .query<{ key: string }, []>(
+            "SELECT json_extract(submission, '$.request_key') AS key FROM pending_reports",
+          )
+          .get()
+        if (!row?.key) throw new Error("The role did not save the report's request key")
+        return row.key
+      })
       loseReply = false
+      unavailable = wiring === "configured" ? 1 : 2
       submitted = undefined
       const heldClaim = join(root, "claim.held.json")
       await rename(env.LEGION_CODEX_CLAIM_FILE, heldClaim)
-      await restarted.connect(
-        new StdioClientTransport({ command: process.execPath, args: commandArgs, cwd: root, env }),
-      )
+      await restarted.connect(transport())
       await restarted.listTools()
       expect(submitted).toBeUndefined()
       await rename(heldClaim, env.LEGION_CODEX_CLAIM_FILE)
-      await until("the restarted server to send the saved report", () => submitted !== undefined)
-      expect(submitted).toMatchObject({ after_receipt: laterReceipt, commit: head })
+      await until("the restarted server to settle the saved report", () =>
+        withReports((db) => db.query("SELECT 1 FROM pending_reports").get() === null),
+      )
+      expect(submitted).toMatchObject({
+        after_receipt: laterReceipt,
+        commit: head,
+        pull_request: pullRequest,
+      })
+      const logged = roleStderr.match(/Task report wait notice could not be sent/gu) ?? []
+      const storedNotice = withReports((db) =>
+        db.query("SELECT last_attempt, request_key, told FROM report_wait_notices").all(),
+      )
+      if (wiring === "configured") {
+        expect(reportKeys).toEqual([requestKey, requestKey])
+        expect(published).toEqual([expectedNotice(requestKey)])
+        expect(storedNotice).toEqual([
+          { last_attempt: expect.any(Number), request_key: requestKey, told: 1 },
+        ])
+        expect(logged).toEqual([])
+      } else {
+        expect(reportKeys).toEqual([requestKey, requestKey, requestKey])
+        expect(reopenedNotice).toBe(1)
+        expect(published).toEqual([])
+        expect(storedNotice).toEqual([
+          { last_attempt: expect.any(Number), request_key: requestKey, told: 0 },
+        ])
+        expect(storedNotice[0]).not.toMatchObject({ last_attempt: 0 })
+        expect(logged).toHaveLength(1)
+      }
     } finally {
       await restarted.close()
       await client.close()
