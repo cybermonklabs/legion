@@ -1540,6 +1540,13 @@ async function roll(
         }
         await navigateInApp(page, visit.url);
         await pressFor(page, visit);
+        if (visit.url === "/no-such-page") {
+          const landmark = heading(page, "Page not found");
+          await expect(landmark).toBeVisible();
+          await landmark.evaluate((element) => {
+            element.setAttribute("hidden", "");
+          });
+        }
         await expect
           .poll(
             async () => {
