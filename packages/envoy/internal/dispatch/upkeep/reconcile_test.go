@@ -244,7 +244,7 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 			must(t, store.LockOwners(ctx, owner, store.IssueOwner(held)))
 
 			w, _ := f.worker(t)
-			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type, application_name
 				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
 			errCut := errors.New("the activation is cut")
 			cut, stop := context.WithCancelCause(ctx)
@@ -315,7 +315,7 @@ func TestTheReconcileDoesNotWaitForAnIssueThatItsSecondPassHasDone(t *testing.T)
 	must(t, store.LockOwners(ctx, first, store.IssueOwner(key)))
 
 	w, _ := f.worker(t)
-	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+	w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type, application_name
 		from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, first)))
 	released := false
 	w.AfterPendingBatch(func(ctx context.Context, _ pgtype.Timestamptz, _, _ string) error {
@@ -400,7 +400,7 @@ func TestTheWorkerLeavesAnIssueWhoseSlotAWriterOfTwoIssuesHolds(t *testing.T) {
 				exec(t, write, `update issues set title = title || ', written' where key = $1`, key)
 			}
 			change(first)
-			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type
+			w.ReadActivityFrom(fmt.Sprintf(`(select pid, datname, usesysid, backend_type, application_name
 				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, write)))
 			var left atomic.Bool
 			w.BeforeHeldRetry(func() { left.Store(true) })
