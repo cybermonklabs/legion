@@ -105,7 +105,7 @@ type Store interface {
 	AbandonDispatchRecovery(ctx context.Context, tx pgx.Tx, project string) error
 	ReclaimDispatchRecovery(ctx context.Context, tx pgx.Tx, project string, limit int) (bool, error)
 
-	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string) (removed []string, refilled bool, err error)
+	TakeDispatchRefill(ctx context.Context, tx pgx.Tx, project string, listed map[string]int64) (removed []string, refilled bool, err error)
 
 	PutDispatchClaim(ctx context.Context, tx pgx.Tx, key, holder string, seq int64) error
 	DispatchIssues(ctx context.Context, tx pgx.Tx, project string) ([]DispatchIssueRow, error)
