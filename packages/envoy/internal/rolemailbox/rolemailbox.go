@@ -492,6 +492,15 @@ func (b *Box) Refuse(ctx context.Context, of Name, r Reader, e Ender, c Ref, why
 	})
 }
 
+// TakeBack ends a copy that Find gave, whose sender has heard already that it ended. It tells nobody.
+func (b *Box) TakeBack(ctx context.Context, of Name, c Ref) error {
+	subject, err := subjectOf(of, c.ID)
+	if err != nil {
+		return err
+	}
+	return b.Store.End(ctx, subject, c.Sequence)
+}
+
 func (b *Box) settle(ctx context.Context, of Name, r Reader, c Ref, end func(subject string, c Copy) error) (bool, error) {
 	if err := r.MayAct(ctx); err != nil {
 		return false, err
