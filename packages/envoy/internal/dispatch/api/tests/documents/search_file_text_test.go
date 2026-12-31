@@ -44,7 +44,7 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		[]byte("select key from issues -- whose project label differs from its owner\n"))
 	notes, _ := testserver.UploadFileVersion(t, handler, issue, "notes.jsonl", "application/octet-stream",
 		[]byte(`{"note":"the quokkaline ledger balances"}`+"\n"))
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/projects/FILES/artifacts", map[string]string{"name": "report.txt"},
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/projects/FILES/artifacts", map[string]string{"name": "report.txt"},
 		"report.txt", "text/plain", []byte("The marmoset audit closed with no findings.\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the project's report.txt: status %d: %s", uploaded.Code, uploaded.Body.String())
@@ -74,7 +74,7 @@ func TestSearchFindsAnUploadedTextFile(t *testing.T) {
 		t.Fatalf("the words come to %d bytes, want 900 KB, within the text search reads of a file", len(body))
 	}
 	asFile, _ := testserver.UploadFileVersion(t, handler, issue, "words.txt", "text/plain", []byte(body))
-	asDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{
+	asDocument := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{
 		"name": "words.md", "content": body,
 	}, "alice")
 	if asDocument.Code != http.StatusCreated {

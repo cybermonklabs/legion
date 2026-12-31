@@ -6,7 +6,7 @@ import { api } from "../../../api/client";
 import { referenceTargetsQuery } from "../../../api/queries";
 import type { GraphReferences, ReferenceTarget } from "../../../api/types";
 import { ListMoreControl } from "../../../components/ShowMore";
-import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
+import { pageInkText, pageQuietText, pressClearanceAbove } from "../../../theme/shell-classes";
 import { markdownClassName } from "../../refs/markdown-engine";
 import { EVENT_FRESH, referencesQuery, standsFailed } from "../../refs/reference-target";
 import { drawsEdge } from "../../refs/referenced-by-kinds";
@@ -111,7 +111,7 @@ export function NodeReferences({
   return (
     <section
       aria-label={NODE_REFERENCES_WORDS.what_references}
-      className="mt-2"
+      className={`mt-2 ${pressClearanceAbove}`}
       data-node-references={node.id}
     >
       <PageButton
@@ -123,7 +123,7 @@ export function NodeReferences({
         {NODE_REFERENCES_WORDS.what_references}
       </PageButton>
       {open ? (
-        <div id={panelId}>
+        <div className={pressClearanceAbove} id={panelId}>
           {reading && query.isPending && !failed ? (
             <p className={`mt-1 text-xs ${pageQuietText}`} {...pageChrome}>
               {ANSWER_LINES.references_loading}
