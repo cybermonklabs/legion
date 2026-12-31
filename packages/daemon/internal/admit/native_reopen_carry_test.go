@@ -25,9 +25,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	const root, reopenSeq = "LEGION-898", 16
 	putIssue(t, pool, record.Issue{
 		Key: root, Tree: root, Project: testProject, Title: "reopen carries the plan", Rank: "A", HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Done,
-		Generation: 3, Status: "todo", DispatchStatus: "todo", LastDispatchSeq: reopenSeq, TodoMoveSeq: reopenSeq,
-		ClosedOnChecksAt: new(fixedNow),
+		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Verifying,
+		Generation: 3, Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: reopenSeq - 1,
 	})
 	version := record.PlanVersion{Issue: root, Generation: 3, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
 		GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
@@ -56,10 +55,33 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		var err error
+		records := record.NewStore()
+		verifying, err := records.Issue(ctx, tx, root)
+		if err != nil {
+			return err
+		}
+		if verifying == nil {
+			t.Fatalf("the verifying issue %s is missing before reopen", root)
+		}
+		carry, err := admission.engine.ChangeCarry(ctx, tx, *verifying)
+		if err != nil {
+			return err
+		}
+		if carry == nil {
+			t.Fatalf("the verifying issue %s held no pending plan to carry", root)
+		}
+		// Supply the verified close and the authorized Todo after capturing the pending plan.
+		closed := *verifying
+		closed.OwnState = record.IssueDone
+		closed.ClosedOnChecksAt = new(fixedNow)
+		closed.Status, closed.DispatchStatus = "todo", "todo"
+		closed.LastDispatchSeq, closed.TodoMoveSeq = reopenSeq, reopenSeq
+		if err := records.PutStanding(ctx, tx, closed, record.PhaseCopy{Phase: phase.Done}); err != nil {
+			return err
+		}
 		started, err = admission.engine.StartRequestedChange(ctx, tx, root, workflow.Request{
 			Requester: record.RequesterPerson, Person: "alice", Text: "Also handle the empty widget.",
-		}, workflow.ChangePlace{Tree: root})
+		}, workflow.ChangePlace{Tree: root, Carry: carry})
 		return err
 	}); err != nil {
 		t.Fatalf("start the authorized change of %s: %v", root, err)
@@ -73,6 +95,11 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	carried := storedPlanAt(t, pool, root, 4)
 	if carried == nil {
 		t.Fatalf("the change of %s at generation 4 holds no plan, want the plan in force carried", root)
+	}
+	if carried.Version.Generation != 4 || carried.Version.ArtifactID != version.ArtifactID ||
+		carried.Version.Version != version.Version || carried.Version.GivenBy != version.GivenBy || len(carried.Tasks) != len(tasks) {
+		t.Fatalf("the carried plan has version %+v and %d tasks, want its original owner version at generation 4 with %d tasks",
+			carried.Version, len(carried.Tasks), len(tasks))
 	}
 	a, heldA := carried.TaskOf("a")
 	x, heldX := carried.TaskOf("x")
