@@ -536,3 +536,37 @@ test("exception 25: a streaming row that ends without its message end publishes 
   ]);
   expect(message(stream.replay(SESSION).frames, "a10").message.streaming).toBe(false);
 });
+
+test.each([
+  [false, "is drawn again from the report, as main draws it"],
+  [true, "stays as the journal committed it"],
+] as const)(
+  "a live tool result whose row restoreHistory already read, with journal order %p, %s",
+  async (journalOrder) => {
+    const result = (output: string) => ({
+      content: [{ text: output, type: "text" }],
+      isError: false,
+      role: "toolResult",
+      timestamp: 10,
+      toolCallId: "call-1",
+      toolName: "bash",
+    });
+    const transcript = [result("read from the file")];
+    const { published, stream } = fixture({ journalOrder, transcript });
+    const restored = await stream.restoreHistory(
+      materializedHistory(transcript),
+      Number.POSITIVE_INFINITY,
+      () => true
+    );
+    expect(restored).toBe(true);
+    published.length = 0;
+    const drawn = stream.record(SUBJECT, result("reported live"), false);
+    const outputs = published.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolCallId === "call-1"
+        ? [frame.result.output]
+        : []
+    );
+    expect(drawn).toBe(!journalOrder);
+    expect(outputs).toEqual(journalOrder ? [] : ["reported live"]);
+  }
+);

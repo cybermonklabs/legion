@@ -338,6 +338,41 @@ test.each(["restore", "batch"] as const)(
   }
 );
 
+const LIVE_THEN_READ = "a live row that restoreHistory then reads";
+
+test.each([LIVE_THEN_READ, "a restored row whose source becomes readable"] as const)(
+  "T9 without journal order, %s gives up its hold once the source serves its picture",
+  async (path) => {
+    const raw = toolResult(1, 48);
+    let transcript: readonly unknown[] = path === LIVE_THEN_READ ? [raw] : [];
+    const source = { read: () => materializedHistory(transcript) };
+    const stream = new AgentStreamPublisher({
+      journalOrder: false,
+      now: () => 1_000,
+      publish: () => undefined,
+      transcriptSources: () => ({ kind: "none" }),
+    });
+    stream.attachHistory(SESSION, source);
+    stream.noteViewer();
+    if (path === LIVE_THEN_READ) {
+      expect(stream.record(SUBJECT, raw, false)).toBe(true);
+      expect(holdBytes(stream)).toBe(48);
+      const read = materializedHistory(transcript);
+      expect(await stream.restoreHistory(read, Number.POSITIVE_INFINITY, () => true)).toBe(true);
+    } else {
+      stream.restore([raw]);
+      expect(holdBytes(stream)).toBe(48);
+      transcript = [raw];
+      stream.attachHistory(SESSION, source);
+    }
+    await collect();
+    expect(holdBytes(stream)).toBe(0);
+    const [picture] = replayToolResult(stream, raw.toolCallId).result.images ?? [];
+    if (picture === undefined) throw new Error("The picture was not listed");
+    expect(await pictureDigest(stream, picture.cursor)).toBe(expectedDigest(1, 48));
+  }
+);
+
 test("T9 a longer Dispatch ID releases only the picture removed by recutting the stored parts", async () => {
   const { stream } = harness();
   const image = (index: number) => ({

@@ -2057,7 +2057,7 @@ export class AgentStreamPublisher {
         }
         let row: RingEntry | undefined;
         if (prior?.body !== undefined && prior.body.noteSource === undefined) {
-          row = { ...prior, at: slot.at, committed: true };
+          row = this.#restoredFrom({ ...prior, at: slot.at });
         } else {
           const raw = await materialize(slot.raw);
           if (!current()) return false;
@@ -2196,7 +2196,7 @@ export class AgentStreamPublisher {
   ): RingEntry | undefined {
     const previous = this.#history.get(key);
     if (previous?.body !== undefined && previous.body.noteSource === undefined) {
-      return { ...previous, at, committed: true };
+      return this.#restoredFrom({ ...previous, at });
     }
     const message = readMessage(raw, at);
     if (message === null) return undefined;
@@ -2214,14 +2214,21 @@ export class AgentStreamPublisher {
       at,
       key,
       body,
-      committed: true,
+      committed: this.#deps.journalOrder === true,
       role: message.role,
       seq: 0,
       timestamp: message.timestamp,
       written: true,
       settled: true,
-      pictures: pictureState(body, sourceIn),
+      pictures: pictureState(body, sourceIn, this.#deps.journalOrder !== true),
     });
+  }
+
+  #restoredFrom(row: RingEntry): RingEntry {
+    if (this.#deps.journalOrder === true || row.committed) return { ...row, committed: true };
+    return row.pictures === undefined
+      ? row
+      : { ...row, pictures: { ...row.pictures, positioned: true } };
   }
 
   #installRestore(rows: RingEntry[], plans?: RestorePicturePlans): void {
