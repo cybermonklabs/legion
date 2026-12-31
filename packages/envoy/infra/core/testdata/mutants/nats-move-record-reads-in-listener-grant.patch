@@ -1,0 +1,21 @@
+# nats-move-record-reads-in-listener-grant: the listeners read the records of moves through listenerGrant, which Host is built on, so a host reads them too.
+# package: ./infra/core/
+# must fail: TestTheRecordsOfMovesAreReadByTheListenersAndWrittenByTheMoveToolAlone/accounts-of-today/host-reads-refused
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -60,6 +60,7 @@
+ 	publish = append(publish, Refusals(machineID)...)
+ 	publish = append(publish, LastSeen()...)
+ 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
++	publish = append(publish, TransferReads()...)
+ 	return Permissions{
+ 		Publish: publish,
+ 		Subscribe: []string{
+@@ -168,7 +169,6 @@
+ 	grant.Publish = append(grant.Publish, bus.EdgeWaitingReplyPrefix+"*.>")
+ 	grant.Publish = append(grant.Publish, Presence()...)
+ 	grant.Publish = append(grant.Publish, bus.DirectSendOriginSubject, bus.DirectSendHandledSubject)
+-	grant.Publish = append(grant.Publish, TransferReads()...)
+ 	grant.Publish = append(grant.Publish, roleCall(native.RoleChainSubject(native.RoleChainCallerListener, bus.ListenerSpelling(machineID)))...)
+ 	grant.Subscribe = append(grant.Subscribe, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.TransferReplyPrefix+">", bus.WaitingItemsReplyPrefix+">", bus.EdgeWaitingSubjects+" "+bus.EdgeWaitingQueue)
+ 	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
