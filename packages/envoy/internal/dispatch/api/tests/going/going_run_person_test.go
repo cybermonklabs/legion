@@ -36,8 +36,8 @@ func TestAQuestionReadsThroughAnyHandlerOfTheReads(t *testing.T) {
 	if err != nil || read.Status != http.StatusOK || served != 1 {
 		t.Errorf("a read through a wrapped handler answers %d, %v after %d calls, want 200 after 1", read.Status, err, served)
 	}
-	if _, err := run.Get(t.Context(), "Read nothing", "/api/v2/no-such-route"); err == nil || served != 1 {
-		t.Errorf("a read of no route answers %v after %d calls, want a refusal and no call", err, served)
+	if none, err := run.Get(t.Context(), "Read nothing", "/api/v2/no-such-route"); err != nil || none.Unread == "" || len(none.Body) != 0 || served != 1 {
+		t.Errorf("a read of no route answers %+v, %v after %d calls, want a read the server refused, no call of a handler, and the run going on", none, err, served)
 	}
 }
 

@@ -507,8 +507,11 @@ conversations.createDeliveryInput actor.proven none
 conversations.createDeliveryInput actor.service none
 conversations.createDeliveryInput delivery none
 going.createGoingRequestInput context.block none
+going.createGoingRequestInput context.blocks[] none
 going.createGoingRequestInput context.issue issue
+going.createGoingRequestInput context.issues[] issue
 going.createGoingRequestInput context.path none
+going.createGoingRequestInput context.selection none
 going.createGoingRequestInput context.session none
 going.createGoingRequestInput context.project none
 going.createGoingRequestInput project none
@@ -850,9 +853,12 @@ github.githubAgeInput repository none
 going.goingCancelInput reason none
 going.goingApprovalModeInput mode none
 going.goingLineInput context.block none
+going.goingLineInput context.blocks[] none
 going.goingLineInput context.issue issue
+going.goingLineInput context.issues[] issue
 going.goingLineInput context.path none
 going.goingLineInput context.project none
+going.goingLineInput context.selection none
 going.goingLineInput context.session none
 going.goingLineInput words none
 going.GoingReviewInput decision none
@@ -862,9 +868,12 @@ going.GoingReviewInput rows[].tick none
 going.GoingReviewInput rows[].values{} issue
 going.GoingReviewInput version none
 going.goingRunInput context.block none
+going.goingRunInput context.blocks[] none
 going.goingRunInput context.issue issue
+going.goingRunInput context.issues[] issue
 going.goingRunInput context.path none
 going.goingRunInput context.project none
+going.goingRunInput context.selection none
 going.goingRunInput context.session none
 going.goingRunInput continues none
 going.goingRunInput kind none

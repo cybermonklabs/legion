@@ -218,8 +218,8 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 		switch {
 		case read.mounted && (err != nil || got.Status != http.StatusOK):
 			t.Errorf("the command bar reads %s: status %d, %v; want 200", read.path, got.Status, err)
-		case !read.mounted && err == nil:
-			t.Errorf("the command bar reads %s: status %d and no error, want an error that it reads no such route", read.path, got.Status)
+		case !read.mounted && (err != nil || got.Unread == "" || got.Status == http.StatusOK || len(got.Body) != 0):
+			t.Errorf("the command bar reads %s: %+v, %v; want a read that the server refused, with no body, and the run going on", read.path, got, err)
 		}
 	}
 }
@@ -231,27 +231,31 @@ func TestTheFirstLineIsWhatTheTypedDecisionsReadInTheWords(t *testing.T) {
 	w := testserver.NewCommandWitness(t)
 	script := testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{}, "")
 	for _, row := range []struct {
-		words string
-		yes   []string
-		wants string
-		line  string
+		words   string
+		yes     []string
+		wants   string
+		written string
+		line    string
+		second  bool
 	}{
-		{"csv export", nil, question.LineSearch, question.LineSearch},
-		{"how many open bugs are there", []string{"asks"}, question.LineAsk, question.LineAsk},
-		{"close FERRY-1", []string{"op:status"}, question.LineDo, question.LineDo},
-		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo, question.LineDo},
-		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk, question.LineAsk},
-		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk, question.LineAsk},
-		{"the ramp sticks in frost, make it a bug", []string{"op:create", "phrased"}, question.LineFile, question.LineFile},
-		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo, question.LineDo},
-		{"FERRY-1", []string{"asks"}, question.LineAsk, question.LineSearch},
+		{"csv export", nil, question.LineSearch, "name", question.LineSearch, false},
+		{"how many open bugs are there", []string{"asks"}, question.LineAsk, "", question.LineAsk, false},
+		{"close FERRY-1", []string{"op:status"}, question.LineDo, "", question.LineDo, false},
+		{"post a comment that the ramp is fixed", []string{"beyond"}, question.LineDo, "", question.LineDo, false},
+		{"draft a release note for FERRY-1", []string{"beyond", question.Drafts}, question.LineAsk, "", question.LineAsk, false},
+		{"translate the ramp note into French", []string{question.Drafts}, question.LineAsk, "", question.LineAsk, false},
+		{"the ramp sticks in frost, make it a bug", []string{"op:create"}, question.LineFile, "asks", question.LineFile, false},
+		{"Ramp: warm the hinge before the first crossing", nil, question.LineDo, "title", question.LineFile, false},
+		{"the ramp sticks in frost", nil, question.LineFile, "report", question.LineSearch, true},
+		{"why is FERRY-1 late, and close it", []string{"asks", "op:status"}, question.LineDo, "", question.LineDo, false},
+		{"FERRY-1", []string{"asks"}, question.LineAsk, "", question.LineSearch, false},
 	} {
-		script.Store(&apitest.ScriptedDecisions{Yes: row.yes, Picks: map[string]string{"wants": row.wants}})
+		script.Store(&apitest.ScriptedDecisions{Yes: row.yes, Picks: map[string]string{"wants": row.wants, "written": row.written}})
 		res := apitest.DispatchRequest(t, w.Alice, http.MethodPost, commandBarLines, apiMoveGoing.GoingLineInputForTest{Words: row.words,
 			Context: &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject}}, "")
 		apitest.RequireCommandStatus(t, "read the first line", res, http.StatusOK)
-		if got := apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res); got.Line != row.line || !got.Decided {
-			t.Errorf("%q gives the line %+v, want %s, decided", row.words, got, row.line)
+		if got := apitest.DecodeBody[apiMoveGoing.GoingLineForTest](t, res); got.Line != row.line || !got.Decided || got.FileSecond != row.second {
+			t.Errorf("%q gives the line %+v, want %s, decided, File second %v", row.words, got, row.line, row.second)
 		}
 	}
 }
