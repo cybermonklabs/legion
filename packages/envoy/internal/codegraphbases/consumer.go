@@ -606,22 +606,39 @@ func checkoutOrigins(ctx context.Context, checkout string) ([2]string, error) {
 	}
 	firstConfigured, _, _ := strings.Cut(string(configured), "\x00")
 	firstEffective := strings.TrimSuffix(strings.TrimSuffix(string(effective), "\n"), "\r")
-	var reserved string
+	var refused error
 	for i, origin := range [2]string{firstEffective, firstConfigured} {
-		if host := strings.ToLower(gitTransportHost(origin)); isEngineStoreEntryHost(host) {
-			if reserved == "" {
-				reserved = host
+		repo := repositoryFromOrigin(origin)
+		if err := originHostRefusal(origin, repo); err != nil {
+			if refused == nil {
+				refused = err
 			}
 			continue
 		}
-		if repo := repositoryFromOrigin(origin); ValidRepo(repo) {
+		if ValidRepo(repo) {
 			repos[i] = repo
 		}
 	}
-	if repos == ([2]string{}) && reserved != "" {
-		return repos, fmt.Errorf("%w: reserved repository host %q", ErrUnlisted, reserved)
+	if repos == ([2]string{}) && refused != nil {
+		return repos, refused
 	}
 	return repos, nil
+}
+
+func originHostRefusal(origin, repo string) error {
+	host, curl := gitTransportHost(origin)
+	if lower := strings.ToLower(host); isEngineStoreEntryHost(strings.TrimSuffix(lower, ".")) {
+		return fmt.Errorf("%w: reserved repository host %q", ErrUnlisted, lower)
+	}
+	repoHost, _, _ := strings.Cut(repo, "/")
+	if curl && (!plainHostName(host) || !strings.EqualFold(host, repoHost)) {
+		return fmt.Errorf("%w: origin names no repository at its transport host %q", ErrUnlisted, host)
+	}
+	return nil
+}
+
+func plainHostName(host string) bool {
+	return strings.Trim(host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") == ""
 }
 
 func checkoutSource(repos [2]string, sources Sources) (Source, error) {
@@ -682,31 +699,41 @@ func repositoryFromOrigin(origin string) string {
 	return host + "/" + strings.TrimSuffix(strings.TrimSuffix(pathname, "/"), ".git")
 }
 
-func gitTransportHost(origin string) string {
-	scheme := 0
-	for scheme < len(origin) && isURLSchemeChar(scheme == 0, origin[scheme]) {
-		scheme++
-	}
+func gitTransportHost(origin string) (string, bool) {
+	scheme := urlSchemeLength(origin)
 	if rest, helper := strings.CutPrefix(origin[scheme:], "::"); helper {
-		if strings.Contains(rest, "://") {
-			return gitTransportHost(rest)
+		switch strings.ToLower(origin[:scheme]) {
+		case "http", "https", "ftp", "ftps":
+			return curlHost(rest), true
 		}
-		return ""
+		if strings.Contains(rest, "://") {
+			host, _ := gitTransportHost(rest)
+			return host, false
+		}
+		return "", false
 	}
 	if name, rest, found := strings.Cut(origin, "://"); found {
 		switch strings.ToLower(name) {
 		case "ssh", "git", "git+ssh", "ssh+git":
-			return sshDestinationHost(percentDecoded(rest), '/')
+			return sshDestinationHost(percentDecoded(rest), '/'), false
 		case "http", "https", "ftp", "ftps":
-			return curlHost(origin, rest)
+			return curlHost(origin), true
 		}
-		return ""
+		return "", false
 	}
 	colon, slash := strings.IndexByte(origin, ':'), strings.IndexByte(origin, '/')
 	if colon < 0 || 0 <= slash && slash < colon {
-		return ""
+		return "", false
 	}
-	return sshDestinationHost(origin, ':')
+	return sshDestinationHost(origin, ':'), false
+}
+
+func urlSchemeLength(s string) int {
+	length := 0
+	for length < len(s) && isURLSchemeChar(length == 0, s[length]) {
+		length++
+	}
+	return length
 }
 
 func isURLSchemeChar(first bool, c byte) bool {
@@ -757,18 +784,18 @@ func gitPort(s string) bool {
 	return err == nil && (!negative || port == 0)
 }
 
-func curlHost(origin, rest string) string {
-	if locator, err := url.Parse(origin); err == nil {
-		return locator.Hostname()
+func curlHost(address string) string {
+	authority := address
+	if scheme := urlSchemeLength(address); scheme > 0 && strings.HasPrefix(address[scheme:], ":/") {
+		authority = strings.TrimLeft(address[scheme+1:], "/")
+		if len(address)-scheme-1-len(authority) > 3 {
+			return ""
+		}
 	}
-	if end := strings.IndexAny(rest, "/?#"); end >= 0 {
-		rest = rest[:end]
+	if end := strings.IndexAny(authority, "/?#"); end >= 0 {
+		authority = authority[:end]
 	}
-	authority := rest[strings.LastIndexByte(rest, '@')+1:]
-	if strings.HasPrefix(authority, "[") {
-		return ""
-	}
-	host, _, _ := strings.Cut(authority, ":")
+	host, _, _ := strings.Cut(authority[strings.IndexByte(authority, '@')+1:], ":")
 	return percentDecoded(host)
 }
 
