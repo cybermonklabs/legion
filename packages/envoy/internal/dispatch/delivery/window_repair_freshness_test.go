@@ -1035,21 +1035,22 @@ func TestAnUnansweredRepairReadIsLeftFailed(t *testing.T) {
 // TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair: during a rollout the release before this
 // one still applies events. Each repair it owes is an upsert (older is its statement) that adds a
 // microsecond to the owed time of a row already there and, for its reason "mergeable", which it
-// owes on each open pull request whose mergeable answer it lacks, replaces the row's reason.
-// Nothing owes that answer any more: a row only the release before wrote with reason "mergeable"
-// makes no pull request unread, owes no read and stays for that release, also where the repair
-// pass reads its pull request for another cause. A row only it wrote with another reason is a
-// repair this release owes too: #7 is unread from that row's time, and the pass reads #7 and ends
-// the repair. Its write over a repair this release owes keeps the read owed from that repair's
-// time, so #7 is unread past the bound, and the pass reads #7 and ends the repair. A repair this
-// release owes over a row only the release before wrote is owed from its own time, with its own
-// reason.
+// owes on each open pull request whose mergeable answer it lacks, replaces the row's reason, a
+// real one too. Nothing owes that answer any more, so a row only the release before wrote with
+// reason "mergeable" makes no pull request unread. That reason can hide a real repair, so the
+// repair pass reads every row: in each case it reads #7 once and ends the row. Every other row
+// makes #7 unread from its own time: a real repair only the release before wrote, also after this
+// release owes a repair over it (the row keeps its first time, a microsecond later, and its
+// reason), and a repair this release owes that the release before then wrote over. A repair this
+// release owes over a "mergeable" row only the release before wrote is owed from its own time,
+// with its own reason.
 //
 // Fails where this release owes every row whatever wrote it (the release before's "mergeable" row
-// makes #7 unread, and the pass reads and ends it), where it passes over every row only the
-// release before wrote (its "head_moved" repair is hidden), where it tells the rows apart by
-// their reason alone (the release before's write hides this release's repair), or where a new
-// repair keeps the older row's time and reason (#7 is unread at once).
+// makes #7 unread), where the repair pass passes over a row for its reason (a real repair the
+// release before wrote over with "mergeable" is never read), where a new repair over a real one
+// restarts its time (#7 is not unread), where this release tells the rows apart by their reason
+// alone (the release before's write hides this release's repair), or where a new repair over a
+// "mergeable" row keeps that row's time and reason (#7 is unread at once).
 func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 	t.Parallel()
 	const older = `insert into merge_window_repairs (repo, number, reason, owed_at)
@@ -1072,24 +1073,19 @@ func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 			where repo = 'acme/widgets' and number = 7`, past)
 		return err
 	}
-	markStateUnread := func(ctx context.Context, r *WindowReconcile) error {
-		_, err := r.pool.Exec(ctx, `update pull_request_window_facts set unread = array_append(unread, $1)
-			where repo = 'acme/widgets' and number = 7`, mergewindow.UnreadState)
-		return err
-	}
 	for _, tc := range []struct {
-		name   string
-		writes []write
-		unread bool
-		reason string
-		reads  int
-		left   []int
+		name       string
+		writes     []write
+		unread     bool
+		reason     string
+		keepsFirst bool
 	}{
-		{"the release before's write over this release's repair", []write{oweMarker, agePastTheBound, olderWrite("mergeable", 0)}, true, "mergeable", 1, nil},
-		{"the release before's own row", []write{olderWrite("mergeable", past), olderWrite("mergeable", 0)}, false, "mergeable", 0, []int{7}},
-		{"the release before's own repair of a reason this release owes", []write{olderWrite(windowRepairHeadMoved, past)}, true, windowRepairHeadMoved, 1, nil},
-		{"this release's repair over the release before's row", []write{olderWrite("mergeable", past), oweMarker}, false, windowRepairMarker, 1, nil},
-		{"the release before's row of a pull request read for another cause", []write{olderWrite("mergeable", past), markStateUnread}, false, "mergeable", 1, []int{7}},
+		{"the release before's write over this release's repair", []write{oweMarker, agePastTheBound, olderWrite("mergeable", 0)}, true, "mergeable", false},
+		{"the release before's own row", []write{olderWrite("mergeable", past), olderWrite("mergeable", 0)}, false, "mergeable", false},
+		{"the release before's own repair of a reason this release owes", []write{olderWrite(windowRepairHeadMoved, past)}, true, windowRepairHeadMoved, false},
+		{"this release's repair over the release before's real repair", []write{olderWrite(windowRepairHeadMoved, past), oweMarker}, true, windowRepairHeadMoved, true},
+		{"a real repair the release before wrote over with mergeable", []write{olderWrite(windowRepairHeadMoved, past), olderWrite("mergeable", 0)}, false, "mergeable", false},
+		{"this release's repair over the release before's mergeable row", []write{olderWrite("mergeable", past), oweMarker}, false, windowRepairMarker, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1102,19 +1098,25 @@ func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 			fake.mu.Lock()
 			fake.direct[7] = windowTestPull(7, "main")
 			fake.mu.Unlock()
+			var times []time.Time
+			var reason string
 			for _, write := range tc.writes {
 				if err := write(ctx, r); err != nil {
 					t.Fatal(err)
 				}
+				var at time.Time
+				if err := r.pool.QueryRow(ctx, `select owed_at, reason from merge_window_repairs
+					where repo = 'acme/widgets' and number = 7`).Scan(&at, &reason); err != nil {
+					t.Fatal(err)
+				}
+				times = append(times, at)
 			}
-			var owedAt time.Time
-			var reason string
-			if err := r.pool.QueryRow(ctx, `select owed_at, reason from merge_window_repairs
-				where repo = 'acme/widgets' and number = 7`).Scan(&owedAt, &reason); err != nil {
-				t.Fatal(err)
-			}
+			owedAt := times[len(times)-1]
 			if reason != tc.reason {
 				t.Errorf("#7's repair row has the reason %q, want %q", reason, tc.reason)
+			}
+			if first := times[0].Add(time.Duration(len(times)-1) * time.Microsecond); tc.keepsFirst && !owedAt.Equal(first) {
+				t.Errorf("#7's repair row is owed since %v, want its first time a microsecond later for each later write, %v", owedAt, first)
 			}
 			s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
 			if err != nil {
@@ -1134,11 +1136,11 @@ func TestAMergeableWriteOfTheReleaseBeforeHidesNoRepair(t *testing.T) {
 			if err := r.Repair(ctx); err != nil {
 				t.Fatalf("the repair pass: %v", err)
 			}
-			if direct := windowGitHubReadsOf(fake).direct - before; direct != tc.reads {
-				t.Errorf("the repair pass made %d direct reads, want %d", direct, tc.reads)
+			if direct := windowGitHubReadsOf(fake).direct - before; direct != 1 {
+				t.Errorf("the repair pass made %d direct reads, want 1", direct)
 			}
-			if left := windowOwed(t, ctx, r.pool); !slices.Equal(left, tc.left) {
-				t.Errorf("after the repair pass the repair rows of %v are left, want %v", left, tc.left)
+			if left := windowOwed(t, ctx, r.pool); len(left) != 0 {
+				t.Errorf("after the repair pass the repair rows of %v are left, want none", left)
 			}
 		})
 	}
