@@ -97,6 +97,9 @@ func TestTheVersionFormMigrationsApplyBesideThePreviousReleasesOpenReadsAndWrite
 		if err := store.Migrate(t.Context()); err != nil {
 			t.Fatalf("Migrate with no lock held: %v", err)
 		}
+		if tag, err := store.Pool.Exec(t.Context(), `delete from schema_migrations where version = 20261228150207`); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("remove the version-pass-marks migration record: rows=%d err=%v", tag.RowsAffected(), err)
+		}
 		if applied := appliedSince(t, store, before); !slices.Equal(applied, later) {
 			t.Errorf("Migrate applied %v, want %v", applied, later)
 		}
