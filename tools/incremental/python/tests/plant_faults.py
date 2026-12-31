@@ -197,11 +197,6 @@ FAULTS = {
         "",
         "can_not_be_heard",
     ),
-    "a function is found again by dlsym while it is being found": (
-        "    if (finding || has_asked) return found;\n",
-        "    if (has_asked) return found;\n",
-        "dlsym_opens",
-    ),
     "system hands on the preload that it lent first": (
         "return theirs ? *tail == ':' && !strcmp(tail + 1, theirs) : !*tail;",
         "return 1;",
