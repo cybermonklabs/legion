@@ -209,9 +209,7 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	s := newKeyStatement(row, sql, keys)
 	s.shared = make([]bool, len(keys))
 	for i, mode := range modes {
-		if !row.waitsIn(mode) {
-			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
-		}
+		_ = row.waitsIn(mode)
 		s.modes[i], s.shared[i] = mode, mode == Shared
 	}
 	return s
@@ -272,9 +270,7 @@ var keyStatements = func() map[keyForm]string {
 		if len(row.Statements) == 0 || inputPart(row.Key.First) && inputPart(row.Key.Second) {
 			continue
 		}
-		untransformed := row.Key
-		untransformed.First.Transform, untransformed.Second.Transform = 0, 0
-		first, second := keyNumbers(untransformed, "k.input")
+		first, second := keyNumbers(row.Key, "k.input")
 		for _, statement := range row.Statements {
 			if statement.Scope != Transaction {
 				continue
@@ -310,7 +306,7 @@ func waitKeysSQL(first, second string) string {
 	return `with sorted as materialized (
 	select k.n - 1 as i, ` + numbers + `, k.shared as shared
 	from unnest($1::text[], $2::bool[]) with ordinality as k(input, shared, n)
-	order by i
+	order by ` + key + `, shared, i
 )
 select i, clock_timestamp() from sorted
 union all
@@ -375,6 +371,9 @@ func (a *KeyAnswer) grants(member string) bool {
 func QueueKeys(batch *pgx.Batch, s KeyStatement) *KeyAnswer {
 	a := &KeyAnswer{statement: s}
 	mode := Exclusive
+	if s.tries {
+		mode = Tried
+	}
 	a.attempt = attempt{
 		take:    Take{row: s.row, statement: Statement{Mode: mode, Scope: Transaction}, keys: s.members, modes: s.modes},
 		metrics: activeMetrics.Load(),
@@ -413,7 +412,7 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	var state *connection
 	conn := rows.Conn()
 	if conn != nil {
-		state, _ = conn.PgConn().CustomData()[stateKey].(*connection)
+		state = tracked(conn)
 	}
 	keys := len(a.statement.members)
 	var index int
@@ -430,6 +429,11 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 			continue
 		}
 		a.granted = append(a.granted, index)
+		a.attempt.serverGrant = at
+	}
+	if a.attempt.serverStart.IsZero() {
+		at = time.Now()
+		a.start(at)
 		a.attempt.serverGrant = at
 	}
 	rows.Close()
@@ -451,11 +455,7 @@ func (a *KeyAnswer) start(at time.Time) {
 
 func (s *connection) endKeys(err error) {
 	for _, a := range s.keys {
-		if a.attempt.sent.ended(err) {
-			a.attempt.cancel(s)
-		} else {
-			a.attempt.abandon()
-		}
+		a.attempt.abandon()
 	}
 	clear(s.keys)
 	s.keys = s.keys[:0]
