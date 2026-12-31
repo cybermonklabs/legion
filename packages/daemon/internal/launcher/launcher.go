@@ -990,6 +990,11 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return refuse(err)
 	}
+	if m.cfg.ReapOrphans {
+		// Plain `tmux` of the agent starts a server below the launcher, which ends with the run. It must not
+		// find the one of its pane, or one that somebody else uses.
+		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + dir})
+	}
 	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
 	var keeper *claudeKeeper
 	var login *AgentLogin
