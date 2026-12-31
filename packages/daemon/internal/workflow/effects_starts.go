@@ -193,6 +193,9 @@ func architectStartQueued(run record.RoleRun, current phase.Phase) bool {
 }
 
 func (e *Engine) StartAdmittedChildArchitect(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if issue.Key != "" {
+		return nil
+	}
 	start, err := e.childArchitectStart(ctx, tx, issue)
 	if err != nil {
 		return err
