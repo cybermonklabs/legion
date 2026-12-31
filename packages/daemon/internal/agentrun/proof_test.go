@@ -630,6 +630,7 @@ func TestASteeredMessageThatTheModelDidNotReadGetsATurn(t *testing.T) {
 					v.stop(r.running())
 				}
 				close(finish)
+				synctest.Wait()
 				if tc.next != "" {
 					v.ended(v.prompt("m-83", tc.next), `{"stopReason":"end_turn"}`)
 				}

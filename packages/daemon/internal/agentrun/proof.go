@@ -20,6 +20,7 @@ type sent struct {
 	went         time.Time
 	named        bool
 	inside       bool
+	note         bool
 	sought       []Sought
 	places       []Place
 }
@@ -110,7 +111,7 @@ func (r *runner) placeOf(s *sent, others []*sent) (place Place, sure, found bool
 	var taken []Place
 	for _, each := range slices.SortedStableFunc(slices.Values(append(others, s)), (*sent).before) {
 		i := slices.IndexFunc(each.places, func(place Place) bool {
-			return r.unclaimed(each.id, place) && !slices.ContainsFunc(taken, place.touches)
+			return (each.note || r.unclaimed(each.id, place)) && !slices.ContainsFunc(taken, place.touches)
 		})
 		if each == s {
 			if i < 0 {

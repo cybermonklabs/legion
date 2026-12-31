@@ -527,14 +527,11 @@ func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 				pass(time.Hour)
 				want := []string{"Do it."}
-				seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
 				if tc.starts {
 					want = append(want, "Use main.")
-				} else {
-					seen = append(seen, "m-81 is dropped")
 				}
 				wantPrompts(t, r, want...)
-				v.saw(seen...)
+				v.saw("m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by "+ana, "m-81 is dropped")
 
 				asked := v.prompt("m-82", "And this.")
 				pass(time.Hour)
