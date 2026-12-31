@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The daemon can now also run an Oh My Pi implementer through its pod's launcher: set `acp_roles: [implementer]` for an implementer on Oh My Pi.
+  The implementer then reads its task from Dispatch with a command, and gets messages and reports the end of a turn through the launcher.
+  Its conversation stays in the session database, so a conversation from before the change goes on.
+  The model, the overlays, the provider keys and both extensions are those of the other Oh My Pi roles.
+time: 2026-12-31T12:49:51Z
+custom:
+    Issue: INFRA-8609

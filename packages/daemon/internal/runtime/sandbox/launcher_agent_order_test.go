@@ -603,12 +603,14 @@ func TestACodexRunOfTheNewWayWaitsForAPodWithTheConfiguredImage(t *testing.T) {
 func TestOnlyTheOldWayOfCodexNeedsAKeptVolumeInAVirtualWorkspace(t *testing.T) {
 	t.Parallel()
 	opts := codexAgentOptions(t)
-	opts.Sandbox = virtualSandbox(testVirtual())
+	spec, virtual := codexAgentSpec(t), testVirtual()
+	virtual.Issues = []string{spec.Issue}
+	opts.Sandbox = virtualSandbox(virtual)
 	r, err := configure(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := launchOf(t, r, codexAgentSpec(t))
+	l := launchOf(t, r, spec)
 	if l.virtual == nil {
 		t.Fatal("the launch has no virtual workspace, so this test could not see the refusal")
 	}
