@@ -65,26 +65,12 @@ func refusedProbes(server *testnats.Server) int {
 	return refused
 }
 
-func requireRefusedProbes(t *testing.T, server *testnats.Server, want int, what string) {
+// awaitRefusedProbes waits until the server has logged at least want refused probes, and answers how
+// many it has: nats-server sends the refusal to the client before it writes the line.
+func awaitRefusedProbes(t *testing.T, server *testnats.Server, want int) int {
 	t.Helper()
-	refused := testwait.Until(t, what+" to be refused in the server's log", func() (int, bool) {
-		refused := refusedProbes(server)
-		return refused, refused >= want
-	})
-	if refused != want {
-		t.Fatalf("%s: the server refused %d consumer lists in all, want %d:\n%s", what, refused, want, server.Log())
-	}
-}
-
-// requireAskedAgain asks until the server has refused more lists than before. A client records a refusal after the call
-// it belongs to has ended, and that record can answer the next call before the call is sent.
-func requireAskedAgain(t *testing.T, server *testnats.Server, before int, what string, ask func()) {
-	t.Helper()
-	testwait.Until(t, what+" to be refused in the server's log", func() (int, bool) {
-		ask()
-		refused := refusedProbes(server)
-		return refused, refused > before
-	})
+	testwait.Eventually(t, fmt.Sprintf("the server to log %d refused probes", want), func() bool { return refusedProbes(server) >= want })
+	return refusedProbes(server)
 }
 
 func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T) {
@@ -104,10 +90,7 @@ func TestAListenerWithoutTheSessionConsumerGrantRunsNoTakeoverPass(t *testing.T)
 	if reads := wire.count(dispatch.client); reads.records != 0 || reads.previous != 0 {
 		t.Fatalf("the claim handover of the listener without the grant read %d takeover records and %d previous holders' subjects, want none", reads.records, reads.previous)
 	}
-	testwait.Until(t, "the server to refuse a consumer list of the dispatch user, so that a row asked it for the grant", func() (int, bool) {
-		refused := refusedProbes(server)
-		return refused, refused > 0
-	})
+	awaitRefusedProbes(t, server, 1)
 
 	sweepOnce(rig.ctx, rig.cfg())
 	if reads := wire.count(rig.cfg().client); reads.records < records || reads.previous < records {
@@ -151,6 +134,10 @@ func TestATakeoverCopyCompletesOnTheListenerThatHoldsTheGrant(t *testing.T) {
 	}
 }
 
+// TestTheTakeoverGrantIsAskedOncePerEpisode: asks inside one episode reach the server once, and an ask
+// after the episode reaches it again. nats.go reports each refusal a second time on a callback, and an
+// ask that runs before that callback takes the report for its own refusal and is not sent. The test's
+// episodes end at once, so it asks after more than one.
 func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	t.Parallel()
 	server, listenerURL, dispatchURL := grantHub(t)
@@ -179,12 +166,15 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
 		}
 	}
-	requireRefusedProbes(t, server, 1, "three asks inside one episode")
-	requireAskedAgain(t, server, 1, "the ask after the episode", func() {
+	if refused := awaitRefusedProbes(t, server, 1); refused != 1 {
+		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
+	}
+	testwait.Eventually(t, "an ask after an episode to reach the server", func() bool {
 		clock.advance(noGrantBackoff)
 		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 			t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 		}
+		return refusedProbes(server) > 1
 	})
 
 	listener := delivery(listenerURL)
@@ -289,7 +279,9 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
 			t.Fatalf("no-call cleanup's grant answer = %t, %v; want no grant", holds, err)
 		}
-		requireRefusedProbes(t, server, 1, "the ordinary grant check")
+		if refused := awaitRefusedProbes(t, server, 1); refused != 1 {
+			t.Fatalf("the ordinary grant check made %d refused LIST requests, want one:\n%s", refused, server.Log())
+		}
 	})
 	t.Run("existing positive keeps its original expiry", func(t *testing.T) {
 		_, listenerURL, _ := grantHub(t)
@@ -333,7 +325,7 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if before.noGrantUntil.IsZero() || !before.noGrantLogged || !before.grantedAt.IsZero() {
 			t.Fatalf("the refused probe left the wrong cache state: %+v", before)
 		}
-		requireRefusedProbes(t, server, 1, "the probe that starts the episode")
+		awaitRefusedProbes(t, server, 1)
 		logged := len(server.Log())
 		now.advance(noGrantBackoff - time.Nanosecond)
 		rig.deregister(t, "ses.no.consumer", "")
@@ -346,7 +338,9 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if extra := server.Log()[logged:]; strings.Contains(extra, "$JS.API.CONSUMER.") {
 			t.Fatalf("cleanup or the cached grant check sent a new refused consumer request:\n%s", extra)
 		}
-		requireRefusedProbes(t, server, 1, "the grant checks inside the original backoff")
+		if refused := awaitRefusedProbes(t, server, 1); refused != 1 {
+			t.Fatalf("inside the original backoff, the server refused %d lists, want one", refused)
+		}
 		now.advance(time.Nanosecond)
 		if m.grantRefused() {
 			t.Fatal("no-call cleanup extended the original refusal boundary")
@@ -355,11 +349,12 @@ func TestNoCallCleanupPreservesTheConsumerGrantAnswer(t *testing.T) {
 		if got := readGrantCache(m); got != before {
 			t.Fatalf("no-call cleanup at the original backoff boundary changed the refusal: before %+v, after %+v", before, got)
 		}
-		requireAskedAgain(t, server, 1, "the grant check at the original backoff boundary", func() {
+		testwait.Eventually(t, "an ask from the original backoff boundary on to reach the server", func() bool {
 			if holds, err := m.holdsConsumerGrant(testwait.Context(t)); err != nil || holds {
-				t.Fatalf("the refused user's answer at the original backoff boundary = %t, %v", holds, err)
+				t.Fatalf("the refused user's answer from the original backoff boundary on = %t, %v", holds, err)
 			}
 			now.advance(noGrantBackoff)
+			return refusedProbes(server) > 1
 		})
 	})
 }
