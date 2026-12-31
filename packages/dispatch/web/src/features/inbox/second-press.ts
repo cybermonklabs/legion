@@ -122,7 +122,9 @@ function useItemPresses(item: string, held = false) {
     };
     return {
       came: () => {
-        came.current = seen(presses.sent?.left);
+        const { sent } = presses;
+        came.current = seen(sent?.left);
+        if (sent?.item === item) sent.left = undefined;
       },
       cancel: (fn: () => void) => {
         if (isSecond(false)) return;

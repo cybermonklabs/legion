@@ -573,6 +573,85 @@ test("a kept Retry works at once when another control of its question appears af
   expect(box.sent).toEqual(["first", "first"]);
 });
 
+function SecondControl({ askId }: { askId: string }): ReactNode {
+  useAskSubmitGuard(askId);
+  return null;
+}
+
+function questionWithTwoControls(otherFirst: boolean) {
+  const box = outbox();
+  let show: (shown: boolean) => void = () => {};
+  let open = () => {};
+  function Question(): ReactNode {
+    const [shown, setShown] = useState(true);
+    const [more, setMore] = useState(otherFirst);
+    show = setShown;
+    open = () => setMore(true);
+    if (!shown) return null;
+    const other = more ? <SecondControl askId="first" /> : null;
+    return otherFirst ? (
+      <>
+        {other}
+        <Card askId="first" {...box} />
+      </>
+    ) : (
+      <>
+        <Card askId="first" {...box} />
+        {other}
+      </>
+    );
+  }
+  renderIn(<Question />);
+  return {
+    open: () => act(() => open()),
+    sent: box.sent,
+    sends: async () => {
+      await press("Retry kept first");
+      await tick(100);
+      act(() => box.landing.get("first")?.());
+    },
+    show: (shown: boolean) => act(() => show(shown)),
+  };
+}
+
+test("a kept Retry of a question that came back works at once when another control of it appears after a click beside it", async () => {
+  const { open, sends, sent, show } = questionWithTwoControls(false);
+  await sends();
+  show(false);
+  await tick(10);
+  show(true);
+  await tick(1_100);
+  await pressBeside(310);
+  open();
+  await tick(300);
+  await press("Retry kept first");
+  expect(sent).toEqual(["first", "first"]);
+});
+
+test.each([
+  ["its card first", false],
+  ["the other control first", true],
+])(
+  "a click beside a kept Retry while its question was away makes the Retry wait its second when two controls of it come back together, %s",
+  async (_, otherFirst) => {
+    const { open, sends, sent, show } = questionWithTwoControls(otherFirst);
+    open();
+    await sends();
+    show(false);
+    await tick(200);
+    await pressBeside(310);
+    await tick(10);
+    show(true);
+    await tick(300);
+    await press("Retry kept first");
+    expect(sent).toEqual(["first"]);
+
+    await tick(1_050);
+    await press("Retry kept first");
+    expect(sent).toEqual(["first", "first"]);
+  }
+);
+
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {
   const { sent, show } = onePlace();
   await tap("Cancel first");
