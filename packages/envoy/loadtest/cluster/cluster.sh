@@ -2880,7 +2880,7 @@ parse() {
   for flag in mix phase-mix; do
     [[ ${OPT[$flag]:-} != *.gz ]] || OPT[$flag]=$(load_file_unpack "$flag" "${OPT[$flag]}") || exit 1
   done
-  accept_private_check "$CMD"
+  accept_private_check
 }
 
 positional() {
@@ -8766,10 +8766,10 @@ copy_delete_words() {
 PUBLIC_PROJECTS_RUNNER=/work/public-projects.json PUBLIC_PROJECTS_FLAG="" ACCEPT_PRIVATE_POD=/work/accept-private-projects
 
 accept_private_check() {
-  local cmd=$1 file=${OPT[accept-private-projects]:-} reason=${OPT[accept-private-reason]:-} amiss
+  local file=${OPT[accept-private-projects]:-} reason=${OPT[accept-private-reason]:-} amiss
   [ -n "${OPT[accept-private-projects]+set}${OPT[accept-private-reason]+set}" ] || return 0
-  { [ -n "$file" ] && [[ $reason == *[![:space:]]* ]]; } || die "$cmd: --accept-private-projects FILE and --accept-private-reason TEXT are given together or not at all"
-  [ -f "$file" ] || die "$cmd: --accept-private-projects names no file, and what it was given is not printed"
+  { [ -n "$file" ] && [[ $reason == *[![:space:]]* ]]; } || die "$CMD: --accept-private-projects FILE and --accept-private-reason TEXT are given together or not at all"
+  [ -f "$file" ] || die "$CMD: --accept-private-projects names no file, and what it was given is not printed"
   # shellcheck disable=SC2016 # jq's variables
   amiss=$(jq -rn --rawfile list "$file" --arg reason "$reason" '
     ($list | rtrimstr("\n") | split("\n")) as $keys
@@ -8780,8 +8780,8 @@ accept_private_check() {
       elif ($reason | test("[\r\n]")) then "--accept-private-reason is one line of text that says why"
       elif any($keys[]; . as $key | ($reason | contains($key)) or any($words[]; . == $key)) then
         "--accept-private-reason holds a key of --accept-private-projects, which the log would then print: say why without it"
-      else "" end' 2>/dev/null) || die "$cmd: --accept-private-projects could not be read"
-  [ -z "$amiss" ] || die "$cmd: $amiss"
+      else "" end' 2>/dev/null) || die "$CMD: --accept-private-projects could not be read"
+  [ -z "$amiss" ] || die "$CMD: $amiss"
 }
 
 accept_private_flags() {
@@ -10279,7 +10279,7 @@ run_job_private_check() {
       die "$words"
     fi
   done
-  accept_private_check run-job
+  accept_private_check
   [ -z "${OPT[accept-private-projects]:-}" ] || [ -n "${OPT[create]:-}" ] ||
     die "run-job: --accept-private-projects needs --create: without it run-job prints the manifest, whose ConfigMap holds the file"
 }
