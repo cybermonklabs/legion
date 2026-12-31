@@ -44,12 +44,9 @@ func UploadBaseNamed(t testing.TB, handler http.Handler, ownerPath, name string)
 
 func ArtifactIDNamed(tb testing.TB, handler http.Handler, ownerPath, name string) string {
 	tb.Helper()
-	listed := DispatchRequest(tb, handler, http.MethodGet, ownerPath, nil, "alice")
-	if listed.Code != http.StatusOK {
-		tb.Fatalf("list %s: status=%d body=%s", ownerPath, listed.Code, listed.Body.String())
-	}
+	list := strings.Replace(ownerPath, "/api/v1/", "/api/v2/", 1)
 	ofTheProject := strings.Contains(ownerPath, "/projects/")
-	for _, artifact := range DecodeBody[[]model.Artifact](tb, listed) {
+	for _, artifact := range EveryRow[model.Artifact](tb, handler, list, "alice") {
 		if ofTheProject == (artifact.IssueKey != nil) {
 			continue
 		}
@@ -78,7 +75,7 @@ func UploadedVersionCount(t *testing.T, database *store.Store, artifactID string
 
 func PostUpload(t *testing.T, handler http.Handler, issueKey string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", body, "alice")
 }
 
 func CounterSampleLine(t *testing.T, registry *metrics.Registry, name string) string {

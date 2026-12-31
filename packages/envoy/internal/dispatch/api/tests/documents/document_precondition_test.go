@@ -114,8 +114,8 @@ func TestDocumentEditPreconditionChecksEmptyBatch(t *testing.T) {
 	if guarded.Code != http.StatusOK {
 		t.Fatalf("block-guarded empty precondition: status=%d body=%s", guarded.Code, guarded.Body.String())
 	}
-	if token := apitest.DecodeBody[documentEditResult](t, guarded).Token; token != fresh.Token {
-		t.Fatalf("block-guarded empty batch token = %q, want the document's current token %q", token, fresh.Token)
+	if token := apitest.DecodeBody[documentEditResult](t, guarded).Token; token != "" {
+		t.Fatalf("block-guarded empty batch token = %q, want none for a batch that carried no token of the document", token)
 	}
 	updatesFinal, versionsFinal, eventsFinal := apitest.DocumentMutationCounts(t, database, issue.PrimaryArtifactID)
 	if updatesFinal != updatesBefore || versionsFinal != versionsBefore || eventsFinal != eventsBefore {

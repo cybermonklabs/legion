@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,11 +33,7 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 	if ask.IssueKey != nil || ask.ArtifactID == nil || *ask.ArtifactID != artifact.ID || ask.Anchor == nil {
 		t.Fatalf("document ask = %#v", ask)
 	}
-	listedAsks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/asks", nil, "alice")
-	if listedAsks.Code != http.StatusOK {
-		t.Fatalf("list document asks: status=%d body=%s", listedAsks.Code, listedAsks.Body.String())
-	}
-	if values := apitest.DecodeBody[[]model.Ask](t, listedAsks); len(values) != 1 || values[0].ID != ask.ID {
+	if values := apitest.EveryRow[model.Ask](t, handler, "/api/v2/artifacts/"+artifact.ID+"/asks", "alice"); len(values) != 1 || values[0].ID != ask.ID {
 		t.Fatalf("document asks = %#v", values)
 	}
 	answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]string{"text": "Yes"}, "alice")
@@ -57,11 +54,7 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 	if comment.IssueKey != nil || comment.ArtifactID == nil || *comment.ArtifactID != artifact.ID || comment.Anchor == nil {
 		t.Fatalf("document comment = %#v", comment)
 	}
-	listedComments := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/comments", nil, "alice")
-	if listedComments.Code != http.StatusOK {
-		t.Fatalf("list document comments: status=%d body=%s", listedComments.Code, listedComments.Body.String())
-	}
-	if values := apitest.DecodeBody[[]model.Comment](t, listedComments); len(values) != 1 || values[0].ID != comment.ID {
+	if values := apitest.EveryRow[model.Comment](t, handler, "/api/v2/artifacts/"+artifact.ID+"/comments", "alice"); len(values) != 1 || values[0].ID != comment.ID {
 		t.Fatalf("document comments = %#v", values)
 	}
 	accepted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/accept", map[string]any{}, "alice")
@@ -73,11 +66,11 @@ func TestDocumentAsksAndCommentsAreOwnerScoped(t *testing.T) {
 		t.Fatalf("read accepted document suggestion: status=%d body=%s", text.Code, text.Body.String())
 	}
 
-	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/events", nil, "alice")
+	events := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"/events", nil, "alice")
 	if events.Code != http.StatusOK {
 		t.Fatalf("list document events: status=%d body=%s", events.Code, events.Body.String())
 	}
-	documentEvents := apitest.DecodeBody[[]model.Event](t, events)
+	documentEvents := apitest.DecodeBody[core.Page[model.Event]](t, events).Items
 	if len(documentEvents) == 0 {
 		t.Fatal("document event list is empty")
 	}
@@ -180,7 +173,7 @@ func TestADocumentOfAnIssueStandsInTheIssuesProject(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateInteractionIssue(t, handler, "OTHER", "An issue of another project", "Its spec.")
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An issue with documents", "The spec.")
-	uploaded := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", "Words of a document.")
+	uploaded := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "notes.md", "Words of a document.")
 	for _, document := range []struct{ name, id string }{
 		{"the spec of a created issue", issue.PrimaryArtifactID},
 		{"a document uploaded to an issue", uploaded.Artifact.ID},

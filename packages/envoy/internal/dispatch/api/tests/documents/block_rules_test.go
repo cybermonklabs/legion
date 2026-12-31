@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -72,7 +71,7 @@ func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 	requireBlockRefs(t, database, notes.ID, "the latest version", links)
 
 	reads := []string{
-		"/api/v1/artifacts/" + notes.ID + "/blocks",
+		"/api/v2/artifacts/" + notes.ID + "?include=blocks",
 		"/api/v2/block-links?" + url.Values{"from": {notesRef}, "to": {specRef}}.Encode(),
 		"/api/v2/references?" + url.Values{"to": {shipRef}}.Encode(),
 		"/api/v2/references?" + url.Values{"to": {holdRef}}.Encode(),
@@ -98,7 +97,7 @@ func TestAVersionThatDropsABlockAndALinkDeletesTheirRows(t *testing.T) {
 func listedBlockIDs(t *testing.T, handler http.Handler, artifactID string) []string {
 	t.Helper()
 	var ids []string
-	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")) {
+	for _, block := range apitest.DocumentBlocks(t, handler, artifactID, "alice") {
 		ids = append(ids, block.ID)
 	}
 	slices.Sort(ids)

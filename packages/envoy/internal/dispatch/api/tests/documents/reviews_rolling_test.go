@@ -226,12 +226,9 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *tes
 		t.Fatalf("commit the reviews: %v", err)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+spec+"/reviews", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list reviews: status=%d body=%s", listed.Code, listed.Body.String())
-	}
+	listed := apitest.EveryRow[map[string]json.RawMessage](t, handler, "/api/v2/artifacts/"+spec+"/reviews", "alice")
 	served := map[string]map[string]json.RawMessage{}
-	for _, review := range apitest.DecodeBody[[]map[string]json.RawMessage](t, listed) {
+	for _, review := range listed {
 		id, err := strconv.Unquote(string(review["id"]))
 		if err != nil {
 			t.Fatalf("read a served review's id %s: %v", review["id"], err)
@@ -241,7 +238,7 @@ func TestACarriedApprovalIsRecordedAsACarryWhenThePreviousReleaseWritesIt(t *tes
 	for _, row := range rows {
 		review, found := served[row.id]
 		if !found {
-			t.Fatalf("%s: the reviews read lists no review %s: %s", row.name, row.id, listed.Body.String())
+			t.Fatalf("%s: the reviews read lists no review %s: %s", row.name, row.id, apitest.AsJSON(t, listed))
 		}
 		if got := apitest.CarriesVersionOf(t, row.name, review); got != row.carries {
 			t.Errorf("%s reads carries_version %s, want %s", row.name, got, row.carries)

@@ -16,7 +16,7 @@ func TestARoundTripWithoutNewDocumentRefusesInTheReplacementUploadsOwnWords(t *t
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
+	uploads := "/api/v2/issues/" + issue.Key + "/artifacts"
 	for index, test := range testserver.RoundTripRefusals(t) {
 		if test.Scope != apitest.UploadScope {
 			continue
@@ -38,7 +38,7 @@ func TestARoundTripWithoutNewDocumentRefusesInTheReplacementUploadsOwnWords(t *t
 						"name": name, "content": test.Text, "precondition": apitest.UploadBase(t, handler, id),
 					}, "alice")
 				}
-				roundTrip := apitest.RoundTripOf(t, handler, kind, test.Text, false)
+				roundTrip := apitest.MarkdownRoundTrip(t, handler, kind, test.Text, false)
 				code, _ := testserver.RefusalOf(t, replaced)
 				tripCode, _ := testserver.RefusalOf(t, roundTrip)
 				if replaced.Code == http.StatusCreated || replaced.Code == http.StatusOK {

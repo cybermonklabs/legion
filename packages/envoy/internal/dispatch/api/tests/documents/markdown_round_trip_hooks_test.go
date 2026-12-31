@@ -45,7 +45,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 		{"a text the store respells", strings.Replace(kept, "Body.", "* a", 1), strings.Replace(kept, "Body.", "- a", 1)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			asked := apitest.RoundTripOf(t, handler, "inline", test.text, true)
+			asked := apitest.MarkdownRoundTrip(t, handler, "inline", test.text, true)
 			code, message := testserver.RefusalOf(t, asked)
 			if asked.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || !strings.Contains(message, "cannot write it yet") ||
 				asked.Header().Get(contracts.TextRefusalHeader) != core.TextRefusalMarkForTest {
@@ -58,7 +58,7 @@ func TestMarkdownRoundTripWithoutNewDocumentAnswersTheRenderingOfAnElementThisBu
 					asNew.Code, newCode, newMessage, asked.Code, code, message)
 			}
 
-			unasked := apitest.RoundTripOf(t, handler, "inline", test.text, false)
+			unasked := apitest.MarkdownRoundTrip(t, handler, "inline", test.text, false)
 			if unasked.Code != http.StatusOK || unasked.Header().Get(contracts.TextRefusalHeader) != "" {
 				t.Fatalf("the round trip without new_document: status=%d headers=%v body=%.300s, want 200 and no mark",
 					unasked.Code, unasked.Header(), unasked.Body.String())

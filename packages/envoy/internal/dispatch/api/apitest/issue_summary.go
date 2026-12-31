@@ -16,7 +16,7 @@ type UploadedArtifact struct {
 
 func UploadImage(t *testing.T, handler http.Handler, issueKey, name, pixels string) UploadedArtifact {
 	t.Helper()
-	response := MultipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{"name": name}, name, "image/png", PngBytes(pixels), "alice")
+	response := MultipartRequest(t, handler, "/api/v2/issues/"+issueKey+"/artifacts", map[string]string{"name": name}, name, "image/png", PngBytes(pixels), "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}

@@ -199,7 +199,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			}
 			before := len(apitest.AccessLines(t, logged))
 			for _, line := range apitest.AccessLines(t, logged) {
-				if fields := editLineFields(line); accesslogtest.Field(line, "route") != "/api/v1/artifacts/{id}/edits" && len(fields) != 0 {
+				if fields := editLineFields(line); accesslogtest.Field(line, "route") != "/api/v2/artifacts/{id}/edits" && len(fields) != 0 {
 					t.Errorf("the line of a request that edits no document has the edit fields %v:\n%s", fields, line)
 				}
 			}
@@ -219,7 +219,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 				return nil
 			}))
 			defer closeRequest()
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", test.body, "alice").WithContext(ctx)
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", test.body, "alice").WithContext(ctx)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
 				response := httptest.NewRecorder()
@@ -536,7 +536,7 @@ func TestAnEditsRequestLineShowsItsWaitForTheWriteBeforeIt(t *testing.T) {
 			}
 			ctx, closeRequest := context.WithCancel(t.Context())
 			defer closeRequest()
-			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Second.", "with": "Changed."}},
 			}, "alice").WithContext(ctx)
 			answered := make(chan *httptest.ResponseRecorder, 1)

@@ -77,15 +77,17 @@ func TestUploadsGoToTheFileStoreAndAreServedFromIt(t *testing.T) {
 		t.Fatalf("the second row holds %d bytes; with a store it should hold none", len(row))
 	}
 
-	served := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+version.Artifact.ID+"/versions/1", nil, "alice")
+	target := "/api/v2/artifacts/" + version.Artifact.ID + "/versions/1"
+	served := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if served.Code != http.StatusOK || !bytes.Equal(served.Body.Bytes(), image) {
 		t.Fatalf("serve version: status=%d, %d body bytes, want 200 with the image", served.Code, served.Body.Len())
 	}
 	headers := served.Header()
-	if headers.Get("Content-Type") != "image/png" || headers.Get("ETag") != sha || headers.Get("Content-Disposition") != `attachment; filename="shot-v1.png"; filename*=UTF-8''shot-v1.png` || headers.Get("X-Content-Type-Options") != "nosniff" {
+	if headers.Get("Content-Type") != "image/png" || !apitest.StrongETag(headers.Get("ETag")) || headers.Get("Content-Disposition") != `attachment; filename="shot-v1.png"; filename*=UTF-8''shot-v1.png` || headers.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("serve version headers = %v", headers)
 	}
-	bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/artifacts/shot-png/versions/2", nil, "alice")
+	apitest.RequireNotModified(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Etag: headers.Get("ETag")}), headers.Get("ETag"), "the image asked for again by its tag")
+	bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, issue, "shot-png")+"/versions/2", nil, "alice")
 	if bySlug.Code != http.StatusOK || !bytes.Equal(bySlug.Body.Bytes(), image) {
 		t.Fatalf("serve version by slug: status=%d, %d body bytes", bySlug.Code, bySlug.Body.Len())
 	}
@@ -99,8 +101,8 @@ func TestAFileVersionAndADocumentVersionArePrivateAndRevalidated(t *testing.T) {
 		t.Fatalf("upload: status=%d body=%s", upload.Code, upload.Body.String())
 	}
 	for target, want := range map[string]string{
-		"/api/v1/issues/" + issue + "/artifacts/shot-png/versions/1": api.TaggedAnswerCacheControlForTest,
-		"/api/v1/issues/" + issue + "/artifacts/spec/versions/1":     api.TaggedAnswerCacheControlForTest,
+		"/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue, "shot-png") + "/versions/1": api.TaggedAnswerCacheControlForTest,
+		"/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue, "spec") + "/versions/1":     api.TaggedAnswerCacheControlForTest,
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {

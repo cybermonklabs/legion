@@ -125,8 +125,8 @@ func TestABoxSignInsApproveTokenActsWithPersonAndApproveAndNeverP0(t *testing.T)
 	})
 	t.Run("review", func(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, rig.Handler, "APR", "Review from a confirmed box", "A spec")
-		path := apitest.VersionReviewPath(issue.PrimaryArtifactID, "1")
-		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"state": "approved"}))
+		path := "/api/v2/artifacts/" + issue.PrimaryArtifactID + "/reviews"
+		response := rig.Serve(caller.Presenting(t, http.MethodPost, path, token, map[string]any{"state": "approved", "version": 1}))
 		if response.Code != http.StatusCreated {
 			t.Fatalf("review under a confirmed box sign-in = %d %s, want 201", response.Code, response.Body.String())
 		}

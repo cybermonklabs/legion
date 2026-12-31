@@ -117,7 +117,7 @@ func (f parentApprovalFixture) Check(id, text string) string {
 
 func (f parentApprovalFixture) Verification(t *testing.T, issue, text string) apitest.UploadedArtifact {
 	t.Helper()
-	return apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+issue, "verification.md", text)
+	return apitest.UploadDocument(t, f.Rig.Handler, "/api/v2/issues/"+issue, "verification.md", text)
 }
 
 func (f parentApprovalFixture) Approve(t *testing.T, issue, token string, input map[string]any) *httptest.ResponseRecorder {
@@ -127,9 +127,7 @@ func (f parentApprovalFixture) Approve(t *testing.T, issue, token string, input 
 
 func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, version int) {
 	t.Helper()
-	listed := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/reviews", nil, "alice")
-	apitest.RequireTaken(t, "list the reviews of "+artifactID, listed, http.StatusOK)
-	reviews := apitest.DecodeBody[[]core.ArtifactReviewRead](t, listed)
+	reviews := apitest.EveryRow[core.ArtifactReviewRead](t, f.Rig.Handler, "/api/v2/artifacts/"+artifactID+"/reviews", "alice")
 	if len(reviews) != 1 {
 		t.Fatalf("reviews of %s = %+v, want exactly one", artifactID, reviews)
 	}
@@ -139,7 +137,7 @@ func (f parentApprovalFixture) RequireReview(t *testing.T, artifactID string, ve
 		review.ParentIssueKey == nil || *review.ParentIssueKey != f.Parent.Key {
 		t.Fatalf("review of %s = %+v, want v%d approved by the proven parent architect without an ask", artifactID, review, version)
 	}
-	path := fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", artifactID, version)
+	path := fmt.Sprintf("/api/v2/artifacts/%s/versions/%d", artifactID, version)
 	read := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, "alice")
 	apitest.RequireTaken(t, "read the reviewed version", read, http.StatusOK)
 	stored := apitest.DecodeBody[core.ArtifactVersionText](t, read)

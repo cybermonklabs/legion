@@ -40,12 +40,12 @@ func DocumentAtTwoVersions(t *testing.T, handler http.Handler, route apitest.Dow
 	if !route.ReadsIssue {
 		return UploadVersions(t, handler, route.Owner, "roadmap.md", "text/markdown", []byte("# Roadmap\n"), []byte("# Roadmap\n\nRevised.\n"))
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, route.Owner+"/artifacts/spec", nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read the spec of %s: status=%d body=%s", route.Owner, read.Code, read.Body.String())
+	held := apitest.EveryRow[model.Artifact](t, handler, route.Owner+"/artifacts?slug=spec", "alice")
+	if len(held) != 1 {
+		t.Fatalf("%s holds %d documents under the slug spec, want its one spec", route.Owner, len(held))
 	}
-	spec := apitest.DecodeBody[model.Artifact](t, read)
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec.ID+"/edits", map[string]any{
+	spec := held[0]
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec.ID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "Revised."}},
 		"summary": "Revise the spec",
 	}, "alice")

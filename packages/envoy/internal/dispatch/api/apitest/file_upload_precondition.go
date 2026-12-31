@@ -37,9 +37,5 @@ type UploadOwner struct {
 
 func ReadVersions(t *testing.T, handler http.Handler, artifactID string) []model.Version {
 	t.Helper()
-	read := DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read %s: status=%d body=%s", artifactID, read.Code, read.Body.String())
-	}
-	return DecodeBody[model.Artifact](t, read).Versions
+	return EveryRow[model.Version](t, handler, "/api/v2/artifacts/"+artifactID+"/versions", "alice")
 }

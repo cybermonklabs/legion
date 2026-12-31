@@ -50,14 +50,14 @@ type ServedBlockRef struct {
 }
 
 func ChangesPath(artifactID string, from, to int) string {
-	return fmt.Sprintf("/api/v1/artifacts/%s/changes?from=%d&to=%d", artifactID, from, to)
+	return fmt.Sprintf("/api/v2/artifacts/%s/changes?version_from=%d&version_to=%d", artifactID, from, to)
 }
 
 func UploadVersionsTo(t *testing.T, handler http.Handler, issueKey, name string, texts ...string) string {
 	t.Helper()
 	var artifactID string
 	for index, text := range texts {
-		uploaded := UploadDocument(t, handler, "/api/v1/issues/"+issueKey, name, text)
+		uploaded := UploadDocument(t, handler, "/api/v2/issues/"+issueKey, name, text)
 		if uploaded.Version.Number != index+1 {
 			t.Fatalf("upload %d of %s = version %d, want %d", index+1, name, uploaded.Version.Number, index+1)
 		}

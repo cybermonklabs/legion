@@ -47,30 +47,30 @@ func (rig *PrivateProjectRig) SweepMake(t *testing.T, project, kind string) []st
 		return []string{project}
 	case "artifacts":
 		issue := fileIssue()
-		issueDoc := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nOne.\n").Artifact
+		issueDoc := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue, "notes.md", "# Notes\n\nOne.\n").Artifact
 		return []string{projectDocument().ID, issueDoc.ID}
 	case "asks":
 		issue, projectDoc := fileIssue(), projectDocument()
 		anchor := map[string]string{"artifact": projectDoc.Slug, "quote": "Design"}
 		return []string{
 			created("ask on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which?"})),
-			created("ask on the document", rig.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+projectDoc.ID+"/asks", map[string]any{"question": "Ready?", "anchor": anchor})),
+			created("ask on the document", rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+projectDoc.ID+"/asks", map[string]any{"question": "Ready?", "anchor": anchor})),
 		}
 	case "comments":
 		issue, projectDoc := fileIssue(), projectDocument()
 		anchor := map[string]string{"artifact": projectDoc.Slug, "quote": "Design"}
 		return []string{
 			created("comment on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})),
-			created("comment on the document", rig.AsPerson(t, http.MethodPost, "/api/v1/artifacts/"+projectDoc.ID+"/comments", map[string]any{"body": "Use Plan.", "anchor": anchor})),
+			created("comment on the document", rig.AsPerson(t, http.MethodPost, "/api/v2/artifacts/"+projectDoc.ID+"/comments", map[string]any{"body": "Use Plan.", "anchor": anchor})),
 		}
 	case "messages":
 		issue := fileIssue()
 		return []string{created("message on the issue", rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "A note."}))}
 	case "results":
 		issue := fileIssue()
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+issue, "verification.md", apitest.TwoChecks)
 		holder := rig.Issue(t, apitest.BrokerTestProject, "A holder of a check", map[string]any{"spec": "# Spec"})
-		apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+holder, "verification.md", apitest.TwoChecks)
+		apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+holder, "verification.md", apitest.TwoChecks)
 		below := rig.Issue(t, project, "An issue that records on the holder's check", map[string]any{"parent": holder})
 		return []string{record("result on the issue", issue), record("result against a check of another project", below)}
 	}

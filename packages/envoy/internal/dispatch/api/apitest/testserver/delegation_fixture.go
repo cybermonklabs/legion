@@ -149,7 +149,7 @@ func (rig *DelegationAPIRig) Scene(t *testing.T, project apitest.ProjectFixture)
 	scene.Comment = SeededID(t, rig.BrokerTokenRig, "comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{"body": "A remark on " + project.Key + "."})
 	scene.Message = apitest.CreateIssueMessage(t, rig.Handler, project.Issue, map[string]any{"body": "A note on " + project.Key + "."}, "alice").ID
 	scene.Ask = SeededID(t, rig.BrokerTokenRig, "ask", "/api/v1/issues/"+project.Issue+"/asks", map[string]any{"question": "Which answer for " + project.Key + "?"})
-	scene.DocumentComment = SeededID(t, rig.BrokerTokenRig, "document comment", "/api/v1/artifacts/"+project.Document+"/comments", map[string]any{"body": "A project remark."})
+	scene.DocumentComment = SeededID(t, rig.BrokerTokenRig, "document comment", "/api/v2/artifacts/"+project.Document+"/comments", map[string]any{"body": "A project remark."})
 	scene.Mentioned = SeededID(t, rig.BrokerTokenRig, "mentioned comment", "/api/v1/issues/"+project.Issue+"/comments", map[string]any{
 		"body": "Can you answer?", "mentions": []map[string]any{{"target": "session:" + rig.Subject}},
 	})

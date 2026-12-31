@@ -84,7 +84,7 @@ func reasoningWrites(t *testing.T, database *store.Store) (nodes, tuples int64) 
 func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	d := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
+	d := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
 	address := "dispatch://" + rig.Issue + "/artifact/" + d.Slug
 	ld := rig.Invoke(address, graphstore.LensKindPreMortem, "alice", nil)
 	lb := rig.Invoke(refs.BlockRef(address, testserver.FirstBlockOf(t, rig.Handler, d.ID)), "trade-off", "alice", nil)
@@ -125,7 +125,7 @@ func TestANewLensFindingOrRiskUnderADeletedDocumentIsRefused(t *testing.T) {
 func TestAWriteOnANodeThatStandsOnADeletedDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
-	d := apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
+	d := apitest.UploadDocument(t, rig.Handler, "/api/v2/issues/"+rig.Issue, "notes-d.md", "# D\n\nThe one paragraph of D.\n").Artifact
 	testserver.AwaitSettled(t, rig.Database, d.ID)
 	address := "dispatch://" + rig.Issue + "/artifact/" + d.Slug
 	ld := rig.Invoke(address, "trade-off", "alice", nil)

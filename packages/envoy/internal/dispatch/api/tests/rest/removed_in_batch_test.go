@@ -40,11 +40,15 @@ func TestAListInsertedAfterAListTheSameEditDeletesIsKept(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "BATCH", "Kept in the batch", removedInBatchSpec)
 	list := testserver.ParagraphIDOf(t, handler, issue.PrimaryArtifactID, "- old one\n- old two")
-	if status, code, refusal := testserver.PostEdits(t, handler, issue.PrimaryArtifactID, []map[string]any{
-		{"op": "insert", "after": "block:" + list, "markdown": "- new one\n- new two"},
-		{"op": "delete", "block": list},
-	}); status != http.StatusOK {
-		t.Fatalf("insert after a list, then delete it: status=%d code=%q error=%q, want 200", status, code, refusal)
+	if edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+		"ops": []map[string]any{
+			{"op": "insert", "after": "block:" + list, "markdown": "- new one\n- new two"},
+			{"op": "delete", "block": list},
+		},
+		"actor":        apitest.SessionActor(),
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	}); edited.Code != http.StatusOK {
+		t.Fatalf("insert after a list, then delete it: status=%d body=%s, want 200", edited.Code, edited.Body.String())
 	}
 	if after, want := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID), "Intro.\n\n- new one\n- new two\n\nAfter.\n"; after != want {
 		t.Fatalf("document after the batch = %q, want %q", after, want)

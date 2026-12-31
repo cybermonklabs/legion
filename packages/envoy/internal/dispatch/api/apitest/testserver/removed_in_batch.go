@@ -11,7 +11,7 @@ import (
 
 func PostEdits(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) (int, string, string) {
 	t.Helper()
-	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+	response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":   ops,
 		"actor": apitest.SessionActor(),
 	})

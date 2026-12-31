@@ -360,16 +360,12 @@ func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read do
 		case *holding != number:
 			t.Errorf("the answer names version %d, want the newest version holding its markdown, %d", number, *holding)
 		}
-		f.requireTheReviewRecordsTheTextRead(t, read, artifactID, answer, want)
+		f.requireTheReviewRecordsTheTextRead(t, artifactID, answer, want)
 	}
 
-	edits := "/api/v1/artifacts/" + artifactID + "/edits"
-	if read.v2 {
-		edits = "/api/v2/artifacts/" + artifactID + "/edits"
-	}
 	current := f.currentToken(t, artifactID)
 	firstLine, _, _ := strings.Cut(answer.Markdown, "\n")
-	edited := apitest.DispatchRequest(t, f.handler, http.MethodPost, edits, map[string]any{
+	edited := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 		"ops":          []map[string]string{{"op": "replace", "find": firstLine, "with": "edited line"}},
 		"precondition": map[string]string{"document": answer.Token},
 	}, "alice")
@@ -387,17 +383,11 @@ func (f *oneVersionReadFixture) requireTheVersionOfItsText(t *testing.T, read do
 	}
 }
 
-func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T, read documentTextRead, artifactID string, answer documentTextAnswer, want readWant) {
+func (f *oneVersionReadFixture) requireTheReviewRecordsTheTextRead(t *testing.T, artifactID string, answer documentTextAnswer, want readWant) {
 	t.Helper()
 	number := *answer.Version
-	var review *httptest.ResponseRecorder
-	if read.v2 {
-		review = apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
-			map[string]any{"state": "approved", "version": number}, "alice")
-	} else {
-		review = apitest.DispatchRequest(t, f.handler, http.MethodPost, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d/reviews", artifactID, number),
-			map[string]any{"state": "approved"}, "alice")
-	}
+	review := apitest.DispatchRequest(t, f.handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/reviews",
+		map[string]any{"state": "approved", "version": number}, "alice")
 	t.Logf("review naming the answer's version %d: status=%d %s", number, review.Code, strings.TrimSpace(review.Body.String()))
 	refusal := apitest.DecodeBody[struct {
 		Code string `json:"code"`

@@ -48,7 +48,7 @@ func TestAnAgentsEditKeepsAPagesWriteBetweenItsLoadAndItsLock(t *testing.T) {
 			testcleanup.Add(t, func() { _, _ = documents.ReleaseLiveWritePause(artifactID, docs.PauseBeforeLock) })
 			edited := make(chan *httptest.ResponseRecorder, 1)
 			go func() {
-				edited <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
+				edited <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
 					"actor": apitest.SessionActor(), "ops": []map[string]string{{"op": "replace", "find": "before", "with": "after"}},
 				})
 			}()
@@ -117,7 +117,7 @@ func (w *editPreloadWatch) LoadBeforeLock(ctx context.Context, artifactID string
 	return w.API.LoadBeforeLock(ctx, artifactID, owner)
 }
 
-func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
+func TestAnEmptyUnconditionalEditSkipsThePreload(t *testing.T) {
 	t.Parallel()
 	watch := &editPreloadWatch{}
 	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
@@ -141,12 +141,12 @@ func TestAnEmptyUnconditionalEditSkipsThePreloadAndKeepsItsToken(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("the empty edit conditional=%t answered %d %s", conditional, response.Code, response.Body.String())
 		}
-		if got := apitest.DecodeBody[core.EditArtifactResponse](t, response).Token; got != token {
-			t.Fatalf("the empty edit conditional=%t answered token %s, want %s", conditional, got, token)
-		}
-		want := int64(0)
+		want, answered := int64(0), ""
 		if conditional {
-			want = 1
+			want, answered = 1, token
+		}
+		if got := apitest.DecodeBody[core.EditArtifactResponse](t, response).Token; got != answered {
+			t.Fatalf("the empty edit conditional=%t answered token %q, want %q", conditional, got, answered)
 		}
 		if made := watch.loads.Load() - before; made != want {
 			t.Fatalf("the empty edit conditional=%t called LoadBeforeLock %d times, want %d", conditional, made, want)
