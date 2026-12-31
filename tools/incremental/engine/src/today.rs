@@ -611,7 +611,7 @@ impl Today {
             let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone());
             Asker { asker: self.askers.get(*asker).clone(), questions: questions.collect() }
         };
-        self.asked_at.set(Some(SystemTime::now()));
+        self.asked_at.set(Some(from.world.now()));
         self.say_looks(from.world, plugin);
         let given = plugin.answer_many(asks.iter().map(of_asker).collect())?;
         for ((asker, asks), given) in asks.into_iter().zip(given) {
@@ -849,7 +849,7 @@ impl Today {
         let values = values.collect();
         let questions = asks.iter().map(|(question, _)| from.store.facts.questions.get(*question).clone()).collect();
         let asker = asker.map(|asker| self.askers.get(asker).as_str());
-        self.asked_at.set(Some(SystemTime::now()));
+        self.asked_at.set(Some(from.world.now()));
         match from.plugin.as_deref_mut() {
             Some(plugin) => {
                 self.say_looks(from.world, plugin);
