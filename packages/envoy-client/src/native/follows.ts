@@ -336,10 +336,10 @@ function nextList(state: Follows, now: number): ListCall | undefined {
   let changes = lost === undefined ? [] : changesOfWhole(state, lost, kept);
   if (!isSignInOwed(state)) {
     changes = readyChanges(state, now);
-    const part = state.split
-      .map((ids) => changes.filter(({ id }) => ids.includes(id)))
-      .find(({ length }) => length > 0);
-    if (part !== undefined) changes = notices.size > 0 ? [] : part;
+    const ready = new Set(changes.map(({ id }) => id));
+    const part = state.split.find((ids) => ids.some((id) => ready.has(id)));
+    if (part !== undefined)
+      changes = notices.size > 0 ? [] : changes.filter(({ id }) => part.includes(id));
     if (changes.length === 0 && notices.size === 0 && state.otherList === undefined)
       return undefined;
   }
