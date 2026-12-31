@@ -554,11 +554,10 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		store func(*testing.T, *itemProtectionRig)
-		want  []string
 	}{
 		{"a key of the stored head's list", func(t *testing.T, rig *itemProtectionRig) {
 			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{hiddenIssue}, attributiontext.Version)
-		}, []string{store.EveryProjectTarget, "GDGT", "HIDE"}},
+		}},
 		{"a key of a commit that an event brought", func(t *testing.T, rig *itemProtectionRig) {
 			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{}, attributiontext.Version)
 			claimMarkExec(t, rig.pool, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
@@ -570,26 +569,37 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 				from pull_request_heads h where h.repo = $1 and h.number = $2 and i.repo = h.repo and i.number = h.number`,
 				gadgetsRepo, number, attributiontext.Version, hiddenIssue)
 			claimMarkExec(t, rig.pool, `select refresh_pull_request_item_claims($1, $2)`, gadgetsRepo, number)
-		}, []string{"GDGT", "HIDE"}},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newItemProtectionRig(t)
-			rig.link(t, rig.own, firstSourceURL(number))
 			tc.store(t, rig)
 			fake := newFakeGitHub(t)
-			pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)}
-			serveFirstSourcePull(t, fake, number, &pull)
+			pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit)}
+			payload := firstSourcePullJSON(number, pull)
+			payload["commits"] = pullRequestCommitsLimit + 50
+			fake.handle("GET /repos/acme/gadgets/pulls/894", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, payload) })
+			fake.handle("GET /repos/acme/gadgets/pulls/894/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, firstSourceCommitsJSON(number, pull))
+			})
 			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
 			pulls, err := NewAttributor().ReadPullRequestHead(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
 				gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
-			if err != nil || len(pulls.Heads) != 1 {
+			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
 				t.Fatalf("read the answer: %+v %v", pulls, err)
+			}
+			if evidence := pulls.Heads[0].itemEvidence; !evidence.commitsRead || evidence.whole {
+				t.Fatalf("the answer read commits: %t, and all of them: %t; the case needs true and false", evidence.commitsRead, evidence.whole)
 			}
 			var answers HeadAnswers
 			answers.Add(pulls)
-			requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true),
-				PullRequestItemUse{TargetProjectKeys: tc.want})
+			if use := readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true); !slices.Contains(use.TargetProjectKeys, "HIDE") {
+				t.Errorf("beside a cut list the pull request is for readers of %v, want HIDE among them", use.TargetProjectKeys)
+			}
+			if use := readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
+				t.Errorf("a reader without HIDE sees it: %+v", use)
+			}
 		})
 	}
 }
@@ -677,14 +687,33 @@ func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
 			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
 				t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
 			}
+			requireHeld := func(when string, answers HeadAnswers) {
+				t.Helper()
+				use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT", "HIDE"}, true)
+				if !slices.Contains(use.TargetProjectKeys, "HIDE") {
+					t.Errorf("%s, a pull request whose body names %s, found in %s, is for readers of %v, want HIDE among them", when, hiddenIssue, from, use.TargetProjectKeys)
+				}
+				if use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
+					t.Errorf("%s, a reader without HIDE sees it: %+v", when, use)
+				}
+			}
 			var answers HeadAnswers
 			answers.Add(pulls)
-			use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT", "HIDE"}, true)
-			if !slices.Contains(use.TargetProjectKeys, "HIDE") {
-				t.Errorf("a pull request whose body names %s, found in %s, is for readers of %v, want HIDE among them", hiddenIssue, from, use.TargetProjectKeys)
+			requireHeld("as an answer", answers)
+			if from != forkRepo {
+				return
 			}
-			if use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
-				t.Errorf("a reader without HIDE sees it: %+v", use)
+			if !pulls.Heads[0].itemEvidence.whole {
+				t.Fatal("the read through the fork is not of every commit, which the case needs")
+			}
+			if stored, err := StoreCommitPulls(requestCtx, rig.requests, nil, pulls); err != nil || stored != 1 {
+				t.Fatalf("store the answer: %d heads, %v; want 1", stored, err)
+			}
+			requireHeld("once stored", HeadAnswers{})
+			var unread bool
+			if err := rig.pool.QueryRow(rig.ctx, `select own_inputs is null from pull_request_items where repo = $1 and number = $2`,
+				parentRepo, number).Scan(&unread); err != nil || !unread {
+				t.Errorf("a read through %s left the item without words: %t, %v; want true", from, unread, err)
 			}
 		})
 	}

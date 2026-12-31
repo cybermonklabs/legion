@@ -496,11 +496,11 @@ with norm as (
             else false
         end as own_decided
 ), decision as materialized (
-    -- Its own words count only against a GitHub issue that the pull request cites.
-    select s.*, exists (select from linked)
+    -- The words that chose its issue can name others too. So until all of them were read, they lift neither a link nor a
+    -- linked GitHub issue that the pull request cites.
+    select s.*, exists (select from linked) or exists (select from cited)
         or exists (select from heads where attribution_source in ('external_link', 'github_issue_link', 'task_binding'))
-        or not s.own_decided and (exists (select from cited)
-            or not s.has_heads and exists (select from deliveries where issue_key is not null)) as is_linked
+        or not s.own_decided and not s.has_heads and exists (select from deliveries where issue_key is not null) as is_linked
     from stored s
 ), claim_words as materialized (
     select * from words

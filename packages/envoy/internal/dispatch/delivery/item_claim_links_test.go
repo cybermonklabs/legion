@@ -74,7 +74,7 @@ func TestALinkedPullRequestIsHiddenUntilItsWordsAreRead(t *testing.T) {
 		{name: "its branch names the issue that links it", ownBranch: true, source: "branch", link: firstSourceURL(number) + "/files"},
 		{name: "a link alone gives its issue", source: "external_link", link: firstSourceURL(number)},
 		{name: "it cites a linked GitHub issue and nothing gives its issue", source: "none", link: cited, cites: true},
-		{name: "its branch names an issue, and it cites a linked GitHub issue", ownBranch: true, source: "branch", link: cited, cites: true, admitted: true},
+		{name: "its branch names an issue, and it cites a linked GitHub issue", ownBranch: true, source: "branch", link: cited, cites: true},
 		{name: "it cites a GitHub issue that nobody links", source: "none", cites: true, admitted: true},
 		{name: "its branch names an issue that does not link it", ownBranch: true, source: "branch", admitted: true},
 	} {

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -110,6 +112,29 @@ func (b itemMarkBoundary) requireMarks(t *testing.T, own, other, settled int) {
 	}
 	if gotOwn != own || gotOther != other || gotSettled != settled {
 		t.Fatalf("own marks=%d other marks=%d own settled items=%d, want %d, %d and %d", gotOwn, gotOther, gotSettled, own, other, settled)
+	}
+}
+
+func TestASettlementThatOnlyRanOutOfTimeIsNoFailure(t *testing.T) {
+	t.Parallel()
+	late := fmt.Errorf("settle acme/late#1: %w", context.DeadlineExceeded)
+	stopped := fmt.Errorf("settle acme/stopped#2: %w", context.Canceled)
+	broken := errors.New("settle acme/broken#3: a broken item")
+	for _, tc := range []struct {
+		name  string
+		err   error
+		ended bool
+	}{
+		{"the deadline", late, true},
+		{"a cancel", stopped, true},
+		{"several ended items", errors.Join(late, errors.Join(stopped, late)), true},
+		{"a broken item", broken, false},
+		{"a broken item, then the deadline", errors.Join(broken, late), false},
+		{"a broken item in an inner join", errors.Join(late, errors.Join(broken, stopped)), false},
+	} {
+		if ended := endedAlone(tc.err); ended != tc.ended {
+			t.Errorf("%s: the settlement only ran out of time: %t, want %t", tc.name, ended, tc.ended)
+		}
 	}
 }
 

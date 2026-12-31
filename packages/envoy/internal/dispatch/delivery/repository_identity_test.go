@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -112,6 +113,44 @@ func TestARepositoryNameThatGitHubCannotHaveHoldsUpNoIdentity(t *testing.T) {
 	}
 	if cycle, after := identityCursor(t, ctx, pool); cycle != 1 || after != "" {
 		t.Errorf("the pass left the cursor at %d %q, want the next cycle's start", cycle, after)
+	}
+}
+
+func TestARepositoryNameThatGitHubCannotHaveEndsAFullPage(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 3)
+	for _, url := range []string{"https://github.com/j/.git.git", "https://github.com/k/behind"} {
+		claimMarkExec(t, pool, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, issue, url)
+	}
+	seedIdentityRepositoryNames(t, ctx, pool, repositoryIdentityBatch-2)
+	page, err := refs.RepositoryNames(ctx, pool, "", repositoryIdentityBatch)
+	if err != nil || len(page) != repositoryIdentityBatch || page[len(page)-1] != "j/.git" {
+		t.Fatalf("the first page is %q, %v; the case needs %d names, the last of them j/.git", page, err, repositoryIdentityBatch)
+	}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, map[string]any{"id": 3130, "visibility": "private"})
+	})
+	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+	for _, pass := range []struct {
+		stored int
+		cycle  int64
+		after  string
+		behind bool
+	}{{repositoryIdentityBatch - 1, 0, "j/.git", false}, {repositoryIdentityBatch, 1, "", true}} {
+		if err := reconcile.reconcileRepositoryIdentities(ctx); err != nil {
+			t.Fatalf("read the page that leaves the cursor at %q: %v", pass.after, err)
+		}
+		var stored int
+		var behind bool
+		if err := pool.QueryRow(ctx, `select count(distinct queried_repository), coalesce(bool_or(queried_repository = 'k/behind'), false)
+			from github_repository_observations`).Scan(&stored, &behind); err != nil || stored != pass.stored || behind != pass.behind {
+			t.Errorf("the passes stored the ids of %d repositories, k/behind among them: %t, %v; want %d and %t", stored, behind, err, pass.stored, pass.behind)
+		}
+		if cycle, after := identityCursor(t, ctx, pool); cycle != pass.cycle || after != pass.after {
+			t.Errorf("the pass left the cursor at %d %q, want %d %q", cycle, after, pass.cycle, pass.after)
+		}
 	}
 }
 

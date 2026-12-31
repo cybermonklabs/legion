@@ -543,7 +543,7 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 			t.Parallel()
 			pool, ctx := deliveryTestPool(t)
 			from, to := seedHeadIssue(t, ctx, pool, 67), seedGadgetsIssue(t, ctx, pool, 68)
-			survivor, want, moved := deliveryRepo, to, 1
+			survivor, want, moved := deliveryRepo, to, 2
 			write := func(ctx context.Context, pool *store.Pool) error {
 				return UpsertPullRequestHead(ctx, pool, events.NewBroker(), crossingHead(deliveryRepo, number, to, formerH0, formerHeadsAt(20)))
 			}

@@ -146,10 +146,21 @@ func refuseItemWords(ctx context.Context, tx pgx.Tx, item, settle string, number
 const (
 	refreshItemClaims = `select refresh_pull_request_item_claims($1, $2)`
 	markItemClaims    = `insert into pull_request_item_claim_marks (repo, number) values ($1, $2)`
+	keepItemKeys      = `
+		select maintain_pull_request_item_claims(jsonb_build_array(jsonb_build_object(
+			'repo', $1::text, 'number', $2::integer, 'head_sha', '', 'own_issue_keys', $3::text[])), true)
+		where not exists (select from pull_request_items where repo = $1 and number = $2 and own_issue_keys @> $3)`
 )
 
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
+	if evidence.readThroughAnother(head.Repo) {
+		if keys := slices.Concat(evidence.inputs.TitleKeys, evidence.inputs.BodyTrailerKeys); len(keys) > 0 {
+			if _, err := tx.Exec(ctx, keepItemKeys, item, head.Number, keys); err != nil {
+				return err
+			}
+		}
+	}
 	if !head.itemWordsRefused && !evidence.readWhole(head.Repo) {
 		return nil
 	}

@@ -776,10 +776,13 @@ The three share one module, which pins their dependency versions, and one image;
   A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
   Until every word was read once, a pull request that an issue links, or whose plan binds it, counts as unread, also where its own words chose its issue.
-  Its own words count only against a GitHub issue that it cites.
+  Its own words count only against a GitHub issue that it cites, and only once every word was read.
+  Until then, a pull request that cites a GitHub issue which an issue links counts as unread too, also where its own words chose its issue.
   Until the head that stands was read whole, neither a push, nor another list of its commits, nor the deletion of a row takes back a key that the row stored.
   The item takes over such a key (`own_issue_keys`), and the whole read clears it there.
-  Only a list of every commit does, and `commitHead.whole` decides that for each reader: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
+  It takes over the keys of the title and the body in the same way when the pull request is read through a fork, because that read stores no words.
+  Only a read of every commit through the pull request's own repository is whole (`readWhole`): the digest of a head that was read through another one leaves out the title and the body, so a change of them would not show.
+  `commitHead.whole` decides for each reader whether a list holds every commit: GitHub ends its own list at the newest 250 and a comparison after its last page, both without an error, and a comparison leaves out what the base already holds.
   An item keeps the keys that its words name and no issue has (`unfound_issue_keys`) and each GitHub issue that they cite (`cited_addresses`), because a new issue or link finds its pull requests by them.
   A cited issue is kept as its owner, name and number, so a link finds it in every form of its address, as a link to a pull request does.
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
@@ -805,7 +808,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each statement of a save waits for at most 2 seconds (`store.SaveLockWait`), then the save writes nothing, takes no number and answers `503 TRANSACTION_TIMEOUT`.
   Every writer takes the locks on issue keys before those on addresses, each kind in the order of `store.ValueLockKey`, and a pass that settles several pull requests in one transaction takes those of all of them first (`lock_unfound_item_sources`).
   A task-plan save is one exception: it stores what GitHub answered about each of its pull requests one after the other, so the words of the next one are not in the database yet when it settles the one before.
-  The first write of a head that was stored before these tables is the other: a delivery row beside it can cite an address, and the body of the head is stored last.
+  The first write of a head whose pull request has no item yet is the other: a delivery row beside it can cite an address, and the body of the head is stored last.
   Two writes that meet the other way round end as a deadlock, and the one that PostgreSQL stops is sent again.
   The credit pass commits after every 25 stored rows (`attributionMovesTogether`), so that no save waits for a whole pass.
   Before locking those rows, a finalizing head write, stored-credit pass or task-plan binding locks every event owner it predicts, including dependents notified by a protected or joined merge.

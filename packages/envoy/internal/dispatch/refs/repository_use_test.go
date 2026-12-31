@@ -25,6 +25,7 @@ func TestRepositoryNamesPagesTheAdmissionPopulation(t *testing.T) {
 		{"", 2, "acme/a,acme/b"},
 		{"acme/b", 2, "acme/d"},
 		{"acme/d", 2, ""},
+		{"acme/.git", 1, "acme/a"},
 	} {
 		got, err := RepositoryNames(t.Context(), database.Pool, page.after, page.limit)
 		if err != nil || strings.Join(got, ",") != page.want {
@@ -34,7 +35,7 @@ func TestRepositoryNamesPagesTheAdmissionPopulation(t *testing.T) {
 	for _, page := range []struct {
 		after string
 		limit int
-	}{{"", 0}, {"", RepositoryNamesPageLimit + 1}, {"Acme/A", 2}, {"not a repository", 2}} {
+	}{{"", 0}, {"", RepositoryNamesPageLimit + 1}} {
 		if _, err := RepositoryNames(t.Context(), database.Pool, page.after, page.limit); err == nil {
 			t.Errorf("page after %q with limit %d was accepted", page.after, page.limit)
 		}

@@ -22,10 +22,12 @@ type itemHeadEvidence struct {
 	whole       bool
 }
 
-// readWhole answers whether the evidence can stand for every word of repo's pull request until one changes. The digest of
-// a head that was read through another repository leaves out the title and the body, so a change of them would not show.
 func (e *itemHeadEvidence) readWhole(repo string) bool {
 	return e != nil && e.whole && strings.EqualFold(e.check.facts.Repo, repo)
+}
+
+func (e *itemHeadEvidence) readThroughAnother(repo string) bool {
+	return e != nil && !strings.EqualFold(e.check.facts.Repo, repo)
 }
 
 func (e *itemHeadEvidence) ownInputs(head itemAnswerHead) itemOwnInputs {
