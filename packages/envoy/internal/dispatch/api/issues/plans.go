@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -851,7 +852,7 @@ func importedPlanTextReply(ctx context.Context, tx pgx.Tx, selected workflowstor
 }
 
 func refusePlanDefectsAndCancellations(
-	ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, tasks []workflowstore.PlanTask, cancellations []core.PlanTaskCancellation,
+	ctx context.Context, tx pgx.Tx, issue string, previous *workflowstore.Plan, tasks []workflowstore.PlanTask, cancellations []report.PlanTaskCancellation,
 ) (map[string]string, error) {
 	var named []string
 	for _, task := range tasks {
