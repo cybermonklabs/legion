@@ -1,0 +1,318 @@
+// Package reader dispatches stored intake deliveries through the listener's webhook routes.
+package reader
+
+import (
+	"context"
+	"crypto/sha256"
+	"log/slog"
+	"maps"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/queue"
+)
+
+const (
+	takeTimeout      = 25 * time.Second
+	operationTimeout = 5 * time.Second
+	pollPause        = 250 * time.Millisecond
+	maxTakeBatch     = 10
+	oldCI            = 7 * 24 * time.Hour
+)
+
+// Lane configures a queue and its limit on deliveries in hand.
+type Lane struct {
+	Queue  queue.Queue
+	InHand int
+}
+
+// Config supplies the open routes, their signing secrets, and the listener's queues and observations.
+type Config struct {
+	Handler      http.Handler
+	GitHubSecret string
+	SlackSecret  string
+	CI           Lane
+	Other        Lane
+	Failed       queue.Queue
+	SetAside     []string
+	Clock        clock.Clock
+	Logger       *slog.Logger
+	OnHourFailed func(delivery.Lane)
+}
+
+// Reader takes stored deliveries for the lifetime of the listener.
+type Reader struct {
+	config   Config
+	setAside map[string]struct{}
+}
+
+// New binds the reader to its routes and queues. A nil queue disables that lane.
+func New(config Config) *Reader {
+	if config.Clock == nil {
+		config.Clock = clock.Real()
+	}
+	if config.Logger == nil {
+		config.Logger = slog.Default()
+	}
+	setAside := make(map[string]struct{}, len(config.SetAside))
+	for _, id := range config.SetAside {
+		setAside[id] = struct{}{}
+	}
+	return &Reader{config: config, setAside: setAside}
+}
+
+// Run reads both enabled lanes until ctx is canceled and their in-hand deliveries are released.
+func (r *Reader) Run(ctx context.Context) {
+	var lanes sync.WaitGroup
+	if r.config.CI.Queue != nil {
+		lanes.Go(func() { r.readLane(ctx, delivery.LaneCI, r.config.CI) })
+	}
+	if r.config.Other.Queue != nil {
+		lanes.Go(func() { r.readLane(ctx, delivery.LaneOther, r.config.Other) })
+	}
+	<-ctx.Done()
+	lanes.Wait()
+}
+
+type takeResult struct {
+	number uint64
+	batch  []queue.Taken
+	began  time.Time
+	err    error
+}
+
+type pendingTake struct {
+	cancel      context.CancelFunc
+	reserve     int
+	interrupted bool
+}
+
+func (r *Reader) readLane(ctx context.Context, lane delivery.Lane, config Lane) {
+	retries := newRetryState(max(1, config.InHand))
+	finished := make(chan struct{})
+	results := make(chan takeResult)
+	pending := make(map[uint64]pendingTake)
+	var next uint64
+	var delay clock.Timer
+	var pollAfter <-chan time.Time
+	stopping := ctx.Done()
+	active, reserved := 0, 0
+	for {
+		if ctx.Err() != nil && active == 0 && reserved == 0 {
+			if delay != nil {
+				delay.Stop()
+			}
+			return
+		}
+		limit := retries.limit()
+		if limit == 1 && active+reserved > 1 {
+			for number, pull := range pending {
+				if !pull.interrupted {
+					pull.cancel()
+					pull.interrupted = true
+					pending[number] = pull
+				}
+			}
+		}
+		for free := limit - active - reserved; ctx.Err() == nil && pollAfter == nil && free > 0; free = limit - active - reserved {
+			count := min(free, maxTakeBatch)
+			number := next
+			next++
+			call, cancel := context.WithTimeout(ctx, takeTimeout)
+			pending[number] = pendingTake{cancel: cancel, reserve: count}
+			reserved += count
+			go func() {
+				began := r.config.Clock.Now()
+				batch, err := config.Queue.Take(call, count)
+				cancel()
+				if earliest := r.config.Clock.Now().Add(-takeTimeout); began.Before(earliest) {
+					began = earliest
+				}
+				results <- takeResult{number: number, batch: batch, began: began, err: err}
+			}()
+		}
+		select {
+		case <-finished:
+			active--
+		case <-stopping:
+			stopping = nil
+		case <-pollAfter:
+			pollAfter = nil
+		case result := <-results:
+			pull := pending[result.number]
+			delete(pending, result.number)
+			reserved -= pull.reserve
+			if ctx.Err() == nil && !pull.interrupted && (result.err != nil || len(result.batch) == 0) {
+				if result.err != nil {
+					r.config.Logger.Warn("intake take failed", "lane", lane)
+				}
+				if pollAfter == nil {
+					delay = r.config.Clock.NewTimer(pollPause)
+					pollAfter = delay.C()
+				}
+			}
+			for _, item := range result.batch {
+				admit := active < retries.limit() && ctx.Err() == nil
+				active++
+				go func() {
+					defer func() { finished <- struct{}{} }()
+					if admit {
+						r.handle(ctx, lane, retries, item, result.began)
+					} else if ctx.Err() != nil {
+						r.giveBack(ctx, lane, item, 0)
+					} else {
+						r.giveBack(ctx, lane, item, firstPause)
+					}
+				}()
+			}
+		}
+	}
+}
+
+func (r *Reader) handle(ctx context.Context, lane delivery.Lane, retries *retryState, item queue.Taken, taken time.Time) {
+	if ctx.Err() != nil {
+		r.giveBack(ctx, lane, item, 0)
+		return
+	}
+	lease := r.startLease(ctx, item, taken)
+	defer lease.cancel()
+	stopped := false
+	defer func() {
+		if !stopped && lease.stop() {
+			r.giveBack(ctx, lane, item, firstPause)
+		}
+	}()
+	message := item.Message()
+	stored, err := delivery.Read(message)
+	id, key, reason := "", "", ""
+	var decision retryDecision
+	var handled bool
+	if err != nil {
+		reason = delivery.FailureUnreadable
+		id = delivery.LogID(message.Attributes[delivery.AttrID])
+	} else {
+		exactID := stored.ID()
+		id = delivery.LogID(exactID)
+		key = retryKey(stored, exactID)
+		reason = r.preflight(stored, exactID, id)
+		if reason == "" && lease.ctx.Err() == nil {
+			status := r.dispatch(lease.ctx, lane, stored, id)
+			if lease.ctx.Err() == nil {
+				handled = success(status)
+				decision = retries.answered(key, status, r.config.Clock.Now(), stored.Received)
+				if decision.warn {
+					r.config.Logger.Warn("intake delivery failing for an hour", "lane", lane, "id", id)
+					if r.config.OnHourFailed != nil {
+						r.config.OnHourFailed(lane)
+					}
+				}
+				switch {
+				case status == http.StatusBadRequest:
+					reason = delivery.FailureBadRequest
+				case status == http.StatusRequestEntityTooLarge:
+					reason = delivery.FailureTooLarge
+				case status == http.StatusUnprocessableEntity:
+					reason = delivery.FailureUnprocessable
+				case decision.expired:
+					reason = delivery.FailureRetryExpired
+				}
+			}
+		}
+	}
+	var setAside bool
+	if reason != "" && lease.ctx.Err() == nil {
+		setAside = r.putFailed(lease.ctx, lane, message, id, reason)
+	}
+	stopped = true
+	if !lease.stop() {
+		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", id)
+		return
+	}
+	if ctx.Err() != nil {
+		r.giveBack(ctx, lane, item, 0)
+		return
+	}
+	if handled || setAside {
+		if r.confirm(ctx, lane, item, id) && setAside {
+			retries.forget(key)
+		}
+		return
+	}
+	r.giveBack(ctx, lane, item, max(firstPause, decision.pause))
+}
+
+func retryKey(stored delivery.Stored, id string) string {
+	digest := sha256.Sum256([]byte(id))
+	key := string(stored.Route) + ":" + string(digest[:])
+	if stored.Route == delivery.GitHub && stored.Header.Get("X-GitHub-Hook-Installation-Target-Type") == "integration" {
+		event := stored.Event()
+		switch event {
+		case "status", "check_run", "repository_ruleset":
+			if app := stored.Header.Get("X-GitHub-Hook-Installation-Target-ID"); app != "" {
+				target := sha256.Sum256([]byte(app))
+				key += ":" + event + ":" + string(target[:])
+			}
+		}
+	}
+	return key
+}
+
+func (r *Reader) preflight(stored delivery.Stored, exactID, loggedID string) string {
+	_, listedRaw := r.setAside[exactID]
+	_, listedLogged := r.setAside[loggedID]
+	if listedRaw || listedLogged {
+		return delivery.FailureSetAside
+	}
+	if stored.Route == delivery.GitHub && delivery.LaneOf(stored.Route, stored.Event()) == delivery.LaneCI && r.config.Clock.Now().Sub(stored.Received) > oldCI {
+		return delivery.FailureCITooOld
+	}
+	return ""
+}
+
+func (r *Reader) putFailed(ctx context.Context, lane delivery.Lane, message delivery.Message, id, reason string) bool {
+	attrs := make(map[string]string, len(message.Attributes)+1)
+	maps.Copy(attrs, message.Attributes)
+	attrs[delivery.AttrFailure] = reason
+	message.Attributes = attrs
+	call, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	if r.config.Failed.Put(call, message) != nil {
+		if ctx.Err() == nil {
+			r.config.Logger.Warn("intake failed queue write failed", "lane", lane, "id", id, "reason", reason)
+		}
+		return false
+	}
+	return true
+}
+
+func (r *Reader) confirm(ctx context.Context, lane delivery.Lane, item queue.Taken, id string) bool {
+	if ctx.Err() != nil {
+		r.giveBack(ctx, lane, item, 0)
+		return false
+	}
+	call, cancel := context.WithTimeout(ctx, operationTimeout)
+	defer cancel()
+	if item.Confirm(call) == nil {
+		return true
+	}
+	if ctx.Err() != nil {
+		r.giveBack(ctx, lane, item, 0)
+	} else {
+		r.config.Logger.Warn("intake confirm failed", "lane", lane, "id", id)
+	}
+	return false
+}
+
+func (r *Reader) giveBack(ctx context.Context, lane delivery.Lane, item queue.Taken, pause time.Duration) {
+	call, cancel := context.WithTimeout(context.WithoutCancel(ctx), operationTimeout)
+	defer cancel()
+	if ctx.Err() != nil {
+		pause = 0
+	}
+	if item.GiveBack(call, pause) != nil {
+		r.config.Logger.Warn("intake give back failed", "lane", lane)
+	}
+}

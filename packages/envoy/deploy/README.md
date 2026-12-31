@@ -217,6 +217,40 @@ Before you deploy a listener that uses the store, take these steps in this order
 | `ENVOY_GITHUB_WEBHOOK_SECRET` | conditional | Required when GitHub webhooks are enabled. |
 | `ENVOY_SLACK_SIGNING_SECRET` | conditional | Required when Slack webhooks are enabled. |
 
+### Cloud webhook intake
+
+Run `envoy-intake-receiver` at the public webhook address on Google Cloud or Amazon Web Services.
+The receiver checks each signature and waits for the cloud queue to confirm storage before it returns success.
+The listener takes events from separate queues for continuous integration (CI) events and all other events, then runs the same webhook handlers that answer direct HTTP requests.
+Keep the listener's webhook secrets set for the providers it handles so it can sign stored requests again after a secret change.
+
+| Program | Setting | Value |
+| --- | --- | --- |
+| Receiver and resend command | `ENVOY_INTAKE_QUEUE_CI`, `ENVOY_INTAKE_QUEUE_OTHER` | The two publish addresses. |
+| Listener | `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` | The two read addresses. |
+| Listener and resend command | `ENVOY_INTAKE_FAILED` | The failed queue's publish address for the listener and read address for the resend command. |
+| Listener | `ENVOY_INTAKE_IN_HAND_CI`, `ENVOY_INTAKE_IN_HAND_OTHER` | Positive counts of deliveries in progress, defaulting to 8 for CI and 4 for other events. |
+| Listener | `ENVOY_INTAKE_SET_ASIDE` | Delivery IDs separated by commas or whitespace. The listener moves those events into the failed queue without trying them. |
+
+On Google Cloud, use `pubsub://<project>/<topic>` for a publish address and `pubsub://<project>/<subscription>` for a read address.
+On Amazon Web Services, use the HTTPS URL of each Simple Queue Service (SQS) queue.
+Give the receiver publish access to the two work queues, the listener read access to the two work queues and publish access to the failed queue, and the operator read access to the failed queue and publish access to the work queues.
+
+To serve webhooks directly over HTTP, leave `ENVOY_INTAKE_READ_CI`, `ENVOY_INTAKE_READ_OTHER` and `ENVOY_INTAKE_FAILED` unset on the listener.
+Before enabling the reader on an operator-managed hub, deploy the webhook-listener grant and provision `envoy_webhook_handled` with `envoy-infra topology apply`.
+The listener requires 72-hour retention, room for at least 25 GiB per JetStream replica, and a bucket that refuses new writes at capacity while preserving the records it already holds.
+Use `fileStore` from `envoy-infra topology list --json` to size each server before applying. The bucket adds 27.5 GiB per server including Raft headroom.
+On an existing Google clustered hub, use the [disk-growth order above](#waiting-items-store) if the retained claims need more room. Plan the change so the preview keeps the StatefulSet and its volumes.
+Amazon's `aws:NatsService` uses elastic file storage. If your server configuration sets a separate `max_file_store` limit, give it the capacity from the topology list before applying.
+
+If a prerelease created the bucket without a byte limit, pause the webhook writers and inspect `KV_envoy_webhook_handled` in the account that owns it.
+Once retained bytes are below 25 GiB and the servers have room, update the existing stream's byte limit to `26843545600` in place. Keep its retention, history, replica count, and discard policy.
+Read the stream back and check that it kept its stored records before resuming the writers. `topology apply` refuses to lower an unlimited stream's byte limit.
+
+Run `envoy-infra intake resend --limit 10` with the operator's queue settings to send up to ten failed deliveries again.
+The command prints IDs and reasons, and warns before sending a delivery older than 72 hours because an agent may receive it again.
+The original arrival time still applies to the seven-day limit for CI events.
+
 ### Recreating `ENVOY_CI_COPIES`
 
 A CI receipt names its copy by sequence and by the epoch of `ENVOY_CI_COPIES`, the stream's creation time. After the stream is deleted and created again, a server that still holds the deleted stream and counts itself its leader can answer the webhook listener's epoch read with the old epoch, and a receipt can then name the old epoch with the new stream's sequence ([envoy.md](https://github.com/cybermonklabs/legion/blob/main/docs/site/src/content/docs/dispatch/envoy.md) describes the check and its limit). Dispatch still applies the copy when it reads it from the new stream. If the copy is lost first, the receipt's debt stays open, since Dispatch repairs a receipt only of the epoch its copy reader holds. While a head has an open debt, its window evidence is not current, so the merge window reads that head's checks as unread and does not merge it; it does not fall back to GitHub reads. The head stays unmerged until a new push or until you clear the debt.

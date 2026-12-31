@@ -11,6 +11,7 @@ depends_on:
   dispatch-telemetry: build
   envoy: build
   envoy-ci-evidence: runtime
+  envoy-intake: build
   envoy-listener: build
   release-engineering: runtime
   weborigin: build

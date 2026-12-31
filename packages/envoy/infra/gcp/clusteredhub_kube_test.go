@@ -386,24 +386,27 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	for _, row := range []struct {
-		name, natsMemory, memory, goMemLimit string
+		name, natsMemory, memory, goMemLimit, claimSize string
+		diskSizeGb                                      *int
 	}{
-		{"default natsMemory", "", "5Gi", "4096MiB"},
-		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB"},
+		{"default natsMemory", "", "5Gi", "4096MiB", "83Gi", nil},
+		{"natsMemory 4.5Gi", "4.5Gi", "4.5Gi", "3686MiB", "83Gi", nil},
+		{"preallocated disk", "", "5Gi", "4096MiB", "90Gi", pulumi.IntRef(90)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := clusteredArgs()
 			args.StreamMaxBytes = pulumi.IntRef(infra546StreamMaxBytes)
+			args.DiskSizeGb = row.diskSizeGb
 			if row.natsMemory != "" {
 				args.NatsMemory = pulumi.StringRef(row.natsMemory)
 			}
 			want := wantChartValues(t, s.AuthConf)
 			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
-				"pvc": map[string]any{"size": "53Gi"}, "maxSize": "47Gi",
+				"pvc": map[string]any{"size": row.claimSize}, "maxSize": "74Gi",
 			}
 			want["container"].(map[string]any)["resources"] = appResources("1", row.memory)
 			want["container"].(map[string]any)["env"] = map[string]any{"GOMEMLIMIT": row.goMemLimit}
-			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "47Gi"
+			podAnnotations(want)["envoy-infra.sjawhar.dev/max-file-store"] = "74Gi"
 			require.Equal(t, want, chartValues(t, runClusteredHub(t, args)))
 		})
 	}

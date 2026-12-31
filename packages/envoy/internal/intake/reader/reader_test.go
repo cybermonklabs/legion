@@ -1,0 +1,807 @@
+package reader
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"maps"
+	"net/http"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/verify"
+)
+
+type testQueue struct {
+	ready chan queue.Taken
+	put   func(context.Context, delivery.Message) error
+	take  func(context.Context, int) ([]queue.Taken, error)
+}
+
+func (q *testQueue) Put(ctx context.Context, message delivery.Message) error {
+	return q.put(ctx, message)
+}
+
+func (q *testQueue) Take(ctx context.Context, most int) ([]queue.Taken, error) {
+	if q.take != nil {
+		return q.take(ctx, most)
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case item := <-q.ready:
+		batch := []queue.Taken{item}
+		for len(batch) < most {
+			select {
+			case item := <-q.ready:
+				batch = append(batch, item)
+			default:
+				return batch, nil
+			}
+		}
+		return batch, nil
+	}
+}
+
+type settlement struct {
+	operation string
+	pause     time.Duration
+}
+
+type testTaken struct {
+	message  delivery.Message
+	settled  chan settlement
+	keep     func(context.Context) error
+	returned <-chan struct{}
+}
+
+func (m *testTaken) Message() delivery.Message { return m.message }
+
+func (m *testTaken) Keep(ctx context.Context) error {
+	if m.keep != nil {
+		return m.keep(ctx)
+	}
+	return ctx.Err()
+}
+
+func (m *testTaken) Confirm(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.settled <- settlement{operation: "confirm"}
+	return nil
+}
+
+func (m *testTaken) GiveBack(ctx context.Context, pause time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.settled <- settlement{operation: "give back", pause: pause}
+	if m.returned != nil {
+		select {
+		case <-m.returned:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func testMessage(id, event string, received time.Time) delivery.Message {
+	return (delivery.Stored{
+		Route: delivery.GitHub, Received: received, Body: []byte(`{"private":"payload-sentinel"}`),
+		Header: http.Header{"X-Github-Delivery": {id}, "X-Github-Event": {event}, "Content-Type": {"application/json"}},
+	}).Message()
+}
+
+func enqueued(messages ...delivery.Message) (*testQueue, []*testTaken) {
+	q := &testQueue{ready: make(chan queue.Taken, len(messages))}
+	items := make([]*testTaken, 0, len(messages))
+	for _, message := range messages {
+		item := &testTaken{message: message, settled: make(chan settlement, 2)}
+		q.ready <- item
+		items = append(items, item)
+	}
+	return q, items
+}
+
+func runReader(t *testing.T, cfg Config) (context.CancelFunc, <-chan struct{}) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	return runReaderContext(t, ctx, cancel, cfg)
+}
+
+func runReaderContext(t *testing.T, ctx context.Context, cancel context.CancelFunc, cfg Config) (context.CancelFunc, <-chan struct{}) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		New(cfg).Run(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		testwait.Receive(t, "reader to stop", done)
+	})
+	return cancel, done
+}
+
+func checkSettlement(t *testing.T, item *testTaken, want settlement) {
+	t.Helper()
+	if got := testwait.Receive(t, "queue settlement", item.settled); got != want {
+		t.Fatalf("got settlement %+v, want %+v", got, want)
+	}
+}
+
+func checkUnsettled(t *testing.T, item *testTaken) {
+	t.Helper()
+	select {
+	case got := <-item.settled:
+		t.Fatalf("unexpected settlement %+v", got)
+	default:
+	}
+}
+
+func TestReaderGivesBackLateShutdownAnswers(t *testing.T) {
+	for _, status := range []int{204, 422} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			q, items := enqueued(testMessage("during-stop", "push", time.Now()))
+			started := make(chan struct{})
+			writes := make(chan delivery.Message, 1)
+			cancel, done := runReader(t, Config{
+				Other:  Lane{Queue: q, InHand: 1},
+				Failed: &testQueue{put: func(_ context.Context, m delivery.Message) error { writes <- m; return nil }},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					close(started)
+					<-r.Context().Done()
+					w.WriteHeader(status)
+				}),
+			})
+			testwait.Receive(t, "handler to start", started)
+			checkUnsettled(t, items[0])
+			cancel()
+			checkSettlement(t, items[0], settlement{operation: "give back"})
+			testwait.Receive(t, "reader to stop", done)
+			if len(writes) != 0 {
+				t.Fatalf("late %d put an event in the failed queue", status)
+			}
+		})
+	}
+}
+
+func TestReaderSetsAsideOnlyAfterDurablePut(t *testing.T) {
+	for _, mode := range []string{"stored", "refused", "stopped after write"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			q, items := enqueued(testMessage("unprocessable", "push", time.Now()))
+			writes := make(chan delivery.Message, 1)
+			commit := make(chan struct{})
+			logs := &logtest.Buffer{}
+			runReaderContext(t, ctx, cancel, Config{
+				Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+				Other:  Lane{Queue: q, InHand: 1},
+				Failed: &testQueue{put: func(ctx context.Context, m delivery.Message) error {
+					writes <- m
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-commit:
+					}
+					switch mode {
+					case "refused":
+						return errors.New("payload-sentinel from provider")
+					case "stopped after write":
+						cancel()
+					}
+					return nil
+				}},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+					http.Error(w, "payload-sentinel from handler", http.StatusUnprocessableEntity)
+				}),
+			})
+			written := testwait.Receive(t, "failed-queue write", writes)
+			checkUnsettled(t, items[0])
+			if !bytes.Equal(written.Data, items[0].message.Data) || written.Attributes[delivery.AttrFailure] != "http_422" {
+				t.Fatalf("failed queue got different bytes or reason %q", written.Attributes[delivery.AttrFailure])
+			}
+			close(commit)
+			switch mode {
+			case "stored":
+				checkSettlement(t, items[0], settlement{operation: "confirm"})
+			case "refused":
+				checkSettlement(t, items[0], settlement{operation: "give back", pause: 10 * time.Second})
+			case "stopped after write":
+				checkSettlement(t, items[0], settlement{operation: "give back"})
+			}
+			if strings.Contains(logs.String(), "payload-sentinel") {
+				t.Fatal("handler or cloud error payload appeared in reader logs")
+			}
+		})
+	}
+}
+
+func TestReaderSetsAsideUnreadableMessagesWithoutChangingThem(t *testing.T) {
+	bad := delivery.Message{Data: []byte("broken gzip without a parseable payload"), Attributes: map[string]string{
+		"route": "github", "id": "bad-1", "unrecognized": "keep me",
+	}}
+	q, items := enqueued(bad)
+	writes := make(chan delivery.Message, 1)
+	runReader(t, Config{
+		Other:   Lane{Queue: q, InHand: 1},
+		Failed:  &testQueue{put: func(_ context.Context, m delivery.Message) error { writes <- m; return nil }},
+		Handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("malformed delivery reached handler") }),
+	})
+	got := testwait.Receive(t, "unreadable event in failed queue", writes)
+	attrs := maps.Clone(bad.Attributes)
+	attrs[delivery.AttrFailure] = "unreadable_delivery"
+	if !reflect.DeepEqual(got.Attributes, attrs) || !bytes.Equal(got.Data, bad.Data) || bad.Attributes[delivery.AttrFailure] != "" {
+		t.Fatal("setting aside malformed data changed the message beyond its added failure reason")
+	}
+	checkSettlement(t, items[0], settlement{operation: "confirm"})
+}
+
+func TestReaderKeepsGoingAfterPanicAndRequiresAnAnswer(t *testing.T) {
+	now := time.Now()
+	q, items := enqueued(testMessage("panics", "push", now), testMessage("no-answer", "push", now),
+		testMessage("only-interim", "push", now), testMessage("succeeds", "push", now))
+	logs := &logtest.Buffer{}
+	runReader(t, Config{
+		Logger: slog.New(slog.NewJSONHandler(logs, nil)),
+		Other:  Lane{Queue: q, InHand: 1},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Header.Get("X-GitHub-Delivery") {
+			case "panics":
+				w.WriteHeader(204)
+				panic("payload-sentinel from panic")
+			case "no-answer":
+			case "only-interim":
+				w.WriteHeader(http.StatusEarlyHints)
+			case "succeeds":
+				_, _ = w.Write([]byte("payload-sentinel from response"))
+			}
+		}),
+	})
+	for _, item := range items[:3] {
+		checkSettlement(t, item, settlement{operation: "give back", pause: 10 * time.Second})
+	}
+	checkSettlement(t, items[3], settlement{operation: "confirm"})
+	if strings.Contains(logs.String(), "payload-sentinel") {
+		t.Fatal("reader logged panic contents or a response body")
+	}
+}
+
+func TestReaderUsesExactSetAsideIDAndCIReceivedAge(t *testing.T) {
+	now := time.Now()
+	oddID := strings.Repeat("long odd delivery id ", 100)
+	loggedID := strings.Repeat("from the crash log ", 70)
+	ci, items := enqueued(testMessage("too-old", "check_run", now.Add(-8*24*time.Hour)),
+		testMessage(oddID, "check_run", now), testMessage(loggedID, "check_run", now),
+		testMessage("recent", "check_run", now))
+	writes := make(chan delivery.Message, 4)
+	runReader(t, Config{
+		CI: Lane{Queue: ci, InHand: 1}, SetAside: []string{oddID, delivery.LogID(loggedID)},
+		Failed: &testQueue{put: func(_ context.Context, m delivery.Message) error { writes <- m; return nil }},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if got := r.Header.Get("X-GitHub-Delivery"); got != "recent" {
+				t.Errorf("wrong event reached the handler, id length %d", len(got))
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	for _, reason := range []string{"ci_too_old", "operator_set_aside", "operator_set_aside"} {
+		msg := testwait.Receive(t, "untried event in failed queue", writes)
+		if got := msg.Attributes[delivery.AttrFailure]; got != reason {
+			t.Fatalf("got failed-queue reason %q, want %q", got, reason)
+		}
+	}
+	for _, item := range items {
+		checkSettlement(t, item, settlement{operation: "confirm"})
+	}
+}
+
+func TestReaderKeepsLeasesAndDiscardsAnswerAfterLeaseLoss(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	q, items := enqueued(testMessage("lease-lost", "push", fake.Now()), testMessage("next", "push", fake.Now()))
+	renewals := make(chan bool, 2)
+	items[0].keep = func(ctx context.Context) error {
+		_, bounded := ctx.Deadline()
+		renewals <- bounded
+		return errors.New("payload-sentinel: receipt no longer held")
+	}
+	started := make(chan struct{})
+	failed := make(chan delivery.Message, 1)
+	runReader(t, Config{
+		Clock: fake, Other: Lane{Queue: q, InHand: 1},
+		Failed: &testQueue{put: func(_ context.Context, m delivery.Message) error { failed <- m; return nil }},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-GitHub-Delivery") == "lease-lost" {
+				close(started)
+				<-r.Context().Done()
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	testwait.Receive(t, "first handler to start", started)
+	fake.Advance(queue.LeaseDuration / 3)
+	if !testwait.Receive(t, "renewal while the handler runs", renewals) {
+		t.Fatal("Keep did not get a bounded context")
+	}
+	checkSettlement(t, items[1], settlement{operation: "confirm"})
+	checkUnsettled(t, items[0])
+	if len(failed) != 0 {
+		t.Fatal("a 422 after lease loss wrote to the failed queue")
+	}
+}
+
+func TestReaderHandlesHealthyEventsBehindManyFailures(t *testing.T) {
+	now := time.Now()
+	messages := make([]delivery.Message, 0, 301)
+	for i := range 300 {
+		messages = append(messages, testMessage(strconv.Itoa(i), "check_run", now))
+	}
+	messages = append(messages, testMessage("healthy", "check_run", now))
+	q, items := enqueued(messages...)
+	runReader(t, Config{
+		CI: Lane{Queue: q, InHand: 4},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-GitHub-Delivery") == "healthy" {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}),
+	})
+	checkSettlement(t, items[len(items)-1], settlement{operation: "confirm"})
+	for _, item := range items[:len(items)-1] {
+		checkSettlement(t, item, settlement{operation: "give back", pause: 10 * time.Second})
+	}
+}
+
+func TestReaderLogsTheEventThatExitsTheProcess(t *testing.T) {
+	const (
+		culprit = "exits-process"
+		peer    = "still-in-hand"
+	)
+	if address := os.Getenv("ENVOY_READER_TEST_EXIT"); address != "" {
+		work, err := queue.Open(t.Context(), address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		peerStarted := make(chan struct{})
+		New(Config{
+			Other: Lane{Queue: work, InHand: 2}, Logger: slog.New(slog.NewJSONHandler(os.Stderr, nil)),
+			Handler: http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+				if req.Header.Get("X-GitHub-Delivery") == peer {
+					close(peerStarted)
+					<-req.Context().Done()
+					return
+				}
+				<-peerStarted
+				os.Exit(42)
+			}),
+		}).Run(t.Context())
+		return
+	}
+	fake := clocktest.New(time.Now())
+	fixture := queuetest.NewSQS(t, fake.Now, nil)
+	_, address := fixture.Addresses(t, "other")
+	put, work := fixture.Queue(t, "other")
+	failedPut, failedTake := fixture.Queue(t, "failed")
+	for _, id := range []string{culprit, peer} {
+		if err := put.Put(testwait.Context(t), testMessage(id, "push", fake.Now())); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 15*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestReaderLogsTheEventThatExitsTheProcess$")
+	command.Env = append(fixture.Env(), "ENVOY_READER_TEST_EXIT="+address)
+	out, err := command.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 42 {
+		t.Fatalf("child exit = %v, want 42\n%s", err, out)
+	}
+	for _, id := range []string{culprit, peer} {
+		if !strings.Contains(string(out), `"msg":"intake handling started","lane":"other","id":"`+id+`"`) {
+			t.Fatalf("the process exited without logging that %s was in hand:\n%s", id, out)
+		}
+	}
+	if bytes.Contains(out, []byte("intake handling ended")) {
+		t.Fatalf("an in-hand delivery ended before the process exited:\n%s", out)
+	}
+
+	fake.Advance(queue.LeaseDuration + time.Second)
+	acknowledged := make(chan struct{}, 2)
+	seen := make(chan string, 2)
+	stop, done := runReader(t, Config{
+		Other: Lane{Queue: confirmCountingQueue{work, acknowledged}, InHand: 2},
+		Clock: fake, Failed: failedPut, SetAside: []string{culprit},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			seen <- req.Header.Get("X-GitHub-Delivery")
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	for range 2 {
+		testwait.Receive(t, "SQS to confirm redelivered messages", acknowledged)
+	}
+	stop()
+	testwait.Receive(t, "the restarted reader to stop", done)
+	if len(seen) != 1 || <-seen != peer {
+		t.Fatal("the restarted reader must handle only the other delivery")
+	}
+	items, err := failedTake.Take(testwait.Context(t), 2)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("failed queue returned %d deliveries, want one (error %v)", len(items), err)
+	}
+	attrs := items[0].Message().Attributes
+	if attrs["id"] != culprit || attrs["failure"] != "operator_set_aside" {
+		t.Fatalf("failed delivery attributes = %v, want the process-ending delivery set aside by the operator", attrs)
+	}
+}
+
+func TestReaderResumesAfterAnHourWithoutDeliveries(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	start := fake.Now()
+	item := &testTaken{message: testMessage("after-idle", "push", start.Add(time.Hour)), settled: make(chan settlement, 1)}
+	polls := make(chan struct{}, 1)
+	batches := make(chan []queue.Taken, 1)
+	warnings := make(chan delivery.Lane, 1)
+	handled := make(chan string, 1)
+	q := &testQueue{take: func(ctx context.Context, _ int) ([]queue.Taken, error) {
+		polls <- struct{}{}
+		select {
+		case batch := <-batches:
+			return batch, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	stop, done := runReader(t, Config{
+		Clock: fake, Other: Lane{Queue: q, InHand: 1},
+		OnHourFailed: func(lane delivery.Lane) { warnings <- lane },
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			handled <- req.Header.Get("X-GitHub-Delivery")
+			w.WriteHeader(http.StatusNoContent)
+		}),
+	})
+	testwait.Receive(t, "the empty queue to be polled", polls)
+	batches <- nil
+	fake.AwaitArmed(t, "the next empty-queue poll", 1)
+	fake.Set(start.Add(time.Hour))
+	testwait.Receive(t, "the queue to be polled after one hour", polls)
+	batches <- []queue.Taken{item}
+	checkSettlement(t, item, settlement{operation: "confirm"})
+	stop()
+	testwait.Receive(t, "the reader to stop", done)
+	if id := testwait.Receive(t, "the delivery after the quiet hour", handled); id != "after-idle" || len(warnings) != 0 {
+		t.Fatalf("handled %q after the quiet hour and warned %d times", id, len(warnings))
+	}
+}
+
+func signedRequestMatches(req *http.Request, route delivery.Route, now time.Time, expectedBody []byte) bool {
+	body, err := io.ReadAll(req.Body)
+	if err != nil || req.Method != http.MethodPost || !bytes.Equal(body, expectedBody) || req.ContentLength != int64(len(expectedBody)) {
+		return false
+	}
+	if route == delivery.GitHub {
+		return req.URL.Path == "/webhook/github" &&
+			verify.Github("new-github", body, req.Header.Get("X-Hub-Signature-256")) &&
+			!verify.Github("old-github", body, req.Header.Get("X-Hub-Signature-256"))
+	}
+	return req.URL.Path == "/webhook/slack" &&
+		req.Header.Get("X-Slack-Request-Timestamp") == strconv.FormatInt(now.Unix(), 10) &&
+		verify.Slack("new-slack", body, req.Header.Get("X-Slack-Request-Timestamp"), req.Header.Get("X-Slack-Signature"), now)
+}
+
+func TestReaderRenewsPastInitialLeaseBeforeConfirming(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	q, items := enqueued(testMessage("slow", "push", fake.Now()))
+	started := make(chan struct{})
+	finish := make(chan struct{})
+	renewed := make(chan struct{}, 4)
+	items[0].keep = func(context.Context) error { renewed <- struct{}{}; return nil }
+	runReader(t, Config{
+		Clock: fake, Other: Lane{Queue: q, InHand: 1},
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			close(started)
+			select {
+			case <-finish:
+			case <-req.Context().Done():
+			}
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+	testwait.Receive(t, "slow handler to start", started)
+	for range 4 {
+		fake.Advance(queue.LeaseDuration / 3)
+		testwait.Receive(t, "next lease renewal while handler runs", renewed)
+		checkUnsettled(t, items[0])
+	}
+	close(finish)
+	checkSettlement(t, items[0], settlement{operation: "confirm"})
+}
+
+func TestReaderCountsAndLogsOneWarningForTheSameDelivery(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	start := fake.Now()
+	q := &testQueue{ready: make(chan queue.Taken, 1)}
+	enqueue := func(message delivery.Message) *testTaken {
+		item := &testTaken{message: message, settled: make(chan settlement, 1)}
+		q.ready <- item
+		return item
+	}
+	bad := testMessage("failing", "push", start)
+	warnings := make(chan delivery.Lane, 16)
+	logs := &logtest.Buffer{}
+	runReader(t, Config{
+		Clock: fake, Other: Lane{Queue: q, InHand: 1},
+		Logger:       slog.New(slog.NewJSONHandler(logs, nil)),
+		OnHourFailed: func(lane delivery.Lane) { warnings <- lane },
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Header.Get("X-GitHub-Delivery") == "failing" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}),
+	})
+	checkSettlement(t, enqueue(bad), settlement{operation: "give back", pause: 10 * time.Second})
+	pass := func(step int) {
+		item := enqueue(testMessage("healthy-"+strconv.Itoa(step), "push", fake.Now()))
+		checkSettlement(t, item, settlement{operation: "confirm"})
+	}
+	pass(0)
+	for step := 1; step <= 14; step++ {
+		fake.Advance(5 * time.Minute)
+		pass(step)
+		got := testwait.Receive(t, "failing delivery to be paused", enqueue(bad).settled)
+		if got.operation != "give back" || got.pause > 10*time.Minute {
+			t.Fatalf("elapsed %dm got settlement %+v", 5*step, got)
+		}
+		if step < 12 && len(warnings) != 0 {
+			t.Fatalf("warning at %dm, before the delivery had failed for an hour", 5*step)
+		}
+	}
+	if len(warnings) != 1 || <-warnings != delivery.LaneOther || strings.Count(logs.String(), `"msg":"intake delivery failing for an hour"`) != 1 {
+		t.Fatal("a persistent failure must warn and count only once for its lane")
+	}
+}
+
+func TestReaderDistinguishesSparseSuccessFromLaneOutage(t *testing.T) {
+	const (
+		peerCadence = 15 * time.Minute
+		recovery    = 13 * time.Hour
+	)
+	for _, outage := range []bool{false, true} {
+		name := "healthy peers every fifteen minutes"
+		if outage {
+			name = "same-lane outage and one recovery success"
+		}
+		t.Run(name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			start := fake.Now()
+			q := &testQueue{ready: make(chan queue.Taken, 1)}
+			retry := testMessage("retry", "push", start)
+			warnings := make(chan time.Duration, 2)
+			failed := make(chan delivery.Message, 2)
+			recoveredRetry := make(chan struct{})
+			runReader(t, Config{
+				Clock: fake, Other: Lane{Queue: q, InHand: 1},
+				Logger:       slog.New(slog.NewTextHandler(io.Discard, nil)),
+				OnHourFailed: func(delivery.Lane) { warnings <- fake.Now().Sub(start) },
+				Failed:       &testQueue{put: func(_ context.Context, m delivery.Message) error { failed <- m; return nil }},
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+					if req.Header.Get("X-GitHub-Delivery") != "retry" {
+						if !outage || fake.Now().Equal(start) || fake.Now().Equal(start.Add(recovery)) {
+							w.WriteHeader(http.StatusNoContent)
+							return
+						}
+					}
+					select {
+					case <-recoveredRetry:
+						w.WriteHeader(http.StatusNoContent)
+					default:
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+				}),
+			})
+			attempt := func(elapsed time.Duration, message delivery.Message) settlement {
+				fake.Set(start.Add(elapsed))
+				item := &testTaken{message: message, settled: make(chan settlement, 1)}
+				q.ready <- item
+				return testwait.Receive(t, "the delivery's settlement", item.settled)
+			}
+			var retryAt, peerAt time.Duration
+			var triedAfterRecovery bool
+			for min(retryAt, peerAt) <= recovery+peerCadence {
+				if peerAt <= retryAt {
+					got := attempt(peerAt, testMessage("peer-"+peerAt.String(), "push", start.Add(peerAt)))
+					want := settlement{operation: "confirm"}
+					if outage && peerAt != 0 && peerAt != recovery {
+						want = settlement{operation: "give back", pause: 10 * time.Second}
+					}
+					if got != want {
+						t.Fatalf("peer attempt at %s: got %+v, want %+v", peerAt, got, want)
+					}
+					peerAt += peerCadence
+					continue
+				}
+				got := attempt(retryAt, retry)
+				if got.operation == "confirm" {
+					if outage {
+						if !triedAfterRecovery || len(warnings) != 0 || len(failed) != 0 {
+							t.Fatalf("outage counted toward expiry at %s: recovery retry=%v warnings=%d failed writes=%d", retryAt, triedAfterRecovery, len(warnings), len(failed))
+						}
+					} else {
+						if retryAt < 12*time.Hour || retryAt > 12*time.Hour+2*peerCadence || len(failed) != 1 {
+							t.Fatalf("set aside at %s with %d failed writes, want one write near 12h", retryAt, len(failed))
+						}
+						written := <-failed
+						if written.Attributes[delivery.AttrID] != "retry" || written.Attributes[delivery.AttrFailure] != "retry_time_exceeded" {
+							t.Fatalf("wrong failed-queue delivery: %v", written.Attributes)
+						}
+						if len(warnings) != 1 {
+							t.Fatalf("warnings = %d, want one", len(warnings))
+						}
+						if warned := <-warnings; warned < time.Hour || warned > time.Hour+2*peerCadence {
+							t.Fatalf("warned at %s, want near one hour", warned)
+						}
+					}
+					return
+				}
+				if got.operation != "give back" || got.pause <= 0 {
+					t.Fatalf("retry at %s: unexpected settlement %+v", retryAt, got)
+				}
+				if outage && !triedAfterRecovery && retryAt >= recovery {
+					triedAfterRecovery = true
+					close(recoveredRetry)
+				}
+				retryAt += got.pause
+			}
+			t.Fatalf("delivery still retrying after %s: warnings=%d failed writes=%d", recovery+peerCadence, len(warnings), len(failed))
+		})
+	}
+}
+
+func TestReaderMakesParallelTakesWithinLaneCapacity(t *testing.T) {
+	requests := make(chan int, 8)
+	q := &testQueue{take: func(ctx context.Context, most int) ([]queue.Taken, error) {
+		requests <- most
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, done := runReaderContext(t, ctx, cancel, Config{CI: Lane{Queue: q, InHand: 23}})
+	first := testwait.Receive(t, "the first receive for 23 free slots", requests)
+	if first > 10 {
+		t.Fatalf("first receive asked for %d items, exceeding the cloud batch size of 10", first)
+	}
+	batches := []int{first, testwait.Receive(t, "second receive while the first is held", requests),
+		testwait.Receive(t, "third receive while both earlier ones are held", requests)}
+	slices.Sort(batches)
+	if !slices.Equal(batches, []int{3, 10, 10}) {
+		t.Fatalf("23 free slots reserved as %v, want [3 10 10]", batches)
+	}
+	cancel()
+	testwait.Receive(t, "reader to stop while the receives are held", done)
+	if len(requests) != 0 {
+		t.Fatalf("extra receives exceeded the lane's in-hand limit: %d", len(requests))
+	}
+}
+
+func TestReaderBusyLaneTakesOneUntilAnEventPasses(t *testing.T) {
+	type take struct {
+		most  int
+		batch chan []queue.Taken
+	}
+	read := make(chan take, 4)
+	q := &testQueue{take: func(ctx context.Context, most int) ([]queue.Taken, error) {
+		current := take{most: most, batch: make(chan []queue.Taken, 1)}
+		read <- current
+		select {
+		case batch := <-current.batch:
+			return batch, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}}
+	runReader(t, Config{
+		CI:     Lane{Queue: q, InHand: 4},
+		Logger: slog.New(slog.DiscardHandler),
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-GitHub-Delivery") == "recovered" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}),
+	})
+	busy := testwait.Receive(t, "initial CI take", read)
+	if busy.most != 4 {
+		t.Fatalf("initial CI take asked for %d, want 4", busy.most)
+	}
+	finish := make(chan struct{})
+	batch := make([]queue.Taken, 0, 4)
+	for i := range 4 {
+		batch = append(batch, &testTaken{message: testMessage(strconv.Itoa(i), "check_run", time.Now()),
+			settled: make(chan settlement, 1), returned: finish})
+	}
+	busy.batch <- batch
+	for _, item := range batch {
+		checkSettlement(t, item.(*testTaken), settlement{operation: "give back", pause: 10 * time.Second})
+	}
+	close(finish)
+	probe := testwait.Receive(t, "single-message CI take while busy", read)
+	if probe.most != 1 {
+		t.Fatalf("CI take during the outage asked for %d, want 1", probe.most)
+	}
+	recovered := &testTaken{message: testMessage("recovered", "check_run", time.Now()), settled: make(chan settlement, 1)}
+	probe.batch <- []queue.Taken{recovered}
+	checkSettlement(t, recovered, settlement{operation: "confirm"})
+	restored := testwait.Receive(t, "CI take after an event passed", read)
+	if restored.most != 4 {
+		t.Fatalf("CI take after recovery asked for %d, want 4", restored.most)
+	}
+}
+
+func TestReaderKeepsDistinctRetriesForTargetAppWork(t *testing.T) {
+	for _, event := range []string{"status", "check_run", "repository_ruleset"} {
+		t.Run(event, func(t *testing.T) {
+			now := time.Now()
+			message := func(app, result string) delivery.Message {
+				headers := make(http.Header)
+				headers.Set("X-GitHub-Delivery", "same-guid")
+				headers.Set("X-GitHub-Event", event)
+				headers.Set("X-GitHub-Hook-Installation-Target-Type", "integration")
+				headers.Set("X-GitHub-Hook-Installation-Target-ID", app)
+				return (delivery.Stored{Route: delivery.GitHub, Header: headers, Body: []byte(result), Received: now}).Message()
+			}
+			q, items := enqueued(message("202", `{"fails":true}`), message("303", `{"fails":true}`),
+				message("303", `{"fails":false}`), message("202", `{"fails":true}`))
+			runReader(t, Config{
+				CI:     Lane{Queue: q, InHand: 1},
+				Logger: slog.New(slog.DiscardHandler),
+				Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					app := r.Header.Get("X-GitHub-Hook-Installation-Target-ID")
+					if (app != "202" && app != "303") || r.Header.Get("X-GitHub-Hook-Installation-Target-Type") != "integration" {
+						t.Error("the handler did not receive the original App target headers")
+					}
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					if bytes.Equal(body, []byte(`{"fails":false}`)) {
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}),
+			})
+			for i, want := range []settlement{
+				{operation: "give back", pause: 10 * time.Second},
+				{operation: "give back", pause: 10 * time.Second},
+				{operation: "confirm"},
+				{operation: "give back", pause: 20 * time.Second},
+			} {
+				t.Logf("attempt %d", i+1)
+				checkSettlement(t, items[i], want)
+			}
+		})
+	}
+}

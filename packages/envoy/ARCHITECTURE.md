@@ -17,10 +17,17 @@ The three share one module, which pins their dependency versions, and one image;
   A retry still depends on the claim's generation and verified snapshot, which a change in the head's CI evidence can invalidate.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
-- The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
-  `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
-  It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
+- The webhook intake receiver checks raw GitHub and Slack webhook signatures and waits for cloud queue storage to succeed before it answers.
+  The receiver has only its webhook secrets and permission to publish to Pub/Sub or Simple Queue Service (SQS).
+  It reads bodies against the body budget the listener also uses and links no listener, broker, CI store, Dispatch or GitHub client code.
+  `cmd/intake-receiver/README.md` holds its settings, metrics, logs and lifecycle.
   Its image holds only `envoy-intake-receiver` and its runtime and license files.
+
+- The listener keeps separate in-flight limits for continuous integration (CI) and other webhooks.
+  Each reader holds its cloud delivery until its handler finishes, then confirms it or gives it back after a delay.
+  The reader uses the listener's current signing secret and invokes the same handler as direct HTTP, so a delivery can wait through a secret rotation.
+  Both ingress paths share a record of completed webhook IDs while cloud reading is enabled.
+  The record lives for 72 hours in the hub and holds no raw event or signature.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
@@ -1415,7 +1422,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A service that signs in with a platform token starts to log in again before then (`natscred.Service`'s keeper): at the latest 2 minutes before the shortest login a hub that draws login lengths can give ends (`natscred.ShortestCalloutLife`).
   The keeper draws that moment for each login, so two copies whose tokens end together do not stay in step and lose their connections together.
   It uses a token again only while the token has more than 10 minutes left, since each login on a token with less left would end sooner than the one before, and waits for a later token after that.
-  A connection of Dispatch, the listener, the intake receiver, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
+  A connection of Dispatch, the listener, the broker on the connection of its wake lane or the daemon that the hub ends anyway, or that loses its link, redials as `natsconn.PromptReconnect` says: at once, and then after waits that grow to 2 seconds.
   The listener's first waits stop at half a second, because its delivery lease would otherwise end during a short loss of the link.
   `bus.WithConnectInBackground` sets that rule, and so do the listener on each of its connections, Dispatch's `ci-backfill`, and the daemon where it signs in with its service token.
   A connection with that rule stays open however often a server refuses it (`nats.IgnoreAuthErrorAbort`), because not everything opened on it moves to a new one: the listener's store of used broker tokens would refuse every token until a restart.
@@ -1671,11 +1678,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - No message reaches two service imports of one account, but those of a listed disjoint pair.
   A JetStream API request that a JetStream-enabled account imports from another account, other than a direct get or a pull's next, crosses under a `$JS.<alias>.API.` alias whose token no JetStream domain in reach uses, so adding a JetStream domain or a leaf node re-judges every alias.
 
-- The intake receiver sits alone in `INTAKE`, whose families cross only from there into the account that holds each store.
-  `catchup-store` sits alone in `CATCHUP_STORE`, which imports only the calls of the declaration's catch-up storage input and `$JS.API.INFO`; production's input is empty, so it has no storage import.
+- `catchup-store` sits alone in `CATCHUP_STORE`, which imports the calls of the declaration's catch-up storage input and `$JS.API.INFO`.
+  Production supplies an empty catch-up storage input.
   The verifier judges those rows against the family table but reads only the captures the code declares.
-  Neither account has JetStream, and each reaches its stores only through same-name service imports from the account that holds them.
-  At the containment cut no account but `INTAKE` or `CATCHUP_STORE` and the store account's reader account imports a call of those stores, and `CLIENTS` imports none.
+  `CATCHUP_STORE` has no JetStream and reaches each store through a same-name service import from the account that holds it.
+  At the containment cut the catch-up account and the store account's reader account import those calls.
   At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 
 - The broker's wake publisher is admitted only by an explicit `broker-wake/-/*` service entry, one per broker account.

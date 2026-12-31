@@ -62,8 +62,17 @@ type ciCopy struct {
 	copyID, receiptID string
 }
 
+type ciPublishIDs struct{ copyID, receiptID string }
+
+func privateCIIDs(secret, delivery string) ciPublishIDs {
+	return ciPublishIDs{
+		copyID:    ciWebhookStoreKey(secret, contracts.GithubCICopyDedupeKey(delivery)),
+		receiptID: ciWebhookStoreKey(secret, contracts.GitHubCIReceiptDedupeKey(delivery)),
+	}
+}
+
 func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveries, publisher Publisher,
-	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string,
+	input contracts.GithubEnvelopeInput, raw []byte, targetType, targetID, secret string, ids ciPublishIDs,
 	published func(key string) func(topic string, duplicate, resent bool), publishedResult func(duplicate, resent bool)) (*ciCopy, *refusal) {
 	if !o.carriesCopy(input.Event, targetType, targetID) {
 		return nil, nil
@@ -82,7 +91,9 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if !ok || o.readCICopyEpoch == nil {
 		return failed(errors.New("CI copies require a stored publisher and a read of the copy stream's epoch"), item.Topic)
 	}
-	copyID := ciWebhookStoreKey(secret, item.DedupeKey)
+	if ids.copyID == "" {
+		ids = privateCIIDs(secret, input.Delivery)
+	}
 	observe := func(series *metrics.HistogramSeries) func(string, bool, bool, int) {
 		logPublish := published(item.DedupeKey)
 		return func(topic string, duplicate, resent bool, bytes int) {
@@ -111,10 +122,10 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		}
 		return failed(err, item.Topic)
 	}
-	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, copyID, observe(sizes[0]))
+	sequence, err := store.PublishStoredEachWithin(ctx, item, cievidence.CopiesStream, ids.copyID, observe(sizes[0]))
 	if errors.Is(err, bus.ErrTooLarge) && !errors.Is(err, bus.ErrUnacknowledged) {
 		marker := contracts.GithubCICopyMarker(item, input, len(raw), err.Error())
-		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, copyID, observe(sizes[1]))
+		sequence, err = store.PublishStoredEachWithin(ctx, marker, cievidence.CopiesStream, ids.copyID, observe(sizes[1]))
 	}
 	if err != nil {
 		// A failed publish can follow a replacement, so read the epoch again.
@@ -132,12 +143,11 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 	if err != nil {
 		return failed(err, item.Topic)
 	}
-	receiptID := ciWebhookStoreKey(secret, receipt.DedupeKey)
 	dispatchReceipt := contracts.GitHubCIReceiptForDispatch(item, receipt)
-	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, receiptID, resultOnly(publishedResult)); err != nil {
+	if _, err = store.PublishStoredEachWithin(ctx, dispatchReceipt, cievidence.ReceiptsStream, ids.receiptID, resultOnly(publishedResult)); err != nil {
 		return failed(err, dispatchReceipt.Topic)
 	}
-	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: copyID, receiptID: receiptID}, nil
+	return &ciCopy{store: store, delivery: delivery, receipt: receipt, copyID: ids.copyID, receiptID: ids.receiptID}, nil
 }
 
 func resultOnly(publishedResult func(duplicate, resent bool)) func(string, bool, bool, int) {

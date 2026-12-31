@@ -21,7 +21,7 @@ import (
 
 var declaredSteps = []Step{StepFirstHold, StepContainment}
 
-var containmentHolders = map[string]string{
+var containmentHolders = withTopologyStores(map[string]string{
 	"ENVOY_NOTIFICATIONS":         "JETSTREAM",
 	"ENVOY_HOLD_BARRIER":          "JETSTREAM",
 	"ENVOY_MAILBOXES":             "MAILBOXES",
@@ -61,6 +61,15 @@ var containmentHolders = map[string]string{
 	"KV_envoy_transfers":          "STORE",
 	"KV_envoy_sender_budget":      "STORE",
 	"ENVOY_CONTROL":               "STORE",
+})
+
+func withTopologyStores(holders map[string]string) map[string]string {
+	for _, store := range topology.Declared() {
+		if name := store.Name(); holders[name] == "" {
+			holders[name] = StoreAccount
+		}
+	}
+	return holders
 }
 
 var containmentWords = map[string]string{

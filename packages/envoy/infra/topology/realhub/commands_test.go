@@ -20,26 +20,16 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-var madeLines = []string{
-	"made stream KV_envoy_listener",
-	"made stream ENVOY_MEASURE",
-	"made stream KV_legion_tasks",
-	"made stream KV_envoy_private_projects",
-	"made stream KV_envoy_privacy_answer",
-	"made stream ENVOY_CI_EVENTS",
-	"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
-	"made stream ENVOY_INTAKE_DELIVERIES",
-	"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
-	"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
-	"made stream OBJ_envoy_intake_bodies",
-	"made stream KV_envoy_merge_state",
-	"made stream KV_envoy_webhook_redelivery",
-	"made stream KV_envoy_presence",
-	"made stream KV_envoy_waiting_items",
-	"made stream ENVOY_CI_COPIES",
-	"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
-	"made stream ENVOY_CI_RECEIPTS",
-	"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+func madeLines() []string {
+	var want []string
+	for _, store := range topology.Declared() {
+		name := store.Name()
+		want = append(want, "made stream "+name)
+		for _, consumer := range store.Consumers {
+			want = append(want, "made consumer "+consumer.Config.Durable+" on stream "+name)
+		}
+	}
+	return want
 }
 
 func TestTopologyCommandsOnARealHub(t *testing.T) {
@@ -89,7 +79,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 		h := newHub(t, bin, false)
 		h.startCallout(t, false)
 		if !t.Run("step_08_apply_and_check_as_seeded_user", func(t *testing.T) {
-			h.topology(t, "apply", user("topology")).want(t, 0, madeLines...)
+			h.topology(t, "apply", user("topology")).want(t, 0, madeLines()...)
 			h.settle(t)
 			h.topology(t, "check", user("topology")).want(t, 0)
 		}) {
@@ -130,11 +120,11 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				waited := time.Since(answered)
 				if !strings.Contains(applied.stderr, "error code 10005)") {
 					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
-					applied.want(t, 0, madeLines...)
+					applied.want(t, 0, madeLines()...)
 					return
 				}
 				took = true
-				applied.want(t, 0, madeLines...)
+				applied.want(t, 0, madeLines()...)
 				require.False(t, answered.IsZero(), "apply logged no wait on its peer-offline answer")
 				require.GreaterOrEqual(t, waited, hold, "apply was taken %s after its first peer-offline answer, before member n%d continued", waited, i+1)
 			})
@@ -291,11 +281,6 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.False(t, got.AllowMsgTTL)
 		}},
 	}
-	var names []string
-	for _, stream := range streams {
-		names = append(names, stream.name)
-	}
-	require.ElementsMatch(t, names, declared, "the streams topology.Declared() names")
 	require.Equal(t, map[string][]string{
 		"ENVOY_CI_EVENTS":   {"clickhouse-ci"},
 		"ENVOY_CI_COPIES":   {"dispatch-ci"},
@@ -305,6 +290,13 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 
 	reader := h.open(t, service("jsread"))
 	admin := h.open(t, user("admin"))
+	var inventory struct {
+		Total   int      `json:"total"`
+		Streams []string `json:"streams"`
+	}
+	admin.api(t, jsAPI+"STREAM.NAMES", nil, &inventory)
+	require.Equal(t, len(declared), inventory.Total)
+	require.ElementsMatch(t, declared, inventory.Streams, "the streams the hub holds")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader
@@ -622,7 +614,7 @@ func appliedHub(t *testing.T, bin binaries) *hub {
 
 func (h *hub) initialApply(t *testing.T) {
 	t.Helper()
-	h.topology(t, "apply", service("topology")).want(t, 0, madeLines...)
+	h.topology(t, "apply", service("topology")).want(t, 0, madeLines()...)
 	h.settle(t)
 }
 

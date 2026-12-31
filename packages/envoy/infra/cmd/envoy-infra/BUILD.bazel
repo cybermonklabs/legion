@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "envoy-infra_lib",
-    srcs = ["main.go"],
+    srcs = [
+        "intake.go",
+        "main.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/cmd/envoy-infra",
     visibility = ["//visibility:private"],
     deps = [
@@ -16,6 +19,8 @@ go_library(
         "//packages/envoy/infra/seed",
         "//packages/envoy/infra/topology",
         "//packages/envoy/infra/waitingmetrics",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
     ],
 )
 
@@ -38,6 +43,7 @@ go_test(
     srcs = [
         "census_test.go",
         "generation_test.go",
+        "intake_test.go",
         "main_test.go",
         "reads_test.go",
     ],
@@ -82,6 +88,8 @@ go_test(
         "//packages/envoy/infra/routes",
         "//packages/envoy/infra/seed",
         "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natslayout",

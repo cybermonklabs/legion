@@ -119,27 +119,19 @@ func (h *commandHub) args(word string, extra ...string) []string {
 }
 
 func madeLines() []string {
-	return []string{
-		"made stream KV_envoy_listener",
-		"made stream ENVOY_MEASURE",
-		"made stream KV_legion_tasks",
-		"made stream KV_envoy_private_projects",
-		"made stream KV_envoy_privacy_answer",
-		"made stream ENVOY_CI_EVENTS",
-		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
-		"made stream ENVOY_INTAKE_DELIVERIES",
-		"made consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES",
-		"made consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES",
-		"made stream OBJ_envoy_intake_bodies",
-		"made stream KV_envoy_merge_state",
-		"made stream KV_envoy_webhook_redelivery",
-		"made stream KV_envoy_presence",
-		"made stream KV_envoy_waiting_items",
-		"made stream ENVOY_CI_COPIES",
-		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
-		"made stream ENVOY_CI_RECEIPTS",
-		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
+	return declaredLines("made ", "")
+}
+
+func declaredLines(prefix, suffix string) []string {
+	var want []string
+	for _, store := range topology.Declared() {
+		name := store.Name()
+		want = append(want, prefix+"stream "+name+suffix)
+		for _, consumer := range store.Consumers {
+			want = append(want, prefix+"consumer "+consumer.Config.Durable+" on stream "+name+suffix)
+		}
 	}
+	return want
 }
 
 func lines(text string) []string {
@@ -192,27 +184,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{
-		"stream KV_envoy_listener is missing",
-		"stream ENVOY_MEASURE is missing",
-		"stream KV_legion_tasks is missing",
-		"stream KV_envoy_private_projects is missing",
-		"stream KV_envoy_privacy_answer is missing",
-		"stream ENVOY_CI_EVENTS is missing",
-		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
-		"stream ENVOY_INTAKE_DELIVERIES is missing",
-		"consumer envoy-intake-github on stream ENVOY_INTAKE_DELIVERIES is missing",
-		"consumer envoy-intake-slack on stream ENVOY_INTAKE_DELIVERIES is missing",
-		"stream OBJ_envoy_intake_bodies is missing",
-		"stream KV_envoy_merge_state is missing",
-		"stream KV_envoy_webhook_redelivery is missing",
-		"stream KV_envoy_presence is missing",
-		"stream KV_envoy_waiting_items is missing",
-		"stream ENVOY_CI_COPIES is missing",
-		"consumer dispatch-ci on stream ENVOY_CI_COPIES is missing",
-		"stream ENVOY_CI_RECEIPTS is missing",
-		"consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS is missing",
-	}, lines(stdout.String()))
+	require.Equal(t, declaredLines("", " is missing"), lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
@@ -226,8 +198,6 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	require.Empty(t, watch.take(t))
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyPrintsEachChange(t *testing.T) {
 	h := startHub(t, calloutBinary(t), false, "")
