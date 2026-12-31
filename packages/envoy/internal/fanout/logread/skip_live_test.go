@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/unanswered"
@@ -79,6 +80,28 @@ func TestLiveReaderReportsOnlyLeaderConfirmedHole(t *testing.T) {
 	var hole *Hole
 	if !errors.As(err, &hole) || hole.First != 3 || hole.Last != 4 {
 		t.Fatalf("leader-confirmed hole: %+v %v", hole, err)
+	}
+}
+
+func TestLiveAMessageThatTheServerCannotLoadIsAHole(t *testing.T) {
+	rig := newOneServerRig(t)
+	rig.publish(t, 6)
+	rig.takeRequests(t, func(target string, req *nats.Msg) bool {
+		if target != apiGet+"LOG" || string(req.Data) != `{"seq":4}` {
+			return false
+		}
+		_ = req.Respond([]byte(`{"error":{"code":500,"err_code":10051,"description":"the message block does not open"}}`))
+		return true
+	})
+	r := openReader(t, rig, 3)
+	plantConsumerSkip(t, rig, r, 6)
+	if got, err := r.Next(testwait.Context(t)); err != nil || got.Seq != 3 {
+		t.Fatalf("the message before it: %d, %v", got.Seq, err)
+	}
+	_, err := r.Next(testwait.Context(t))
+	var hole *Hole
+	if !errors.As(err, &hole) || hole.First != 4 || hole.Last != 4 {
+		t.Fatalf("a message that the server cannot load ends the read with %v, want a hole at 4", err)
 	}
 }
 

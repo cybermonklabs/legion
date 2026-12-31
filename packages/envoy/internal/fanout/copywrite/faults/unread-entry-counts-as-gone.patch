@@ -2,7 +2,7 @@
 +++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
 @@ -609,7 +609,7 @@
  		case !held:
- 			return nil, err
+ 			return nil, nats.ErrMsgNotFound
  		case again:
 -			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
 +			return nil, err

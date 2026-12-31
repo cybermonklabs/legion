@@ -317,6 +317,7 @@ func TestAWriteThatIsTriedAgainKeepsNoEntryTwice(t *testing.T) {
 }
 
 func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
+	notLoaded := &nats.APIError{Code: 500, ErrorCode: 10051, Description: "the message block does not open"}
 	gap := func() (route.Copy, route.Message) { return gapFor(t, 10, 0, 3) }
 	word := func() (route.Copy, route.Message) { return removalWord(t, "ACME", 1) }
 	other := func() (route.Copy, route.Message) { return copyFor("other", strings.Repeat("a", 64), 1) }
@@ -324,17 +325,20 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 		name          string
 		lost          func(stream jetstream.Stream, gapAt uint64) error
 		missed, times int32
+		miss          error
 		want          Outcome
 	}{
-		{"the gap is never found and the stream holds it", nil, 2, 2, Unknown},
-		{"the known entry is never found and the stream holds it", nil, 1, 2, Unknown},
-		{"the known entry is found by the second read", nil, 1, 1, Stored},
+		{"the gap is never found and the stream holds it", nil, 2, 2, nats.ErrMsgNotFound, Unknown},
+		{"the known entry is never found and the stream holds it", nil, 1, 2, nats.ErrMsgNotFound, Unknown},
+		{"the server cannot load the gap", nil, 2, 2, notLoaded, Unknown},
+		{"the server loads the known entry at the second read", nil, 1, 1, notLoaded, Stored},
+		{"the known entry is found by the second read", nil, 1, 1, nats.ErrMsgNotFound, Stored},
 		{"the gap was removed from inside the stream", func(stream jetstream.Stream, gapAt uint64) error {
 			return stream.DeleteMsg(context.Background(), gapAt)
-		}, 0, 0, Stored},
+		}, 0, 0, nil, Stored},
 		{"the gap ended with all that stood below it", func(stream jetstream.Stream, gapAt uint64) error {
 			return stream.Purge(context.Background(), jetstream.WithPurgeSequence(gapAt+1))
-		}, 0, 0, Stored},
+		}, 0, 0, nil, Stored},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			js, reads := clusterWriter(t)
@@ -355,7 +359,7 @@ func TestAnEntryThatCannotBeReadIsNotTheMailboxesEnd(t *testing.T) {
 			var lookups atomic.Int32
 			w.reads = checkedReads{reads, func() error {
 				if n := lookups.Add(1); n >= tc.missed && n < tc.missed+tc.times {
-					return nats.ErrMsgNotFound
+					return tc.miss
 				}
 				return nil
 			}}

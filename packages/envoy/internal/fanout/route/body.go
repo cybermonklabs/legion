@@ -21,12 +21,19 @@ var measure = copyrules.FinishedBody
 
 const maxFinishedBody = copyrules.MaxFinishedBody
 
+var publishersWithLanes = [...]string{
+	native.CopyPublisherLegionDaemon,
+	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
+	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+}
+
 func publisherOf(subject string) string {
+	for _, publisher := range publishersWithLanes {
+		if native.PublisherSourceAllowed(publisher, subject) {
+			return publisher
+		}
+	}
 	switch {
-	case native.PublisherSourceAllowed(native.CopyPublisherDispatch, subject):
-		return native.CopyPublisherDispatch
-	case native.PublisherSourceAllowed(native.CopyPublisherGithub, subject):
-		return native.CopyPublisherGithub
 	case copyrules.OnEnvoyLane(subject):
 		return native.CopyPublisherEnvoy
 	case native.ParseAgentInputSubject(subject).Class != native.AgentInputOutside:

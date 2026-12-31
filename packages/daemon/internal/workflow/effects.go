@@ -216,6 +216,9 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 	if err != nil {
 		return err
 	}
+	if row.Kind.KeptForRole() {
+		row.CreatedAt = e.now()
+	}
 	if start, ok := payload.(record.SuperviseRequest); ok && start.Op == "start" && start.Task != "" {
 		recorded, err := e.store.Issue(ctx, tx, issue)
 		if err != nil {

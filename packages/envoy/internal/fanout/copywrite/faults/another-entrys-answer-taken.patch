@@ -8,4 +8,4 @@
 +		if err == nil && found.Sequence != seq && found.Sequence == 0 {
  			err = fmt.Errorf("%w: the read of entry %d was answered with entry %d", bus.ErrOtherAnswer, seq, found.Sequence)
  		}
- 		if !errors.Is(err, nats.ErrMsgNotFound) {
+ 		if !bus.LeaderReturnedNoMessage(err) {

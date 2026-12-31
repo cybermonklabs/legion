@@ -6,6 +6,6 @@
  			return nil, stateErr
 -		case !held:
 +		case !held && seq == 0:
- 			return nil, err
+ 			return nil, nats.ErrMsgNotFound
  		case again:
  			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)

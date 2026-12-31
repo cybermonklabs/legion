@@ -15,6 +15,4 @@
 ["TestBlockTextContentReadsTheItemCorporaAsTheItemDoes"]	300
 ["TestDocumentsNearestRanksByExactDistanceAndFoldsOnlyASCII"]	300
 ["TestEveryArtifactSlugReadsBackAsItsArtifact"]	300
-["TestTheApprovePolicyRefusesAListThatDoesNotMapOntoTheTable"]	300
-["TestTheApprovePolicyStampsTheRowsTheListNames"]	300
 ["TestTheLongestAcceptedSummaryFitsTheBoundAtEveryVersion"]	300

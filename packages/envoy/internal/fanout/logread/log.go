@@ -424,10 +424,10 @@ func (r *Reader) raw(ctx context.Context, seq uint64) (*storedMessage, error) {
 		return nil, err
 	}
 	if response.Error != nil {
-		switch response.Error.ErrorCode {
-		case jetstream.JSErrCodeMessageNotFound:
+		switch {
+		case bus.LeaderReturnedNoMessage(response.Error):
 			return nil, nats.ErrMsgNotFound
-		case jetstream.JSErrCodeStreamNotFound:
+		case response.Error.ErrorCode == jetstream.JSErrCodeStreamNotFound:
 			return nil, jetstream.ErrStreamNotFound
 		}
 		return nil, response.Error

@@ -599,7 +599,7 @@ func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {
 		if err == nil && found.Sequence != seq {
 			err = fmt.Errorf("%w: the read of entry %d was answered with entry %d", bus.ErrOtherAnswer, seq, found.Sequence)
 		}
-		if !errors.Is(err, nats.ErrMsgNotFound) {
+		if !bus.LeaderReturnedNoMessage(err) {
 			return found, err
 		}
 		held, stateErr := bus.HoldsSequence(w.ctx, w.leader, w.cfg.Stream, seq)
@@ -607,7 +607,7 @@ func (w *Writer) stored(seq uint64) (*nats.RawStreamMsg, error) {
 		case stateErr != nil:
 			return nil, stateErr
 		case !held:
-			return nil, err
+			return nil, nats.ErrMsgNotFound
 		case again:
 			return nil, fmt.Errorf("copywrite: the server holds entry %d and cannot read it: %w", seq, bus.ErrUnreadableSubject)
 		}

@@ -225,7 +225,7 @@ func ServeDispatchSessionAccess(ctx context.Context, client *Client, handle func
 		running.Wait()
 	})
 	if err != nil {
-		client.releaseFailed(coreSubscription, DispatchSessionAccessSubjects)
+		client.ReleaseFailedCore(DispatchSessionAccessSubjects)
 		end()
 		return nil, err
 	}
