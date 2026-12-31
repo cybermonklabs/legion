@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,6 +49,8 @@ const bootReadsGapLine = "dispatch ci intake: messages left the stream before Di
 const bootReadsGapReadsLine = "dispatch ci repair: the reads after a gap "
 const bootReadsGapCounter = "envoy_dispatch_ci_intake_gap_messages_total"
 const bootReadsWindowPassLine = `msg="dispatch: merge window reconcile pass"`
+const bootReadsDeliveryInterval = 5 * time.Second
+const bootReadsDeliverySkipLine = `msg="dispatch duty: leased pass skipped" lease=` + deliveryReconcileLeaseName
 const bootReadsDeliveryPassLine = `msg="dispatch delivery: delivery is not configured`
 
 const bootReadsVerification = ":::check{#k1 negative_control=\"A head whose unit run failed.\" ci_check=\"unit\"}\n" +
@@ -70,7 +73,7 @@ var bootReadsLoops = []bootReadsLoop{
 
 func bootReadsTestSettings() map[string]string {
 	settings := map[string]string{}
-	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "5s"
+	settings["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = bootReadsDeliveryInterval.String()
 	settings["DISPATCH_TEST_CI_OVERDUE_AFTER"] = "4s"
 	settings["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "2s"
 	settings["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
@@ -608,7 +611,7 @@ func (s *bootReadsServer) markedFlow() {
 	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK, bootReadsStatusContextAnswer(bootReadsMarked, "success", at(3), creator))
 	s.awaitMarked("the success that GitHub answered at last", cievidence.Status{State: "success", CreatedAt: at(3)})
 	s.awaitDeliveryPass()
-	s.requireRepairReads(t, s.owedReads(bootReadsGapReads+bootReadsMarkedReads))
+	s.requireRepairReads(t, s.owedReads(bootReadsGapReads+bootReadsMarkedReads-1))
 }
 
 func (s *bootReadsServer) statusReadAt(at bootReadsContext) time.Time {
@@ -695,6 +698,12 @@ func (s *bootReadsServer) readResultsAndWindow() {
 	key := bootReadsPulls[0].issue
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts",
 		encodedBody(t, map[string]string{"name": "verification.md", "content": bootReadsVerification}), http.StatusCreated)
+	resume := s.pauseDeliveryPasses()
+	failedAt := s.base.Add(20 * time.Minute)
+	s.github.answerStatus(bootReadsMarkedAtH1, http.StatusOK,
+		bootReadsStatusContextAnswer(bootReadsMarked, "failure", failedAt, bootReadsCreator("ci-bot[bot]", 4101)))
+	s.lane.awaitApplied(s.lane.marker(bootReadsStatusBody(bootReadsH1, bootReadsMarked, "failure", 9105, failedAt, bootReadsTrustedSender())))
+	s.requireIncomplete("before the results reads")
 	s.readsBeforeResults = s.repairReads()
 	for _, path := range []string{"/api/v1/issues/" + key + "/results", "/api/v2/issues/" + key + "/checks"} {
 		t.Logf("GET %s: %.1500s", path, s.process.call(t, http.MethodGet, path, "", http.StatusOK))
@@ -705,6 +714,33 @@ func (s *bootReadsServer) readResultsAndWindow() {
 		return fmt.Sprintf("%d passes, %d after the results reads", now, passes), now > passes
 	})
 	s.readsAfterWindow = s.repairReads()
+	s.requireIncomplete("after the window pass")
+	resume()
+	s.awaitMarked("the failure that the next delivery pass read", cievidence.Status{State: "failure", CreatedAt: failedAt})
+	s.awaitDeliveryPass()
+}
+
+func (s *bootReadsServer) pauseDeliveryPasses() (resume func()) {
+	t := s.t
+	t.Helper()
+	period := duty.LeasePeriod(bootReadsDeliveryInterval)
+	key := duty.PassKey(deliveryReconcileLeaseName, period)
+	skips := func() int { return strings.Count(s.process.Output.String(), bootReadsDeliverySkipLine) }
+	before := skips()
+	bootReadsAwait(t, "the delivery reconcile to skip a pass as served", func() (string, bool) {
+		if _, err := s.database.Pool.Exec(t.Context(), `insert into duty_passes (lease, boundary, period_ns) values ($1, now() + interval '1 hour', $2)
+			on conflict (lease) do update set boundary = excluded.boundary`, key, period.Nanoseconds()); err != nil {
+			t.Fatalf("record the delivery reconcile's coming periods as served: %v", err)
+		}
+		now := skips()
+		return fmt.Sprintf("%d skips, %d before", now, before), now > before
+	})
+	return func() {
+		t.Helper()
+		if _, err := s.database.Pool.Exec(t.Context(), `delete from duty_passes where lease = $1`, key); err != nil {
+			t.Fatalf("free the delivery reconcile's periods: %v", err)
+		}
+	}
 }
 
 func (s *bootReadsServer) assert(approvalCheck bool) {
@@ -892,7 +928,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 		}
 	})
 
-	t.Run("the results reads and the window pass cause zero additional CI repair sends", func(t *testing.T) {
+	t.Run("with a status owed and no delivery pass, the results reads and the window pass cause zero CI repair sends", func(t *testing.T) {
 		if !slices.Equal(s.readsBeforeResults, s.readsAfterWindow) {
 			t.Errorf("repair requests before the results reads: %v; after the window pass: %v; want the same",
 				s.readsBeforeResults, s.readsAfterWindow)
@@ -981,7 +1017,7 @@ func (s *bootReadsServer) assert(approvalCheck bool) {
 	})
 }
 
-const bootReadsMarkedReads = 4
+const bootReadsMarkedReads = 5
 
 const bootReadsGapReads = 5
 
