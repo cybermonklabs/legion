@@ -2,13 +2,17 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/rogpeppe/go-internal/testscript"
 	"github.com/sjawhar/envoy/clitest"
@@ -16,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
 	"github.com/sjawhar/envoy/listenerwire"
+	"golang.org/x/sys/unix"
 )
 
 func TestConfigScripts(t *testing.T) {
@@ -32,6 +37,75 @@ func TestConfigScripts(t *testing.T) {
 				},
 			})
 		})
+	}
+}
+
+func TestConfigViewReadsTheSettingsFileOnce(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("inotify is a Linux interface")
+	}
+	binary := cmdtest.Build(t, "envoy")
+	path := filepath.Join(t.TempDir(), "envoy.json")
+	if err := os.WriteFile(path, []byte(`{"envoy":{"enabled":true,"url":"http://listener.test:9020","token":"!echo bearer-token","natsSeed":"seed-literal"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		args   []string
+		stdout string
+	}{
+		{[]string{"--json"}, ""},
+		{nil, ""},
+		{[]string{"--fields", "path"}, path + "\n"},
+		{[]string{"--fields", "bearer"}, "bearer\n"},
+		{[]string{"--fields", "seed"}, "literal\n"},
+		{[]string{"--fields", "seed,bearer"}, "seed: literal\nbearer: bearer\n"},
+		{[]string{"--fields", "bearer", "--json"}, "{\"bearer\":\"bearer\"}\n"},
+	} {
+		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
+			watch, err := unix.InotifyInit1(unix.IN_CLOEXEC | unix.IN_NONBLOCK)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(watch)
+			if _, err := unix.InotifyAddWatch(watch, path, unix.IN_OPEN|unix.IN_CLOSE); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(binary, append([]string{"config", "view", "--config", path}, tc.args...)...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir()}
+			var stdout, stderr strings.Builder
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err != nil {
+				t.Fatalf("config view %v: %v, stderr %q", tc.args, err, stderr.String())
+			}
+			if tc.stdout != "" && stdout.String() != tc.stdout {
+				t.Errorf("stdout %q, want %q", stdout.String(), tc.stdout)
+			}
+			if opens := openEvents(t, watch); opens != 1 {
+				t.Errorf("config view %v opened %s %d times, want once", tc.args, path, opens)
+			}
+		})
+	}
+}
+
+func openEvents(t *testing.T, watch int) int {
+	t.Helper()
+	opens := 0
+	buf := make([]byte, 64*unix.SizeofInotifyEvent)
+	for {
+		n, err := unix.Read(watch, buf)
+		if errors.Is(err, unix.EAGAIN) {
+			return opens
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for offset := 0; offset+unix.SizeofInotifyEvent <= n; {
+			event := (*unix.InotifyEvent)(unsafe.Pointer(&buf[offset]))
+			if event.Mask&unix.IN_OPEN != 0 {
+				opens++
+			}
+			offset += unix.SizeofInotifyEvent + int(event.Len)
+		}
 	}
 }
 

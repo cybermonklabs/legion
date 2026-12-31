@@ -1,6 +1,7 @@
-# config view --fields bearer answers what bearer-check FILE answered: the selected file's bearer
-# kind, resolved to prove it can be sent, never printed and never sent; an unusable bearer exits 1
-# naming the field.
+# config view --fields bearer answers what bearer-check FILE answered: bearer when the selected
+# file's bearer resolves, none when no bearer is set. The bearer is resolved to prove it can be
+# sent, never printed and never sent; an unusable bearer exits 1 naming the field. The full view
+# keeps the scalar in bearer and names the bearer's source and kind in reason.bearer.
 fake-start listener LISTENER
 fake-start other OTHER
 exec sed -i s,@LISTENER@,$LISTENER, none.json literal.json command.json literal-listener.json empty-token.json false-token.json true-token.json sub/selected.json
@@ -8,27 +9,41 @@ mkdir $XDG_CONFIG_HOME/legion
 cp off.json $XDG_CONFIG_HOME/legion/envoy.json
 
 exec $CLI_BINARY config view --config none.json --fields bearer
-stdout '^\{"source":null,"kind":"none"\}$'
+stdout '^none$'
+! stderr .
+exec $CLI_BINARY config view --config none.json --json
+stdout '"bearer":"none"'
+stdout '"reason":\{.*"bearer":\{"source":null,"kind":"none"\}\}'
 ! stderr .
 
 cp literal.json selected.json
 exec $CLI_BINARY config view --config selected.json --fields bearer
-stdout '^\{"source":"envoy\.token","kind":"literal"\}$'
+stdout '^bearer$'
+! stdout secret-
+! stderr .
+exec $CLI_BINARY config view --config selected.json --fields seed,bearer
+stdout '^seed: none$'
+stdout '^bearer: bearer$'
+! stdout secret-
 ! stderr .
 cp command.json selected.json
 exec $CLI_BINARY config view --config selected.json --fields bearer
-stdout '^\{"source":"envoy\.token","kind":"command"\}$'
+stdout '^bearer$'
 ! stdout secret-
 ! stderr .
 cp none.json selected.json
 env ENVOY_TOKEN=secret-variable
 exec $CLI_BINARY config view --config selected.json --fields bearer
-stdout '^\{"source":"ENVOY_TOKEN","kind":"literal"\}$'
+stdout '^bearer$'
+! stdout secret-
+exec $CLI_BINARY config view --config selected.json --json
+stdout '"bearer":"bearer"'
+stdout '"reason":\{.*"bearer":\{"source":"ENVOY_TOKEN","kind":"literal"\}\}'
 ! stdout secret-
 env ENVOY_TOKEN=
 env ENVOY_TOKEN_FILE=$WORK/token
 exec $CLI_BINARY config view --config selected.json --json --fields /bearer
-stdout '^\{"/bearer":\{"source":"ENVOY_TOKEN_FILE","kind":"file"\}\}$'
+stdout '^\{"/bearer":"bearer"\}$'
 ! stdout secret-
 env ENVOY_TOKEN_FILE=
 
@@ -66,7 +81,8 @@ stderr 'selected\.json: envoy\.token: the command printed nothing'
 exec $CLI_BINARY config view --config selected.json
 stdout '^bearer +command \(envoy\.token; not run\)$'
 exec $CLI_BINARY config view --config selected.json --json
-stdout '"bearer":\{"source":"envoy\.token","kind":"command"\}'
+stdout '"bearer":"bearer"'
+stdout '"reason":\{.*"bearer":\{"source":"envoy\.token","kind":"command"\}\}'
 cp false-token.json selected.json
 exec $CLI_BINARY config view --config selected.json --fields seed
 stdout '^none$'
@@ -79,7 +95,7 @@ stdout '^  1  .*SEED_UNUSABLE'
 # A relative --config from another directory runs the command beside the file.
 ! exists tok
 exec $CLI_BINARY config view --config sub/selected.json --fields bearer
-stdout '^\{"source":"envoy\.token","kind":"command"\}$'
+stdout '^bearer$'
 ! stderr .
 
 rm $XDG_CONFIG_HOME/legion
