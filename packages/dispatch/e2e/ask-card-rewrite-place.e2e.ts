@@ -235,7 +235,9 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
         const box = shown?.getBoundingClientRect();
         const text = original || !inBlock ? shown?.firstElementChild : shown;
         const scrolled = window.scrollY + (pane?.scrollTop ?? 0);
-        const holderBox = (frame ?? card)?.getBoundingClientRect();
+        const holder = frame ?? card;
+        const holderBox = holder?.getBoundingClientRect();
+        const holderScrolled = pane?.contains(holder) ? scrolled : window.scrollY;
         const copies = [...document.querySelectorAll(`[data-ask-card="${askId}"]`)].filter(
           (copy) => copy !== card && !(frame?.contains(copy) ?? false)
         );
@@ -266,7 +268,7 @@ function startSampler(page: Page, opened: Opened, askId: string): Promise<void> 
           content: text == null ? null : tenths(text.getBoundingClientRect().height),
           focusKept: document.activeElement === focused,
           height: box === undefined ? null : tenths(box.height),
-          holder: holderBox === undefined ? null : tenths(holderBox.top + scrolled),
+          holder: holderBox === undefined ? null : tenths(holderBox.top + holderScrolled),
           margin: copies.some((copy) => copy.textContent?.includes(marker) ?? false),
           optionWords: options?.textContent ?? "",
           options: topOf(options),
