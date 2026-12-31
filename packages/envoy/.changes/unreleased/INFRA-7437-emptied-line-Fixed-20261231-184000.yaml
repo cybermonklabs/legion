@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Words that somebody types into an emptied line of a Dispatch document stay in that line when
+  an agent's edit or an upload changes the document at the same moment. Before, an edit that
+  added or deleted a line above it could put them into another line, or lose them, and an edit
+  that put a line break into the line lost them.
+time: 2026-12-31T18:40:00Z
+custom:
+    Issue: INFRA-7437
