@@ -658,7 +658,8 @@ By itself the test plays single events, and `bun_test_native_session_events` doe
 The target `bun_test_native_session_orders` does that in shares, together with `bun_test_native_session`.
 No wildcard runs it, because all shares together take about 50 minutes of CPU time.
 Every order of five events doesn't end on the whole step, in this library or in the one in Go, so the two search in different ways.
-The searches in Go go deep into each half alone: five events for the mailbox and four for the topics (cybermonklabs/legion#17985, still open).
+The searches in Go (`packages/envoy/nativeclient/`) go deep into each half alone: five events for the mailbox with `-every-mail-order` (`inbox_test.go`), and four for the topics with `-every-follow-order` (`follows_test.go`).
+Without those flags they play three for the mailbox, and three or two for the topics.
 The search here goes broad over both halves together: two events from 51 starts, three from five starts, and random walks of up to 14 events.
 A longer order that no start stands for and no walk met has not been played.
 `bun test/native/session-orders/run-controls.ts` plants one fault at a time in a copy of the library and shows by which order the search finds it.
