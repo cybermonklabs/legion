@@ -633,6 +633,7 @@ function ApprovalBody({
                     definePlace={documentPlace(shown.artifact)}
                     highlight={undefined}
                     issueKey={shown.artifact.issue_key}
+                    keepsDrawnOnRefusal
                     key={`${shown.artifact.id}:${shown.version}`}
                     keyScope="inbox"
                     owner={
