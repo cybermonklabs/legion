@@ -44,7 +44,7 @@ func placeRowOf(mark anchoredMark, block *string) pmdoc.PlaceRow {
 	return row
 }
 
-func (s *Service) marksToPlace(ctx context.Context, tx batchSender, artifactID string, tree *pmdoc.Node) ([]anchoredMark, error) {
+func marksOnSeveralTexts(tree *pmdoc.Node) (several []string, marked bool) {
 	texts := map[string]int{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		for _, mark := range node.Marks {
@@ -54,14 +54,18 @@ func (s *Service) marksToPlace(ctx context.Context, tx batchSender, artifactID s
 		}
 		return true
 	})
-	if len(texts) == 0 {
-		return nil, nil
-	}
-	var several []string
 	for id, count := range texts {
 		if count > 1 && storableID(id) {
 			several = append(several, id)
 		}
+	}
+	return several, len(texts) > 0
+}
+
+func (s *Service) marksToPlace(ctx context.Context, tx batchSender, artifactID string, tree *pmdoc.Node) ([]anchoredMark, error) {
+	several, marked := marksOnSeveralTexts(tree)
+	if !marked {
+		return nil, nil
 	}
 	open, closed, err := s.anchoredMarks(ctx, tx, artifactID, several, several)
 	if err != nil {

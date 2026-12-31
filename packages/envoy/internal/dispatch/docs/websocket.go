@@ -586,9 +586,10 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	if refusal := s.refuseRefusedSuffixes(info); refusal != nil {
 		return refusal
 	}
+	instance := s.instanceOf(info.Doc)
+	s.placeBeforeFirstEdit(info, instance)
 	s.pageApplies.Store(info.Origin, struct{}{})
 	defer s.pageApplies.Delete(info.Origin)
-	instance := s.instanceOf(info.Doc)
 	admission := socketAdmissionOf(info.Context)
 	instance.notePeer(info.Origin, admission)
 	instance.beginFrame(info.Origin, admission, info.Update)
@@ -834,6 +835,10 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 		s.unlockState(room, state)
 		return
 	}
+	s.settleAdmittedLocked(withSettlementLoad(context.Background()), room, state)
+}
+
+func (s *Service) settleAdmittedLocked(ctx context.Context, room string, state *roomState) {
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
@@ -843,5 +848,5 @@ func (s *Service) settleLastPeer(_ context.Context, room string) {
 		state.settling--
 		s.unlockState(room, state)
 	}()
-	s.followUpSettlement(room, s.settleRoomWithin(withSettlementLoad(context.Background()), room, generation, false))
+	s.followUpSettlement(room, s.settleRoomWithin(ctx, room, generation, false))
 }

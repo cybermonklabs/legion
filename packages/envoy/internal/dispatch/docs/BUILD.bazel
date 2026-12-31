@@ -143,6 +143,7 @@ go_library(
         "socket_caller.go",
         "socket_end.go",
         "stored_head.go",
+        "stored_places.go",
         "storedorder.go",
         "task_progress.go",
         "testhooks.go",

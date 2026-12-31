@@ -234,6 +234,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	if op.write.readTree == nil {
 		op.write.readTree = made.readTree
 	}
+	op.settled = made.places
 	contentChanged, added := made.contentChanged, made.added
 	if err := s.recordLiveOperation(ctx, &op, actor, made.rendered, contentChanged, made.rendering); err != nil {
 		return err
@@ -307,9 +308,17 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 		return writtenOperation{}, start.err
 	}
 	var readTree *pmdoc.Node
+	var places *settledPlaces
 	if start.err == nil && len(write.updates) == 0 {
 		readTree = start.before.Node()
+		if opts.rendered == nil {
+			var err error
+			if places, err = s.placeOnFork(ctx, op, start); err != nil {
+				return writtenOperation{}, err
+			}
+		}
 	}
+	placed := len(op.updates)
 	rendered := func() error { return start.render(s) }
 	margin, mutateErr := op.change(func() error {
 		return mutate(fork, start.before, func(inner func(*crdt.Transaction)) { fork.Transact(inner) })
@@ -320,7 +329,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 			return start.markdown, err
 		}, func() (*crdt.Doc, error) { return fork, nil }, mutateErr), rendered)
 	}
-	if len(op.updates) == 0 {
+	if len(op.updates) == placed {
 		return writtenOperation{unchanged: true}, nil
 	}
 	if s.afterLiveChange != nil {
@@ -395,7 +404,7 @@ func (s *Service) runLiveOperation(ctx context.Context, op *liveOperation, actor
 	if opts.stamp != nil {
 		*opts.stamp = renderStampOf(s.logger, write.artifactID, written.tree)
 	}
-	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree}
+	made := writtenOperation{rendered: renderedTree{tree: written.tree, markdown: written.markdown, offsets: written.offsets, droppedLinks: written.droppedLinks}, contentChanged: contentChanged, added: added, excused: excused, readTree: readTree, places: places}
 	if op.read.warm() {
 		made.rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(schema, written.markdown, written.offsets, written.layout), forkVector: fork.StateVector()}
 	}
@@ -410,6 +419,7 @@ type writtenOperation struct {
 	excused        []pmdoc.StoredMisread
 	rendering      publishedRendering
 	readTree       *pmdoc.Node
+	places         *settledPlaces
 }
 
 func (s *Service) refuseWrittenTree(ctx context.Context, tx pgx.Tx, artifactID string, g growth, written renderedTree, judge *batchWrite) ([]pmdoc.StoredMisread, error) {

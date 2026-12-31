@@ -313,6 +313,15 @@ func TestEachKindOfWriteStepChangesNothingSharedBeforeItsCheck(t *testing.T) {
 			_, err := joinedApplyOps(service, id, []model.EditOp{{Op: "delete", Find: "Last paragraph"}}, reuseAgent, nil)
 			return err
 		}},
+		{"live edit that takes a comment's mark off a copy", func(t *testing.T, service *Service, id string) error {
+			markOccurrence(t, service, id, uploadCommentID(0), "Last", nil)
+			editAsPeer(t, service, id, func(tree *pmdoc.Node) *pmdoc.Node {
+				copyWords(3, "Last", 1, "Outside paragraph.")(t, tree)
+				return tree
+			})
+			_, err := joinedApplyOps(service, id, []model.EditOp{edit}, reuseAgent, nil)
+			return err
+		}},
 		{"upload that loses a comment's words", func(t *testing.T, service *Service, id string) error {
 			markOccurrence(t, service, id, uploadCommentID(0), "Last paragraph.", nil)
 			return joinedCommit(t, service, func(ctx context.Context, _ pgx.Tx) error {

@@ -4,9 +4,12 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -152,4 +155,81 @@ func TestADocumentStoredWithTwoPlacesIsSettledBeforeItsFirstEdit(t *testing.T) {
 			stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | Other. | Tail.", quote: "blue"})
 		})
 	}
+}
+
+func TestTheFirstEditsOfTwoPagesSettleAStoredDocumentOnce(t *testing.T) {
+	t.Parallel()
+	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	var settlements atomic.Int32
+	stored.service.afterSettleRead = func(string) { settlements.Add(1) }
+	alice := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	bob := connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
+	editOnPage(t, alice, changeWords(3, "Other.", "Other, by Alice."))
+	editOnPage(t, bob, changeWords(4, "Tail.", "Tail, by Bob."))
+	for name, page := range map[string]*docstest.Peer{"alice": alice, "bob": bob} {
+		if err := page.AwaitText(t, peerMarkdown, "A blue sky.\n\nIntro.\n\nA blue sky.\n\nOther, by Alice.\n\nTail, by Bob.\n"); err != nil {
+			t.Fatalf("the page of %s: %v", name, err)
+		}
+	}
+	stored.requireDrawn(t, "after both first edits", "A blue sky. | Intro. | A [blue] sky. | Other, by Alice. | Tail, by Bob.")
+	if ran := settlements.Load(); ran != 1 {
+		t.Errorf("the two first edits ran %d settlements, want one", ran)
+	}
+}
+
+func TestTheFirstEditOfADocumentWithOnePlaceRunsNoSettlement(t *testing.T) {
+	t.Parallel()
+	first := newOnePlaceService(t)
+	d := newOnePlaceDocument(t, first, onePlaceText, "blue sky", onePlaceComments...)
+	d.peerEdits(t, func(t *testing.T, tree *pmdoc.Node) {
+		for _, run := range takeRuns(t, onePlaceTextblocks(tree)[1], "blue") {
+			run.Marks = append(run.Marks, pmdoc.Mark{Type: "strong"})
+		}
+	})
+	d.settle(t)
+	stored, url := serveStored(t, d)
+	var settlements atomic.Int32
+	stored.service.afterSettleRead = func(string) { settlements.Add(1) }
+	page := connectWithScope(t, url, d.artifactID, "alice", "read-write", "Intro.\n\nA **blue** sky.\n\nOther.\n\nTail.\n")
+	editOnPage(t, page, changeWords(3, "Tail.", "Tail, typed."))
+	waitFor(t, time.Minute, "the typed words to reach the room", func() bool {
+		return strings.Contains(drawPlaces(liveTree(t, stored.service, d.artifactID), "", ""), "Tail, typed.")
+	})
+	if ran := settlements.Load(); ran != 0 {
+		t.Errorf("the first edit ran %d settlements, want none", ran)
+	}
+}
+
+func TestAPageTypesInAStoredDocumentWhileAnAgentsWriteIsOpen(t *testing.T) {
+	t.Parallel()
+	stored, url := serveStored(t, storeTwoPlaces(t, newOnePlaceService(t)))
+	page := connectWithScope(t, url, stored.artifactID, "alice", "read-write", twoPlacesText)
+	if err := joinedCommit(t, stored.service, func(ctx context.Context, _ pgx.Tx) error {
+		if _, err := stored.service.ApplyOps(ctx, stored.artifactID, []model.EditOp{{Op: "replace", Find: "Other.", With: "Other, by an agent."}}, reuseAgent, nil); err != nil {
+			return err
+		}
+		editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
+		waitFor(t, time.Minute, "the typed words to reach the room", func() bool {
+			return strings.Contains(drawPlaces(liveTree(t, stored.service, stored.artifactID), "", ""), "Tail, typed.")
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("the agent's write: %v", err)
+	}
+	stored.settle(t)
+	stored.require(t, onePlaceWant{drawn: "A blue sky. | Intro. | A [blue] sky. | Other, by an agent. | Tail, typed.", quote: "blue"})
+}
+
+func TestAPagesFirstEditDoesNotWaitForTheCloseOfItsOwnRoom(t *testing.T) {
+	t.Parallel()
+	d := storeTwoPlaces(t, newOnePlaceService(t))
+	stored, url := serveStored(t, d)
+	stored.service.settle = 10 * time.Millisecond
+	page := connectWithScope(t, url, d.artifactID, "alice", "read-write", twoPlacesText)
+	room := stored.service.srv.GetDoc(d.artifactID)
+	replaceStoredHistory(t, d.service.store, d.artifactID, "Rebuilt.\n")
+	editOnPage(t, page, changeWords(4, "Tail.", "Tail, typed."))
+	waitFor(t, time.Minute, "the room on the replaced history to close", func() bool {
+		return stored.service.srv.GetDoc(d.artifactID) != room
+	})
 }
