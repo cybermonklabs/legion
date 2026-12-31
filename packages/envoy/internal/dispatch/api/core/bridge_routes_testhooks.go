@@ -170,8 +170,6 @@ var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs
 
-const ModuleAPIForTest = ModuleAPI
-
 const NearCopyChecksPageMaxForTest = NearCopyChecksPageMax
 
 func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts {
@@ -188,10 +186,6 @@ func NewEventListOptionsForTest(f EventListOptionsFieldsForTest) *EventListOptio
 
 func NewPageForTest[T any](items []T, total int, query PageQuery) Page[T] {
 	return NewPage[T](items, total, query)
-}
-
-func NewRouteRefForTest(f RouteRefFieldsForTest) *RouteRef {
-	return &RouteRef{Module: f.Module, Row: f.Row}
 }
 
 const NotCIResultRoleForTest = notCIResultRole
@@ -226,11 +220,6 @@ const ReviewerHasTesterForTest = reviewerHasTester
 
 type RouteIndexV2EntryForTest = RouteIndexV2Entry
 
-type RouteRefFieldsForTest struct {
-	Module string
-	Row    bool
-}
-
 func RouteRefIndexForTest(v *RouteRef) int { return v.Index }
 
 func RouteRefModuleForTest(v *RouteRef) string { return v.Module }
@@ -248,8 +237,6 @@ type RunReportRecoveryForTest = RunReportRecovery
 type CommentRecoveryForTest = commentRecovery
 
 type UploadRecoveryForTest = uploadRecovery
-
-type SeenDocumentKeyForTest = seenDocumentKey
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow
 

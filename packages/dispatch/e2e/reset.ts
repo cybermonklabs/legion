@@ -133,6 +133,7 @@ const tables = [
   "embeddings",
   "embedding_issue_sources",
   "embedding_window_states",
+  "embedding_window_membership_owed",
   "embeddings_write_counts",
   "meaning_vectors_owner_repairs",
   "meaning_vectors_repeat_queue",
@@ -242,6 +243,7 @@ const tablesIfPresent = [
   "user_agent_unread",
   "question_document_removals",
   "session_tuple_marks",
+  "graph_copies_run",
   "github_repository_observations",
   "pull_request_item_claim_marks",
   "pull_request_item_heads",
@@ -420,6 +422,16 @@ const kept: Readonly<Record<string, Kept>> = {
     reason:
       "one row for each slot that a writer of an issue or a window owner has taken, which it writes to hold the slot until it commits (search_upkeep_touch_slots): the rows name nothing a scenario wrote, and the reset's own deletes take slots again, so emptying them would only add a delete pass",
   },
+  search_upkeep_switched: {
+    class: "restored",
+    reason:
+      "the permanent record that search upkeep was activated here, which a trigger writes with search_upkeep_state's activation (search_upkeep_has_switched): it says that an embedding or a coverage count of the older shape can lack later writes, which stays true after a reset, and a trigger writes it once",
+  },
+  embedding_window_membership_repair: {
+    class: "server",
+    reason:
+      "the one progress row of the repair of inherited windows, which its migration inserts: the reset deletes each owner and its debt together, so a finished repair stays finished, and emptied, the repair would find no row to read",
+  },
   server_process_mergeable_barriers: {
     class: "server",
     reason:
@@ -529,6 +541,11 @@ const kept: Readonly<Record<string, Kept>> = {
       "the epoch of the server start meaning_vectors_residency's rows were read in (migration 20261221080933), kept with them for the same reason",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
+  task_run_starts_fill_unreadable: {
+    class: "server",
+    reason:
+      "the versions the task run starts fill could not read, which only that fill and the load-card-corpus command write and the owed read leaves out; a reset empties the versions they name, so they name nothing a scenario writes",
+  },
   text_tree_rebuild: {
     class: "server",
     reason: "records the hourly display-tree fill of each version",
