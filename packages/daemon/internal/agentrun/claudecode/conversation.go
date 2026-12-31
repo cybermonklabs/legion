@@ -96,9 +96,6 @@ func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, err
 	return places, err
 }
 
-// answers says whether the row is an answer of the model, or a part of one: all parts have the same Message.ID. Claude
-// Code writes rows of an assistant by itself too, when a request failed and when it loads a conversation after a death,
-// with the model "<synthetic>".
 func (r row) answers() bool {
 	return r.Type == "assistant" && !r.Sidechain && !r.Failed && r.Message.Model != "<synthetic>"
 }
@@ -256,7 +253,6 @@ func (r row) content() []any {
 
 var picture any = map[string]any{"type": "image"}
 
-// lostPicture begins the text that Claude Code 2.1.355 writes in the place of a picture that it cannot use.
 const lostPicture = "[Image could not be processed: "
 
 func text(text string) any { return map[string]any{"type": "text", "text": text} }

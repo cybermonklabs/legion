@@ -75,7 +75,6 @@ func (m entry) went(now time.Time) time.Time {
 	return cmp.Or(m.Went, now)
 }
 
-// into says that Into saved this entry, and that it has no proof. Only a client's message has words.
 func (m entry) into() bool { return m.Inside && m.Proof == "" && m.Words == "" }
 
 func (m entry) unread() bool { return m.Inside && m.Proof != "" }

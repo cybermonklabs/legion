@@ -20,20 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 )
 
-// jobs is a program that says that a background job ended where the scripted agent sends an update
-// with _meta.job, as package codex says it for Codex.
 type jobs struct {
 	agentrun.Program
 	*script
 	running *[]agentrun.Job
 }
 
-// script is what a test decides about a program with jobs, over all its runs. Untold is what the program
-// says of a job with the key untold when the runner asks, and asked counts how often it does. While unread
-// is set, nobody can read the conversation, and while unseen is set, no request to the model followed its last
-// message. A silent program says nothing beside the answer to a prompt, as Codex does. When a prompt fails, the
-// jobs in took run instead of those that an update showed, as when Codex dies in the turn. With slow, a look for
-// the result that asks for no request after it lasts until slow is closed. Each look for an answer ends with looked.
 type script struct {
 	slow   chan struct{}
 	took   []agentrun.Job
@@ -161,7 +153,6 @@ func (r *rig) sendJob(job map[string]any) {
 	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"job": job}})
 }
 
-// jobsRun says which jobs of the agent run now.
 func (r *rig) jobsRun(names ...string) {
 	r.agent.Send(map[string]any{"sessionUpdate": "session_info_update", "_meta": map[string]any{"runs": append([]string{}, names...)}})
 }
@@ -184,7 +175,6 @@ func scripted(t *testing.T) (*rig, *script) {
 	return r, s
 }
 
-// wantHeld checks the jobs that a launcher after this one would find in the journal.
 func wantHeld(t *testing.T, r *rig, want ...string) {
 	t.Helper()
 	kept, err := r.readJournal()
@@ -218,7 +208,6 @@ func (r *rig) stopEnds(name string) {
 	r.sendJob(map[string]any{"id": "job:" + name, "name": "subagent " + name, "quiet": true})
 }
 
-// stopped runs the turn of a message, which a person stops. Before its end the stop ends the subagent One.
 func (r *rig) stoppedTurn() {
 	r.t.Helper()
 	play := r.agent.Play
@@ -261,7 +250,7 @@ func TestAQuietJobStartsNoTurnAndGoesBeforeTheNextPrompt(t *testing.T) {
 		wantHeld(t, r, "job:One", "job:Two")
 		for i, text := range []string{"/status", "Refused.", "Fail.", "Go on."} {
 			r.turn("m-"+strconv.Itoa(i), text)
-			if synctest.Wait(); text != "Fail." { // The next message comes before the runner looks for the lines.
+			if synctest.Wait(); text != "Fail." {
 				pass(time.Minute)
 			}
 		}
@@ -546,7 +535,7 @@ func TestAResultWhoseTurnBeganWhenTheLauncherDiedIsToldAsLost(t *testing.T) {
 			}
 			return turn.Reply("Done.")
 		}
-		r.turn("m-0", "Begin.").next() // The program has no conversation on the disk before that.
+		r.turn("m-0", "Begin.").next()
 		pass(time.Second)
 		r.jobEnds("job:call_1", result)
 		pass(time.Second)
@@ -582,7 +571,7 @@ func TestAResultGoesInAgainWhenItsOwnTurnDidNotShowIt(t *testing.T) {
 						hold = false
 						return turn.Hold()
 					}
-					time.Sleep(time.Second) // A conversation tells two turns apart by their milliseconds.
+					time.Sleep(time.Second)
 					return turn.Reply("Done.")
 				}
 				r.turn("m-0", "Begin.").next()

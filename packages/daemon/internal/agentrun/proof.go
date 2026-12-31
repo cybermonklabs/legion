@@ -182,8 +182,6 @@ func (r *runner) prove(s *sent, place Place, sure bool) bool {
 	return true
 }
 
-// completeProofs gives the journal each proof of which the last launcher saved only the first half: it died between
-// the line in the file of writers and the journal.
 func (r *runner) completeProofs() error {
 	for id := range r.saved {
 		message := r.journal.Message(id)
@@ -197,11 +195,6 @@ func (r *runner) completeProofs() error {
 	return nil
 }
 
-// readUnread is the one place that decides on the unread messages: those that went into a turn that ran, and that are in
-// the conversation. Such a message stays unread until the model answers a request that had it. No start or end of a turn
-// changes that, no failure, no compaction and no new launcher. When a few looks after the last turn found no answer and
-// nothing else starts a turn, one turn points to all of them. It is the only one: when it fails for good, the next turn
-// has them.
 func (r *runner) readUnread(ctx context.Context) {
 	past, count := 0, 0
 	for wait, late := firstLook, 0; ; {
@@ -228,8 +221,6 @@ func (r *runner) readUnread(ctx context.Context) {
 	}
 }
 
-// unanswered looks for an answer to each unread message, and gives how many still have none. read says whether each look
-// could read the conversation.
 func (r *runner) unanswered() (unread int, read bool) {
 	messages, _ := r.journal.Unread()
 	read = true
@@ -272,9 +263,6 @@ func (r *runner) isAnswered(id string) (bool, error) {
 	return false, nil
 }
 
-// pointToUnread starts the turn that points to the unread messages, when one is due, no turn runs or waits, and no new
-// try is to come. It starts none when a turn ended since the look. It says no when the turn did not start for an error, or
-// while the runner looks for the end of a job that went into a turn, which the same turn is for when the conversation has it.
 func (r *runner) pointToUnread(past int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

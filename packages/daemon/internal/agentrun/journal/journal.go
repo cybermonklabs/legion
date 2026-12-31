@@ -70,8 +70,6 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
-// forAPerson says what a person has to do when a start is refused because of what lies at a path of
-// the journal or of the saved requests.
 const forAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
 
 // Refusal adds forAPerson to err when what lies at the path is the cause: a wrong kind of file, or
@@ -175,8 +173,6 @@ type Ending struct {
 	LastTry bool                   `json:"last_try,omitempty"`
 }
 
-// halts says whether no turn starts by itself after this end: a person stopped the turn, the conversation is too
-// long for the model, or the model refused to answer.
 func (e Ending) halts() bool {
 	return e.Reason == launcherwire.EndReasonStopped || e.Error.Code == CodeContextOverflow || e.Error.Code == CodeModelRefused
 }

@@ -100,7 +100,6 @@ func TestAnUnreadMessageGetsOneTurnUnlessTheNextTurnAnswered(t *testing.T) {
 	}
 }
 
-// wantMarks checks the messages that a launcher after this one would find unread in the journal.
 func wantMarks(t *testing.T, r *rig, want ...string) {
 	t.Helper()
 	kept, err := r.readJournal()
@@ -140,7 +139,7 @@ func TestOneTurnPointsToMessagesAndAResultTogether(t *testing.T) {
 				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
 				r.jobEnds("job:call_1", result)
 				v.steer("m-82", "Use it now.", legionacp.OutcomeInjected)
-				pass(5 * time.Hour) // no turn failed before, so the pointing turn has all its new tries
+				pass(5 * time.Hour)
 				want := append([]string{"Do it.", pointing}, slices.Repeat([]string{newTry}, tries)...)
 				wantPrompts(t, r, want...)
 				wantMarks(t, r, "job:call_1", "m-81", "m-82")
@@ -746,7 +745,6 @@ func TestAMessageWithAWriterAndWithoutAProofIsUnread(t *testing.T) {
 	}
 }
 
-// takeProofAway gives the journal the form from before the proof of this message. The job is held then.
 func takeProofAway(t *testing.T, r *rig, id string) {
 	t.Helper()
 	path := filepath.Join(r.settings.Journal, "state.json")
@@ -817,9 +815,6 @@ func TestANewerMessageGetsItsOwnPointingTurn(t *testing.T) {
 	})
 }
 
-// model is a program's model in random orders. It keeps what each of its requests held: only an answered request read
-// its messages. The orders come from the test, and the model decides when its turns fail and when a message that came
-// into a running turn goes into the conversation.
 type model struct {
 	r      *rig
 	opened string
@@ -842,8 +837,6 @@ func (m *model) one(of int) int {
 
 func (m *model) some(of ...time.Duration) time.Duration { return of[m.one(len(of))] }
 
-// unread gives the messages of the test that the conversation shows and that no answered request held. A message with a
-// turn of its own is none of them.
 func (m *model) unread() (texts []string) {
 	shown := m.r.agent.Shown(m.opened)
 	m.mu.Lock()

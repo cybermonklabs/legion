@@ -390,8 +390,6 @@ func (l *live) replay(row row) {
 	}
 }
 
-// steer puts the message into the turn of a prompt that runs, writes it into the conversation and
-// answers injected. Without such a turn it answers promptRequired, as the client asks.
 func (l *live) steer(id json.RawMessage, prompt []acp.ContentBlock) {
 	l.mu.Lock()
 	t := l.turn

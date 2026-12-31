@@ -16,45 +16,18 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 )
 
-// item is what goes into the conversation like a message, without a request on the agent's socket: the end
-// of a background job (Signal.Ended). The turn of a prompt that runs takes it with a steer. Else it starts
-// a turn of its own, unless the journal counts failed turns in a row: then the launcher's new try, or the
-// next turn that another starts, takes it. A quiet item goes before the next prompt.
-//
-// The journal holds the jobs of an item until the conversation on the disk shows it, because the program's
-// own answer says only that it will take it. Until then the item stays here, and goes in again when the
-// conversation surely does not show it. A turn that the model answered is proof enough: it had the prompt,
-// also when the conversation shows it in another way. Where only the program has the result (Job.Untold),
-// the item then stays until the model has that too, but starts no other turn.
-//
-// A program can write an item that a turn takes at the very end of it, and ask the model nothing more. So the journal
-// has it as one that went into the turn before the program gets it. The item goes when the conversation has it, and from
-// then on the journal has it as unread (readUnread).
-//
-// A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
-// dies also the results that it held. One item then names all these jobs. Those that a person's stop ended
-// keep their own. When one of them went into a turn, and the launcher died before it found the line, the conversation can
-// have it as unread. Then the turn of the item is the one that points to each unread message.
 type item struct {
 	id     string
 	jobs   []journal.Held
 	blocks []acp.ContentBlock
 	untold func() []acp.ContentBlock
 	quiet  bool
-	// unread is set when the conversation can have the end of one of these jobs, and the model did not read it.
 	unread bool
-	// told is set when the model has the text of the item.
-	told bool
-	// asked is the last turn after which the runner asked untold again.
-	asked string
-	// sought is set while a goroutine looks for the item in the conversation.
+	told   bool
+	asked  string
 	sought bool
-	// soon is set while that look ends with the turn that took the item. The look for an item's own prompt can last as long
-	// as the launcher.
-	soon bool
-	// absent is the last window of the item's own turn that surely does not show it.
+	soon   bool
 	absent journal.Window
-	// passed is a turn that did not take the item.
 	passed *turn
 }
 
@@ -63,7 +36,6 @@ func quietItem(job journal.Held) *item {
 	return &item{id: job.ID, jobs: []journal.Held{job}, blocks: []acp.ContentBlock{acp.TextBlock(text)}, quiet: true}
 }
 
-// heldItems gives the items for what the journal holds from an earlier launcher.
 func (r *runner) heldItems() []*item {
 	var items []*item
 	var lost []journal.Held
@@ -88,7 +60,6 @@ func (r *runner) heldItems() []*item {
 	return items
 }
 
-// cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
 func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 	jobs = slices.Clone(jobs)
 	for i := range jobs {
@@ -98,8 +69,6 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 	return jobs
 }
 
-// lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
-// started it. An agent whose launcher started again has no launch until it asks for its task again.
 func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	if len(jobs) == 0 {
 		return nil
@@ -132,7 +101,6 @@ func (r *runner) hold(jobs ...journal.Held) {
 	}
 }
 
-// add keeps the end of a job until it is in the conversation. The runner holds r.mu.
 func (r *runner) add(job Job) {
 	if r.inserted[job.ID] || r.journal.Message(job.ID).State != journal.MessageUnknown || job.Quiet && !r.personStopped() ||
 		slices.ContainsFunc(r.items, func(it *item) bool { return it.names(job.ID) }) {
@@ -157,7 +125,6 @@ func (it *item) names(id string) bool {
 	return slices.ContainsFunc(it.jobs, func(job journal.Held) bool { return job.ID == id })
 }
 
-// runsOn keeps the jobs that run on after their turn in the journal, and never one that ends in its turn.
 func (r *runner) runsOn() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -188,7 +155,6 @@ func (r *runner) saveRunning() {
 	}
 }
 
-// lose puts one item in the place of all that the program took with it when it died.
 func (r *runner) lose(items []*item) {
 	gone := slices.DeleteFunc(items, func(it *item) bool { return it.untold == nil || len(it.untold()) == 0 })
 	r.mu.Lock()
@@ -202,7 +168,6 @@ func (r *runner) lose(items []*item) {
 	r.items = append(r.items, lostItem(lost, false)...)
 }
 
-// personStopped says whether a person stopped the turn that runs, or else the last one.
 func (r *runner) personStopped() bool {
 	if r.turn != nil {
 		return r.turn.stopped
@@ -211,8 +176,6 @@ func (r *runner) personStopped() bool {
 	return last.Reason == launcherwire.EndReasonStopped
 }
 
-// before gives the text of the quiet items that goes before the prompt of this turn. A program reads a
-// command, such as /compact, only at the start of a prompt, so none goes before one. The runner holds r.mu.
 func (r *runner) before(t *turn) []acp.ContentBlock {
 	if len(t.blocks) > 0 && t.blocks[0].Text != nil && strings.HasPrefix(strings.TrimSpace(t.blocks[0].Text.Text), "/") {
 		return nil
@@ -234,7 +197,6 @@ func (r *runner) before(t *turn) []acp.ContentBlock {
 	return note
 }
 
-// insert puts each item into the conversation, until ctx ends.
 func (r *runner) insert(ctx context.Context) {
 	for {
 		r.mu.Lock()
@@ -253,8 +215,6 @@ func (r *runner) insert(ctx context.Context) {
 	}
 }
 
-// nextItem moves each item as far as it goes under r.mu, and gives the first step that must be done
-// without r.mu, or nil when no item can move now.
 func (r *runner) nextItem() func() {
 	if r.session == nil || r.closing {
 		return nil
@@ -288,8 +248,6 @@ func (r *runner) nextItem() func() {
 	return nil
 }
 
-// startsFor says whether the runner may start a turn for this item now. After a failure for good only an unread item gets
-// one, and gets it once. A stop that holds back the turn for unread messages holds back this item too.
 func (r *runner) startsFor(it *item) bool {
 	if r.session == nil || r.closing || !r.free() || r.owes() || it.unread && r.journal.Halted() {
 		return false
@@ -298,7 +256,6 @@ func (r *runner) startsFor(it *item) bool {
 	return retry.Failures == 0 || it.unread && !r.triesAgain() && r.journal.Message(it.id).Window == journal.Window{}
 }
 
-// startFor starts the turn of an item, or forgets the item when the model has its result.
 func (r *runner) startFor(it *item) {
 	blocks := it.blocks
 	if it.untold != nil {
@@ -325,7 +282,6 @@ func (r *runner) startFor(it *item) {
 	}
 }
 
-// steer puts the item into the turn of a prompt that runs. When the journal cannot say so first, it does not go.
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	switch err := r.failure(r.journal.Into(t.id, it.id)); {
 	case errors.Is(err, journal.ErrNotOpen):
@@ -351,9 +307,6 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	r.given(it, t, Sought{Blocks: it.blocks, Since: since}, inside)
 }
 
-// given tells the clients of an item that the program got in this turn, and looks for it. When it went
-// inside the turn, the end of the turn without it says that it is not in the conversation. When the conversation
-// has it, it is unread like a message of a client (readUnread), and the launcher lets go of the job.
 func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	turn := t.id
@@ -385,12 +338,8 @@ func (r *runner) notIn(it *item) bool {
 	return err == nil
 }
 
-// answered says whether the model answered the prompt of this turn, which is over. The model had the
-// prompt then, also when the conversation shows it in another way than the runner gave it. Without this
-// rule such an item would start one turn after the other.
 func (t *turn) answered() bool { return t.ending.Reason == launcherwire.EndReasonCompleted }
 
-// settled says whether the item's own turn gave it to the model, or surely did not.
 func (r *runner) settled(it *item) bool {
 	message := r.journal.Message(it.id)
 	if message.State == journal.MessageStarted {
@@ -409,8 +358,6 @@ func (r *runner) settled(it *item) bool {
 	return true
 }
 
-// seek calls look again and again until it says that the place of the item is known. No other step gives
-// the item to the program meanwhile. The runner holds r.mu.
 func (r *runner) seek(it *item, look func() bool) {
 	it.sought = true
 	r.watchers.Go(func() {
@@ -426,7 +373,6 @@ func (r *runner) seek(it *item, look func() bool) {
 	})
 }
 
-// told notes that the model has the text of an item, which can say only that a result is still to come.
 func (r *runner) told(it *item) {
 	it.told = true
 	if it.untold == nil {
@@ -434,7 +380,6 @@ func (r *runner) told(it *item) {
 	}
 }
 
-// went lets go of an item that the model has, with the result.
 func (r *runner) went(it *item) {
 	r.forget(it)
 	var ids []string

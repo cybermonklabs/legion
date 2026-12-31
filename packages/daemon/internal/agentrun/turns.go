@@ -88,9 +88,6 @@ func (r *runner) prompt(t *turn) {
 	r.answered(t, response, err)
 }
 
-// nextTry gives the time of the new try after a failed turn, and says whether this failure used up the
-// new tries after a model error. A failure that the program calls not retryable gets no new try, and
-// is no last try either while the limit is not reached.
 func (r *runner) nextTry(failure journal.TurnError) (next time.Time, last bool) {
 	retry, _ := r.journal.Retry()
 	failures := retry.Failures + 1
@@ -456,8 +453,6 @@ func (h handler) Update(update acpclient.Update) {
 	h.runsOn()
 }
 
-// own says whether an update is about the agent itself, and not about a subagent. The runner does not know
-// the ID of the conversation while the program opens it.
 func (r *runner) own(update acpclient.Update) bool {
 	return (r.conversation == "" || string(update.SessionID) == r.conversation) && !r.program.Nested(update)
 }
