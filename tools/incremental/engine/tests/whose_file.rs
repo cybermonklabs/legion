@@ -1859,6 +1859,43 @@ fn a_file_that_a_newer_result_of_another_version_has_no_more_was_left() {
     }
 }
 
+/// `read` looks at a directory that a result of another unit left, in each way. What is decided of it is the same whether or not the project
+/// has a unit that looks for a file that is in it, and whether or not the run comes to that one.
+#[test]
+fn what_is_decided_of_a_unit_does_not_depend_on_who_else_looks_at_what_was_left() {
+    for (looks, does) in [
+        ("reads out/d/none", "kept"),
+        ("reads out/d/deep/none", "kept"),
+        ("lists out/d/none", "kept"),
+        ("reads out/d/x", "ran"),
+        ("reads out/d/deep/y", "ran"),
+        ("reads out/d", "ran"),
+        ("reads out/d/deep", "ran"),
+        ("lists out/d", "ran"),
+        ("lists out/d/deep", "ran"),
+        ("lists out", "ran"),
+    ] {
+        for (others, wanted) in [(0, [].as_slice()), (0, &["read"]), (1, &[]), (1, &["read"])] {
+            let scratch = Scratch::new();
+            scratch.write("out/own", "somebody's");
+            let says = Says::new(&scratch);
+            let read = format!("read 1 {looks}");
+            let drive = |one: &str, wanted: &[&str]| {
+                let units = [("one", one), ("read", &*read), ("other", "other 1 reads out/d/x")];
+                word(&says.drive(&units[..2 + others], wanted)["read"])
+            };
+            assert_eq!(drive("out/d/: x deep/y", &[]), "ran");
+            drive("far/1", &[]);
+            for _ in 0..2 {
+                assert_eq!(drive("far/1", wanted), does, "{looks}, {others} others, {wanted:?}");
+            }
+            fs::remove_dir_all(scratch.path("out/d")).unwrap();
+            drive("far/1", wanted);
+            assert_eq!(drive("far/1", wanted), "kept", "{looks}, {others} others, {wanted:?}");
+        }
+    }
+}
+
 /// The project had the unit `p/bbb` once and has `p/aaa` now, and the plug-in says so. What the first one left stays, each run names it,
 /// and nobody is kept who looks there, until somebody deletes it. Where the plug-in gives no list, all is as if nobody knew.
 #[test]
