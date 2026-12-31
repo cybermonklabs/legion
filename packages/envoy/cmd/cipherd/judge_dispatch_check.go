@@ -211,7 +211,7 @@ func (t judgeCheckReporter) RoundTrip(r *http.Request) (*http.Response, error) {
 	if response != nil {
 		status = response.StatusCode
 	}
-	t.report(t.reads[r.URL.RequestURI()], status)
+	t.report(t.reads[r.URL.String()], status)
 	return response, err
 }
 
@@ -225,8 +225,9 @@ func judgeCheckReads(ctx context.Context, dispatch *judge.Dispatch, issue, ask s
 	if base == nil {
 		base = http.DefaultTransport
 	}
+	origin := strings.TrimSuffix(dispatch.BaseURL, "/")
 	client.Transport = judgeCheckReporter{base: base, report: report, reads: map[string]string{
-		judge.IssuePath(issue): "issue", judge.SpecPath(issue): "spec", judge.AskPath(ask): "ask",
+		origin + judge.IssuePath(issue): "issue", origin + judge.SpecPath(issue): "spec", origin + judge.AskPath(ask): "ask",
 	}}
 	reader.HTTP = &client
 	i, issueErr := reader.Issue(ctx, issue)

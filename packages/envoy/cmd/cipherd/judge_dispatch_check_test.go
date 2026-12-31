@@ -54,12 +54,17 @@ func TestJudgeDispatchCheckRequiresTheExpectedIssueSpecAndAnsweredAsk(t *testing
 					_, _ = w.Write([]byte(body))
 				})
 			}
-			server := httptest.NewServer(mux)
+			server := httptest.NewServer(http.StripPrefix("/behind", mux))
 			defer server.Close()
 			var out bytes.Buffer
-			client := &judge.Dispatch{BaseURL: server.URL, HTTP: server.Client()}
+			client := &judge.Dispatch{BaseURL: server.URL + "/behind", HTTP: server.Client()}
 			if err := checkJudgeDispatch(t.Context(), client, issue, ask, &out); (err == nil) != tc.wantSuccess {
 				t.Fatalf("check returned %v with output %q; success wanted: %v", err, &out, tc.wantSuccess)
+			}
+			if want := "judge-dispatch-check: credential=judge resource=issue status=200\n" +
+				"judge-dispatch-check: credential=judge resource=spec status=200\n" +
+				"judge-dispatch-check: credential=judge resource=ask status=200\n"; tc.wantSuccess && out.String() != want {
+				t.Fatalf("the check of a Dispatch behind a path reports %q, want %q", &out, want)
 			}
 			if bytes.Contains(out.Bytes(), []byte("A spec")) || bytes.Contains(out.Bytes(), []byte("A question?")) {
 				t.Fatal("diagnostic output contains content")
