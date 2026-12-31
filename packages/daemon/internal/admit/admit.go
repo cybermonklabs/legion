@@ -1149,6 +1149,11 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
+	if read := summary.RootListingStop; read != nil && stored != nil && stored.StoppedBy != "" && stored.Behind(summary.Seq) &&
+		(read.By != stored.StoppedBy || read.Seq != stored.StopSeq) {
+		a.engine.RereadOnCommit(ctx, stored.Key)
+		return summaryAwaitingReopen, nil
+	}
 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil

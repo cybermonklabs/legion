@@ -137,10 +137,9 @@ func (w *workflowRuntime) todoMoveProof(recorded record.Issue, events []json.Raw
 			"issue", recorded.Key, "todo", move, "listed", upTo, "recorded", recorded.LastDispatchSeq)
 		return todoProof{refused: true}, nil
 	}
-	// A live child can have local work in progress while Dispatch still says todo. The listing
-	// omits the writer, which the issue worker needs to distinguish a restart from a status echo.
+	// A listing omits the writer. The worker needs it when applying todo to a running child.
 	replayMove := recorded.Parent != nil && !claim.IsTreeRoot(recorded.Key, recorded.Tree) &&
-		recorded.Status == "in_progress" && recorded.DispatchStatus == "todo"
+		record.InWorkflow(recorded) && recorded.Status != "todo"
 	replay, err := stopsAfterTodo(recorded, events, move, upTo, replayMove)
 	return todoProof{move: move, replay: replay}, err
 }
@@ -382,6 +381,19 @@ func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded rec
 		}
 		if notice {
 			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
+			continue
+		}
+		if entry.issue == nil || entry.issue.Type != "issue.updated" || entry.issue.HandedOver || record.OutOfWorkflow(entry.issue.Status) {
+			continue
+		}
+		hint := intake.IssueHint{Issue: recorded.Key, Kind: entry.issue.Type, Event: entry.id, Revision: entry.seq, Lifecycle: true}
+		read := func(context.Context, string, int64) (json.RawMessage, bool, error) { return log[i], true, nil }
+		change, _, err := intake.ReadTaskIssueLifecycle(ctx, read, hint)
+		if err != nil {
+			return nil, err
+		}
+		if change.RemovedLabel {
+			events = append(events, hint)
 		}
 	}
 	return w.untakenEvents(ctx, events)

@@ -215,14 +215,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
-	if snapshot.Project == q.work.dispatchProject && snapshot.Open && hint.Kind == "issue.eligibility_changed" && q.work.admission != nil {
-		err := store.TransactAdmission(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return q.work.admission.KeepTaskAdmissionBlockers(ctx, tx, snapshot)
-		})
-		if err != nil {
-			return fmt.Errorf("keep the eligibility answer of %s at revision %d: %w", snapshot.Issue, snapshot.Revision, err)
-		}
-	}
+	admissionAnswer := snapshot
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
@@ -327,7 +320,16 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		}
 	}
 	if snapshot.Project == q.work.dispatchProject {
-		if snapshot.Open && hint.Kind == "issue.eligibility_changed" {
+		eligibility := snapshot.Open && hint.Kind == "issue.eligibility_changed"
+		if q.work.admission != nil && (eligibility || resumed && snapshot.Status == "todo") {
+			err := store.TransactAdmission(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+				return q.work.admission.KeepTaskAdmissionBlockers(ctx, tx, admissionAnswer)
+			})
+			if err != nil {
+				return fmt.Errorf("keep the admission answer of %s at revision %d: %w", snapshot.Issue, snapshot.Revision, err)
+			}
+		}
+		if eligibility {
 			q.work.wakeIssueReconcile(snapshot.Issue)
 		}
 		if err := q.work.resumeProjectTaskReleases(ctx, q.client, snapshot); err != nil {
@@ -1068,10 +1070,12 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		life := *event.Lifecycle
 		switch {
 		case life.Change.Resumed || life.Change.OwnTodo:
-			if !took {
+			resumesRoot := held && local.Parent == nil && claim.IsTreeRoot(local.Key, local.Tree) &&
+				local.TodoClearsHold(life.Issue.Seq) && life.Issue.DispatchUser() != ""
+			if !took && !resumesRoot {
 				continue
 			}
-			q.work.log.Info("issue worker: a move to todo the worker missed resumes at its own event the stop this read took", "issue", snapshot.Issue,
+			q.work.log.Info("issue worker: a move to todo the worker missed resumes a stop at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEvent(ctx, snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err

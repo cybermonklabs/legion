@@ -107,7 +107,8 @@ type DispatchIssue struct {
 
 	FoldedCloseSeq int64
 
-	Listed bool
+	Listed          bool
+	RootListingStop *RootListingStopRead `json:"-"`
 
 	TodoMoveSeq int64
 
@@ -136,6 +137,12 @@ type TaskCloseRetro struct {
 type TaskRootHistoryRead struct {
 	After   int64
 	Through int64
+}
+
+// RootListingStopRead is the stop of a root observed before preparing a native listing.
+type RootListingStopRead struct {
+	By  string
+	Seq int64
 }
 
 // ControllerMove reports a status move of the project's controller: the daemon's write it asked
