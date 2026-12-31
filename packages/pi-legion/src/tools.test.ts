@@ -964,21 +964,23 @@ function treeDispatch(block?: AskBlock) {
       [`/api/v2/artifacts/${ROOT_SPEC}`]: {
         id: ROOT_SPEC,
         blocks: block === undefined ? [] : [{ id: "b-1", type: "ask", from: 0, to: 90 }],
+        ...(block === undefined
+          ? {}
+          : {
+              markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
+              token: "sha256:live",
+              version: 4,
+              ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
+            }),
       },
       [`/api/v2/artifacts/${ROOT_VERIFICATION}`]: { id: ROOT_VERIFICATION, blocks: [] },
       ...(block === undefined
         ? {}
         : {
             "/api/v1/issues/LEGION-208/asks": block.asks,
-            [`/api/v1/artifacts/${ROOT_SPEC}/versions/4`]: {
+            [`/api/v2/artifacts/${ROOT_SPEC}/versions/4`]: {
               number: 4,
               markdown: `## Export\n\n${block.versionOpener}\n${OPEN_QUESTION}\n:::`,
-            },
-            [`/api/v1/artifacts/${ROOT_SPEC}/text`]: {
-              markdown: `## Export\n\n${block.liveOpener ?? ':::ask{#b-1 urgency="med" multiple="false"}'}\n${OPEN_QUESTION}\n:::`,
-              token: "sha256:live",
-              version: 4,
-              ...(block.liveAsks === undefined ? {} : { asks: block.liveAsks }),
             },
             ...block.routes,
           }),
@@ -1060,7 +1062,7 @@ test("register_gate takes the document reference the Dispatch tools take, and re
   expect(paths).toEqual([
     ROOT_READ,
     ROOT_READ,
-    "/api/v1/issues/LEGION-208/artifacts?include_deleted=true",
+    "/api/v2/issues/LEGION-208/artifacts?include_deleted=true&limit=200&offset=0",
   ]);
 });
 
@@ -1181,7 +1183,7 @@ test("register_gate refuses a basis reference whose artifact id is no document o
     ROOT_READ,
     `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
     ANCESTOR_READ,
-    "/api/v1/issues/LEGION-100/artifacts?include_deleted=true",
+    "/api/v2/issues/LEGION-100/artifacts?include_deleted=true&limit=200&offset=0",
   ]);
 
   await expect(register(`dispatch://LEGION-100/artifact/${ANCESTOR_SPEC}`)).resolves.toMatchObject({
@@ -1277,7 +1279,7 @@ test("register_gate refuses a basis while the root's document holds an open ask 
       ROOT_READ,
       `/api/v2/artifacts/${ROOT_SPEC}?include=blocks`,
       "/api/v1/issues/LEGION-208/asks",
-      `/api/v1/artifacts/${ROOT_SPEC}/versions/4`,
+      `/api/v2/artifacts/${ROOT_SPEC}/versions/4`,
     ].sort()
   );
 
@@ -1549,7 +1551,7 @@ test("register_gate on a basis waits for a copy whose source's answer changed on
         answer: { ...answer, selected: [], text: null },
       },
     },
-    [`/api/v1/artifacts/${ANCESTOR_SPEC}/text`]: {
+    [`/api/v2/artifacts/${ANCESTOR_SPEC}`]: {
       markdown: `## Source\n\n:::ask{#b-src urgency="med" multiple="false"${recorded(answer.at)}}\n${OPEN_QUESTION}\n:::`,
       token: "sha256:source",
       version: 3,

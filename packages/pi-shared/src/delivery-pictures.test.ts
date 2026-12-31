@@ -9,25 +9,24 @@ const gone = `dispatch://agent/${session}/artifact/gone-png@v1`;
 const unreachable = `dispatch://agent/${session}/artifact/slow-png@v1`;
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2]);
 
+const page = (items: readonly object[]) =>
+  Response.json({ items, limit: 200, offset: 0, total: items.length });
+
 async function client(): Promise<DispatchClient> {
   const fetchImpl = async (url: string | URL | Request): Promise<Response> => {
-    const { pathname } = new URL(String(url));
-    if (pathname === `/api/v1/agents/${session}/artifacts/shot-png`) {
-      return Response.json({
-        id: "pic-1",
-        name: "shot.png",
-        kind: "image",
-        versions: [{ number: 1, mime: "image/png", size: png.length }],
-      });
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname === `/api/v2/agents/${session}/artifacts`) {
+      const slug = searchParams.get("slug");
+      if (slug === "slow-png") throw new DOMException("The operation timed out.", "TimeoutError");
+      return page(
+        slug === "shot-png" ? [{ id: "pic-1", slug, name: "shot.png", kind: "image" }] : []
+      );
     }
-    if (pathname === "/api/v1/artifacts/pic-1/versions/1") {
+    if (pathname === "/api/v2/artifacts/pic-1/versions") {
+      return page([{ number: 1, mime: "image/png", size: png.length }]);
+    }
+    if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(png, { headers: { "Content-Type": "image/png" } });
-    }
-    if (pathname === `/api/v1/agents/${session}/artifacts/gone-png`) {
-      return Response.json({ code: "NOT_FOUND", error: "artifact not found" }, { status: 404 });
-    }
-    if (pathname === `/api/v1/agents/${session}/artifacts/slow-png`) {
-      throw new DOMException("The operation timed out.", "TimeoutError");
     }
     throw new Error(`unexpected request: ${pathname}`);
   };

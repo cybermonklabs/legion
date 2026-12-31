@@ -251,8 +251,8 @@ async function harness(input: {
                 id: "pic-1",
                 name: "blue.png",
                 kind: "image",
-                versions: [{ number: 1, mime: "image/png", size: PNG.length }],
               }),
+              artifactVersions: async () => [{ number: 1, mime: "image/png", size: PNG.length }],
               fileVersion: async () => ({ mime: "image/png", bytes: PNG }),
             }
           : {}),
