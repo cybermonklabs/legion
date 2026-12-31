@@ -230,7 +230,7 @@ export class RecordedDispatch {
     const headers: Record<string, string> = key === null ? {} : { "Idempotency-Key": key };
     const accept = /^deliveries\/(\d+)\/(?:accept|state)$/.exec(path[2] ?? "");
     if (accept !== null) return this.#accept(id, Number(accept[1]), key, headers);
-    if (init?.method === "POST" && (path[2] === "reply" || path[2] === "direct-replies")) {
+    if (init?.method === "POST" && ["reply", "replies", "direct-replies"].includes(path[2] ?? "")) {
       const body = JSON.parse(init.body?.toString() ?? "{}") as Reply;
       if (this.refusesReplies !== undefined) {
         const { status, code } = this.refusesReplies;

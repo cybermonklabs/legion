@@ -403,7 +403,7 @@ async function paneSendHarness(
           await (typeof replyGate === "function" ? replyGate(repliedTo) : replyGate)
           return Response.json({})
         }
-        const commentReplied = /^\/api\/v1\/comments\/[^/]+\/(?:direct-replies|reply)$/.test(path)
+        const commentReplied = /^\/api\/v2\/comments\/[^/]+\/(?:direct-)?replies$/.test(path)
         if (request.method === "POST" && commentReplied) {
           commentReplies.push({ path, query: search, request: read })
           return Response.json({})
@@ -709,11 +709,11 @@ for (const [name, frame, route] of [
   [
     "an issue comment's mention",
     { owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null } },
-    "reply",
+    "replies",
   ],
 ] as const) {
   // If this test fails because it is brittle, delete it.
-  test(`a session answers ${name} at /api/v1/comments/{id}/${route}`, async () => {
+  test(`a session answers ${name} at /api/v2/comments/{id}/${route}`, async () => {
     const { commentReplies, nats, stop } = await paneSendHarness()
     try {
       relayed(
@@ -731,7 +731,7 @@ for (const [name, frame, route] of [
       await waitFor(async () => commentReplies.length === 1, "the answer")
 
       expect(commentReplies.map(({ path }) => path)).toEqual([
-        `/api/v1/comments/${DIRECT_POST}/${route}`,
+        `/api/v2/comments/${DIRECT_POST}/${route}`,
       ])
       expect(commentReplies[0]?.request).toMatchObject({ attempt: 1, body: SIDE_ANSWER })
     } finally {

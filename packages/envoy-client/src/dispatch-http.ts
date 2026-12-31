@@ -2441,7 +2441,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<DirectReplyRead>> {
     return this.#write(
       "POST",
-      ["api", "v1", "comments", id, "direct-replies"],
+      ["api", "v2", "comments", id, "direct-replies"],
       WRITE_ROWS.directReply,
       input,
       { query: options.followUp === true ? { follow_up: "true" } : undefined }
@@ -2468,16 +2468,27 @@ export class DispatchClient {
     input: Readonly<Record<string, unknown>>,
     options: { readonly followUp?: boolean; readonly direct?: boolean; readonly key?: string } = {}
   ): Promise<void> {
-    const route =
-      resource === "message"
-        ? ["messages", id, "reply"]
-        : options.direct === true
-          ? ["comments", id, "direct-replies"]
-          : ["comments", id, "reply"];
-    await this.#write("POST", ["api", "v1", ...route], WRITE_ROWS.deliveryReply, input, {
-      key: options.key,
-      query: options.followUp === true ? { follow_up: "true" } : undefined,
-    });
+    const query = options.followUp === true ? { follow_up: "true" } : undefined;
+    if (resource === "message") {
+      await this.#write(
+        "POST",
+        ["api", "v1", "messages", id, "reply"],
+        WRITE_ROWS.deliveryReply,
+        input,
+        { key: options.key, query }
+      );
+      return;
+    }
+    await this.#write(
+      "POST",
+      ["api", "v2", "comments", id, options.direct === true ? "direct-replies" : "replies"],
+      WRITE_ROWS.deliveryReply,
+      input,
+      {
+        key: options.key === undefined ? undefined : `${options.key}:v2`,
+        query: options.direct === true ? query : undefined,
+      }
+    );
   }
 
   async getMessage(issue: string, id: string, read: AsOfRead = {}): Promise<MessageRead> {

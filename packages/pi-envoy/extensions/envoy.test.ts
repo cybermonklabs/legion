@@ -16701,7 +16701,7 @@ describe("envoy OMP extension", () => {
           delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
         });
       }
-      if (path === "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply") {
+      if (path === "/api/v2/comments/33333333-3333-4333-8333-333333333333/replies") {
         replies.push({
           path,
           body: JSON.parse(init?.body?.toString() ?? "{}"),
@@ -16731,7 +16731,7 @@ describe("envoy OMP extension", () => {
     expect(fixture.deliveries).toEqual([]);
     expect(replies).toEqual([
       {
-        path: "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply",
+        path: "/api/v2/comments/33333333-3333-4333-8333-333333333333/replies",
         body: {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
@@ -16743,7 +16743,7 @@ describe("envoy OMP extension", () => {
   });
 
   describe("a reply that landed with no answer", () => {
-    const REPLY = "/api/v1/comments/33333333-3333-4333-8333-333333333333/reply";
+    const REPLY = "/api/v2/comments/33333333-3333-4333-8333-333333333333/replies";
     const LANDED = "envoy: a reply landed on Dispatch, which gave no copy of its answer";
 
     async function btwLanded(
@@ -16862,7 +16862,7 @@ describe("envoy OMP extension", () => {
           delivery: consumerDelivery("ses_delivery", { streamID: TEST_STREAM_ID }),
         });
       }
-      if (path.endsWith("/reply")) {
+      if (path.endsWith("/replies")) {
         const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
         replies.push({ key, body: JSON.parse(init?.body?.toString() ?? "{}") });
         return key === replies[0]?.key ? keyInFlight() : response({});
