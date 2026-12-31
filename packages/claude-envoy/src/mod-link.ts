@@ -407,7 +407,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     if (!places.has(path)) {
       const server = serverAt(path)
       try {
-        await bind(server, path, present === undefined ? sessionId : undefined)
+        await bind(server, path, sessionId)
       } catch (error) {
         if (error instanceof SocketInUseError) seat.shares()
         say(`${without}, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`)
