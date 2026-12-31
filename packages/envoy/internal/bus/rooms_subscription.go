@@ -76,7 +76,11 @@ func (s *RoomSubscription) close() error {
 	s.queue, s.count, s.bytes = nil, 0, 0
 	var err error
 	if s.active != nil {
-		err = s.active.Unsubscribe()
+		if s.requestSubject == "" {
+			err = s.active.Unsubscribe()
+		} else {
+			endReplies(s.active, false)
+		}
 		s.active, s.conn = nil, nil
 		if errors.Is(err, nats.ErrConnectionClosed) || errors.Is(err, nats.ErrBadSubscription) {
 			err = nil
