@@ -3223,11 +3223,18 @@ async function spendFiveSecondsAfterLeave(cell: TableCell): Promise<void> {
 async function holdTableReads(cell: TableCell) {
   let armed = false;
   let stopped = false;
+  let held = 0;
   const release = Promise.withResolvers<void>();
-  await cell.page.route("**/api/v2/priorities", async (route) => {
-    if (armed && route.request().method() === "GET") await release.promise;
-    return route.fallback();
-  });
+  await cell.page.route(
+    (url) => url.pathname === "/api/v2/priorities",
+    async (route) => {
+      if (armed && route.request().method() === "GET") {
+        held += 1;
+        await release.promise;
+      }
+      return route.fallback();
+    }
+  );
   cell.page.on("request", (request) => {
     if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v2/priorities/${cell.id}`))
       return;
@@ -3236,7 +3243,10 @@ async function holdTableReads(cell: TableCell) {
   });
   cell.page.once("close", () => release.resolve());
   return {
-    stopped: () => {
+    stopped: async () => {
+      await expect
+        .poll(() => held, { message: "a read of the priorities is held" })
+        .toBeGreaterThan(0);
       stopped = true;
     },
   };
@@ -3558,7 +3568,7 @@ const tableCells: {
       const reads = await holdTableReads(cell);
       await typeAndLeave(cell, " five-j");
       await busy.stop();
-      reads.stopped();
+      await reads.stopped();
       await typeAndLeave(cell, " five-k");
       await checkClean(cell, " five-j five-k");
     },
@@ -3828,7 +3838,7 @@ const tableCells: {
       late.resolve();
       await expect.poll(() => tableStored(cell), { timeout: 15_000 }).toContain(" five-l");
       await cell.page.unroute(`**/api/v2/priorities/${cell.id}`);
-      reads.stopped();
+      await reads.stopped();
       await typeAndLeave(cell, " five-m");
       await checkClean(cell, " five-l five-m");
     },
