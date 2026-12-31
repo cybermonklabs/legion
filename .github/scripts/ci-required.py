@@ -144,7 +144,7 @@ def quarantined(base, head):
 
 
 def build_service():
-    return os.environ.get('LEGION_BUILD_SERVICE') == 'true' and bool(os.environ.get('ACTIONS_ID_TOKEN_REQUEST_URL'))
+    return os.environ.get('LEGION_BUILD_SERVICE') == 'true'
 
 
 def tree_files(commit):
