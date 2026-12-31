@@ -75,24 +75,31 @@ mkdir -p "$tree/packages/envoy/loadtest/cievents" "$tree/packages/envoy/scripts/
 cp "$here/load.sh" "$here/live.sh" "$tree/packages/envoy/loadtest/cievents/"
 cp "$here/../../scripts/lib/pg-url.sh" "$tree/packages/envoy/scripts/lib/"
 : >"$tree/scripts/e2e/lib/nats-server.sh"
+tree_files() { (cd "$tree" && find . -printf '%y %m %p\n' | LC_ALL=C sort && find . -type f -exec sha256sum {} + | LC_ALL=C sort -k2); }
 cat >"$tmp/source-load.sh" <<'SH'
-trap 'declare -f live_snapshot >"$LIVE_SNAPSHOT_FILE" || true' EXIT
+trap 'declare -f live_snapshot >"$LIVE_SNAPSHOT_FILE" || true; printf "%s\n" "${USAGE-}" >"$LOAD_USAGE_FILE"' EXIT
 source "$@"
 SH
 mkdir "$tmp/run"
+tree_files >"$tmp/tree-before"
 load_rc=0
-(cd "$tmp/run" && OUT=$tmp/run/out DATA=$tmp/run/data LIVE_SNAPSHOT_FILE=$tmp/live_snapshot.sh \
+(cd "$tmp/run" && HOME=$tmp/run/home TMPDIR=$tmp/run/tmp OUT=$tmp/run/out DATA=$tmp/run/data \
+  LIVE_SNAPSHOT_FILE=$tmp/live_snapshot.sh LOAD_USAGE_FILE=$tmp/load-usage \
   bash "$tmp/source-load.sh" "$tree/packages/envoy/loadtest/cievents/load.sh" --not-an-option) \
   >"$tmp/load-out" 2>"$tmp/load-said" || load_rc=$?
-usage="usage: load.sh [--smoke] [--listener-bin PATH] [--retention interest|limits] [rates.json]"
-[[ $load_rc == 2 && ! -s $tmp/load-out && $(<"$tmp/load-said") == "$usage" && -z $(find "$tmp/run" -mindepth 1 -print -quit) ]] ||
-  fail "load.sh did more than read its arguments: it exited $load_rc, printed [$(tr '\n' ' ' <"$tmp/load-out")], said [$(tr '\n' ' ' <"$tmp/load-said")] and left [$(find "$tmp/run" -mindepth 1 -printf '%P ')], want exit 2, its usage line and nothing else"
-if [ -s "$tmp/live_snapshot.sh" ]; then
-  # shellcheck source=/dev/null
-  source "$tmp/live_snapshot.sh"
+tree_changed=$(tree_files | diff "$tmp/tree-before" - | sed -n 's/^[<>] //p' | tr '\n' ' ') || true
+if [ ! -e "$tmp/load-usage" ]; then
+  fail "load.sh replaced the test's EXIT trap before its argument check, so it gave the test no usage line and no live_snapshot: it exited $load_rc and said [$(tr '\n' ' ' <"$tmp/load-said")]"
+else
+  usage=$(<"$tmp/load-usage")
+  [[ -n $usage && $load_rc == 2 && ! -s $tmp/load-out && $(<"$tmp/load-said") == "$usage" && -z $(find "$tmp/run" -mindepth 1 -print -quit) && -z $tree_changed ]] ||
+    fail "load.sh did more than read its arguments: it exited $load_rc, printed [$(tr '\n' ' ' <"$tmp/load-out")], said [$(tr '\n' ' ' <"$tmp/load-said")], left [$(find "$tmp/run" -mindepth 1 -printf '%P ')] and changed [$tree_changed] in its tree, want exit 2, its usage line [$usage] and nothing else"
+  if [ -s "$tmp/live_snapshot.sh" ]; then
+    # shellcheck source=/dev/null
+    source "$tmp/live_snapshot.sh"
+  fi
+  declare -F live_snapshot >/dev/null || fail "load.sh defines no live_snapshot before it reads its arguments, so its sample has none"
 fi
-declare -F live_snapshot >/dev/null ||
-  fail "load.sh defines no live_snapshot before it reads its arguments, or load.sh replaced the test's EXIT trap, so its sample has none"
 # shellcheck disable=SC2034 # read by load.sh's sample
 DISPATCH_URL=http://dispatch.invalid DATABASE=$url
 curl() { printf 'dispatch_metric 1\n'; }
