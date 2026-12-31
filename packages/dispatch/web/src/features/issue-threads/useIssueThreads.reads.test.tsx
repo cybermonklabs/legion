@@ -2113,7 +2113,7 @@ function drawThreads(client: QueryClient, search = "") {
   );
 }
 
-// happy-dom keeps a descendant's computed visibility after its hidden ancestor is shown, so a role query misses it.
+// The tab hides Jump to latest by an inline visibility on its holder: read it on the button and each ancestor.
 function shownJump(): HTMLElement | null {
   const jump = document.querySelector<HTMLElement>("button[data-issue-threads-jump]");
   for (let at: HTMLElement | null = jump; at !== null; at = at.parentElement) {
