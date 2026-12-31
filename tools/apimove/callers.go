@@ -534,6 +534,7 @@ func (c *callerFile) typeName(t types.Type, pos token.Pos) string {
 			return ""
 		}
 		if path := c.packagePath(c.dest[d]); path != c.caller.path {
+			c.exportType(d, obj)
 			return qualified(c.nameImport(path, packageName(c.dest[d]), []token.Pos{pos}), c.renamed(obj))
 		}
 		return c.renamed(obj)

@@ -75,6 +75,10 @@ func (s *Server) Bounded() []Hit { return s.Search(Limit(s)) }
 
 func (s *Server) Count() int { return len(s.Search(2)) }
 
+type note struct{ N int }
+
+func (s *Server) Notes() []note { return nil }
+
 func WriteError(code int) {}
 
 func (s *Server) RefuseSearch(code int) { WriteError(code) }
@@ -95,6 +99,8 @@ fixture.go	Hit	search/searchkit
 fixture.go	Server.Search	search/searchkit
 fixture.go	Server.fill	search/searchkit
 fixture.go	Server.Bounded	search/searchkit
+fixture.go	note	search/searchkit
+fixture.go	Server.Notes	search/searchkit
 fixture.go	Rank	search/searchkit
 fixture.go	Server.RefuseSearch	search/searchkit
 fixture.go	Server.Count	documents
@@ -153,6 +159,8 @@ func wrapped(s *core.Server) int { return len((&Server{Server: s}).Search(3)) }
 func later(s *Server) func(int) []core.Hit { return s.Search }
 
 var bound = (*core.Server).Search
+
+var noted = (*core.Server).Notes
 `, []string{
 			"return searchkit.Rank(searchkit.Of(s.Server).Search(1)[0])",
 			"return s.Reads()",
@@ -160,6 +168,7 @@ var bound = (*core.Server).Search
 			"len(searchkit.Of(s).Search(3))",
 			"[]searchkit.Hit { return searchkit.Of(s.Server).Search }",
 			"var bound = func(s *core.Server, limit int) []searchkit.Hit { return searchkit.Of(s).Search(limit) }",
+			"var noted = func(s *core.Server) []searchkit.Note { return searchkit.Of(s).Notes() }",
 		}},
 		"internal/dispatch/api/graph": {`package graph
 

@@ -90,9 +90,6 @@ func run(args []string, diagnostic io.Writer) error {
 	}
 	rewrite.ctx = load.ctx
 	rewrite.upper = upperState
-	for _, line := range rewrite.requestTypeReport() {
-		fmt.Fprintln(diagnostic, line)
-	}
 	if dir, module, ok := moduleOf(p.apiDir(), p.apiPath()); ok {
 		if rewrite.callers, err = rewrite.rewriteCallers(dir, diagnostic); err != nil {
 			return err
@@ -101,6 +98,9 @@ func run(args []string, diagnostic io.Writer) error {
 			return err
 		}
 		load.module = true
+	}
+	for _, line := range rewrite.requestTypeReport() {
+		fmt.Fprintln(diagnostic, line)
 	}
 	output, err := rewrite.prepare(p.apiDir())
 	for _, line := range rewrite.twinReport {

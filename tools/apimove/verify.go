@@ -276,10 +276,9 @@ func (c *outputChecker) checkPackage(path, dir string) (*types.Package, error) {
 			c.faults = append(c.faults, fmt.Errorf("%s: %w", path, err))
 		},
 	}
-	pkg, err := conf.Check(path, c.fset, files, nil)
-	if err != nil {
-		return nil, errOutputIncomplete
-	}
+	// Error keeps each fault, so a package with one still serves those that import it: one run then
+	// shows the faults of all of them.
+	pkg, _ := conf.Check(path, c.fset, files, nil)
 	c.overlay[path] = pkg
 	return pkg, nil
 }

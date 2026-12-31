@@ -35,6 +35,12 @@ type rewriter struct {
 	callers fileChanges
 	// wrapped holds the packages whose Of function the moved code or a caller uses.
 	wrapped map[string]bool
+	// used holds the names that each package, and each type of it, declares after the move.
+	used map[string]map[string]bool
+	// forced holds the names that an interface gives to methods.
+	forced map[string]bool
+	// embedded gives the type of each embedded field, whose name the field takes.
+	embedded map[types.Object]types.Object
 }
 
 func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewriter, error) {
@@ -58,13 +64,14 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 	if err != nil {
 		return nil, err
 	}
-	forcedSpellings := make(map[string]bool)
+	rw.forced = make(map[string]bool)
 	for obj, name := range forced {
 		rw.names[obj] = name
-		forcedSpellings[name] = true
+		rw.forced[name] = true
 	}
 
 	used := map[string]map[string]bool{}
+	rw.used = used
 	for _, d := range p.decls {
 		for _, obj := range rw.declaredObjects(d) {
 			scope := rw.namespace(d, obj)
@@ -107,6 +114,7 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 	}
 	rw.collectLiteralExports(export)
 	embedded := map[types.Object]types.Object{}
+	rw.embedded = embedded
 	for id, defined := range p.info.Defs {
 		field, ok := defined.(*types.Var)
 		typ, local := p.info.Uses[id].(*types.TypeName)
@@ -143,27 +151,45 @@ func newRewrite(p *pkg, fset *token.FileSet, placements map[*decl]string) (*rewr
 			if !collides && !exports {
 				continue
 			}
-			scope := used[rw.namespace(d, obj)]
 			name := obj.Name()
 			if exports {
 				name = exported(name)
 			}
-			for scope[name] || forcedSpellings[name] || rw.memberNameExists(d, obj, name) || rw.shadowsEmbedded(used, d, name) {
-				name += "ForAPI"
-			}
-			scope[name] = true
-			rw.names[obj] = name
+			rw.take(d, obj, name)
 		}
 	}
-	for field, typ := range embedded {
-		if name := rw.renamed(typ); name != field.Name() {
-			rw.names[field] = name
-		}
-	}
+	rw.nameEmbeddedFields()
 	if shadows := rw.embeddedShadows(existing); len(shadows) != 0 {
 		return nil, errors.New(strings.Join(shadows, "\n"))
 	}
 	return rw, nil
+}
+
+// take gives obj the name, or the name with a suffix where another holds it.
+func (rw *rewriter) take(d *decl, obj types.Object, name string) {
+	scope := rw.used[rw.namespace(d, obj)]
+	for scope[name] || rw.forced[name] || rw.memberNameExists(d, obj, name) || rw.shadowsEmbedded(rw.used, d, name) {
+		name += "ForAPI"
+	}
+	scope[name] = true
+	rw.names[obj] = name
+}
+
+func (rw *rewriter) nameEmbeddedFields() {
+	for field, typ := range rw.embedded {
+		if name := rw.renamed(typ); name != field.Name() {
+			rw.names[field] = name
+		}
+	}
+}
+
+// exportType gives the type a name that other packages can use. A caller needs it where it bound a
+// method, and must now write the function's parameters and results.
+func (rw *rewriter) exportType(d *decl, obj *types.TypeName) {
+	if !token.IsExported(rw.renamed(obj)) {
+		rw.take(d, obj, exported(obj.Name()))
+		rw.nameEmbeddedFields()
+	}
 }
 
 // embeds says whether this move leaves a core.Server that the Servers of the destinations embed, with
