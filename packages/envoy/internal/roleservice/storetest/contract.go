@@ -60,6 +60,13 @@ func TestDeletes(t *testing.T, open func(t *testing.T) roleservice.Bucket) {
 			c.write(key, "two", 0, true)
 			c.reads(key, "two")
 		},
+		"of two deletes one deletes": func(c *bucketCase) {
+			c.write(key, "one", 0, true)
+			record := c.reads(key, "one")
+			c.delete(key, record, true)
+			c.delete(key, record, false)
+			c.reads(key, "")
+		},
 		"a delete under an old revision deletes nothing": func(c *bucketCase) {
 			c.write(key, "one", 0, true)
 			old := c.reads(key, "one")
