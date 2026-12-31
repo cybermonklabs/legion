@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -7,10 +9,19 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/clock/clocktest"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func openSessionTuplesStoreWithDeadlockTimeout(t *testing.T, timeout string) *Store {
+	t.Helper()
+	database, _ := withSessionTuples(t, openTestStoreWithPool(t, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["deadlock_timeout"] = timeout
+	}))
+	return database
+}
 
 type sessionStepResult struct {
 	state SessionTuplesState

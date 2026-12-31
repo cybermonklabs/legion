@@ -175,8 +175,8 @@ func TestSelectJavaForInductive(t *testing.T) {
 func TestDeepPartitionsCoverEachPropertyAndItsFaults(t *testing.T) {
 	for _, tc := range []struct{ model, property, leg string }{
 		{"stall-notice-envoy", "toldCurrent", "confirmation"},
-		{"delivery-promise", "tracesDecode", "ordering-and-replay"},
-		{"delivery-promise-notifications-restore-topic", "storeLossGapSeen", "ordering-and-gaps"},
+		{"order-replay-fixture", "tracesDecode", "ordering-and-replay"},
+		{"order-gaps-fixture", "storeLossGapSeen", "ordering-and-gaps"},
 	} {
 		t.Run(tc.model, func(t *testing.T) { assertDeepPartition(t, tc.model, tc.property, tc.leg) })
 	}
@@ -184,7 +184,19 @@ func TestDeepPartitionsCoverEachPropertyAndItsFaults(t *testing.T) {
 
 func assertDeepPartition(t *testing.T, id, property, wantLeg string) {
 	t.Helper()
-	m := catalogModel(t, id)
+	var m manifest.Model
+	if strings.HasSuffix(id, "-fixture") {
+		data, err := os.ReadFile(filepath.Join("testdata", id+".json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err = manifest.ModelOf(data)
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		m = catalogModel(t, id)
+	}
 	root := t.TempDir()
 	models := []manifest.Model{m}
 	legs := deepLists(t, root, models, Options{}, nil)
