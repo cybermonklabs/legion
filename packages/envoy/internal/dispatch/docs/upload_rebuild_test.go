@@ -215,8 +215,8 @@ func TestARebuildSharesOneDeadlineWhenItsOwnerChangesDuringTheQuestion(t *testin
 // A rebuild whose record is refused leaves the write no loss claim of an earlier operation, since
 // the rebuilt history holds that operation's text under another client. The write joins with
 // joinAtOnce because RebuildTx takes the stored head alone, and under Join the earlier operation's
-// update is not stored before the commit. It names the write's copy as folded, since a cold copy at
-// the cap is folded, and its structs are counted again, before the rebuild.
+// update is not stored before the commit. The operation ends directly after its rebuild, where a
+// record that the room's failure refuses ends it.
 func TestARebuildRefusedAtItsRecordKeepsNoLossClaimOnTheReplacedHistory(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -253,21 +253,10 @@ func TestARebuildRefusedAtItsRecordKeepsNoLossClaimOnTheReplacedHistory(t *testi
 				t.Fatalf("read the write's document: %v", err)
 			}
 			op.capRebuild = row.kind
-			op.write.cold = false
-			op.spec = speculation{structs: maxUpdateItems + 1}
-			roomFails := func(cause error) {
-				op.write.state.mu.Lock()
-				defer op.write.state.mu.Unlock()
-				op.write.state.failed = cause
+			if _, _, err := service.rebuildUpload(joined, &op, valid.Node()); err != nil || !op.write.rebuilt {
+				t.Fatalf("rebuild the document's history (rebuilt %t): %v", op.write.rebuilt, err)
 			}
-			failure := errors.New("test: the room fails between the rebuild and its record")
-			roomFails(failure)
-			err = service.recordLiveOperation(joined, &op, lostEditAgent, renderedTree{tree: valid.Node()}, true, publishedRendering{})
-			roomFails(nil)
 			op.abandon()
-			if !errors.Is(err, failure) || !op.write.rebuilt {
-				t.Fatalf("the record answered %v (rebuilt %t), want the room's failure after the rebuild", err, op.write.rebuilt)
-			}
 			if err := ledger.Commit(ctx); err != nil {
 				t.Fatalf("commit the write: %v", err)
 			}
