@@ -1,6 +1,0 @@
-kind: Added
-body: |-
-  The secrets broker's introspection answer for a live token that names a session has the optional member `session_use` with seven facts: the session, the account principal, and the person, service, holder, project scope and projects that the token stores, each null where it stores none. `ciphertoken.Caller` carries its own copy as `SessionUse`. The member is neither the broker's numbered record of the use nor a receipt for it, and it gives no authority. A token whose answer has no `session_use`, or one that does not match the rest of the answer, is still admitted as before.
-time: 2026-12-29T23:04:00Z
-custom:
-  Issue: INFRA-10021
