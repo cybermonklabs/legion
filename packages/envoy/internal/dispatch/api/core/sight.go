@@ -105,6 +105,17 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
+// ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose
+// project the caller sees, with the argument that this binds. column names a row's project. While no project is
+// private it adds nothing.
+func ProjectRowsSeen(ctx context.Context, column string) (string, []any) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return "", nil
+	}
+	return " and " + access.ProjectClause(column, "$1"), []any{access.VisibilityArgument(viewer)}
+}
+
 func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
