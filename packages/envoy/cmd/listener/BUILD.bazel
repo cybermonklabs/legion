@@ -1316,6 +1316,7 @@ go_test(
         "replicated_conflict_test.go",
         "report_subject_test.go",
         "restart_count_hooks_test.go",
+        "restart_count_server_start_test.go",
         "restart_count_test.go",
         "restart_test.go",
         "restart_walk_oracle_test.go",
