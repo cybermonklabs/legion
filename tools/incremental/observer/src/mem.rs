@@ -1382,9 +1382,18 @@ mod tests {
         let args = [AT_FDCWD as u64, name.as_ptr() as u64, O_WRONLY as u64, 0, 0, 0];
         let (is_over, is_made) = (AtomicBool::new(false), AtomicBool::new(false));
         let (say, said) = std::sync::mpsc::channel();
-        // What fails while a thread still runs or waits here would leave it so for good.
+        /// Lets every thread of this test go, also where the test fails before its end. Else it would stand still for good.
+        struct Ends<'a>(&'a AtomicBool, &'a std::path::Path);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, SeqCst);
+                // With this end of the pipe open no one waits in its call.
+                std::mem::forget(File::options().read(true).write(true).open(self.1));
+            }
+        }
         let (mut met, mut wrong) = (0, 0);
         std::thread::scope(|threads| {
+            let _ends = Ends(&is_over, &pipe);
             threads.spawn(|| {
                 pin();
                 while !is_over.load(SeqCst) {
@@ -1402,10 +1411,19 @@ mod tests {
                     is_made.store(true, SeqCst);
                     unsafe { close(file as i32) };
                 });
-                let call = Call { tid: said.recv().unwrap(), nr: SYS_openat as i32, arch: 0, args };
+                const SOON: Duration = Duration::from_secs(60);
+                let tid = said.recv_timeout(SOON).expect("UNKNOWN: the thread of the call did not start");
+                let (call, began) = (Call { tid, nr: SYS_openat as i32, arch: 0, args }, Instant::now());
                 NOT_COUNTED.store(call.tid, SeqCst);
-                while is_in_call(&call) != Some(true) {
+                // A process that another test starts has all that is open here until it runs its program, so the other end of the pipe from
+                // the round before too. Then the call waits for nobody, and this round shows nothing.
+                while is_in_call(&call) != Some(true) && !is_made.load(SeqCst) {
+                    assert!(began.elapsed() < SOON, "UNKNOWN: the call was not seen in the kernel");
                     std::thread::yield_now();
+                }
+                if is_made.load(SeqCst) {
+                    late.join().unwrap();
+                    continue;
                 }
                 let way = Way::of(&call);
                 std::thread::sleep(Duration::from_millis(5));
@@ -1425,7 +1443,6 @@ mod tests {
                     break;
                 }
             }
-            is_over.store(true, SeqCst);
         });
         std::fs::remove_file(pipe).unwrap();
         assert_eq!(wrong, 0, "a call counted for made that was not made yet, {met} times seen");
