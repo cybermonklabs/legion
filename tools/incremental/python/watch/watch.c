@@ -612,8 +612,8 @@ static int is_for_writing(void *args) {
     return (asked & O_ACCMODE) != O_RDONLY || (text && strpbrk(text, "wax+"));
 }
 
-// The hooks in Python ask who called, and what that one holds (sys._getframe, frame.f_code, gc.get_referents). Those
-// events do nothing else, so they keep the mark.
+// The hooks in Python ask who called, in this thread and in the others, and what that one holds (sys._getframe,
+// sys._current_frames, frame.f_code, gc.get_referents). Those events do nothing else, so they keep the mark.
 static int hear_python(const char *event, void *args, void *data) {
     (void)data;
     unsigned now = 0;
@@ -639,7 +639,8 @@ static int hear_python(const char *event, void *args, void *data) {
             else if (!strcmp(rest, "chown") || !strcmp(rest, "utime")) now = LOOKS, dir = 3;
             else if (strstr(rest, "xattr")) now = LOOKS;
         } else if (!strcmp(event, "object.__getattr__")) return 0;
-    } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename"))) {
+    } else if (event[0] == 's' && (!strcmp(event, "sys._getframe") || !strcmp(event, "sys._getframemodulename") ||
+                                   !strcmp(event, "sys._current_frames"))) {
         return 0;
     } else if (event[0] == 'g' && !strcmp(event, "gc.get_referents")) {
         return 0;

@@ -78,12 +78,16 @@ class Kept:
         self._imported = self._in_place = 0
         self._reach = Reach(self._is_heard_of, self._spaces)
         # Of each library that looked at something: what it held then, or as its import was over.
+        # Also of one that only ran in another thread as something was looked at: not `_asking`.
         self._libraries: dict[int, tuple[Space, State | None]] = {}
+        self._asking: set[int] = set()
         self._others: dict[int, Change | None] = {}
         self._kept_for_all: set[str] = set()
         self._lines: dict[str, set[tuple[int, int]]] = {}  # of libraries, on the way to each path
         self._ways: set[tuple[int, int]] = set()  # and to anything
         self._askers: dict[str, frozenset[int]] = {}
+        self._beside_of: dict[str, set[int]] = {}  # the libraries that ran in other threads then
+        self._by_others: dict[str, set[int]] = {}  # those of `_askers` of a look of another thread
         # From where in the code each path was asked for; nothing where that is more than one place.
         self._places: dict[str, set[_Place]] = {}
         self._kinds: dict[int, tuple[int, Space]] = {}
@@ -104,8 +108,11 @@ class Kept:
         self._variables = dict(_variables())
         self._sent = _of_sent()
         self._libraries.clear()
+        self._asking.clear()
         self._others.clear()
         self._askers.clear()
+        self._beside_of.clear()
+        self._by_others.clear()
         self._kept_for_all.clear()
         self._lines.clear()
         self._ways.clear()
@@ -151,7 +158,8 @@ class Kept:
     def asked_by(self, path: str, frame: types.FrameType | None, own: tuple[str, ...]) -> None:
         """A library that looks at a file can keep it too: those on the way to the look count.
         `linecache` does not: who takes a line from there looks first whether the file changed. And
-        what the import system gives is in the modules."""
+        what the import system gives is in the modules. A function that keeps its answers and runs
+        in another thread as the look is made can have it too, through the one that looks."""
         askers = self._on_the_way(frame, own)
         if askers.imports:
             self._for_imports.add(path)
@@ -160,6 +168,11 @@ class Kept:
         self._askers[path] = self._askers.get(path, _NOBODY) | askers.libraries
         if askers.lines:
             self._lines.setdefault(path, set()).update(askers.lines)
+        if askers.libraries and threading.get_ident() != self._thread:
+            self._by_others.setdefault(path, set()).update(askers.libraries)
+        if beside := self._beside_the_look(own):
+            self._lines.setdefault(path, set()).update(beside)
+            self._beside_of.setdefault(path, set()).update(at for at, _ in beside)
         way = askers.way
         place = tuple((address(one.f_globals), one.f_lineno or 0, one.f_lasti) for one in way)
         known = self._places.setdefault(path, {place})
@@ -177,6 +190,9 @@ class Kept:
         if name in self._askers:
             self._askers[path] = self._askers.get(path, _NOBODY) | self._askers[name]
             self._lines.setdefault(path, set()).update(self._lines.get(name, ()))
+            for of in (self._beside_of, self._by_others):
+                if name in of:
+                    of.setdefault(path, set()).update(of[name])
             if name in self._kept_for_all:
                 self._kept_for_all.add(path)
 
@@ -214,6 +230,7 @@ class Kept:
                     askers.kept_for_all.add(at)
                 if at not in self._libraries:
                     self._libraries[at] = space, None if is_in_import else state(space)
+                self._asking.add(at)
             elif kind == _SETS:
                 askers.kept_for_all.add(at)
             elif kind == _PROJECT and _is_being_imported(space):
@@ -221,6 +238,33 @@ class Kept:
             frame = frame.f_back
         self._ways |= askers.lines
         return askers
+
+    def _beside_the_look(self, own: tuple[str, ...]) -> set[tuple[int, int]]:
+        """Where the code of libraries runs in the other threads now, by the address of its names.
+        What a library holds of which nothing else was looked at is first looked at here."""
+        lines, frames = set[tuple[int, int]](), sys._current_frames()
+        if len(frames) < 2:
+            return lines
+        me, kinds = threading.get_ident(), self._kinds
+        for thread, frame in frames.items():
+            while thread != me and frame is not None:
+                space = frame.f_globals
+                at = address(space)
+                if at not in kinds:
+                    kinds[at] = self._kind_of(frame, own), space
+                kind = kinds[at][0]
+                if kind == _HOST:
+                    frame = behind(frame)
+                    continue
+                if kind == _LIBRARY:
+                    lines.add((at, frame.f_lineno or 0))
+                    if at not in self._libraries:
+                        # Also where it is being imported: what a call that runs now keeps goes
+                        # into it only as the call ends.
+                        self._libraries[at] = space, state(space)
+                frame = frame.f_back
+        self._ways |= lines
+        return lines
 
     def is_of_one_place(self, path: str) -> bool:
         """Whether one place in the code asked for it each time, as `while not path.exists()`."""
@@ -277,27 +321,53 @@ class Kept:
         """Whether one of the libraries that looked at it holds something else now, or did so while
         it was imported. An answer that a function keeps is one of the file only if the look was
         made in that function, which counts its call before it runs: else it is one for what the
-        function was given."""
+        function was given. That function can run in another thread as the look is made. And a
+        look of another thread can be for a call that comes later and gets what it found through
+        something that holds nothing again by then: there each answer counts that a library on the
+        way to the look keeps."""
         if path in self._kept_for_all:
             return True
         if (askers := self._askers.get(path)) is None:
             return None
         lines = self._lines.get(path, set[tuple[int, int]]())
-        return any(self._holds_other(at, lines) for at in askers)
+        by_others = self._by_others.get(path, _NOBODY)
+        if any(self._holds_other(at, None if at in by_others else lines) for at in askers):
+            return True
+        return any(self._holds_answer(at, lines) for at in [*self._beside_of.get(path, ())])
 
     def is_library_other(self, *, is_unknown: bool = False) -> bool:
         """`is_unknown`: whether it can hold what C code read, in whatever function."""
         lines = None if is_unknown else self._ways
-        return any(self._holds_other(at, lines) for at in [*self._libraries])
+        return any(
+            self._holds_other(at, lines) if at in self._asking else self._holds_answer(at, lines)
+            for at in [*self._libraries]
+        )
 
-    def _holds_other(self, at: int, lines: set[tuple[int, int]] | None) -> bool:
+    def _change(self, at: int) -> Change | None:
         if at not in self._others:
             space, before = self._libraries[at]
             self._others[at] = None if before is None else change(before, state(space))
-        if (other := self._others[at]) is None or not other.is_only_answers:
+        return self._others[at]
+
+    def _holds_other(self, at: int, lines: set[tuple[int, int]] | None) -> bool:
+        if (other := self._change(at)) is None or not other.is_only_answers:
             return True
         looked = [*(lines or self._ways)]  # another thread can still put one more there
         return (lines is None and other.is_any) or any(
+            space == one.space and one.first <= line <= one.last
+            for one in other.answers
+            for space, line in looked
+        )
+
+    def _holds_answer(self, at: int, lines: set[tuple[int, int]] | None) -> bool:
+        """Of a library that ran in another thread as something was looked at: whether a function
+        of it that ran then keeps another answer now. What else it holds, it did not get from the
+        look. Where nobody can tell what it keeps, all of it counts."""
+        other = self._change(at)
+        looked = [*(self._ways if lines is None else lines)]
+        if other is None or not other.is_known:
+            return lines is None or any(space == at for space, _ in looked)
+        return (lines is None and bool(other.answers)) or any(
             space == one.space and one.first <= line <= one.last
             for one in other.answers
             for space, line in looked

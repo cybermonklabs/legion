@@ -273,6 +273,7 @@ class Change(NamedTuple):
     is_any: bool
     is_only_answers: bool  # of functions that keep them, and nobody can put more into those
     answers: list[Lines]  # where those of them lie that keep something else now
+    is_known: bool  # whether neither state held too much to be followed
 
 
 def change(before: State, now: State) -> Change:
@@ -283,4 +284,5 @@ def change(before: State, now: State) -> Change:
         bool(other) or not is_same,
         is_same and not new and other <= now.lines.keys(),
         [lines for at, lines in now.lines.items() if at in other],
+        not (before.time or now.time),
     )
