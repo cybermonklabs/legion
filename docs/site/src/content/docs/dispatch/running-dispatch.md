@@ -1164,11 +1164,17 @@ The lock excludes a concurrent collector on that state, and an interrupted reque
 To roll back, stop this collector and start the previous script's command on the same directory.
 
 Each hour's `report.json` receives the Actions section from `actions-report.json`.
-Under `actions_job_tokens.repositories`, `job_log_scans` contains each selected job's identifier, original report hour, and structured refusal records.
+The collector reads the logs of failed jobs, and of other jobs whose `github-rate-refusals` receipt step reports a positive count, `lost`, `unknown` or a name it cannot parse.
+A job whose only receipt is `0 whole` needs no log read.
+The report counts the jobs a receipt admits, and no failure, in `marked_jobs_seen`. A failed job with a receipt is read once and counts in `failed_jobs_seen`.
+If the event store has no step data for a non-failed job, the collector counts it in `steps_unread_jobs`, leaves its log unread and adds an unknown reason, so the hour reads `UNKNOWN` unless a refusal was observed.
+Failed and marked jobs share the paced installation's `--hourly-request-cap`. A log past the cap is deferred and unread until a later pass reads it.
+Under `actions_job_tokens.repositories`, `job_log_scans` contains each selected job's identifier, original report hour, structured refusal records and receipt step names (`null` for no receipt).
 The original report hour lets census readers count a reused result once.
 `records: null` means the scan is unavailable, and `scan_complete: false` means the records may be incomplete.
+A `whole` receipt is complete only when the scan is complete and finds at least the receipt's count; a `lost`, `unknown` or unparsable receipt never is.
 The collector refuses to start when `--scanner` names no executable.
-A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable`, including a scan that timed out or was killed.
+A log read in the report's hour without a complete scan counts in `job_log_scans_unavailable`, including a scan that timed out or was killed and a scan its receipt marks incomplete.
 It makes the hour's `observed_result` UNKNOWN, unless a refusal was observed, and makes the hour an exception.
 Each structured record of a log read in the report's hour counts in `job_log_scan_refusals`, makes `observed_result` OBSERVED and makes the hour an exception, also where no line matched the refusal wording.
 After a notice, the collector sends another for that hour only when its refusal lines, structured records or unavailable scans rise above the highest count already sent.

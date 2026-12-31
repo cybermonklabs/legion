@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 
 BROKER_PROFILE = None
-BROKER_REASON = "Read failed GitHub Actions job logs with a capped request budget"
+BROKER_REASON = "Read failed and marked GitHub Actions job logs with a capped request budget"
 
 UTC = dt.timezone.utc
 HOUR = dt.timedelta(hours=1)
@@ -30,6 +30,8 @@ ACTIONS_SOURCES = {
 }
 REPOSITORY = re.compile(r'[A-Za-z0-9-]+/[A-Za-z0-9_.-]+')
 JOB_URL = re.compile(r'https://github\.com/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/actions/runs/([1-9]\d*)/job/([1-9]\d*)/?')
+RECEIPT_PREFIX = 'github-rate-refusals'
+WHOLE_RECEIPT = re.compile(rf'{RECEIPT_PREFIX} ([0-9]+) whole')
 REFUSAL_WORDING = re.compile(
     r'\bAPI rate limit (?:already )?exceeded\b'
     r'|\b(?-i:RATE_LIMITED)\b(?!\s*[:=]\s*(?:0|false)\b)'
@@ -58,17 +60,34 @@ def utc_hour(s):
     return t
 
 
+def receipt_owes_read(names):
+    for name in names:
+        whole = WHOLE_RECEIPT.fullmatch(name)
+        if whole is None or whole[1].lstrip('0'):
+            return True
+    return False
+
+
 def read_actions_events(end):
     start_time, end_time, high_water_end = map(iso, (end - HOUR, end, end + HOUR))
     in_hour = (f"completed_at >= parseDateTimeBestEffort('{start_time}') "
                f"AND completed_at < parseDateTimeBestEffort('{end_time}')")
     # Include receipts after the hour to tell a lagging projection from a quiet hour.
     sql = f"""
+        WITH arrayMap(step -> step.2, arrayFilter(step -> startsWith(step.2, '{RECEIPT_PREFIX}'), steps))
+             AS receipt_names
         SELECT repository, uniqExactIf(job_id, {in_hour}) AS settled,
                arraySort(groupUniqArrayIf(tuple(run_id, job_id),
                          ({in_hour}) AND conclusion = 'failure')) AS failed_jobs,
                groupArrayIf(tuple(job_id, toUnixTimestamp64Milli(assumeNotNull(completed_at))),
                             ({in_hour}) AND conclusion = 'failure') AS failure_times,
+               groupUniqArrayIf(tuple(run_id, job_id, toUnixTimestamp64Milli(assumeNotNull(completed_at)),
+                                      receipt_names),
+                                ({in_hour}) AND notEmpty(receipt_names)) AS job_receipts,
+               length(arrayExcept(
+                   groupUniqArrayIf(job_id, ({in_hour}) AND conclusion != 'failure' AND steps_read = 0),
+                   groupUniqArrayIf(job_id, ({in_hour}) AND (steps_read = 1 OR conclusion IN ('failure')))
+               )) AS steps_unread_jobs,
                formatDateTime(max(received_at), '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS latest_receipt,
                argMax(dateDiff('second', received_at, written_at), received_at) AS projection_lag_seconds
         FROM events.ci_jobs_public
@@ -86,6 +105,23 @@ def read_actions_events(end):
                 or any(len(pair) != 2 or any(type(i) is not int or i <= 0 for i in pair)
                        for pair in row['failed_jobs'])):
             raise ValueError('invalid workflow-job event identity or count')
+        receipts, unread = row.get('job_receipts'), row.get('steps_unread_jobs')
+        if not isinstance(receipts, list) or type(unread) is not int or not 0 <= unread <= row['settled']:
+            raise ValueError('invalid workflow-job receipt list or unread steps count')
+        by_job = {}
+        for entry in receipts:
+            if (not isinstance(entry, (list, tuple)) or len(entry) != 4
+                    or any(type(i) is not int or i <= 0 for i in entry[:3])
+                    or not isinstance(entry[3], list) or not entry[3]
+                    or any(not isinstance(name, str) or not name.startswith(RECEIPT_PREFIX) for name in entry[3])):
+                raise ValueError('invalid workflow-job receipt identity, completion time or names')
+            run, job, timestamp, names = entry
+            old_run, old_timestamp, old_names = by_job.get(job, (run, timestamp, set()))
+            if old_run != run:
+                raise ValueError('conflicting run IDs in workflow-job receipts')
+            old_names.update(names)
+            by_job[job] = (run, min(timestamp, old_timestamp), old_names)
+        row['job_receipts'] = [(run, job, timestamp, sorted(names)) for job, (run, timestamp, names) in by_job.items()]
         dt.datetime.fromisoformat(row['latest_receipt'])
     return rows
 
@@ -263,12 +299,14 @@ def prepare_actions_jobs(end, result, readers=None):
             if not row['settled']:
                 continue
             repo = row['repository']
-            cell = repositories.setdefault(repo, dict(settled_jobs_seen=0, failed_jobs_seen=0, logs_read=0,
-                logs_reused=0, refusals_found=0, refusals=[], unknown_logs=[], unmapped_failed_checks=[], sources={}))
+            cell = repositories.setdefault(repo, dict(settled_jobs_seen=0, steps_unread_jobs=0,
+                logs_read=0, logs_reused=0, refusals_found=0, refusals=[], unknown_logs=[],
+                unmapped_failed_checks=[], sources={}))
             failed = set(map(tuple, row['failed_jobs']))
             jobs[repo].update(failed)
             if name == 'workflow_job_completions':
                 cell['settled_jobs_seen'] = row['settled']
+                cell['steps_unread_jobs'] = row.get('steps_unread_jobs', 0)
             last = dt.datetime.fromisoformat(row['latest_receipt'])
             cell['sources'][name] = dict(events_seen=row['settled'], failed_jobs_seen=len(failed),
                 latest_receipt_utc=iso(last), seconds_since_latest_receipt=int((now - last).total_seconds()),
@@ -279,8 +317,4 @@ def prepare_actions_jobs(end, result, readers=None):
                 for pr, check in sorted(row.get('unmapped', ())))
     latest = [src['latest_receipt_utc'] for src in result['sources'].values() if src['latest_receipt_utc']]
     result['latest_receipt_utc'] = max(latest, key=dt.datetime.fromisoformat, default=None)
-    pending = []
-    for repo, failed in jobs.items():
-        repositories[repo]['failed_jobs_seen'] = len(failed)
-        pending.extend((index, repo, run_id, job_id) for index, (run_id, job_id) in enumerate(sorted(failed)))
-    return sorted(pending)
+    return [(repo, run, job) for repo, failed in jobs.items() for run, job in failed]

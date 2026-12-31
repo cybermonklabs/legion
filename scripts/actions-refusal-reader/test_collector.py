@@ -20,7 +20,7 @@ INSTALLATION = 42
 REFUSAL = 'gh: API rate limit exceeded for installation ID 77. (HTTP 403)'
 SCANNER_RUNFILE = os.environ.get('ACTIONS_TEST_SCANNER_RUNFILE')
 SCANNER = str(Path(os.environ['TEST_SRCDIR'], SCANNER_RUNFILE)) if SCANNER_RUNFILE else 'event-jobs'
-SCANNER_STUBS = ('broken', 'killed', 'garbled', 'incomplete', 'clean', 'record')
+SCANNER_STUBS = ('broken', 'killed', 'garbled', 'incomplete', 'clean', 'record', 'two-record')
 WIRE = '''#!{python}
 import json
 import os
@@ -44,16 +44,20 @@ if name == 'tq':
     if 'FROM events.ci_jobs_public' in sql:
         assert sql.count("conclusion = 'failure'") == 2
         jobs = [11, 12] if case == 'warm' else [] if case in ('unaffected', 'check-only') else [11]
+        receipts, unread = [], 0
+        if case.startswith('receipt-'):
+            jobs, receipts, unread = json.loads((root / 'receipt-events.json').read_text())
+        receipt_fields = dict(job_receipts=receipts, steps_unread_jobs=unread) if 'AS job_receipts' in sql else {{}}
         print(json.dumps(dict(repository='example/widgets', settled=len(jobs) + 2,
             failed_jobs=[[91, job] for job in jobs], failure_times=[[job, 1000 + job] for job in jobs],
-            latest_receipt=end, projection_lag_seconds=1)))
+            latest_receipt=end, projection_lag_seconds=1, **receipt_fields)))
     else:
         assert 'FROM events.github_deliveries_public AS deliveries' in sql
         if case == 'check-only':
             print(json.dumps(dict(repository='example/widgets', number=7, received_at=event,
                 failed_checks=['CI'], check_apps=[['CI', 15368]], projection_lag_seconds=1,
                 failing_checks=[dict(name='CI', url='https://github.com/example/widgets/actions/runs/91/job/13')])))
-        elif case == 'quiet':
+        elif case == 'quiet' or case.startswith('receipt-'):
             # A passing pull request in the hour and a receipt at its end leave no source unknown.
             for number, received_at in ((8, event), (9, end)):
                 print(json.dumps(dict(repository='example/widgets', number=number, received_at=received_at,
@@ -87,6 +91,10 @@ elif name == 'curl':
                              '2026-12-30T00:59:53Z gh: Resource not accessible by integration (HTTP 403)\\n200')
         elif case == 'quiet':
             sys.stdout.write('2026-12-30T00:59:51Z ##[error]Process completed with exit code 1.\\n200')
+        elif case == 'receipt-permission':
+            sys.stdout.write('2026-12-30T00:59:51Z gh: Resource not accessible by integration (HTTP 403)\\n200')
+        elif case.startswith('receipt-'):
+            sys.stdout.write('2026-12-30T00:59:51Z completed job\\n200')
         else:
             sys.stdout.write('2026-12-30T00:59:51Z ' + {refusal} + '\\n200')
     else:
@@ -106,10 +114,15 @@ elif name.endswith('-scanner'):
     if name == 'killed-scanner':
         os.kill(os.getpid(), signal.SIGKILL)
     answers = {{'clean-scanner': '{{"records": [], "complete": true}}',
-               'incomplete-scanner': '{{"records": [], "complete": false}}', 'garbled-scanner': '{{"records": [',
-               'record-scanner': '{{"records": [{{"Class": "primary", "Credential": "actions-job-token", '
-                                 '"Request": "", "Identity": "mark", "RefusedAt": "2026-12-30T00:59:51Z", "Line": 1}}], '
-                                 '"complete": true}}'}}
+               'incomplete-scanner': '{{"records": [], "complete": false}}', 'garbled-scanner': '{{"records": ['}}
+    record_data = {{"Class": "primary", "Credential": "actions-job-token",
+                   "Request": "", "Identity": "mark", "RefusedAt": "2026-12-30T00:59:51Z", "Line": 1}}
+    if name in ('record-scanner', 'two-record-scanner'):
+        records = [record_data]
+        if name == 'two-record-scanner':
+            records.append(dict(record_data, Identity='other-mark', Line=2))
+        print(json.dumps(dict(records=records, complete=True)))
+        sys.exit(0)
     if name not in answers:
         sys.exit(3)
     print(answers[name])
@@ -137,7 +150,7 @@ class CollectorTest(unittest.TestCase):
         self.lock = self.root / 'actions-collector.lock'
         self.lock.touch()
         self.db = self.root / 'actions-log-requests.sqlite3'
-        with sqlite3.connect(self.db) as db:
+        with contextlib.closing(sqlite3.connect(self.db)) as db, db:
             db.execute('CREATE TABLE collector_requests (job_id INTEGER PRIMARY KEY, report_hour TEXT NOT NULL, '
                        'request_hour TEXT NOT NULL, repository TEXT NOT NULL, installation INTEGER NOT NULL, '
                        'outcome TEXT NOT NULL, rate_receipt TEXT)')
@@ -177,6 +190,150 @@ class CollectorTest(unittest.TestCase):
         self.assertEqual(report['repositories'][REPO]['settled_jobs_seen'], 2)
         self.assertEqual(report['repositories'][REPO]['job_log_scans'], [])
         self.assertEqual(report['identifiable_job_log_coverage_percent'], 'UNKNOWN')
+
+    def receipt_events(self, *receipts, failed=(), unread=0):
+        (self.root / 'receipt-events.json').write_text(json.dumps([failed, receipts, unread]))
+
+    def assert_receipt_counts(self, report, failed, marked, unread, read, records, unavailable):
+        expected = dict(failed_jobs_seen=failed, marked_jobs_seen=marked, steps_unread_jobs=unread,
+                        logs_read=read, job_log_scan_refusals=records, job_log_scans_unavailable=unavailable)
+        for result in (report, report['repositories'][REPO]):
+            self.assertEqual({name: result.get(name) for name in expected}, expected)
+
+    def test_passing_receipt_with_two_records_reads_once(self):
+        name = 'github-rate-refusals 2 whole'
+        self.receipt_events([91, 12, 1012, [name]])
+        report, calls = self.run_case('receipt-two', scanner='two-record-scanner')
+        self.assertEqual(calls, ['api 12', 'broker', 'scan', 'signed 12'])
+        self.assert_receipt_counts(report, 0, 1, 0, 1, 2, 0)
+        self.assertEqual(report['observed_result'], 'OBSERVED')
+        self.assertEqual(report['identifiable_job_log_coverage_percent'], 100.0)
+        scan, = report['repositories'][REPO]['job_log_scans']
+        self.assertTrue(scan['scan_complete'])
+        self.assertEqual(scan['receipt'], [name])
+
+    def test_zero_whole_receipt_suppresses_log_read(self):
+        self.receipt_events([91, 12, 1012, ['github-rate-refusals 0 whole']])
+        report, calls = self.run_case('receipt-zero', scanner='clean-scanner')
+        self.assertEqual(calls, [])
+        self.assert_receipt_counts(report, 0, 0, 0, 0, 0, 0)
+        self.assertEqual(report['observed_result'], 'NO_OBSERVED')
+
+    def test_permission_only_log_with_zero_whole_receipt_stays_unread(self):
+        self.receipt_events([91, 12, 1012, ['github-rate-refusals 0 whole']])
+        report, calls = self.run_case('receipt-permission', scanner='clean-scanner')
+        self.assertEqual(calls, [])
+        self.assert_receipt_counts(report, 0, 0, 0, 0, 0, 0)
+        self.assertEqual(report['refusals_found'], 0)
+        self.assertEqual(report['observed_result'], 'NO_OBSERVED')
+
+    def test_lost_unknown_and_malformed_receipts_make_clean_scans_unavailable(self):
+        for receipt in ('0 lost', 'unknown', 'count missing'):
+            with self.subTest(receipt=receipt):
+                self.fresh_state()
+                name = f'github-rate-refusals {receipt}'
+                self.receipt_events([91, 12, 1012, [name]])
+                report, calls = self.run_case('receipt-incomplete', scanner='clean-scanner')
+                self.assertEqual(calls, ['api 12', 'broker', 'scan', 'signed 12'])
+                self.assert_receipt_counts(report, 0, 1, 0, 1, 0, 1)
+                self.assertEqual(report['observed_result'], 'UNKNOWN')
+                scan, = report['repositories'][REPO]['job_log_scans']
+                self.assertEqual(scan['receipt'], [name])
+                self.assertFalse(scan['scan_complete'])
+                self.assertIn(name, scan['reason'])
+
+    def test_failed_job_with_receipt_is_read_once(self):
+        name = 'github-rate-refusals 1 whole'
+        self.receipt_events([91, 11, 1011, [name]], failed=[11])
+        report, calls = self.run_case('receipt-failed', scanner='record-scanner')
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        self.assert_receipt_counts(report, 1, 0, 0, 1, 1, 0)
+        scan, = report['repositories'][REPO]['job_log_scans']
+        self.assertEqual(scan.get('receipt'), [name])
+        self.assertTrue(scan['scan_complete'])
+        self.assertEqual(report['observed_result'], 'OBSERVED')
+
+    def test_receipt_shortfall_names_both_counts_and_marks_the_scan_unavailable(self):
+        self.receipt_events([91, 11, 1011, ['github-rate-refusals 2 whole']], failed=[11])
+        report, calls = self.run_case('receipt-short', scanner='record-scanner')
+        self.assertEqual(calls, ['api 11', 'broker', 'scan', 'signed 11'])
+        scan, = report['repositories'][REPO]['job_log_scans']
+        self.assertFalse(scan['scan_complete'])
+        self.assertRegex(scan['reason'], r'\b2\b.*\b1\b')
+        self.assert_receipt_counts(report, 1, 0, 0, 1, 1, 1)
+        self.assertEqual(report['observed_result'], 'OBSERVED')
+
+    def test_repeated_job_deliveries_keep_all_receipt_names(self):
+        names = ['github-rate-refusals 0 whole', 'github-rate-refusals 2 whole']
+        self.receipt_events([91, 12, 1012, [names[0]]], [91, 12, 1012, [names[1]]], [91, 12, 1012, [names[1]]])
+        report, calls = self.run_case('receipt-repeated', scanner='two-record-scanner')
+        self.assertEqual(calls, ['api 12', 'broker', 'scan', 'signed 12'])
+        self.assert_receipt_counts(report, 0, 1, 0, 1, 2, 0)
+        scan, = report['repositories'][REPO]['job_log_scans']
+        self.assertEqual(scan['receipt'], names)
+
+    def test_unread_steps_leave_hour_unknown_without_a_log_request(self):
+        self.receipt_events(unread=2)
+        report, calls = self.run_case('receipt-steps-unread', scanner='clean-scanner')
+        self.assertEqual(calls, [])
+        self.assertEqual(report['observed_result'], 'UNKNOWN')
+        self.assert_receipt_counts(report, 0, 0, 2, 0, 0, 0)
+        self.assertTrue(any('2 non-failed jobs' in reason and 'steps' in reason for reason in report['unknown_reasons']))
+
+    def test_bad_workflow_receipt_fields_leave_the_source_unknown(self):
+        for receipts, unread in (([[91, 12, 1012, [3]]], 0), ([[91, 12, 'bad', ['github-rate-refusals unknown']]], 0),
+                                 ([[91, 12]], 0), ([], -1), ([], True)):
+            with self.subTest(receipts=receipts, unread=unread):
+                self.fresh_state()
+                self.receipt_events(*receipts, unread=unread)
+                report, calls = self.run_case('receipt-invalid', scanner='clean-scanner')
+                self.assertEqual(calls, [])
+                self.assertEqual(report['observed_result'], 'UNKNOWN')
+                self.assertIn('workflow_job_completions read failed (ValueError)', report['unknown_reasons'])
+
+    def test_failed_and_marked_jobs_share_paced_cap_and_resume_from_ledger(self):
+        import actions_refusal_collector as collector
+
+        name = 'github-rate-refusals 2 whole'
+        self.receipt_events([91, 10, 1010, [name]], failed=[11])
+        now = self.end + dt.timedelta(hours=2, minutes=5)
+        times = json.loads((self.root / 'times.json').read_text())
+        times[2] = int((now + dt.timedelta(hours=2)).timestamp())
+        (self.root / 'times.json').write_text(json.dumps(times))
+        args = self.arguments(scanner='two-record-scanner', cap='1', paced=('example', '42'))
+        with mock.patch.dict(os.environ, self.environment('receipt-cap')), \
+                mock.patch.object(sys, 'argv', ['actions_refusal_collector.py', *args]), \
+                mock.patch.object(collector, 'clock_utc', return_value=now), contextlib.redirect_stdout(io.StringIO()):
+            collector.main()
+        path = self.slot / 'report.json'
+        report = json.loads(path.read_text())['actions_job_tokens']
+        self.assertEqual(sorted(self.trace.read_text().splitlines()), ['api 11', 'broker', 'scan', 'signed 11'])
+        self.assertEqual((report['charged_requests'], report['deferred_job_logs'], report['unknown_by_reason']),
+                         (1, 1, {'installation 42 reached the 1-request UTC hourly cap': 1}))
+        self.assert_receipt_counts(report, 1, 1, 0, 1, 2, 0)
+        self.assertEqual(report['identifiable_job_log_coverage_percent'], 50.0)
+
+        later = self.end + dt.timedelta(hours=1)
+        args = self.arguments(scanner='two-record-scanner', cap='1', paced=('example', '42'), end=later)
+        args[0] = 'watch'
+        (self.root / 'receipt-events.json').unlink()
+        with mock.patch.dict(os.environ, self.environment('receipt-cap')), \
+                mock.patch.object(sys, 'argv', ['actions_refusal_collector.py', *args]), \
+                mock.patch.object(collector, 'clock_utc', return_value=now + dt.timedelta(hours=1)), \
+                mock.patch.object(collector, 'run_hour', side_effect=StopIteration) as next_hour, \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(StopIteration):
+                collector.main()
+        next_hour.assert_called_once_with(later, refresh=False)
+        report = json.loads(path.read_text())['actions_job_tokens']
+        self.assertEqual(sorted(self.trace.read_text().splitlines()),
+                         ['api 10', 'api 11', 'broker', 'broker', 'scan', 'scan', 'signed 10', 'signed 11'])
+        self.assertEqual((report['charged_requests'], report['deferred_job_logs'], report['observed_result']),
+                         (2, 0, 'OBSERVED'))
+        self.assert_receipt_counts(report, 1, 1, 0, 2, 4, 0)
+        self.assertEqual(report['identifiable_job_log_coverage_percent'], 100.0)
+        scans = report['repositories'][REPO]['job_log_scans']
+        self.assertEqual([(scan['job_id'], scan['receipt']) for scan in scans], [(11, None), (10, [name])])
 
     def test_paced_installation_stops_at_the_operator_hourly_cap(self):
         # The collector holds every paced request in the last 20 seconds of a UTC hour.

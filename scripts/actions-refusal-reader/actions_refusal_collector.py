@@ -2,6 +2,7 @@ import argparse
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import dataclass, replace
 import datetime as dt
 import fcntl
 import json
@@ -36,6 +37,16 @@ HEADERS = {'resource': 'x-ratelimit-resource', 'used': 'x-ratelimit-used', 'limi
 UNSETTLED_LOG = 'request began but recorded no log outcome'
 LEGACY_UNSETTLED_LOG = 'previous log request did not record an outcome'
 UNRECEIVED_BUDGET = 'charged log request has no recorded GitHub rate-limit receipt'
+
+
+@dataclass(frozen=True)
+class ReportJob:
+    repository: str
+    run_id: int | None
+    job_id: int
+    completed_at_ms: int
+    marked: bool = False
+    receipt: tuple[str, ...] = ()
 
 
 def clock_utc():
@@ -83,6 +94,8 @@ def initialize():
         db.execute('CREATE TABLE IF NOT EXISTS report_jobs (report_hour TEXT NOT NULL, job_id INTEGER NOT NULL, '
                    'repository TEXT NOT NULL, run_id INTEGER, failed_at_ms INTEGER NOT NULL, '
                    'PRIMARY KEY (report_hour, job_id))')
+        db.execute('CREATE TABLE IF NOT EXISTS report_job_receipts (report_hour TEXT NOT NULL, job_id INTEGER NOT NULL, '
+                   'marked INTEGER NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY (report_hour, job_id))')
         db.execute('CREATE TABLE IF NOT EXISTS deferred_reports (report_hour TEXT PRIMARY KEY)')
         if 'capture_id' not in {field[1] for field in db.execute('PRAGMA table_info(deferred_reports)')}:
             db.execute('ALTER TABLE deferred_reports ADD COLUMN capture_id TEXT')
@@ -101,7 +114,7 @@ def event_inputs(end):
     return rows, errors, 'UNKNOWN'
 
 
-def candidates(end, result, rows, errors, failed_at=None):
+def candidates(end, result, rows, errors):
     rows = {name: [{**row, 'repository': row['repository'].casefold()} for row in source]
             for name, source in rows.items()}
     def observed(name):
@@ -112,6 +125,17 @@ def candidates(end, result, rows, errors, failed_at=None):
         return read
 
     pending = base.prepare_actions_jobs(end, result, {name: observed(name) for name in base.ACTIONS_SOURCES})
+    identities = {}
+
+    def identify(repository, run, job):
+        identity = (repository, run)
+        if identities.setdefault(job, identity) != identity:
+            raise ValueError(f'conflicting repository or run for GitHub Actions job {job}')
+
+    for repository, run, job in pending:
+        identify(repository, run, job)
+    failed = set(identities)
+    receipts = defaultdict(set)
     # Prefer GitHub's completion time. For a PR-only job, use its first settlement in the hour.
     timestamps = {}
     out_of_scope = defaultdict(set)
@@ -121,16 +145,14 @@ def candidates(end, result, rows, errors, failed_at=None):
             repository = row['repository']
             for job, timestamp in row.get('failure_times', ()):
                 source_times[job] = min(source_times.get(job, timestamp), timestamp)
+            for run, job, timestamp, names in row.get('job_receipts', ()):
+                identify(repository, run, job)
+                source_times[job] = min(source_times.get(job, timestamp), timestamp)
+                receipts[job].update(names)
             for pr, check, app in row.get('out_of_scope', ()):
                 out_of_scope[app].add((repository, pr, check))
         timestamps.update(source_times)
 
-    jobs = {}
-    for _, repository, run, job in pending:
-        identity = (repository, run, job)
-        if job in jobs and jobs[job] != identity:
-            raise ValueError(f'conflicting repository or run for GitHub Actions job {job}')
-        jobs[job] = identity
     for cell in result['repositories'].values():
         cell.pop('unmapped_failed_checks', None)
     result['out_of_scope_checks_by_app'] = sorted(
@@ -139,9 +161,8 @@ def candidates(end, result, rows, errors, failed_at=None):
               checks=[dict(check_name=check, pull_request_url=f'https://github.com/{repo}/pull/{pr}')
                       for repo, pr, check in sorted(checks)]) for app, checks in out_of_scope.items()),
         key=lambda entry: entry['name'])
-    if failed_at is not None:
-        failed_at.update(timestamps)
-    return sorted(jobs.values(), key=lambda item: (timestamps.get(item[2], 0), item[2]), reverse=True)
+    return [ReportJob(repo, run, job, timestamps.get(job, 0), job not in failed, tuple(sorted(receipts[job])))
+            for job, (repo, run) in identities.items() if job in failed or base.receipt_owes_read(receipts[job])]
 
 
 def request_job_log(repository, job_id, token):
@@ -392,11 +413,24 @@ def track_report(db, hour, capture_id):
                'ON CONFLICT(report_hour) DO UPDATE SET capture_id=excluded.capture_id', (hour, capture_id))
 
 
+def receipt_scan_reason(names, records):
+    scanned = str(len(records or ()))
+    for name in names:
+        whole = base.WHOLE_RECEIPT.fullmatch(name)
+        if whole is None:
+            return f'job receipt {name!r} does not establish scan coverage'
+        expected = whole[1].lstrip('0') or '0'
+        if (len(expected), expected) > (len(scanned), scanned):
+            return f'job receipt expects {expected} refusal records but the scan found {scanned}'
+    return None
+
+
 def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
     credentials, unavailable = {}, {}
     inflight = deque()
     hour = base.iso(end)
     deferred = 0
+    job_details = {candidate.job_id: candidate for candidate in jobs}
 
     def defer_job():
         nonlocal deferred
@@ -408,9 +442,10 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
     def record(repository, run, job, outcome, original_hour=None):
         cell = result['repositories'][repository]
         url = job_url(repository, run, job)
+        candidate = job_details[job]
         scan = dict(job_id=job, run_id=run, job_url=url, report_hour_utc=original_hour or hour,
                     records=outcome.get('dispatch_refusals'),
-                    scan_complete=outcome.get('dispatch_scan_complete', False))
+                    scan_complete=outcome.get('dispatch_scan_complete', False), receipt=candidate.receipt or None)
         if scan['records'] is None:
             scan['reason'] = outcome.get('reason', outcome.get('dispatch_scan_reason', 'no structured scan was saved'))
         cell['job_log_scans'].append(scan)
@@ -419,6 +454,10 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
             cell['logs_reused'] += int(original_hour is not None)
             # A reused log's scan counts in its original hour, as its refusal lines do.
             if not original_hour or original_hour == hour:
+                reason = scan['records'] is not None and receipt_scan_reason(candidate.receipt, scan['records'])
+                if reason:
+                    scan['scan_complete'] = False
+                    scan['reason'] = reason
                 cell['job_log_scans_unavailable'] += int(scan['records'] is None or not scan['scan_complete'])
                 cell['job_log_scan_refusals'] += len(scan['records'] or ())
             record_rate_limit_lines(cell, url, outcome['matches'], base.iso(end), original_hour, repositories)
@@ -432,7 +471,8 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
         record(repo, run, job, outcome)
 
     with ThreadPoolExecutor(max_workers=SIGNED_DOWNLOADS) as workers:
-        for repo, run, job in jobs:
+        for candidate in jobs:
+            repo, run, job = candidate.repository, candidate.run_id, candidate.job_id
             if len(inflight) >= SIGNED_DOWNLOADS:
                 settle_download()
             cached = cached_outcome(db, repo, job)
@@ -521,48 +561,61 @@ def retain_out_of_scope(result, previous):
     result['out_of_scope_checks_by_app'] = sorted(groups.values(), key=lambda group: group['name'])
 
 
-def remember_jobs(db, end, pending, failed_at, result):
+def remember_jobs(db, end, pending, result):
     hour = base.iso(end)
     previous = previous_actions(end)
     retain_out_of_scope(result, previous)
-    saved = {job: (repo, run, timestamp) for job, repo, run, timestamp in
-             db.execute('SELECT job_id, repository, run_id, failed_at_ms FROM report_jobs WHERE report_hour=?', (hour,))}
+    saved = {
+        job: ReportJob(repo, run, job, timestamp, bool(marked), tuple(json.loads(receipt)) if receipt else ())
+        for job, repo, run, timestamp, marked, receipt in db.execute(
+            'SELECT job_id, repository, run_id, failed_at_ms, marked, receipt FROM report_jobs '
+            'LEFT JOIN report_job_receipts USING (report_hour, job_id) WHERE report_hour=?', (hour,))
+    }
     if not saved and previous:
         # Before this table existed, only unread logs and refusal lines carried job URLs in the report.
         for cell in previous['repositories'].values():
             for entry in cell['refusals'] + cell['unknown_logs']:
                 match = base.JOB_URL.fullmatch(entry['job_url'])
                 if match:
-                    saved[int(match[3])] = (match[1].casefold(), int(match[2]), 0)
+                    repo, run, job = match[1].casefold(), int(match[2]), int(match[3])
+                    saved[job] = ReportJob(repo, run, job, 0)
         for table in ('requests', 'collector_requests'):
             for job, repository in db.execute(
                     f'SELECT job_id, repository FROM {table} WHERE report_hour=?', (hour,)):
-                saved.setdefault(job, (repository.casefold(), None, 0))
-    for repo, run, job in pending:
-        old_repo, old_run, old_timestamp = saved.get(job, (repo, run, 0))
-        if old_repo != repo or old_run not in (run, None):
-            raise ValueError(f'conflicting repository or run for saved GitHub Actions job {job}')
-        saved[job] = (repo, run, failed_at.get(job, old_timestamp))
+                saved.setdefault(job, ReportJob(repository.casefold(), None, job, 0))
+    for candidate in pending:
+        old = saved.get(candidate.job_id)
+        if old is not None:
+            if old.repository != candidate.repository or old.run_id not in (candidate.run_id, None):
+                raise ValueError(f'conflicting repository or run for saved GitHub Actions job {candidate.job_id}')
+            candidate = replace(candidate, completed_at_ms=candidate.completed_at_ms or old.completed_at_ms,
+                                marked=candidate.marked and old.marked,
+                                receipt=tuple(sorted(set(candidate.receipt).union(old.receipt))))
+        saved[candidate.job_id] = candidate
     with db:
         db.executemany('INSERT INTO report_jobs VALUES (?, ?, ?, ?, ?) '
                        'ON CONFLICT(report_hour, job_id) DO UPDATE SET '
                        'run_id=excluded.run_id, failed_at_ms=excluded.failed_at_ms',
-                       [(hour, job, repo, run, timestamp) for job, (repo, run, timestamp) in saved.items()])
-        if any(repo.partition('/')[0] == PACED_OWNER for repo, _, _ in saved.values()):
+                       [(hour, j.job_id, j.repository, j.run_id, j.completed_at_ms) for j in saved.values()])
+        db.executemany('INSERT INTO report_job_receipts (report_hour, job_id, marked, receipt) VALUES (?, ?, ?, ?) '
+                       'ON CONFLICT(report_hour, job_id) DO UPDATE SET marked=excluded.marked, receipt=excluded.receipt',
+                       [(hour, j.job_id, j.marked, json.dumps(j.receipt)) for j in saved.values() if j.receipt])
+        if any(j.repository.partition('/')[0] == PACED_OWNER for j in saved.values()):
             track_report(db, hour, result['capture_id'])
-    counts = Counter(repo for repo, _, _ in saved.values())
-    for repository, count in counts.items():
-        cell = result['repositories'].setdefault(repository, dict(settled_jobs_seen=0, logs_read=0, logs_reused=0,
-                                                                  refusals=[], unknown_logs=[], sources={}))
-        cell['failed_jobs_seen'] = count
-    for cell in result['repositories'].values():
+    counts = Counter((j.repository, j.marked) for j in saved.values())
+    for job in saved.values():
+        result['repositories'].setdefault(job.repository, dict(settled_jobs_seen=0, logs_read=0, logs_reused=0,
+                                                               refusals=[], unknown_logs=[], sources={}))
+    for repository, cell in result['repositories'].items():
+        cell['failed_jobs_seen'] = counts[repository, False]
+        cell['marked_jobs_seen'] = counts[repository, True]
+        cell.setdefault('steps_unread_jobs', 0)
         cell['previous_refusal_evidence'] = []
         cell['fixture_rate_limit_lines'] = []
         cell['job_log_scans'] = []
         cell['job_log_scans_unavailable'] = 0
         cell['job_log_scan_refusals'] = 0
-    return [(repo, run, job) for job, (repo, run, _) in
-            sorted(saved.items(), key=lambda item: (item[1][2], item[0]), reverse=True)]
+    return sorted(saved.values(), key=lambda job: (job.completed_at_ms, job.job_id), reverse=True)
 
 
 def observed_result(found, unknown):
@@ -587,14 +640,17 @@ def summarize_refusals(result):
 
 def capture(end, stored=None):
     initialize()
-    rows, pending, failed_at = {}, [], {}
+    pending = []
     carried_unknown = None
     if stored is None:
         result = base.actions_result()
         result.pop('charged_request_cap_per_utc_hour')
         rows, errors, private_count = event_inputs(end)
         result['private_project_repositories']['repository_count'] = private_count
-        pending = candidates(end, result, rows, errors, failed_at)
+        pending = candidates(end, result, rows, errors)
+        unread = sum(cell['steps_unread_jobs'] for cell in result['repositories'].values())
+        if unread:
+            result['unknown_reasons'].append(f'event store did not read steps for {unread} non-failed jobs')
         observed_repositories = (row['repository'] for source in rows.values() for row in source)
     else:
         result = stored
@@ -608,7 +664,7 @@ def capture(end, stored=None):
                                    source='X-RateLimit headers from log API responses', max_parallel_api_requests=1,
                                    paced_installation=PACED_INSTALLATION, max_requests_per_utc_hour=HOURLY_REQUEST_CAP)
     with closing(ledger()) as db:
-        pending = remember_jobs(db, end, pending, failed_at, result)
+        pending = remember_jobs(db, end, pending, result)
         repositories = known_repositories(db, observed_repositories)
         result['deferred_job_logs'] = collect_logs(db, end, pending, result, repositories, carried_unknown)
         counts = db.execute('SELECT installation, count(*) FROM ('
@@ -620,7 +676,8 @@ def capture(end, stored=None):
         result['installation_budget_readings'] = {str(i): json.loads(receipt) for i, receipt in
                                                   db.execute('SELECT installation, receipt FROM installation_budget')}
     cells = result['repositories'].values()
-    result['failed_jobs_seen'] = len(pending)
+    for field in ('failed_jobs_seen', 'marked_jobs_seen', 'steps_unread_jobs'):
+        result[field] = sum(cell[field] for cell in cells)
     result['logs_read'] = sum(cell['logs_read'] for cell in cells)
     result['logs_reused'] = sum(cell['logs_reused'] for cell in cells)
     result['job_log_scans_unavailable'] = sum(cell['job_log_scans_unavailable'] for cell in cells)
@@ -633,9 +690,9 @@ def capture(end, stored=None):
 
 
 def is_exception(result):
-    failed, read = result['failed_jobs_seen'], result['logs_read']
+    admitted = result['failed_jobs_seen'] + result.get('marked_jobs_seen', 0)
     return (result['refusals_found'] > 0 or result.get('job_log_scan_refusals', 0) > 0
-            or result.get('job_log_scans_unavailable', 0) > 0 or (failed > 0 and 100 * read < 90 * failed))
+            or result.get('job_log_scans_unavailable', 0) > 0 or (admitted > 0 and 100 * result['logs_read'] < 90 * admitted))
 
 
 def write_json(path, data):
@@ -719,10 +776,10 @@ def notify_exception(slot, recipient, evidence_prefix):
                             capture_output=True, text=True, timeout=60)
     if upload.returncode:
         raise RuntimeError(f'Actions exception report upload exited {upload.returncode}')
-    failed, read = result['failed_jobs_seen'], result['logs_read']
+    admitted = result['failed_jobs_seen'] + result.get('marked_jobs_seen', 0)
     link = destination.replace('gs://', 'https://storage.cloud.google.com/', 1)
     message = (f"Actions hour ending {report['hour_end_utc']}: {result['observed_result']}. "
-               f"Read {read} of {failed} identifiable failed-job logs "
+               f"Read {result['logs_read']} of {admitted} identifiable failed or marked job logs "
                f"({result['identifiable_job_log_coverage_percent']}%). {counts['refusals_found']} refusal lines. "
                f"{counts['job_log_scan_refusals']} structured refusal records. "
                f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
@@ -802,6 +859,7 @@ def run_hour(end, refresh=False):
 
 def print_result(end, result):
     print(json.dumps(dict(hour_end=base.iso(end), failed=result['failed_jobs_seen'],
+                          marked=result['marked_jobs_seen'], steps_unread=result['steps_unread_jobs'],
                           read=result['logs_read'], charged=result['charged_requests'],
                           refusal_lines=result['refusals_found'], scan_refusals=result['job_log_scan_refusals'],
                           scans_unavailable=result['job_log_scans_unavailable'], observed=result['observed_result'],

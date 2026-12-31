@@ -1,21 +1,18 @@
-# The live control of Dispatch's job-log reader (INFRA-3663; legion #13698 and the pull request that
-# adds this file). Each job plants one known case and makes no GitHub API call: the jobs that source
-# gh-read.sh take it by a sparse checkout and run a stand-in gh. The refusals name the installation
-# 4242424242, which no real installation has, so a census reads them apart. Run it by hand after the
-# reader deploys, once with the reader's worker stopped (nothing may show for 4242424242) and once
-# with it running. With it running, the reader's lines for this run must show what each job's
-# comment names (github_job_log_refusal, github_job_log_unread, github_job_log_alone,
-# envoy_dispatch_job_log_reads_total), with refused_at the time of the job's printed line, read
-# with `date -u` beside it. A job with no receipt step that is read writes github_job_log_alone
-# with its result and records: no receipt confirms its log, so a census counts it apart.
+# Each job plants one known case for the Actions refusal collector. The jobs that source gh-read.sh
+# use a stand-in gh that makes no GitHub API calls. The fixture uses installation 4242424242 so its
+# refusals can be found in the hourly report by installation and job ID.
+# Run this workflow by hand with the collector running and enough budget to read the logs.
+# The collector reads failed jobs and jobs whose receipts count refusals, say lost, or say unknown.
+# For each read, check the job's records in job_log_scans. The report counts the records in
+# job_log_scan_refusals and incomplete scans, a lost or unknown receipt's included, in
+# job_log_scans_unavailable.
 name: job-log refusal control
 on:
   workflow_dispatch:
 permissions: {}
 jobs:
-  # Fails; downloaded for its failure. One github_job_log_refusal: class primary, credential
-  # installation:4242424242, identity request, request the line's ID; result refused; and
-  # github_job_log_alone, records 1.
+  # Fails, so the collector reads its log. Expect one primary record for installation:4242424242,
+  # with the request ID and timestamp from the refusal line.
   failed-refusal:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -26,9 +23,7 @@ jobs:
           echo "gh: API rate limit exceeded for installation ID 4242424242. If you reach out to GitHub Support for help, please include the request ID $request and timestamp $(date -u '+%Y-%m-%d %H:%M:%S') UTC. (HTTP 403)"
           exit 1
 
-  # Fails; downloaded for its failure. One github_job_log_refusal: class unclassified (a 403 that
-  # names no limit), credential unknown; result refused; github_job_log_alone, records 1. That
-  # hour reads UNKNOWN.
+  # Fails, so the collector reads its log. Expect one unclassified record with unknown credential.
   failed-forbidden:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -38,9 +33,8 @@ jobs:
           echo 'gh: Forbidden (HTTP 403)'
           exit 1
 
-  # Fails; downloaded for its failure. Its only rate words are in its run step's script, which the
-  # log prints before the step's output: no github_job_log_refusal; result log_alone (no receipt
-  # step), and github_job_log_alone, records 0, so its zero is not a complete one.
+  # Fails, so the collector reads its log. Expect a complete scan with zero records. The rate
+  # words appear only in the runner's copy of the script before the step's output.
   failed-script-words:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -50,9 +44,9 @@ jobs:
           : 'gh: API rate limit exceeded for installation ID 4242424242. (HTTP 403)'
           exit 1
 
-  # Passes; its receipt counts one, so it is downloaded. gh_wait_reset meets a 403 with a
-  # retry-after of 1 s, marks it, waits and calls once more. One github_job_log_refusal: class
-  # secondary, credential installation:4242424242, identity request; result refused.
+  # Passes with "1 whole", so the collector reads its log. gh_wait_reset retries a 403 with a
+  # retry-after of 1 s. Expect one secondary record for installation:4242424242 with the
+  # request ID from the refused answer and a complete scan.
   marked-refusal:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -121,9 +115,9 @@ jobs:
         if: always()
         run: 'true'
 
-  # Fails (gh_wait_reset exits 74: the mark could not be kept); its receipt says lost. One
-  # github_job_log_refusal: class unclassified, credential installation:4242424242; and
-  # github_job_log_unread, result marks_lost. That hour reads UNKNOWN.
+  # Fails when gh_wait_reset exits 74. The collector reads the job once despite its "0 lost"
+  # receipt also qualifying it. Expect one unclassified record for installation:4242424242
+  # and an incomplete scan counted in job_log_scans_unavailable.
   lost-mark:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -182,11 +176,10 @@ jobs:
         if: always()
         run: 'true'
 
-  # Passes: its script swallows gh_wait_reset's exit 74, as front-door's does, and the step's
-  # RUNNER_TEMP is a path no file can be written under, so neither the mark nor the loss file is
-  # kept. gh-read.sh flags the loss in the job's environment, so the receipt says "0 lost" and the
-  # passing job is downloaded. One github_job_log_refusal: class unclassified, credential
-  # installation:4242424242; and github_job_log_unread, result marks_lost. That hour reads UNKNOWN.
+  # Passes after handling exit 74. The step's RUNNER_TEMP cannot hold the mark or loss file,
+  # so gh-read.sh records the loss in the job environment. The "0 lost" receipt admits the log.
+  # Expect one unclassified record for installation:4242424242 and an incomplete scan counted
+  # in job_log_scans_unavailable.
   swallowed-lost-mark:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -244,9 +237,8 @@ jobs:
         if: always()
         run: 'true'
 
-  # Fails; downloaded for its failure. Its one line ends in a bare "HTTP 403", a status shape the
-  # reader reads: one github_job_log_refusal, class unclassified, credential unknown, identity
-  # line; result refused; github_job_log_alone, records 1. That hour reads UNKNOWN.
+  # Fails, so the collector reads its log. Expect one unclassified record with unknown
+  # credential and line identity for the diagnostic ending in HTTP 403.
   failed-bare-403:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -256,7 +248,7 @@ jobs:
           echo 'Error: the release read failed: HTTP 403'
           exit 1
 
-  # Passes; its receipt is "0 whole", so it is owed no read: no row, no line.
+  # Passes with "0 whole". The collector skips its log.
   clean-pass:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -286,8 +278,7 @@ jobs:
         if: always()
         run: 'true'
 
-  # Passes its timeout-minutes, which GitHub delivers as cancelled, with no receipt: a row with no
-  # download, github_job_log_unread result no_receipt, and no GitHub call. That hour reads UNKNOWN.
+  # When GitHub reports this job as cancelled, it has no receipt to qualify it for a read.
   cancelled-no-receipt:
     runs-on: ubuntu-24.04
     timeout-minutes: 1
