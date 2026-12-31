@@ -2494,6 +2494,7 @@ workflowstore.TaskWorkflowImport attempts[].report.handoff_version none
 workflowstore.TaskWorkflowImport attempts[].report.id none
 workflowstore.TaskWorkflowImport attempts[].report.issue issue
 workflowstore.TaskWorkflowImport attempts[].report.launch none
+workflowstore.TaskWorkflowImport attempts[].report.notice none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.merge_commit none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.number none
 workflowstore.TaskWorkflowImport attempts[].report.pull_request.pull_id none
