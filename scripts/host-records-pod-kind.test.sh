@@ -262,6 +262,7 @@ finish() {
     sleep 0.1
     tenths=$((tenths + 1))
   done
+  ended_ms=$(date +%s%3N)
   status=0
   wait "$pid" || status=$?
   [ "$tenths" -lt 450 ] || status=unfinished
@@ -304,19 +305,36 @@ no_capture_file() { if compgen -G "$fx/tmp/kind-sandbox-capture.*" >/dev/null; t
 
 reads_made() { lines "$fx/docker.log" '|run --rm --name host-records-read-'; }
 
-cleanup_timing() {
-  local what=$1 at rest first=''
-  if [ -s "$fx/started.log" ]; then
+stop_to_cleanup() {
+  local what=$1 stop=$2 name=$3 at rest first='' last='' gap longest=0 shown=UNKNOWN
+  if [ -n "$stop" ] && [ -s "$fx/started.log" ]; then
     while IFS='|' read -r at rest; do
-      if [ "$at" -ge "$sent_ms" ]; then
-        first=$((at - sent_ms))
-        break
+      [ "$at" -ge "$stop" ] || continue
+      if [ -z "$first" ]; then
+        first=$((at - stop))
+      else
+        gap=$((at - last))
+        [ "$gap" -le "$longest" ] || longest=$gap
       fi
+      last=$at
     done <"$fx/started.log"
   fi
-  if [ -z "$first" ]; then echo "UNKNOWN: no bounded call started after the signal in $fx/started.log"; fi
-  check "$what: cleanup starts at once, not at the call's deadline (its first bounded call ${first:-UNKNOWN}ms after the signal, want under 5000ms)" \
+  if [ -z "$first" ]; then
+    echo "UNKNOWN: no bounded call started after the $name in $fx/started.log"
+  else
+    gap=$((ended_ms - last))
+    [ "$gap" -le "$longest" ] || longest=$gap
+    shown=${longest}ms
+  fi
+  check "$what: cleanup starts at once, not at the call's deadline (its first bounded call ${first:-UNKNOWN}ms after the $name, want under 5000ms)" \
     "$([ -n "$first" ] && [ "$first" -lt 5000 ] && echo true || echo false)"
+  check "$what: cleanup never stops between its steps (its longest wait between bounded calls, or from its last call to the run's end, $shown, want under 5000ms)" \
+    "$([ -n "$first" ] && [ "$longest" -lt 5000 ] && echo true || echo false)"
+}
+
+cleanup_timing() {
+  local what=$1
+  stop_to_cleanup "$what" "$sent_ms" signal
   check "$what: the run ends well before the call's ${short}s deadline (${took}s after the signal, want under 20s)" \
     "$([ "$took" -lt 20 ] && echo true || echo false)"
 }

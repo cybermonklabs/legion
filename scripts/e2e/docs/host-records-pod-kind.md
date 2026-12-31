@@ -227,8 +227,11 @@ Each case is a part: `bash scripts/host-records-pod-kind.test.sh <part>` runs on
 Bazel runs the parts in four targets, `//scripts:host_records_pod_kind_test_part_1` to `_part_4`, so each stays a small test.
 The stand-in `timeout` records the deadline of each call, the time it starts, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 An interrupted call's deadline is the stand-in's 30 seconds.
-A cleanup after a signal starts at once when the first command it runs under a deadline starts within 5 seconds of the signal, as the stand-in `timeout` records it;
-the run must also end within 20 seconds of the signal, so a cleanup that runs long under load fails only that bound, and a cleanup that waits for the call's deadline fails both.
+A cleanup after a signal starts at once when the first command it runs under a deadline starts within 5 seconds of the signal, as the stand-in `timeout` records it.
+Each case that checks this start also checks that the cleanup never stops:
+no two of its commands under a deadline start 5 seconds or more apart, and the run ends within 5 seconds of the last one.
+These bounds leave room for a loaded machine and still catch a delay of a few seconds before, between or after the cleanup's steps.
+The run must also end within 20 seconds of the signal, so a cleanup that runs long under load fails only that bound, and a cleanup that waits for the call's deadline fails both.
 The test checks that:
 
 - the image preflight makes six reads for both hosts, three for Oh My Pi and four for Claude Code, each of the image ID with `--cpus 1 --memory 512m` and a 120-second deadline;

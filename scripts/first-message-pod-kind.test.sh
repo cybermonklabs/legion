@@ -217,6 +217,7 @@ finish() {
     sleep 0.1
     tenths=$((tenths + 1))
   done
+  ended_ms=$(date +%s%3N)
   status=0
   wait "$pid" || status=$?
   [ "$tenths" -lt 450 ] || status=unfinished
@@ -274,19 +275,45 @@ interrupt() {
   took=$((SECONDS - sent))
 }
 
-cleanup_timing() {
-  local what=$1 at rest first=''
-  if [ -s "$fx/started.log" ]; then
+stop_to_cleanup() {
+  local what=$1 stop=$2 name=$3 at rest first='' last='' gap longest=0 shown=UNKNOWN
+  if [ -n "$stop" ] && [ -s "$fx/started.log" ]; then
     while IFS='|' read -r at rest; do
-      if [ "$at" -ge "$sent_ms" ]; then
-        first=$((at - sent_ms))
-        break
+      [ "$at" -ge "$stop" ] || continue
+      if [ -z "$first" ]; then
+        first=$((at - stop))
+      else
+        gap=$((at - last))
+        [ "$gap" -le "$longest" ] || longest=$gap
       fi
+      last=$at
     done <"$fx/started.log"
   fi
-  if [ -z "$first" ]; then echo "UNKNOWN: no bounded call started after the signal in $fx/started.log"; fi
-  check "$what: cleanup starts at once, not at the call's deadline (its first bounded call ${first:-UNKNOWN}ms after the signal, want under 5000ms)" \
+  if [ -z "$first" ]; then
+    echo "UNKNOWN: no bounded call started after the $name in $fx/started.log"
+  else
+    gap=$((ended_ms - last))
+    [ "$gap" -le "$longest" ] || longest=$gap
+    shown=${longest}ms
+  fi
+  check "$what: cleanup starts at once, not at the call's deadline (its first bounded call ${first:-UNKNOWN}ms after the $name, want under 5000ms)" \
     "$([ -n "$first" ] && [ "$first" -lt 5000 ] && echo true || echo false)"
+  check "$what: cleanup never stops between its steps (its longest wait between bounded calls, or from its last call to the run's end, $shown, want under 5000ms)" \
+    "$([ -n "$first" ] && [ "$longest" -lt 5000 ] && echo true || echo false)"
+}
+
+call_started() {
+  local at rest
+  if [ -s "$fx/started.log" ]; then
+    while IFS='|' read -r at rest; do
+      case $rest in *"$1"*) echo "$at"; return ;; esac
+    done <"$fx/started.log"
+  fi
+}
+
+cleanup_timing() {
+  local what=$1
+  stop_to_cleanup "$what" "$sent_ms" signal
   check "$what: the run ends well before the call's ${short}s deadline (${took}s after the signal, want under 20s)" \
     "$([ "$took" -lt 20 ] && echo true || echo false)"
 }
@@ -573,6 +600,8 @@ part_probe_hang_child() {
   began=$SECONDS
   run_case
   took=$((SECONDS - began))
+  probe_ms=$(call_started -dev-probe)
+  stop_to_cleanup "a probe whose child keeps its output open" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
   check "a probe whose child keeps its output open: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
   check "a probe whose child keeps its output open: the run ends soon after the probe's deadline, not when its 60s child ends (${took}s, want under 20s)" \
     "$([ "$took" -lt 20 ] && echo true || echo false)"
@@ -589,6 +618,8 @@ part_probe_stubborn_child() {
   began=$SECONDS
   run_case
   took=$((SECONDS - began))
+  probe_ms=$(call_started -dev-probe)
+  stop_to_cleanup "a probe whose child ignores TERM" "${probe_ms:+$((probe_ms + short * 1000))}" "probe's deadline"
   check "a probe whose child ignores TERM: the run fails" "$([ "$status" != 0 ] && [ "$status" != unfinished ] && echo true || echo false)"
   check "a probe whose child ignores TERM: the run ends soon after the probe's deadline, not when its 60s child ends (${took}s, want under 20s)" \
     "$([ "$took" -lt 20 ] && echo true || echo false)"
@@ -632,10 +663,12 @@ part_outer_timeout() {
   echo hang >"$fx/fault.driver"
   launcher=("$real_timeout" 8)
   began=$SECONDS
+  began_ms=$(date +%s%3N)
   run_case
   took=$((SECONDS - began))
   check "under timeout 8 bash <script>, a hung driver: timeout reports its deadline" "$(is "$status" 124)"
   check "under timeout 8 bash <script>, a hung driver: the run ends before the driver's ${short}s stand-in deadline would end it (${took}s, want under 25s)" "$([ "$took" -lt 25 ] && echo true || echo false)"
+  stop_to_cleanup "under timeout 8 bash <script>, a hung driver" "$((began_ms + 8000))" "outer timeout's TERM"
   check "under timeout 8 bash <script>, a hung driver: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"
   check "under timeout 8 bash <script>, a hung driver: cleanup ran once (one listing of PostgreSQL)" \
     "$(is "$(lines "$fx/docker.log" '|ps -aq --no-trunc --filter name=^/first-message-pod-pg-')" 1)"
