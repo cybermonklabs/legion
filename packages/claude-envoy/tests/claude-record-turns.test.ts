@@ -20,7 +20,9 @@ import {
 } from "../src/claude-record-delivery"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import type { ChannelNotificationOutcome } from "../src/envoy-channel-server"
+import { createModSeat } from "../src/mod-holder"
 import {
+  ModRequestGoneError,
   ModRequestLateError,
   ModRequestNotSentError,
   ModRequestUnansweredError,
@@ -376,6 +378,38 @@ test("a send the mod never answered is settled by its row, with no refusal poste
   )
   expect((await work.effect).kind).toBe("conversation")
   expect(replies).toBe(0)
+})
+
+test("a message that a mod had not answered within the limit goes back once that mod is gone, and may be a repeat where its line had a name", async () => {
+  const f = await fixture("late words")
+  const seat = createModSeat(() => undefined)
+  const router = routerOn(f, f.runtime, {
+    deliver: async ({ attribute, takenBy }) => {
+      takenBy?.(seat.holder)
+      await attribute?.("55555555-5555-4555-8555-555555555555")
+      throw new ModRequestLateError("the mod did not answer in time")
+    },
+  })
+  const prepared = await router.prepareRecorded?.(await inputFor(f))
+  if (prepared === undefined) throw new Error("expected accepted person turn")
+  const work = f.runtime.deliver({ identity: f.identity, effect: () => prepared.work() })
+  let isOver = false
+  const ended = work.effect.then(
+    () => undefined,
+    (error: unknown) => {
+      isOver = true
+      return error
+    },
+  )
+  await work.admitted
+  await settled()
+  const isEarly = isOver
+  seat.givesUp()
+  expect(await ended).toBeInstanceOf(ModRequestGoneError)
+  expect({ isEarly, mayBeRepeat: f.runtime.mayBeRepeat(f.identity) }).toEqual({
+    isEarly: false,
+    mayBeRepeat: true,
+  })
 })
 
 const storedPrompt = (uuid: string, content: string) => ({
@@ -1976,6 +2010,13 @@ const FORK_ENDS: readonly {
     how: "that Claude Code left open past its limit tells its person no internal error",
     reason: "the mod did not answer model.fork within 600000 ms",
     end: (reason) => new ModRequestLateError(reason),
+    isInternal: true,
+    isLogged: true,
+  },
+  {
+    how: "that a closed terminal took tells its person no internal error",
+    reason: "the mod that took model.fork is gone",
+    end: (reason) => new ModRequestGoneError(reason),
     isInternal: true,
     isLogged: true,
   },
