@@ -17,6 +17,7 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -113,47 +114,59 @@ func TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound(t *testing
 // uploads the same shape and checks the copies against that upload (requireSeededCopyIsTheUpload).
 const coldReadShapeName = "headings"
 
-// storeColdReadCopies stores count new documents in memory's issue, each holding update as its
-// whole stored history, in one statement, and answers their ids. An upload of a new document
-// stores that: one doc_updates row, version 1, content changed, holding the seed's encoding
-// (docs.SeededUpdateForTest), in a non-primary artifact of kind doc that the session memory-test
-// created. requireSeededCopyIsTheUpload checks every column of such a copy against an upload.
+// PostgreSQL can copy a stored bytea in its compressed form. Writing the first update
+// before copying it avoids recompressing the same seed for every document in the fill.
 func storeColdReadCopies(t *testing.T, memory *memoryHarness, update []byte, count int) []string {
 	t.Helper()
-	rows, err := memory.database.Pool.Query(context.Background(), `
-		with created as (
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-			select issues.key, issues.project_key, copy.slug, copy.slug || '.md', 'doc', false,
-				jsonb_build_object('kind', 'session', 'id', 'memory-test')
-			from issues, lateral (
-				select format('cold-cache-%s', lpad(n::text, 3, '0')) as slug
-				from generate_series(0, $2::integer - 1) n
-			) copy
-			where issues.key = $1
-			returning id
-		), stored as (
+	ctx := t.Context()
+	var ids []string
+	err := pgx.BeginFunc(ctx, memory.database.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			with created as (
+				insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				select issues.key, issues.project_key, copy.slug, copy.slug || '.md', 'doc', false,
+					jsonb_build_object('kind', 'session', 'id', 'memory-test')
+				from issues, lateral (
+					select format('cold-cache-%s', lpad(n::text, 3, '0')) as slug
+					from generate_series(0, $2::integer - 1) n
+				) copy
+				where issues.key = $1
+				returning id, slug
+			), stored as (
+				insert into doc_updates (artifact_id, version, update, content_changed)
+				select id, 1, $3, true from created where slug = 'cold-cache-000'
+			)
+			select id::text from created order by slug
+		`, memory.issue, count, update)
+		if err != nil {
+			return err
+		}
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		if len(ids) != count {
+			return fmt.Errorf("created %d cache-fill documents, want %d", len(ids), count)
+		}
+		if count < 2 {
+			return nil
+		}
+		copied, err := tx.Exec(ctx, `
 			insert into doc_updates (artifact_id, version, update, content_changed)
-			select id, 1, $3, true from created
-		)
-		select id::text from created
-	`, memory.issue, count, update)
+			select copy.id::uuid, 1, seed.update, true
+			from doc_updates seed, unnest($2::text[]) as copy(id)
+			where seed.artifact_id = $1 and seed.version = 1
+		`, ids[0], ids[1:])
+		if err != nil {
+			return err
+		}
+		if copied.RowsAffected() != int64(count-1) {
+			return fmt.Errorf("copied the seed to %d cache-fill documents, want %d", copied.RowsAffected(), count-1)
+		}
+		return nil
+	})
 	if err != nil {
 		t.Fatalf("store %d copies of the cache-fill document: %v", count, err)
-	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("read the id of a stored copy: %v", err)
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("store %d copies of the cache-fill document: %v", count, err)
-	}
-	if len(ids) != count {
-		t.Fatalf("stored %d copies of the cache-fill document, want %d", len(ids), count)
 	}
 	return ids
 }
@@ -174,7 +187,7 @@ func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedI
 	if err != nil {
 		t.Fatalf("encode the seed of the cold-read document: %v", err)
 	}
-	seededID := storeColdReadCopies(t, memory, update, 1)[0]
+	seededIDs := storeColdReadCopies(t, memory, update, 2)
 	type storedDocument struct {
 		rows              int
 		columns, artifact string
@@ -193,7 +206,10 @@ func requireSeededCopyIsTheUpload(t *testing.T, memory *memoryHarness, uploadedI
 		}
 		return stored
 	}
-	uploaded, seeded := read(uploadedID), read(seededID)
+	uploaded, seeded, copied := read(uploadedID), read(seededIDs[0]), read(seededIDs[1])
+	if copied.rows != seeded.rows || copied.columns != seeded.columns || copied.artifact != seeded.artifact || !bytes.Equal(copied.update, seeded.update) {
+		t.Fatalf("the second seeded document differs from the first in its artifact metadata or stored update")
+	}
 	if uploaded.rows != 1 || seeded.rows != 1 {
 		t.Fatalf("the upload of the cold-read document stored %d doc_updates rows and its seeded copy %d, want one each", uploaded.rows, seeded.rows)
 	}
