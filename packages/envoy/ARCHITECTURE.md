@@ -743,6 +743,7 @@ The three share one module, which pins their dependency versions, and one image;
   The relay remembers at most 10,000 events that it handed on ahead, open gaps included, and at most 1,000 of these gaps.
   While a write stays open past one of these limits, the events beyond it come with the ordered feed.
   The start of the relay waits for the horizon, so the first subscriber of either feed waits for the writes that are open then.
+  A read ahead begins only after the ordered feed's read has succeeded, so an ordered read that keeps failing holds back both feeds.
   Every event of this feed carries the payload its writer stored, so its reader takes the fields that the ordered feed reads from other rows, such as a post's deletion mark, from those rows.
   The feed checks no access: its reader checks that a person may see the event and each project its references name before that person sees anything of it.
   A closed feed means that events may be missing, so its reader subscribes again and reads its list again.
