@@ -64,7 +64,7 @@ func (r Request) Validate(kind jobspec.Kind) error {
 		if !canonicalUUID(r.Run) || r.Sources.Revision < 0 {
 			return errors.New("list needs a canonical run UUID and a nonnegative source list revision")
 		}
-	case jobspec.Update, jobspec.Full, jobspec.FetchProbe, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire:
+	case jobspec.Update, jobspec.Full, jobspec.InitializeIndex, jobspec.FetchProbe, jobspec.Withdraw, jobspec.BucketGC, jobspec.Retire:
 		if _, err := codegraphbases.IndexObjectName(r.Repo, r.RepositoryID, r.Engine.Hash); err != nil {
 			return fmt.Errorf("repository and engine: %w", err)
 		}
@@ -82,6 +82,15 @@ func (r Request) Validate(kind jobspec.Kind) error {
 	}
 
 	switch kind {
+	case jobspec.InitializeIndex:
+		if !canonicalUUID(r.Run) || r.RunSequence != 0 || r.Commit != "" || r.Predecessor != "" ||
+			r.WithdrawGeneration != "" || r.Bundle != nil || r.BrokerURL != "" || r.BrokerProfile != "" {
+			return errors.New("initialize-index needs a canonical run UUID and no build, withdrawal, or source transport inputs")
+		}
+		if r.Engine.Release == "" || r.Engine.Settings == nil {
+			return errors.New("initialize-index needs the engine release and settings")
+		}
+		return r.validateSource(true)
 	case jobspec.Update, jobspec.Full:
 		if r.DefaultBranch == "" || !commitID.MatchString(r.Commit) || r.Run == "" || r.RunSequence < 1 {
 			return errors.New("build needs a default branch, full commit id, run and positive run sequence")
