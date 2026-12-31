@@ -132,7 +132,7 @@ func Write(w http.ResponseWriter, r *http.Request, form Form, code apicode.Code,
 	WriteAt(w, r, form, code, 0, message)
 }
 
-// WriteAt is Write for a code that takes its status from the call (apicode.AnswerNotKept): it
+// WriteAt is Write for a code that takes its status from the call (StatusFromCall): it
 // answers that code at status. status is the call's status for a code that takes one and 0 for
 // any other, as in RenderCode, so a call status given with another code, or none given with a code
 // that takes one, is answered as any other code the version does not answer.

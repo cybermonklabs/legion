@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 )
@@ -318,6 +321,40 @@ func TestRUMForwardReturnsRedirectWithoutFollowingIt(t *testing.T) {
 	handler.ServeHTTP(response, req)
 	if response.Code != http.StatusTemporaryRedirect || response.Header().Get("Location") != "" || calls.Load() != 1 {
 		t.Fatalf("got status %d after %d intake calls; want 307 without redirecting the forward or browser", response.Code, calls.Load())
+	}
+}
+
+func TestRUMForwardAnswersTheIntakesRefusalAsItsOwnProblem(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusForbidden, http.StatusServiceUnavailable} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			t.Parallel()
+			capture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, "the intake's own words")
+			}))
+			t.Cleanup(capture.Close)
+			handler, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+				options.RUM = rumFixtureConfig(t, capture)
+			})
+			req := httptest.NewRequest(http.MethodPost, testRUMForwardURL+rumForwardTarget("/api/v2/rum"), strings.NewReader("fixture"))
+			req.Header.Set(identity.UserHeader, testRUMPerson)
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, req)
+			requireCodedRefusal(t, "a batch the intake refuses", response, status, "RUM_INTAKE_REFUSED")
+			var problem dispatchwire.Problem
+			if err := json.Unmarshal(response.Body.Bytes(), &problem); err != nil {
+				t.Fatal(err)
+			}
+			if got := response.Header().Get("Content-Type"); got != apirefusal.ProblemContentType ||
+				problem.Type != dispatchwire.ProblemType("RUM_INTAKE_REFUSED") || problem.Status != status {
+				t.Errorf("the refusal is %s %s, want the problem of RUM_INTAKE_REFUSED at %d", got, response.Body, status)
+			}
+			if strings.Contains(response.Body.String(), "the intake's own words") {
+				t.Errorf("the refusal repeats the intake's text: %s", response.Body)
+			}
+		})
 	}
 }
 

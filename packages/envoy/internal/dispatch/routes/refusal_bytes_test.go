@@ -588,15 +588,23 @@ func routerCSPRefusalRows(t *testing.T, rows routerRefusalRows) {
 func routerRUMRefusalRows(t *testing.T, rows routerRefusalRows) {
 	t.Helper()
 	handler, _ := newTestRouter(t)
-	send := func(user string) *httptest.ResponseRecorder {
+	intake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "the intake's own words", http.StatusForbidden)
+	}))
+	t.Cleanup(intake.Close)
+	forwarding, _ := newTestRouterWith(t, func(options *AppContextOptions) {
+		options.RUM = rumFixtureConfig(t, intake)
+	})
+	send := func(handler http.Handler, user string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodPost, refusalOrigin+rumForwardPath+"?ddforward=%2Fapi%2Fv2%2Frum", strings.NewReader("{}"))
 		if user != "" {
 			request.Header.Set("X-Dispatch-User", user)
 		}
 		return routerRefusalRequest(handler, request)
 	}
-	rows.record(t, "rum-no-identity"+rumForwardPath, "NO_IDENTITY", 401, send(""))
-	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send("alice@d.example"))
+	rows.record(t, "rum-no-identity"+rumForwardPath, "NO_IDENTITY", 401, send(handler, ""))
+	rows.record(t, "rum-disabled"+rumForwardPath, "RUM_DISABLED", 503, send(handler, "alice@d.example"))
+	rows.record(t, "rum-intake-refused"+rumForwardPath, "RUM_INTAKE_REFUSED", 403, send(forwarding, "alice@d.example"))
 }
 
 func routerStartingRefusalRows(t *testing.T, rows routerRefusalRows) {

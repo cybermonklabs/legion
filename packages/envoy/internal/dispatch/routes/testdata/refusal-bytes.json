@@ -631,6 +631,12 @@
     "headers": {},
     "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_disabled\",\"title\":\"Service Unavailable\",\"status\":503,\"detail\":\"RUM is not configured\",\"code\":\"RUM_DISABLED\",\"error\":\"RUM is not configured\"}\n"
   },
+  "rum-intake-refused/api/v2/rum/forward": {
+    "status": 403,
+    "content_type": "application/problem+json",
+    "headers": {},
+    "body": "{\"type\":\"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#rum_intake_refused\",\"title\":\"RUM Intake Refused\",\"status\":403,\"detail\":\"the RUM intake refused the batch\",\"code\":\"RUM_INTAKE_REFUSED\",\"error\":\"the RUM intake refused the batch\"}\n"
+  },
   "rum-no-identity/api/v2/rum/forward": {
     "status": 401,
     "content_type": "application/problem+json",

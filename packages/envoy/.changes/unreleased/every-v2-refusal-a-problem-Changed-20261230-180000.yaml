@@ -7,8 +7,10 @@ body: |-
   import and launches, an issue's Referenced by rows and their count, a result's supersession and
   the unsubscribe requests of an agent. So do the router's own refusals at a `/api/v2` path: the
   answer to a path no route serves (`NO_ROUTE`), the cookie write from another origin,
-  `FORWARDED_FOR_INVALID`, `HOST_MISMATCH`, `NOT_READY` and the refusals of `/api/v2/rum`. A client
-  that reads `code` and `error` needs no change. A keyed write's refusal names the steps of its
+  `FORWARDED_FOR_INVALID`, `HOST_MISMATCH`, `NOT_READY` and the refusals of
+  `POST /api/v2/rum/forward`. A batch that the RUM intake refuses there answers the new code
+  `RUM_INTAKE_REFUSED` at the intake's status, where it had an empty body. A client that reads
+  `code` and `error` needs no change. A keyed write's refusal names the steps of its
   invocation under `invocation_steps`, which was `steps`: a problem's own `steps` list the writes
   of a refused write of several.
 
