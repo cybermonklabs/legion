@@ -386,9 +386,8 @@ test("Back after Enter in Search before its script has come closes it, and nothi
     await expect(page).toHaveURL(list);
     await expect(bar(page)).toHaveCount(0);
 
-    const came = page.waitForResponse(DIALOGS);
-    dialogs.release();
-    await (await came).finished();
+    await scriptComes(page, dialogs.release, DIALOGS);
+    await expect(bar(page), "Search opened by itself").toHaveCount(0);
     await page.keyboard.press("/");
     await expect(bar(page).getByRole("listbox", { name: "Search results" })).toBeVisible();
     await expect(barField(page), "Search opened by itself").toHaveValue("");
@@ -502,29 +501,45 @@ async function openAt(page: Page, path: string): Promise<void> {
   await expect(page.getByText("First opening row").first()).toBeVisible();
 }
 
-for (const { acts, open, where } of [
-  { acts: null, open: (page: Page) => openAt(page, "/"), where: "the Inbox" },
+for (const { open, says, where } of [
+  { open: (page: Page) => openAt(page, "/"), says: [], where: "the Inbox" },
   {
-    acts: "the project CORE",
     open: (page: Page) => openAt(page, "/projects/CORE/issues"),
+    says: ["Acting on the project CORE"],
     where: "a project",
   },
   {
-    acts: "CORE-1",
     open: async (page: Page) => {
+      await createIssue({ project: "CORE", title: "Second opening row" });
+      await createIssue({ project: "CORE", title: "Third opening row" });
       await openAt(page, "/projects/CORE/issues");
-      await page.getByRole("checkbox", { exact: true, name: "Select CORE-1" }).check();
+      for (const key of ["CORE-1", "CORE-2", "CORE-3"]) {
+        await page.getByRole("checkbox", { exact: true, name: `Select ${key}` }).check();
+      }
     },
-    where: "a project with a row selected",
+    says: ["Acting on CORE-1, CORE-2 and CORE-3", "for the whole project"],
+    where: "a project with three rows selected",
   },
-  { acts: "CORE-1", open: (page: Page) => openAt(page, "/issues/CORE-1"), where: "an issue" },
-  { acts: "harbour-notes.md", open: openDocument, where: "a document" },
   {
-    acts: "harbour-notes.md",
+    open: (page: Page) => openAt(page, "/issues/CORE-1"),
+    says: ["Acting on CORE-1", "for the whole project"],
+    where: "an issue",
+  },
+  {
+    open: openDocument,
+    says: ["Acting on harbour-notes.md", "for the whole project"],
+    where: "a document",
+  },
+  {
     open: async (page: Page) => {
       await openDocument(page);
       await placeCaretIn(documentEditor(page), "before", BLOCK);
     },
+    says: [
+      "Acting on harbour-notes.md",
+      "for the block you are writing in",
+      "for the whole project",
+    ],
     where: "a document with the cursor in a block",
   },
 ]) {
@@ -558,8 +573,8 @@ for (const { acts, open, where } of [
       await expect(bar(page).getByText("Loading…")).toBeVisible();
       await scriptComes(page, dialogs.release, DIALOGS);
       await expect(bar(page).getByText("Loading…")).toHaveCount(0);
-      if (acts === null) await expect(line).toHaveCount(0);
-      else await expect(line).toContainText(`Acting on ${acts}`);
+      await expect(line).toHaveCount(says.length === 0 ? 0 : 1);
+      for (const words of says) await expect(line).toContainText(words);
       expect(await places()).toEqual(before);
     } finally {
       await context.close();
@@ -795,6 +810,47 @@ test("a list opened before the panels' script has come keeps the row that an arr
     expect(before).toMatchObject({ whole: true });
     await page.keyboard.press("Enter");
     await expect(page.getByRole("option", { selected: true })).toHaveText([/label-18/u]);
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): the page is drawn, and a column's filter is typed into before and after its script comes.
+test("the Title filter takes words before the panels' script has come, and keeps them, the focus and its place as the script comes @webkit @firefox", async ({
+  browser,
+}) => {
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    const panels = await holdPanels(page);
+    await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
+    const row = page.getByText("First opening row");
+    await expect(row).toBeVisible();
+    await panels.asked;
+    const funnel = page.getByRole("button", { name: /^Filter Title/u });
+    const words = page.getByRole("textbox", { name: "Filter Title" });
+    await funnel.click();
+    await page.keyboard.type("first op");
+    await expect(words).toHaveValue("first op");
+    const early = await place(words);
+
+    await scriptComes(page, panels.release);
+    await expect(words).toBeFocused();
+    await page.keyboard.type("x");
+    await expect(words).toHaveValue("first opx");
+    await expect(row).toHaveCount(0);
+    await page.keyboard.press("Backspace");
+    await expect(row).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(words).toHaveCount(0);
+    await expect(funnel).toBeFocused();
+
+    await page.keyboard.press("Enter");
+    await expect(words).toBeFocused();
+    await expect(words).toHaveValue("first op");
+    const { left, top } = await place(words);
+    expect(top).toBe(early.top);
+    expect(Math.abs(left - early.left)).toBeLessThan(1);
   } finally {
     await context.close();
   }
