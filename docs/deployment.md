@@ -534,6 +534,8 @@ Where that send's answer is lost, or GitHub answers it with a 5xx, the call fail
 The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare `request_id` and carry it in their run names.
 To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with a commit descended from the latest published daemon release on `main`.
 The workflow checks rollback compatibility against that release. A refusal stops publication of all test images in the run.
+For a commit that lacks that release, add `-f rollback_target=legion-v<version>` with the newest published daemon release that the commit contains. The workflow then checks against that release, and the publisher's summary names it.
+Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
 The release workflow builds the worker, Listener, merge window, intake receiver and NATS hub images from that commit without registry write permission.
 It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
 It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
