@@ -124,6 +124,64 @@ func TestJudge2AStoppedWorkerWhosePhaseMoves(t *testing.T) {
 	}
 }
 
+// TestJudge2AFailedWorkerWhosePhaseMoves: a message with news waits for a tester whose launches ran out, and its phase
+// ends. The reviewer hears the news, the message starts nobody and queues nothing, and it ends when the issue leaves.
+func TestJudge2AFailedWorkerWhosePhaseMoves(t *testing.T) {
+	t.Parallel()
+	o := j2New(t, 1, false)
+	o.sets()
+	tester := o.agents[1]
+	o.approvesNext()
+	o.runKind(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	o.processEnds(tester, true)
+	if c, _, _ := o.claimOf(tester); c.State != supervise.StateFailed {
+		t.Fatalf("UNKNOWN: the tester is %s, want failed", c.State)
+	}
+	messages := func() (rows []string) {
+		for _, row := range o.queued() {
+			if row.kind == record.OutboxKindAgentMessage && o.tokenOf(row) == tester.token {
+				rows = append(rows, o.named(row))
+			}
+		}
+		return rows
+	}
+	if waits := messages(); len(waits) != 1 {
+		t.Fatalf("UNKNOWN: these messages wait for the failed tester: %v, want one", waits)
+	}
+	o.note("the tester's phase is over")
+	o.complete(pathRoot)
+	o.approvesNext()
+	made := o.rounds(12)
+	waits := messages()
+	t.Logf("OBSERVED: 12 rounds made %d rows; for the failed tester wait %v", made, waits)
+	if made > 14 || len(waits) > 1 {
+		o.bad("12 rounds made %d rows, and %v wait for the failed tester", made, waits)
+	}
+	if c, _, _ := o.claimOf(tester); c.State != supervise.StateFailed {
+		o.bad("the failed tester is %s, and nobody started it", c.State)
+	}
+	reviewer := mustClaimToken(t, pathRoot, claim.RoleReviewer)
+	next := &j2Agent{name: "reviewer", role: claim.RoleReviewer, token: reviewer, told: []j2Told{{pathRoot, record.AudienceHolder}}, entry: 1}
+	o.agents = append(o.agents, next)
+	o.answers(next)
+	o.rounds(6)
+	if took, _ := o.toldOf(pathRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != o.approved {
+		o.bad("the holder of the root counts as told of version %d, want %d", took, o.approved)
+	}
+	if heard := o.sentTo(next, "since version 4"); len(heard) != 1 {
+		o.bad("the reviewer heard the changed versions under these keys: %v, want one", heard)
+	}
+	if _, err := o.pool.Exec(o.ctx, `update issues set status = 'icebox', dispatch_status = 'icebox' where key = $1`, pathRoot); err != nil {
+		t.Fatal(err)
+	}
+	o.note("the issue left the workflow")
+	o.rounds(4)
+	if waits := messages(); len(waits) != 0 {
+		o.bad("the issue left the workflow and these messages still wait for the failed tester: %v", waits)
+	}
+	o.report()
+}
+
 // TestJudge2AStoppedArchitectWhoseRootLeftTheWorkflow writes the state by hand: the root is parked and does not linger.
 func TestJudge2AStoppedArchitectWhoseRootLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
