@@ -26,7 +26,9 @@ body: |-
   built. The existing overdue line counts six hours from that time across later tries and process
   restarts. While graphs wait and none has had a turn, the hourly check records their queue as
   `public.meaning_vectors_*_hnsw`, so a queue that stands still is overdue too. After a rollback to
-  an earlier release, delete that row by hand (`background-index-builds.md`). A completed or no-longer-needed task index loses its first-try
+  an earlier release, delete every row of version zero by hand (`background-index-builds.md`): that
+  release deletes none, and a graph's row holds its project's key, which `dispatch_reader` could
+  still read after the project turns private there. A completed or no-longer-needed task index loses its first-try
   row; a migration declaration stays until retirement. The deployment's connection account must
   include one migration-run-key connection per concurrent migrate Job, or per new migrating pod
   with the migrate step off. The per-process pooled connection constants do not change.
