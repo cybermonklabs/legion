@@ -1,8 +1,0 @@
-kind: Fixed
-body: >-
-  A child's own task worker now starts in the tree of its root, where the child is placed.
-  Previously it started in a tree named after the child, so the next start for the child ended it
-  as carried from another tree, and the daemon started it again.
-time: 2026-12-30T15:43:09Z
-custom:
-  Issue: INFRA-6469
