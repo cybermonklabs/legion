@@ -400,18 +400,31 @@ type settledAttempt struct {
 
 func (s *server) settleRelayIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
-) (model.IntentOutcome, error) {
-	tx, err := s.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
-		if !in.updateAttempt {
-			return nil
-		}
-		return s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvent())
-	})
+) (outcome model.IntentOutcome, err error) {
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
+	err = pool.InBackground(store.WithoutTurnRequest(ctx), store.BackgroundStep{
+		Name: "relay-intents", Subject: intent.PostID, GiveWay: -1,
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if !in.updateAttempt {
+				return nil
+			}
+			return s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvent())
+		},
+		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			defer func() { _ = tx.Rollback(ctx) }()
+			outcome, err = s.settleRelayIntentTx(ctx, tx, intent, attempt, in, fence)
+			return err
+		},
+	})
+	return outcome, err
+}
 
+func (s *server) settleRelayIntentTx(
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, attempt relayedAttempt, in relaySettle, fence model.Fence,
+) (_ model.IntentOutcome, err error) {
 	var receipt *settledAttempt
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure

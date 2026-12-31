@@ -153,7 +153,7 @@ func (s *server) repairIssueAsksInBackground(ctx context.Context, issueKey strin
 	var lock store.OwnerLock
 	var closed bool
 	err := s.Deps.Store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "issue-ask-repair", Subject: issueKey, Hold: -1,
+		Name: "issue-ask-repair", Subject: issueKey,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			lock, err = lockIssueToRepair(ctx, tx, issueKey, &closed)
 			return err

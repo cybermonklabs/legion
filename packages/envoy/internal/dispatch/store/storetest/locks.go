@@ -82,14 +82,6 @@ func waitingBehind(holder string) string {
 
 var waitingBehindHolder = waitingBehind("pg_backend_pid()")
 
-// StandInLineAtOnce takes from the server's own steps on database the time in which they let writes
-// go first (store.TurnLimits.GiveWay), for a test that waits until such a step queues behind a lock.
-func StandInLineAtOnce(database *store.Store) {
-	limits := database.Pool.TurnLimits()
-	limits.GiveWay = 0
-	database.Pool.SetTurnLimitsForTest(limits)
-}
-
 // WaitForLockWaiters waits until want backends queue behind the locks of holder, and returns how
 // many do. It reads through holder, and PostgreSQL refuses every statement of a transaction after
 // one that failed, so the reading keeps the first error.

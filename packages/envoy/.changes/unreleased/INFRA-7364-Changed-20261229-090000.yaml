@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  Dispatch no longer holds up a comment, an edit or a status change on an issue for longer than 5 s while it indexes a document, repairs the graph, records decisions, refreshes excerpts, closes a deleted document's room, or settles a delivery by itself. Each of these steps lets the writes that wait go first, and is stopped when it has kept the issue for 5 s: it then stores nothing, and tries again. The series `envoy_dispatch_background_*` now count these steps too, and the new gauge `envoy_dispatch_background_last_hold_ended_again_timestamp_seconds` says when a step was last stopped for at least the third time in a row.
+  Dispatch no longer holds up a comment, an edit or a status change on an issue for longer than 5 s while it indexes a document, repairs the graph, records decisions, refreshes excerpts, closes a deleted document's room, or settles a delivery by itself. Each of these steps lets the writes that wait go first, and is stopped when it has kept the issue for 5 s: it then stores nothing, and tries again. The last batch of a document's index alone is not stopped, and a hold longer than 5 s is counted. The series `envoy_dispatch_background_*` now count these steps too, and the new gauge `envoy_dispatch_background_last_hold_ended_again_timestamp_seconds` says when a step was last stopped for at least the third time in a row.
 time: 2026-12-29T09:00:00Z
 custom:
   Issue: INFRA-7364

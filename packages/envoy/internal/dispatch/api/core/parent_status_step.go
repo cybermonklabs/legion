@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -37,7 +37,10 @@ func (s *Server) WriteParentStatusRepair(ctx context.Context, call IssueWriteCal
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
 			documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 			defer ledger.Discard()
-			opened := OpenedIssueWrite{Tx: tx, Ledger: ledger, DocumentCtx: documentCtx}
+			opened := OpenedIssueWrite{
+				Tx: tx, Ledger: ledger, DocumentCtx: documentCtx,
+				ownersLocked: func() error { return nil },
+			}
 			written, err = s.PrepareIssueWrite(ctx, call, read, opened, nil, func(apply PreparedIssueWrite) (IssueWriteResult, error) {
 				return apply()
 			})

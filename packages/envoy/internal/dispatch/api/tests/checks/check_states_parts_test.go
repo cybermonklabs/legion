@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -622,6 +623,60 @@ func TestASettleStopsOnceItLostItsLeaseOrItsSerialMoved(t *testing.T) {
 			wantEachStateOnce(t, rig, after, partsChangedStates)
 		})
 	}
+}
+
+func TestAPartThatReachesItsLimitStoresNothingAndTheNextSettleGoesOn(t *testing.T) {
+	t.Parallel()
+	const limit = 500 * time.Millisecond
+	rig := newChangedSetRig(t)
+	settler := startedSettler(t, rig, "a settler whose second part is slow")
+	counts := metrics.New()
+	rig.Database.Pool.RegisterTurnMetrics(counts)
+	usual := rig.Database.Pool.TurnLimits()
+	var slow pgx.Tx
+	(*core.CheckStatesHooksAfterPartForTest(api.CheckStatesSettlerHooksForTest(settler))) = func(string) {
+		if slow != nil {
+			return
+		}
+		limits := usual
+		limits.Hold = limit
+		rig.Database.Pool.SetTurnLimitsForTest(limits)
+		var err error
+		if slow, err = rig.Database.Pool.Begin(context.Background()); err == nil {
+			_, err = slow.Exec(context.Background(), `lock table check_states in share mode`)
+		}
+		if err != nil {
+			t.Errorf("hold up the second part's statements: %v", err)
+		}
+	}
+	after := apitest.LastEventID(t, rig.Database)
+	type outcome struct{ ran, failed, owed bool }
+	settled := make(chan outcome, 1)
+	go func() {
+		ran, failed, owed := api.CheckStatesSettlerSettleForTest(settler, poolguard.WithTransactionTracking(context.Background()), rig.Issue)
+		settled <- outcome{ran, failed, owed}
+	}()
+	ended := testwait.Receive(t, "the settle to end while a statement of its second part waits", settled)
+	if slow == nil {
+		t.Fatal("the settle had one part: this test proves nothing")
+	}
+	if err := slow.Rollback(context.Background()); err != nil {
+		t.Fatalf("let the statements of a second part go on: %v", err)
+	}
+	if !ended.failed {
+		t.Errorf("the settle whose second part reached its limit answered %+v, want a failure", ended)
+	}
+	if written := len(apitest.CheckStateEventsAfter(t, rig.Database, after)); written != 50 {
+		t.Errorf("%d events are published after the limit, want the 50 of the first part", written)
+	}
+	const metric = "envoy_dispatch_background_holds_ended_total"
+	if served := string(counts.Text(metric)); !strings.Contains(served, metric+"{step=\"check-states\"} 1\n") {
+		t.Errorf("the metrics do not count the part that reached its limit:\n%s", served)
+	}
+
+	rig.Database.Pool.SetTurnLimitsForTest(usual)
+	api.CheckStatesSettlerPassForTest(startedSettler(t, rig, "the next settler"), poolguard.WithTransactionTracking(t.Context()))
+	wantEachStateOnce(t, rig, after, partsChangedStates)
 }
 
 func TestAWriteBetweenTwoPartsIsPublishedInTheNextRound(t *testing.T) {

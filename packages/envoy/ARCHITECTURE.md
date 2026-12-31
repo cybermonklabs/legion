@@ -1102,11 +1102,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write's opening, the part up to its last lock, runs again after each wait, so it changes nothing outside its transaction.
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
   A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, then takes its place behind them, and its work is stopped when it keeps its locks for as long as it may.
-  That limit is 5 s, so no step of the server holds up a write of an issue for longer, and only a step that has begun to change an open document may lift it (`store.LiftHold`).
+  That limit is 5 s, so no step of the server holds up a write of an issue for longer.
+  Two steps lift it (`store.LiftHold`): one that has begun to change an open document, and the last batch of a document's block index, since no later try has less to write.
   A stopped step stores nothing and its loop tries again, the block index and the marking of stale excerpts with half as many writes or documents.
   A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
   When it gives back locks that it held while it waited for another one, each write that waits for one of them goes before it takes them again.
-  What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes, and no limit applies to it.
+  What follows from something that has already happened, such as the outcome of a send, lets no write go first: it takes its place in the order when it comes.
   The progress of a task takes no part in this (`publishTaskProgress`): it only tries the lock, and ends after 4 s.
   `internal/dispatch/store/storetest/outside_turn.txt` lists the functions that still open a transaction of their own and wait in it; a test fails when it sees one that is missing there, and when a listed one uses `BeginInTurn`.
 

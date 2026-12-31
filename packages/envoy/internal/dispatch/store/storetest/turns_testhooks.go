@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -43,6 +44,13 @@ var watchTurns = sync.OnceFunc(func() {
 // without an error once that write has ended.
 func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner store.Owner, what string, run func(ctx context.Context) error) {
 	t.Helper()
+	RequireWaitBehindWrite(t, database, owner, what, func(context.Context, pgx.Tx) error { return nil }, run)
+}
+
+// RequireWaitBehindWrite is RequireWaitWithoutConnection where the write that holds owner makes its
+// change while run waits, and commits it before run gets its turn.
+func RequireWaitBehindWrite(t testing.TB, database *store.Store, owner store.Owner, what string, change func(ctx context.Context, tx pgx.Tx) error, run func(ctx context.Context) error) {
+	t.Helper()
 	ctx := context.Background()
 	holder, err := database.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		return store.LockOwner(ctx, tx, owner)
@@ -63,10 +71,22 @@ func RequireWaitWithoutConnection(t testing.TB, database *store.Store, owner sto
 		return fmt.Sprintf("%d writers wait in memory, and the holder and others use %d connections", waiting, connections),
 			waiting == 1 && connections == 1
 	})
-	if err := holder.Rollback(ctx); err != nil {
+	if err := change(ctx, holder); err != nil {
+		t.Fatalf("make the change of the write that holds %s: %v", owner.LockKey(), err)
+	}
+	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("end the write that holds %s: %v", owner.LockKey(), err)
 	}
 	if err := testwait.Receive(t, what+" to end once "+owner.LockKey()+" is free", ended); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}
+}
+
+// StandInLineAtOnce takes from the server's own steps on database the time in which they let writes
+// go first (store.TurnLimits.GiveWay) and the limit of a hold, for a test that waits until such a step
+// queues behind a lock.
+func StandInLineAtOnce(database *store.Store) {
+	limits := database.Pool.TurnLimits()
+	limits.GiveWay, limits.Hold = 0, time.Hour
+	database.Pool.SetTurnLimitsForTest(limits)
 }

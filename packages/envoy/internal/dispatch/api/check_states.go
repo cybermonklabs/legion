@@ -1074,8 +1074,7 @@ type checkStatesSettled struct {
 	longest       time.Duration
 }
 
-func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (checkStatesSettled, error) {
-	var settled checkStatesSettled
+func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) (settled checkStatesSettled, err error) {
 	owner := core.IssueOwner(issue)
 	var tx pgx.Tx
 	var began time.Time
@@ -1108,27 +1107,41 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		serial = stored
 		return nil
 	}
+	settle, whole := ctx, false
+	var ended *store.HoldEndedError
 	nextPart, stop := iter.Pull2(func(yield func(pgx.Tx, error) bool) {
 		var giveWay time.Duration
 		for {
-			err := c.pool.InBackground(ctx, store.BackgroundStep{
-				Name: "check-states", Subject: issue, GiveWay: giveWay, Hold: -1,
+			err := c.pool.InBackground(settle, store.BackgroundStep{
+				Name: "check-states", Subject: issue, GiveWay: giveWay,
 				Opening: opening,
-				Work: func(_ context.Context, tx pgx.Tx) error {
-					if !yield(tx, nil) {
+				Work: func(part context.Context, tx pgx.Tx) error {
+					// The settle runs its statements under ctx, which has to end with its part.
+					ctx = part
+					if !yield(tx, nil) && !whole {
 						return errSettleOver
 					}
 					return nil
 				},
+				Completes: func() bool { return whole },
 			})
 			if err != nil {
+				errors.As(err, &ended)
 				yield(nil, err)
+				return
+			}
+			if whole {
 				return
 			}
 			giveWay = -1
 		}
 	})
-	defer stop()
+	defer func() {
+		stop()
+		if err != nil && ended != nil {
+			err = ended
+		}
+	}()
 	begin := func() (err error) {
 		if tx, err, _ = nextPart(); err != nil {
 			return fmt.Errorf("stop the settle of %s after %d events: %w", issue, settled.events, err)
@@ -1465,6 +1478,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	if err := commit(); err != nil {
 		return settled, err
 	}
+	whole = true
 	if !deferredBacklog {
 		c.backlog.drop(issue)
 	}
