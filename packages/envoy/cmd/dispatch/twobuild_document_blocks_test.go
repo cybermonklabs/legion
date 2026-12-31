@@ -106,7 +106,11 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	answers := read()
 
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, builds), "rows_without_a_node=0", "nodes_without_a_row=0")
-	if deleted := runCurrentCommand(t, builds, []int{0}, "graph-copies", "--delete"); states[previous] != 0 && strings.Contains(deleted, "graph-copies: 0 project rows and 0 visibility rows deleted") {
+	deleted := runCurrentCommand(t, builds, []int{0}, "graph-copies", "--delete")
+	t.Logf("DIAG a block of the %s states %d values, one of the current build %d", builds.previousName(), states[previous], states[current])
+	t.Logf("DIAG the command says:\n%s", deleted)
+	defer t.Error("DIAG ends here, so that Bazel shows this output")
+	if states[previous] != 0 && strings.Contains(deleted, "graph-copies: 0 project rows and 0 visibility rows deleted") {
 		t.Errorf("the blocks that the %s wrote state values of their own, and the command deleted none:\n%s", builds.previousName(), deleted)
 	}
 	for _, document := range documents {
