@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -491,6 +492,107 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 					if state != model.DeliveryStateFailed || failure == nil || *failure != tc.want || kept != nil || receipts != wantReceipts {
 						t.Fatalf("the attempt is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and receipts %q",
 							state, failure, kept, receipts, tc.want, wantReceipts)
+					}
+					if expiry := keptAttemptExpiryEnvelope(t, database, attempt.Post); expiry == nil || *expiry != envelope {
+						t.Fatalf("the failed attempt's expired copy is %v, want %q", expiry, envelope)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A copy kept for a long role whose first end stands under the whole role keeps that end when this
+// release reads a repeated notice of the copy, whichever comes first: the send's report, so the
+// outbox settles the queued attempt by the end its record answers (settleKeptDelivery in
+// internal/dispatch/outbox), or the repeat, so the relay's settle reads the end
+// (keptDeliveryEnded). Both releases record the end of a copy kept for a role whose key PostgreSQL
+// takes under the whole role (store.RecordKeptDeliveryExpiry), here a role of 1,500 bytes, so the
+// repeat finds the first row. A forward not confirmed, recorded as the release before records it,
+// with no cause and no keep time, keeps its warning after a repeat that names no forward; an end of
+// two hours keeps its two hours after a repeat of three. With every role longer than 1,024 bytes
+// recorded and read under its digest first, the repeat records its own end under the digest, and
+// each row fails in both orders: the warning is lost, and the three hours replace the two.
+func TestARepeatedNoticeOfALongRolesKeptDeliveryKeepsTheEndRecordedUnderTheWholeRoleInEitherOrder(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A delivery kept for a long role whose end repeats", "before")
+	s := testserver.DirectServer(deps)
+	_, url := testnats.Start(t)
+	copies, err := envoybustest.ConnectOwningStream([]string{url})
+	if err != nil {
+		t.Fatalf("connect the copies' stream: %v", err)
+	}
+	testcleanup.Add(t, copies.Close)
+	role := strings.Repeat("kept-long-role-", 100)
+	unconfirmed := "The listener deferred the message, and its forward to the holder of role:" + role + " was not confirmed. " + contracts.KeptForwardUnconfirmedCause
+	twoHours := "The listener deferred the message for two hours, and no live session was the holder of role:" + role + " in that time."
+	rows := []struct {
+		name string
+		// first records the copy's first end under the whole role, from $1 to $4: the envelope id,
+		// the role, the post kind and the post id.
+		first    string
+		repeat   envoybustest.KeptCopyExpiry
+		recorded string
+		want     string
+	}{
+		{"a forward not confirmed, as the release before records it, then the end of two hours", `
+			insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed)
+			values ($1, $2, $3, $4, true)
+		`, envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "2h0m0s"}, "2h0m0s", unconfirmed},
+		{"the end of two hours, then three hours", `
+			insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, cause, keep_for)
+			values ($1, $2, $3, $4, 'expired', '2h0m0s')
+		`, envoybustest.KeptCopyExpiry{Cause: "expired", KeepFor: "3h0m0s"}, "2h0m0s", twoHours},
+	}
+	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+		for o, order := range []string{"the send reports first", "the repeat comes first"} {
+			for i, tc := range rows {
+				t.Run(kind+", "+order+", "+tc.name, func(t *testing.T) {
+					attempt := testserver.SeedKeptAttempt(t, s, database, issue.Key, kind, "role:"+role)
+					envelope := fmt.Sprintf("kept-long-role-%s-%d-%d", kind, o, i)
+					reported := envelope
+					settle := func() string {
+						t.Helper()
+						settledAs, err := attempt.Settle(*conversations.NewSendOutcomeForTest(conversations.SendOutcomeFieldsForTest{EnvelopeID: &reported, Queued: true}))
+						if err != nil {
+							t.Fatalf("settle the attempt: %v", err)
+						}
+						return settledAs
+					}
+					recordFirst := func() {
+						t.Helper()
+						if _, err := database.Pool.Exec(context.Background(), tc.first, envelope, role, kind, attempt.Post.ID); err != nil {
+							t.Fatalf("record the first end of the copy under the whole role: %v", err)
+						}
+					}
+					var recorded string
+					repeat := func() {
+						t.Helper()
+						recorded = expireKeptAttemptThroughTheOutbox(t, deps, s, copies, database, attempt.Post, role, envelope, tc.repeat)
+					}
+					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, tc.want)
+					if order == "the send reports first" {
+						if settledAs := settle(); settledAs != model.IntentQueued {
+							t.Fatalf("the send's report settled the attempt %q, want it queued before the notices", settledAs)
+						}
+						recordFirst()
+						repeat()
+						wantReceipts = keptReceipts(kind, model.DeliveryStateQueued, "") + " | " + wantReceipts
+					} else {
+						recordFirst()
+						repeat()
+						if settledAs := settle(); settledAs != model.IntentFailed {
+							t.Fatalf("the send's report settled the attempt %q, want it failed by the copy's recorded end", settledAs)
+						}
+					}
+					state, failure, kept, receipts := attempt.Read()
+					if state != model.DeliveryStateFailed || failure == nil || *failure != tc.want || kept != nil || receipts != wantReceipts {
+						t.Fatalf("the attempt is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and receipts %q",
+							state, failure, kept, receipts, tc.want, wantReceipts)
+					}
+					if recorded != tc.recorded {
+						t.Fatalf("after the repeat the copy's row under the whole role holds the keep time %q, want %q", recorded, tc.recorded)
 					}
 					if expiry := keptAttemptExpiryEnvelope(t, database, attempt.Post); expiry == nil || *expiry != envelope {
 						t.Fatalf("the failed attempt's expired copy is %v, want %q", expiry, envelope)

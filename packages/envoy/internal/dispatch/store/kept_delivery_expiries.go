@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,49 +24,70 @@ type KeptDeliveryCopy struct {
 	PostID     string
 }
 
-// KeptDeliveryRoleKeyMaxBytes is the longest role that a kept_delivery_expiries or
-// kept_delivery_forwards row records as itself (KeptDeliveryRoleKey). A role holds up to
-// native.RoleMaxBytes, 3,997 bytes, and the key of either table holds the role beside the copy's
-// envelope id, its post kind and its post id, in one btree entry of at most 2704 bytes: PostgreSQL
-// refuses a longer entry (SQLSTATE 54000), as it refuses the key of a role of more than about 2,630
-// bytes of random text, which its compression does not shrink. The outbox passes over a notice
-// whose envelope id is longer than 32 bytes before its transaction (keptEnvelopeIDMaxBytes in
-// internal/dispatch/outbox), a post kind is comment or message, and a post id is a uuid of 16
-// bytes, so a key whose role holds at most this bound is at most about 1,120 bytes, whatever its
-// text.
-const KeptDeliveryRoleKeyMaxBytes = 1024
-
-// keptDeliveryRoleDigestPrefix begins the key of a role longer than KeptDeliveryRoleKeyMaxBytes.
-// It holds a '.', which no role that the two tables record holds: the outbox records a notice's
-// role only where roles.Valid takes it (letters, digits, '_' and '-'), and the API reads the role
-// of a role route (model.RoleRoutePattern: letters, digits and '-'). So no role's key is another
-// role.
+// keptDeliveryRoleDigestPrefix begins the role column of a kept_delivery_expiries or
+// kept_delivery_forwards row whose key PostgreSQL refuses to hold with the whole role
+// (keptDeliveryRoleDigest). It holds a '.', which no role that the two tables record holds: the
+// outbox records a notice's role only where roles.Valid takes it (letters, digits, '_' and '-'),
+// and the API reads the role of a role route (model.RoleRoutePattern: letters, digits and '-'). So
+// no row's digest is another row's role.
 const keptDeliveryRoleDigestPrefix = "role-digest."
 
-// KeptDeliveryRoleKey is what the role column of the kept_delivery_expiries and
-// kept_delivery_forwards rows of a copy kept for role records: role itself where it holds at most
-// KeptDeliveryRoleKeyMaxBytes, and otherwise keptDeliveryRoleDigestPrefix and the hexadecimal
-// SHA-256 of role, 76 bytes. Every record and read of the two tables takes the role through it, so
-// a copy kept for a role of any length that the wire allows is recorded, and is read back by the
-// role that its attempts name (role:<role>), which keep the whole role.
-func KeptDeliveryRoleKey(role string) string {
-	if len(role) <= KeptDeliveryRoleKeyMaxBytes {
-		return role
-	}
+// keptDeliveryRoleDigest is keptDeliveryRoleDigestPrefix and the hexadecimal SHA-256 of role, 76
+// bytes.
+func keptDeliveryRoleDigest(role string) string {
 	sum := sha256.Sum256([]byte(role))
 	return keptDeliveryRoleDigestPrefix + hex.EncodeToString(sum[:])
 }
 
-// keptDeliveryRoleKeys is each role column under which a kept_delivery_expiries row of a copy kept
-// for role can stand: its key (KeptDeliveryRoleKey), and, for a role longer than
-// KeptDeliveryRoleKeyMaxBytes, the role itself, under which the release before this one records
-// such a role where its row fits, so that a read during a roll finds that row too. A read prefers
-// the row under the key.
-func keptDeliveryRoleKeys(role string) []string {
-	if key := KeptDeliveryRoleKey(role); key != role {
-		return []string{key, role}
+// keptDeliveryRoleSavepoint names the savepoint that a record of a kept delivery's copy under the
+// whole role is written in (recordUnderKeptDeliveryRole).
+const keptDeliveryRoleSavepoint = "kept_delivery_role"
+
+// recordUnderKeptDeliveryRole runs write, a write on tx of the kept_delivery_expiries or
+// kept_delivery_forwards row of a copy kept for role, with the row's role column, and answers what
+// write answers. It first writes the whole role, in a savepoint, as the release before this one
+// writes every role. The key of either table holds the role beside the copy's envelope id, its post
+// kind and its post id, in one btree entry. A role holds up to native.RoleMaxBytes, 3,997 bytes,
+// and PostgreSQL refuses an entry longer than 2704 bytes (SQLSTATE 54000), as it refuses the key of
+// a role of more than about 2,630 bytes of random text, which its compression does not shrink. Only
+// on that refusal is the savepoint rolled back and write run again with the role's digest
+// (keptDeliveryRoleDigest). The outbox passes over a notice whose envelope id is longer than 32
+// bytes before its transaction (keptEnvelopeIDMaxBytes in internal/dispatch/outbox), a post kind is
+// comment or message, and a post id is a uuid of 16 bytes, so a key that holds the digest is at
+// most about 150 bytes. So a copy kept for a role whose key PostgreSQL holds has one row, under the
+// whole role, which both releases write and read during a roll, and the first end that either
+// records holds. A copy kept for a longer role, which the release before cannot record at all, has
+// one row, under the digest, since PostgreSQL refuses each write of the whole role's key alike.
+func recordUnderKeptDeliveryRole[T any](ctx context.Context, tx pgx.Tx, role string, write func(role string) (T, error)) (T, error) {
+	var none T
+	if _, err := tx.Exec(ctx, "savepoint "+keptDeliveryRoleSavepoint); err != nil {
+		return none, err
 	}
-	return []string{role}
+	written, err := write(role)
+	if err == nil {
+		if _, err := tx.Exec(ctx, "release savepoint "+keptDeliveryRoleSavepoint); err != nil {
+			return none, err
+		}
+		return written, nil
+	}
+	if state := ReadSQLState(err); !state.Is(pgerrcode.ProgramLimitExceeded) || !strings.HasPrefix(state.PgError().Message, "index row ") {
+		return none, err
+	}
+	if _, err := tx.Exec(ctx, "rollback to savepoint "+keptDeliveryRoleSavepoint); err != nil {
+		return none, err
+	}
+	if _, err := tx.Exec(ctx, "release savepoint "+keptDeliveryRoleSavepoint); err != nil {
+		return none, err
+	}
+	return write(keptDeliveryRoleDigest(role))
+}
+
+// keptDeliveryRoleColumns is each role column under which a kept_delivery_expiries or
+// kept_delivery_forwards row of a copy kept for role can stand: the whole role, and its digest
+// (recordUnderKeptDeliveryRole). A read takes the row under the whole role where one stands, and
+// the row under the digest otherwise.
+func keptDeliveryRoleColumns(role string) []string {
+	return []string{role, keptDeliveryRoleDigest(role)}
 }
 
 // KeptDeliveryEnd is the end of a copy the listener kept of a delivery for a role, as a
@@ -104,34 +127,41 @@ const KeptDeliveryUnknown = "unknown"
 // One copy's end is recorded once. A repeated notice of the copy keeps the cause, the mode and the
 // keep time that the row holds, also a mode of none, and adds only a forward that may have reached
 // the holder. A row that an earlier release recorded holds no cause, so it takes the cause and the
-// mode of the repeat, and a row that holds no keep time takes the keep time of the repeat. The
-// outbox words its settle of the copy's attempts by the end this answers, as the API's settle of an
-// attempt whose send reports later words it by the end it reads (ReadKeptDeliveryExpiry), so both
-// word one copy the same.
+// mode of the repeat, and a row that holds no keep time takes the keep time of the repeat. The row
+// stands under the whole role, as the release before records it, or under its digest where
+// PostgreSQL refuses that key (recordUnderKeptDeliveryRole), so a repeat finds the row that the
+// first record wrote in either release. The outbox words its settle of the copy's attempts by the
+// end this answers, as the API's settle of an attempt whose send reports later words it by the end
+// it reads (ReadKeptDeliveryExpiry), so both word one copy the same.
 func RecordKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy, end KeptDeliveryEnd) (KeptDeliveryEnd, error) {
 	if end.Cause == "" {
 		end.Cause = listenerwire.KeptExpiryCauseExpired
 	}
-	return scanKeptDeliveryEnd(tx.QueryRow(ctx, `
-		insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, cause, delivery_mode, keep_for)
-		values ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''))
-		on conflict (envelope_id, role, post_kind, post_id) do update
-		set forward_unconfirmed = kept_delivery_expiries.forward_unconfirmed or excluded.forward_unconfirmed,
-			cause = coalesce(kept_delivery_expiries.cause, excluded.cause),
-			delivery_mode = case when kept_delivery_expiries.cause is null
-				then excluded.delivery_mode else kept_delivery_expiries.delivery_mode end,
-			keep_for = coalesce(kept_delivery_expiries.keep_for, excluded.keep_for)
-		returning forward_unconfirmed, cause, delivery_mode, keep_for
-	`, expiry.EnvelopeID, KeptDeliveryRoleKey(expiry.Role), expiry.PostKind, expiry.PostID, end.ForwardUnconfirmed, end.Cause, end.Mode, end.KeepFor))
+	return recordUnderKeptDeliveryRole(ctx, tx, expiry.Role, func(role string) (KeptDeliveryEnd, error) {
+		return scanKeptDeliveryEnd(tx.QueryRow(ctx, `
+			insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id, forward_unconfirmed, cause, delivery_mode, keep_for)
+			values ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''))
+			on conflict (envelope_id, role, post_kind, post_id) do update
+			set forward_unconfirmed = kept_delivery_expiries.forward_unconfirmed or excluded.forward_unconfirmed,
+				cause = coalesce(kept_delivery_expiries.cause, excluded.cause),
+				delivery_mode = case when kept_delivery_expiries.cause is null
+					then excluded.delivery_mode else kept_delivery_expiries.delivery_mode end,
+				keep_for = coalesce(kept_delivery_expiries.keep_for, excluded.keep_for)
+			returning forward_unconfirmed, cause, delivery_mode, keep_for
+		`, expiry.EnvelopeID, role, expiry.PostKind, expiry.PostID, end.ForwardUnconfirmed, end.Cause, end.Mode, end.KeepFor))
+	})
 }
 
+// ReadKeptDeliveryExpiry reads in tx the end recorded for the copy expiry names
+// (RecordKeptDeliveryExpiry), and whether one was: the row under the whole role where one stands,
+// and the row under the role's digest otherwise.
 func ReadKeptDeliveryExpiry(ctx context.Context, tx pgx.Tx, expiry KeptDeliveryCopy) (end KeptDeliveryEnd, found bool, err error) {
 	end, err = scanKeptDeliveryEnd(tx.QueryRow(ctx, `
 		select forward_unconfirmed, cause, delivery_mode, keep_for from kept_delivery_expiries
 		where envelope_id = $1 and role = any($2::text[]) and post_kind = $3 and post_id = $4
 		order by role = $5 desc
 		limit 1
-	`, expiry.EnvelopeID, keptDeliveryRoleKeys(expiry.Role), expiry.PostKind, expiry.PostID, KeptDeliveryRoleKey(expiry.Role)))
+	`, expiry.EnvelopeID, keptDeliveryRoleColumns(expiry.Role), expiry.PostKind, expiry.PostID, expiry.Role))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return KeptDeliveryEnd{}, false, nil
 	}

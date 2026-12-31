@@ -14,20 +14,24 @@ import (
 // save on a post a later release wrote, where the outbox records the forward under no such lock
 // and settles nothing, and the release that wrote the post settles its own attempts from this
 // record. A copy recorded already keeps the session its first record names: a listener stores one
-// notice for each copy, and a repeat of that notice names the same holder. The row records the
-// role by its key (KeptDeliveryRoleKey), so the key fits a btree entry for every role the wire
-// allows. The release before this one neither reads nor writes the table, so only the key is read.
+// notice for each copy, and a repeat of that notice names the same holder. The row stands under the
+// whole role, or under its digest where PostgreSQL refuses that key, by the rule of
+// kept_delivery_expiries (recordUnderKeptDeliveryRole), so both tables record one copy alike.
 func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy, session string) error {
-	_, err := tx.Exec(ctx, `
-		insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id)
-		values ($1, $2, $3, $4, $5)
-		on conflict (envelope_id, role, post_kind, post_id) do nothing
-	`, kept.EnvelopeID, KeptDeliveryRoleKey(kept.Role), kept.PostKind, kept.PostID, session)
+	_, err := recordUnderKeptDeliveryRole(ctx, tx, kept.Role, func(role string) (struct{}, error) {
+		_, err := tx.Exec(ctx, `
+			insert into kept_delivery_forwards (envelope_id, role, post_kind, post_id, session_id)
+			values ($1, $2, $3, $4, $5)
+			on conflict (envelope_id, role, post_kind, post_id) do nothing
+		`, kept.EnvelopeID, role, kept.PostKind, kept.PostID, session)
+		return struct{}{}, err
+	})
 	return err
 }
 
 // ReadKeptDeliveryForward reads in tx the session the copy kept was recorded as reaching
-// (RecordKeptDeliveryForward), and whether it was. It is the API's, in the transaction that would
+// (RecordKeptDeliveryForward), and whether it was: the row under the whole role where one stands,
+// and the row under the role's digest otherwise. It is the API's, in the transaction that would
 // record an attempt of the copy's post queued under the copy's envelope (internal/dispatch/api,
 // settleRelayIntent), made under the lock on the post's owner, which the outbox's record is
 // made under as well: a record made before the attempt settled is found here, and one made after
@@ -35,8 +39,10 @@ func RecordKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDelivery
 func ReadKeptDeliveryForward(ctx context.Context, tx pgx.Tx, kept KeptDeliveryCopy) (session string, found bool, err error) {
 	err = tx.QueryRow(ctx, `
 		select session_id from kept_delivery_forwards
-		where envelope_id = $1 and role = $2 and post_kind = $3 and post_id = $4
-	`, kept.EnvelopeID, KeptDeliveryRoleKey(kept.Role), kept.PostKind, kept.PostID).Scan(&session)
+		where envelope_id = $1 and role = any($2::text[]) and post_kind = $3 and post_id = $4
+		order by role = $5 desc
+		limit 1
+	`, kept.EnvelopeID, keptDeliveryRoleColumns(kept.Role), kept.PostKind, kept.PostID, kept.Role).Scan(&session)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil
 	}

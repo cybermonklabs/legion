@@ -195,13 +195,15 @@ func (r *keptStreamRead) refresh(ctx context.Context, reader KeptLaneReader, for
 //     refused for its length (SQLSTATE 54000).
 //
 // TestTheBoundsOnAKeptNoticesIdentitiesAreTheLongestEnvoyMints holds both bounds to those mints.
-// The records of a delivery's copy, kept_delivery_expiries and kept_delivery_forwards, key the role
-// by store.KeptDeliveryRoleKey, so beside an envelope id within its bound each such key fits a
-// btree entry, 2704 bytes, for every role within its bound. outbox_role_copy_expiries, the record
-// of an outbox event's copy, keys the whole role, and PostgreSQL refuses that key for a role of
-// random text whose entry is longer (SQLSTATE 54000). The outbox writes the record of each notice
-// in a savepoint (inKeptNoticeSavepoint), and passes over a notice whose record PostgreSQL refuses
-// so: the event is not kept again for that role, and no attempt of Dispatch's waits on it.
+// The records of a delivery's copy, kept_delivery_expiries and kept_delivery_forwards, hold the
+// whole role, and the role's digest only where PostgreSQL refuses the whole role's key
+// (RecordKeptDeliveryExpiry and RecordKeptDeliveryForward in internal/dispatch/store), so each
+// such record is written for every role within its bound. outbox_role_copy_expiries, the record
+// of an outbox event's copy, keys the whole role, which its re-keep publishes to, and PostgreSQL
+// refuses that key for a role of random text whose entry is longer than 2704 bytes (SQLSTATE
+// 54000). The outbox writes the record of each notice in a savepoint (inKeptNoticeSavepoint), and
+// passes over a notice whose record PostgreSQL refuses so: the event is not kept again for that
+// role, and no attempt of Dispatch's waits on it.
 const (
 	keptEnvelopeIDMaxBytes = 32
 	keptDedupeKeyMaxBytes  = len(bus.PublishDedupePrefix) + len("00000000-0000-0000-0000-000000000000") +
