@@ -540,6 +540,10 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 			return errors.Join(err, errors.New("the admitted task claim could not be loaded"))
 		}
 		defer unpin()
+	} else if held := m.View().Claim; !outsideTask && held.Tree != tree && held.RunsNothing() {
+		if err := m.Retree(ctx, tree); err != nil {
+			return err
+		}
 	}
 	if err := w.takeTaskReadmission(ctx, m, issue); err != nil {
 		return err
