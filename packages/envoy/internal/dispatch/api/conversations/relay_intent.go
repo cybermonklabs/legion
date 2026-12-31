@@ -210,7 +210,7 @@ func (s *Server) tryIntent(
 		}
 		outcome.observeDelivered(fence)
 	}
-	fence.Answered()
+	fence.RunAfterAnswered()
 
 	if intentMayRetry(outcome) {
 		now, err := s.relayNow(ctx)
@@ -252,7 +252,7 @@ func (s *Server) tryIntent(
 	}
 	if answer.handOn {
 		turn.Release(true)
-		fence.HandedOn()
+		fence.RunAfterHandedOn()
 	}
 	attemptState, failure := deliveryOutcome(intentFailure(intent, answer.outcome), answer.outcome.queued)
 	return settle(RelaySettle{

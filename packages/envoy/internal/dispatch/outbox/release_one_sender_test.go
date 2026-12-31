@@ -236,7 +236,7 @@ func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 func holdLostAfterTheSend() model.Fence {
 	sent := false
 	return model.Fence{
-		OnAnswered: func() { sent = true },
+		FenceHooks: model.FenceHooks{OnAnswered: func() { sent = true }},
 		Hold: func(context.Context, pgx.Tx) error {
 			if sent {
 				return errors.New("the publisher hold was lost")

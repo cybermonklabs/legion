@@ -545,7 +545,7 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
       return { kind: "direct", attempt: 1 };
     }
     const refusal = refuseMissingPost(error, { kind: "comment", id });
-    if (hostSession && dispatchNotFound(error)) return { kind: "no-comment", refusal };
+    if (hostSession && dispatchNotFound(error, "comment")) return { kind: "no-comment", refusal };
     throw refusal;
   }
   const holder = await ownerOfComment(client, parent);
