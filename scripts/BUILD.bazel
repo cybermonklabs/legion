@@ -192,6 +192,23 @@ harness_test(
 )
 
 harness_test(
+    name = "actions_refusal_large_log_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/actions-refusal-reader",
+        "test_large_log",
+    ],
+    data = [
+        "actions-refusal-reader/actions_refusal_collector.py",
+        "actions-refusal-reader/actions_refusal_inputs.py",
+        "actions-refusal-reader/test_collector.py",
+        "actions-refusal-reader/test_large_log.py",
+    ],
+)
+
+harness_test(
     name = "dispatch_compose_credential_ownership_test",
     size = "small",
     timeout = "short",

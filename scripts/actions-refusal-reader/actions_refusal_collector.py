@@ -623,6 +623,79 @@ def read_signed_outcome(location, repositories):
         return outcome
 
 
+# GitHub's log API answers 404 for a job that ran no step. The event store shows whether the job ran one.
+NO_LOG_REASON = 'GitHub API HTTP 404'
+
+
+def job_step_facts(jobs):
+    """The event store's completed record of each job, where all its completed rows agree. A row whose field is not of
+    its column's type (an ID that is not a positive integer, a count that is no integer, a steps_present that is not 0,
+    1 or null, a start or end that is neither text nor null) makes the whole answer malformed."""
+    ids = ', '.join(str(int(job)) for job in sorted(jobs))
+    rows = base.event_rows(f"""
+        SELECT job_id, repository, runner_name, length(steps) AS steps, steps_read, steps_present,
+               toString(started_at) AS started_at, toString(completed_at) AS completed_at
+        FROM events.ci_jobs_public
+        WHERE job_id IN ({ids}) AND action = 'completed' AND status = 'completed'
+    """)
+    found, facts = defaultdict(list), {}
+    try:
+        for row in rows:
+            job, steps, steps_read, present = row['job_id'], row['steps'], row['steps_read'], row['steps_present']
+            times = (row['started_at'], row['completed_at'])
+            if (any(type(number) is not int for number in (job, steps, steps_read)) or job <= 0 or steps < 0
+                    or steps_read < 0 or type(row['repository']) is not str or type(row['runner_name']) is not str
+                    or not (present is None or type(present) is int and present in (0, 1))
+                    or any(time is not None and (type(time) is not str or not time) for time in times)):
+                raise ValueError('job row field of the wrong type')
+            found[job].append((row['repository'].casefold(), row['runner_name'], steps, steps_read, present, *times))
+        for job, records in found.items():
+            if len(set(records)) == 1:
+                repository, runner, steps, steps_read, present, started, completed = records[0]
+                facts[job] = dict(repository=repository, event_rows=len(records), runner_name=runner, steps=steps,
+                                  steps_read=steps_read, steps_present=present, started_at=started,
+                                  completed_at=completed)
+    except (TypeError, KeyError, AttributeError, ValueError) as exc:
+        raise RuntimeError('event store returned a malformed job row') from exc
+    return facts
+
+
+def ran_no_step(fact, repository):
+    """The job ran no step: GitHub's delivery held a step array (steps_present 1) and it was empty. A delivery that
+    omitted the array (0), or a row written before the store kept that column (null), shows no step list at all."""
+    return (fact.get('repository') == repository.casefold() and fact.get('runner_name') == ''
+            and fact.get('steps') == 0 and fact.get('steps_read') == 1 and fact.get('steps_present') == 1
+            and fact.get('started_at') is not None and fact.get('started_at') == fact.get('completed_at'))
+
+
+def settle_no_log_jobs(result):
+    """Move each API 404 of a job that ran no step from the unread logs to no_log_jobs, with its evidence."""
+    asked = {}
+    for repository, cell in result['repositories'].items():
+        cell['no_log_jobs'] = []
+        for log in cell['unknown_logs']:
+            if log['reason'] == NO_LOG_REASON:
+                asked[int(re.search(r'/jobs?/(\d+)$', log['job_url'])[1])] = repository
+    result.pop('no_log_check_error', None)
+    facts = {}
+    if asked:
+        try:
+            facts = job_step_facts(asked)
+        except base.READ_ERRORS as exc:
+            result['no_log_check_error'] = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+    for repository, cell in result['repositories'].items():
+        unread = []
+        for log in cell['unknown_logs']:
+            job = int(re.search(r'/jobs?/(\d+)$', log['job_url'])[1])
+            if log['reason'] == NO_LOG_REASON and ran_no_step(facts.get(job, {}), repository):
+                cell['no_log_jobs'].append(dict(job_url=log['job_url'], status='NO_LOG', reason=log['reason'],
+                                                evidence=facts[job]))
+            else:
+                unread.append(log)
+        cell['unknown_logs'] = unread
+    result['no_log_jobs'] = sum(len(cell['no_log_jobs']) for cell in result['repositories'].values())
+
+
 def track_report(db, hour, capture_id):
     db.execute('INSERT INTO deferred_reports (report_hour, capture_id) VALUES (?, ?) '
                'ON CONFLICT(report_hour) DO UPDATE SET capture_id=excluded.capture_id', (hour, capture_id))
@@ -874,23 +947,30 @@ def capture(end, stored=None):
         result['charged_requests'] = sum(count for _, count in counts)
         result['installation_budget_readings'] = {str(i): json.loads(receipt) for i, receipt in
                                                   db.execute('SELECT installation, receipt FROM installation_budget')}
+    settle_no_log_jobs(result)
     cells = result['repositories'].values()
     result['failed_jobs_seen'] = len(pending)
+    result['jobs_with_log'] = len(pending) - result['no_log_jobs']
     result['logs_read'] = sum(cell['logs_read'] for cell in cells)
     result['logs_reused'] = sum(cell['logs_reused'] for cell in cells)
     result['job_log_scans_unavailable'] = sum(cell['job_log_scans_unavailable'] for cell in cells)
     result['job_log_scan_refusals'] = sum(cell['job_log_scan_refusals'] for cell in cells)
     result['unknown_by_reason'] = dict(Counter(log['reason'] for cell in cells for log in cell['unknown_logs']))
     result['identifiable_job_log_coverage_percent'] = (
-        round(100 * result['logs_read'] / len(pending), 2) if pending else 'UNKNOWN')
+        round(100 * result['logs_read'] / result['jobs_with_log'], 2) if result['jobs_with_log'] else 'UNKNOWN')
     summarize_refusals(result)
     return result
 
 
+def low_coverage(result):
+    """Whether under 90% of the failed jobs that have a log were read."""
+    failed, read = result['failed_jobs_seen'] - result.get('no_log_jobs', 0), result['logs_read']
+    return failed > 0 and 100 * read < 90 * failed
+
+
 def is_exception(result):
-    failed, read = result['failed_jobs_seen'], result['logs_read']
     return (result['refusals_found'] > 0 or result.get('job_log_scan_refusals', 0) > 0
-            or result.get('job_log_scans_unavailable', 0) > 0 or (failed > 0 and 100 * read < 90 * failed))
+            or result.get('job_log_scans_unavailable', 0) > 0 or low_coverage(result))
 
 
 def write_json(path, data):
@@ -959,26 +1039,35 @@ def notify_exception(slot, recipient, evidence_prefix):
     if not is_exception(result):
         return
     counts = {name: result.get(name, 0) for name in NOTICE_COUNTS}
+    low = low_coverage(result)
+    # Coverage can fall after a notice, as when a later pass loses the evidence that a job ran no step. A stamp from
+    # before the stamp recorded low coverage does not say it was told, so that shortfall is told once more.
+    told_low = notified is not None and notified.get('low_coverage') is True
     told = dict.fromkeys(NOTICE_COUNTS, 0)
     suffix = ''
     if notified is not None:
         # A notice from before the scan counts existed told none of them.
         told = {name: notified.get(name, 0) for name in NOTICE_COUNTS}
         told['refusals_found'] = notified_refusals(notified)
-        if not any(told[name] is not None and counts[name] > told[name] for name in NOTICE_COUNTS):
+        breach = low and not told_low
+        if not breach and not any(told[name] is not None and counts[name] > told[name] for name in NOTICE_COUNTS):
             return
         suffix = (f"-{counts['refusals_found']}-refusal-lines-{counts['job_log_scan_refusals']}-records"
-                  f"-{counts['job_log_scans_unavailable']}-unscanned")
+                  f"-{counts['job_log_scans_unavailable']}-unscanned" + ('-low-coverage' if breach else ''))
     destination = f'{evidence_prefix.rstrip("/")}/{slot.name}-actions-report{suffix}.json'
     upload = subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', str(path), destination],
                             capture_output=True, text=True, timeout=60)
     if upload.returncode:
         raise RuntimeError(f'Actions exception report upload exited {upload.returncode}')
-    failed, read = result['failed_jobs_seen'], result['logs_read']
+    failed, read, no_log = result['failed_jobs_seen'], result['logs_read'], result.get('no_log_jobs', 0)
     link = destination.replace('gs://', 'https://storage.cloud.google.com/', 1)
     message = (f"Actions hour ending {report['hour_end_utc']}: {result['observed_result']}. "
-               f"Read {read} of {failed} identifiable failed-job logs "
-               f"({result['identifiable_job_log_coverage_percent']}%). {counts['refusals_found']} refusal lines. "
+               f"Read {read} of {failed - no_log} identifiable failed-job logs "
+               f"({result['identifiable_job_log_coverage_percent']}%). "
+               + (f"{no_log} failed jobs ran no step and have no log. " if no_log else '')
+               + (f"The no-log check failed ({result['no_log_check_error']}), so its API 404s stay unread. "
+                  if result.get('no_log_check_error') else '')
+               + f"{counts['refusals_found']} refusal lines. "
                f"{counts['job_log_scan_refusals']} structured refusal records. "
                f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
                f"{result['charged_requests']} charged requests. Report {link}\n")
@@ -986,8 +1075,10 @@ def notify_exception(slot, recipient, evidence_prefix):
                           input=message, capture_output=True, text=True, timeout=30)
     if sent.returncode:
         raise RuntimeError(f'Actions exception notification exited {sent.returncode}')
-    # The stamp keeps the highest count of each kind sent for the hour, so only a rise above it sends again.
+    # The stamp keeps the highest count of each kind sent for the hour, and whether low coverage was told, so only a
+    # rise above a count or a first low coverage sends again.
     write_json(stamped, dict(sent_at_utc=base.iso(clock_utc()), report=destination, receipt=sent.stdout.strip(),
+                             low_coverage=low or told_low,
                              **{name: max(counts[name], told[name] or 0) for name in NOTICE_COUNTS}))
 
 
@@ -1060,7 +1151,9 @@ def print_result(end, result):
                           read=result['logs_read'], charged=result['charged_requests'],
                           refusal_lines=result['refusals_found'], scan_refusals=result['job_log_scan_refusals'],
                           scans_unavailable=result['job_log_scans_unavailable'], observed=result['observed_result'],
-                          unknown=result['unknown_by_reason'])),
+                          unknown=result['unknown_by_reason'], no_log=result.get('no_log_jobs', 0),
+                          **({'no_log_check_error': result['no_log_check_error']}
+                             if result.get('no_log_check_error') else {}))),
           flush=True)
 
 
