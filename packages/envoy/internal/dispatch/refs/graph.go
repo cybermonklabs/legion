@@ -1236,9 +1236,6 @@ type resolvedNode struct {
 	documentName string
 	status       string
 	uncutBlock   bool
-	// documentID is the id of the document the lookup names, also where the node is the issue that
-	// answers in a retired document's place.
-	documentID string
 }
 
 // name is the words shown for the node in place of its text: its own text's first excerptRunes
@@ -1647,7 +1644,6 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 			if err != nil {
 				return err
 			}
-			node.documentID = id
 			nodes[[2]string{"artifact", lookup}] = node
 			return nil
 		}
@@ -1667,7 +1663,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
-		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey, documentID: id}
+		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
 		return nil
 	})
 	return nil

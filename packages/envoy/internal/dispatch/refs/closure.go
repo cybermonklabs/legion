@@ -83,7 +83,8 @@ func oneRowPerNode(leftOut, moved string) string {
 		group by f.node_kind, f.node_id`
 }
 
-const movedDocument = `case when f.node_kind = 'artifact' and bool_or(f.address) then block_moved_to(f.node_id) end`
+const movedDocument = `case when f.node_kind = 'artifact' and bool_or(f.address) then block_moved_to(f.node_id) end,
+		       case when f.node_kind = 'artifact' and bool_or(f.address) then (select a.id::text from artifacts a where a.ref_key = f.node_id) end`
 
 var itemBlockTargets = KindsOf(ItemAsk.BlockKind(), ItemComment.BlockKind(), ItemMessage.BlockKind())
 
@@ -335,7 +336,7 @@ func linksIn(viewer func() string) string {
 			) r (node_kind, node_id, kind, via)
 			where r.node_id is not null` + readable + `
 		)` + oneRowPerNode(`(f.node_kind, f.node_id) not in (select own_node.kind, own_node.id from targets own_node where own_node.id is not null)
-		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text`)
+		  and (f.node_kind not in `+blockNodeKinds+` or not `+ownBlock(`f.node_kind`, `f.node_id`)+`)`, `null::text, null::text`)
 }
 
 func ownBlock(kindExpr, idExpr string) string {
@@ -377,10 +378,10 @@ func (q taggedQueryer) QueryRow(ctx context.Context, sql string, args ...any) pg
 }
 
 type linkRow struct {
-	kind, id string
-	kinds    []string
-	via      model.ReferenceVia
-	movedTo  *string
+	kind, id            string
+	kinds               []string
+	via                 model.ReferenceVia
+	movedTo, documentID *string
 }
 
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
@@ -427,14 +428,14 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		if !found {
 			continue
 		}
-		if row.movedTo != nil {
+		if row.movedTo != nil && row.documentID != nil {
 			if lens, seen := nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
-				join(lens, row.id, node.documentID, row)
+				join(lens, row.id, *row.documentID, row)
 				continue
 			}
 		}
 		if node.Kind == graphstore.KindArtifact {
-			join(node, node.refKey, node.documentID, row)
+			join(node, node.refKey, node.ID, row)
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
@@ -456,7 +457,7 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (linkRow, error) {
 		var link linkRow
-		err := row.Scan(&link.kind, &link.id, &link.kinds, &link.via.Kind, &link.via.ID, &link.movedTo)
+		err := row.Scan(&link.kind, &link.id, &link.kinds, &link.via.Kind, &link.via.ID, &link.movedTo, &link.documentID)
 		return link, err
 	})
 }
