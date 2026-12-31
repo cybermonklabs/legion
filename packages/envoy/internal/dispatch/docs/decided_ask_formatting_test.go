@@ -2,17 +2,21 @@ package docs
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const parcelsDocument = "Context\n\n" +
@@ -572,6 +576,22 @@ func TestAQuestionWrittenUnderADecidedOptionStaysOpenWhenTheOptionsLineChanges(t
 	}
 }
 
+func TestAParagraphDeletedUnderAnOptionThatAnUploadRelabelsStaysDeleted(t *testing.T) {
+	t.Parallel()
+	const under = "\n  Bring the long ladder.\n"
+	service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(under))
+	uploadVersion(t, service, document, func(markdown string) string {
+		if !strings.Contains(markdown, eveningOption+under) {
+			t.Fatalf("the decided document reads\n%s\nwant in it\n%s", markdown, eveningOption+under)
+		}
+		return strings.Replace(markdown, eveningOption+under, "- Dusk: Leaves at six.\n", 1)
+	})
+	settleCurrentGeneration(t, service, document)
+	if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, eveningOption) || strings.Contains(markdown, "ladder") {
+		t.Errorf("the settled document reads\n%s\nwant the label back and the deleted paragraph gone", markdown)
+	}
+}
+
 func TestAQuestionThatComesBackWithItsOptionIsAskedInTheSameSettlement(t *testing.T) {
 	t.Parallel()
 	service, document, _ := answeredParcels(t)
@@ -695,57 +715,202 @@ func TestWhatStandsUnderAnOptionAddedToAnAskWithoutOptionsGoesBehindTheAsk(t *te
 	}
 }
 
-func TestAnOpenAskIsRetractedWhereItsTextIsGone(t *testing.T) {
+func TestAnOpenAskThatBecomesADecisionUnderItsOwnIDIsRetracted(t *testing.T) {
 	t.Parallel()
-	underTheChangedOption := func(tree, ask *pmdoc.Node) {
-		evening := optionsOf(tree).Children[1]
-		evening.Children[0].Children[0].Text = "Evening: Leaves at seven."
-		evening.Children = append(evening.Children, ask)
+	service, document, _ := answeredParcelsIn(t, parcelsDocument+"\n"+crewAsk)
+	if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) {
+		t.Fatalf("the document's open asks stand on %q, want \"crew\"", open)
+	}
+	typedInto(func(tree *pmdoc.Node) {
+		tree.Children[len(tree.Children)-1] = parsedBlockOf(t, ":::decision{#crew}\nThe night crew loads them.\n:::\n")
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, []string{"ask parcels", "decision crew"}) {
+		t.Fatalf("the settled document holds %q, want the decision in the question's place", holds)
+	}
+	if ask := blockAskOn(t, service, document, "crew"); !settlementRetracted(ask) {
+		t.Errorf("the ask is %s with the resolution %+v, want the settlement's retraction", ask.State, ask.Resolution)
+	}
+}
+
+func settleOnceWithAnEditBeforeItsWrite(t *testing.T, service *Service, document string, edit func(tree *pmdoc.Node)) {
+	t.Helper()
+	delay := testServiceDeps(service.store).Settle
+	var edited atomic.Bool
+	service.afterSettleReconcile = func(room string) {
+		if room == document && edited.CompareAndSwap(false, true) {
+			service.settle = delay
+			editAsPeer(t, service, document, func(tree *pmdoc.Node) *pmdoc.Node {
+				edit(tree)
+				pmdoc.EnsureBlockIDs(tree)
+				return tree
+			})
+		}
+	}
+	settleCurrentGeneration(t, service, document)
+	if !edited.Load() {
+		t.Fatal("the settlement never reached the window between its read and its write")
+	}
+}
+
+func TestAnEditBetweenASettlementsReadAndItsWriteLosesAndDoublesNothing(t *testing.T) {
+	t.Parallel()
+	changeTheLine := func(tree *pmdoc.Node) {
+		optionsOf(tree).Children[1].Children[0].Children[0].Text = "Evening: Leaves at seven."
 	}
 	for name, test := range map[string]struct {
-		change func(t *testing.T, tree *pmdoc.Node)
-		holds  []string
-		open   []string
+		before, between func(tree *pmdoc.Node)
+		evening         []string
+		reads           string
 	}{
-		"it became a decision under its own id": {
-			change: func(t *testing.T, tree *pmdoc.Node) {
-				tree.Children[len(tree.Children)-1] = parsedBlockOf(t, ":::decision{#crew}\nThe night crew loads them.\n:::\n")
-			},
-			holds: []string{"ask parcels", "decision crew"},
+		"the option whose line changed is deleted": {
+			before:  changeTheLine,
+			between: func(tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[:1] },
+			evening: []string{"plan_task load", "ask crew"}, reads: eveningOption,
 		},
-		"it was moved under a decided option whose words changed": {
-			change: func(_ *testing.T, tree *pmdoc.Node) { underTheChangedOption(tree, detached(tree, "crew")) },
-			holds:  []string{"ask parcels", "ask crew"}, open: []string{"crew"},
-		},
-		"it was deleted, and a new one typed under a decided option whose words changed": {
-			change: func(t *testing.T, tree *pmdoc.Node) {
-				detached(tree, "crew")
-				underTheChangedOption(tree, parsedBlockOf(t, strings.Replace(crewAsk, "#crew", "#late", 1)))
+		"what stood under a deleted option is put back elsewhere": {
+			before: func(tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[:1] },
+			between: func(tree *pmdoc.Node) {
+				under := parsedBlockOf(t, parcelsWithUnderEvening(taskUnderIt + openAskUnderIt)[len("Context\n\n"):])
+				tree.Children = append(tree.Children, detached(under, "load"), detached(under, "crew"))
 			},
-			holds: []string{"ask parcels", "ask late"}, open: []string{"late"},
+			reads: eveningOption,
+		},
+		"a second list is added to the ask": {
+			before: changeTheLine,
+			between: func(tree *pmdoc.Node) {
+				firstAsk(tree).Children = append(firstAsk(tree).Children, parsedBlockOf(t, "- At night: Leaves at ten.\n"))
+			},
+			evening: []string{"plan_task load", "ask crew"}, reads: "At night: Leaves at ten.",
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			service, document, _ := answeredParcelsIn(t, parcelsDocument+"\n"+crewAsk)
-			if open := openAsksOf(t, service, document); !slices.Equal(open, []string{"crew"}) {
-				t.Fatalf("the document's open asks stand on %q, want \"crew\"", open)
-			}
-			newRoomPeer(t, service, document, 1, typist, nil).editTree(func(tree *pmdoc.Node) *pmdoc.Node {
-				test.change(t, tree)
-				return tree
+			service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(taskUnderIt+openAskUnderIt))
+			requireUnderEvening(t, service, document, "plan_task load", "ask crew")
+			service.settle = time.Hour
+			typedInto(test.before)(t, service, document)
+			settleOnceWithAnEditBeforeItsWrite(t, service, document, test.between)
+			testwait.Until(t, "the settlement that the edit owes to leave each block once, in its place, and asked", func() (string, bool) {
+				tree, markdown := persistedProofTree(t, service.store, document), storedMarkdown(t, service.store, document)
+				options, open := listItems(askBlockLists(firstAsk(tree))), openAsksOf(t, service, document)
+				if len(options) < 2 {
+					return "one option alone", false
+				}
+				under := typedBlocksIn(options[1])
+				settled := slices.Equal(typedBlocksIn(tree), []string{"ask parcels", "plan_task load", "ask crew"}) &&
+					slices.Equal(under, test.evening) && strings.Contains(markdown, test.reads) && slices.Equal(open, []string{"crew"})
+				return fmt.Sprintf("open asks on %q, under the second option %q, and the text\n%s", open, under, markdown), settled
 			})
-			settleCurrentGeneration(t, service, document)
-			if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, test.holds) {
-				t.Fatalf("the settled document holds %q, want %q", holds, test.holds)
-			}
-			if open := openAsksOf(t, service, document); !slices.Equal(open, test.open) {
-				t.Errorf("the document's open asks stand on %q, want %q", open, test.open)
-			}
-			if ask, stays := blockAskOn(t, service, document, "crew"), slices.Contains(test.open, "crew"); settlementRetracted(ask) == stays {
-				t.Errorf("the ask is %s with the resolution %+v, want it retracted: %t", ask.State, ask.Resolution, !stays)
-			}
 		})
+	}
+}
+
+func TestThePlainWordsComeBackWithEachQuestionUnderAnOptionOnce(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	twins := strings.Replace(parcelsWithUnderEvening(openAskUnderIt), "- Morning: Leaves at eight from [platform two](https://trains.example/platforms).\n", eveningOption, 1)
+	ask := openParcels(t, service, document, twins)
+	decideParcels(t, service, document, false)
+	settleCurrentGeneration(t, service, document)
+	if _, err := service.store.Pool.Exec(context.Background(), `update asks set question = replace(question, 'which train', 'which cart') where id = $1`, ask); err != nil {
+		t.Fatalf("change the ask's row: %v", err)
+	}
+	typeWord(newRoomPeer(t, service, document, 1, typist, nil), "Closing words.", "words", "lines")
+	settleCurrentGeneration(t, service, document)
+	if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, "which cart") || !strings.Contains(markdown, "Closing lines.") {
+		t.Errorf("the settled document reads\n%s\nwant the decided words and the typing", markdown)
+	}
+	if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, []string{"ask parcels", "ask crew"}) {
+		t.Errorf("the settled document holds %q, want each block once", holds)
+	}
+}
+
+func TestATaskUnderAnUncertainOptionComesBackBesideANewOneOfTheSameWords(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(taskUnderIt))
+	uploadVersion(t, service, document, func(markdown string) string {
+		return strings.NewReplacer(eveningOption, "- Dusk: Nobody rides after ten tonight.\n", "#load", "#reload").Replace(markdown)
+	})
+	settleCurrentGeneration(t, service, document)
+	if holds := typedBlocksIn(persistedProofTree(t, service.store, document)); !slices.Equal(holds, []string{"ask parcels", "plan_task load", "plan_task reload"}) {
+		t.Errorf("the settled document holds %q, want the old task and the new one", holds)
+	}
+}
+
+func TestAListOfOptionsThatWasDeletedWholeComesBackUnderItsID(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcels(t)
+	want := optionsOf(liveTree(t, service, document)).ID()
+	typedInto(func(tree *pmdoc.Node) {
+		ask := firstAsk(tree)
+		ask.Children = ask.Children[:len(ask.Children)-1]
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	if got := optionsOf(persistedProofTree(t, service.store, document)).ID(); got != want {
+		t.Errorf("the list came back as %s, want %s", got, want)
+	}
+}
+
+func TestAnAnsweredAskThatAnOlderReleaseRetractedGetsItsWordsBackAtOnce(t *testing.T) {
+	t.Parallel()
+	service, document, ask := answeredParcels(t)
+	want := storedAsk(t, service, document)
+	resolution, err := json.Marshal(model.AskResolution{Kind: "retracted", Reason: asks.SettlementRetractionReason + " 2", Actor: SettlementActor, At: time.Now().UTC()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(), `update asks set state = 'resolved', answer = null, resolution = $2 where id = $1`, ask, resolution); err != nil {
+		t.Fatalf("retract the ask as an older release did: %v", err)
+	}
+	typeWord(newRoomPeer(t, service, document, 1, typist, nil), "Evening: Leaves at six.", "six", "seven")
+	settleCurrentGeneration(t, service, document)
+	requireAskContent(t, "the ask that is answered again", storedAsk(t, service, document), want)
+	if state := blockAskOn(t, service, document, "parcels").State; state != "answered" {
+		t.Errorf("the ask is %s, want it answered again", state)
+	}
+}
+
+func TestADecidedAskThatComesBackWithAnOptionGetsItsOwnDecidedWords(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcelsIn(t, parcelsWithUnderEvening(openAskUnderIt))
+	crew := blockAskOn(t, service, document, "crew")
+	if err := closeSource(context.Background(), service, document, "crew", crew, &model.AskAnswer{User: "alice", Selected: []string{}, Text: new("The night crew."), At: time.Now().UTC()}, nil); err != nil {
+		t.Fatal(err)
+	}
+	settleCurrentGeneration(t, service, document)
+	service.settle = time.Hour
+	if _, err := service.store.Pool.Exec(context.Background(), `update asks set question = 'Which team loads them?' where id = $1`, crew.ID); err != nil {
+		t.Fatalf("change the row of the ask under the option: %v", err)
+	}
+	typedInto(func(tree *pmdoc.Node) { optionsOf(tree).Children = optionsOf(tree).Children[:1] })(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	want := eveningOption + strings.Replace(openAskUnderIt, "Which crew", "Which team", 1)
+	room, err := renderTree(liveTree(t, service, document))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, markdown := range map[string]string{"the stored version": storedMarkdown(t, service.store, document), "the room": room} {
+		if !strings.Contains(markdown, "- Evening: Leaves at six.") || !strings.Contains(markdown, "Which team loads them?") {
+			t.Errorf("%s reads\n%s\nwant in it, after one settlement\n%s", what, markdown, want)
+		}
+	}
+}
+
+func TestAnAskWithAReadingThatHasNoAnswerGetsNothingBack(t *testing.T) {
+	t.Parallel()
+	service, document := newTestService(t)
+	openParcels(t, service, document, parcelsDocument)
+	decideParcels(t, service, document, false)
+	settleCurrentGeneration(t, service, document)
+	typedInto(func(tree *pmdoc.Node) {
+		withReading := parsedBlockOf(t, "::::ask{#other urgency=\"med\" multiple=\"false\"}\nWhich?\n\n:::reading{#r1}\nThe agent reads it as six.\n:::\n::::\n")
+		optionsOf(tree).Children[1].Children[0].Children[0].Text = "Evening: Leaves at seven."
+		firstAsk(tree).Children = append(firstAsk(tree).Children, detached(withReading, "r1"))
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	if markdown := storedMarkdown(t, service.store, document); !strings.Contains(markdown, "Evening: Leaves at seven.") {
+		t.Errorf("the settled document reads\n%s\nwant the ask as it was left", markdown)
 	}
 }
 

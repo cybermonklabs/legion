@@ -316,7 +316,9 @@ func (s *Service) prepareCloseDocument(ctx context.Context, ledger *Ledger, writ
 	}
 	if st.reconciliation.changedTree() {
 		if _, err := op.change(func() error {
-			_, err := rewriteLive(op.fork, st.reconciliation.repairLive)
+			_, err := rewriteLiveUnlessRefused(op.fork, st.reconciliation.writeLive, pmdoc.Update, func(rewrite liveRewrite) error {
+				return op.fork.TransactE(rewrite.uncounted, nil)
+			})
 			return err
 		}); err != nil {
 			return err

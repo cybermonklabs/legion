@@ -443,8 +443,10 @@ func (st *settlement) stampRead(ctx context.Context, read settlementRead, render
 	return nil
 }
 
-func (st *settlement) overtaken() settleOutcome {
-	return settleOutcome{next: settleOvertaken, generation: st.generation}
+const schemaInstall = "a block schema install"
+
+func (st *settlement) overtaken(by string) settleOutcome {
+	return settleOutcome{next: settleOvertaken, generation: st.generation, overtakenBy: by}
 }
 
 func (st *settlement) storeStamp(ctx context.Context) (settleStep, settleOutcome) {
@@ -547,13 +549,16 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 	}
 	if st.reconciliation.changedTree() {
 		slot, update, err := st.writeRoom(ctx, func(doc *crdt.Doc, origin any) error {
-			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.repairLive)
+			return s.rewriteLiveWithinItemLimit(ctx, doc, origin, st.reconciliation.writeLive)
 		})
 		st.keep(slot, update)
 		st.repaired = slot != nil
 		if err != nil {
+			if errors.Is(err, errPlanOvertaken) {
+				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken("an edit of a decided ask"))
+			}
 			if refusedByItemCount(err) && schemaMovedFrom(ledger.schema) != nil {
-				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken())
+				return settleDone, st.storeWithoutRepairs(ctx, st.overtaken(schemaInstall))
 			}
 			return settleDone, st.refuseWrite(ctx, fmt.Errorf("write reconciled typed blocks: %w", err))
 		}

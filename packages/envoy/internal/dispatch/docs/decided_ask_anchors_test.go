@@ -316,6 +316,58 @@ func TestACommentThatWasOrphanedBeforeTheVersionItsBlockComesFromStaysOrphaned(t
 	}
 }
 
+func TestACommentOnADeletedOptionStandsAgainOnceTheAskReadsAgain(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcels(t)
+	blockID := anchorOn(t, service, document, MarkComment, "Leaves at eight", 0)
+	typedInto(func(tree *pmdoc.Node) {
+		list := optionsOf(tree)
+		entered := *list.Children[1]
+		entered.Attrs.BlockID, entered.Children = pmdoc.Attr[string]{}, []*pmdoc.Node{{Type: "paragraph"}}
+		list.Children = []*pmdoc.Node{list.Children[1], &entered}
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	typedInto(func(tree *pmdoc.Node) {
+		optionsOf(tree).Children[1].Children[0].Children = plainParagraph("Noon: Leaves at noon.").Children
+	})(t, service, document)
+	settleCurrentGeneration(t, service, document)
+	key := pmdoc.MarkRef{Type: string(MarkComment), ID: anchorRowID}
+	if found := pmdoc.FindMarks(persistedProofTree(t, service.store, document), []pmdoc.MarkRef{key})[key]; found.Quote != "Leaves at eight" {
+		t.Errorf("the comment stands on %q, want it on its words", found.Quote)
+	}
+	requireAnchorRow(t, service, MarkComment, "Leaves at eight", blockID, false)
+}
+
+func TestACommentDoesNotFollowAnOptionThatOnlyItsPlaceTells(t *testing.T) {
+	t.Parallel()
+	service, document, _ := answeredParcels(t)
+	line := func() string { return optionsOf(liveTree(t, service, document)).Children[1].Children[0].ID() }
+	was := line()
+	uploadVersion(t, service, document, replacing("Evening: Leaves at six.", "Dusk: Nobody rides after six tonight."))
+	if line() == was {
+		t.Fatal("the upload kept the block id of the line, want a line that only its place tells")
+	}
+	anchorOn(t, service, document, MarkComment, "six", 0)
+	for _, forget := range []string{
+		`update comments set anchor = anchor - 'block_id' where id::text = $1`,
+		`update events set payload = payload #- '{anchor,block_id}' where payload->>'id' = $1`,
+	} {
+		if _, err := service.store.Pool.Exec(context.Background(), forget, anchorRowID); err != nil {
+			t.Fatalf("leave the comment without the block it stands in: %v", err)
+		}
+	}
+	settleCurrentGeneration(t, service, document)
+	tree := persistedProofTree(t, service.store, document)
+	if got := pmdoc.TextContent(optionsOf(tree).Children[1].Children[0]); got != "Evening: Leaves at six." {
+		t.Fatalf("the second option reads %q, want its decided line", got)
+	}
+	key := pmdoc.MarkRef{Type: string(MarkComment), ID: anchorRowID}
+	if found, stands := pmdoc.FindMarks(tree, []pmdoc.MarkRef{key})[key]; stands && found.Quote != "" {
+		t.Errorf("the comment moved to %q of another line, want it gone", found.Quote)
+	}
+	requireAnchorRow(t, service, MarkComment, "six", "", true)
+}
+
 func TestACommentOverTwoParagraphsStaysOnTheOneThatKeepsItsWords(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {

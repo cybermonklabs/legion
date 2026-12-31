@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -19,51 +20,74 @@ import (
 
 const versionsForDecidedWording = 10
 
+var errPlanOvertaken = errors.New("an edit changed a decided ask between the settlement's plan and its write")
+
 type versionAsk struct {
+	*versionBlocks
+	node *pmdoc.Node
+}
+
+type versionBlocks struct {
 	number         int
-	node           *pmdoc.Node
+	tree           *pmdoc.Node
 	sumsByParsedID map[string]string
 	blocksWithSum  map[string]int
 }
 
-func decidedAskIn(stored versions.Stored, blockID string, decided model.AskEditPrevious) *versionAsk {
-	tree, err := stored.Tree()
+func (v *versionBlocks) sum() error {
+	if v.sumsByParsedID != nil {
+		return nil
+	}
+	markdown, offsets, err := documentMarkdownWithOffsets(v.tree)
 	if err != nil {
-		return nil
+		return err
 	}
-	block, err := askBlockOf(tree, blockID)
-	if err != nil || !block.asks(decided) {
-		return nil
-	}
-	markdown, offsets, err := documentMarkdownWithOffsets(tree)
-	if err != nil {
-		return nil
-	}
-	source := &versionAsk{
-		number: stored.Number, node: block.node,
-		sumsByParsedID: make(map[string]string, len(offsets)), blocksWithSum: make(map[string]int, len(offsets)),
-	}
+	v.sumsByParsedID, v.blocksWithSum = make(map[string]string, len(offsets)), make(map[string]int, len(offsets))
 	for _, offset := range offsets {
 		if !pmdoc.IsTypedBlock(offset.Type) {
 			sum := refs.BlockTextSum(markdown[offset.From:offset.To])
-			source.sumsByParsedID[offset.ID] = sum
-			source.blocksWithSum[sum]++
+			v.sumsByParsedID[offset.ID] = sum
+			v.blocksWithSum[sum]++
 		}
 	}
-	return source
+	return nil
 }
 
-func lastDecidedVersionAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, blockID string, ask asks.Ask) (*versionAsk, error) {
-	stored := latest.stored()
-	for number := latest.Number; number > max(searched, latest.Number-versionsForDecidedWording); number-- {
-		if number < latest.Number {
-			var err error
-			if stored, err = versions.Text(ctx, tx, artifactID, number); err != nil {
-				return nil, fmt.Errorf("read version %d of %s for the wording of its decided ask %s: %w", number, artifactID, ask.ID, err)
-			}
+type versionsRead struct {
+	artifactID string
+	latest     latestVersionRow
+	read       map[int]*versionBlocks
+}
+
+func (r *versionsRead) at(ctx context.Context, tx pgx.Tx, number int) (*versionBlocks, error) {
+	if version, read := r.read[number]; read {
+		return version, nil
+	}
+	stored := r.latest.stored()
+	if number < r.latest.Number {
+		var err error
+		if stored, err = versions.Text(ctx, tx, r.artifactID, number); err != nil {
+			return nil, fmt.Errorf("read version %d of %s for the wording of its decided asks: %w", number, r.artifactID, err)
 		}
-		if source := decidedAskIn(stored, blockID, ask.Previous()); source != nil {
-			return source, nil
+	}
+	r.read[number] = nil
+	if tree, err := stored.Tree(); err == nil {
+		r.read[number] = &versionBlocks{number: number, tree: tree}
+	}
+	return r.read[number], nil
+}
+
+func (r *versionsRead) lastDecided(ctx context.Context, tx pgx.Tx, searched int, blockID string, decided model.AskEditPrevious) (*versionAsk, error) {
+	for number := r.latest.Number; number > max(searched, r.latest.Number-versionsForDecidedWording); number-- {
+		version, err := r.at(ctx, tx, number)
+		if err != nil {
+			return nil, err
+		}
+		if version == nil {
+			continue
+		}
+		if block, err := askBlockOf(version.tree, blockID); err == nil && block.asks(decided) && version.sum() == nil {
+			return &versionAsk{versionBlocks: version, node: pmdoc.StripAnchorMarks(block.node)}, nil
 		}
 	}
 	return nil, nil
@@ -71,62 +95,90 @@ func lastDecidedVersionAsk(ctx context.Context, tx pgx.Tx, artifactID string, la
 
 type decidedContent struct {
 	source       *pmdoc.Node
-	lineHeldAs   map[string]*pmdoc.Node
+	lineHeldAs   map[string]int
+	standing     []standingOption
+	items        []plannedItem
 	written      *pmdoc.Node
 	behind       []*pmdoc.Node
 	version      int
 	droppedLinks int
 }
 
-func (c *decidedContent) standing() []*pmdoc.Node {
+func (c *decidedContent) blocks() []*pmdoc.Node {
 	return append([]*pmdoc.Node{c.written}, c.behind...)
 }
 
-// wordingRepair writes decided words back into the block of an ask. What stood under an option that somebody added
-// to an ask without options goes behind the ask, so the write is one to the block's parent.
+func (c *decidedContent) copied() *decidedContent {
+	copied := *c
+	copied.source = copyOfNode(c.source)
+	return &copied
+}
+
+func copyOfNode(node *pmdoc.Node) *pmdoc.Node {
+	copied := attributesOf(node)
+	copied.Text, copied.Marks = node.Text, slices.Clone(node.Marks)
+	for _, child := range node.Children {
+		copied.Children = append(copied.Children, copyOfNode(child))
+	}
+	return copied
+}
+
 type wordingRepair struct {
 	blockID string
-	write   func(ask *pmdoc.Node) (behind []*pmdoc.Node, changed bool)
+	write   func(tree, ask *pmdoc.Node) (behind []*pmdoc.Node, err error)
 }
 
-func (r wordingRepair) writeUnder(parent *pmdoc.Node) (found, changed bool) {
+func (r wordingRepair) writeUnder(tree, parent *pmdoc.Node) (found bool, err error) {
 	for index, child := range parent.Children {
 		if child.ID() == r.blockID {
-			if !pmdoc.TypeWaitsOnPerson(child.Type) {
-				return true, false
-			}
-			behind, changed := r.write(child)
+			behind, err := r.write(tree, child)
 			parent.Children = slices.Insert(parent.Children, index+1, behind...)
-			return true, changed
+			return true, err
 		}
-		if found, changed := r.writeUnder(child); found {
-			return true, changed
+		if found, err := r.writeUnder(tree, child); found {
+			return true, err
 		}
 	}
-	return false, false
+	return false, nil
 }
 
-func decidedInSettlement(ask asks.Ask, issueClosed bool) bool {
-	if issueClosed {
-		return ask.State != "open" && !closeWithdrawn(ask)
+func asksOtherThanDecided(ctx context.Context, tx pgx.Tx, node *pmdoc.Node, rows map[string]asks.Ask, issueClosed bool) (block askBlock, other bool, err error) {
+	ask, asked := rows[node.ID()]
+	if !asked || ask.State == "open" || issueClosed && closeWithdrawn(ask) || readAskBlockStrictly(node) != nil {
+		return askBlock{}, false, nil
 	}
-	return ask.State != "open" && !settlementRetracted(ask)
+	if block, err = parseAskBlock(node); err != nil || block.asks(ask.Previous()) {
+		return askBlock{}, false, err
+	}
+	if settlementRetracted(ask) && !issueClosed {
+		if state, _, err := asks.BeforeRemovalUnchecked(ctx, tx, ask.ID); err != nil || state != asks.StateAnswered {
+			return askBlock{}, false, err
+		}
+	}
+	_, unanswered, err := flagReadingsWithoutAnswers(ctx, tx, []askBlock{block}, nil, rows, nil)
+	return block, len(unanswered) == 0, err
 }
 
 func (s *Service) putDecidedWordingsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, rows map[string]asks.Ask, latest latestVersionRow, credit settlementVersionCredit, issueClosed bool) (repairs []wordingRepair, err error) {
+	read := &versionsRead{artifactID: artifactID, latest: latest, read: map[int]*versionBlocks{}}
 	var under func(parent *pmdoc.Node) error
 	under = func(parent *pmdoc.Node) error {
 		for index := 0; index < len(parent.Children); index++ {
 			node := parent.Children[index]
-			ask, asked := rows[node.ID()]
-			if asked && pmdoc.TypeWaitsOnPerson(node.Type) && decidedInSettlement(ask, issueClosed) && readAskBlockStrictly(node) == nil {
-				repair, behind, err := s.putDecidedWordingBack(ctx, tx, artifactID, tree, node, ask, latest, credit)
+			if pmdoc.TypeWaitsOnPerson(node.Type) {
+				block, other, err := asksOtherThanDecided(ctx, tx, node, rows, issueClosed)
 				if err != nil {
 					return err
 				}
-				if repair != nil {
-					repairs = append(repairs, *repair)
-					parent.Children = slices.Insert(parent.Children, index+1, behind...)
+				if other {
+					repair, behind, err := s.putDecidedWordingBack(ctx, tx, tree, block, rows[block.id], read, credit)
+					if err != nil {
+						return err
+					}
+					if repair != nil {
+						repairs = append(repairs, *repair)
+						parent.Children = slices.Insert(parent.Children, index+1, behind...)
+					}
 				}
 			}
 			if err := under(node); err != nil {
@@ -138,67 +190,68 @@ func (s *Service) putDecidedWordingsBack(ctx context.Context, tx pgx.Tx, artifac
 	return repairs, under(tree)
 }
 
-func (s *Service) putDecidedWordingBack(ctx context.Context, tx pgx.Tx, artifactID string, tree, node *pmdoc.Node, ask asks.Ask, latest latestVersionRow, credit settlementVersionCredit) (repair *wordingRepair, behind []*pmdoc.Node, err error) {
-	block, err := parseAskBlock(node)
-	if err != nil || block.asks(ask.Previous()) {
-		return nil, nil, err
-	}
+func (s *Service) putDecidedWordingBack(ctx context.Context, tx pgx.Tx, tree *pmdoc.Node, block askBlock, ask asks.Ask, read *versionsRead, credit settlementVersionCredit) (repair *wordingRepair, behind []*pmdoc.Node, err error) {
 	through, _ := credit.state.wordingSearched.Load(ask.ID)
 	searched, _ := through.(int)
-	whole, err := wholeDecidedAsk(ctx, tx, artifactID, latest, searched, tree, block, ask)
+	whole, err := wholeDecidedAsk(ctx, tx, read, searched, tree, block, ask)
 	if err != nil {
 		return nil, nil, err
 	}
 	var unwritable error
 	if whole == nil {
-		s.log().Info("dispatch: no earlier version holds a decided ask's words in a form that this build may write", "ask", ask.ID, "artifact", artifactID, "block", block.id)
-		if whole, unwritable = plainDecidedAsk(node, ask); unwritable != nil {
-			credit.state.wordingSearched.Store(ask.ID, latest.Number)
+		s.log().Info("dispatch: no earlier version holds a decided ask's words in a form that this build may write", "ask", ask.ID, "artifact", read.artifactID, "block", block.id)
+		if whole, unwritable = plainDecidedAsk(tree, block.node, ask); unwritable != nil {
+			credit.state.wordingSearched.Store(ask.ID, read.latest.Number)
 		}
 	}
 	changed := false
 	if unwritable == nil {
-		if err := s.putAnchorsBack(ctx, tx, artifactID, tree, node, whole); err != nil {
+		if err := s.putAnchorsBack(ctx, tx, read.artifactID, tree, block.node, whole); err != nil {
 			return nil, nil, err
 		}
-		behind, changed, unwritable = writeDecidedWordingBack(node, whole, ask)
+		behind, changed, unwritable = whole.writeInto(block.node, ask)
 	}
 	if unwritable != nil {
 		s.log().Error("dispatch: cannot write a decided ask's wording back into its block",
-			"ask", ask.ID, "artifact", artifactID, "block", block.id, "error", LoggedError(unwritable))
+			"ask", ask.ID, "artifact", read.artifactID, "block", block.id, "error", LoggedError(unwritable))
 		return nil, nil, nil
 	}
 	if !changed {
 		return nil, nil, nil
 	}
 	s.log().Info("dispatch: wrote a decided ask's wording back into its block",
-		"ask", ask.ID, "artifact", artifactID, "block", block.id, "state", ask.State)
-	s.logStagedImageLinks(artifactID, whole.droppedLinks)
-	return &wordingRepair{blockID: block.id, write: func(node *pmdoc.Node) ([]*pmdoc.Node, bool) {
-		behind, changed, err := writeDecidedWordingBack(node, whole, ask)
-		return behind, err == nil && changed
+		"ask", ask.ID, "artifact", read.artifactID, "block", block.id, "state", ask.State)
+	s.logStagedImageLinks(read.artifactID, whole.droppedLinks)
+	planned := whole.copied()
+	return &wordingRepair{blockID: block.id, write: func(tree, node *pmdoc.Node) ([]*pmdoc.Node, error) {
+		live := planned.copied()
+		if !pmdoc.TypeWaitsOnPerson(node.Type) || !live.stillFits(tree, node) {
+			return nil, errPlanOvertaken
+		}
+		behind, changed, err := live.writeInto(node, ask)
+		if err != nil || !changed {
+			return nil, fmt.Errorf("%w: the write of its decided words: %v", errPlanOvertaken, err)
+		}
+		return behind, nil
 	}}, behind, nil
 }
 
-func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest latestVersionRow, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (*decidedContent, error) {
-	source, err := lastDecidedVersionAsk(ctx, tx, artifactID, latest, searched, block.id, ask)
+func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, read *versionsRead, searched int, tree *pmdoc.Node, block askBlock, ask asks.Ask) (*decidedContent, error) {
+	source, err := read.lastDecided(ctx, tx, searched, block.id, ask.Previous())
 	if err != nil || source == nil {
 		return nil, err
 	}
-	named, err := source.blockIDs(ctx, tx, artifactID)
+	named, err := source.blockIDs(ctx, tx, read.artifactID)
 	if err != nil {
 		return nil, err
 	}
-	whole := &decidedContent{source: source.node, version: source.number, lineHeldAs: map[string]*pmdoc.Node{}}
-	for _, item := range listItems(askBlockLists(source.node)) {
+	whole := &decidedContent{source: source.node, version: source.number, lineHeldAs: map[string]int{}}
+	for at, item := range listItems(askBlockLists(source.node)) {
 		for _, id := range named[source.sumsByParsedID[item.Children[0].ID()]] {
-			whole.lineHeldAs[id] = item.Children[0]
+			whole.lineHeldAs[id] = at
 		}
 	}
-	if err := whole.keepOnlyWhatIsGone(tree, block.node); err != nil {
-		return nil, err
-	}
-	if whole.written, whole.behind, err = whole.in(block.node); err != nil {
+	if err := whole.planFor(tree, block.node); err != nil {
 		return nil, err
 	}
 	whole.droppedLinks = pmdoc.DropNewImageLinks(whole.written, tree)
@@ -209,20 +262,79 @@ func wholeDecidedAsk(ctx context.Context, tx pgx.Tx, artifactID string, latest l
 	return whole, nil
 }
 
-func plainDecidedAsk(node *pmdoc.Node, ask asks.Ask) (*decidedContent, error) {
+type plannedItem struct {
+	id     string
+	option model.AskOption
+}
+
+func plannedItems(node *pmdoc.Node) []plannedItem {
+	items := []plannedItem{}
+	for _, item := range listItems(askBlockLists(node)) {
+		items = append(items, plannedItem{id: item.ID(), option: optionOfItem(item)})
+	}
+	return items
+}
+
+func (c *decidedContent) planFor(tree, node *pmdoc.Node) (err error) {
+	c.items = plannedItems(node)
+	c.standing, _ = c.standingOptions(listItems(askBlockLists(node)), listItems(askBlockLists(c.source)))
+	if err := c.keepOnlyWhatIsGone(tree); err != nil {
+		return err
+	}
+	c.written, c.behind, err = c.in(node)
+	return err
+}
+
+func (c *decidedContent) stillFits(tree, node *pmdoc.Node) bool {
+	if !slices.Equal(plannedItems(node), c.items) {
+		return false
+	}
+	back := map[string]bool{}
+	for _, child := range c.source.Children {
+		pmdoc.Walk(child, func(block *pmdoc.Node) bool {
+			if pmdoc.IsTypedBlock(block.Type) {
+				back[block.ID()] = true
+			}
+			return true
+		})
+	}
+	if len(back) == 0 {
+		return true
+	}
+	for id := range blockIDsUnder(tree) {
+		if back[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func plainDecidedAsk(tree, node *pmdoc.Node, ask asks.Ask) (*decidedContent, error) {
 	plain := attributesOf(node)
 	plain.Children = node.Children
 	if _, err := writeDecidedWording(plain, ask); err != nil {
 		return nil, err
 	}
+	for index, child := range plain.Children {
+		if child.Type != "bullet_list" {
+			continue
+		}
+		lines := make([]*pmdoc.Node, len(child.Children))
+		for at, item := range child.Children {
+			lines[at] = withChildren(item, item.Children[:1:1])
+			lines[at].Attrs.BlockID = pmdoc.Attr[string]{}
+		}
+		plain.Children[index] = withChildren(child, lines)
+	}
 	pmdoc.EnsureBlockIDs(plain)
 	whole := &decidedContent{source: plain}
-	var err error
-	whole.written, whole.behind, err = whole.in(node)
-	return whole, err
+	return whole, whole.planFor(tree, node)
 }
 
-func writeDecidedWordingBack(node *pmdoc.Node, whole *decidedContent, ask asks.Ask) (behind []*pmdoc.Node, changed bool, err error) {
+func (c *decidedContent) writeInto(node *pmdoc.Node, ask asks.Ask) (behind []*pmdoc.Node, changed bool, err error) {
+	if err := readAskBlockStrictly(node); err != nil {
+		return nil, false, err
+	}
 	current, err := parseAskBlock(node)
 	if err != nil {
 		return nil, false, err
@@ -231,7 +343,7 @@ func writeDecidedWordingBack(node *pmdoc.Node, whole *decidedContent, ask asks.A
 	if current.asks(decided) {
 		return nil, false, nil
 	}
-	written, behind, err := whole.in(node)
+	written, behind, err := c.in(node)
 	if err != nil {
 		return nil, false, err
 	}
@@ -268,11 +380,6 @@ type standingOption struct {
 	beside  []*pmdoc.Node
 }
 
-// standingOptions finds for each decided option the item of live that is that option still: the one of its words, since
-// Enter at the start of a line leaves the block id with the empty half; else the one whose line the version held under
-// the same block id; else the one of its label. An item that is left takes the next option that has none, which is not
-// certain. One that has no option either was added: what stands under it goes to the option before it, else to the one
-// after it, and behind the ask where no option was decided. So nothing that somebody wrote goes with a line.
 func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing []standingOption, behind []*pmdoc.Node) {
 	if len(decided) == 0 {
 		for _, item := range live {
@@ -285,15 +392,14 @@ func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing 
 	for index := range optionOf {
 		optionOf[index] = -1
 	}
-	lines := make(map[*pmdoc.Node]int, len(decided))
 	words, labels := make(map[model.AskOption]int, len(decided)), make(map[string]int, len(decided))
 	for at, item := range slices.Backward(decided) {
 		option := optionOfItem(item)
-		lines[item.Children[0]], words[option], labels[option.Label] = at, at, at
+		words[option], labels[option.Label] = at, at
 	}
 	ofWords := func(item *pmdoc.Node) (int, bool) { at, found := words[optionOfItem(item)]; return at, found }
 	ofBlockID := func(item *pmdoc.Node) (int, bool) {
-		at, found := lines[c.lineHeldAs[item.Children[0].ID()]]
+		at, found := c.lineHeldAs[item.Children[0].ID()]
 		return at, found
 	}
 	ofLabel := func(item *pmdoc.Node) (int, bool) { at, found := labels[optionOfItem(item).Label]; return at, found }
@@ -307,6 +413,22 @@ func (c *decidedContent) standingOptions(live, decided []*pmdoc.Node) (standing 
 			if at, found := find(item); found && optionOf[index] < 0 && standing[at].item == nil {
 				standing[at], optionOf[index] = standingOption{item: item, certain: true}, at
 			}
+		}
+	}
+	optionsDescribed, itemsDescribed := map[string][]int{}, map[string][]int{}
+	for at, item := range decided {
+		if description := optionOfItem(item).Description; standing[at].item == nil && description != "" {
+			optionsDescribed[description] = append(optionsDescribed[description], at)
+		}
+	}
+	for index, item := range live {
+		if description := optionOfItem(item).Description; optionOf[index] < 0 && description != "" {
+			itemsDescribed[description] = append(itemsDescribed[description], index)
+		}
+	}
+	for description, options := range optionsDescribed {
+		if items := itemsDescribed[description]; len(options) == 1 && len(items) == 1 {
+			standing[options[0]], optionOf[items[0]] = standingOption{item: live[items[0]], certain: true}, options[0]
 		}
 	}
 	before := -1
@@ -347,16 +469,21 @@ func (c *decidedContent) options(live, decided []*pmdoc.Node) (written, behind [
 	return written, behind
 }
 
-func (c *decidedContent) keepOnlyWhatIsGone(tree, node *pmdoc.Node) error {
+func (c *decidedContent) keepOnlyWhatIsGone(tree *pmdoc.Node) error {
+	standing := blockIDsUnder(tree)
+	dropTyped(c.source, func(block *pmdoc.Node) bool { return standing[block.ID()] })
 	decided := listItems(askBlockLists(c.source))
-	standing, _ := c.standingOptions(listItems(askBlockLists(node)), decided)
-	for at, option := range standing {
+	for at, option := range c.standing {
 		if option.item == nil || option.certain {
 			continue
 		}
 		stands := map[string]bool{}
 		for _, block := range itemContent(option.item) {
-			read, err := formattingOf(block)
+			words := pmdoc.StripAnchorMarks(block)
+			if pmdoc.IsTypedBlock(block.Type) || dropTyped(words, func(*pmdoc.Node) bool { return true }) {
+				continue
+			}
+			read, err := formattingOf(words)
 			if err != nil {
 				return err
 			}
@@ -364,18 +491,28 @@ func (c *decidedContent) keepOnlyWhatIsGone(tree, node *pmdoc.Node) error {
 		}
 		kept := decided[at].Children[:1:1]
 		for _, block := range itemContent(decided[at]) {
-			read, err := formattingOf(block)
-			if err != nil {
-				return err
+			if !holdsTyped(block) {
+				read, err := formattingOf(block)
+				if err != nil {
+					return err
+				}
+				if stands[read] {
+					continue
+				}
 			}
-			if !stands[read] {
-				kept = append(kept, block)
-			}
+			kept = append(kept, block)
 		}
 		decided[at].Children = kept
 	}
-	dropStanding(c.source, blockIDsUnder(tree))
 	return nil
+}
+
+func holdsTyped(node *pmdoc.Node) (typed bool) {
+	pmdoc.Walk(node, func(block *pmdoc.Node) bool {
+		typed = typed || pmdoc.IsTypedBlock(block.Type)
+		return !typed
+	})
+	return typed
 }
 
 func heldOrWhole(held, whole []*pmdoc.Node) ([]*pmdoc.Node, error) {
@@ -451,10 +588,10 @@ func blockIDsUnder(node *pmdoc.Node) map[string]bool {
 	return ids
 }
 
-func dropStanding(node *pmdoc.Node, standing map[string]bool) (emptied bool) {
+func dropTyped(node *pmdoc.Node, drop func(block *pmdoc.Node) bool) (emptied bool) {
 	kept := make([]*pmdoc.Node, 0, len(node.Children))
 	for _, child := range node.Children {
-		if pmdoc.IsTypedBlock(child.Type) && standing[child.ID()] || dropStanding(child, standing) {
+		if pmdoc.IsTypedBlock(child.Type) && drop(child) || dropTyped(child, drop) {
 			continue
 		}
 		kept = append(kept, child)
@@ -499,8 +636,8 @@ func (source *versionAsk) nameBlocks(tree, replaced *pmdoc.Node, whole *decidedC
 			sumOf[id] = sum
 		}
 	}
-	taken, staying := blockIDsUnder(tree), blockIDsUnder(&pmdoc.Node{Children: whole.standing()})
-	left := map[string][]string{}
+	taken, staying := blockIDsUnder(tree), blockIDsUnder(&pmdoc.Node{Children: whole.blocks()})
+	left, given := map[string][]string{}, map[string]string{}
 	pmdoc.Walk(replaced, func(node *pmdoc.Node) bool {
 		if sum, known := sumOf[node.ID()]; known && !staying[node.ID()] {
 			left[sum] = append(left[sum], node.ID())
@@ -516,9 +653,16 @@ func (source *versionAsk) nameBlocks(tree, replaced *pmdoc.Node, whole *decidedC
 			continue
 		}
 		for index, node := range nodes {
+			given[node.ID()] = ids[index]
 			node.Attrs.BlockID = pmdoc.Some(ids[index])
 		}
 	}
+	pmdoc.Walk(whole.source, func(node *pmdoc.Node) bool {
+		if id, renamed := given[node.ID()]; renamed {
+			node.Attrs.BlockID = pmdoc.Some(id)
+		}
+		return true
+	})
 }
 
 func replacedInPlace(held, written []*pmdoc.Node) map[*pmdoc.Node]*pmdoc.Node {

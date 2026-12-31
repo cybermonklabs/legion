@@ -29,9 +29,6 @@ const (
 	changedAskBatch    = 8
 )
 
-// changedAskRegressions are the seeds whose documents once lost what somebody wrote, or asked a question twice.
-var changedAskRegressions = []uint64{}
-
 var (
 	madeDays   = []string{"Monday", "Tuesday", "Wednesday", "Thursday", "Friday"}
 	madeLabels = []string{"Red", "Blue", "Green", "Amber"}
@@ -126,7 +123,7 @@ func (m *askMaker) ask(most int) *madeAsk {
 		made.question = append(made.question, m.block("paragraph"))
 	}
 	for index := range 1 + m.random.IntN(most) {
-		made.options = append(made.options, &madeOption{label: madeLabels[index], line: *m.block("paragraph"), under: m.several(2)})
+		made.options = append(made.options, &madeOption{label: madeLabels[index], line: *m.block("paragraph", "paragraph", "label"), under: m.several(2)})
 	}
 	return made
 }
@@ -172,7 +169,9 @@ func makeDocument(seed uint64) *madeDocument {
 			lines = append(lines, paragraph.tag)
 		}
 		for option := range ask.options {
-			lines = append(lines, ask.options[option].line.tag)
+			if ask.options[option].line.kind != "label" {
+				lines = append(lines, ask.options[option].line.tag)
+			}
 			options = append(options, madeRef{ask: index, option: option})
 		}
 	}
@@ -214,7 +213,7 @@ func makeDocument(seed uint64) *madeDocument {
 		case "write":
 			change.block = m.block("paragraph", "paragraph", "task", "ask")
 		case "add":
-			change.block = m.block("paragraph")
+			change.block = m.block("paragraph", "paragraph", "label")
 			if m.random.IntN(2) == 0 {
 				change.block.under = []*madeBlock{m.block("paragraph", "task", "ask")}
 			}
@@ -270,6 +269,9 @@ func markdownOf(blocks []*madeBlock) (parts []string) {
 }
 
 func optionMarkdown(label string, line *madeBlock, under []*madeBlock) string {
+	if line.kind == "label" {
+		return prefixed("- ", "  ", strings.Join(append([]string{label}, markdownOf(under)...), "\n\n"))
+	}
 	text := fmt.Sprintf("%s: %s ships on %s and reviews on [%s](https://trains.example/%s).", label, line.tag, line.days[0], line.days[1], line.tag)
 	return prefixed("- ", "  ", strings.Join(append([]string{text}, markdownOf(under)...), "\n\n"))
 }
@@ -328,8 +330,10 @@ func (c madeChange) String() string {
 		}
 	case "swap", "reorder":
 		text += fmt.Sprintf(" of %s and %s", c.option, c.toOption)
-	case "write", "add":
-		text += fmt.Sprintf(" %q", strings.Join(markdownOf(append([]*madeBlock{c.block}, c.block.under...)), " | "))
+	case "write":
+		text += fmt.Sprintf(" %q", c.block.markdown())
+	case "add":
+		text += fmt.Sprintf(" %q after %s", optionMarkdown("White", c.block, c.block.under), c.option)
 	}
 	if c.kind == "move" || c.kind == "copy" || c.kind == "write" {
 		if c.to == "option" {
@@ -459,7 +463,6 @@ type optionsLeft struct {
 	run       int
 	origins   [][]madeRef
 	relabeled map[madeRef]bool
-	reordered map[int]bool
 	deleted   map[string]bool
 	swapped   bool
 }
@@ -470,13 +473,12 @@ func (o *optionsLeft) copied() *optionsLeft {
 	for ask := range copied.origins {
 		copied.origins[ask] = slices.Clone(copied.origins[ask])
 	}
-	copied.relabeled, copied.reordered = maps.Clone(o.relabeled), maps.Clone(o.reordered)
-	copied.deleted = maps.Clone(o.deleted)
+	copied.relabeled, copied.deleted = maps.Clone(o.relabeled), maps.Clone(o.deleted)
 	return &copied
 }
 
 func (o *optionsLeft) stands(option madeRef) bool {
-	return option != neverDecided && slices.Contains(o.origins[option.ask], option)
+	return option != neverDecided && option.ask < len(o.origins) && slices.Contains(o.origins[option.ask], option)
 }
 
 // beside is the decided option that takes what stands under an item that is none: the one before it, else the one after.
@@ -495,10 +497,6 @@ func (o *optionsLeft) beside(item madeRef) madeRef {
 	return neverDecided
 }
 
-func (o *optionsLeft) certain(option madeRef) bool {
-	return o.stands(option) && !(o.relabeled[option] && (o.reordered[option.ask] || o.swapped))
-}
-
 func (o *optionsLeft) remove(ask *pmdoc.Node, at madeRef) (item *pmdoc.Node) {
 	list := optionListIn(ask)
 	item = list.Children[at.option]
@@ -514,7 +512,6 @@ func (o *optionsLeft) insert(ask *pmdoc.Node, at madeRef, item *pmdoc.Node, orig
 	list := optionListIn(ask)
 	list.Children = slices.Insert(list.Children, at.option, item)
 	o.origins[at.ask] = slices.Insert(o.origins[at.ask], at.option, origin)
-	o.reordered[at.ask] = true
 }
 
 // An ask whose block id stands in another document of the database reads as a copy of that ask, so each run has its own.
@@ -660,12 +657,16 @@ func (c madeChange) onOption(t *testing.T, tree *pmdoc.Node, options *optionsLef
 	ask := madeAskIn(tree, at.ask)
 	item := optionsIn(ask)[at.option]
 	labelled := func(item *pmdoc.Node) bool {
-		return len(item.Children[0].Children) > 0 && strings.Contains(item.Children[0].Children[0].Text, ": ")
+		return len(item.Children[0].Children) > 0 && item.Children[0].Children[0].Text != ""
 	}
 	relabel := func(item *pmdoc.Node, label string) model.EditOp {
 		line := item.Children[0]
 		first := line.Children[0]
-		old, rest, _ := strings.Cut(first.Text, ":")
+		old, rest, described := strings.Cut(first.Text, ":")
+		if !described {
+			first.Text = label
+			return model.EditOp{Op: "replace", Find: old, With: label}
+		}
 		first.Text = label + ":" + rest
 		return model.EditOp{Op: "replace", Find: old + ": " + tagIn(line), With: label + ": " + tagIn(line)}
 	}
@@ -863,7 +864,7 @@ func (r *changedAskRig) play(t *testing.T, made *madeDocument) (faults []string)
 	decided := liveTree(t, r.service, document)
 
 	options := &optionsLeft{
-		run: r.runs, relabeled: map[madeRef]bool{}, reordered: map[int]bool{}, deleted: map[string]bool{},
+		run: r.runs, relabeled: map[madeRef]bool{}, deleted: map[string]bool{},
 	}
 	for ask := range made.asks {
 		options.origins = append(options.origins, nil)
@@ -933,6 +934,7 @@ type decidedLine struct {
 }
 
 type commentSpot struct {
+	ask         string
 	line, block string
 	tag         string
 	slot        int
@@ -978,8 +980,8 @@ func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *option
 		}
 		return true
 	})
-	commentsOn := func(paragraph *pmdoc.Node, line string) {
-		place := commentSpot{line: line, tag: tagIn(paragraph)}
+	commentsOn := func(paragraph *pmdoc.Node, ask, line string) {
+		place := commentSpot{ask: ask, line: line, tag: tagIn(paragraph)}
 		if line == "" {
 			place.block = paragraph.ID()
 		}
@@ -999,7 +1001,7 @@ func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *option
 		if d.unread[ask] {
 			name = ""
 		}
-		commentsOn(paragraph, name)
+		commentsOn(paragraph, ask, name)
 	}
 	var visit func(nodes []*pmdoc.Node, parent string, option madeRef)
 	beside := neverDecided
@@ -1011,7 +1013,7 @@ func readChanged(tree *pmdoc.Node, answered map[string]asks.Ask, options *option
 			block := standingBlock{node: node, parent: parent, option: option, beside: beside}
 			if node.Type == "paragraph" {
 				block.text = strippedMarkdown(node)
-				commentsOn(node, "")
+				commentsOn(node, "", "")
 			}
 			d.blocks[node.ID()] = block
 			if _, decided := answered[node.ID()]; !decided || node.Type != "ask" {
@@ -1079,10 +1081,18 @@ func (j *judgedChange) fault(format string, args ...any) {
 	j.faults = append(j.faults, fmt.Sprintf(format, args...))
 }
 
+// certain tells whether anything but its place says which item an option still is. An upload gives a changed line a new
+// id, so with another label its description has to say it, and where an upload swaps two labels, each goes by its label.
+func (j *judgedChange) certain(option madeRef) bool {
+	_, was, _ := strings.Cut(j.decided.lines[option.String()].text, ": ")
+	_, now, _ := strings.Cut(j.left.lines[option.String()].text, ": ")
+	return j.options.stands(option) && !(j.options.relabeled[option] && (was != now || was == "" || j.options.swapped))
+}
+
 func (j *judgedChange) allCertain(ask int) bool {
 	for name := range j.decided.lines {
 		for option := range madeLabels {
-			if ref := (madeRef{ask: ask, option: option}); ask >= 0 && ref.String() == name && !j.options.certain(ref) {
+			if ref := (madeRef{ask: ask, option: option}); ask >= 0 && ref.String() == name && !j.certain(ref) {
 				return false
 			}
 		}
@@ -1101,7 +1111,7 @@ func (j *judgedChange) stoodBefore(id string, block standingBlock) (itself, went
 		_, stood := state.blocks[id]
 		itself = itself || stood
 		for _, was := range state.blocks {
-			if was.option != neverDecided && !j.options.certain(was.option) && was.node.Type == block.node.Type && tagIn(was.node) == tagIn(block.node) {
+			if was.option != neverDecided && !j.certain(was.option) && was.node.Type == block.node.Type && tagIn(was.node) == tagIn(block.node) {
 				wentWithAnOption = true
 			}
 		}
@@ -1155,8 +1165,8 @@ func (j *judgedChange) judgeWhatWasLeft() {
 		case was.option == neverDecided && (now.option == was.beside || !j.allCertain(was.beside.ask)):
 		case j.options.relabeled[was.option] && j.options.swapped:
 			j.limits["what stands under two options that swap their labels in an upload goes with the label"] = was.String()
-		case !j.options.certain(was.option):
-			j.limits["what stands under an option with another label and another place can go to another option"] = was.String()
+		case !j.certain(was.option):
+			j.limits["what stands under an option with another label and another description can go to another option"] = was.String()
 		default:
 			j.fault("wrong place: %s stood under %s and stands under %s", was, was.option, now.option)
 		}
@@ -1215,7 +1225,7 @@ func (j *judgedChange) judgeComments() {
 				j.fault("comment lost: one stood on %s, which did not change, and stands on %v", place, j.settled.comments[id])
 			case !decided:
 				j.limits["a comment on the line of an option that was never decided is orphaned"] = place.String()
-			case len(was.days) != 2 || was.days[place.slot] == now.days[place.slot]:
+			case place.slot < len(was.days) && was.days[place.slot] == now.days[place.slot]:
 				j.judgeLostComment(id, place, was, now)
 			}
 		}
@@ -1236,7 +1246,7 @@ func (j *judgedChange) judgeComments() {
 				continue
 			}
 			now, stands := j.settled.lines[place.line]
-			if stands && j.left.lines[place.line].text != now.text && !slices.Contains(j.settled.comments[id], place) {
+			if stands && !j.left.unread[place.ask] && j.left.lines[place.line].text != now.text && !slices.Contains(j.settled.comments[id], place) {
 				j.judgeLostComment(id, place, j.decided.lines[place.line], now)
 			}
 		}
@@ -1363,7 +1373,7 @@ func changedAsks(t *testing.T) int {
 
 func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T) {
 	t.Parallel()
-	seeds := slices.Clone(changedAskRegressions)
+	var seeds []uint64
 	for seed := range changedAsks(t) {
 		seeds = append(seeds, uint64(seed)+1)
 	}
@@ -1396,7 +1406,7 @@ func TestGeneratedChangesOfADecidedAskLoseNothingAndAskNobodyTwice(t *testing.T)
 					shrunk[kind] = true
 					made, faults = rig.shrink(t, made, faults)
 				}
-				t.Errorf("seed %d breaks a rule; add it to changedAskRegressions once it is mended:\n%s\n\n%s", seed, strings.Join(faults, "\n"), made)
+				t.Errorf("seed %d breaks a rule:\n%s\n\n%s", seed, strings.Join(faults, "\n"), made)
 			}
 			for limit, example := range rig.limits {
 				t.Logf("LIMIT %s, for example:\n%s", limit, example)

@@ -275,13 +275,18 @@ func (r *settlementReconciliation) changedTree() bool {
 	return len(r.wordings) > 0 || len(r.repairs) > 0
 }
 
-func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
-	changed := false
+func (r *settlementReconciliation) writeLive(live *pmdoc.Node) (bool, error) {
 	for _, wording := range r.wordings {
-		if _, written := wording.writeUnder(live); written {
-			changed = true
+		if written, err := wording.writeUnder(live, live); err != nil {
+			return false, err
+		} else if !written {
+			return false, errPlanOvertaken
 		}
 	}
+	return r.repairLive(live) || len(r.wordings) > 0, nil
+}
+
+func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
 		holders[repair.blockID] = nil
@@ -295,6 +300,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 		return unfound > 0
 	})
+	changed := false
 	for _, repair := range r.repairs {
 		holder := holders[repair.blockID]
 		if holder == nil {
@@ -394,8 +400,6 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	// The decided words go back before the asks of the tree are read: that moves blocks, takes some out and brings
-	// some back, and the asks to open, to keep and to retract are the ones that stand afterwards.
 	wordings, err := s.putDecidedWordingsBack(ctx, tx, artifactID, tree, rows, latest, credit, issueClosed)
 	if err != nil {
 		return settlementReconciliation{}, err

@@ -28,7 +28,7 @@ type anchorToPutBack struct {
 }
 
 func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID string, tree, replaced *pmdoc.Node, whole *decidedContent) error {
-	left, restored := textblocksWithout(replaced, whole.standing()...), textblocksWithout(whole.written, replaced)
+	left, restored := textblocksWithout(replaced, whole.blocks()...), textblocksWithout(whole.written, replaced)
 	if len(restored) == 0 {
 		return nil
 	}
@@ -64,7 +64,7 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err != nil {
 		return err
 	}
-	inPlaceOf := textblocksReplacedInPlace(replaced, whole.written)
+	inPlaceOf := textblocksReplacedInPlace(replaced, whole)
 	quotes := pmdoc.NewQuoteFinder(tree)
 	var back []*markPutBack
 	gone := map[string]*markPutBack{}
@@ -233,17 +233,14 @@ func textblocksWithout(node *pmdoc.Node, others ...*pmdoc.Node) map[string]*pmdo
 	return without
 }
 
-func textblocksReplacedInPlace(replaced, whole *pmdoc.Node) map[*pmdoc.Node]*pmdoc.Node {
+func textblocksReplacedInPlace(replaced *pmdoc.Node, whole *decidedContent) map[*pmdoc.Node]*pmdoc.Node {
 	content, _ := pmdoc.TypedContent(replaced)
-	wholeContent, _ := pmdoc.TypedContent(whole)
+	wholeContent, _ := pmdoc.TypedContent(whole.written)
 	inPlaceOf := replacedInPlace(askBlockParagraphs(content), askBlockParagraphs(wholeContent))
-	items := map[string]*pmdoc.Node{}
-	for _, item := range listItems(askBlockLists(replaced)) {
-		items[item.ID()] = item
-	}
-	for _, item := range listItems(askBlockLists(whole)) {
-		if was := items[item.ID()]; was != nil && was.Children[0] != item.Children[0] {
-			inPlaceOf[was.Children[0]] = item.Children[0]
+	written := listItems(askBlockLists(whole.written))
+	for at, option := range whole.standing {
+		if option.certain && option.item.Children[0] != written[at].Children[0] {
+			inPlaceOf[option.item.Children[0]] = written[at].Children[0]
 		}
 	}
 	return inPlaceOf
