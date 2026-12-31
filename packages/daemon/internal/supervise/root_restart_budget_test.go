@@ -7,14 +7,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
-// rootRestartLimit is the launch failure limit of these tests: two starts after the first failure spend it.
+// rootRestartLimit is the launch failure limit of these tests: two failed launches of the hour fill it.
 const rootRestartLimit = 2
 
 // A root architect that the workflow starts again after a failure no failure budget counts, here a system prompt
-// too large to launch at every launch, carries its launch failures into each such start and adds one. Once the
-// starts spent the launch budget, the next such failure ends the claim as a launch refused past the limit does, so
-// a failure that stays cannot start the architect again forever. A retry with no outbox row, which a person or the
-// controller asks now, and the start of a child architect count nothing.
+// too large to launch at every launch, takes each such start as a failed launch of the hour. Once the hour holds as
+// many as the limit, the start is held until the oldest is an hour old, as INFRA-3570 holds an architect at the
+// launch limit, so a failure that stays cannot start the architect again at once forever. The starts leave the
+// claim's launch failures alone, which INFRA-3570 tells the issue about. A retry with no outbox row, which a person
+// or the controller asks now, and the start of a child architect count nothing.
 func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t *testing.T) {
 	t.Parallel()
 	child := rootClaim()
@@ -46,45 +47,50 @@ func TestARootArchitectsStartsAfterAFailureNoBudgetCountsSpendItsLaunchBudget(t 
 			h.wantBudgets(Budgets{})
 			for start := 1; start <= rootRestartLimit; start++ {
 				_ = h.handle(RequestRetry{Claim: tc.claim.Token, Row: tc.row(start)})
+				got := h.claim()
+				hour := 0
+				if tc.counts {
+					hour = start
+				}
+				if len(got.LaunchFailureTimes) != hour || got.Budgets != (Budgets{}) {
+					t.Fatalf("after start %d the claim holds %d failed launches of the hour and budgets %+v, want %d and nothing charged",
+						start, len(got.LaunchFailureTimes), got.Budgets, hour)
+				}
+				if tc.counts && start == rootRestartLimit {
+					held := h.m.View().WakeWaiting
+					if got.State != StateLaunching || held == nil || held.Kind != WakeLaunchHeld || len(h.calls("Spawn")) != start {
+						t.Fatalf("after start %d the claim is %s with wake %+v and %d launches, want it launching, held by a %s wake, "+
+							"with no launch past the %d before: the starts filled the hour's launch failure limit of %d",
+							start, got.State, held, len(h.calls("Spawn")), WakeLaunchHeld, start, rootRestartLimit)
+					}
+					continue
+				}
 				h.wantState(StateFailed)
 				h.wantCalls("Spawn", start+1)
-				got := h.claim()
-				ranOut := strings.HasPrefix(got.Failure, LaunchFailuresRanOut+": ")
-				switch {
-				case !strings.Contains(got.Failure, "charged no launch failure"):
-					t.Fatalf("after start %d the claim fails with %q, want the system prompt too large to launch", start, got.Failure)
-				case tc.counts && start < rootRestartLimit && (ranOut || got.Budgets != (Budgets{LaunchFailures: start})):
-					t.Fatalf("after start %d the claim fails with %q and budgets %+v, want the refusal alone and %d launch failures: "+
-						"the start counts toward the launch budget of %d, which is not spent yet", start, got.Failure, got.Budgets, start, rootRestartLimit)
-				case tc.counts && start == rootRestartLimit && (!ranOut || got.Budgets != (Budgets{LaunchFailures: start})):
-					t.Fatalf("after start %d the claim fails with %q and budgets %+v, want %q and then the refusal, with %d launch failures: "+
-						"the starts spent the launch budget of %d", start, got.Failure, got.Budgets, LaunchFailuresRanOut+": ", start, rootRestartLimit)
-				case !tc.counts && (ranOut || got.Budgets != (Budgets{})):
-					t.Fatalf("after start %d the claim fails with %q and budgets %+v, want the refusal alone and nothing charged: this start counts nothing",
-						start, got.Failure, got.Budgets)
+				if strings.HasPrefix(got.Failure, LaunchFailuresRanOut) || !strings.Contains(got.Failure, "charged no launch failure") {
+					t.Fatalf("after start %d the claim fails with %q, want the system prompt too large to launch alone", start, got.Failure)
 				}
 			}
 		})
 	}
 }
 
-// A root architect's count of the starts after its failures starts over once a start brings it to ready, so
-// failures that clear between starts cannot spend its launch budget across the claim's life. Here each of three
-// provider errors that cannot clear fails the architect while it works, and each start after one carries only its
-// own count: with a launch budget of one, the third failure still ends for its cause alone, which the workflow
-// starts again.
+// A start that brings a root architect to ready clears its failed launches of the hour, so failures that clear
+// between starts do not hold its later starts. Here each of three provider errors that cannot clear fails the
+// architect while it works, and each start after one is the only failed launch of its hour: with a limit of two,
+// none of them is held.
 func TestARootArchitectsStartsAfterFailuresCountAgainOnceItIsReady(t *testing.T) {
 	t.Parallel()
-	h := workingClaimOf(t, rootClaim(), func(d *Deps) { d.Limits.LaunchFailures = 1 })
+	h := workingClaimOf(t, rootClaim(), func(d *Deps) { d.Limits.LaunchFailures = rootRestartLimit })
 	for failure := 1; failure <= 3; failure++ {
 		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
-		if got := h.claim(); got.State != StateFailed || BudgetRanOut(got.Failure) || !strings.Contains(got.Failure, "a provider error that cannot clear") {
-			t.Fatalf("failure %d leaves the claim %s with failure %q and budgets %+v, want it failed for the provider error alone: "+
-				"the start before it reached ready", failure, got.State, got.Failure, got.Budgets)
+		if got := h.claim(); got.State != StateFailed || !strings.Contains(got.Failure, "a provider error that cannot clear") {
+			t.Fatalf("failure %d leaves the claim %s with failure %q, want it failed for the provider error", failure, got.State, got.Failure)
 		}
 		_ = h.handle(RequestRetry{Claim: h.token, Row: int64(failure)})
-		if got := h.claim(); got.Budgets != (Budgets{LaunchFailures: 1}) {
-			t.Fatalf("the start after failure %d carries budgets %+v, want one launch failure, its own", failure, got.Budgets)
+		if got := h.claim(); got.State != StateLaunching || len(got.LaunchFailureTimes) != 1 || got.Budgets != (Budgets{}) {
+			t.Fatalf("the start after failure %d leaves the claim %s with %d failed launches of the hour and budgets %+v, "+
+				"want it launching with one failed launch, its own, and nothing charged", failure, got.State, len(got.LaunchFailureTimes), got.Budgets)
 		}
 		h.wantCalls("Spawn", failure+1)
 		h.relaunched()

@@ -48,12 +48,10 @@ const launchFailureHour = time.Hour
 // rootConflictSession is the session name the root architect records, and which the boot finds held for no claim.
 const rootConflictSession = "ses_root_conflict"
 
-// launchesRanOut is the sentence a claim's failure starts with when its launch failures ran out, as a launch refused
-// past the limit ends it.
-const launchesRanOut = "launch failures ran out"
-
-// persistingLaunches is how many launches a root architect whose system prompt is too large at every launch gets:
-// its first launch, and the one start after that failure that the launch budget of rootFailureLimit pays for.
+// persistingLaunches is how many launches a root architect whose system prompt is too large at every launch gets
+// while the rig passes one hour: one in each hour. Each start after such a failure is a failed launch of the hour,
+// and with the limit of rootFailureLimit that start fills the hour, so INFRA-3570 holds it until that failure is an
+// hour old.
 const persistingLaunches = 2
 
 // rootFailure names how the root architect's claim fails.
@@ -67,8 +65,9 @@ const (
 	endsWithNextArchitect rootEnd = ""
 	// endsStopped is no next architect: the root's task was stopped, and the claim stays failed.
 	endsStopped rootEnd = "no next architect, the task stopped"
-	// endsPastTheLimit is every launch refused: persistingLaunches launches, and then the end of a launch refused
-	// past the limit.
+	// endsPastTheLimit is every launch refused: each start after a failure fills the hour's launch failure limit,
+	// which INFRA-3570 holds until the hour has passed, so the architect gets persistingLaunches launches while the
+	// rig passes one hour.
 	endsPastTheLimit rootEnd = "every launch refused, the end of a launch refused past the limit"
 )
 
@@ -92,9 +91,11 @@ const (
 // hold, and in its acceptance with no hold, the one standing in which the daemon started a failed root architect
 // again before. The causes are a system prompt too large to launch, a GitHub token not minted within the hour, a
 // session name the claim does not hold, and a provider error that cannot clear. A launch refused past the limit
-// is the control in its acceptance with no hold; elsewhere INFRA-3570's architect retry owns it. A root whose task
-// was stopped gets no next architect wherever it stands. Each start after such a failure counts toward the launch
-// budget, so a failure that stays ends as a launch refused past the limit does, after persistingLaunches launches.
+// is INFRA-3570's: its architect retry keeps the claim and launches it again once the hour of its failed launches
+// has passed, outside the acceptance, in the acceptance with a hold, and in the acceptance with no hold. A root
+// whose task was stopped gets no next architect wherever it stands. Each start after such a failure is a failed
+// launch of the hour, so a failure that stays is held as a launch refused past the limit is: INFRA-3570 holds the
+// architect until the hour of its failed launches has passed, and it gets one launch an hour.
 func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNoCopy(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -109,12 +110,15 @@ func TestARootArchitectThatFailsGetsANextArchitectWithItsFaultAndTheControllerNo
 			hold: &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}, how: failsPromptTooLarge},
 		{name: "token not minted, outside its acceptance, in implementing", phase: phase.Implementing, how: failsCredentialWait},
 		{name: "session conflict at the boot, outside its acceptance, in implementing", phase: phase.Implementing, how: failsSessionConflict},
+		{name: "launches refused past the limit, outside its acceptance, in implementing", phase: phase.Implementing, how: failsPastTheLimit},
+		{name: "launches refused past the limit, in its acceptance while the root has an escalation hold", phase: phase.Held,
+			hold: &record.Hold{From: phase.Accepting, Reason: record.HoldEscalated}, how: failsPastTheLimit},
 		{name: "control: launches refused past the limit, in its acceptance with no hold", phase: phase.Accepting, how: failsPastTheLimit},
 		{name: "prompt too large, control: in its acceptance with no hold", phase: phase.Accepting, how: failsPromptTooLarge},
 		{name: "token not minted, control: in its acceptance with no hold", phase: phase.Accepting, how: failsCredentialWait},
 		{name: "prompt too large, its task stopped in implementing: no next architect", phase: phase.Held,
 			hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}, how: failsPromptTooLarge, ends: endsStopped},
-		{name: "prompt too large at every launch, in implementing: the launch budget ends it", phase: phase.Implementing,
+		{name: "prompt too large at every launch, in implementing: the launch limit holds it each hour", phase: phase.Implementing,
 			how: failsPromptTooLarge, ends: endsPastTheLimit},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,6 +348,9 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 			t.Fatalf("hold %s for no claim: %v", rootConflictSession, err)
 		}
 		st.Close()
+		// The workflow starts the failed architect again as soon as the boot fails it, so its workspace is there
+		// before the boot: a launch that found none would fail to provision it and spend the launch budget.
+		hostWorkspace(t, cfg.StateDir, "acme/widgets", key)
 	}
 	o := fakeRuntime(rt, &built{})
 	o.clock = clock
@@ -382,9 +389,8 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 			t.Fatalf("seed the running root %s at %s with hold %+v: %v", key, at, hold, err)
 		}
 	}
-	hostWorkspace(t, cfg.StateDir, "acme/widgets", key)
-
 	if how != failsSessionConflict {
+		hostWorkspace(t, cfg.StateDir, "acme/widgets", key)
 		status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect}, true)
 		if how != failsCredentialWait && (status != http.StatusInternalServerError || !strings.Contains(string(body), fault)) {
 			t.Fatalf("premise: the start of %s's architect answered %d %s, want its launch refused with %q", key, status, body, fault)
@@ -419,13 +425,6 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		state, _ := storedClaim()
 		return state
 	}
-	storedFailure := func() (state, failure, cause string) {
-		if err := pool.QueryRow(context.Background(), "select state, failure, failure_cause from claims where token = $1",
-			string(architect)).Scan(&state, &failure, &cause); err != nil {
-			return "unread: " + err.Error(), "", ""
-		}
-		return state, failure, cause
-	}
 	diedNotices := func() int {
 		told := 0
 		for _, published := range listener.acceptedOn(architectTopic) {
@@ -459,12 +458,25 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 	}
 	// The daemon holds the next launch of a claim whose launches failed the limit within the hour until the oldest
 	// of them is an hour old, whichever part of the daemon queued that launch: the supervisor keeping the claim, or
-	// a restart of the failed claim. The state hides such a hold (api.PacedWakes), so at each look the rig passes
-	// the hour from the refusal on its clock, which also fires a hold armed after an earlier look. The workflow
+	// a restart of the failed claim, which is itself a failed launch of the hour. The state hides such a hold
+	// (api.PacedWakes), so at each look the rig passes the hold's end on its clock, which also fires a hold armed
+	// after an earlier look. The hold ends an hour after the oldest of the failed launches that fill the limit, as
+	// the claim stores them, or an hour after the last refused launch where the claim stores fewer. The workflow
 	// stamps the start it queues with the daemon's clock, while the outbox sends a row once the database's clock
 	// reaches it; where the rig's clock is ahead, the rig makes each supervise row of the root that is due on its
 	// clock due on the database's too.
-	hourAfter := rt.lastRefusal().Add(launchFailureHour)
+	holdEnd := func() time.Time {
+		end := rt.lastRefusal().Add(launchFailureHour)
+		var times []time.Time
+		if err := pool.QueryRow(context.Background(), "select launch_failure_times from claims where token = $1",
+			string(architect)).Scan(&times); err != nil || len(times) < rootFailureLimit {
+			return end
+		}
+		if filled := times[len(times)-rootFailureLimit].Add(launchFailureHour); filled.After(end) {
+			return filled
+		}
+		return end
+	}
 	makeStartsDue := func() {
 		if _, err := pool.Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at > now() and next_at <= $3`,
 			key, string(record.OutboxKindSupervise), clock.Now()); err != nil {
@@ -502,7 +514,7 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		// start of the architect, queued or held, would launch it.
 		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			makeStartsDue()
-			clock.passTheHold(hourAfter)
+			clock.passTheHold(holdEnd())
 		}
 		if refused, launched := rt.counts(); launched != 0 || storedState() != string(supervise.StateFailed) {
 			t.Errorf("%s's task was stopped and its architect failed (%s): after %d refused launches the architect was launched %d times "+
@@ -512,31 +524,41 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 		noControllerCopy()
 		return
 	case endsPastTheLimit:
-		// The rig keeps each start of the root due and passes the hour of each refused launch, so neither a queued
-		// start nor a launch held for its failures waits; once the claim ended, it does so for two seconds more.
-		passEverything := func() {
-			makeStartsDue()
-			clock.passTheHold(rt.lastRefusal().Add(launchFailureHour))
+		// The rig keeps each start of the root due and leaves its clock alone, so a queued start does not wait and a
+		// launch held for the failed launches of the hour stays held. Once the architect is held, the rig passes the
+		// hold once, and the next start after the next refused launch is held again; it stays so for two seconds more.
+		held := func() bool {
+			state, failedLaunches := storedClaim()
+			return state != string(supervise.StateFailed) && state != string(supervise.StateExhausted) && failedLaunches >= rootFailureLimit
 		}
-		testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
-			passEverything()
-			state, failure, _ := storedFailure()
-			return state == string(supervise.StateFailed) && strings.HasPrefix(failure, launchesRanOut)
-		})
+		for hour := 1; hour <= persistingLaunches; hour++ {
+			if !testwait.Holds(rootFailureBound, 50*time.Millisecond, func() bool {
+				makeStartsDue()
+				refused, _ := rt.counts()
+				return refused >= hour && held()
+			}) {
+				refused, launched := rt.counts()
+				state, failedLaunches := storedClaim()
+				t.Fatalf("a system prompt too large at every launch: after %d refused and %d launched launches %s's architect's claim is stored %s "+
+					"with %d failed launches of the hour, want it held after its launch %d: neither failed nor exhausted, with %d failed launches of the hour",
+					refused, launched, key, state, failedLaunches, hour, rootFailureLimit)
+			}
+			if hour < persistingLaunches {
+				clock.passTheHold(holdEnd())
+			}
+		}
 		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-			passEverything()
+			makeStartsDue()
 		}
 		if refused, launched := rt.counts(); refused != persistingLaunches || launched != 0 {
 			t.Errorf("a system prompt too large at every launch: %s's architect was refused %d launches and launched %d times, "+
-				"want exactly %d launches, all refused; %s's outbox holds the supervise rows %v",
+				"want exactly %d launches, all refused, one in each hour; %s's outbox holds the supervise rows %v",
 				key, refused, launched, persistingLaunches, key, outboxPayloads(t, pool, key, record.OutboxKindSupervise))
 		}
-		if state, failure, cause := storedFailure(); state != string(supervise.StateFailed) ||
-			!strings.HasPrefix(failure, launchesRanOut+": ") || !strings.Contains(failure, fault) ||
-			cause != string(supervise.CauseLaunchRefused) {
-			t.Errorf("a system prompt too large at every launch: %s's architect's claim is stored %s with failure %q and cause %q, "+
-				"want it ended as a launch refused past the limit: failed, its failure %q and then the refusal %q, its cause %s",
-				key, state, failure, cause, launchesRanOut+": ", fault, supervise.CauseLaunchRefused)
+		if state, failedLaunches := storedClaim(); !held() {
+			t.Errorf("a system prompt too large at every launch: %s's architect's claim is stored %s with %d failed launches of the hour, "+
+				"want it held as INFRA-3570 holds an architect whose launches were refused past the limit: neither failed nor exhausted, "+
+				"with %d failed launches of the hour", key, state, failedLaunches, rootFailureLimit)
 		}
 		noControllerCopy()
 		return
@@ -546,13 +568,13 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 			return true
 		}
 		makeStartsDue()
-		clock.passTheHold(hourAfter)
+		clock.passTheHold(holdEnd())
 		return false
 	}) {
 		refused, _ := rt.counts()
 		t.Errorf("no next architect: %d launch of %s's architect %s was refused (%s) with %q, and nothing launched an architect of %s again in %s, "+
 			"with the rig's clock past the hour of the failed launches (%s); the claim is stored %s and %s's outbox holds the supervise rows %v",
-			refused, key, architect, how, fault, key, rootFailureBound, hourAfter.Format(time.RFC3339Nano), storedState(), key,
+			refused, key, architect, how, fault, key, rootFailureBound, holdEnd().Format(time.RFC3339Nano), storedState(), key,
 			outboxPayloads(t, pool, key, record.OutboxKindSupervise))
 	}
 
@@ -603,7 +625,7 @@ func failRootArchitect(t *testing.T, at phase.Phase, hold *record.Hold, how root
 	// the failed launches again, so a second start, queued or held, would launch the architect a second time.
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		makeStartsDue()
-		clock.passTheHold(hourAfter)
+		clock.passTheHold(holdEnd())
 	}
 	if refused, launched := rt.counts(); launched != 1 {
 		t.Errorf("after %d refused launches %s's architect was launched %d times, want exactly one next architect: %+v", refused, key, launched, rt.launches())
