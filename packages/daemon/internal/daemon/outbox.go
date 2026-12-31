@@ -3527,6 +3527,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		return nil
 	case "end_session", "step_stop":
+		if issue.StoppedBy != "" {
+			return nil
+		}
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
 		}
