@@ -104,7 +104,13 @@ func (e dispatchEvent) personsMessage() bool {
 func (e dispatchEvent) byPersonFor(session string, handedOver bool) bool {
 	p := e.Payload
 	to := p.Target == "session:"+session || handedOver && strings.HasPrefix(p.Target, "session:")
-	return to && p.IssueKey == nil && p.BroadcastID == nil && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
+	return to && e.toOneSession() && p.Author.Kind == "user" && p.Author.ID != "" && p.Author.Act == nil
+}
+
+// toOneSession reports a message that is on no issue and is no copy of a broadcast. Dispatch keeps "saved"
+// only for such a message, and refuses it for each other one.
+func (e dispatchEvent) toOneSession() bool {
+	return e.Payload.IssueKey == nil && e.Payload.BroadcastID == nil
 }
 
 // handedOver reports the listener's own copy of a message for the session that takes over from its

@@ -559,7 +559,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	t.Parallel()
 	const issue = "notifications.dispatch.issue.INFRA-1.>"
 	var left []any
-	reported := make(chan map[string]any, 1)
+	reported, taken := make(chan map[string]any, 1), make(chan struct{})
 	l, _ := startLink(t, t.TempDir(), func(path string, body map[string]any) (int, any) {
 		switch path {
 		case "/v1/interests/unsubscribe":
@@ -567,6 +567,7 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 			return http.StatusOK, listenerwire.UnsubscribeResponse{}
 		case "/api/v2/agents/" + ownSession + "/unsubscribe-requests/dispatch-1/report":
 			reported <- body
+			<-taken
 			return http.StatusOK, nil
 		}
 		return http.StatusOK, registeredAnswer()
@@ -585,9 +586,10 @@ func TestARemovedSubscriptionIsNotRegisteredAgain(t *testing.T) {
 	put := i.one()
 	require.True(t, put.Quiet)
 	require.Equal(t, map[string]any{"actor": map[string]any{"kind": "session", "id": ownSession}}, testwait.Receive(t, "Dispatch to hear that the subscription ended, before the agent reads the notice", reported))
-	i.read(func() { require.NotContains(t, i.replies, "reply-1 done") })
 	i.isSaved(put.ID)
-	testwait.Eventually(t, "the listener to hear that the agent has the notice", func() (done bool) {
+	i.read(func() { require.NotContains(t, i.replies, "reply-1 done", "Dispatch has not taken the report") })
+	close(taken)
+	testwait.Eventually(t, "the listener to hear that all is done", func() (done bool) {
 		i.read(func() { done = slices.Contains(i.replies, "reply-1 done") })
 		return done
 	})
