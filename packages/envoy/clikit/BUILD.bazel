@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "clikit_test",
+    size = "small",  # keep
     srcs = [
         "completion_test.go",
         "output_test.go",

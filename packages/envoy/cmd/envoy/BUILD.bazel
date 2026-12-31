@@ -143,6 +143,7 @@ _STRACE = ["TestHelpSystemCallsUnderStrace"]
 
 go_test(
     name = "envoy_test",
+    size = "small",  # keep
     srcs = [
         "closure_test.go",
         "conformance_test.go",
@@ -175,6 +176,7 @@ go_test(
 # keep
 go_test_part(
     name = "envoy_strace_test",
+    size = "small",
     of = "envoy_test",
     args = [
         "-test.run",
