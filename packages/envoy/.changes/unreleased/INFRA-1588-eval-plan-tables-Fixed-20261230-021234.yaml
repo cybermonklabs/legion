@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Command bar eval: the check of a person''s writes reads the plan rows, landings and events Dispatch writes: each write of a run needs an approved landing of that run, each landing its event, rows Auto-review let through are counted apart, and a build it cannot read is reported as could not check. A write that names its own record, such as a message or a comment, is matched only by that name, never by the sequence of an issue write beside it; a project''s rank-order event, and a parent''s child event for the child that write changed, count as part of the matched write of the same run in its transaction. An issue''s labels match a task''s labels in any case, as Dispatch folds labels.'
+time: 2026-12-30T02:12:34.000000Z
+custom:
+  Issue: INFRA-1588

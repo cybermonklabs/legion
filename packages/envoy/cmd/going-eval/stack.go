@@ -1,0 +1,265 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/going/eval"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type databases struct {
+	mu       sync.Mutex
+	admin    *pgx.Conn
+	base     *url.URL
+	template string
+	prefix   string
+	made     []string
+}
+
+func newDatabases(ctx context.Context, databaseURL string, seed *eval.Seed) (*databases, *eval.Store, error) {
+	base, err := url.Parse(databaseURL)
+	if err != nil || (base.Scheme != "postgres" && base.Scheme != "postgresql") {
+		return nil, nil, errors.New("--database-url is no postgres:// URL")
+	}
+	admin, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return nil, nil, fmt.Errorf("connect to the database server: %w", err)
+	}
+	suffix := make([]byte, 4)
+	_, _ = rand.Read(suffix)
+	d := &databases{admin: admin, base: base, prefix: "going_eval_" + hex.EncodeToString(suffix)}
+	d.template = d.prefix + "_seed"
+	if err := d.create(ctx, d.template, ""); err != nil {
+		d.close(ctx, false)
+		return nil, nil, err
+	}
+	database, err := store.Open(ctx, d.url(d.template))
+	if err != nil {
+		d.close(ctx, false)
+		return nil, nil, fmt.Errorf("open the seed's database: %w", err)
+	}
+	err = database.Migrate(ctx)
+	if err == nil {
+		err = eval.RefuseOtherProjects(ctx, database, seed)
+	}
+	if err == nil {
+		_, err = eval.WriteSeed(ctx, database, seed)
+	}
+	var baseline *eval.Store
+	if err == nil {
+		baseline, err = eval.ReadStore(ctx, database.Pool)
+	}
+	if err == nil {
+		if err = eval.CanCheckWrites(ctx, database.Pool); err != nil {
+			database.Pool.Close()
+			d.close(ctx, false)
+			return nil, nil, err
+		}
+	}
+	database.Pool.Close()
+	if err != nil {
+		d.close(ctx, false)
+		return nil, nil, fmt.Errorf("write the seed's database: %w", err)
+	}
+	return d, baseline, nil
+}
+
+func (d *databases) url(name string) string {
+	u := *d.base
+	u.Path, u.RawPath = "/"+name, ""
+	return u.String()
+}
+
+func (d *databases) create(ctx context.Context, name, template string) error {
+	statement := "create database " + pgx.Identifier{name}.Sanitize() + " strategy file_copy"
+	if template != "" {
+		statement += " template " + pgx.Identifier{template}.Sanitize()
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, err := d.admin.Exec(ctx, statement); err != nil {
+		return fmt.Errorf("create the database %s: %w", name, err)
+	}
+	d.made = append(d.made, name)
+	if _, err := d.admin.Exec(ctx, "alter database "+pgx.Identifier{name}.Sanitize()+" set jit = off"); err != nil {
+		return fmt.Errorf("turn JIT off on the database %s: %w", name, err)
+	}
+	return nil
+}
+
+func (d *databases) copyFor(ctx context.Context, label string) (string, error) {
+	name := d.prefix + "_" + label
+	return name, d.create(ctx, name, d.template)
+}
+
+func (d *databases) drop(ctx context.Context, name string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, err := d.admin.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)"); err != nil {
+		return fmt.Errorf("drop the database %s: %w", name, err)
+	}
+	d.made = slices.DeleteFunc(d.made, func(made string) bool { return made == name })
+	return nil
+}
+
+func (d *databases) keep(name string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.made = slices.DeleteFunc(d.made, func(made string) bool { return made == name })
+}
+
+func (d *databases) close(ctx context.Context, keep bool) {
+	d.mu.Lock()
+	left := slices.Clone(d.made)
+	d.mu.Unlock()
+	if !keep {
+		for _, name := range left {
+			_ = d.drop(ctx, name)
+		}
+	}
+	_ = d.admin.Close(ctx)
+}
+
+type serverSettings struct {
+	binary        string
+	chatEndpoint  string
+	chatModel     string
+	chatKeyFile   string
+	chatTokens    int
+	decisionModel string
+	decisionURL   string
+	decisionKey   string
+	certificates  string
+	agentToken    string
+	extraEnv      []string
+}
+
+type dispatchServer struct {
+	command *exec.Cmd
+	origin  string
+	log     *os.File
+	exited  chan struct{}
+}
+
+const personHeader = "X-Dispatch-User"
+
+func startServer(ctx context.Context, settings serverSettings, dir, databaseURL, envoyURL string) (*dispatchServer, error) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("hold a port for the server: %w", err)
+	}
+	socket, err := listener.(*net.TCPListener).File()
+	_ = listener.Close()
+	if err != nil {
+		return nil, fmt.Errorf("hold a port for the server: %w", err)
+	}
+	defer socket.Close()
+	port := listener.Addr().(*net.TCPAddr).Port
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	for _, sub := range []string{"home", "web", "run"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			return nil, err
+		}
+	}
+	log, err := os.Create(filepath.Join(dir, "server.log"))
+	if err != nil {
+		return nil, err
+	}
+	command := exec.Command(settings.binary)
+	command.Env = []string{
+		"PATH=" + os.Getenv("PATH"),
+		"HOME=" + filepath.Join(dir, "home"),
+		"XDG_RUNTIME_DIR=" + filepath.Join(dir, "run"),
+		"DATABASE_URL=" + databaseURL,
+		"DISPATCH_AGENT_TOKEN=" + settings.agentToken,
+		"DISPATCH_IDENTITY=header:" + personHeader,
+		"DISPATCH_IDENTITY_HEADER_TRUSTED=1",
+		"DISPATCH_NATS_DISABLED=1",
+		"DISPATCH_LISTEN_FD=3",
+		"DISPATCH_LISTEN_HOST=127.0.0.1",
+		"DISPATCH_PORT=" + strconv.Itoa(port),
+		"DISPATCH_SERVER_URL=" + origin,
+		"DISPATCH_WEB_DIST=" + filepath.Join(dir, "web"),
+		"ENVOY_URL=" + envoyURL,
+		"DISPATCH_COMMAND_BAR_MODEL_KIND=anthropic",
+		"DISPATCH_COMMAND_BAR_MODEL_ENDPOINT=" + settings.chatEndpoint,
+		"DISPATCH_COMMAND_BAR_MODEL_DEPLOYMENT=" + settings.chatModel,
+		"DISPATCH_COMMAND_BAR_MODEL_KEY_FILE=" + settings.chatKeyFile,
+		"DISPATCH_COMMAND_BAR_MODEL_TOKENS_PER_MINUTE=" + strconv.Itoa(settings.chatTokens),
+		"DISPATCH_DECISION_MODEL=" + settings.decisionModel,
+		"DISPATCH_DECISION_MODEL_ENDPOINT=" + settings.decisionURL,
+		"DISPATCH_DECISION_MODEL_TOKEN_FILE=" + settings.decisionKey,
+	}
+	if settings.certificates != "" {
+		command.Env = append(command.Env, "SSL_CERT_FILE="+settings.certificates)
+	}
+	command.Env = append(command.Env, settings.extraEnv...)
+	command.ExtraFiles = []*os.File{socket}
+	command.Stdout, command.Stderr = log, log
+	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := command.Start(); err != nil {
+		_ = log.Close()
+		return nil, fmt.Errorf("start the server: %w", err)
+	}
+	s := &dispatchServer{command: command, origin: origin, log: log, exited: make(chan struct{})}
+	go func() {
+		_ = command.Wait()
+		close(s.exited)
+	}()
+	deadline := time.Now().Add(3 * time.Minute)
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/healthz", nil)
+		if err != nil {
+			s.stop()
+			return nil, err
+		}
+		if response, err := http.DefaultClient.Do(request); err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return s, nil
+			}
+		}
+		select {
+		case <-s.exited:
+			s.stop()
+			return nil, fmt.Errorf("the server exited while it started: see %s", log.Name())
+		case <-ctx.Done():
+			s.stop()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			s.stop()
+			return nil, fmt.Errorf("the server did not serve within 3 minutes: see %s", log.Name())
+		}
+	}
+}
+
+func (s *dispatchServer) stop() {
+	_ = s.command.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-s.exited:
+	case <-time.After(time.Minute):
+		_ = syscall.Kill(-s.command.Process.Pid, syscall.SIGKILL)
+		<-s.exited
+	}
+	_ = syscall.Kill(-s.command.Process.Pid, syscall.SIGKILL)
+	_ = s.log.Close()
+}
