@@ -819,8 +819,10 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 		case pgquery.ConstrType_CONSTR_NULL:
 		case pgquery.ConstrType_CONSTR_IDENTITY, pgquery.ConstrType_CONSTR_GENERATED:
 			// PostgreSQL fills an identity or generated column itself, in place of a default, so the
-			// statement refuses, and a record's audit of the values it fills in can accept it.
+			// statement refuses, and a record's audit of the values it fills in can accept it. Only an
+			// identity's sequence gives a value that is never NULL; a generated expression can give NULL.
 			filled = true
+			hasDefault = hasDefault || constraint.GetContype() == pgquery.ConstrType_CONSTR_IDENTITY
 			known = false
 		case pgquery.ConstrType_CONSTR_CHECK:
 			checks = append(checks, constraint)
@@ -844,7 +846,7 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 		}
 		changes = append(changes, change)
 	}
-	if required && !hasDefault && !filled {
+	if required && !hasDefault {
 		changes = append(changes, columnChange{column: c, risk: "adds a required column " + c.String() + " without a non-null default"})
 	}
 	return changes, known
