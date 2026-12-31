@@ -1,0 +1,27 @@
+kind: Fixed
+body: |-
+  A started task comes back after its issue goes to Backlog and later back to todo, also after
+  more than one such cycle.
+  - The daemon opens a stopped task while the issue is still parked, once each agent of the stopped
+    team and the work it left on the task have ended. The stopped team starts nothing until its
+    todo, which then starts the task once. The read that closes a task reads the issue's tasks again,
+    so a task without a launch opens in the same read.
+  - A task that an earlier build closed under a release name Dispatch chose, and never opened, opens
+    on the next read of the issue once the same end is proved, but only where the issue's own
+    Dispatch log shows a stop between the closed attempt's start and the close. A task closed for
+    itself, by its architect, also on a child without the legion label, and a task that stood
+    stopped at the workflow import stay closed.
+  - A launcher ends one generation before it begins the next, so a later generation of the same
+    agent in the same Pod now proves an earlier one drained. Before, a task whose agent had worked
+    on another task since stayed closed, and the issue's todo waited with it, until the Pod was gone.
+  - Before the open, the daemon writes the recorded end of each launch of its own to Dispatch, so
+    Dispatch reads the retired launch as ended and not as retired without an end.
+  - On a closed issue the release closes the task under the issue's stop, ends the agents, and leaves
+    the task closed until the issue is open again. A refusal of the open
+    with `ISSUE_CLOSED` counts as done. An outside team's task released so on a closed source issue
+    opens once the source issue is open again.
+  - When a stopped task stays closed, the daemon logs what it waits for, and a todo that waits says
+    for what.
+time: 2026-12-31T08:19:29Z
+custom:
+    Issue: INFRA-3570
