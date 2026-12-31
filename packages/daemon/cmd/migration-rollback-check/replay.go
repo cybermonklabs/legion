@@ -362,6 +362,10 @@ func injectReplay(source string) (string, error) {
 	}`, 1), nil
 }
 
+func injectReplayDatabases(source string) (string, error) {
+	return source, nil
+}
+
 var replayPackages = []string{
 	"github.com/sjawhar/legion/daemon/internal/store",
 	"github.com/sjawhar/legion/daemon/internal/record",

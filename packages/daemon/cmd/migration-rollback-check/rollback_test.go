@@ -248,7 +248,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	recordPass := `{"Package":"` + record + `","Test":"TestOldRead","Action":"pass"}` + "\n"
 	recordClone := `{"Package":"` + record + `","Test":"TestOldRead","Action":"output","Output":"template.go:99: rollback replay used a candidate-migrated clone\n"}` + "\n"
 	base := pass + recordPass + oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms") + packages
-	failure := oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms")
+	failure := oldFailure("missing relation at 127.0.0.1:20413 in 14.1ms")
 	progress := `{"Package":"` + record + `","Test":"TestExistingFailure","Action":"output","Output":"rollback replay applied candidate migrations: 1\n"}` + "\n"
 	good := clone + pass + recordClone + recordPass + progress + failure + packages
 	traceSummary := func(count string) string {
@@ -270,6 +270,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 		{"identical failure with different trace counts", base + traceSummary("12"), good + traceSummary("16"), "", "not covered: fails on the untouched v41.11.9 schema"},
 		{"new failure", base, clone + writeFailure + recordClone + recordPass + failure + packages, store + "/TestOldWrite", ""},
 		{"changed failure", base, clone + pass + recordClone + recordPass + oldFailure("missing column") + packages, "failure changed", ""},
+		{"a failure whose port and duration change", base, clone + pass + recordClone + recordPass + progress + oldFailure("missing relation at 127.0.0.1:40961 in 43.7ms") + packages, "failure changed", ""},
 		{"ordered historical failure", historicalBase, historicalMigrated + historicalFailure("d.task_launch") + failedStorePackages, "", "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask not covered: fails on the untouched v41.11.9 schema"},
 		{"ordered historical failure changed", historicalBase, historicalMigrated + historicalFailure("d.native_task_start_binding") + failedStorePackages, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask failure changed", ""},
 		{"changed package failure", base, good + `{"Package":"` + record + `","Action":"output","Output":"testdb: drop the cloned database: lost connection\n"}` + "\n", "package failure changed", ""},
@@ -307,7 +308,7 @@ func TestComparePublishedReplayRuns(t *testing.T) {
 	}
 }
 
-func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.T) {
+func TestAFailureOnBothSchemasDropsOnlyTheRunsOwnNoise(t *testing.T) {
 	t.Parallel()
 	const store = "github.com/sjawhar/legion/daemon/internal/store"
 	const record = "github.com/sjawhar/legion/daemon/internal/record"
@@ -366,7 +367,7 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 	}
 	failed := "--- FAIL: " + test + " (<duration>)"
 	compared := func(lines ...string) string {
-		return strings.Join(append(append([]string{strings.TrimSpace(header)}, lines...), failed), "\n")
+		return strings.Join(append(append([]string{header}, lines...), failed), "\n")
 	}
 	changed := func(name, untouched, migrated string) string {
 		return record + "/" + name + " failure changed after the candidate migrations\nuntouched: " + untouched + "\nmigrated: " + migrated
@@ -384,12 +385,13 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 	}
 	trace := func(index string) string {
 		return strings.Join([]string{
-			"outbox_project_measure_test.go:221: building the shared outbox fixture at 1x",
+			header,
 			"panic: runtime error: index out of range [" + index + "] with length " + index + " [recovered]",
-			"panic: runtime error: index out of range [" + index + "] with length " + index,
+			"\tpanic: runtime error: index out of range [" + index + "] with length " + index,
+			"",
 			"goroutine 41 [running]:",
 			"testing.tRunner.func1.2({0x1a2b3c0, 0x1c4d5e0})",
-			"/usr/local/go/src/testing/testing.go:1734 +0x21c",
+			"\t/usr/local/go/src/testing/testing.go:1734 +0x21c",
 			failed,
 		}, "\n")
 	}
@@ -405,10 +407,11 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 	}
 	timeout := func(state string) string {
 		return strings.Join([]string{
-			"outbox_project_measure_test.go:221: building the shared outbox fixture at 1x",
-			"panic: test timed out after <duration>",
-			"running tests:",
-			test + " (<duration>)",
+			header,
+			"panic: test timed out after 10m0s",
+			"\trunning tests:",
+			"\t\t" + test + " (10m0s)",
+			"",
 			"goroutine 77 [" + state + "]:",
 			"github.com/sjawhar/legion/daemon/internal/record.(*Postgres).HolderClaims(...)",
 		}, "\n")
@@ -435,6 +438,10 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 			strings.Repeat("record.(*Postgres).HolderClaims statement=1 form=generic ", 20) + "and none of " + missing
 	}
 	const giveUp, due = "record.(*Postgres).countIntakeGiveUp", "record.(*Postgres).countOutboxDue"
+	const tracer = "    fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope"
+	database := func(pkg, name, database string) string {
+		return event(pkg, name, "output", "rollback replay database "+database+"\n")
+	}
 	for _, tc := range []struct {
 		name, baseline, migrated, wantError, wantOutput string
 	}{
@@ -442,28 +449,49 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 			name:       "only logger lines differ",
 			baseline:   run(false, measured("01:00:44", "18.93s", captured)),
 			migrated:   run(true, measured("01:14:17", "8.82s", captured)),
-			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.TrimSpace(captured)) + "\n",
+			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(captured) + "\n",
 		},
 		{
-			name:     "a test file's line differs",
-			baseline: run(false, measured("01:00:44", "18.93s", captured)),
-			migrated: run(true, measured("01:14:17", "8.82s", "    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
-			wantError: changed(test, compared(strings.TrimSpace(captured)),
-				compared("outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
+			name:      "a test file's line differs",
+			baseline:  run(false, measured("01:00:44", "18.93s", captured)),
+			migrated:  run(true, measured("01:14:17", "8.82s", "    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
+			wantError: changed(test, compared(captured), compared("    outbox_project_measure_test.go:223: captured 16 outbox cases, want 18")),
 		},
 		{
 			name:     "a helper's line differs",
 			baseline: run(false, measured("01:00:44", "18.93s", "    fixture.go:58: seeded 18 outbox cases", captured)),
 			migrated: run(true, measured("01:14:17", "8.82s", "    fixture.go:58: seeded 17 outbox cases", captured)),
-			wantError: changed(test, compared("fixture.go:58: seeded 18 outbox cases", strings.TrimSpace(captured)),
-				compared("fixture.go:58: seeded 17 outbox cases", strings.TrimSpace(captured))),
+			wantError: changed(test, compared("    fixture.go:58: seeded 18 outbox cases", captured),
+				compared("    fixture.go:58: seeded 17 outbox cases", captured)),
+		},
+		{
+			name:     "a line the test writes without a file location differs before the same t.Fatal",
+			baseline: run(false, measured("01:00:44", "18.93s", "    column exists", captured)),
+			migrated: run(true, measured("01:14:17", "8.82s", "    column missing", captured)),
+			wantError: changed(test, compared("    column exists", captured),
+				compared("    column missing", captured)),
+		},
+		{
+			name:     "two relation names that are not the run's database differ",
+			baseline: run(false, measured("01:00:44", "18.93s", "    outbox_project_measure_test.go:230: relation outbox_2026123100000001 has no project index")),
+			migrated: run(true, measured("01:14:17", "8.82s", "    outbox_project_measure_test.go:230: relation outbox_2026123100000002 has no project index")),
+			wantError: changed(test, compared("    outbox_project_measure_test.go:230: relation outbox_2026123100000001 has no project index"),
+				compared("    outbox_project_measure_test.go:230: relation outbox_2026123100000002 has no project index")),
+		},
+		{
+			name: "each run's own database names differ",
+			baseline: run(false, database(record, "", "legion_record_test_0123456789abcdef"),
+				measured("01:00:44", "18.93s", "    connected to legion_record_test_0123456789abcdef", captured)),
+			migrated: run(true, database(store, "TestOldRead", "legion_record_test_fedcba9876543210"),
+				measured("01:14:17", "8.82s", "    connected to legion_record_test_fedcba9876543210", captured)),
+			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared("    connected to legion_record_test_<database-id>", captured) + "\n",
 		},
 		{
 			name:     "a later line of a test's message differs",
 			baseline: run(false, measured("01:00:44", "18.93s", "    outbox_project_measure_test.go:230: the plan of HolderClaims", "        got  Index Scan using outbox_project_idx on outbox")),
 			migrated: run(true, measured("01:14:17", "8.82s", "    outbox_project_measure_test.go:230: the plan of HolderClaims", "        got  Seq Scan on outbox")),
-			wantError: changed(test, compared("outbox_project_measure_test.go:230: the plan of HolderClaims", "got  Index Scan using outbox_project_idx on outbox"),
-				compared("outbox_project_measure_test.go:230: the plan of HolderClaims", "got  Seq Scan on outbox")),
+			wantError: changed(test, compared("    outbox_project_measure_test.go:230: the plan of HolderClaims", "        got  Index Scan using outbox_project_idx on outbox"),
+				compared("    outbox_project_measure_test.go:230: the plan of HolderClaims", "        got  Seq Scan on outbox")),
 		},
 		{
 			name:      "a panic differs",
@@ -482,27 +510,26 @@ func TestAFailureOnBothSchemasComparesOnlyWhatTheTestingPackageWrote(t *testing.
 			baseline: run(false, lanes("01:00:44", []string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail"})),
 			migrated: run(true, lanes("01:14:17", []string{"lane_1", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "pass"})),
 			wantError: changed(parent,
-				"fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- FAIL: "+parent+"/lane_2 (<duration>)",
-				"fence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- PASS: "+parent+"/lane_2 (<duration>)"),
+				tracer+"\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- FAIL: "+parent+"/lane_2 (<duration>)",
+				tracer+"\n--- FAIL: "+parent+" (<duration>)\n--- FAIL: "+parent+"/lane_1 (<duration>)\n--- PASS: "+parent+"/lane_2 (<duration>)"),
 		},
 		{
 			name:       "parallel subtests finish in another order",
 			baseline:   run(false, lanes("01:00:44", []string{"lane_1", "lane_3", "lane_2"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
 			migrated:   run(true, lanes("01:14:17", []string{"lane_2", "lane_1", "lane_3"}, map[string]string{"lane_1": "fail", "lane_2": "fail", "lane_3": "pass"})),
-			wantOutput: parent + " not covered: fails on the untouched v41.29.0 schema\nfence_reads_test.go:607: the SQL tracer saw 740 statements under a tree scope\n--- FAIL: " + parent + " (<duration>)\n--- FAIL: " + parent + "/lane_1 (<duration>)\n--- FAIL: " + parent + "/lane_2 (<duration>)\n--- PASS: " + parent + "/lane_3 (<duration>)\n",
+			wantOutput: parent + " not covered: fails on the untouched v41.29.0 schema\n" + tracer + "\n--- FAIL: " + parent + " (<duration>)\n--- FAIL: " + parent + "/lane_1 (<duration>)\n--- FAIL: " + parent + "/lane_2 (<duration>)\n--- PASS: " + parent + "/lane_3 (<duration>)\n",
 		},
 		{
-			name:     "the end of a line longer than 1024 bytes differs",
-			baseline: run(false, measured("01:00:44", "18.93s", long(giveUp))),
-			migrated: run(true, measured("01:14:17", "8.82s", long(due))),
-			wantError: changed(test, compared(strings.TrimSpace(long(giveUp))),
-				compared(strings.TrimSpace(long(due)))),
+			name:      "the end of a line longer than 1024 bytes differs",
+			baseline:  run(false, measured("01:00:44", "18.93s", long(giveUp))),
+			migrated:  run(true, measured("01:14:17", "8.82s", long(due))),
+			wantError: changed(test, compared(long(giveUp)), compared(long(due))),
 		},
 		{
 			name:       "a line longer than 1024 bytes is the same on both schemas",
 			baseline:   run(false, measured("01:00:44", "18.93s", long(giveUp))),
 			migrated:   run(true, measured("01:14:17", "8.82s", long(giveUp))),
-			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(strings.TrimSpace(long(giveUp))) + "\n",
+			wantOutput: test + " not covered: fails on the untouched v41.29.0 schema\n" + compared(long(giveUp)) + "\n",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,6 +606,33 @@ func TestReplayKeepsHistoricalClaimAssertionsInAnOrderedFixture(t *testing.T) {
 	unrelated := strings.Replace(original, "TestTheUpgradeMarksEachRetiredClaimAsOneWhoseEndKeptItsTask", "TestAnotherHistoricalFixture", 1)
 	if got := orderHistoricalClaimFixtures(unrelated); got != unrelated {
 		t.Error("the overlay changed a different historical test")
+	}
+}
+
+func TestReplayPrintsEachDatabaseNameTheTestProcessDraws(t *testing.T) {
+	t.Parallel()
+	const original = `func RandomName(prefix string) (string, error) {
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", fmt.Errorf("random database name: %w", err)
+	}
+	return prefix + "_" + hex.EncodeToString(suffix[:]), nil
+}`
+	const expected = `func RandomName(prefix string) (string, error) {
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return "", fmt.Errorf("random database name: %w", err)
+	}
+	name := prefix + "_" + hex.EncodeToString(suffix[:])
+	fmt.Fprintf(os.Stderr, "rollback replay database %s\n", name)
+	return name, nil
+}`
+	if got, err := injectReplayDatabases(original); err != nil || got != expected {
+		t.Errorf("injected RandomName = %s, %v\nwant %s", got, err, expected)
+	}
+	changed := strings.Replace(original, "hex.EncodeToString", "base32.StdEncoding.EncodeToString", 1)
+	if _, err := injectReplayDatabases(changed); err == nil {
+		t.Error("the overlay accepted a RandomName that it does not recognize")
 	}
 }
 
