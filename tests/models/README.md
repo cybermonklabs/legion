@@ -48,7 +48,7 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool preparation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the Bazel model leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional groups that run side by side. A Quint depth names at least two legs with unique lowercase names. Each stage appears in one leg, except `typecheck` may repeat and deep property partitions may repeat search stages. Stages that decide a property or check its planted faults belong together. The depth's `limit` applies to each leg. At `ci`, each leg has its own Bazel target. A Go-only leg may use the target that builds and runs its Go tests, such as `//packages/envoy/internal/ciphertoken:ciphertoken_revocation_test`. |
+| `depths.<depth>.legs` | Optional groups that run side by side. A Quint depth names at least two legs with unique lowercase names. Each stage appears in one leg, except `typecheck` may repeat and deep property partitions may repeat search stages. Stages that decide a property belong together. A fault with `tests` runs in the leg that runs `test`, and every other fault in the leg that decides its property. The depth's `limit` applies to each leg. At `ci`, each leg has its own Bazel target. A Go-only leg may use the target that builds and runs its Go tests, such as `//packages/envoy/internal/ciphertoken:ciphertoken_revocation_test`. |
 | `depths.ci.legs[].part` | Alternative to `stages` for a simulate-only Quint CI depth. Use `scripted` for typecheck, scripted tests and their faults, once, or more than once where each part names the faults that it runs; `inductive` for one full proof or separate proof obligations; `witness` for sample shards, or `hold` for them where the model has no witness; and `faults` for groups of search patches. This form does not combine with stage legs, Go tests, exhaustive checks, fault modules or inductive fault checks. |
 | `depths.ci.legs[].obligation` | Optional on an inductive part. Use one `init`, one `false-init` control, one or more `preserve` parts, and `implies` parts that together list every inductive hold exactly once. All use the same invariant, module and checker bounds as the full proof. The model defines `proofAssume` as the invariant. For `agentsession`, `//tests/models:agentsession_steps` fails unless the preservation selectors cover each branch of the proved step exactly once. A depth cannot combine a full proof with separate obligations. |
 | `depths.ci.legs[].step` | Required only on a `preserve` part. The name of the action this part takes from a state satisfying `proofAssume`. |
@@ -142,6 +142,8 @@ Run model checks through Bazel so the declared tools are available:
 bazel test --config=ci \
   //tests/models:formal_models_validate \
   //packages/envoy/modelreplay/roleepoch:formal_model_role-epoch \
+  //packages/envoy/modelreplay/roleservice:formal_model_role_service_searches \
+  //packages/envoy/modelreplay/roleservice:formal_model_role_service_tests \
   //packages/envoy/internal/cipher/proxyrules:formal_model_airlock
 ```
 
@@ -330,7 +332,7 @@ A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 A fault with `tests` runs in the `test` stage, after the model's test files: for a path that random simulation cannot be relied on to reach, a scripted run that the patch breaks is its check.
 The runner applies its patch in a scratch tree of its own and reruns each of the model's test files that declares one of its tests, with `--match` selecting those tests alone, at the test stage's seed and samples.
 The fault is caught (`PASS`) when quint test reports one of its tests failed, escaped (`FAIL`) when the run passed, and has no result when a file it reruns did not pass unpatched, or Quint reported something else.
-Such a fault runs wherever the `test` stage runs with its property selected: at `ci` and `deep` where the depth checks the property, in the leg that decides the property, and not at `--depth sim`, which runs only `simulate`, nor under a `--stage` or `--property` selection that leaves out `test` or its property.
+Such a fault runs wherever the `test` stage runs with its property selected: at `ci` and `deep` where the depth checks the property, in the leg that runs `test`, and not at `--depth sim`, which runs only `simulate`, nor under a `--stage` or `--property` selection that leaves out `test` or its property.
 No search stage or fault module counts it.
 
 A planted fault of an `inductive` hold is checked as follows.

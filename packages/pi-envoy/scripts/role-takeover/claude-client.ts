@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
@@ -107,20 +107,51 @@ function readEnvFile(file: string | undefined): Record<string, string> {
 
 const delivered: string[] = [];
 
+interface InboxLine {
+  readonly id: string;
+  readonly kind?: string;
+  readonly content: string;
+  readonly blocks?: readonly unknown[];
+  readonly inputUuid?: string;
+}
+
+function writeConversationRow(line: InboxLine): void {
+  const project = join(options.configDirectory, "projects", "stand-in");
+  mkdirSync(project, { recursive: true });
+  const row = {
+    type: "user",
+    sessionId: conversation,
+    uuid: line.inputUuid ?? crypto.randomUUID(),
+    timestamp: new Date().toISOString(),
+    message: { role: "user", content: line.blocks ?? line.content },
+  };
+  appendFileSync(join(project, `${conversation}.jsonl`), `${JSON.stringify(row)}\n`);
+}
+
+function answerInbox(line: InboxLine): Record<string, unknown> | undefined {
+  if (line.kind === "capabilities") {
+    return { ok: true, capabilities: { inputUuid: true, correlatedAnswers: true } };
+  }
+  if (line.kind !== undefined) {
+    return { ok: false, error: `the bridge reads no inbox line of kind ${line.kind}` };
+  }
+  delivered.push(line.content);
+  if (options.withholdInboxAnswers) return undefined;
+  writeConversationRow(line);
+  return { ok: true };
+}
+
 function serveInbox(path: string): Promise<void> {
   const inbox = createServer((connection) => {
     let buffered = "";
     connection.on("data", (chunk) => {
       buffered += chunk.toString("utf8");
       for (let newline = buffered.indexOf("\n"); newline !== -1; newline = buffered.indexOf("\n")) {
-        const line = JSON.parse(buffered.slice(0, newline)) as {
-          readonly id: string;
-          readonly content: string;
-        };
+        const line = JSON.parse(buffered.slice(0, newline)) as InboxLine;
         buffered = buffered.slice(newline + 1);
-        delivered.push(line.content);
-        if (!options.withholdInboxAnswers) {
-          connection.write(`${JSON.stringify({ id: line.id, ok: true })}\n`);
+        const answered = answerInbox(line);
+        if (answered !== undefined) {
+          connection.write(`${JSON.stringify({ id: line.id, ...answered })}\n`);
         }
       }
     });
@@ -132,6 +163,7 @@ function serveInbox(path: string): Promise<void> {
 }
 
 const options = parseOptions(process.argv.slice(2));
+let conversation = options.session;
 const { PATH } = process.env;
 if (options.inbox !== undefined) await serveInbox(options.inbox);
 
@@ -233,6 +265,7 @@ async function run(command: Command): Promise<Record<string, unknown>> {
     }
     case "clear": {
       if (command.session === undefined) throw new Error("clear needs the id Claude Code minted");
+      conversation = command.session;
       return { handoff: writeHandoff(command.session) };
     }
     case "kill": {
