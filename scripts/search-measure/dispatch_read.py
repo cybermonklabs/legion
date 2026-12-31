@@ -6,7 +6,9 @@ routes, so no URL and no token is ever written into this repository:
 
 - Through `dispatch proxy` (`dispatch proxy --help`): where DISPATCH_PROXY_SOCKET is set, the
   caller names no token, and the server is DISPATCH_URL, each GET goes to that unix socket with no
-  bearer, and the proxy sends it to the session's Dispatch with the session's broker token.
+  bearer, and the proxy sends it to the session's Dispatch with the session's broker token. The
+  proxy sends no /healthz, which Dispatch answers without a credential, so that GET goes
+  straight to DISPATCH_URL with none.
 - Through the local `dispatch` command (`dispatch api --path <path>`): where DISPATCH_SEARCH_CLI
   is 1, the server is the session's own Dispatch and the caller names no token, each GET runs as
   that command, which signs the request with the session's own sign-in. The command takes the
@@ -91,7 +93,7 @@ class _ProxyConnection(http.client.HTTPConnection):
 
 class ReadOnlyDispatch:
 
-    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None):
+    def __init__(self, base=None, token=None, timeout=120.0, user_agent=None, pace=0.0):
         dispatch_url = os.environ.get("DISPATCH_URL")
         base = base or dispatch_url
         if not base:
@@ -120,6 +122,9 @@ class ReadOnlyDispatch:
             self.proxy_socket, self.token = None, token or _token()
         self.timeout = timeout
         self.user_agent = user_agent
+        self.pace = pace
+        self._turn = threading.Lock()
+        self._next_start = 0.0
         self.opener = urllib.request.build_opener(_SameOriginRedirect())
 
     def get(self, path, tries=5):
@@ -143,11 +148,13 @@ class ReadOnlyDispatch:
         send = self._send_proxied if self.proxy_socket else (self._send_cli if self.cli else self._send)
         if self.cli:
             send = functools.partial(self._send_cli, raw=raw)
+        if self.proxy_socket and path == "/healthz":
+            send = self._send_open
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
             try:
-                return send(path, headers, decode)
+                return self._send_in_turn(send, path, headers, decode)
             except DispatchRefused:
                 raise
             except urllib.error.HTTPError as error:
@@ -160,10 +167,26 @@ class ReadOnlyDispatch:
                 last, status = repr(error), None
         raise DispatchUnanswered(path, status, last)
 
+    def _send_in_turn(self, send, path, headers, decode):
+        """With a pace, one GET at a time, each try starting at least pace seconds after the one before."""
+        if self.pace <= 0:
+            return send(path, headers, decode)
+        with self._turn:
+            wait = self._next_start - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            self._next_start = time.monotonic() + self.pace
+            return send(path, headers, decode)
+
     def _send(self, path, headers, decode):
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
 
         request.add_unredirected_header("Authorization", "Bearer " + self.token)
+        with self.opener.open(request, timeout=self.timeout) as answer:
+            return decode(answer)
+
+    def _send_open(self, path, headers, decode):
+        request = urllib.request.Request(self.base + path, headers=headers, method="GET")
         with self.opener.open(request, timeout=self.timeout) as answer:
             return decode(answer)
 

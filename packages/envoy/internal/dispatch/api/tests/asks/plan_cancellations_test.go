@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -312,7 +313,7 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 	apitest.WantStatus(t, "select the two remaining tasks", rig.PutPlan(t, prior, map[string]any{
 		"tasks": []any{apitest.CloseTask("keep", nil), apitest.CloseTask("drop", nil)},
 	}), http.StatusOK)
-	cancellations := []core.PlanTaskCancellationForTest{
+	cancellations := []report.PlanTaskCancellation{
 		{Task: "keep", Reason: "The protected merge already delivers the change."},
 		{Task: "drop", Reason: "The agreed check still applies without this task."},
 	}
@@ -362,5 +363,54 @@ func selectCancelAllPlan(t *testing.T, rig testserver.CloseRig) {
 	if len(snapshot.Attempts) != 1 || snapshot.Attempts[0].Task != "delivered" || len(snapshot.PullRequests) != 1 ||
 		snapshot.PullRequests[0].Number != 70 || !snapshot.PullRequests[0].Protected {
 		t.Fatalf("cancel-all changed prior delivery or added work: attempts %+v, pull requests %+v", snapshot.Attempts, snapshot.PullRequests)
+	}
+}
+
+func TestAPlanVersionStartsItsAddedAndChangedTasksAndLeavesRunningAttemptsAlone(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	task := func(id, model string) map[string]any {
+		return map[string]any{"id": id, "role": "implementer", "model": model}
+	}
+	rig.SetPlan(t, task("a", "model-one"), task("unrelated", "model-one"), task("g", "model-one"), task("k", "model-one"))
+	team := uuid.NewString()
+	running := map[string]testserver.TourCaller{}
+	attempts := map[string]string{}
+	for _, id := range []string{"a", "unrelated"} {
+		attempts[id] = rig.Take(t, id, team)
+		running[id] = rig.Worker(t, "session-running-"+id)
+		rig.Confirm(t, attempts[id], team, running[id])
+	}
+	before := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the first version",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	apitest.WantStatus(t, "select the version that adds f, changes g and removes k", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon,
+		map[string]any{"source": "default", "generation": 2, "tasks": []any{
+			task("a", "model-one"), task("unrelated", "model-one"), task("g", "model-two"), task("f", "model-one"),
+		}}), http.StatusOK)
+	after := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the second version",
+		rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	for _, id := range []string{"a", "unrelated"} {
+		was, is := apitest.TaskAttemptIn(t, *before.TaskWorkflow, attempts[id]), apitest.TaskAttemptIn(t, *after.TaskWorkflow, attempts[id])
+		if !is.Current || !reflect.DeepEqual(is.Launches, was.Launches) || !reflect.DeepEqual(is.Definition, was.Definition) {
+			t.Fatalf("running %s = %+v, want its attempt as before %+v", id, is, was)
+		}
+	}
+	if slices.ContainsFunc(after.Tasks, func(slot workflowstore.TaskSlot) bool { return slot.ID == "k" && !slot.Cancelled }) {
+		t.Fatal("the removed unstarted task k is still selected")
+	}
+	apitest.WantStatus(t, "take the removed task k", rig.Call(t, http.MethodPost, "/tasks/k/take", rig.Daemon,
+		apitest.TakeTaskBody(team, uuid.NewString(), rig.Revision(t, "f"))), http.StatusNotFound)
+	for _, id := range []string{"f", "g"} {
+		attempt := rig.Take(t, id, team)
+		granted := apitest.TaskAttemptIn(t, apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the started "+id,
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK)), attempt)
+		if want := map[string]string{"f": "model-one", "g": "model-two"}[id]; granted.Definition.Model != want {
+			t.Fatalf("task %s started with %+v, want model %s", id, granted.Definition, want)
+		}
+	}
+	var notices int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from messages where target = any($1)`,
+		[]string{"session:" + running["a"].Token, "session:" + running["unrelated"].Token}).Scan(&notices); err != nil || notices != 0 {
+		t.Fatalf("the running workers received %d messages (%v), want none", notices, err)
 	}
 }

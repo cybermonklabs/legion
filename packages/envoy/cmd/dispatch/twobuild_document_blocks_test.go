@@ -14,6 +14,7 @@ import (
 func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
+	execV1(t, builds.database, "pause the key fill before it begins, so that graph-copies may delete", `update key_fill_control set paused = true`)
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, upkeepBlockIndexWake())
 	current := builds.startCurrent(t, upkeepBlockIndexWake())
@@ -57,7 +58,7 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 			jsonBody(t, map[string]any{"body": "See dispatch://" + issue + "/spec#b-r1."}), http.StatusCreated)
 	}
 	for _, document := range documents {
-		waitForSettled(t, builds, document.artifact)
+		waitForSettlementOwed(t, builds.database, document.artifact, false)
 	}
 	wakeTwoBuildBlockIndex(t, builds.database)
 	for _, document := range documents {
@@ -66,37 +67,58 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 	waitForNoOwnerOwedWindows(t, builds.database)
 
 	cut := databaseCutNow(t, builds.database)
-	for _, document := range documents {
-		blocks, text := "/api/v1/issues/"+document.issue+"/artifacts/spec/blocks", "/api/v1/artifacts/"+document.artifact+"/text?blocks=true"
-		requirement, past := url.QueryEscape("dispatch://"+document.issue+"/spec#b-r1"), "as_of="+url.QueryEscape(cut.String())
-		for _, path := range []string{
-			blocks, blocks + "?" + past, text, text + "&" + past,
-			"/api/v1/references?to=" + requirement, "/api/v1/references?from=" + requirement,
-		} {
-			answer := func(p *dispatchProcess) string {
-				t.Helper()
-				got := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
-				if got.status != http.StatusOK {
-					t.Fatalf("the %s answers GET %s with %s, want 200", builds.buildName(p), path, got)
+	read := func() map[string]string {
+		t.Helper()
+		answers := map[string]string{}
+		for _, document := range documents {
+			blocks, text := "/api/v1/issues/"+document.issue+"/artifacts/spec/blocks", "/api/v1/artifacts/"+document.artifact+"/text?blocks=true"
+			requirement, past := url.QueryEscape("dispatch://"+document.issue+"/spec#b-r1"), "as_of="+url.QueryEscape(cut.String())
+			for _, path := range []string{
+				blocks, blocks + "?" + past, text, text + "&" + past,
+				"/api/v1/references?to=" + requirement, "/api/v1/references?from=" + requirement,
+			} {
+				answer := func(p *dispatchProcess) string {
+					t.Helper()
+					got := p.send(t, http.MethodGet, path, "", asUser(dispatchTestLogin))
+					if got.status != http.StatusOK {
+						t.Fatalf("the %s answers GET %s with %s, want 200", builds.buildName(p), path, got)
+					}
+					var body any
+					if err := json.Unmarshal(got.body, &body); err != nil {
+						t.Fatalf("the %s answers GET %s with no JSON: %v", builds.buildName(p), path, err)
+					}
+					held, _ := json.Marshal(body)
+					return string(held)
 				}
-				var body any
-				if err := json.Unmarshal(got.body, &body); err != nil {
-					t.Fatalf("the %s answers GET %s with no JSON: %v", builds.buildName(p), path, err)
+				before, now := answer(previous), answer(current)
+				answers[path] = now
+				if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
+					t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
 				}
-				held, _ := json.Marshal(body)
-				return string(held)
-			}
-			before, now := answer(previous), answer(current)
-			if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
-				t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
-			}
-			if before != now {
-				t.Errorf("%s of the document of the %s: the %s answers\n  %s\nand the %s\n  %s",
-					path, document.by, builds.previousName(), before, builds.currentName(), now)
+				if before != now {
+					t.Errorf("%s of the document of the %s: the %s answers\n  %s\nand the %s\n  %s",
+						path, document.by, builds.previousName(), before, builds.currentName(), now)
+				}
 			}
 		}
+		return answers
 	}
+	answers := read()
 
+	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, builds), "rows_without_a_node=0", "nodes_without_a_row=0")
+	if deleted := runCurrentCommand(t, builds, []int{0}, "graph-copies", "--delete"); states[previous] != 0 && strings.Contains(deleted, "graph-copies: 0 project rows and 0 visibility rows deleted") {
+		t.Errorf("the blocks that the %s wrote state values of their own, and the command deleted none:\n%s", builds.previousName(), deleted)
+	}
+	for _, document := range documents {
+		if blocks, values := stated(document.artifact); blocks == 0 || values != 0 {
+			t.Errorf("after the command, the document of the %s has %d blocks that state %d values, want none", document.by, blocks, values)
+		}
+	}
+	for path, now := range read() {
+		if now != answers[path] {
+			t.Errorf("GET %s answers another body after the command:\n  %s\nwant\n  %s", path, now, answers[path])
+		}
+	}
 	requireBlockValuesLine(t, runTwoBuildStoreCensus(t, builds), "rows_without_a_node=0", "nodes_without_a_row=0")
 	if tag, err := builds.database.Pool.Exec(context.Background(), `
 		update graph_nodes set visibility = 'author' where kind = 'block' and id = (select ref_key || '#r1' from artifacts where id = $1::uuid)

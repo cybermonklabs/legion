@@ -7,13 +7,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func reopenedPool(t testing.TB, pool *store.Pool, configure func(*pgxpool.Config)) (*store.Pool, *pgxpool.Pool) {
@@ -92,15 +90,6 @@ func (c *StatementCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 
 func (c *StatementCounter) Count() int64 {
 	return c.count.Load()
-}
-
-func RequireNoStatementsBecause(t testing.TB, counter *StatementCounter, window time.Duration, what, why string) {
-	t.Helper()
-	before := counter.Count()
-	testwait.Span(t, window, why)
-	if made := counter.Count() - before; made != 0 {
-		t.Errorf("%s: %d statements over %v, want none", what, made, window)
-	}
 }
 
 type StatementRecorder struct {
