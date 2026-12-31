@@ -58,7 +58,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the full number of meaning items dropped before their walk because the cold budget ended, and at most " +
 			strconv.Itoa(core.SearchRecordProjectKeys) + " pairs [kind, project] sampled from those items; a filtered_pass step, " +
 			"one for each of documents and comments whose count pass ended in a search filtered by status, author or a written time that " +
-			"held the process's extended-budget place, and one for a list such a search made first of the issues, asks or messages " +
+			"held the process's extended-budget place, and one for a list that a search with one of these filters, holding that place or not, made first of the issues, asks or messages " +
 			"that the filter keeps (of its lists the one whose outcome comes last in the order below, or the slowest where they ended alike), holds path besides (document, comment, issue, ask or message), its us the time of the pass or list, " +
 			"and its outcome ok (a complete count or list), " +
 			"row_bound (it read past its row bound), timed_out (its time bound ended it) or indexes_missing (one of its indexes was not " +

@@ -1459,7 +1459,8 @@ Without `meaningColdBudget`, a search in that state would hold its meaning slot 
 That second starts when the search starts to read vectors, and again whenever a read that is no walk ends (a list of a filter's items, a count, an exact read), because the second limits cold walks alone.
 So the walks of cold graphs end at most one second after the last such read.
 The exact read that a walk sends, after a short answer or for a graph that it could not walk, does not start it again: otherwise each cold graph could take a second of its own.
-A list may take half of its share of the search's time (`filteredTimeout`), and no search passes its own limit (`SearchStatementBound`).
+A list may take half of its share of the search's time (`filteredTimeout`), and the search by meaning ends at the search's limit (`SearchStatementBound`).
+After that limit, the search by words may still take one second of its own (`SearchTimeoutFallbackBudget`).
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.
 It names a kind and not a graph, because a graph's name holds its project's key and `/metrics` asks for no credential.
 The log line `dispatch: recorded meaning vector graphs missed shared buffers since the last reading` names the graphs.

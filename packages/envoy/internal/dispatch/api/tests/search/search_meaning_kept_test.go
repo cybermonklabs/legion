@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -377,11 +378,11 @@ func (w *keptWorld) searchText(t *testing.T, served *api.ServerForTest, viewer m
 	w.mu.Lock()
 	w.items = map[string][]string{}
 	w.mu.Unlock()
-	kinds, known := api.ParseSearchKindsForTest(strings.Fields(kind))
+	kinds, known := search.ParseSearchKindsForTest(strings.Fields(kind))
 	if !known {
 		t.Fatalf("no search kind %q", kind)
 	}
-	parameters := core.SearchParameters{Text: text, Project: project, Kinds: kinds, Limit: api.SearchMaxLimitForTest,
+	parameters := core.SearchParameters{Text: text, Project: project, Kinds: kinds, Limit: search.SearchMaxLimitForTest,
 		Viewer: viewer, Who: model.Actor{Kind: "user", ID: keptAuthor}, Clock: w.clock}
 	if filter.author {
 		parameters.Author = keptAuthor
