@@ -105,6 +105,11 @@ _CONTROLS = [
     ("nothing-kept-without-an-answer", "TestWhatStandsIsKeptWithoutAnAnswerToo", "after 2 writes, want 10 and 11 once each after one"),
     ("written-behind-another-owners-gap", "TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt", ", where it stood"),
     ("written-behind-a-later-stay", "TestACopyIsNotWrittenBehindALaterStay", "want nothing of the earlier stay behind the later one"),
+    ("written-behind-another-log", "TestOnlyTheSessionsProcessWritesBehindAnotherLog", "want nothing of the older log behind the other one"),
+    ("known-gap-not-read", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("gap-not-looked-for-behind-its-message", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("read-ends-at-a-proof", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("own-word-counts-as-another-owners", "TestAnOwnersOwnWordStartsNoReadToTheEnd", "want the newest alone"),
     ("gap-told-twice", "TestAGapStandsOnceForTwoOwners", "want each copy and each gap once"),
     ("definite-refusal-tried-again", "TestADefiniteRefusalEndsTheCopyAndHoldsItsSession", "want its refusal"),
 ]
