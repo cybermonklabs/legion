@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -238,8 +239,13 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.volumeNearFull(ctx, tx, fact)
 	case intake.OlderPluginTask:
 		return e.olderPluginTask(ctx, tx, fact)
-	default:
+	case intake.ChildAdoption, intake.ControllerTick, intake.DispatchClaim, intake.DispatchConsumerPosition, intake.DispatchReport,
+		intake.ForeignIssue, intake.HandoffComplete, intake.Handover, intake.KeptNotice, intake.LingerDeadline, intake.OwedPass,
+		intake.P0BoundChanged, intake.ProjectUpdated, intake.RankDecisionRead, intake.RankExpired, intake.RankOrder,
+		intake.SignalDeadline, intake.TaskConfirmed:
 		return intake.Result{}, nil
+	default:
+		return intake.Result{}, fmt.Errorf("the workflow does not name the fact type %T", fact)
 	}
 }
 
