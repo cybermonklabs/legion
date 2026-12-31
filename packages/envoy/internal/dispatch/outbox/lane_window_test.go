@@ -498,16 +498,15 @@ func TestARunCutsBeforeASubjectOnlyASinglePublishTakes(t *testing.T) {
 	written := make([]model.Event, 5)
 	for index := range written {
 		number := index + 1
-		eventType := "message.created"
-		if number == 3 {
-			eventType = longType
-		}
 		written[index] = model.Event{
-			IssueKey: new("T-1"), Type: eventType, Actor: model.Actor{Kind: "session", ID: "lane-writer"},
+			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
 			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: fmt.Sprintf("lane-event-%03d-only", number)}},
 		}
 	}
 	written = appendEvents(t, scene.database, scene.broker, written...)
+	if _, err := scene.database.Pool.Exec(t.Context(), `update events set type = $2 where id = $1`, written[2].ID, longType); err != nil {
+		t.Fatal(err)
+	}
 	scene.scan(t).await(t)
 	asked := false
 	for _, preflight := range scene.publisher.preflights {

@@ -236,7 +236,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		gitHubRateStopped = runner.startTrackedJob(jobGitHubRatePublisher, func() {
 			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
+				startup.githubRatePublications, nil, startup.githubRateFirstAfter, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
 		})
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)

@@ -69,6 +69,8 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { AskCard } from "../inbox/AskCard";
+import { DefinePopover } from "../inbox/DefinePopover";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -83,12 +85,20 @@ import { buildDispatchReference, type DocumentOwner, documentRoute } from "../re
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { documentSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
-import { DOCUMENT_PLACE, heldKeysNow, leaveCursor, onHeldKeys } from "../shell/typing-hold";
+import {
+  DOCUMENT_PLACE,
+  heldKeysNow,
+  leaveCursor,
+  leftCursor,
+  onHeldKeys,
+  onLeaving,
+} from "../shell/typing-hold";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskBlockCard } from "./AskBlockCard";
+import { aDialogIsOpen, afterTheLastDialog } from "./after-dialogs";
 import type { RequirementBlockHost } from "./ask-block";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "./block-id";
 import { watchBlockPlaces } from "./block-places";
@@ -103,7 +113,7 @@ import type { EditorConstruction, EditorHandle, EditorOptions } from "./editor";
 import { HeldKeysLine, type TextIs } from "./HeldKeysLine";
 import type { Highlight } from "./highlight";
 import { useKeptServedAsks } from "./kept-served-asks";
-import { cursorLeftIn } from "./left-cursor";
+import { cursorLeftIn, returnToTheCursor } from "./left-cursor";
 import { drawLostDocumentLine } from "./lost-document-line";
 import {
   blockOffsets,
@@ -229,6 +239,7 @@ export interface ProofDocumentProps {
   onFirstText?: (hasWords: boolean) => void;
   highlight: Highlight | undefined;
   highlightTerm?: string;
+  hostedBlockId?: string;
   insertMenus?: boolean;
   isClosed: boolean;
   owner: MarginOwner;
@@ -321,6 +332,7 @@ export function ProofDocument({
   onFirstText,
   highlight,
   highlightTerm = "",
+  hostedBlockId,
   insertMenus = false,
   isClosed,
   owner,
@@ -344,6 +356,7 @@ export function ProofDocument({
   const constructionRef = useRef<EditorConstruction | undefined>(undefined);
   const sessionRef = useRef<EditingSession | undefined>(undefined);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
+  const [cursorGone, setCursorGone] = useState(false);
   const disposeRefocusRef = useRef<(() => void) | undefined>(undefined);
   const connectionRef = useRef<DocumentConnection | undefined>(undefined);
   const refusedConnectionRef = useRef<DocumentConnection | undefined>(undefined);
@@ -436,6 +449,7 @@ export function ProofDocument({
     if (construction === undefined) return;
     leaveCursor(construction.view.dom, (field) => cursorLeftIn(construction, field));
   }, []);
+  useEffect(() => onLeaving(leaveTheCursor), [leaveTheCursor]);
   const liveAccess = useCallback(
     (connection: DocumentConnection | undefined, closed: boolean) =>
       connection !== undefined && connection === refusedConnectionRef.current
@@ -517,12 +531,7 @@ export function ProofDocument({
     editorAccess(page, isClosed, schemaReadOnly) === "edit"
       ? keyTokens(DEFINE_IN_EDITOR_KEYS).join(" ")
       : "d";
-  const { define, popover: definition } = useDocumentDefine(
-    root,
-    definePlace,
-    blockAsks,
-    defineRetryKey
-  );
+  const { define, definition } = useDocumentDefine(root, definePlace, blockAsks, defineRetryKey);
   const blocksReadOnly = isClosed || schemaReadOnly;
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
   const servedAsk = useMemo(() => {
@@ -633,6 +642,20 @@ export function ProofDocument({
       onAskAnswered?.(askId);
     },
     [queryClient, artifact.id, onAskAnswered]
+  );
+  const hostedBlockCard = useCallback(
+    (ask: Ask): ReactNode => (
+      <AskCard
+        ask={ask}
+        frame="block"
+        markRead
+        onAnswered={blockAnswered}
+        owner={blockOwner}
+        thread="collapsed"
+        variant="compact"
+      />
+    ),
+    [blockAnswered, blockOwner]
   );
   const openBlockAsks = useMemo(
     () =>
@@ -841,6 +864,16 @@ export function ProofDocument({
     [leaveTheCursor]
   );
 
+  const returnTheCursor = useCallback(() => {
+    const construction = constructionRef.current;
+    if (construction === undefined) return;
+    const cursor = leftCursor(construction.view.dom);
+    if (cursor === undefined || aDialogIsOpen()) return;
+    const answer = returnToTheCursor(construction, cursor);
+    if (answer === "back") followedHashRef.current = window.location.hash;
+    setCursorGone(answer === "gone");
+  }, []);
+
   useEffect(() => {
     const parent = root.current;
     if (parent === null) {
@@ -907,6 +940,8 @@ export function ProofDocument({
         parent.closest(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`)?.removeAttribute(DOCUMENT_DRAWN_ATTRIBUTE);
       }
       setEditorHandle((current) => (current === tornDown ? undefined : current));
+      setCursorGone(false);
+      followedHashRef.current = undefined;
       if (handedOver) onEditorHandleRef.current?.(undefined);
       handedOver = false;
       disposeEditorBindings = undefined;
@@ -918,10 +953,7 @@ export function ProofDocument({
       handle.setActiveMarks(activeMarkIdRef.current === undefined ? [] : [activeMarkIdRef.current]);
       handle.setBlockMarks(blockMarksRef.current);
       let bound = true;
-      if (page) {
-        followedHashRef.current = undefined;
-        followBlockHash(handle);
-      }
+      if (page && leftCursor(handle.view.dom) === undefined) followBlockHash(handle);
       if (page) {
         marginRef.current.registerDocument({
           artifactId: artifact.id,
@@ -1213,6 +1245,9 @@ export function ProofDocument({
                   session.mount(built);
                   built.setAccess(liveAccess(connection, isClosedRef.current));
                 },
+                onBatch: () => () => {
+                  if (mounted && document === connection) returnTheCursor();
+                },
                 undo,
                 ydoc: connection.doc,
               })
@@ -1266,6 +1301,7 @@ export function ProofDocument({
     page,
     pendingWaiter,
     queryClient,
+    returnTheCursor,
     undo,
     whenSent,
   ]);
@@ -1286,6 +1322,9 @@ export function ProofDocument({
     }
     wasClosedRef.current = isClosed;
   }, [isClosed, leaveTheCursor, liveAccess, readmit]);
+
+  useEffect(returnTheCursor);
+  useEffect(() => afterTheLastDialog(returnTheCursor), [returnTheCursor]);
 
   useEffect(() => {
     editorRef.current?.setActiveMarks(activeMarkId === undefined ? [] : [activeMarkId]);
@@ -1321,7 +1360,7 @@ export function ProofDocument({
     if (admittedReadOnly && buildBehind) return "of a retired build";
     if (isClosed || schemaReadOnly || shownLoadError !== undefined) return "closed";
     if (admission !== undefined && !newerContent) return "closed";
-    if (editorHandle === undefined || refusing) return "coming back";
+    if ((editorHandle === undefined && !cursorGone) || refusing) return "coming back";
     if (editorAccess(page, isClosed, schemaReadOnly) === "edit") return "there";
     const question = heldKeys?.question;
     const boxIsBack =
@@ -1347,7 +1386,7 @@ export function ProofDocument({
         open={isNameDialogOpen}
         saving={isNamingVersion}
       />
-      {definition}
+      {definition === undefined ? null : <DefinePopover {...definition} />}
       {nameVersion.unanswered === undefined ? null : (
         <LandedWithoutAnswer what={`The version “${nameVersion.unanswered.variables}”`} />
       )}
@@ -1532,13 +1571,14 @@ export function ProofDocument({
           />
           {askBlockHosts.map((host) => {
             const blockId = String(host.node.attrs.blockId);
+            if (blockId === hostedBlockId) return null;
             return (
               <AskBlockCard
                 ask={blockAsks.find((candidate) => candidate.block_id === blockId)}
                 host={host}
+                hostedCard={hostedBlockCard}
                 inBody={false}
                 key={host.key}
-                onAnswered={blockAnswered}
                 owner={blockOwner}
                 readOnly={blocksReadOnly}
                 rowResolution={isClosed}
