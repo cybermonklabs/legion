@@ -448,7 +448,9 @@ export const NODE_CHANGED_ACTS = [
   "moved",
 ] as const;
 
-const NODE_CHANGED_STATES = ["proposed", "settled", "gone"] as const;
+const NODE_CHANGED_STATES = ["proposed", "settled", "gone", "live", "overtaken"] as const;
+
+const NODE_CHANGED_KINDS = ["requirement", "check", "ask", "comment"] as const;
 
 export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "NodeChangedEventPayloadSchema",
@@ -459,7 +461,7 @@ export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
           z
             .strictObject({
               address: z.string(),
-              kind: z.enum(["requirement", "check"]),
+              kind: z.enum(NODE_CHANGED_KINDS),
               text: z.string(),
               text_cut: z.boolean(),
               under: z.string(),
