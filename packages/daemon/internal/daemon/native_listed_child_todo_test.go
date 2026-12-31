@@ -51,7 +51,7 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 2,
 		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -388,7 +388,7 @@ func TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead(t *testing
 		People: &dispatch.WorkflowPeople{Status: dispatch.WorkflowStatus{Value: record.DoneStatus, IssueRevision: 2,
 			Changed: &dispatch.WorkflowPeopleSource{EventID: 2, Sequence: 2, At: at, Actor: daemon}}}}
 	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
-		func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
