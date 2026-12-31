@@ -72,6 +72,23 @@ func awaitCreateFailure(t *testing.T, failed <-chan struct{}) {
 	testwait.Receive(t, "the relay's restart to reach its create", failed)
 }
 
+func TestARestartThatLeavesTheSessionsPrivateFiltersOutForTheirSizeIsLogged(t *testing.T) {
+	t.Parallel()
+	const sessionID, line = "ses_long_list", "the session's filter is too large for the bus"
+	relays, logs := newUnitRelays(clocktest.New(time.Unix(0, 0)))
+	run := &relayRun{sessionID: sessionID}
+	wanted := []string{"notifications.dispatch.issue.>"}
+	relays.restarted(run, 1, bus.SessionConsumerStart{Name: "s-" + sessionID}, wanted)()
+	if lines := edgeLogLines(logs.String(), "WARN", line); len(lines) != 0 {
+		t.Fatalf("a restart that took its filter logged %v", lines)
+	}
+	relays.restarted(run, 2, bus.SessionConsumerStart{Name: "s-" + sessionID, FilterRefused: bus.ErrTooLarge}, wanted)()
+	lines := edgeLogLines(logs.String(), "WARN", line)
+	if len(lines) != 1 || lines[0]["session_id"] != sessionID || lines[0]["consumer"] != "s-"+sessionID || lines[0]["error"] != bus.ErrTooLarge.Error() {
+		t.Fatalf("a restart whose filter was refused for its size logged %v, want one line that names the session, its consumer and the refusal", lines)
+	}
+}
+
 func TestARelayListedWhileItsOwnRequestWaitedDoesNotRestartFromTheList(t *testing.T) {
 	t.Parallel()
 	rig, fake := newRelayRigUnownedOnFakeClock(t)

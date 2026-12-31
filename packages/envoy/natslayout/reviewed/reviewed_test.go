@@ -169,7 +169,7 @@ func objectAt(t *testing.T, document any, path []string) map[string]any {
 }
 
 func TestTheWakeRowsNameEachWriter(t *testing.T) {
-	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.*.wake"} {
+	for _, pattern := range []string{"notifications.legion.*.wake", "private.*.notifications.legion.wake"} {
 		family, ok := familyOf(Families(), pattern)
 		if !ok {
 			t.Fatalf("no family row for %s", pattern)

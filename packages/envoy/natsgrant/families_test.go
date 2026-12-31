@@ -65,6 +65,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		written("notifications.envoy.notice.>", []string{"kind:catchup-store", storage}, nil),
 		written("notifications.legion.*.wake", nil, []string{"kind:fanout", storage}),
 		written("private.*.notifications.legion.*.wake", nil, []string{"kind:fanout", storage}),
+		written("private.*.notifications.legion.wake", nil, []string{"kind:fanout", storage}),
 		bucket("$KV.envoy_role_leases.>", slices.Concat([]string{storage}, held)...),
 		bucket("$KV.envoy_role_succession.>", storage),
 		bucket("$KV.envoy_role_groups.>", storage),

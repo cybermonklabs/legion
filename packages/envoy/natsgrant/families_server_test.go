@@ -158,6 +158,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"notifications.envoy.notice.>":          {notice},
 		"notifications.legion.*.wake":           {"notifications.legion.INFRA.wake"},
 		"private.*.notifications.legion.*.wake": {"private.INFRA.notifications.legion.INFRA.wake"},
+		"private.*.notifications.legion.wake":   {"private.INFRA.notifications.legion.wake"},
 	}
 	published := make(map[string]bool)
 	for _, row := range earlyFamilyRows() {
