@@ -1,0 +1,114 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "logread",
+    srcs = [
+        "doc.go",
+        "log.go",
+        "reader.go",
+        "settings.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/logread",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/unanswered",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "logread_test",
+    size = "small",
+    srcs = [
+        "bytes_live_test.go",
+        "cancel_live_test.go",
+        "heartbeat_live_test.go",
+        "lane_live_test.go",
+        "lane_retry_live_test.go",
+        "reader_live_test.go",
+        "reader_test.go",
+        "recovery_test.go",
+        "settings_test.go",
+        "skip_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    embed = [":logread"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "logread_natslive_test",
+    size = "small",
+    timeout = "short",
+    of = "logread_test",
+    args = ["-test.run=^TestLive"],
+    deadline = 60,
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_uncapped_pull",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestLiveEightReadersBoundOutstandingBytes",
+    library = ":logread",
+    message = "shared reader pull exceeds its message/byte caps: batch=1000 max_bytes=0, want 1..1000 and 1..4194304",
+    patch = "faults/uncapped-pull.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":logread_natslive_test",
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = "TestLiveNextGoesOnWhereNobodyAnswersARequest",
+        library = ":logread",
+        message = "Next stands still 10s after a request that nobody answers",
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        target_compatible_with = ["@platforms//os:linux"],
+        test = ":logread_natslive_test",
+    )
+    for fault in [
+        "deletion-waited-for",
+        "request-without-limit",
+    ]
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/logread/faults/"],
+    runs = [
+        ":control_deletion_waited_for",
+        ":control_request_without_limit",
+        ":control_uncapped_pull",
+    ],
+)

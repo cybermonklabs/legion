@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/internal/fanout/logread/log.go b/packages/envoy/internal/fanout/logread/log.go
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -375,7 +375,11 @@
+ 	r.endBatch()
+ 	r.handle = nil
+ 	conn := r.js.Conn()
+-	_ = conn.PublishRequest(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), conn.NewInbox(), nil)
++	for !conn.IsClosed() {
++		if _, err := conn.Request(r.api("CONSUMER.DELETE."+r.stream+"."+r.consumer), nil, time.Second); err == nil {
++			break
++		}
++	}
+ }
+ 
+ type storedMessage struct {

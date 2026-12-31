@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/harness.go b/packages/envoy/internal/fanout/fanouttest/harness.go
+--- a/packages/envoy/internal/fanout/fanouttest/harness.go
++++ b/packages/envoy/internal/fanout/fanouttest/harness.go
+@@ -859,7 +859,6 @@
+ 			s.rowSettles.Add(1)
+ 			rs.revision = revision
+ 		}
+-		_, err := s.standing(s.ctx)
+-		return err
++		return nil
+ 	})
+ }

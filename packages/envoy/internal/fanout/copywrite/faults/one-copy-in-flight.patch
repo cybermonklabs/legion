@@ -1,0 +1,21 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -79,6 +79,7 @@
+ 	ctx      context.Context
+ 	cancel   context.CancelFunc
+ 	mu       sync.Mutex
++	serial   sync.Mutex
+ 	sessions map[string]*session
+ 	ready    []*session
+ 	quiet    int
+@@ -191,7 +192,9 @@
+ 	if covered, ok := coveredResult(req, standing); ok {
+ 		result = covered
+ 	} else {
++		w.serial.Lock()
+ 		result, known, at, observed = w.write(req, seq, storedAt)
++		w.serial.Unlock()
+ 	}
+ 	w.mu.Lock()
+ 	s.seq, s.at = known, at

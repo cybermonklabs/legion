@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/route/body.go b/packages/envoy/internal/fanout/route/body.go
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -119,7 +119,7 @@
+ 			return built{err: err}
+ 		}
+ 	}
+-	return msg.build(withoutGithubBody(text), item)
++	return msg.build(withoutGithubBody(msg.Data), item)
+ }
+ 
+ func (msg *mail) build(text []byte, item contracts.Envelope) built {

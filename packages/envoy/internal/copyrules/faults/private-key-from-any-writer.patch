@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/copyrules/private_list.go b/packages/envoy/internal/copyrules/private_list.go
+--- a/packages/envoy/internal/copyrules/private_list.go
++++ b/packages/envoy/internal/copyrules/private_list.go
+@@ -22,7 +22,7 @@
+ // interpreting a malformed project value as a public project or an empty list.
+ func PrivateListRefusal(subject string, headerBlock, body []byte) string {
+ 	key, applies := strings.CutPrefix(subject, PrivateListPrefix)
+-	if !applies {
++	if !applies || len(body) != 0 {
+ 		return ""
+ 	}
+ 	if key != "synced" && !privateListProject.MatchString(key) {

@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -433,7 +433,7 @@
+ 		if err != nil {
+ 			return nil, nil, nil, err
+ 		}
+-		if fallback == nil && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID {
++		if false && fallback == nil && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID {
+ 			fallback = raw
+ 		}
+ 		if (raw.Subject == msg.Subject && header == expected && bytes.Equal(raw.Data, msg.Data)) || (expected.Kind != native.SessionLiveGap && header.Kind != native.SessionLiveGap && header.Change == expected.Change && header.LogID == source.LogID && header.LogSeq == source.Seq) {

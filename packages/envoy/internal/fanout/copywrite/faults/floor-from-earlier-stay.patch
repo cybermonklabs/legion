@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -339,7 +339,7 @@
+ 						return r, known, at, standing
+ 					}
+ 				}
+-				if observed.Header.Change == req.copy.Change && floorLogSeq(&observed) != 0 {
++				if floorLogSeq(&observed) != 0 {
+ 					standing = &observed
+ 					if covered, ok := coveredResult(req, standing); ok {
+ 						return covered, known, at, standing

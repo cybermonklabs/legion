@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -195,7 +195,7 @@
+ 	}
+ 	w.mu.Lock()
+ 	s.seq, s.at = known, at
+-	if observed != nil {
++	if false && observed != nil {
+ 		if s.floors == nil {
+ 			s.floors = make(map[string]*Result)
+ 		}

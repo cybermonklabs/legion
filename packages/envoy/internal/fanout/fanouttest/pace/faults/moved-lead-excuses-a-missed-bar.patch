@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/fanouttest/pace/result.go b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+--- a/packages/envoy/internal/fanout/fanouttest/pace/result.go
++++ b/packages/envoy/internal/fanout/fanouttest/pace/result.go
+@@ -261,7 +261,7 @@
+ 	default:
+ 		r.Failures = append(r.Failures, r.Judged.Failures...)
+ 	}
+-	if len(r.Failures) == 0 {
++	if len(r.Failures) == 0 || r.Servers.Leads.moved() != "" {
+ 		r.NoResult = append(r.NoResult, r.shownNothing()...)
+ 		if r.Judged.LoggedLate != "" && hot != nil {
+ 			none("%s, and the machine's CPU was at %.0f%% in the minute from %s", r.Judged.LoggedLate, 100*max(hot.Container, hot.Machine), hot.From.Format(time.RFC3339))

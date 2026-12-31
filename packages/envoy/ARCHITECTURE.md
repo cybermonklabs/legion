@@ -68,6 +68,11 @@ The four share one module, which pins their dependency versions, and one image; 
   It is ready once it has opened its stores and NATS has its subscriptions, with or without a listener, since the two can start in any order.
   `cmd/role-service/README.md` holds its settings, the order of a move to it and back, its answers, metrics, logs and stop.
 
+- `internal/fanout` holds the pure recipient route, ordered log reader, conditional mailbox writer and checkpoint store.
+  Copies of one session stay ordered while unrelated sessions proceed independently; refusal floors apply only within the same stay and complete log identity.
+  A valid no-number gap preserves the newest qualifying copy floor beneath it and proves no source number of its own.
+  Its test harness replays eight slices without ownership or a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
+
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
   The lines of a process are numbered in one sequence, so a lost line shows as a gap, and a write never waits for standard error.
   It sits at the module's root, where the daemon, another Go module, can import it, and it imports no package of this module.

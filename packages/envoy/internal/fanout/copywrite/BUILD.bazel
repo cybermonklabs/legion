@@ -1,0 +1,121 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "copywrite",
+    srcs = ["copywrite.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/copywrite",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "copywrite_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "copywrite_live_test.go",
+        "gap_floor_live_test.go",
+        "recovery_live_test.go",
+        "refusal_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":copywrite"],
+    gotags = ["natslive"],  # keep
+    shards = 3,  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "copywrite_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "copywrite_live_test.go",
+        "gap_floor_live_test.go",
+        "recovery_live_test.go",
+        "refusal_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":copywrite"],
+    gotags = ["natslive"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "copywrite.go",
+        "faults/one-copy-in-flight.patch",
+    ],
+    visibility = ["//packages/envoy/internal/fanout/fanouttest/pace:__pkg__"],
+)
+
+# keep
+_CONTROLS = [
+    ("one-copy-in-flight", "TestSessionOrderAndOtherSessionsPass", "one held answer delayed an unrelated session's copy"),
+    ("refusal-drops-first-only", "TestRefusalDiscardsBothWaitingCopiesWithoutPublishingAgain", "refusal did not discard both waiting copies: publishes=2 copies=3, want 1 and 2"),
+    ("refusal-floor-not-kept", "TestRefusalFloorCoversCopiesQueuedLater", "copy queued after refusal was written again:"),
+    ("floor-from-earlier-stay", "TestRefusalFloorDoesNotCoverAnEarlierStay", "earlier-stay floor suppressed source 51:"),
+    ("gap-loses-copy-floor", "TestNoNumberGapKeepsTheQualifyingCopyFloor", "no-number gap lost or invented a copy floor:"),
+    ("gap-floor-ignored", "TestRefusalGapFloorCoversWaitingCopies", "gap floor did not cover source 40 with the standing gap:"),
+    ("copy-with-message-id", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+    ("same-source-from-earlier-stay", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = case,
+        library = ":copywrite",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        target_compatible_with = ["@platforms//os:linux"],
+        test = ":copywrite_control_test",
+    )
+    for fault, case, message in _CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/copywrite/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)
