@@ -104,18 +104,31 @@ func (q *turnQueue) leaveOwners(t *turn) {
 // try on: with a call for each, it would not have asked yet for those after the first busy one, and
 // later writes of them would go first.
 func ClaimDocument(tx pgx.Tx, owner Owner, documents ...string) error {
+	return ClaimDocumentsOf(tx, OwnerDocuments{Owner: owner, Documents: documents})
+}
+
+// OwnerDocuments names documents of one owner for ClaimDocumentsOf.
+type OwnerDocuments struct {
+	Owner     Owner
+	Documents []string
+}
+
+// ClaimDocumentsOf is ClaimDocument for a write that changes documents of several owners.
+func ClaimDocumentsOf(tx pgx.Tx, owners ...OwnerDocuments) error {
+	var locks []turnLock
+	for _, of := range owners {
+		for _, document := range of.Documents {
+			locks = append(locks, turnLock{owner: of.Owner, load: document})
+		}
+	}
 	turn := openingTurn(tx)
 	switch {
 	case turn == nil:
 		return nil
 	case turn.busy:
 		return errTurnBusy
-	case len(documents) == 0:
+	case len(locks) == 0:
 		return nil
-	}
-	locks := make([]turnLock, len(documents))
-	for index, document := range documents {
-		locks[index] = turnLock{owner: owner, load: document}
 	}
 	if !turn.writer.queue.claim(turn.writer.turn, locks, turnExclusive, false, turn.reached) {
 		turn.busy = true

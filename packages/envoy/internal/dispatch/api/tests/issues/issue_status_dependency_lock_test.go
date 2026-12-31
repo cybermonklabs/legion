@@ -111,36 +111,14 @@ func TestAStatusWriteTakesTheDependencyLockOnlyWhenItCanOpenOrCloseAnIssue(t *te
 // the locks and reopens it.
 func TestAReopenOfAnIssueClosedAfterItsPlanIsRefusedAndItsRetryReopens(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	plan := &apitest.StatementHook{Request: "the reopen", SQL: "), i.status from issues i where i.key = $1"}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour, Tracer: plan})
 	key := apitest.CreateListedIssues(t, handler, "CORE", 1)[0]
 	apitest.SetIssueStatus(t, handler, key, "todo")
-	ctx := t.Context()
-	holder, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
+	plan.After = func() {
+		apitest.SeedExec(t, database, "close the issue once the write has planned", `update issues set status = 'done', closed_at = now() where key = $1`, key)
 	}
-	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if err := store.LockOwner(ctx, holder, store.IssueOwner(key)); err != nil {
-		t.Fatalf("hold the owner of %s: %v", key, err)
-	}
-	writer, pid := testserver.OneConnectionHandler(t, deps)
-	request := apitest.NewDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		response := httptest.NewRecorder()
-		writer.ServeHTTP(response, request)
-		answered <- response
-	}()
-	if response, early := storetest.WaitForQueuedBehind(t, holder, pid, answered); early {
-		t.Fatalf("the write answered %d %s before it waited on the owner of %s", response.Code, response.Body.String(), key)
-	}
-	if _, err := holder.Exec(ctx, `update issues set status = 'done', closed_at = now() where key = $1`, key); err != nil {
-		t.Fatalf("close %s while the write waits: %v", key, err)
-	}
-	if err := holder.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	refused := apitest.AwaitResponse(t, answered)
+	refused := apitest.DispatchRequest(t, plan.On(handler), http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "in_progress"}, "alice")
 	if refused.Code != http.StatusConflict || apitest.RefusalCode(refused.Body.Bytes()) != apicode.ParentContended.V1Name() ||
 		!strings.Contains(refused.Body.String(), "so its reopen was not locked") {
 		t.Fatalf("the unplanned reopen of %s: HTTP %d %s, want 409 PARENT_CONTENDED naming the unlocked reopen", key, refused.Code, refused.Body)
