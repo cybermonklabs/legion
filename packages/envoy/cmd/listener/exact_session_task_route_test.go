@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -96,23 +97,10 @@ func (rig taskRouteRig) registerTaskRecipient(t *testing.T, native bool, project
 			Session: uuid.NewString(), Person: taskRoutePerson, KeyThumbprint: "recipient-key", AgentEnrolled: true,
 			ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects,
 		},
-		instance: uuid.NewString(),
-		key:      sha256.Sum256([]byte(uuid.NewString())),
-		wakes:    make(chan string, 8),
+		key:   sha256.Sum256([]byte(uuid.NewString())),
+		wakes: make(chan string, 8),
 	}
-	registration := listenerwire.SubscribeRequest{
-		SessionID: recipient.caller.Session, ClientInstanceID: recipient.instance, SelfSubscribed: true,
-		Capabilities: []string{"steer"},
-		Delivery:     &listenerwire.SubscribeDelivery{Consumer: true, Epoch: recipient.instance},
-	}
-	if native {
-		digest := sha256.Sum256(recipient.key[:])
-		registration.TaskReceiveKeyHash = hex.EncodeToString(digest[:])
-		registration.Capabilities = []string{listenerwire.TaskCapability}
-	}
-	if answer := rig.call(t, recipient.caller, "/v1/interests/subscribe", registration); answer.Code != http.StatusOK {
-		t.Fatalf("register the task recipient: %d %s", answer.Code, answer.Body)
-	}
+	recipient.register(t, rig, native)
 	conn := rig.deps.client.Conn
 	sub, err := conn.Subscribe(listenerwire.TaskSubjectPrefix+recipient.caller.Session, func(msg *nats.Msg) {
 		var wake listenerwire.TaskWake
@@ -130,6 +118,26 @@ func (rig taskRouteRig) registerTaskRecipient(t *testing.T, native bool, project
 		t.Fatal(err)
 	}
 	return recipient
+}
+
+// register registers the recipient's session from a new client instance, with native tasks or with
+// ordinary delivery only.
+func (r *taskRecipient) register(t *testing.T, rig taskRouteRig, native bool) {
+	t.Helper()
+	r.instance = uuid.NewString()
+	registration := listenerwire.SubscribeRequest{
+		SessionID: r.caller.Session, ClientInstanceID: r.instance, SelfSubscribed: true,
+		Capabilities: []string{"steer"},
+		Delivery:     &listenerwire.SubscribeDelivery{Consumer: true, Epoch: r.instance},
+	}
+	if native {
+		digest := sha256.Sum256(r.key[:])
+		registration.TaskReceiveKeyHash = hex.EncodeToString(digest[:])
+		registration.Capabilities = []string{listenerwire.TaskCapability}
+	}
+	if answer := rig.call(t, r.caller, "/v1/interests/subscribe", registration); answer.Code != http.StatusOK {
+		t.Fatalf("register the task recipient: %d %s", answer.Code, answer.Body)
+	}
 }
 
 func (r *taskRecipient) access(task string) listenerwire.TaskClaimRequest {
@@ -201,6 +209,35 @@ func requireTaskOutcome(t *testing.T, what string, answer *httptest.ResponseReco
 	if answer.Code != http.StatusServiceUnavailable || json.Unmarshal(answer.Body.Bytes(), &refusal) != nil ||
 		len(refusal) != 2 || refusal["code"] != "task_outcome_unknown" || refusal["error"] != message {
 		t.Fatalf("%s: HTTP %d %s, want 503 task_outcome_unknown %q", what, answer.Code, answer.Body, message)
+	}
+}
+
+func tookTaskMessage(recipient, task string) string {
+	return "the recipient " + recipient + " took task " + task + " and has not answered yet; keep its recipient and call id when checking the outcome"
+}
+
+func unknownTaskMessage(task string) string {
+	return "the task outcome is unknown for " + task + "; keep its recipient and call id when checking the outcome"
+}
+
+// storedTaskMessage is the newest message the stream holds for the recipient, if any.
+func storedTaskMessage(t *testing.T, rig taskRouteRig, recipient string) (*nats.RawStreamMsg, bool) {
+	t.Helper()
+	subject := contracts.LegacyAgentSubject(recipient)
+	stored, err := rig.deps.client.JS().GetLastMsg(bus.Stream, subject)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return nil, false
+	}
+	if err != nil {
+		t.Fatalf("read the recipient's stored message on %s: %v", subject, err)
+	}
+	return stored, true
+}
+
+func requireNoStoredTaskMessage(t *testing.T, rig taskRouteRig, what, recipient string) {
+	t.Helper()
+	if stored, found := storedTaskMessage(t, rig, recipient); found {
+		t.Fatalf("%s: the stream holds %s for %s, want no message", what, stored.Data, recipient)
 	}
 }
 
@@ -300,5 +337,59 @@ func TestExactSessionTaskSenderLearnsABusyRecipientTookIt(t *testing.T) {
 	got := requireTaskReceipt(t, "the sender's check after the answer", rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", busy), recipient.caller.Session)
 	if got != busyTask {
 		t.Fatalf("the sender's check names task %s, want %s", got, busyTask)
+	}
+}
+
+// A recipient that took a task natively and then registers without native tasks never gets it again as
+// a message, neither from a repeat of the call nor from a check. Nor does a recipient whose offer is
+// still open. Once an offer has expired with no claim, a check still sends nothing and a repeat sends
+// the task as a message, once.
+func TestExactSessionTaskIsSentAsAMessageOnlyAfterAnOfferExpiredUnclaimed(t *testing.T) {
+	rig := newTaskRouteRig(t)
+	sender := taskSender("BETA")
+	took := rig.registerTaskRecipient(t, true, "BETA")
+	lapsed := rig.registerTaskRecipient(t, true, "BETA")
+	tookBody := taskBody(sender, took.caller.Session, "taken-then-plain", "Review the release notes.")
+	const lapsedMessage = "Review the deploy plan."
+	lapsedBody := taskBody(sender, lapsed.caller.Session, "lapsed-then-plain", lapsedMessage)
+	tookSent := rig.start(t, sender, listenerwire.TaskSendPath, tookBody)
+	tookTask := took.woken(t, tookSent)
+	took.claim(t, rig, tookTask)
+	lapsedSent := rig.start(t, sender, listenerwire.TaskSendPath, lapsedBody)
+	lapsedTask := lapsed.woken(t, lapsedSent)
+	// Both recipients register again without native tasks, as a rollback or legacy credentials do.
+	took.register(t, rig, false)
+	lapsed.register(t, rig, false)
+	for _, call := range []struct{ what, path string }{
+		{"a repeat", listenerwire.TaskSendPath},
+		{"a check", listenerwire.TaskSendPath + "?check=1"},
+	} {
+		requireTaskOutcome(t, call.what+" after the recipient took the task", rig.call(t, sender, call.path, tookBody),
+			tookTaskMessage(took.caller.Session, tookTask))
+		requireTaskOutcome(t, call.what+" while the offer is open", rig.call(t, sender, call.path, lapsedBody),
+			unknownTaskMessage(lapsedTask))
+	}
+	requireTaskOutcome(t, "the first call's answer for the task the recipient took", testwait.Receive(t, "the first call's answer", tookSent),
+		tookTaskMessage(took.caller.Session, tookTask))
+	requireTaskOutcome(t, "the first call's answer for the offer nobody claimed", testwait.Receive(t, "the first call's answer", lapsedSent),
+		unknownTaskMessage(lapsedTask))
+	requireTaskOutcome(t, "a check after the offer expired unclaimed", rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", lapsedBody),
+		unknownTaskMessage(lapsedTask))
+	requireNoStoredTaskMessage(t, rig, "after the repeats and checks of the task the recipient took", took.caller.Session)
+	requireNoStoredTaskMessage(t, rig, "before any repeat of the expired offer", lapsed.caller.Session)
+	if got := requireMessageReceipt(t, "a repeat after the offer expired unclaimed",
+		rig.call(t, sender, listenerwire.TaskSendPath, lapsedBody), lapsed.caller.Session); got != lapsedTask {
+		t.Fatalf("the repeat names task %s, want %s", got, lapsedTask)
+	}
+	stored, found := storedTaskMessage(t, rig, lapsed.caller.Session)
+	if !found || !bytes.Contains(stored.Data, []byte(lapsedMessage)) {
+		t.Fatalf("after the repeat the stream holds %v for %s, want the task's text", stored, lapsed.caller.Session)
+	}
+	if got := requireMessageReceipt(t, "a check after the task was sent as a message",
+		rig.call(t, sender, listenerwire.TaskSendPath+"?check=1", lapsedBody), lapsed.caller.Session); got != lapsedTask {
+		t.Fatalf("the check names task %s, want %s", got, lapsedTask)
+	}
+	if again, found := storedTaskMessage(t, rig, lapsed.caller.Session); !found || again.Sequence != stored.Sequence {
+		t.Fatalf("after the check the stream holds %v for %s, want only the message at sequence %d", again, lapsed.caller.Session, stored.Sequence)
 	}
 }
