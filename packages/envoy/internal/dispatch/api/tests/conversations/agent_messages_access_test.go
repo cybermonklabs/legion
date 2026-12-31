@@ -118,6 +118,7 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
 		}
 	}
+	apitest.SeedExec(t, deps.Store, "no record that the session worked in the private project", `delete from session_projects where session_id = 's1' and project_key = 'VAULT'`)
 	testserver.MakeMessageProjectPrivate(t, deps)
 	t.Run("issue replies alone", func(t *testing.T) {
 		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
