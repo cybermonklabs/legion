@@ -178,20 +178,20 @@ func beyond(links map[string]link) (names []string) {
 }
 
 func (c *Calls) stoodTogether(ctx context.Context, store *stores.Store, links map[string]link) error {
-	var before []string
+	again := map[string]bool{}
 	for name, each := range links {
 		if links[each.To].To != "" {
-			before = append(before, name)
+			again[name], again[each.To] = true, true
 		}
 	}
-	_, err := gather(ctx, before, func(ctx context.Context, name string) (struct{}, error) {
+	_, err := gather(ctx, slices.Collect(maps.Keys(again)), func(ctx context.Context, name string) (struct{}, error) {
 		read := links[name].copyAt
 		now, _, err := store.ReadListCopy(ctx, name)
 		if err != nil {
 			return struct{}{}, c.settings.Keeper.Failed(name, "the copy of the list was not read again", err)
 		}
 		if now.StoreID != read.StoreID || now.Value.Seq != read.Value.Seq {
-			return struct{}{}, fmt.Errorf("%w: a handover before the last one on the way of a replaced session", lists.ErrChanged)
+			return struct{}{}, fmt.Errorf("%w: a handover on the way of a replaced session", lists.ErrChanged)
 		}
 		return struct{}{}, nil
 	})

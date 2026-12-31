@@ -78,7 +78,7 @@ The four share one module, which pins their dependency versions, and one image; 
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
   A copy for a session that a host has named as replaced is mail for the caller, proved or not, since fan-out puts such a copy there only for a handover.
   What an event says of that session goes out only once a call has followed its handovers to the caller, and the same holds for its mention keys.
-  Handovers count together only if they stood together: each one before the last is read a second time at the end, and a list on the way that is being written and leads elsewhere is brought to its end first.
+  Handovers count together only if they stood together: on a way of two or more each one is read a second time at the end, and a list on the way that is being written and leads elsewhere is brought to its end first.
   A receipt and a refusal bring none to its end: the receipt leaves such a name as it is, and the refusal says "try again".
   So while the log is full and takes no entry, a session gets no mail and no heartbeat mail as long as a session that it replaced has such an open handover or wake.
   The caller's names keep that as `led`, and a name that leads here leaves the record only after it, since nothing can prove it once the replaced session's list has ended.

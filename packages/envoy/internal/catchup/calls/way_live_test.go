@@ -96,6 +96,46 @@ func TestAWayCountsOnlyIfItsHandoversStoodTogether(t *testing.T) {
 	}
 }
 
+func TestTheLastHandoverOfAWayHasToStandToo(t *testing.T) {
+	r := startRig(t)
+	s := stock(r)
+	const session, first, last = "ses_reads", "ses_first", "ses_last"
+	list := s.signIn(session, ownTopic)
+	s.ask(session, native.SessionListStatusStored, native.SessionListRequest{Base: &list.SessionListBase, Replaces: []string{first, last}})
+	s.signIn(first, ownTopic)
+	s.plant(last, s.handover(last, session, 0))
+	left, own := s.holds(first, nil).Seq, s.holds(session, nil).Seq
+	s.fanoutPasses(s.lastNumber())
+
+	network := testnats.StartProxy(t, s.cluster.URLs()[0])
+	p := s.equips(s.startReplica(network.URL()))
+	behindTheList, err := native.FanoutRowKey(topology.FanoutSliceOf(last), last)
+	require.NoError(t, err)
+	read, waits := network.Withhold("", behindTheList), network.Withhold("", "list."+first)
+	type given struct {
+		page native.SessionMailPage
+		err  error
+	}
+	answer := make(chan given, 1)
+	go func() {
+		page, err := s.mailOf(s.context(), p, session, nil)
+		answer <- given{page, err}
+	}()
+	testwait.Receive(t, "the list of "+last+" to be read", read.Held())
+	read.Release()
+	testwait.Receive(t, "the list of "+first+" to be asked for", waits.Held())
+	s.wakes(last)
+	s.changeRecord(last, func(record *stores.Session) { record.Unfinished = []string{first} })
+	s.plant(first, s.handover(first, last, 0))
+	waits.Release()
+	got := testwait.Receive(t, "the page", answer)
+	require.NoError(t, got.err)
+	require.Equal(t, map[string][]uint64{session: {own}}, seqsOf(got.page))
+	require.Empty(t, s.led(session))
+	s.fanoutPasses(s.lastNumber())
+	require.Equal(t, []uint64{left}, seqsOf(s.mail(last, nil))[first])
+}
+
 func TestAWayThatChangesBetweenItsReadingsIsReadAnew(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
