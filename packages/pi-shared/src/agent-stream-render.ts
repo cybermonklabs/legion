@@ -321,6 +321,7 @@ export interface RowView {
 
 export interface RowFacts {
   readonly key: string;
+  readonly historyTie?: string;
   readonly dispatchMessageId: string | undefined;
   readonly supersedes: readonly string[];
   readonly cursorPrefix: string;
@@ -601,10 +602,26 @@ type Overlay =
   | { readonly result: AgentStreamToolResultFields };
 
 export type RenderFailure = "unshowable" | "frame-size" | "reply-envelope" | "row-over-budget";
-export type Rendered =
-  | { readonly kind: "body"; readonly body: RenderedBody }
+export type Rendered<Body = RenderedBody> =
+  | { readonly kind: "body"; readonly body: Body }
   | { readonly kind: "hidden" }
   | { readonly kind: "unshowable"; readonly reason: "unshowable" | "frame-size" };
+
+interface FrameBody {
+  readonly kind: BodyKind;
+  readonly data: Plain;
+  readonly pictures: RenderedPictures;
+  readonly described: Overlay | Uint8Array | undefined;
+  readonly overlayDelta: number;
+  readonly calls: number;
+}
+
+interface PreparedBody extends FrameBody {
+  readonly described: Overlay | undefined;
+  readonly markers: RenderedBody["markers"];
+  readonly idFrom: RenderedBody["idFrom"];
+  readonly noteSource: string | undefined;
+}
 
 interface RenderOptions {
   readonly picked?: (picture: PlannedPicture) => void;
@@ -648,7 +665,7 @@ function wideEnvelope(facts: RowFacts): Omit<RowView, "body"> {
   return {
     at: WIDE,
     seq: WIDE,
-    historyTie: historyTie({ key: facts.key, at: WIDE }),
+    historyTie: facts.historyTie ?? historyTie({ key: facts.key, at: WIDE }),
     streaming: false,
   };
 }
@@ -746,7 +763,7 @@ function staticGrowth(frame: RowFrame, overlay: Overlay): number {
   return extra;
 }
 
-function storeBody(
+function prepareBody(
   kind: BodyKind,
   data: Plain,
   overlay: Overlay | undefined,
@@ -755,7 +772,7 @@ function storeBody(
   idFrom: RenderedBody["idFrom"],
   markers?: RenderedBody["markers"],
   noteSource?: string
-): Rendered {
+): Rendered<PreparedBody> {
   const row = wideEnvelope(facts);
   const frame = plainFrame(
     kind,
@@ -773,16 +790,35 @@ function storeBody(
       : 0;
   const described =
     overlay !== undefined && jsonBytes(wideDescribed(frame, overlay)) + STAMP <= DESCRIBED_LIMIT
-      ? encode(overlay)
+      ? overlay
       : undefined;
   return {
     kind: "body",
     body: {
       kind,
+      data,
+      pictures,
+      described,
+      overlayDelta: described === undefined ? 0 : staticGrowth(frame, described),
+      calls,
+      markers,
+      idFrom,
+      noteSource,
+    },
+  };
+}
+
+function encodeBody(rendered: Rendered<PreparedBody>): Rendered {
+  if (rendered.kind !== "body") return rendered;
+  const { kind, data, pictures, described, overlayDelta, calls, markers, idFrom, noteSource } =
+    rendered.body;
+  return {
+    kind: "body",
+    body: {
+      kind,
       plain: encode(data),
-      ...(described !== undefined && { described }),
-      overlayDelta:
-        described === undefined || overlay === undefined ? 0 : staticGrowth(frame, overlay),
+      ...(described !== undefined && { described: encode(described) }),
+      overlayDelta,
       calls,
       ...(pictures.images !== undefined || pictures.imagesOmitted !== undefined
         ? {
@@ -797,6 +833,10 @@ function storeBody(
       ...(noteSource !== undefined && { noteSource: copied(noteSource) }),
     },
   };
+}
+
+function storeBody(...args: Parameters<typeof prepareBody>): Rendered {
+  return encodeBody(prepareBody(...args));
 }
 
 function emptyRoom(
@@ -912,7 +952,7 @@ function renderConversation(
   facts: RowFacts,
   content: unknown,
   options: RenderOptions
-): Rendered {
+): Rendered<PreparedBody> {
   const body: ConversationData = {
     id: facts.key.slice(2),
     role: message.role === "assistant" ? "assistant" : "user",
@@ -976,7 +1016,7 @@ function renderConversation(
     emptyRoom("conversation", { ...body, parts: kept }, facts, pictures) +
     DESCRIBED_LIMIT -
     FRAME_LIMIT;
-  return storeBody(
+  return prepareBody(
     "conversation",
     { ...body, parts: kept },
     callOverlay(candidates, facts.tools, descriptionRoom),
@@ -1001,7 +1041,7 @@ function renderResult(
   content: unknown,
   facts: RowFacts,
   options: RenderOptions
-): Rendered {
+): Rendered<PreparedBody> {
   if (toolCallId.length + toolName.length > FRAME_LIMIT) return unshowable;
   const outcome = {
     toolCallId,
@@ -1018,7 +1058,7 @@ function renderResult(
   if (room < 0) return unshowable;
   const { output, cut } = fitOutput(joined.output, room);
   const result = describedResult(facts.tools, outcome);
-  return storeBody(
+  return prepareBody(
     "tool-result",
     { ...body, output },
     Object.keys(result).length === 0 ? undefined : { result },
@@ -1136,7 +1176,7 @@ function fittedTexts(
   facts: RowFacts,
   idFrom: RenderedBody["idFrom"],
   { noteSource, previouslyTruncated = false, clippedText, retain }: TextsFit = {}
-): Rendered {
+): Rendered<PreparedBody> {
   let room = emptyRoom(
     kind,
     { ...data, texts: [], heading: undefined, jobs: undefined, jobsTruncated: undefined },
@@ -1180,7 +1220,7 @@ function fittedTexts(
   const parts: EventTextPart[] = [];
   const fit = fillEventParts(parts, read, room, true, clippedText);
   if (fit === "full") return unshowable;
-  return storeBody(
+  return prepareBody(
     kind,
     withJobs(textsFromParts(data, parts), fittedJobs),
     undefined,
@@ -1197,7 +1237,7 @@ function renderTexts(
   content: unknown,
   facts: RowFacts,
   options: RenderOptions
-): Rendered {
+): Rendered<PreparedBody> {
   const { host, role } = message;
   const base = {
     id: facts.key.slice(2),
@@ -1414,11 +1454,13 @@ function updateBody(body: RenderedBody, facts: RowFacts): Rendered {
   const original = Array.from(textsFrom(texts), (text, index) =>
     body.markers?.texts.includes(index) ? text.slice(0, -suffix.length) : text
   );
-  return fittedTexts(body.kind, texts, original, texts.jobs, pictures, facts, body.idFrom, {
-    noteSource: body.noteSource,
-    previouslyTruncated: texts.jobsTruncated,
-    clippedText: body.markers?.texts.at(-1),
-  });
+  return encodeBody(
+    fittedTexts(body.kind, texts, original, texts.jobs, pictures, facts, body.idFrom, {
+      noteSource: body.noteSource,
+      previouslyTruncated: texts.jobsTruncated,
+      clippedText: body.markers?.texts.at(-1),
+    })
+  );
 }
 
 export function renderBody(
@@ -1426,9 +1468,17 @@ export function renderBody(
   facts: RowFacts,
   options: RenderOptions = {}
 ): Rendered {
+  if (source.kind === "message") return encodeBody(renderMessage(source.message, facts, options));
   if (facts.key.length + (facts.dispatchMessageId?.length ?? 0) > FRAME_LIMIT) return unshowable;
-  if (source.kind === "stored") return updateBody(source.body, facts);
-  const { message } = source;
+  return updateBody(source.body, facts);
+}
+
+function renderMessage(
+  message: ReadableMessage,
+  facts: RowFacts,
+  options: RenderOptions
+): Rendered<PreparedBody> {
+  if (facts.key.length + (facts.dispatchMessageId?.length ?? 0) > FRAME_LIMIT) return unshowable;
   if (message.host.knownHidden?.() === true) return noFrame;
   const content = message.host.content;
   if (message.role === "toolResult" && message.toolCallId !== undefined)
@@ -1453,11 +1503,10 @@ export function stamped(frame: Serialized, publishedAt: number): Serialized {
 }
 
 function usablePictures(
-  body: RenderedBody,
-  row: RowView,
+  pictures: RenderedPictures,
+  row: Omit<RowView, "body">,
   presentation: FramePresentation
 ): ListedImages {
-  const pictures = storedPictures(body);
   const available = presentation.pictureAvailable;
   if (available === undefined || pictures.images === undefined || presentation.images === undefined)
     return mintPictures(pictures, row.historyTie, presentation.images);
@@ -1479,7 +1528,7 @@ function usablePictures(
 
 function fittedTextFrame(
   data: TextsData,
-  row: RowView,
+  row: Omit<RowView, "body">,
   conversationSeq: number | undefined,
   images: ListedImages,
   presentation: FramePresentation
@@ -1553,10 +1602,39 @@ function imageListingBytes(listed: ListedImages): number {
 
 export function frameOf(row: RowView, presentation: FramePresentation): FrameResult {
   const { body } = row;
-  const data = readPlain(body);
+  return frameFrom(
+    {
+      kind: body.kind,
+      data: readPlain(body),
+      pictures: storedPictures(body),
+      described: body.described,
+      overlayDelta: body.overlayDelta,
+      calls: body.calls,
+    },
+    row,
+    presentation
+  );
+}
+
+export function renderPageFrame(
+  message: ReadableMessage,
+  facts: RowFacts,
+  row: Omit<RowView, "body">,
+  presentation: FramePresentation
+): FrameResult | Extract<Rendered, { kind: "unshowable" }> {
+  const rendered = renderMessage(message, { ...facts, historyTie: row.historyTie }, {});
+  return rendered.kind === "body" ? frameFrom(rendered.body, row, presentation) : rendered;
+}
+
+function frameFrom(
+  body: FrameBody,
+  row: Omit<RowView, "body">,
+  presentation: FramePresentation
+): FrameResult {
+  const { data } = body;
   const { cleared, hasHistory = false, tools } = presentation;
   const conversationSeq = row.seq === AGENT_STREAM_TRANSCRIPT_SEQ ? undefined : cleared?.seq;
-  const images = usablePictures(body, row, presentation);
+  const images = usablePictures(body.pictures, row, presentation);
   if (body.kind === "event" || body.kind === "texts") {
     const frame = fittedTextFrame(data as TextsData, row, conversationSeq, images, presentation);
     return frame === undefined
@@ -1566,12 +1644,13 @@ export function frameOf(row: RowView, presentation: FramePresentation): FrameRes
         : { kind: "frame", plain: serialized(frame) };
   }
   const plain = serialized(plainFrame(body.kind, data, row, conversationSeq, images, hasHistory));
-  const bytes = body.described;
-  if (bytes === undefined) return { kind: "frame", plain };
+  const fields = body.described;
+  if (fields === undefined) return { kind: "frame", plain };
   const described: DescribedFrame = {
     maxGrowth: body.overlayDelta + body.calls * DYNAMIC_MAX,
     serialize: () => {
-      const overlay = JSON.parse(decoder.decode(bytes)) as Overlay;
+      const overlay =
+        fields instanceof Uint8Array ? (JSON.parse(decoder.decode(fields)) as Overlay) : fields;
       if (body.kind === "tool-result" && "result" in overlay) {
         return serialized(
           resultFrame({ ...(data as ResultData), ...overlay.result }, row, conversationSeq, images)

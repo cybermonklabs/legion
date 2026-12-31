@@ -86,6 +86,7 @@ import {
   type RenderFailure,
   type RowFacts,
   renderBody,
+  renderPageFrame,
   type Serialized,
   stamped,
   storedMessageFacts,
@@ -2871,6 +2872,8 @@ export class AgentStreamPublisher {
     const messages = transcript.messages;
     const index = await this.#indexed(history, messages, transcript.positionOf);
     if (index === undefined || !current()) return undefined;
+    const images = this.#images(history);
+    const supersedes: readonly string[] = [];
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const rows = Array.from(this.#history.values(), ({ key, at, historyTie }) => ({
         key,
@@ -2920,18 +2923,11 @@ export class AgentStreamPublisher {
                 const slot = readSlot(data, entry.at);
                 if (slot === null) return { kind: "hidden" } as const;
                 if (transcriptIndexKey(slot.key) !== entry.indexKey) return undefined;
-                const body = this.#render(
+                const frame = renderPageFrame(
                   slot.message,
-                  slot.key,
-                  transcript.dispatchMessageIdOf?.(data),
-                  [],
-                  false
-                );
-                if (body === undefined) return { kind: "hidden" } as const;
-                return frameOf(
+                  this.#facts(slot.key, transcript.dispatchMessageIdOf?.(data), supersedes),
                   {
-                    ...entry,
-                    body,
+                    at: entry.at,
                     seq: AGENT_STREAM_TRANSCRIPT_SEQ,
                     streaming: false,
                     historyTie: entry.tie,
@@ -2940,10 +2936,14 @@ export class AgentStreamPublisher {
                     ...presentation,
                     cleared: this.#cleared,
                     hasHistory: true,
-                    images: this.#images(history),
+                    images,
                     tools: this.#tools,
                   }
                 );
+                if (frame.kind !== "unshowable") return frame;
+                this.#historyEvicted = true;
+                this.#fail(frame.reason, slot.key);
+                return { kind: "hidden" } as const;
               });
             }
           ),
