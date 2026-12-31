@@ -440,7 +440,9 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
-        throw new Error(`role ${role} is held by ${holderText(result.holder)}; the claim was refused`);
+        throw new Error(
+          `role ${role} is held by ${holderText(result.holder)}; the claim was refused`
+        );
       }
       if (!result.claimed) {
         const { holder } = result;
