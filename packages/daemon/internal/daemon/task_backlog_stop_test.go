@@ -1136,27 +1136,27 @@ func TestBacklogStopAMoveBetweenParkedStatusesOfARunningRecordTakesTheParkAtItsO
 	}
 }
 
-// TestBacklogStopAListingTakesASessionsParkAtItsOwnSequence: the listing is the only route that shows
-// the running root's park at 2. A session's park that Dispatch accepted stops work as a person's does
-// (R36), so the listing holds the root with the session's name at the park's own sequence, which the
-// event log names; a person's park is the control.
+// TestBacklogStopAListingTakesASessionsParkAtItsOwnSequence: the boot's listing is the only route
+// that shows the running child's park at 2 (a task root's listing waits for its history read, so the
+// child is the case). A session's park that Dispatch accepted stops work as a person's does (R36), so
+// the listing holds the child with the session's name at the park's own sequence, which the event log
+// names; a person's park is the control.
 func TestBacklogStopAListingTakesASessionsParkAtItsOwnSequence(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name  string
-		by    dispatch.Actor
-		actor string
+		name, by, actor string
 	}{
-		{name: "a session's backlog", by: backlogStopSession, actor: "session:ses_worker"},
-		{name: "control: a person's backlog", by: backlogStopPerson, actor: "user:a-person"},
+		{name: "a session's backlog", by: "session", actor: "session:ses_worker"},
+		{name: "control: a person's backlog", by: "person", actor: "user:a-person"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newBacklogStopRig(t, false)
-			rig.client.move(t, backlogStopRoot, "status", tc.by, backlogStopTo("backlog"))
-			rig.listing(t)
-			if got := backlogStopHoldOf(t, rig.w.pool, backlogStopRoot); got.by != backlogStopRoot || got.actor != tc.actor || got.seq != 2 {
-				t.Errorf("%s after its listing at backlog is held %+v, want stopped by itself, actor %s, at 2", backlogStopRoot, got, tc.actor)
+			w, _, _ := writeBoard(t, "backlog", 2, []json.RawMessage{writeEvent(2, tc.by, "backlog")}, nil)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("the boot's listing: %v", err)
+			}
+			if got := backlogStopHoldOf(t, w.pool, writeChild); got.by != writeChild || got.actor != tc.actor || got.seq != 2 {
+				t.Errorf("%s after its listing at backlog is held %+v, want stopped by itself, actor %s, at 2", writeChild, got, tc.actor)
 			}
 		})
 	}
