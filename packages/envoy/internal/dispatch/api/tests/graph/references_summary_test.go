@@ -35,7 +35,7 @@ func readSummaryPart[T any](t *testing.T, client referencesAccessClient, reader,
 func linkBothWays(t *testing.T, full referencesAccessArm) {
 	t.Helper()
 	x := "dispatch://" + full.world.Key("X")
-	child := apitest.CreateAdvancingIssue(t, full.client.handler, map[string]any{
+	child := apitest.CreateIssue(t, full.client.handler, map[string]any{
 		"project": apitest.ReferencesAccessPublicProject, "title": "The public issue whose parent is X", "parent": full.world.Key("X"), "force": true,
 	}, "alice").Key
 	serves := ":::check{#k1 serves=\"" + x + "/spec#b-xneed\"}\nIt serves X.\n:::\n"
