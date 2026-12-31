@@ -281,9 +281,7 @@ func TestSignedInCommandApprovalAndUndo(t *testing.T) {
 		root := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route ownership")
 		child := w.NewChild(t, "Harbour route ownership", root)
 		before := w.Issues(t)
-		change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
-			"issue": root, "parent": child,
-		})}
+		change := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+root, map[string]any{"parent": child})
 		path, client := w.Propose(t, "Move the ferry route under its harbour child", change)
 		plan := w.ReadPlan(t, path)
 		apitest.RequireCommandStatus(t, "approve the parent move", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
