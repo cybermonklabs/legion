@@ -1060,6 +1060,20 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 			}
 			rootToken, rootWorker := inTurn(root.Key)
 			childToken, childWorker := inTurn(child.Key)
+			var staleStart int64
+			if movesRoot {
+				row, err := record.NewOutboxRow(child.Key, record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleImplementer,
+					Generation: child.Generation}, time.Now().Add(time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					staleStart, err = records.EnqueueID(ctx, tx, row)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			moved := intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: root.Title, Rank: "U"}
 			if !movesRoot {
 				moved = intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated", Status: tc.status, Title: child.Title, Parent: parent, Rank: "U"}
@@ -1105,6 +1119,29 @@ func TestABacklogMoveCutsTheTurnOfEachWorkerItStops(t *testing.T) {
 				if stops != 0 || releases != 1 {
 					t.Fatalf("%s's runtime calls: Stop=%d Release=%d, want Stop=0 Release=1", token, stops, releases)
 				}
+			}
+			if !movesRoot {
+				return
+			}
+			kept := childWorker.Claim()
+			called := len(rt.Calls())
+			if tag, err := pool.Exec(ctx, `update outbox set next_at = now() where id = $1`, staleStart); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("bring the child's start queued before its parent's move due: %d rows, %v; want the one queued row", tag.RowsAffected(), err)
+			}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatalf("run the child's start queued before its parent's move: %v", err)
+			}
+			var queued int
+			if err := pool.QueryRow(ctx, `select count(*) from outbox where id = $1`, staleStart).Scan(&queued); err != nil {
+				t.Fatal(err)
+			}
+			if launches := launchesSince(rt, childToken, called); len(launches) != 0 || queued != 0 {
+				t.Fatalf("the child's start queued before its parent's move launched %+v and left %d rows, want it refused with no launch", launches, queued)
+			}
+			after, issue := childWorker.Claim(), readIssue(t, pool, child.Key)
+			if after.State != supervise.StateQueued || after.Session != kept.Session || after.SessionFile != kept.SessionFile || issue.Generation != child.Generation {
+				t.Fatalf("the child after its refused start is %s on %q (%q) at generation %d, want it queued on its kept session %q (%q) at generation %d",
+					after.State, after.Session, after.SessionFile, issue.Generation, kept.Session, kept.SessionFile, child.Generation)
 			}
 		})
 	}
