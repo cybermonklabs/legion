@@ -594,7 +594,10 @@ export function modSession(options: ModSessionOptions): ModSession {
     },
     async attributeRow(arrived) {
       const row = attributions.get(arrived.token)
-      if (row === undefined) return { saved: false }
+      if (row === undefined) {
+        await hostRecordsProof("unknown-line", arrived.phase === "after-write" ? { uuid: arrived.uuid } : {})
+        return { saved: false }
+      }
       if (arrived.phase === "before-write")
         await hostRecordsProof("before-write", { dispatchMessageId: row.messageId ?? row.cardOf })
       if (arrived.phase === "after-write") return await saveRow(row, arrived.uuid)
