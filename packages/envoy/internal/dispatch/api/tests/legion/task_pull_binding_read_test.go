@@ -243,7 +243,7 @@ func TestKnownImportedPullRecoversAcrossRenameAndRefusesReplacement(t *testing.T
 }
 
 func TestConflictingBindingCannotRefreshAnImportedOriginal(t *testing.T) {
-	for _, source := range []string{"launch", "opening", "launch-other-task", "renamed-launch", "renamed-sibling-binding"} {
+	for _, source := range []string{"launch", "opening", "launch-other-task", "renamed-launch", "renamed-sibling-binding", "renamed-borrowed-binding"} {
 		t.Run(source, func(t *testing.T) {
 			checkImportedMergeRepositoryProof(t, "conflicting-"+source)
 		})
@@ -259,12 +259,14 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 	currentRepository := repository
 	renamed := strings.HasPrefix(proof, "renamed-")
 	conflicting := strings.HasPrefix(proof, "conflicting-")
+	borrowedBinding := proof == "conflicting-renamed-borrowed-binding"
+	siblingBindings := proof == "conflicting-renamed-sibling-binding" || borrowedBinding
 	if renamed {
 		currentRepository = "acme/widgets-renamed"
 		rig.ServeRepositoryRead(currentRepository)
 	}
 	placementRepository := repository
-	if proof == "conflicting-renamed-launch" || proof == "conflicting-renamed-sibling-binding" {
+	if proof == "conflicting-renamed-launch" || siblingBindings {
 		placementRepository = "acme/widgets-renamed"
 	}
 	if proof == "renamed-opening" || proof == "conflicting-opening" {
@@ -314,6 +316,10 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		(!renamed || proof == "renamed-launch" || proof == "renamed-retired" || proof == "renamed-historical-report") {
 		placement["repository_id"], placement["pull_id"] = repositoryID, originalID
 	}
+	otherPlacement := map[string]any{"workspace": "worktree", "place_key": unassignedBranch, "repository": repository}
+	if borrowedBinding {
+		otherPlacement["place_key"], otherPlacement["repository"], otherPlacement["pull_request"] = branch, placementRepository, 73
+	}
 	attempts := []map[string]any{
 		{"id": uuid.NewString(), "task": "build", "team_run": team, "current": true,
 			"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(),
@@ -322,8 +328,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		{"id": uuid.NewString(), "task": "unassigned", "team_run": team, "current": true,
 			"launches": []map[string]any{{"number": 2, "session": unassigned.Token, "binding_id": uuid.NewString(),
 				"agent_key": "legion-unassigned-implementer",
-				"placement": map[string]any{"workspace": "worktree", "place_key": unassignedBranch,
-					"repository": repository}}}},
+				"placement": otherPlacement}}},
 	}
 	var oldReport string
 	if proof == "renamed-historical-report" {
@@ -393,12 +398,13 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 			from events where issue_key = $1`, rig.Issue.Key, repository, repositoryID, originalID)
 	}
 	before := read(worker)
-	if len(before.Legacy) != 1 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73 {
-		t.Fatalf("expected only the assigned pull in both workflow views: %+v", before)
+	if len(before.Legacy) == 0 || !borrowedBinding &&
+		(len(before.Legacy) != 1 || len(before.PullRequests) != 1 || before.PullRequests[0].Number != 73) {
+		t.Fatalf("expected the assigned pull in both workflow views: %+v", before)
 	}
 	pending := before.Legacy[0]
-	if pending.Claim != claim || pending.Launch != 1 || pending.Repository != placementRepository ||
-		pending.Number != 73 || pending.Branch != branch || pending.Head != "" {
+	if !borrowedBinding && (pending.Claim != claim || pending.Launch != 1 || pending.Repository != placementRepository ||
+		pending.Number != 73 || pending.Branch != branch || pending.Head != "") {
 		t.Fatalf("the assigned pull must be visible without a verified merge head: %+v", pending)
 	}
 	apitest.RecordMerge(t, rig.Database, repository, 73, rig.Issue.Key, "main")
@@ -407,7 +413,8 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 	var observedRepositoryID, observedPullID any
 	switch proof {
 	case "absent", "renamed-launch", "renamed-opening", "renamed-binding", "renamed-updated-opening", "renamed-retired", "renamed-historical-report",
-		"conflicting-launch", "conflicting-opening", "conflicting-launch-other-task", "conflicting-renamed-launch", "conflicting-renamed-sibling-binding":
+		"conflicting-launch", "conflicting-opening", "conflicting-launch-other-task", "conflicting-renamed-launch",
+		"conflicting-renamed-sibling-binding", "conflicting-renamed-borrowed-binding":
 		observedRepository, observedAt = nil, nil
 	case "stale":
 		observedAt, observedRepositoryID, observedPullID = at.Add(-time.Second), repositoryID, originalID
@@ -451,7 +458,7 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 		apitest.SeedExec(t, rig.Database, "make the conflicting replacement a checked candidate without repository proof", `
 			update pull_request_heads set pull_repository_id = $2, pull_request_id = $3
 			where repo = $1 and number = 73`, repository, replacementRepoID, replacementPullID)
-		if proof == "conflicting-renamed-sibling-binding" {
+		if siblingBindings {
 			apitest.SeedExec(t, rig.Database, "bind the original identity at the current name alongside the conflicting former binding", `
 				insert into workflow_task_pull_requests (repo, number, issue_key, task_key, original_repository_id, original_pull_request_id)
 				select $1, 73, issue_key, task_key, $3, $4 from workflow_task_slots
@@ -479,6 +486,9 @@ func checkImportedMergeRepositoryProof(t *testing.T, proof string) {
 			if (offer.Repo == repository || offer.Repo == placementRepository) && offer.Number == 73 {
 				t.Errorf("contradictory binding and launch authorized a recovery offer: %+v", offer)
 			}
+		}
+		if borrowedBinding {
+			return
 		}
 		if got := read(worker); len(got.Legacy) != 1 || got.Legacy[0].Head != "" ||
 			slices.ContainsFunc(got.PullRequests, func(p apitest.OriginalPullSnapshot) bool { return p.Protected }) {
