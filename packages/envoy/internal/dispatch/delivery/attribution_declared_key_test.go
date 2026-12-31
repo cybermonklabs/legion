@@ -65,6 +65,10 @@ func declaredKeyReplay(issues declaredKeyIssues) firstSourcePull {
 // commits only where tc says, and that only the credited issue's head set holds it.
 func wantDeclaredKeyEachWay(t *testing.T, ctx context.Context, pool *store.Pool, issues declaredKeyIssues, tc firstSourceCase) {
 	t.Helper()
+	if len(tc.pull.commits) == 0 {
+		// A pull request has a commit: an empty list names no last commit, so the head read is not complete.
+		tc.pull.commits = []string{"Do the work"}
+	}
 	picks := attributeEachWay(t, ctx, pool, tc.number, tc.pull)
 	want := firstSourcePick{key: tc.want, source: tc.from}
 	if picks.head != want {
