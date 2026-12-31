@@ -1,12 +1,9 @@
 package documents
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,23 +15,21 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 var PremortemConverter = model.Actor{Kind: "system", ID: "premortem-convert"}
 
 type PremortemEntry struct {
-	Risk   int      `json:"risk" required:"true"`
-	Checks []string `json:"checks" required:"true"`
-	Reason string   `json:"reason" required:"true"`
+	Risk   int
+	Checks []string
+	Reason string
 }
 
 type PremortemReport struct {
@@ -44,7 +39,6 @@ type PremortemReport struct {
 	Lens             PremortemLens     `json:"lens"`
 	Risks            []PremortemRisk   `json:"risks"`
 	Summary          string            `json:"summary"`
-	signals          docs.RoomSignals
 }
 
 type PremortemDocument struct {
@@ -55,30 +49,20 @@ type PremortemDocument struct {
 }
 
 type PremortemLens struct {
-	Address     *string                  `json:"address"`
-	Kind        string                   `json:"kind"`
-	On          string                   `json:"on"`
-	Verdict     *string                  `json:"verdict"`
-	VerdictTree displaymodel.DisplayTree `json:"verdict_tree,omitempty"`
+	Address *string `json:"address"`
+	Kind    string  `json:"kind"`
+	On      string  `json:"on"`
+	Verdict *string `json:"verdict"`
 }
 
 type PremortemRisk struct {
-	Number         int     `json:"number"`
-	Address        *string `json:"address"`
-	core.RiskTexts `dispatch:"private"`
-	PreventedBy    []string `json:"prevented_by"`
-	Reason         string   `json:"reason"`
-}
-
-func (report *PremortemReport) texts(visit core.TextVisit) {
-	core.VisitTreeTextOf(visit, &report.Lens.VerdictTree, report.Lens.Verdict)
-	for index := range report.Risks {
-		report.Risks[index].Texts(visit)
-	}
-}
-
-func (report *PremortemReport) shape(reader *texttrees.Reader) {
-	report.texts(reader.Text)
+	Number       int      `json:"number"`
+	Address      *string  `json:"address"`
+	Heading      string   `json:"heading"`
+	EarlyWarning string   `json:"early_warning"`
+	Prevention   string   `json:"prevention"`
+	PreventedBy  []string `json:"prevented_by"`
+	Reason       string   `json:"reason"`
 }
 
 type PremortemMapError struct {
@@ -98,7 +82,6 @@ func (e *PremortemMapError) Error() string {
 func (e *PremortemMapError) Unwrap() error { return e.refusal }
 
 type PremortemDocumentError struct {
-	Missing bool
 	Problem string
 	deleted error
 }
@@ -306,7 +289,7 @@ func readPremortemSource(ctx context.Context, tx pgx.Tx, key, slug string) (prem
 	`, source.refKey, key).Scan(&source.id, &kind, &primary, &document.Slug, &document.Name, &deletedAt, &deletedBy,
 		&source.retired, &source.version, &markdown)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return premortemSource{}, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("%s holds no document %q", key, slug)}
+		return premortemSource{}, &PremortemDocumentError{Problem: fmt.Sprintf("%s holds no document %q", key, slug)}
 	}
 	if err != nil {
 		return premortemSource{}, fmt.Errorf("read the document %s: %w", source.refKey, err)
@@ -337,8 +320,8 @@ type premortemPrevention struct {
 	checks   []premortemCheck
 }
 
-func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, document core.Premortem, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[int]premortemPrevention, error) {
-	checks, owed, err := premortemChecks(ctx, q, who, entries, unlocked)
+func checkPremortemMap(ctx context.Context, q store.Queryer, document core.Premortem, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[int]premortemPrevention, error) {
+	checks, owed, err := premortemChecks(ctx, q, entries, unlocked)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +369,7 @@ func checkPremortemMap(ctx context.Context, q store.Queryer, who model.Actor, do
 	return resolved, nil
 }
 
-func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[string]premortemCheck, map[string]error, error) {
+func premortemChecks(ctx context.Context, q store.Queryer, entries []PremortemEntry, unlocked core.UnlockedDocuments) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
 	for _, entry := range entries {
@@ -418,7 +401,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 			indexed = append(indexed, target)
 			continue
 		}
-		_, _, isOwed, err := core.OwedBlock(ctx, q, who, "", target.ID)
+		_, _, isOwed, err := core.OwedBlock(ctx, q, model.ServerReader, "", target.ID)
 		var refusal *apicode.Refused
 		switch {
 		case errors.As(err, &refusal) && refusal.Code == apicode.BlockIndexOwed:
@@ -437,7 +420,7 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	if len(indexed) == 0 {
 		return checks, owed, nil
 	}
-	nodes, err := refs.Nodes(ctx, q, who, indexed)
+	nodes, err := refs.Nodes(ctx, q, model.ServerReader, indexed)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -463,24 +446,24 @@ func premortemChecks(ctx context.Context, q store.Queryer, who model.Actor, entr
 	return checks, owed, nil
 }
 
-func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader model.Actor, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, []model.Event, error) {
+func ConvertPremortem(ctx context.Context, tx pgx.Tx, key, slug string, entries []PremortemEntry, dryRun bool) (PremortemReport, error) {
 	var checks []string
 	for _, entry := range entries {
 		checks = append(checks, entry.Checks...)
 	}
-	unlocked, err := core.LockReasoningOwners(ctx, tx, reader, key, checks)
+	unlocked, err := core.LockReasoningOwners(ctx, tx, model.ServerReader, key, checks)
 	if err == nil {
 		_, _, err = core.IssueStatus(ctx, key, core.LockedOwnerRead(tx))
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PremortemReport{}, nil, &PremortemDocumentError{Missing: true, Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
+		return PremortemReport{}, &PremortemDocumentError{Problem: fmt.Sprintf("no issue %s holds a document %q", key, slug)}
 	}
 	if err != nil {
-		return PremortemReport{}, nil, fmt.Errorf("lock and read the issue %s and the documents of the checks its map names: %w", key, err)
+		return PremortemReport{}, fmt.Errorf("lock and read the issue %s and the documents of the checks its map names: %w", key, err)
 	}
 	source, err := readPremortemSource(ctx, tx, key, slug)
 	if err != nil {
-		return PremortemReport{}, nil, err
+		return PremortemReport{}, err
 	}
 	report := PremortemReport{
 		Document: PremortemDocument{Address: source.address, ID: source.id, Version: source.version},
@@ -490,35 +473,35 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	}
 	moved, err := graphstore.CurrentOut(ctx, tx, graphstore.KindArtifact, source.refKey, []string{graphstore.TupleMovedTo})
 	if err != nil {
-		return PremortemReport{}, nil, err
+		return PremortemReport{}, err
 	}
 	if len(moved) > 0 {
 		lens := "dispatch://" + moved[0].ToKind + "/" + moved[0].ToID
 		report.AlreadyConverted, report.Lens.Address, report.Document.MovedTo = true, &lens, &lens
 		report.Summary = fmt.Sprintf("%s is already converted into the pre-mortem lens %s, so nothing was written; "+
 			"GET /api/v1/lenses?on=%s reads that lens with its risks.", source.address, lens, lens)
-		return report, nil, nil
+		return report, nil
 	}
 	if source.retired {
-		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
+		return PremortemReport{}, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s is retired, and no conversion moved its address to a lens: a retired document takes no conversion", source.address)}
 	}
 	document, err := parsePremortem(source.markdown)
 	if err != nil {
-		return PremortemReport{}, nil, &PremortemDocumentError{Problem: fmt.Sprintf(
+		return PremortemReport{}, &PremortemDocumentError{Problem: fmt.Sprintf(
 			"%s (version %d) is no pre-mortem this conversion reads: %v", source.address, source.version, err)}
 	}
-	preventions, err := checkPremortemMap(ctx, tx, reader, document, entries, unlocked)
+	preventions, err := checkPremortemMap(ctx, tx, document, entries, unlocked)
 	if err != nil {
-		return PremortemReport{}, nil, err
+		return PremortemReport{}, err
 	}
-	kind, err := core.LensKindNamed(ctx, tx, reader, graphstore.LensKindPreMortem)
+	kind, err := core.LensKindNamed(ctx, tx, model.ServerReader, graphstore.LensKindPreMortem)
 	if err != nil {
-		return PremortemReport{}, nil, err
+		return PremortemReport{}, err
 	}
 	at, err := core.TransactionNow(ctx, tx)
 	if err != nil {
-		return PremortemReport{}, nil, err
+		return PremortemReport{}, err
 	}
 
 	lensID, verdict := uuid.NewString(), document.LensVerdict()
@@ -527,8 +510,8 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	for _, risk := range document.Risks {
 		id, prevention := uuid.NewString(), preventions[risk.Number]
 		written := PremortemRisk{
-			Number:      risk.Number,
-			RiskTexts:   core.RiskTexts{Heading: risk.Heading, EarlyWarning: risk.EarlyWarning, Prevention: risk.Prevention},
+			Number:  risk.Number,
+			Heading: risk.Heading, EarlyWarning: risk.EarlyWarning, Prevention: risk.Prevention,
 			PreventedBy: make([]string, 0, len(prevention.checks)), Reason: prevention.entry.Reason,
 		}
 		checks := make([]core.StoredEnd, len(prevention.checks))
@@ -546,57 +529,52 @@ func ConvertPremortem(ctx context.Context, tx pgx.Tx, proving, recorded, reader 
 	}
 
 	lens := refs.StoreRef(graphstore.KindLens, lensID)
-	convert := func(q pgx.Tx) (docs.Retirement, error) {
-		retired, err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at, recorded)
-		if err != nil {
-			return docs.Retirement{}, err
+	convert := func(q pgx.Tx) error {
+		if err := retireConvertedDocument(ctx, q, source, key, lensID, lens, at); err != nil {
+			return err
 		}
-		if _, err := core.WriteReasoningNodes(ctx, q, core.ReasoningWrite{
-			ReasoningCaller: core.ReasoningCaller{Proving: proving, Recorded: recorded}, Issue: key, At: at, Nodes: nodes,
-		}); err != nil {
-			return docs.Retirement{}, err
-		}
-		return retired, nil
+		_, err := core.WriteReasoningNodes(ctx, q, core.ReasoningWrite{
+			ReasoningCaller: core.ReasoningCaller{Proving: PremortemConverter, Recorded: PremortemConverter}, Issue: key, At: at, Nodes: nodes,
+		})
+		return err
 	}
 	if dryRun {
 		savepoint, err := tx.Begin(ctx)
 		if err != nil {
-			return PremortemReport{}, nil, fmt.Errorf("open the dry run's savepoint: %w", err)
+			return PremortemReport{}, fmt.Errorf("open the dry run's savepoint: %w", err)
 		}
-		_, err = convert(savepoint)
+		err = convert(savepoint)
 		if rollback := savepoint.Rollback(ctx); err == nil && rollback != nil {
 			err = fmt.Errorf("roll the dry run back: %w", rollback)
 		}
 		if err != nil {
-			return PremortemReport{}, nil, refusedPrevention(err, document, preventions)
+			return PremortemReport{}, refusedPrevention(err, document, preventions)
 		}
 		report.Summary = fmt.Sprintf("Dry run, nothing written: converting %s (version %d) writes one pre-mortem lens "+
 			"under %s with %d risks, retires the document and moves its address to that lens.",
 			source.address, source.version, key, len(report.Risks))
-		return report, nil, nil
+		return report, nil
 	}
-	retired, err := convert(tx)
-	if err != nil {
-		return PremortemReport{}, nil, refusedPrevention(err, document, preventions)
+	if err := convert(tx); err != nil {
+		return PremortemReport{}, refusedPrevention(err, document, preventions)
 	}
-	report.Lens.Address, report.Document.MovedTo, report.signals = &lens, &lens, retired.Signals
+	report.Lens.Address, report.Document.MovedTo = &lens, &lens
 	report.Summary = fmt.Sprintf("Converted %s (version %d) into the pre-mortem lens %s under %s, with %d risks; "+
 		"the document is retired and its address moves to the lens.", source.address, source.version, lens, key, len(report.Risks))
-	return report, []model.Event{retired.Event}, nil
+	return report, nil
 }
 
-func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time, actor model.Actor) (docs.Retirement, error) {
+func retireConvertedDocument(ctx context.Context, tx pgx.Tx, source premortemSource, key, lensID, lens string, at time.Time) error {
 	if err := core.WriteReasoningPointer(ctx, tx, core.ReasoningPointer{Issue: key, Action: core.PointerAppend, Pointer: graphstore.Tuple{
 		FromKind: graphstore.KindArtifact, FromID: source.refKey, Kind: graphstore.TupleMovedTo, ToKind: graphstore.KindLens, ToID: lensID,
-		At: at.UTC(), Who: actor, SourceEvent: graphstore.NoEvent, Asserted: true,
+		At: at.UTC(), Who: PremortemConverter, SourceEvent: graphstore.NoEvent, Asserted: true,
 	}}); err != nil {
-		return docs.Retirement{}, err
+		return err
 	}
-	retirement, err := docs.RetireDocument(ctx, tx, source.id, actor, "converted into the pre-mortem lens "+lens)
-	if err != nil {
-		return docs.Retirement{}, fmt.Errorf("retire %s: %w", source.address, err)
+	if _, err := docs.RetireDocument(ctx, tx, source.id, PremortemConverter, "converted into the pre-mortem lens "+lens); err != nil {
+		return fmt.Errorf("retire %s: %w", source.address, err)
 	}
-	return retirement, nil
+	return nil
 }
 
 func refusedPrevention(err error, document core.Premortem, preventions map[int]premortemPrevention) error {
@@ -609,123 +587,4 @@ func refusedPrevention(err error, document core.Premortem, preventions map[int]p
 		}
 	}
 	return err
-}
-
-const premortemConvertRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts/{slug}/premortem-convert"
-
-type PremortemConvertInput struct {
-	Actor       *model.Actor    `json:"actor"`
-	PreventedBy json.RawMessage `json:"prevented_by" required:"true"`
-	DryRun      bool            `json:"dry_run"`
-}
-
-type premortemEntryInput struct {
-	Risk   *int      `json:"risk"`
-	Checks *[]string `json:"checks"`
-	Reason *string   `json:"reason"`
-}
-
-const premortemEntryShape = `{"risk": <the risk's number>, "checks": [<check address>, ...], "reason": "<text>"}, with checks [] for none`
-
-func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
-	if len(bytes.TrimSpace(raw)) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, "prevented_by is required: one entry " + premortemEntryShape + " for each risk the document holds"
-	}
-	var listed []json.RawMessage
-	if err := json.Unmarshal(raw, &listed); err != nil {
-		return nil, "prevented_by is a list of entries " + premortemEntryShape
-	}
-	entries := make([]PremortemEntry, 0, len(listed))
-	for index, member := range listed {
-		var input premortemEntryInput
-		decoder := json.NewDecoder(bytes.NewReader(member))
-		decoder.DisallowUnknownFields()
-		err := decoder.Decode(&input)
-		var mistyped *json.UnmarshalTypeError
-		isMistyped := errors.As(err, &mistyped)
-		named := fmt.Sprintf("prevented_by entry %d", index+1)
-		if input.Risk != nil && (err == nil || !isMistyped || mistyped.Field != "risk") {
-			named += fmt.Sprintf(" (risk %d)", *input.Risk)
-		}
-		if err != nil {
-			return nil, fmt.Sprintf("%s is no entry %s: %s", named, premortemEntryShape, strings.TrimPrefix(core.JSONFaultText(err), "json: "))
-		}
-		var missing []string
-		for _, field := range []struct {
-			name string
-			held bool
-		}{{"risk", input.Risk != nil}, {"checks", input.Checks != nil}, {"reason", input.Reason != nil}} {
-			if !field.held {
-				missing = append(missing, field.name)
-			}
-		}
-		if len(missing) > 0 {
-			return nil, fmt.Sprintf("%s holds no %s: an entry is %s", named, strings.Join(missing, ", "), premortemEntryShape)
-		}
-		entries = append(entries, PremortemEntry{Risk: *input.Risk, Checks: *input.Checks, Reason: *input.Reason})
-	}
-	return entries, ""
-}
-
-func (s *Server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
-	var input PremortemConvertInput
-	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	caller, ok := s.ReasoningCallerOf(w, r, input.Actor)
-	if !ok {
-		return
-	}
-	entries, refusal := decodePremortemEntries(input.PreventedBy)
-	if refusal != "" {
-		core.WriteError(w, r, apicode.ArtifactInput, refusal)
-		return
-	}
-	ctx := r.Context()
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	defer tx.Rollback(ctx)
-	report, events, err := ConvertPremortem(ctx, tx, caller.Proving, caller.Recorded, caller.Reader, r.PathValue("key"), r.PathValue("slug"), entries, input.DryRun)
-	var refusedMap *PremortemMapError
-	var refusedDocument *PremortemDocumentError
-	var deleted *core.ArtifactDeletedRefusal
-	var owed *apicode.Refused
-	switch {
-	case errors.As(err, &refusedMap) && errors.Is(err, graphstore.ErrInvalidPointer):
-		core.WriteError(w, r, apicode.InvalidPointer, refusedMap.Error())
-		return
-	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.Code == apicode.BlockIndexOwed:
-		s.WriteHandlerError(w, r, &apicode.Refused{Code: apicode.BlockIndexOwed, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
-		return
-	case errors.As(err, &refusedMap):
-		core.WriteError(w, r, apicode.ArtifactInput, refusedMap.Error())
-		return
-	case errors.As(err, &deleted):
-		s.WriteHandlerError(w, r, deleted)
-		return
-	case errors.As(err, &refusedDocument) && refusedDocument.Missing:
-		core.WriteError(w, r, apicode.ArtifactNotFound, refusedDocument.Error())
-		return
-	case errors.As(err, &refusedDocument):
-		core.WriteError(w, r, apicode.ArtifactInput, refusedDocument.Error())
-		return
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	s.Publish(ctx, events...)
-	s.Deps.Docs.PublishRoomSignals(report.signals)
-	texttrees.ShapeBuilt(texttrees.Wanted(r), report.shape)
-	if !report.DryRun {
-		s.StoreDisplayTrees(ctx, r.PathValue("key"), core.WalkedTexts(report.texts)...)
-	}
-	core.WriteJSON(w, http.StatusOK, report)
 }

@@ -84,10 +84,6 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 			"INVALID_JSON", "invalid JSON body: file takes base64 text, not a number"},
 		{"a file that is no base64", person, http.MethodPost, "/api/v2/markdown-file-round-trips", `{"file":"aGVsbG8!"}`,
 			"INVALID_JSON", "invalid JSON body: file takes base64 text: illegal base64 data at input byte 7"},
-		{"a premortem entry", person, http.MethodPost, v1Issue + "/artifacts/spec/premortem-convert", `{"prevented_by":[7]}`,
-			"ARTIFACT_INPUT", "prevented_by entry 1 is no entry " + premortemEntryWords + ": the value takes an object, not a number"},
-		{"a member of a premortem entry", person, http.MethodPost, v1Issue + "/artifacts/spec/premortem-convert", `{"prevented_by":[{"risk":1.5}]}`,
-			"ARTIFACT_INPUT", "prevented_by entry 1 is no entry " + premortemEntryWords + ": risk takes a whole number in its range, with no fraction and no exponent"},
 	} {
 		response := row.send(row.method, row.path, row.body)
 		got := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
@@ -97,8 +93,6 @@ func TestEachDecoderTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 		}
 	}
 }
-
-const premortemEntryWords = `{"risk": <the risk's number>, "checks": [<check address>, ...], "reason": "<text>"}, with checks [] for none`
 
 func TestALiveFrameTellsAWrongKindOfValueWithNoGoName(t *testing.T) {
 	t.Parallel()

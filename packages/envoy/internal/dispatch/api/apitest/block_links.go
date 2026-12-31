@@ -11,18 +11,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func BlockLinksRequest(t *testing.T, handler http.Handler, query url.Values) *httptest.ResponseRecorder {
-	t.Helper()
-	return DispatchRequest(t, handler, http.MethodGet, "/api/v1/block-links?"+query.Encode(), nil, "alice")
+// BlockLinks is one page of GET /api/v2/block-links.
+type BlockLinks struct {
+	From  model.GraphNode   `json:"from"`
+	To    model.GraphNode   `json:"to"`
+	Links []model.BlockLink `json:"items"`
 }
 
-func ReadBlockLinks(t *testing.T, handler http.Handler, from, to string) model.BlockLinks {
+func BlockLinksRequest(t *testing.T, handler http.Handler, query url.Values) *httptest.ResponseRecorder {
 	t.Helper()
-	response := BlockLinksRequest(t, handler, url.Values{"from": {from}, "to": {to}})
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/block-links from %s to %s: status=%d body=%s", from, to, response.Code, response.Body.String())
+	return DispatchRequest(t, handler, http.MethodGet, "/api/v2/block-links?"+query.Encode(), nil, "alice")
+}
+
+func ReadBlockLinks(t *testing.T, handler http.Handler, from, to string) BlockLinks {
+	t.Helper()
+	target := "/api/v2/block-links?" + url.Values{"from": {from}, "to": {to}}.Encode()
+	response := DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+	links := DecodeBody[BlockLinks](t, response)
+	if response.Code != http.StatusOK || links.From.Ref == "" || links.To.Ref == "" {
+		t.Fatalf("GET %s: status=%d body=%s, want 200 with both ends", target, response.Code, response.Body.String())
 	}
-	return DecodeBody[model.BlockLinks](t, response)
+	links.Links = EveryRow[model.BlockLink](t, handler, target, "alice")
+	return links
 }
 
 func IssueDocumentUpload(t testing.TB, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {

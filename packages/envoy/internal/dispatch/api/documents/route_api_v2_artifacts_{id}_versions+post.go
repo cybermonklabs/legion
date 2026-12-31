@@ -14,7 +14,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: core.SightPathForAPI,
 		Description: "Name a document's current version, a bearer naming its session in actor: a new " +
 			"named version of the live document, and artifact.version appended. Answers 201 the version. 400 " +
-			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND.",
+			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 409 DOCUMENT_RETIRED for a retired " +
+			"document, 409 DECISIONS_ARE_NODES for an issue's retired decisions document, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).createNamedVersionV2,
 		Resource: "versions", Kind: core.KindCollectionForAPI, Key: "{number}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CreateVersionInput{}},

@@ -25,6 +25,10 @@ func RoleOfDocumentSlug(slug string) string {
 	return ""
 }
 
+// PictureMediaTypes are the media types of an artifact of the kind image. An upload is one by what its bytes are,
+// and its version stores that type.
+var PictureMediaTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
+
 // ArtifactApproval is a document's approval state as of its latest version:
 // draft (never reviewed or requested), awaiting (an approval ask is open),
 // approved (approved at the latest version), stale (approved at an older
@@ -183,8 +187,8 @@ type TextAsk struct {
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
 // /api/v1/artifacts/{id}/blocks, and /api/v2's document reads under include=blocks, list them
-// under the table: each row and cell placed as GET /api/v1/artifacts/{id}/blocks/{block_id} and
-// GET /api/v2/artifacts/{id}/blocks/{block_id} place it, from the same live tree.
+// under the table: each row and cell placed as GET /api/v2/artifacts/{id}/blocks/{block_id} places
+// it, from the same live tree.
 type BlockTable struct {
 	Rows []BlockTableRow `json:"rows"`
 }
@@ -217,10 +221,9 @@ type BlockReferences struct {
 	Asks     int `json:"asks"`
 }
 
-// BlockPath is where a block stands in its document: GET /api/v1/artifacts/{id}/blocks/{block_id}'s
-// and GET /api/v2/artifacts/{id}/blocks/{block_id}'s answer, and the anchor_block a comment's or
-// ask's single read carries for its anchor's block. Derived from the live document at read time;
-// nothing stores it.
+// BlockPath is where a block stands in its document: GET /api/v2/artifacts/{id}/blocks/{block_id}'s
+// answer, and the anchor_block a comment's or ask's single read carries for its anchor's block.
+// Derived from the live document at read time; nothing stores it.
 type BlockPath struct {
 	ID    string           `json:"id"`
 	Type  string           `json:"type"`
@@ -354,6 +357,12 @@ func (p *EditPrecondition) WithRemoval(rule RemovalRule) *EditPrecondition {
 // does nil. One that names nothing at all does, so the write refuses it for naming neither token.
 func (p *EditPrecondition) ChecksContent() bool {
 	return p != nil && (p.Document != "" || len(p.Blocks) > 0 || p.DeleteCount == nil && p.Removal == RemovalNeedsNoToken)
+}
+
+// RefusesUnquotedRemoval reports whether p refuses an operation that removes text it does not quote,
+// since the edit names no content that its caller read.
+func (p *EditPrecondition) RefusesUnquotedRemoval() bool {
+	return p != nil && p.Removal == RemovalNeedsToken && !p.ChecksContent()
 }
 
 // EditBlockPrecondition identifies one stable block and its canonical-content token.
