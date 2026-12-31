@@ -60,7 +60,7 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/internal/dispatch/telemetry/reader': 'telemetry',
             'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
             'packages/envoy/loadtest': 'scenarios',
-            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtest/interestload': 'scenarios',
             'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
