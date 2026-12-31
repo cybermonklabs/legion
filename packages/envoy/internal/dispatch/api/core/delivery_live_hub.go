@@ -100,7 +100,7 @@ func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscriptio
 
 func (h *DeliveryHub) answerJoinedLocked(g *hubGeneration, sub *deliverySub, now time.Time) {
 	switch view := sub.view; {
-	case sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch(), answeredByAReadAlone(view.spec.kind, sub.missesProject):
+	case sub.checksSight() && sub.epoch != h.Server.SocketAccess.Epoch(), view.body == nil && answeredByAReadAlone(view.spec.kind, sub.missesProject):
 		h.awaitReadLocked(g, sub, now)
 	case view.computing || view.immediate:
 	case view.body != nil && !view.dirty:
