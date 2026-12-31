@@ -18,11 +18,12 @@ import (
 )
 
 type schemaInstallEdit struct {
-	handler  http.Handler
-	id       string
-	versions int
-	updates  func() int
-	appended int
+	handler   http.Handler
+	documents *docs.Service
+	id        string
+	versions  int
+	updates   func() int
+	appended  int
 }
 
 func newSchemaInstallEdit(t *testing.T, installs ...int) schemaInstallEdit {
@@ -31,7 +32,7 @@ func newSchemaInstallEdit(t *testing.T, installs ...int) schemaInstallEdit {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	service := deps.Docs.(*docs.Service)
 	issue := apitest.CreateInteractionIssue(t, handler, "SCHEMA", "An install during an edit", ":::callout{#c1}\nInside the callout.\n:::\n\nLast paragraph.\n")
-	edit := schemaInstallEdit{handler: handler, id: issue.PrimaryArtifactID}
+	edit := schemaInstallEdit{handler: handler, documents: service, id: issue.PrimaryArtifactID}
 	edit.updates = func() int {
 		t.Helper()
 		var count int
@@ -62,15 +63,36 @@ var schemaInstallEditOps = []map[string]any{{"op": "replace", "find": "Last para
 //
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
 func TestAnEditAnInstallOvertakesIsTakenUnderTheInstalledSchema(t *testing.T) {
-	edit := newSchemaInstallEdit(t, 1)
-	if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
-		t.Fatalf("an edit an install overtook answered %d %s %q, want 200", status, code, refusal)
-	}
-	if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); !strings.Contains(markdown, "edited by an agent") || !strings.Contains(markdown, `kind="note"`) {
-		t.Errorf("after the edit the document is %q, want the edit in the installed schema's spelling", markdown)
-	}
-	if after := len(apitest.DocumentVersions(t, edit.handler, edit.id)); after != edit.versions+1 {
-		t.Errorf("the edit left %d versions, want %d", after, edit.versions+1)
+	for _, room := range []struct {
+		name string
+		set  func(edit schemaInstallEdit) error
+	}{
+		{"of an open document", func(edit schemaInstallEdit) error {
+			release, err := edit.documents.HoldRoomReadForTest(context.Background(), edit.id)
+			if err == nil {
+				release()
+			}
+			return err
+		}},
+		{"of a closed document", func(edit schemaInstallEdit) error {
+			return edit.documents.Evict(context.Background(), edit.id)
+		}},
+	} {
+		t.Run(room.name, func(t *testing.T) {
+			edit := newSchemaInstallEdit(t, 1)
+			if err := room.set(edit); err != nil {
+				t.Fatal(err)
+			}
+			if status, code, refusal := testserver.PostEdits(t, edit.handler, edit.id, schemaInstallEditOps); status != http.StatusOK {
+				t.Fatalf("an edit an install overtook answered %d %s %q, want 200", status, code, refusal)
+			}
+			if markdown := testserver.DocumentMarkdown(t, edit.handler, edit.id); strings.Count(markdown, "edited by an agent") != 1 || !strings.Contains(markdown, `kind="note"`) {
+				t.Errorf("after the edit the document is %q, want the edit once, in the installed schema's spelling", markdown)
+			}
+			if after := len(apitest.DocumentVersions(t, edit.handler, edit.id)); after != edit.versions+1 {
+				t.Errorf("the edit left %d versions, want %d", after, edit.versions+1)
+			}
+		})
 	}
 }
 
