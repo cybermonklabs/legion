@@ -73,10 +73,15 @@ func readCopiesRun(ctx context.Context, q store.Queryer, lock string) (run copie
 	return run, nil
 }
 
-func (r *CopiesRun) start(ctx context.Context) error {
-	if _, err := readCopiesRun(ctx, r.conn, ""); !errors.Is(err, pgx.ErrNoRows) {
-		return err
+func (r *CopiesRun) start(ctx context.Context) (CopiesReport, error) {
+	run, err := readCopiesRun(ctx, r.conn, "")
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = r.keepFirstState(ctx)
 	}
+	return run.report(), err
+}
+
+func (r *CopiesRun) keepFirstState(ctx context.Context) error {
 	if err := copiesMayGo(ctx, r.conn); err != nil {
 		return err
 	}
@@ -273,6 +278,10 @@ func (r *CopiesRun) compare(ctx context.Context) (CopiesReport, error) {
 	}
 	if len(differences) > 0 {
 		return report, fmt.Errorf("%w after its last batch: %s", ErrCopiesDiffer, strings.Join(differences, "; "))
+	}
+	if report.LeftOut == report.Sampled && (report.Sampled > 0 || report.deleted() > 0) {
+		return report, fmt.Errorf("%w: each of the %d documents of its sample has changed since the first start; the counts of graph_tuples agree",
+			ErrNoCopiesCompared, report.Sampled)
 	}
 	if _, err := r.conn.Exec(ctx, `update graph_copies_run set compared_at = now()`); err != nil {
 		return report, fmt.Errorf("record the comparison of the copies: %w", err)

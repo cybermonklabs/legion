@@ -144,7 +144,8 @@ The orphan sweep leaves a document's block descendants alone because physical re
 ### Deleting the copies of a document's project and visibility
 
 A block of a document once stored its document's project and visibility in `graph_tuples` too, one row for each and one more at each change.
-A server makes no such row any more: a block's first write leaves out each value that its document's node already holds.
+A block's first write now leaves out each value that its document's node already holds.
+A block that is written together with its document still gets such rows, and so does a block whose value differs from its document's.
 Every read takes a block's project and visibility from its document.
 `envoy-dispatch graph-copies` finds the rows that are left, and `envoy-dispatch graph-copies --delete` deletes the ones that the log can do without.
 
@@ -155,7 +156,8 @@ The report counts the rows that stay by reason and names one block for each.
 
 Run it in this order, from the image that the servers run:
 
-1. Roll out the release that writes no more copies to every process, and take a backup.
+1. Roll out the release whose blocks leave out their document's values to every process, and take a backup.
+   Keep this backup until step 5 is done.
 
 2. Run `envoy-dispatch graph-copies`.
    It writes nothing.
@@ -168,13 +170,19 @@ Run it in this order, from the image that the servers run:
 4. Run `envoy-dispatch graph-copies --delete`.
    It deletes in batches of about 2,000 rows, each in a transaction of its own that also counts it in `graph_copies_run`, and rests after each batch for as long as the batch took.
 
+5. Reconcile its last counts with those of step 2.
+   They may differ only by rows that a server wrote between the two commands.
+
 It waits first for each write that was open when it began, so a transaction that stays open holds it.
 A stopped run goes on from its last batch when you start it again.
 After the last batch it compares the store with what the first start had counted and with what it had read of up to 200 documents, and starting it again compares once more.
 It leaves out each of these documents that a write has changed meanwhile, and says how many.
+Where it must leave out all of them, it has compared the counts alone: it says so and exits 1.
+A later start reads the same documents, so compare some documents with the backup yourself before step 5.
 
-It exits 0 when it is done, 1 when it found a difference or when the key fill stops it, and 2 when it could not run.
+It exits 0 when it is done, 1 when it found a difference, when it could compare no document or when the key fill stops it, and 2 when it could not run.
 A batch that would delete another set of rows than it had judged is rolled back.
+The counts that it prints are those of its committed batches.
 Only the backup brings deleted rows back; no read needs them.
 
 ### Backfilling the file text of uploaded files

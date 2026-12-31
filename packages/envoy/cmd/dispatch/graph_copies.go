@@ -52,7 +52,7 @@ func graphCopies(ctx context.Context, args []string, databaseURL string, out, er
 	writeGraphCopies(out, report, outcome)
 	if err != nil {
 		_, _ = fmt.Fprintf(errOut, "graph-copies: %v\n", err)
-		if errors.Is(err, graphcensus.ErrCopiesDiffer) || errors.Is(err, graphcensus.ErrKeyFillHoldsCopies) {
+		if errors.Is(err, graphcensus.ErrCopiesDiffer) || errors.Is(err, graphcensus.ErrNoCopiesCompared) || errors.Is(err, graphcensus.ErrKeyFillHoldsCopies) {
 			return 1
 		}
 		return 2

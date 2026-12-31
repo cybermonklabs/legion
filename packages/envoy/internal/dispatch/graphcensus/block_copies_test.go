@@ -330,25 +330,45 @@ func TestABatchThatDeletesOtherRowsThanItJudgedIsRolledBack(t *testing.T) {
 
 	database := storetest.Open(t)
 	planted := plantCopies(t, database)
-	seq, _ := firstCopyOf(t, database, planted)
+	var seq int64
+	if err := database.Pool.QueryRow(t.Context(), `select seq from graph_tuples where seq = any($1) order by from_id desc, kind desc limit 1`, planted.goes).Scan(&seq); err != nil {
+		t.Fatalf("choose the last copy that goes: %v", err)
+	}
 	if _, err := database.Pool.Exec(t.Context(), fmt.Sprintf(`
 		create function keep_one_copy() returns trigger language plpgsql as $$ begin return null; end $$;
 		create trigger keep_one_copy before delete on graph_tuples for each row when (old.seq = %d) execute function keep_one_copy()`, seq)); err != nil {
 		t.Fatalf("make the database skip one delete: %v", err)
 	}
 	before := everyRow(t, database)
-	run := copiesRunOf(t, database)
-	run.rows = 1000
-	_, err := run.Delete(t.Context())
-	if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), fmt.Sprintf("[%d] were not deleted", seq)) {
-		t.Errorf("a batch that missed row %d ends with %v, want an error that names it", seq, err)
+	missed := func(what string, rows int) copiesRecord {
+		t.Helper()
+		run := copiesRunOf(t, database)
+		run.rows = rows
+		report, err := run.Delete(t.Context())
+		if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), fmt.Sprintf("[%d] were not deleted", seq)) {
+			t.Errorf("%s, which missed row %d, ends with %v, want an error that names it", what, seq, err)
+		}
+		record, err := readCopiesRun(t.Context(), database.Pool, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if report.Batches != record.batches || !maps.Equal(report.Goes, record.deleted) || len(report.Stays) != len(record.kept) {
+			t.Errorf("%s reports %+v, want what the committed batches did, %+v", what, report, record)
+		}
+		return record
 	}
+	record := missed("the one batch of a run", 1000)
 	if after := everyRow(t, database); !maps.EqualFunc(before, after, slices.Equal) {
 		t.Error("the batch that missed a row changed the store")
 	}
-	record, err := readCopiesRun(t.Context(), database.Pool, "")
-	if err != nil || record.batches != 0 || record.place != (copyPlace{}) || len(record.deleted) != 0 {
-		t.Errorf("the record after the batch that was rolled back is %+v (%v), want the first start's", record, err)
+	if record.batches != 0 || record.place != (copyPlace{}) || len(record.deleted) != 0 {
+		t.Errorf("the record after the batch that was rolled back is %+v, want the first start's", record)
+	}
+	if record = missed("a later batch of a run", 3); record.batches == 0 || record.deleted[graphstore.AttributeProject] == 0 {
+		t.Fatalf("no batch before the one that was rolled back deleted a row: %+v", record)
+	}
+	if again := missed("the first batch of a restart", 3); again.batches != record.batches {
+		t.Errorf("the restart committed %d batches, want none", again.batches-record.batches)
 	}
 }
 
@@ -358,6 +378,7 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 		name    string
 		change  func(t *testing.T, database *store.Store, planted plantedCopies)
 		want    string
+		cause   error
 		leftOut bool
 	}{
 		{
@@ -365,21 +386,24 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			change: func(t *testing.T, database *store.Store, _ plantedCopies) {
 				unwatched(t, database, `delete from graph_tuples where seq = (select seq from graph_tuples where from_kind = 'block' and kind = 'state' order by from_id limit 1)`)
 			},
-			want: "other rows, and graph_tuples holds",
+			want:  "other rows, and graph_tuples holds",
+			cause: ErrCopiesDiffer,
 		},
 		{
 			name: "a copy that stays lost after its batch",
 			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
 				unwatched(t, database, `delete from graph_tuples where from_id = $1 and from_kind = 'block' and kind = 'project'`, planted.stays[staysNoDocument].Example)
 			},
-			want: "project rows were kept, and graph_tuples holds",
+			want:  "project rows were kept, and graph_tuples holds",
+			cause: ErrCopiesDiffer,
 		},
 		{
 			name: "a copy that goes lost before its batch",
 			change: func(t *testing.T, database *store.Store, planted plantedCopies) {
 				unwatched(t, database, `delete from graph_tuples where seq = (select seq from graph_tuples where seq = any($1) order by from_id desc limit 1)`, planted.goes)
 			},
-			want: "were deleted and",
+			want:  "were deleted and",
+			cause: ErrCopiesDiffer,
 		},
 		{
 			name: "a document's row of the log changed",
@@ -387,7 +411,8 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 				_, block := firstCopyOf(t, database, planted)
 				unwatched(t, database, `update graph_tuples set at = at - interval '1 minute' where from_kind = 'artifact' and from_id = split_part($1, '#', 1) and kind = 'project'`, block)
 			},
-			want: "do not read as before the run",
+			want:  "do not read as before the run",
+			cause: ErrCopiesDiffer,
 		},
 		{
 			name: "a block's node changed by SQL",
@@ -395,7 +420,8 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 				_, block := firstCopyOf(t, database, planted)
 				unwatched(t, database, `update graph_nodes set visibility = 'open' where kind = 'block' and id = $1`, block)
 			},
-			want: "do not read as before the run",
+			want:  "do not read as before the run",
+			cause: ErrCopiesDiffer,
 		},
 		{
 			name: "a document that the server wrote meanwhile",
@@ -412,6 +438,8 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			change: func(t *testing.T, database *store.Store, _ plantedCopies) {
 				unwatched(t, database, `insert into project_access (project_key, principal_kind, principal, added_by) values ('COP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
 			},
+			want:    "changed since the first start",
+			cause:   ErrNoCopiesCompared,
 			leftOut: true,
 		},
 	} {
@@ -428,18 +456,15 @@ func TestTheEndOfARunShowsWhatElseChanged(t *testing.T) {
 			}
 			c.change(t, database, planted)
 			report, err := copiesRunOf(t, database).Delete(t.Context())
-			if c.leftOut {
-				if err != nil || report.LeftOut == 0 {
-					t.Errorf("the restarted run left out %d of %d documents and ends with %v, want some left out and no error", report.LeftOut, report.Sampled, err)
-				}
-				return
+			if !errors.Is(err, c.cause) || (err != nil && !strings.Contains(err.Error(), c.want)) {
+				t.Errorf("the restarted run ends with %v, want %v that says %q", err, c.cause, c.want)
 			}
-			if !errors.Is(err, ErrCopiesDiffer) || !strings.Contains(err.Error(), c.want) {
-				t.Errorf("the restarted run ends with %v, want a difference that says %q", err, c.want)
+			if c.leftOut != (report.LeftOut > 0) || (report.LeftOut == report.Sampled) != errors.Is(c.cause, ErrNoCopiesCompared) {
+				t.Errorf("the restarted run left out %d of %d documents", report.LeftOut, report.Sampled)
 			}
 			var compared bool
-			if err := database.Pool.QueryRow(t.Context(), `select compared_at is not null from graph_copies_run`).Scan(&compared); err != nil || compared {
-				t.Errorf("the record says that the run found no difference: %v (%v)", compared, err)
+			if err := database.Pool.QueryRow(t.Context(), `select compared_at is not null from graph_copies_run`).Scan(&compared); err != nil || compared != (c.cause == nil) {
+				t.Errorf("the record says that the run compared the store and found no difference: %v (%v), want %v", compared, err, c.cause == nil)
 			}
 		})
 	}

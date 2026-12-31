@@ -33,6 +33,9 @@ var ErrKeyFillHoldsCopies = errors.New("the key fill of graph_tuples holds the r
 // ErrCopiesDiffer is a run that found another state than the one it had judged or kept.
 var ErrCopiesDiffer = errors.New("the run found a difference")
 
+// ErrNoCopiesCompared is a run after which no document could be compared with what it read as before.
+var ErrNoCopiesCompared = errors.New("the run compared no document")
+
 // CopyCounts counts rows by their kind, project or visibility.
 type CopyCounts map[string]int64
 
@@ -49,6 +52,13 @@ type CopiesReport struct {
 	Stays   map[string]KeptCopies
 	Sampled int
 	LeftOut int
+}
+
+func (r CopiesReport) deleted() (rows int64) {
+	for _, count := range r.Goes {
+		rows += count
+	}
+	return rows
 }
 
 // CopiesRun judges the project and visibility rows that blocks of documents hold in graph_tuples.
@@ -116,15 +126,17 @@ func (r *CopiesRun) Report(ctx context.Context) (CopiesReport, error) {
 // Delete deletes the rows that Report says would go, batch by batch, and then compares the store with what the first
 // start kept in graph_copies_run. A later call goes on from the last committed batch.
 func (r *CopiesRun) Delete(ctx context.Context) (CopiesReport, error) {
-	if err := r.start(ctx); err != nil {
-		return CopiesReport{}, err
+	committed, err := r.start(ctx)
+	if err != nil {
+		return committed, err
 	}
 	for {
 		began := r.clock.Now()
 		report, last, err := r.deleteBatch(ctx)
 		if err != nil {
-			return report, err
+			return committed, err
 		}
+		committed = report
 		if last {
 			return r.compare(ctx)
 		}

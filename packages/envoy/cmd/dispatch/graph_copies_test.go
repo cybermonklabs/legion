@@ -67,6 +67,10 @@ func TestGraphCopiesDeletesOnlyWhenAsked(t *testing.T) {
 	if left := copies(); left != 2 {
 		t.Fatalf("after the deletion, %d copies are left, want the 2 of no document", left)
 	}
+	execV1(t, database, "let another person read the project", `
+		insert into projects (key, name, default_assignee) values ('COP', 'Copies', 'alice');
+		insert into project_access (project_key, principal_kind, principal, added_by) values ('COP', 'person', 'bob', '{"kind":"user","id":"alice"}')`)
+	require("a comparison that must leave out the one document", databaseURL, []string{"--delete"}, 1, goes+"deleted, batches: 1\n", "graph-copies: the run compared no document: each of the 1 documents of its sample has changed")
 	execV1(t, database, "lose a row that the run kept", `delete from graph_tuples where from_id = 'COP-1/gone#c' and kind = 'project'`)
 	require("a later comparison", databaseURL, []string{"--delete"}, 1, goes+"deleted, batches: 1\n", "graph-copies: the run found a difference after its last batch: ")
 	execV1(t, database, "take the run's record out", `drop table graph_copies_run`)
