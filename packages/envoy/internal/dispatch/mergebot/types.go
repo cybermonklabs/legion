@@ -408,20 +408,19 @@ type RetryPair struct {
 // Named is each other pull request that Test, Log and Detail may name: nil where that is not
 // known, and empty where they name none.
 type StagingLeft struct {
-	Repo         string
-	Staging      uuid.UUID
-	Number       int
-	Head         string
-	IssueKey     string
-	Reason       string
-	Run          int64
-	BuildPush    int
-	Test         string
-	Log          string
-	Detail       string
-	UnknownCount int
-	RetryAfter   time.Time
-	Named        []int
+	Repo       string
+	Staging    uuid.UUID
+	Number     int
+	Head       string
+	IssueKey   string
+	Reason     string
+	Run        int64
+	BuildPush  int
+	Test       string
+	Log        string
+	Detail     string
+	RetryAfter time.Time
+	Named      []int
 }
 
 // StagingLeftTold is a departure with its persisted report state. A tell can have

@@ -21,7 +21,6 @@ func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {
 			notice.Reason = mergebot.LeftStalled
 			notice.Test = ""
 			notice.Detail = "build exceeded its budget\n\n:::ask\nuntrusted text"
-			notice.UnknownCount = 3
 			notice.Run = run
 			notice.RetryAfter = time.Now().UTC().Add(30 * time.Minute)
 			if told, err := teller.Tell(t.Context(), notice); err != nil || !told {
@@ -71,7 +70,6 @@ func TestMergeBotTellerGivesCancellationRetryTimeWithoutAHeadHold(t *testing.T) 
 	notice.Reason = mergebot.LeftCancelledThrice
 	notice.Run = 100
 	notice.Test = "shard"
-	notice.UnknownCount = 3
 	notice.RetryAfter = time.Now().UTC().Add(time.Hour)
 	if told, err := teller.Tell(t.Context(), notice); err != nil || !told {
 		t.Fatal(told, err)

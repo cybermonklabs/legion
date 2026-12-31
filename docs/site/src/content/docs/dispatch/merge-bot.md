@@ -524,8 +524,14 @@ For any departure, including an unknown or stalled ending, the bot uses the eval
 claim only if it is known at the staged head. Otherwise it keeps the claim recorded at staging.
 If that rule selects no issue, the bot writes the comment on the pull request instead, through
 Dispatch's GitHub App with `pull_requests: write`, and the issue gets none. Before it writes, it
-reads the pull request's comments: a comment that GitHub took in an earlier try, whose answer or
-record was lost, starts with the same first line, and the bot records it and writes no second one.
+reads the pull request's comments: a comment of the App that GitHub took in an earlier try, whose
+answer or record was lost, starts with the same first line, and the bot records it and writes no
+second one. A comment is the App's where GitHub names the App as its writer or the App's bot
+account (`<slug>[bot]`) as its author; a comment of another person or App with that first line
+does not count. The bot stores the time of each write before it sends it. While no comment of
+the App shows that first line, it writes again only two minutes after the last write
+(`mergewindow.CheckCreateSettledAfter`), the time GitHub's list may take to show a comment that
+it took.
 A `from_fork` notice with no issue stays recorded without a comment.
 
 ## Cancelled-group and setup recovery
@@ -631,10 +637,14 @@ unchanged head stays excluded.
 [MergeBotTeller.Tell](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/merge_bot_tell.go)
 queues the issue comment and its deduplication marker in one transaction, keyed by repository,
 pull request, head and staging. A failed transaction can be retried; a committed marker prevents
-a duplicate comment. For a pull request without an issue, the same transaction holds the GitHub
-comment's write, and the marker records that comment's ID as `github:<id>`. An
-`unknown`, `stalled` or cancellation result reports its real reason, without inventing a failing
-test. A `not_ready` departure names the fact that held the member in place of a test.
+a duplicate comment. For a pull request without an issue, no transaction stays open while the bot
+writes to GitHub: `merge_bot_tell_attempts` records the time of each write before the bot sends
+it, and the marker records the comment's ID as `github:<id>` once GitHub answers or a later read
+finds the comment. An `unknown`, `stalled` or cancellation result reports its real reason, without
+inventing a failing test. The notice of an `unknown` ending is no departure: its first line says
+that the pull request stays with the merge bot, and its reason says that the unit runs once more
+alone on `main`. If that run fails, each member gets its one departure comment. A `not_ready`
+departure names the fact that held the member in place of a test.
 
 ## Landing a passed group
 
@@ -929,6 +939,8 @@ the ordinary mergeability fields remain for rollback.
 
 Staging records preserve ordered members, builds, pushes, cancellations, retries and verdicts.
 `merge_bot_stagings.departure_issues` records the issues selected for departure notices.
+`merge_bot_tell_attempts` records when the bot last wrote a departure comment on a pull request
+with no issue, until `merge_bot_tells` records that comment.
 Departure/comment records preserve their reporting outcome. Stored endings and cooldown counts
 derive infrastructure retry deadlines; the current staging API does not return those deadlines.
 `GET /api/v2/merge-bot/staging` returns GitHub base comparisons in each push's `base_runs`, with the run and attempt numbers.
