@@ -498,6 +498,66 @@ fn a_unit_without_an_end_mark_runs_each_time() {
     assert!(again["open"].contains("its end mark is missing"), "{again:?}");
 }
 
+/// However a unit loses its end, its record is not complete and is not used. It says what the unit is known to have used, and
+/// nothing of what the plug-in and the units beside it used: once that was 34 million answers for one unit.
+#[test]
+fn a_unit_that_lost_its_end_has_a_record_of_its_own_uses_that_is_never_used() {
+    let units = [
+        "whole=read:whole.txt",
+        "cut=cut:cat cut.txt; kill -9 $PPID",
+        "limited=limited:cat limited.txt; echo > started; while test -e started; do sleep 0.02; done",
+        "unbuilt=unbuilt:",
+    ];
+    let mut project = Project::new(&units, &["--watch", "--give", "HAND_OUT", "--accept", "plug-in"]);
+    project.hands_out = true;
+    for name in ["whole", "cut", "limited", "plan"] {
+        project.scratch.write(&format!("{name}.txt"), "one\n");
+    }
+    let run = || {
+        let mut engine = project.engine("run");
+        engine.arg("--root").arg(project.scratch.path("")).args(&project.options);
+        engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+        let ran = engine.output().unwrap();
+        assert_eq!(ran.status.code(), Some(1), "{}", String::from_utf8_lossy(&ran.stderr));
+        String::from_utf8(ran.stdout).unwrap()
+    };
+    for round in 0..2 {
+        let said = run();
+        assert!(said.contains(if round == 0 { "ran       whole" } else { "kept      whole" }), "{said}");
+        for (unit, missing) in [("cut", "its end mark"), ("limited", "its end mark"), ("unbuilt", "its begin mark")] {
+            assert!(said.contains(&format!("failed    {unit}: ")), "round {round}: {said}");
+            for record in project.records(unit) {
+                assert!(record["complete"].to_string().contains(&format!("mark: {missing} is missing")), "{record}");
+                let asked = record["asked"].to_string();
+                let named = ["whole", "cut", "limited", "plan"].map(|name| asked.contains(&format!(r#""{name}.txt""#)));
+                assert_eq!(named, ["whole", "cut", "limited", "plan"].map(|name| name == unit), "{unit}: {asked}");
+            }
+            assert!(!project.records(unit).is_empty(), "{unit}");
+        }
+    }
+}
+
+/// The recorder is in the engine's process, so nobody is left who could write a record.
+#[test]
+fn a_unit_whose_recorder_was_ended_has_no_record() {
+    let project = Project::new(&["slow=shell:cat a.txt; echo > started; test -e quick || exec sleep 60"], &["--watch"]);
+    project.scratch.write("a.txt", "one");
+    let mut engine = project.engine("run");
+    engine.arg("--root").arg(project.scratch.path("")).args(&project.options);
+    engine.args(["--", env!("CARGO_BIN_EXE_marked-plugin")]).args(&project.units);
+    let mut engine = engine.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let until = Instant::now() + Duration::from_secs(60);
+    while !project.scratch.path("started").exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.kill().unwrap();
+    engine.wait().unwrap();
+    assert!(project.records("slow").is_empty());
+    project.scratch.write("quick", "");
+    assert!(project.run()["slow"].contains("it has no record"));
+    assert_eq!(project.ran(), NONE);
+}
+
 #[test]
 fn a_unit_that_reads_what_another_made_runs_when_that_comes_out_different() {
     let project = Project::new(&["copy=copy:a.txt", "reads=read:a.txt.made", "other=read:b.txt"], &["--watch"]);
