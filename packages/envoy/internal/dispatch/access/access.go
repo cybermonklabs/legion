@@ -344,15 +344,15 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			from (
 				select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
 				from public.session_projects
-				where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+				where (select check_projects from viewer) and session_id = any(` + rosterIDs + `)
 				union all
 				select id collate "C", project_key, target_project_keys, true
 				from public.agent_sessions
-				where (select open_viewer and check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
+				where (select open_viewer and check_projects from viewer) and id = any(` + rosterIDs + `)
 				union all
 				select session_id collate "C", project_key, null::text[], false
 				from public.session_reached_projects
-				where (select open_viewer and check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+				where (select open_viewer and check_projects from viewer) and session_id = any(` + rosterIDs + `)
 			) placed
 		) facts
 		group by id
