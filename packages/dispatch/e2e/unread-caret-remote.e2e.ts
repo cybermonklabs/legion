@@ -1,6 +1,6 @@
 /** @stack real document editing over `/ws/doc` by a person, another reader and an agent */
-import { editArtifact } from "./api";
-import { placeCaret } from "./editor";
+import { createIssue, createProject, editArtifact, getArtifactText } from "./api";
+import { connectedDot, documentTransport, placeCaret } from "./editor";
 import { expect, type Page, test } from "./test";
 import {
   endSelectionHold,
@@ -16,6 +16,7 @@ import {
   remoteDispatches,
   shownParagraphs,
 } from "./unread-caret";
+import { asUser } from "./users";
 
 interface Case {
   name: string;
@@ -102,3 +103,113 @@ for (const run of cases) {
     }
   });
 }
+
+// SLOW(>=2s): two signed-in readers open one document.
+test("a caret at the start of a line stays there while somebody else types in front of its words", async ({
+  browser,
+}) => {
+  const { artifactId, key } = await freshDocument();
+  const [alice, bob] = await Promise.all([
+    openAs(browser, "alice", key),
+    openAs(browser, "bob", key),
+  ]);
+  try {
+    for (const { page } of [alice, bob]) {
+      await placeCaret(page, "before", "abcdef", paragraph(page, 2));
+    }
+    await bob.page.keyboard.type("Bobby ", { delay: 40 });
+    await expect
+      .poll(async () => (await shownParagraphs(alice.page))[1], "the other's words")
+      .toBe("Bobby abcdef");
+    await alice.page.keyboard.type("Alice ");
+    await expectStored(alice.page, artifactId, ["abcdef", "Alice Bobby abcdef", "abcdef"]);
+  } finally {
+    await bob.context.close();
+    await alice.context.close();
+  }
+});
+
+const LINES = 20;
+
+// SLOW(>=2s): two signed-in readers type at once into each of twenty lines, a key every 40 ms.
+test("two who type at the same moment at the end of one line write whole words, in each of twenty lines", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const lines = Array.from({ length: LINES }, (_, index) => `Line ${index}:`);
+  const issue = await createIssue({
+    project: "CORE",
+    spec: `${lines.join("\n\n")}\n`,
+    title: "Two at the end of one line",
+  });
+  const [alice, bob] = await Promise.all([
+    openAs(browser, "alice", issue.key),
+    openAs(browser, "bob", issue.key),
+  ]);
+  try {
+    const words = [" first", " other"] as const;
+    for (const [index, line] of lines.entries()) {
+      await Promise.all(
+        [alice, bob].map(({ page }) => placeCaret(page, "after", line, paragraph(page, index + 1)))
+      );
+      await Promise.all([
+        alice.page.keyboard.type(words[0], { delay: 40 }),
+        bob.page.keyboard.type(words[1], { delay: 40 }),
+      ]);
+    }
+    const typed = lines.join("").length + LINES * words.join("").length;
+    const storedLines = async () =>
+      (await getArtifactText(issue.primary_artifact_id)).markdown.trimEnd().split("\n\n");
+    await expect.poll(async () => (await storedLines()).join("").length).toBe(typed);
+    const stored = await storedLines();
+    const torn = stored.filter((line, index) => {
+      const whole = [words.join(""), [...words].reverse().join("")];
+      return !whole.map((both) => `${lines[index]}${both}`).includes(line);
+    });
+    expect(torn, "the lines in which a word is torn").toEqual([]);
+    for (const { page } of [alice, bob]) {
+      await expect.poll(() => shownParagraphs(page)).toEqual(stored);
+    }
+  } finally {
+    await bob.context.close();
+    await alice.context.close();
+  }
+});
+
+// SLOW(>=2s): two signed-in readers, and the provider waits before it connects one of them again.
+test("two who write at the end of one line through a break, and go on after it, keep their words whole", async ({
+  browser,
+}) => {
+  const { artifactId, key } = await freshDocument();
+  const context = await asUser(browser, "alice");
+  const alice = await context.newPage();
+  const transport = await documentTransport(alice);
+  await alice.goto(`/issues/${key}/spec`);
+  await expect(connectedDot(alice)).toHaveText("connected");
+  const bob = await openAs(browser, "bob", key);
+  try {
+    for (const page of [alice, bob.page]) {
+      await placeCaret(page, "after", "abcdef", paragraph(page, 2));
+    }
+    transport.hold();
+    await transport.sever();
+    await alice.keyboard.type(" Alice");
+    await bob.page.keyboard.type(" Bobby");
+    await transport.release();
+    const line = async (page: Page) => (await shownParagraphs(page))[1];
+    await expect.poll(() => line(alice), "the other's words after the break").toContain(" Bobby");
+    await expect.poll(() => line(bob.page), "the words of the break").toContain(" Alice");
+
+    await Promise.all([alice.keyboard.type(" goes on"), bob.page.keyboard.type(" as well")]);
+    const stored = async () => (await getArtifactText(artifactId)).markdown.split("\n\n")[1];
+    await expect
+      .poll(async () => (await stored())?.length)
+      .toBe("abcdef Alice goes on Bobby as well".length);
+    expect(["abcdef Alice goes on Bobby as well", "abcdef Bobby as well Alice goes on"]).toContain(
+      await stored()
+    );
+  } finally {
+    await bob.context.close();
+    await context.close();
+  }
+});

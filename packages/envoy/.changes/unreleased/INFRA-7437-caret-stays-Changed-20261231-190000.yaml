@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  When somebody else writes where your caret stands in a document, the caret stays behind the letter
+  before it, or at the start of the line, and no longer moves along, so two people who type at one
+  place each write whole words.
+time: 2026-12-31T19:00:00Z
+custom:
+  Issue: INFRA-7437
