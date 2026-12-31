@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "asked": {
+      "type": "integer"
+    },
+    "opened": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "asked",
+    "opened"
+  ],
+  "type": "object"
+}
