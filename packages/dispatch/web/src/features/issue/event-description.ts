@@ -5,6 +5,8 @@ import type {
   IssueEventPayload,
   IssuePullRequestClosedEventPayload,
   MessageDeliveryEventPayload,
+  NodeChangedEventPayload,
+  NodeChangedPageEventPayload,
 } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR, isEventType } from "@legion/contracts/dispatch-api-constants";
 import type { DispatchEvent } from "../../api/types";
@@ -92,6 +94,73 @@ const CHECK_CI_CASE_WORDS: Readonly<
   test_stale: "a test declares a different revision of this check",
 };
 
+const NODE_ACT_VERBS: Readonly<Record<NodeChangedEventPayload["nodes"][number]["act"], string>> = {
+  proposed: "proposed",
+  accepted: "accepted",
+  edited: "edited",
+  rejected: "rejected",
+  withdrawn: "withdrew",
+  restored: "restored",
+  moved: "moved",
+};
+
+const NODE_FIRST_WORDS = 8;
+
+type ChangedNodeLine = {
+  readonly act: string;
+  readonly address: string;
+  readonly kind?: string;
+  readonly text?: string;
+};
+
+function nodeKind(node: ChangedNodeLine): string {
+  if (node.kind !== undefined) return node.kind;
+  const kind = /^dispatch:\/\/(requirement|check)\//u.exec(node.address)?.[1];
+  return kind ?? "node";
+}
+
+function nodeVerb(act: string): string {
+  return (NODE_ACT_VERBS as Readonly<Record<string, string | undefined>>)[act] ?? "changed";
+}
+
+function firstWords(text: string): string {
+  const words = text.trim().split(/\s+/u);
+  return words.length > NODE_FIRST_WORDS
+    ? `${words.slice(0, NODE_FIRST_WORDS).join(" ")}…`
+    : words.join(" ");
+}
+
+function countedKinds(kinds: readonly string[]): string {
+  const counted = [...new Set(kinds)].map((kind) => {
+    const count = kinds.filter((each) => each === kind).length;
+    return count === 1 ? `a ${kind}` : `${count} ${kind}s`;
+  });
+  return counted.length === 1
+    ? counted.join("")
+    : `${counted.slice(0, -1).join(", ")} and ${counted.at(-1)}`;
+}
+
+export function nodeChangeSentence(
+  payload: NodeChangedEventPayload | NodeChangedPageEventPayload
+): string {
+  const nodes: readonly ChangedNodeLine[] = payload.nodes;
+  const [only] = nodes;
+  if (only === undefined) return "changed no requirement or check";
+  if (nodes.length === 1) {
+    const words =
+      only.text === undefined || only.text.trim() === "" ? "" : `: "${firstWords(only.text)}"`;
+    return `${nodeVerb(only.act)} a ${nodeKind(only)}${words}`;
+  }
+  const verbs = [...new Set(nodes.map((node) => nodeVerb(node.act)))];
+  const parts = verbs.map(
+    (verb) =>
+      `${verb} ${countedKinds(nodes.filter((node) => nodeVerb(node.act) === verb).map(nodeKind))}`
+  );
+  return parts.length === 1
+    ? parts.join("")
+    : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
 export function checkStateSentence(payload: CheckStateChangedEventPayload): string {
   const head =
     payload.pull_requests.length === 0
@@ -142,7 +211,7 @@ function deliveryReceipt(
 ): string {
   const mode = capabilityLabel(receipt.delivery);
   if (receipt.state !== "queued" && receipt.duplicate === true) {
-    return `${kind} already delivered: ${mode}`;
+    return `${kind} already sent: ${mode}`;
   }
   if (receipt.state === "failed" && receipt.error === DELETED_POST_DELIVERY_ERROR) {
     return `${kind} send ended by the post's delete: ${mode}`;
@@ -384,6 +453,10 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Recorded a test report from CI run ${event.payload.run_id} attempt ${event.payload.run_attempt} at ${event.payload.commit}.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
+      return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
+    }
+    case "node.changed": {
+      const sentence = nodeChangeSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;
     }
     case "issue.pull_request_attribution_changed": {

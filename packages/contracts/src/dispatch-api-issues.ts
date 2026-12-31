@@ -451,6 +451,87 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
 
 export type CheckStateChangedEventPayload = z.output<typeof CheckStateChangedEventPayloadSchema>;
 
+export const NODE_CHANGED_ACTS = [
+  "proposed",
+  "accepted",
+  "edited",
+  "rejected",
+  "withdrawn",
+  "restored",
+  "moved",
+] as const;
+
+const NODE_CHANGED_STATES = ["proposed", "settled", "gone"] as const;
+
+export const NodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "NodeChangedEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        nodes: z.array(
+          z
+            .strictObject({
+              address: z.string(),
+              kind: z.enum(["requirement", "check"]),
+              text: z.string(),
+              text_cut: z.boolean(),
+              under: z.string(),
+              state_before: z.enum(NODE_CHANGED_STATES).nullable(),
+              state_after: z.enum(NODE_CHANGED_STATES),
+              act: z.enum(NODE_CHANGED_ACTS),
+              author: ActorSchema,
+              fields: z.record(z.string(), z.string()).optional(),
+              fields_cut: z.boolean().optional(),
+              serves: z.array(z.string()).optional(),
+            })
+            .readonly()
+        ),
+        by_person: z.boolean(),
+      })
+      .readonly()
+);
+
+export const NodeChangedPageEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "NodeChangedPageEventPayloadSchema",
+  () =>
+    z
+      .strictObject({
+        nodes: z.array(
+          z.strictObject({ address: z.string(), act: z.enum(NODE_CHANGED_ACTS) }).readonly()
+        ),
+      })
+      .readonly()
+);
+export type NodeChangedPageEventPayload = z.infer<typeof NodeChangedPageEventPayloadSchema>;
+
+export type NodeChangedEventPayload = z.output<typeof NodeChangedEventPayloadSchema>;
+
+export const InboundNodeChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
+  "InboundNodeChangedEventPayloadSchema",
+  () =>
+    z.object({
+      nodes: z
+        .array(
+          z.object({
+            address: z.string().optional(),
+            kind: z.string().optional(),
+            text: z.string().optional(),
+            text_cut: z.boolean().optional(),
+            under: z.string().optional(),
+            state_before: z.string().nullish(),
+            state_after: z.string().optional(),
+            act: z.string().optional(),
+            author: z.object({ kind: z.string(), id: z.string() }).passthrough().optional(),
+            fields: z.record(z.string(), z.string()).optional(),
+            fields_cut: z.boolean().optional(),
+            serves: z.array(z.string()).optional(),
+          })
+        )
+        .optional(),
+      by_person: z.boolean().optional(),
+    })
+);
+
 export const WrittenIssuePullRequestAttributionEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "WrittenIssuePullRequestAttributionEventPayloadSchema",
   () =>

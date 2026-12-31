@@ -56,6 +56,8 @@ import type {
   IssueReleasedEventPayload,
   IssueRoleHoldersChangedEventPayload,
   IssueStoppedEventPayload,
+  NodeChangedEventPayload,
+  NodeChangedPageEventPayload,
 } from "./dispatch-api-issues";
 import type {
   MessageAcceptedEventPayload,
@@ -558,6 +560,10 @@ export type DispatchEvent =
   | (DispatchEventBase & {
       readonly type: "check.state_changed";
       readonly payload: CheckStateChangedEventPayload;
+    })
+  | (DispatchEventBase & {
+      readonly type: "node.changed";
+      readonly payload: NodeChangedEventPayload | NodeChangedPageEventPayload;
     })
   | (DispatchEventBase & {
       readonly type: "issue.pull_request_attribution_changed";

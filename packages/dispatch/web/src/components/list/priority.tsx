@@ -1,3 +1,4 @@
+import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
 import { type HTMLAttributes, type ReactNode, useId, useState } from "react";
 
@@ -109,10 +110,17 @@ export function PriorityEditor({
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
-  const inheritedWords =
-    from === null || priority === null
+  const levelWords =
+    priority === null
       ? null
-      : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from);
+      : [
+          from === null
+            ? null
+            : inheritedPriorityWords(priority, from, page?.CONTROL_LABELS.priority_from),
+          PRIORITY_SCHEDULING.trim(),
+        ]
+          .filter((words) => words !== null)
+          .join(". ");
   return (
     <>
       <span
@@ -148,7 +156,7 @@ export function PriorityEditor({
                   ? badgeSelectTrigger
                   : badgeSelectPageTrigger
           }
-          triggerDescribedBy={inheritedWords === null ? undefined : sourceId}
+          triggerDescribedBy={levelWords === null ? undefined : sourceId}
           triggerTextClassName={variant === "design" ? dsGhostTriggerFace : undefined}
           value={value}
         >
@@ -163,8 +171,7 @@ export function PriorityEditor({
             />
           ) : variant === "header" ? (
             <span
-              // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-              className={`inline-flex min-w-0 max-w-full items-center gap-[5px] text-sm leading-5 font-semibold [overflow-wrap:anywhere] ${
+              className={`inline-flex min-w-0 max-w-full items-center gap-1 text-sm font-semibold [overflow-wrap:anywhere] ${
                 priority === null ? pageQuietText : pageInkText
               }`}
               {...mark}
@@ -185,9 +192,9 @@ export function PriorityEditor({
           className={`ml-1 min-w-0 [overflow-wrap:anywhere] ${variant === "badge" ? "text-xs" : "text-sm"}`}
           from={from}
         />
-        {inheritedWords === null ? null : (
+        {levelWords === null ? null : (
           <span className="sr-only" id={sourceId}>
-            {inheritedWords}
+            {levelWords}
           </span>
         )}
       </span>

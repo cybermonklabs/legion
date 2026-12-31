@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -39,8 +38,10 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 
 const closureSettings = refs.ClosureTag + "select set_config('jit', 'off', true), set_config('plan_cache_mode', 'force_generic_plan', true)"
 
+const jitOff = "set local jit = off"
+
 func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
-	return s.InSettingsRead(ctx, tag+"set local jit = off", read)
+	return s.InSettingsRead(ctx, tag+jitOff, read)
 }
 
 type closureBudget struct {
@@ -79,7 +80,7 @@ func setStatementBudget(ctx context.Context, tx pgx.Tx, left time.Duration) erro
 	return err
 }
 
-func closureBoundHit(err error) bool {
+func closureBoundHit(ctx context.Context, err error) bool {
 	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errClosureBudgetSpent) ||
-		store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
+		store.ReadCancellation(ctx, err) == store.TimedOut
 }

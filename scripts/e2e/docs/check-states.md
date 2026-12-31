@@ -31,7 +31,7 @@ The project's default repository is the first selected case's.
 Each `pull_request`, `check_run`, `check_suite` and `workflow_run` delivery is posted to the listener's `/webhook/github`, signed as GitHub signs one, and what GitHub holds of each head is told to the stand-in.
 A case reads each state as Dispatch's outbox publishes it on `notifications.dispatch.issue.<key>.…` and Dispatch's `check_states`; its case document names what else it reads.
 
-Dispatch runs with `DISPATCH_TEST_HOOKS=1`.
+Dispatch runs with three settings, each of which only shortens a deployment's interval or wait or runs a first pass at the start.
 The delivery reconcile and its CI repair step run at startup and every five seconds in the test (`DISPATCH_TEST_RECONCILE_AT_START`, `DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=5s`).
 A deployment runs them every five minutes.
 The test sets the repair's quiet period and graces to two seconds (`DISPATCH_TEST_CI_OVERDUE_AFTER=2s`).

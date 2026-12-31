@@ -32,17 +32,15 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery, issueDocumentAsksQuery } from "../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueAsksQuery,
+  issueDocumentAsksQuery,
+  type SignedInUser,
+} from "../../api/queries";
 import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
-import type {
-  Artifact,
-  Ask,
-  AskWithTrees,
-  AuthenticatedUser,
-  RequirementCoverage,
-  Version,
-} from "../../api/types";
+import type { Artifact, Ask, AskWithTrees, RequirementCoverage, Version } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -240,7 +238,7 @@ export interface ProofDocumentProps {
   };
   surface?: "page" | "pane";
   undo?: EditorOptions["undo"];
-  user: AuthenticatedUser;
+  user: SignedInUser;
   version?: number;
 }
 
@@ -1157,10 +1155,6 @@ export function ProofDocument({
                         kind: "comment",
                       });
                     }
-                    default:
-                      throw new Error(
-                        `Dispatch renders mark threads in the margin; popover action ${action.kind} cannot fire`
-                      );
                   }
                 },
                 onMarkClick: (markId) => marginRef.current.focusItemForMark(markId),
