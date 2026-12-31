@@ -68,12 +68,15 @@ func (r *Runtime) FindTaskProcess(ctx context.Context, token claim.Token, genera
 	if !ownedBy(pod, s.UID) || terminal(pod) {
 		return runtime.Locator{}, false, nil
 	}
+	slot, _ := token.Slot()
+	if len(lackedRoles(builtRoles(pod.Spec), []claim.Role{launcherOf(slot)})) > 0 {
+		return runtime.Locator{}, false, nil
+	}
 	state, connected := r.launchers.state(token, string(pod.UID))
 	if !connected {
 		return runtime.Locator{}, false, fmt.Errorf("the launcher of %s has not reported its process in pod %s", token, pod.UID)
 	}
 	if state.Child != nil && state.Child.Generation == generation || state.LastExit != nil && state.LastExit.Generation == generation {
-		slot, _ := token.Slot()
 		return r.locatorFor(token, claim.Role(slot), pod.UID, generation), true, nil
 	}
 	return runtime.Locator{}, false, nil

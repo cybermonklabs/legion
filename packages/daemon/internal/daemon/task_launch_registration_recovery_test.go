@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -384,4 +385,80 @@ func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *tes
 	if calls := r.rt.CallsOf("Spawn"); len(calls) != 1 || !slices.Contains(client.denied, uint64(2)) {
 		t.Fatalf("the stale plugin could bypass the exact retry confirmation: spawns=%d refused=%v", len(calls), client.denied)
 	}
+}
+
+func TestATaskProcessThatExitsBeforeItIsReadySpendsALaunchFailure(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := taskCustodyTestStore(t)
+	r := newIssueRig(t)
+	r.sup.store, r.sup.deps.Store = st, st
+	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	const task = "build"
+	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+		t.Fatal(err)
+	}
+	client := earlyExitDispatch{&registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task, acceptReplacement: true, retiredFirst: true}}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, records: record.NewStore(), dispatch: client, dispatchProject: "LEGION", projectID: "legion",
+		outbox: &outbox{supervisor: r.sup}, limits: r.sup.deps.Limits}
+	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+		Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+			Definition: dispatch.WorkflowTask{ID: task, Role: "implementer"}, Current: true}}}
+	slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+	limit := r.sup.deps.Limits.LaunchFailures
+	var c supervise.Claim
+	for exits := 0; exits <= limit; exits++ {
+		if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+			t.Fatal(err)
+		}
+		launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+		if err != nil || !found {
+			t.Fatalf("after %d exits the task launch = %+v, found %t, %v", exits, launch, found, err)
+		}
+		c, found, err = st.ReadClaim(ctx, launch.Claim)
+		if err != nil || !found {
+			t.Fatalf("read the task claim %s: found %t, %v", launch.Claim, found, err)
+		}
+		if c.State == supervise.StateFailed {
+			break
+		}
+		if c.State != supervise.StateLaunching || c.Locator == nil || !c.ProcessEndedAt().IsZero() {
+			t.Fatalf("after %d exits before readiness the claim stands %s with %d of %d launch failures and locator %+v; want launch %d starting",
+				exits, c.State, c.Budgets.LaunchFailures, limit, c.Locator, exits+1)
+		}
+		m, unpin, found, err := r.sup.MachineOf(ctx, launch.Claim)
+		if err != nil || !found {
+			t.Fatalf("the task's machine: found %t, %v", found, err)
+		}
+		err = m.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *c.Locator, Kind: runtime.Gone, At: time.Now(),
+			Detail: fmt.Sprintf("role %s reports generation %d exited (code 1, signal )", c.Role, c.Generation)}})
+		unpin()
+		if err != nil {
+			t.Fatalf("the exit of launch %d before readiness: %v", exits+1, err)
+		}
+	}
+	spawns := len(r.rt.CallsOf("Spawn"))
+	if c.State != supervise.StateFailed || c.Budgets.LaunchFailures != limit || spawns != limit {
+		t.Fatalf("a task process that exits before it is ready started %d times and its claim stands %s with %d of %d launch failures; "+
+			"want each exit charged as a launch failure, so the claim fails after %d starts", spawns, c.State, c.Budgets.LaunchFailures, limit, limit)
+	}
+}
+
+type earlyExitDispatch struct{ *registrationRecoveryDispatch }
+
+func (d earlyExitDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, n uint64) (report.Retirement, error) {
+	launches, err := d.store.TaskLaunches(ctx, issue, d.task)
+	if err != nil {
+		return report.Retirement{}, err
+	}
+	if !slices.ContainsFunc(launches, func(l store.SavedTaskLaunch) bool {
+		return l.Attempt == attempt && l.Launch == n && l.EndedAt != nil && l.ProcessGeneration > 0
+	}) {
+		return report.Retirement{}, errors.New("Dispatch was asked to retire an unproven process end")
+	}
+	return report.Retirement{}, nil
 }
