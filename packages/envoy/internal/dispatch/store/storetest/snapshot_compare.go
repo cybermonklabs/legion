@@ -161,6 +161,21 @@ func CheckSnapshotCopy(socket, pgDump, checked, fresh string) error {
 		}
 		defer os.Remove(dump.Name())
 		defer dump.Close()
+		if name == fresh {
+			control, err := pgx.Connect(ctx, snapshotSocketURL(socket, fresh))
+			if err != nil {
+				return err
+			}
+			changed, err := control.Exec(ctx, `
+				update public.graph_nodes set made_at = made_at + interval '1 second'
+				where (kind, id) = (
+					select kind, id from public.graph_nodes where source_event = -7 order by kind, id limit 1
+				)`)
+			control.Close(ctx)
+			if err != nil || changed.RowsAffected() != 1 {
+				return fmt.Errorf("change one row in the fresh reader fixture: %v, %d rows", err, changed.RowsAffected())
+			}
+		}
 		cmd := exec.CommandContext(ctx, pgDump, "--no-password", "--restrict-key="+key,
 			"--dbname="+snapshotSocketURL(socket, name))
 		cmd.Stdout, cmd.Stderr = dump, os.Stderr
