@@ -16,10 +16,10 @@ import {
   expectEachIdOnce,
   idOf,
   selectBlock,
-  withEditor,
 } from "./block-id-paste-fixture";
+import { imageLinksCreatedSchema, serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { typeText, withMarksEditor } from "./marks-editor";
 import {
   cellHolding,
   copySelection,
@@ -27,6 +27,7 @@ import {
   pasteEvent,
   pasteHtml,
   pastePlainText,
+  placeCaret,
   selectCells,
   withHTMLElementGlobal,
 } from "./paste";
@@ -222,43 +223,134 @@ test("an HTML copy and paste of the editor's own linked image keeps its link and
 });
 
 test("a cut and pasted block that holds a linked image keeps its id, its link and its comment, and a copy of it keeps the link alone and gets a new id", async () => {
-  await withEditor(`${LINKED_WITH_TITLES.trim()}Beta\n\nEnd.\n`, ({ view }) => {
-    const [unmarked] = images(view.state.doc);
-    const { node, pos } = blockOf(view.state.doc, "Beta");
-    comment(view, "Beta", "alice", "", { from: pos + 1, to: pos + node.nodeSize - 1 });
-    const linked = images(view.state.doc);
-    expect(linked).toEqual([{ ...unmarked, marks: ["proofComment"] }]);
-    const id = idOf(view.state.doc, "Beta");
-    selectBlock(view, "Beta");
-    const cut = cutSelection(view);
-    caretAtEndOf(view, "End.");
-    withHTMLElementGlobal(() => pasteEvent(view, cut));
-    expect(idOf(view.state.doc, "Beta")).toBe(id);
-    expect(images(view.state.doc)).toEqual(linked);
+  await withMarksEditor(
+    `${LINKED_WITH_TITLES.trim()}Beta\n\nEnd.\n`,
+    ({ view }) => {
+      const [unmarked] = images(view.state.doc);
+      const { node, pos } = blockOf(view.state.doc, "Beta");
+      comment(view, "Beta", "alice", "", { from: pos + 1, to: pos + node.nodeSize - 1 });
+      const linked = images(view.state.doc);
+      expect(linked).toEqual([{ ...unmarked, marks: ["proofComment"] }]);
+      const id = idOf(view.state.doc, "Beta");
+      selectBlock(view, "Beta");
+      const cut = cutSelection(view);
+      caretAtEndOf(view, "End.");
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+      expect(idOf(view.state.doc, "Beta")).toBe(id);
+      expect(images(view.state.doc)).toEqual(linked);
 
-    selectBlock(view, "Beta");
-    const copied = copySelection(view);
-    caretAtEndOf(view, "End.");
-    withHTMLElementGlobal(() => pasteEvent(view, copied));
-    expect(idOf(view.state.doc, "Beta", 1)).toBe(id);
-    expectEachIdOnce(view.state.doc);
-    expect(images(view.state.doc)).toEqual([unmarked, ...linked]);
-  });
+      selectBlock(view, "Beta");
+      const copied = copySelection(view);
+      caretAtEndOf(view, "End.");
+      withHTMLElementGlobal(() => pasteEvent(view, copied));
+      expect(idOf(view.state.doc, "Beta", 1)).toBe(id);
+      expectEachIdOnce(view.state.doc);
+      expect(images(view.state.doc)).toEqual([unmarked, ...linked]);
+    },
+    { blockSchema: imageLinksCreatedSchema }
+  );
 });
 
 test("a cut table row whose cell holds a linked image, pasted into another row, keeps the paragraph's id and the image's link", async () => {
   const row = `| ${LINKED_WITH_TITLES.trim()}A1 | A2 |`;
-  await withEditor(`| H1 | H2 |\n| --- | --- |\n${row}\n| B1 | B2 |\n`, ({ view }) => {
-    const linked = images(view.state.doc);
-    const { paragraph } = cellIds(view, "A1");
-    selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
-    const cut = cutSelection(view);
-    selectCells(view, cellHolding(view.state.doc, "B1"), cellHolding(view.state.doc, "B2"));
-    withHTMLElementGlobal(() => pasteEvent(view, cut));
-    expect(cellIds(view, "A1").paragraph).toBe(paragraph);
-    expect(images(view.state.doc)).toEqual(linked);
-    expectEachIdOnce(view.state.doc);
-  });
+  await withMarksEditor(
+    `| H1 | H2 |\n| --- | --- |\n${row}\n| B1 | B2 |\n`,
+    ({ view }) => {
+      const linked = images(view.state.doc);
+      const { paragraph } = cellIds(view, "A1");
+      selectCells(view, cellHolding(view.state.doc, "A1"), cellHolding(view.state.doc, "A2"));
+      const cut = cutSelection(view);
+      selectCells(view, cellHolding(view.state.doc, "B1"), cellHolding(view.state.doc, "B2"));
+      withHTMLElementGlobal(() => pasteEvent(view, cut));
+      expect(cellIds(view, "A1").paragraph).toBe(paragraph);
+      expect(images(view.state.doc)).toEqual(linked);
+      expectEachIdOnce(view.state.doc);
+    },
+    { blockSchema: imageLinksCreatedSchema }
+  );
+});
+
+const PASTED_ANCHOR = '<a href="https://u.com" title="lt"><img src="i.png" alt="x" title="t"></a>';
+
+for (const { creates, blockSchema } of [
+  { blockSchema: serverBlockSchema, creates: false },
+  { blockSchema: imageLinksCreatedSchema, creates: true },
+]) {
+  const stored = creates ? "keeps the link" : "stores the picture without its link";
+  for (const [name, paste] of [
+    ["text", (view: EditorView) => pastePlainText(view, LINKED_WITH_TITLES)],
+    ["HTML", (view: EditorView) => pasteHtml(view, PASTED_ANCHOR)],
+    [
+      "HTML of the editor's own",
+      (view: EditorView) =>
+        pasteHtml(
+          view,
+          '<p data-pm-slice="1 1 []"><img src="i.png" alt="x" title="t" data-link="javascript:alert(1)" data-link-title="lt"></p>'
+        ),
+    ],
+  ] as const) {
+    test(`a paste of ${name} with a linked image ${stored} where the manifest ${creates ? "creates" : "does not create"} it`, async () => {
+      await withMarksEditor(
+        "",
+        ({ view }) => {
+          withHTMLElementGlobal(() => paste(view));
+          const pasted = images(view.state.doc);
+          expect(pasted).toHaveLength(1);
+          expect(pasted[0].attrs).toMatchObject({ alt: "x", src: "i.png", title: "t" });
+          expect([linkOf(pasted[0]) !== null, pasted[0].attrs.linkTitle]).toEqual([
+            creates,
+            creates ? "lt" : null,
+          ]);
+        },
+        { blockSchema }
+      );
+    });
+  }
+}
+
+test("a paste into a table cell stores a linked image without its link where the manifest does not create it", async () => {
+  for (const [blockSchema, link] of [
+    [serverBlockSchema, null],
+    [imageLinksCreatedSchema, "https://u.com"],
+  ] as const) {
+    await withMarksEditor(
+      "| head |\n| --- |\n| body |\n",
+      ({ view }) => {
+        placeCaret(view, cellHolding(view.state.doc, "body") + 2);
+        withHTMLElementGlobal(() =>
+          pasteHtml(view, `<table><tr><td>${PASTED_ANCHOR}</td></tr></table>`)
+        );
+        expect(images(view.state.doc).map(linkOf)).toEqual([link]);
+      },
+      { blockSchema }
+    );
+  }
+});
+
+test("a stored text that the page loads keeps an image's link that the manifest does not create yet, and so does the text it saves", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown(LINKED_WITH_TITLES);
+      expect(images(view.state.doc).map(linkOf)).toEqual(["https://u.com"]);
+      expect(handle.getMarkdown()).toBe(LINKED_WITH_TITLES);
+    },
+    { blockSchema: serverBlockSchema }
+  );
+});
+
+test("typing beside an image whose link the document holds keeps the link that the manifest does not create yet", async () => {
+  await withMarksEditor(
+    `Before ${LINKED_WITH_TITLES}`,
+    ({ handle, view }) => {
+      placeCaret(view, 1);
+      typeText(view, "Typed. ");
+      withHTMLElementGlobal(() => pastePlainText(view, "Pasted. "));
+      expect(view.state.doc.textContent).toStartWith("Typed. Pasted.");
+      expect(handle.getMarkdown()).toEndWith(`Before ${LINKED_WITH_TITLES}`);
+    },
+    { blockSchema: serverBlockSchema }
+  );
 });
 
 test("an HTML paste of a rendered README's linked image keeps the anchor's link and no link mark", async () => {
