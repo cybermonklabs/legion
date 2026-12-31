@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_nodes.go b/packages/envoy/internal/dispatch/refs/block_nodes.go
+index 5b8f164a580..08633654650 100644
+--- a/packages/envoy/internal/dispatch/refs/block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/block_nodes.go
+@@ -604,9 +604,7 @@ func namedLinks(arrays, columns string) string {
+ }
+ 
+ const isLinkOfItsBlock = `r.block_id = p.block_id
+-		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+-		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+-		  and (r.to_id || '') = p.to_id`
++		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.kind = p.kind`
+ 
+ const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
+ 
