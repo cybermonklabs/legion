@@ -2322,19 +2322,20 @@ describe("a role claim made while the session cannot register", () => {
   );
 
   for (const { query, first, run } of [
-    {
-      query: "claim-registers-first",
-      first: "the claim's own retry",
+    ...Array.from({ length: 80 }, (_, round) => ({
+      query: `claim-registers-first-${round}`,
+      first: `the claim's own retry (round ${round})`,
       run: async (worker: ClaimingWorker, restore: () => void) => {
         const claim = worker.claim();
         await until(
           "a failed try, or the claim's end",
           rowProbe(() => worker.lines.length >= 1 || claim.ended())
         );
+        await Bun.sleep(round % 4);
         restore();
         await settled("the claim to land", claim.landed);
       },
-    },
+    })),
     {
       query: "start-registers-first",
       first: "the start's retry",
