@@ -601,7 +601,9 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 // rank above #2, and once the worker answers about #3, free #10's head. Draft #1 at rank 50 whose
 // stack is unread may be a layer of #2's stack: #10's head would then join that stack, and the
 // window does not ask whether a pull request conflicts with its own stack, so #2 would not hold
-// #10. A window that counts only a draft's unread state confirms the hold beside the last two.
+// #10. Draft #1 whose stack is read but whose base branch, b4, is the head branch of no pull request
+// of the window may be such a layer too, since the window cannot see its landing run. A window that
+// counts only a draft's unread state confirms the hold beside the last three.
 func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 	t.Parallel()
 	owed := time.Unix(1_700_000_000, 0).UTC()
@@ -660,6 +662,11 @@ func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
 		row{
 			name: "a hold beside an unanswered question and a draft whose stack is unread", prs: unanswered,
 			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, stackUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose landing run is not shown", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "b4")),
 			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, title: "Held by #2", lifts: true,
 		},
 	)
