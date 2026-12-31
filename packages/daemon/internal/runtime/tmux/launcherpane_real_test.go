@@ -328,6 +328,25 @@ func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 	}
 }
 
+// holdLauncher keeps a launcher from its end until release: it can open no file, so it cannot list what
+// runs below it. A SIGSTOP does not hold it, since the kernel sends SIGCONT with the hangup of a pane.
+func holdLauncher(t *testing.T, pid int) (release func()) {
+	t.Helper()
+	limit := func(files string) {
+		t.Helper()
+		if said, err := exec.Command("prlimit", "--pid", strconv.Itoa(pid), "--nofile="+files+":").CombinedOutput(); err != nil {
+			t.Fatalf("let launcher %d open %s files: %v: %s", pid, files, err, said)
+		}
+	}
+	limit("0")
+	t.Cleanup(func() {
+		if t.Failed() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		}
+	})
+	return func() { t.Helper(); limit("1024") }
+}
+
 // A closed pane is no proof: its launcher first ends what runs below it.
 func TestRealTmuxALauncherThatOutlivesItsPaneIsNotGone(t *testing.T) {
 	t.Parallel()
@@ -336,18 +355,12 @@ func TestRealTmuxALauncherThatOutlivesItsPaneIsNotGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pid := panePid(t, loc)
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
+	release := holdLauncher(t, panePid(t, loc))
 	l.mustTmux("kill-pane", "-t", loc.Tmux.Pane)
 	if obs := probe(t, l.rt, loc); obs.Kind != runtime.Uncertain {
 		t.Fatalf("the pane is closed and its launcher runs, and the agent reads %+v, want uncertain", obs)
 	}
-	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	awaitGone(t, l.rt, loc, "the end of the launcher")
 }
 
@@ -362,10 +375,7 @@ func TestRealTmuxAStopOfALauncherEndsNoOtherProcessOfItsPane(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := panePid(t, loc)
-	if err := syscall.Kill(pid, syscall.SIGSTOP); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGCONT) })
+	release := holdLauncher(t, pid)
 	l.mustTmux("respawn-pane", "-k", "-t", loc.Tmux.Pane, "exec sleep 600")
 	other, err := strconv.Atoi(strings.TrimSpace(l.mustTmux("display-message", "-p", "-t", loc.Tmux.Pane, "#{pane_pid}")))
 	if err != nil || other == pid {
@@ -385,12 +395,10 @@ func TestRealTmuxAStopOfALauncherEndsNoOtherProcessOfItsPane(t *testing.T) {
 		t.Error("tmux lists no pane and the launcher lives, and the stop was no error")
 	}
 	l.rt.run = run
-	if err := l.within(t, "the stop while the launcher stands still", func() error { return l.rt.Stop(ctx, loc) }); err == nil {
+	if err := l.within(t, "the stop while the launcher is held", func() error { return l.rt.Stop(ctx, loc) }); err == nil {
 		t.Error("the launcher lives, and the stop was no error")
 	}
-	if err := syscall.Kill(pid, syscall.SIGCONT); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	if err := l.rt.Stop(ctx, loc); err != nil {
 		t.Error(err)
 	}
