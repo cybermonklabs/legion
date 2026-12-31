@@ -4330,9 +4330,14 @@ impl<'a> Engine<'a> {
         };
         // The run puts it back only where the store has it all, and runs the unit where not. A look counts what the host
         // promised to bring as had: where it does not come, the run finds it missing and runs the unit.
+        // Where the system refuses the read of an object, the run's restore fails there, and names that object.
         for put in &puts {
-            if !self.store.can_restore_or_promised(&put.content)? {
-                return Ok(Foresight::Runs(Why::OutputLost(put.name.clone())));
+            match self.store.can_restore_or_promised(&put.content) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Foresight::Runs(Why::OutputLost(put.name.clone()))),
+                Err(refused) => {
+                    return Ok(Foresight::Unplaced(Unplaced::put(&put.name, &refused.path, &refused.error)));
+                }
             }
         }
         // The run takes away what other results of the unit left, and what is foreseen has no word for that.

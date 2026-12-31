@@ -1378,14 +1378,15 @@ impl Store {
 
     /// Whether the store has all of this content as it was, as [`Store::restore`] needs it. It changes nothing.
     pub fn can_restore(&self, content: &str) -> Result<bool> {
-        self.has_whole(content, false).on(content)
+        self.has_whole(content, false).map_err(|refused| refused.error).on(content)
     }
 
     /// [`Store::can_restore`], where a promised object ([`Store::promise`]) that no store here holds counts as there and
     /// whole. One that a store holds is read as always: a damaged one is not made good by a promise. The list of a
-    /// directory is read as always. Only for what a look foresees: nothing is put back from a promise.
-    pub fn can_restore_or_promised(&self, content: &str) -> Result<bool> {
-        self.has_whole(content, true).on(content)
+    /// directory is read as always. Only for what a look foresees: nothing is put back from a promise. Where the system
+    /// refuses a read of an object, that object and the error, as [`Store::restore`] names them there.
+    pub fn can_restore_or_promised(&self, content: &str) -> std::result::Result<bool, Refused> {
+        self.has_whole(content, true)
     }
 
     /// Whether a look counts this content as there only because another place holds an object of it ([`Store::promise`]):
@@ -1419,7 +1420,7 @@ impl Store {
         Ok(false)
     }
 
-    fn has_whole(&self, content: &str, or_promised: bool) -> io::Result<bool> {
+    fn has_whole(&self, content: &str, or_promised: bool) -> std::result::Result<bool, Refused> {
         let (kind, digest) = world::kind_of(content);
         if kind == Kind::Link {
             return Ok(true);
@@ -1428,10 +1429,11 @@ impl Store {
         if !object.exists() {
             return Ok(or_promised && self.is_promised(content));
         }
+        let refused = |error| Refused { path: object.clone(), error };
         if kind != Kind::Tree {
-            return Ok(world::copy(&object, None)? == digest);
+            return Ok(world::copy(&object, None).map_err(refused)? == digest);
         }
-        let list = fs::read(&object)?;
+        let list = fs::read(&object).map_err(refused)?;
         let Some(entries) = world::read_list(&list).filter(|_| world::digest(&list) == digest) else {
             return Ok(false);
         };
@@ -1606,7 +1608,10 @@ impl Store {
             if by_link && let Some(linked) = self.link_object(&object, digest, kind, path).map_err(at)? {
                 return Ok(linked);
             }
-            let same = world::copy(&object, Some(path)).map_err(at)? == digest;
+            // A read of the store's object that the system refuses names that object, not the output's place: nothing at
+            // the place keeps the output out
+            let copied = world::copy_into(&object, path).map_err(|error| Refused { path: object.clone(), error })?;
+            let same = copied.map_err(at)? == digest;
             let mode = if kind == Kind::Program { 0o755 } else { 0o644 };
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).map_err(at)?;
             if !same {

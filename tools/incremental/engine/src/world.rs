@@ -3076,6 +3076,12 @@ pub fn copy(from: &Path, to: Option<&Path>) -> io::Result<String> {
     reading(from, || copy_from(File::open(from)?, to, &mut |_| {}))
 }
 
+/// [`copy`] to `to`, for one who names the file that the system refused: the outer error is of the file of the store, which
+/// was not opened, the inner one of what came after, as the writing of `to`.
+pub fn copy_into(from: &Path, to: &Path) -> io::Result<io::Result<String>> {
+    reading(from, || Ok(copy_from(File::open(from)?, Some(to), &mut |_| {})))
+}
+
 /// The digest of a file, which is also copied to `to`, and whether somebody has it open for writing. `see` sees each part of
 /// its bytes.
 pub fn take_in(path: &Path, to: &Path, see: &mut (dyn FnMut(&[u8]) + Send)) -> io::Result<(String, bool)> {
