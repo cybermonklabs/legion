@@ -36,7 +36,7 @@ func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	rig.PrivateConversations(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A post of alice's private conversation"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A post of alice's private conversation"))
 	var block string
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select block_id from comment_blocks where comment_id = $1`, post).Scan(&block); err != nil {
 		t.Fatalf("read the post's block: %v", err)
@@ -44,7 +44,6 @@ func TestAReplyNamesOnlyADirectPostItsWriterReads(t *testing.T) {
 	for _, route := range []struct{ version, collection, field, blockField, refusal string }{
 		{"v1", "messages", "in_reply_to", "in_reply_to_block", "MESSAGE_INPUT"},
 		{"v2", "messages", "in_reply_to", "in_reply_to_block", "MESSAGE_INPUT"},
-		{"v1", "comments", "reply_to", "reply_to_block", "INVALID_COMMENT"},
 		{"v2", "comments", "reply_to", "reply_to_block", "INVALID_COMMENT"},
 	} {
 		for what, naming := range map[string]map[string]any{
@@ -136,54 +135,55 @@ func TestAShortIDOfADirectPostIsUnknownToACallerWhoDoesNotReadIt(t *testing.T) {
 }
 
 // TestADirectPostNamesNoOwnedItem: a direct post names no item an issue or a document owns. At
-// POST /agents/{session_id}/comments, at each version, a reply_to naming an issue's comment, a
-// document's comment or a post of another session's direct conversation is refused 400
-// INVALID_COMMENT, and a body that carries ask_id, naming an ask of the issue, stores a post whose
-// ask_id is null; at POST /comments/{id}/direct-replies an issue's comment and a document's comment
-// are refused 400 COMMENT_NOT_DIRECT. Each refusal stores no row. A create that took a reply_to of
-// any comment stores the post the issue comment's row names; one that stored the body's ask_id
-// fails the ask_id row.
+// POST /agents/{session_id}/comments, a reply_to naming an issue's comment, a document's comment or
+// a post of another session's direct conversation is refused 400 INVALID_COMMENT, and a body that
+// carries ask_id, naming an ask of the issue, stores a post whose ask_id is null; at POST
+// /comments/{id}/direct-replies, at each version, an issue's comment and a document's comment are
+// refused 400 COMMENT_NOT_DIRECT. Each refusal stores no row. A create that took a reply_to of any
+// comment stores the post the issue comment's row names; one that stored the body's ask_id fails the
+// ask_id row.
 func TestADirectPostNamesNoOwnedItem(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	issueComment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+rig.Issue+"/comments", map[string]any{"body": apitest.DirectText("An issue's comment")}))
 	document := testserver.CreateProjectDocument(t, rig.Handler, "REL", "Owned notes", "# Owned notes\n").ID
 	documentComment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/artifacts/"+document+"/comments", map[string]any{"body": apitest.DirectText("A document's comment")}))
-	otherConversation := rig.Post(t, "v1", apitest.StrangerSession, apitest.DirectText("A post of T's direct conversation"))
+	otherConversation := rig.Post(t, apitest.StrangerSession, apitest.DirectText("A post of T's direct conversation"))
 	ask := apitest.CreateAnswerListAsk(t, rig.Handler, rig.Issue, "Which store keeps the drafts?").ID
-	for _, version := range []string{"v1", "v2"} {
-		for _, row := range []struct{ what, replyTo string }{
-			{"an issue's comment", issueComment},
-			{"a document's comment", documentComment},
-			{"a post of another session's direct conversation", otherConversation},
-		} {
-			t.Run(version+" reply_to "+row.what, func(t *testing.T) {
-				text := apitest.DirectText("A direct post answering " + row.what)
-				before := directPostCount(t, rig)
-				response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/agents/"+apitest.DirectSession+"/comments",
-					map[string]any{"body": text, "delivery": "steer", "reply_to": row.replyTo}, "alice")
-				apitest.RequireDirectRefusal(t, "a direct post whose reply_to names "+row.what, response, http.StatusBadRequest, "INVALID_COMMENT", text)
-				if after := directPostCount(t, rig); after != before {
-					t.Errorf("the refused direct post stored rows: %s, then %s", before, after)
-				}
-			})
-		}
-		t.Run(version+" ask_id", func(t *testing.T) {
-			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/agents/"+apitest.DirectSession+"/comments",
-				map[string]any{"body": apitest.DirectText("A direct post carrying an ask's id"), "delivery": "steer", "ask_id": ask}, "alice")
-			if response.Code != http.StatusCreated {
-				t.Fatalf("a direct post carrying ask_id: status=%d body=%s, want 201", response.Code, response.Body.String())
-			}
-			post := testserver.PostID(t, response)
-			testserver.AwaitIntentsSettled(t, rig.Database, post)
-			var stored *string
-			if err := rig.Database.Pool.QueryRow(context.Background(), `select ask_id::text from comments where id = $1`, post).Scan(&stored); err != nil {
-				t.Fatalf("read the stored ask_id of %s: %v", post, err)
-			}
-			if stored != nil {
-				t.Errorf("the direct post %s is stored with ask_id %s, the body's ask; want none", post, *stored)
+	const create = "/api/v2/agents/" + apitest.DirectSession + "/comments"
+	for _, row := range []struct{ what, replyTo string }{
+		{"an issue's comment", issueComment},
+		{"a document's comment", documentComment},
+		{"a post of another session's direct conversation", otherConversation},
+	} {
+		t.Run("reply_to "+row.what, func(t *testing.T) {
+			text := apitest.DirectText("A direct post answering " + row.what)
+			before := directPostCount(t, rig)
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, create,
+				map[string]any{"body": text, "delivery": "steer", "reply_to": row.replyTo}, "alice")
+			apitest.RequireDirectRefusal(t, "a direct post whose reply_to names "+row.what, response, http.StatusBadRequest, "INVALID_COMMENT", text)
+			if after := directPostCount(t, rig); after != before {
+				t.Errorf("the refused direct post stored rows: %s, then %s", before, after)
 			}
 		})
+	}
+	t.Run("ask_id", func(t *testing.T) {
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, create,
+			map[string]any{"body": apitest.DirectText("A direct post carrying an ask's id"), "delivery": "steer", "ask_id": ask}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("a direct post carrying ask_id: status=%d body=%s, want 201", response.Code, response.Body.String())
+		}
+		post := testserver.PostID(t, response)
+		testserver.AwaitIntentsSettled(t, rig.Database, post)
+		var stored *string
+		if err := rig.Database.Pool.QueryRow(context.Background(), `select ask_id::text from comments where id = $1`, post).Scan(&stored); err != nil {
+			t.Fatalf("read the stored ask_id of %s: %v", post, err)
+		}
+		if stored != nil {
+			t.Errorf("the direct post %s is stored with ask_id %s, the body's ask; want none", post, *stored)
+		}
+	})
+	for _, version := range []string{"v1", "v2"} {
 		for _, row := range []struct{ what, id string }{
 			{"an issue's comment", issueComment},
 			{"a document's comment", documentComment},
@@ -386,7 +386,7 @@ func TestTheSessionRuleReadsADirectPostPastTheSightGate(t *testing.T) {
 	ctx := context.Background()
 	const writer = "s-delta"
 	text := apitest.DirectText("A direct post past the sight gate")
-	post := rig.Post(t, "v1", apitest.DirectSession, text)
+	post := rig.Post(t, apitest.DirectSession, text)
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{writer}})
 	replyText := apitest.DirectText("W answers while the listener names it S's successor")
 	answered := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",

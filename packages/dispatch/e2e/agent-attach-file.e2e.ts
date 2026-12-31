@@ -17,7 +17,7 @@ test("Attach file adds a saved file to the live draft before Send delivers its r
 }, testInfo) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d334";
   await setLiveSessions([listedSession(sessionId, "Designer")]);
-  const postPath = `/api/v1/agents/${sessionId}/comments`;
+  const postPath = `/api/v2/agents/${sessionId}/comments`;
   let posts = 0;
   page.on("request", (request) => {
     if (request.method() === "POST" && new URL(request.url()).pathname === postPath) {
@@ -75,7 +75,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
 }, testInfo) => {
   const sessionId = "01a0e0c1-0000-7000-8000-00000000d335";
   await setLiveSessions([listedSession(sessionId, "Designer")]);
-  const sends = watchWrites(page, "POST", `/api/v1/agents/${sessionId}/comments`);
+  const sends = watchWrites(page, "POST", `/api/v2/agents/${sessionId}/comments`);
   const held = Promise.withResolvers<void>();
   await page.route(`**/api/v1/agents/${sessionId}/artifacts`, (route) => {
     if (route.request().method() !== "POST") return route.fallback();

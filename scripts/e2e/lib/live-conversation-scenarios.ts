@@ -2320,7 +2320,7 @@ export async function claudeCommandScenario(
       pickOperation = "Dispatch /model as the live view's model picker sends it";
       await post(
         rig.url,
-        `/api/v1/agents/${encodeURIComponent(runtime.id)}/comments`,
+        `/api/v2/agents/${encodeURIComponent(runtime.id)}/comments`,
         { body: "/model anthropic/haiku", connected_only: true, delivery: "steer" },
         signal,
         { "X-Dispatch-User": rig.person }

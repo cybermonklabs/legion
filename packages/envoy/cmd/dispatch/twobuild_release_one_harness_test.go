@@ -669,7 +669,7 @@ func releaseOneDirectPost(t *testing.T, p *dispatchProcess, session, body, mode 
 		input["reply_to"] = *replyTo
 	}
 	return releaseOneID(t, "alice's direct post to "+session,
-		releaseOneCall(t, p, http.MethodPost, "/api/v1/agents/"+session+"/comments", input, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
+		releaseOneCall(t, p, http.MethodPost, "/api/v2/agents/"+session+"/comments", input, asReleaseOneKeyed(uuid.NewString())), http.StatusCreated)
 }
 
 func releaseOneDirectMessage(t *testing.T, p *dispatchProcess, session, body, mode string, inReplyTo *string) string {

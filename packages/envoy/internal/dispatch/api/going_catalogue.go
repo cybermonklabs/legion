@@ -174,11 +174,6 @@ var goingToolRoutes = map[string][]goingToolRoute{
 			Path:      map[string]string{"id": "artifact"},
 			Relations: []string{"owned_by", "anchored_to", "answers", "replies_to", "mentions"},
 		},
-		{
-			Route:     routePostAgentsSessionIdComments,
-			Path:      map[string]string{"session_id": "session"},
-			Relations: []string{"answers", "replies_to"},
-		},
 	},
 	"dispatch_suggest": {
 		{

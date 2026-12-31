@@ -56,12 +56,12 @@ func NewDirectPostRigOn(t *testing.T, options TestServerOptions) *DirectPostRig 
 	return rig
 }
 
-func (rig *DirectPostRig) Post(t *testing.T, version, session, body string) string {
+func (rig *DirectPostRig) Post(t *testing.T, session, body string) string {
 	t.Helper()
-	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/"+version+"/agents/"+session+"/comments",
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+session+"/comments",
 		map[string]any{"body": body, "delivery": "steer"}, "alice")
 	if response.Code != http.StatusCreated {
-		t.Fatalf("alice's direct post to %s at %s: status=%d body=%s, want 201", session, version, response.Code, response.Body.String())
+		t.Fatalf("alice's direct post to %s: status=%d body=%s, want 201", session, response.Code, response.Body.String())
 	}
 	id := apitest.DecodeBody[struct {
 		ID string `json:"id"`

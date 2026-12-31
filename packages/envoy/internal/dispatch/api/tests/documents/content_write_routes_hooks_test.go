@@ -158,7 +158,7 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 	}
 	directPost := func(t *testing.T) string {
 		t.Helper()
-		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+apitest.TourRecipient+"/comments",
+		created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.TourRecipient+"/comments",
 			map[string]any{"body": "Can the tour ship?", "delivery": "steer"}, "alice")
 		if created.Code != http.StatusCreated {
 			t.Fatalf("post to %s: status=%d body=%s", apitest.TourRecipient, created.Code, created.Body.String())
@@ -364,9 +364,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		}},
 		{"POST /api/v2/comments/{id}/direct-replies", threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/comments/"+directPost(t)+"/direct-replies", reply)
-		}},
-		{"PUT /api/v1/comments/{id}/deliveries/{attempt}/state", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v1/comments/"+directPost(t)+"/deliveries/1/state", take)
 		}},
 		{"PUT /api/v2/comments/{id}/deliveries/{attempt}/state", threads.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
 			return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/comments/"+directPost(t)+"/deliveries/1/state", take)

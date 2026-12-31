@@ -56,7 +56,7 @@ export class Services {
 
   async thread(session: string, login = PERSON): Promise<StoredThread[]> {
     const { body, status } = await this.#json(
-      `${this.#rig.dispatchUrl}/api/v1/agents/${encodeURIComponent(session)}/comments?limit=200`,
+      `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/comments?limit=200`,
       { headers: { "X-Dispatch-User": login } }
     );
     const items =
@@ -70,7 +70,7 @@ export class Services {
 
   async send(session: string, body: string, login: string): Promise<StoredPost> {
     const answer = await this.#json(
-      `${this.#rig.dispatchUrl}/api/v1/agents/${encodeURIComponent(session)}/comments`,
+      `${this.#rig.dispatchUrl}/api/v2/agents/${encodeURIComponent(session)}/comments`,
       {
         body: JSON.stringify({ body, delivery: "steer" }),
         headers: { "Content-Type": "application/json", "X-Dispatch-User": login },
@@ -98,7 +98,7 @@ export class Services {
   }
 
   sendAsAgent(session: string, body: string): Promise<{ status: number; body: unknown }> {
-    return this.#asAgent(`/api/v1/agents/${encodeURIComponent(session)}/comments`, {
+    return this.#asAgent(`/api/v2/agents/${encodeURIComponent(session)}/comments`, {
       body,
       delivery: "steer",
     });
@@ -106,7 +106,7 @@ export class Services {
 
   accept(id: string, attempt: number, session: string): Promise<{ status: number; body: unknown }> {
     return this.#asAgent(
-      `/api/v1/comments/${id}/deliveries/${attempt}/state`,
+      `/api/v2/comments/${id}/deliveries/${attempt}/state`,
       { actor: { id: session, kind: "session" }, state: "accepted" },
       "PUT"
     );

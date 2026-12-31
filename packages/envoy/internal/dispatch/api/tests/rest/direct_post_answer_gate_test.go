@@ -90,7 +90,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	for _, route := range routes {
 		t.Run("(a) with no private project/"+route.Name(), func(t *testing.T) {
 			text, answer, key := apitest.DirectText("A direct post to S"), apitest.DirectText("S's answer"), uuid.NewString()
-			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			post := rig.Post(t, apitest.DirectSession, text)
 			rig.WrittenIn(t, post)
 			body := route.BodyMethod("body", answer, 1)
 			send := func(token, key string, body map[string]any) func() *httptest.ResponseRecorder {
@@ -145,15 +145,15 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 			}
 
 			if route.Answers {
-				command := rig.Post(t, "v1", apitest.DirectSession, "/compact "+apitest.DirectText(""))
-				requireGatePassed(t, "S's take of the command", rig.Take(t, "v1", command, 1, apitest.DirectSession, nil))
+				command := rig.Post(t, apitest.DirectSession, "/compact "+apitest.DirectText(""))
+				requireGatePassed(t, "S's take of the command", rig.Take(t, command, 1, apitest.DirectSession, nil))
 				outcomeKey, ran := uuid.NewString(), withMember(body, "command_outcome", "ran")
 				rig.RequireStopped(t, "the successor's outcome under the key S uses next", command, func() *httptest.ResponseRecorder {
 					return rig.SendGated(t, route, successor, command, 1, outcomeKey, ran)
 				}, http.StatusForbidden, "REPLY_FORBIDDEN", text, answer)
 				requireGatePassed(t, "S's outcome", rig.SendGated(t, route, s, command, 1, outcomeKey, ran))
 			} else {
-				taken := rig.Post(t, "v1", apitest.DirectSession, text)
+				taken := rig.Post(t, apitest.DirectSession, text)
 				takenKey := uuid.NewString()
 				rig.RequireStopped(t, "the successor's take under the key S uses next", taken, func() *httptest.ResponseRecorder {
 					return rig.SendGated(t, route, successor, taken, 1, takenKey, body)
@@ -161,7 +161,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 				requireGatePassed(t, "S's take", rig.SendGated(t, route, s, taken, 1, takenKey, body))
 			}
 
-			next := rig.Post(t, "v1", apitest.DirectSession, text)
+			next := rig.Post(t, apitest.DirectSession, text)
 			rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Unavailable: true})
 			rig.RequireStopped(t, "the successor's request while the listener does not answer", next, func() *httptest.ResponseRecorder {
 				return rig.SendGated(t, route, successor, next, 1, uuid.NewString(), body)
@@ -177,7 +177,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 				return apitest.BearerRequest(t, rig.Handler, route.Method, route.Path(next, 1), body)
 			}, http.StatusBadRequest, "ACTOR_KIND", text, answer)
 			if route.Answers {
-				own := rig.Post(t, "v1", apitest.DirectSession, text)
+				own := rig.Post(t, apitest.DirectSession, text)
 				requireGatePassed(t, "the successor's own answer", rig.SendGated(t, route, successor, own, 1, uuid.NewString(), body))
 			}
 			requireGatePassed(t, "the shared agent token naming S", shared(apitest.DirectSession)())
@@ -255,7 +255,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 	for _, route := range routes {
 		t.Run("(b) with a private project/"+route.Name(), func(t *testing.T) {
 			text, answer, key, refusedKey := apitest.DirectText("A direct post to S"), apitest.DirectText("S's answer"), uuid.NewString(), uuid.NewString()
-			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			post := rig.Post(t, apitest.DirectSession, text)
 			rig.WrittenIn(t, post)
 			body, missing := route.BodyMethod("body", answer, 1), route.BodyMethod("body", answer, 7)
 			hidden := func(what string, want apitest.DirectAnswer, send func(id string) *httptest.ResponseRecorder) {
@@ -400,7 +400,7 @@ func TestEveryAnswerAndTakeOfADirectPostMeetsOneGate(t *testing.T) {
 func TestAReplyToOutsideTheOwnerIsJudgedForEachCallerUnderOneKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post answered on an issue"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post answered on an issue"))
 	document := testserver.CreateProjectDocument(t, rig.Handler, "REL", "Reply notes", "# Reply notes\n").ID
 	type caller struct {
 		name string
@@ -487,7 +487,7 @@ func TestAnAnswerToADirectPostThatNamesMentionsStoresNothing(t *testing.T) {
 		}
 		t.Run("a direct post/"+route.Name(), func(t *testing.T) {
 			text, answer, key := apitest.DirectText("A direct post to S"), apitest.DirectText("S's answer"), uuid.NewString()
-			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			post := rig.Post(t, apitest.DirectSession, text)
 			for _, row := range []struct {
 				name     string
 				kind     string
@@ -553,7 +553,7 @@ func TestAnAnswerToADirectPostThatNamesMentionsStoresNothing(t *testing.T) {
 func TestTheGateOfADirectPostsAnswerIsJudgedAtItsLayer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, "A direct post to S")
+	post := rig.Post(t, apitest.DirectSession, "A direct post to S")
 	rig.WrittenIn(t, post)
 	comment := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/issues/"+rig.Issue+"/comments", map[string]any{"body": "A comment on the issue"}))
 	actor := model.Actor{Kind: "session"}

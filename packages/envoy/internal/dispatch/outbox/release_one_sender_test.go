@@ -22,7 +22,7 @@ import (
 
 func (rig *relayRig) directPost(t *testing.T, session, body string) string {
 	t.Helper()
-	return createdID(t, "the direct post "+body, dispatchAs(t, rig.handler, "POST", "/api/v1/agents/"+session+"/comments",
+	return createdID(t, "the direct post "+body, dispatchAs(t, rig.handler, "POST", "/api/v2/agents/"+session+"/comments",
 		map[string]any{"body": body, "delivery": "steer"}))
 }
 

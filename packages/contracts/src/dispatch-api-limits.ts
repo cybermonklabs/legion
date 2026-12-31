@@ -54,7 +54,7 @@ export const DISPATCH_TIMING_GET_ROUTES = {
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
   artifactComments: "/api/v1/artifacts/{id}/comments",
-  live: "/api/v1/agents/{session_id}/comments",
+  live: "/api/v2/agents/{session_id}/comments",
 } as const;
 
 export const DISPATCH_TIMING_POST_ROUTES = {

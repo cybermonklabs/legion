@@ -15,11 +15,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (rig *DirectPostRig) Take(t *testing.T, version, post string, attempt int, session string, extra map[string]any) *httptest.ResponseRecorder {
+func (rig *DirectPostRig) Take(t *testing.T, post string, attempt int, session string, extra map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"state": "accepted", "actor": apitest.SessionActorOf(session)}
 	maps.Copy(body, extra)
-	return apitest.BearerRequest(t, rig.Handler, http.MethodPut, fmt.Sprintf("/api/%s/comments/%s/deliveries/%d/state", version, post, attempt), body)
+	return apitest.BearerRequest(t, rig.Handler, http.MethodPut, fmt.Sprintf("/api/v2/comments/%s/deliveries/%d/state", post, attempt), body)
 }
 
 func (rig *DirectPostRig) Retry(t *testing.T, post, mode, login string) *httptest.ResponseRecorder {

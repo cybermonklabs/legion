@@ -104,7 +104,6 @@ var (
 var PostReaders = []postReader{
 	{http.MethodGet, "/api/v1/agents/{session_id}/messages", directPosts, readPath("/api/v1/agents/s-alpha/messages")},
 	{http.MethodGet, "/api/v2/agents/{session_id}/messages", directPosts, readPath("/api/v2/agents/s-alpha/messages")},
-	{http.MethodGet, "/api/v1/agents/{session_id}/comments", directPosts, readPath("/api/v1/agents/s-alpha/comments")},
 	{http.MethodGet, "/api/v2/agents/{session_id}/comments", directPosts, readPath("/api/v2/agents/s-alpha/comments")},
 	{http.MethodGet, "/api/v1/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v1/artifacts/%s/comments")},
 	{http.MethodGet, "/api/v2/artifacts/{id}/comments", documentPosts, readOnDocument("/api/v2/artifacts/%s/comments")},

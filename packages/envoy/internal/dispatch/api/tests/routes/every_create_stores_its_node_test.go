@@ -127,7 +127,7 @@ func seedEveryKind(t *testing.T, rig *testserver.StoreWriterRig) everyKindFixtur
 	}
 	fixture.message = apitest.DecodeBody[model.Message](t, direct).ID
 	rig.SettleIntents(t, fixture.message)
-	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/s1/comments", map[string]any{
+	posted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{
 		"body": "Which build is this?", "delivery": "btw",
 	}, "alice")
 	if posted.Code != http.StatusCreated {
@@ -287,7 +287,6 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/artifacts/{id}/comments":      {succeeds: true, body: map[string]any{"body": "A remark on the document."}},
 	"POST /api/v1/issues/{key}/messages":        {succeeds: true, body: map[string]any{"body": "A message on the issue."}},
 	"POST /api/v1/agents/{session_id}/messages": {succeeds: true, body: map[string]any{"body": "Another direct message.", "delivery": "btw"}},
-	"POST /api/v1/agents/{session_id}/comments": {succeeds: true, body: map[string]any{"body": "Another direct post.", "delivery": "btw"}},
 	"POST /api/v1/broadcasts":                   {succeeds: true, body: map[string]any{"body": "To everyone.", "delivery": "btw", "session_ids": []string{"s1"}}},
 	"POST /api/v1/comments/{id}/reply": {succeeds: true, session: true, body: map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s1"}, "attempt": 1, "body": "Yes, it ships."}},

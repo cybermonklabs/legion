@@ -21,7 +21,7 @@ import { stubbed } from "./stub/stub-test";
 const abortsUnanswered = knownMisses(
   {
     project: "stub",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/comments",
+    request: "GET //stub/api/v2/agents/e2e-run-agent/comments",
     row: "a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent",
   },
   {
@@ -38,7 +38,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/comments",
+    request: "GET //stub/api/v2/agents/e2e-run-agent/comments",
     row: "a tap on a board card's agent link opens the agent rather than dragging the card @phone @phone-only",
   },
   {
@@ -48,7 +48,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub-phone",
-    request: "GET //stub/api/v1/agents/e2e-run-agent/comments",
+    request: "GET //stub/api/v2/agents/e2e-run-agent/comments",
     row: "on a phone the ask card's asker still opens its copy handles, and the live link beside it opens the conversation @phone @phone-only",
   },
   {

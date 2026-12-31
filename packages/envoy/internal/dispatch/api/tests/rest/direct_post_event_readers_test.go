@@ -130,7 +130,7 @@ func TestTheEventLogAndTheLiveSocketGiveADirectPostsEventsAsADirectMessages(t *t
 
 			const quoted = "whose events are read"
 			text, answerText := apitest.DirectText("A direct post "+quoted), apitest.DirectText("S's answer to the direct post")
-			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			post := rig.Post(t, apitest.DirectSession, text)
 			if private {
 				apitest.RequireDirectRefusal(t, "bob's read of the post by id", bob.read(t, "/api/v2/comments/"+post), http.StatusNotFound, "COMMENT_NOT_FOUND", text)
 			}

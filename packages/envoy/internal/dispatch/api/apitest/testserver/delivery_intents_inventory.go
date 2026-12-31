@@ -153,10 +153,6 @@ func (rig *InventoryRig) Rows() []apitest.InventoryRow {
 				Prepare: rig.sessionPost("/api/" + version + "/agents/s-alpha/messages"), Status: http.StatusCreated,
 			},
 			apitest.InventoryRow{
-				Name: "a direct post to a session (" + version + ")", Routes: []string{"POST /api/" + version + "/agents/{session_id}/comments"},
-				Prepare: rig.sessionPost("/api/" + version + "/agents/s-alpha/comments"), Status: http.StatusCreated,
-			},
-			apitest.InventoryRow{
 				Name: "a message to a role on the issue route (" + version + ")", Routes: []string{"POST /api/" + version + "/issues/{key}/messages"},
 				Prepare: rig.roleMessage(version), Status: http.StatusCreated,
 			},
@@ -174,7 +170,10 @@ func (rig *InventoryRig) Rows() []apitest.InventoryRow {
 			},
 		)
 	}
-	return rows
+	return append(rows, apitest.InventoryRow{
+		Name: "a direct post to a session", Routes: []string{"POST /api/v2/agents/{session_id}/comments"},
+		Prepare: rig.sessionPost("/api/v2/agents/s-alpha/comments"), Status: http.StatusCreated,
+	})
 }
 
 func writtenPostID(t *testing.T, what string, response *httptest.ResponseRecorder, want int) string {

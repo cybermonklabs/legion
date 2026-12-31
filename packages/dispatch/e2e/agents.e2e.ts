@@ -250,7 +250,7 @@ test("Agents puts who needs you first, groups the rest by what each is doing, sh
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/comments`) &&
+        response.url().endsWith(`/api/v2/agents/${planner.session_id}/comments`) &&
         response.status() === 201
     );
     const composer = plannerCard.getByRole("textbox", { name: "Comment" });
@@ -338,7 +338,7 @@ test("a message to an agent no store knows any more is queued for it, and its ca
     const sent = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().endsWith(`/api/v1/agents/${planner.session_id}/comments`)
+        response.url().endsWith(`/api/v2/agents/${planner.session_id}/comments`)
     );
     await composer.fill(body);
     await composer.press("Control+Enter");

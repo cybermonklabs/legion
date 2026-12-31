@@ -575,7 +575,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
   const agentSession = "e2e-switch-agent";
   expect(await getSentMessages()).toEqual([]);
 
-  const postsPath = `/api/v1/agents/${encodeURIComponent(id)}/comments`;
+  const postsPath = `/api/v2/agents/${encodeURIComponent(id)}/comments`;
   const switchBody = { body: "/model anthropic/model-b", delivery: "steer" };
   const shared = await fetch(new URL(postsPath, baseUrl), {
     body: JSON.stringify({ ...switchBody, actor: { id, kind: "session" } }),
@@ -609,7 +609,7 @@ test("a person's own token sends a switch recorded as them with the agent beside
   expect(sends[0]).toMatchObject({ message: "/model anthropic/model-b", mode: "steer" });
 
   const accept = await fetch(
-    new URL(`/api/v1/comments/${stored.id}/deliveries/${stored.attempt}/state`, baseUrl),
+    new URL(`/api/v2/comments/${stored.id}/deliveries/${stored.attempt}/state`, baseUrl),
     {
       body: JSON.stringify({ actor: { id, kind: "session" }, state: "accepted" }),
       headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },

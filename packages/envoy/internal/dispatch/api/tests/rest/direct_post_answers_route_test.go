@@ -35,8 +35,8 @@ func TestTheAnswersRouteListsATakenDirectPostAndAMovedDirectMessage(t *testing.T
 	}
 
 	postText := apitest.DirectText("A new direct post S takes.")
-	post := rig.Post(t, "v1", apitest.DirectSession, postText)
-	if taken := rig.Take(t, "v1", post, 1, apitest.DirectSession, nil); taken.Code != http.StatusOK {
+	post := rig.Post(t, apitest.DirectSession, postText)
+	if taken := rig.Take(t, post, 1, apitest.DirectSession, nil); taken.Code != http.StatusOK {
 		t.Fatalf("S's take of the direct post: status=%d body=%s", taken.Code, taken.Body.String())
 	}
 

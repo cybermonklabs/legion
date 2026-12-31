@@ -11,7 +11,7 @@ import { contextOptions, input, origin } from "./live-stack";
 
 const session = input("SEND_ROW_OMP");
 const liveURL = new URL(`/agents/${encodeURIComponent(session)}/live`, origin).href;
-const commentsURL = new URL(`/api/v1/agents/${encodeURIComponent(session)}/comments`, origin).href;
+const commentsURL = new URL(`/api/v2/agents/${encodeURIComponent(session)}/comments`, origin).href;
 const replyLabel = "Reply via Dispatch";
 const replayLoads = 10;
 const timeout = 25_000;

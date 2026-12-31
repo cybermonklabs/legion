@@ -70,7 +70,7 @@ A repeat of a write whose route declares `HidesRow`, each one a change of a comm
 A refusal stored before that check ran replays as it is, because it tells nothing about the row.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
-On a session's answer to a direct post (`POST /comments/{id}/direct-replies`) and its take of one (`PUT /comments/{id}/deliveries/{attempt}/state`), a key sent under a token that proves a session belongs to that session (`SessionOwnsKey`).
+On a session's answer to a direct post (`POST /comments/{id}/direct-replies`) and its take of one (`PUT /api/v2/comments/{id}/deliveries/{attempt}/state`), a key sent under a token that proves a session belongs to that session (`SessionOwnsKey`).
 Another session of the same person that sends the same key there is answered as for its own request, and never with the first session's answer.
 
 Keep recipient-negotiation metadata outside a keyed array or `204`'s public stored answer because an older server replays the public columns verbatim.

@@ -145,24 +145,21 @@ var PostWriters = []postWriter{
 		}))
 		rig.Sent(t, reply)
 	}},
-	{http.MethodPost, "/api/v1/agents/{session_id}/comments", func(t *testing.T, rig *ReleaseOneRig) {
-		post := rig.DirectPost(t, "v1", "s-alpha", nil)
-		rig.Sent(t, post)
-		rig.keep(apitest.FrameDirectPost, post)
-	}},
 	{http.MethodPost, "/api/v2/agents/{session_id}/comments", func(t *testing.T, rig *ReleaseOneRig) {
-		root := rig.DirectPost(t, "v1", "s-alpha", nil)
-		reply := rig.DirectPost(t, "v2", "s-alpha", &root)
+		root := rig.DirectPost(t, "s-alpha", nil)
+		rig.Sent(t, root)
+		rig.keep(apitest.FrameDirectPost, root)
+		reply := rig.DirectPost(t, "s-alpha", &root)
 		rig.Sent(t, reply)
 		rig.keep(apitest.FrameDirectReply, reply)
 	}},
 	{http.MethodPost, "/api/v1/comments/{id}/direct-replies", func(t *testing.T, rig *ReleaseOneRig) {
-		post := rig.DirectPost(t, "v1", "s-alpha", nil)
+		post := rig.DirectPost(t, "s-alpha", nil)
 		rig.Sent(t, post)
 		rig.Answered(t, "s-alpha's direct reply", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies", apitest.SessionAnswer("s-alpha", "The direct post, answered")))
 	}},
 	{http.MethodPost, "/api/v2/comments/{id}/direct-replies", func(t *testing.T, rig *ReleaseOneRig) {
-		post := rig.DirectPost(t, "v1", "s-alpha", nil)
+		post := rig.DirectPost(t, "s-alpha", nil)
 		rig.Sent(t, post)
 		rig.Answered(t, "s-alpha's error report", apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies",
 			map[string]any{"actor": apitest.SessionActorOf("s-alpha"), "attempt": 1, "error": "the session could not take it"}))
@@ -205,14 +202,8 @@ var PostWriters = []postWriter{
 		rig.Answered(t, "s-alpha's take", apitest.BearerRequest(t, rig.Handler, http.MethodPut, "/api/v2/messages/"+message+"/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": apitest.SessionActorOf("s-alpha")}))
 	}},
-	{http.MethodPut, "/api/v1/comments/{id}/deliveries/{attempt}/state", func(t *testing.T, rig *ReleaseOneRig) {
-		post := rig.DirectPost(t, "v1", "s-alpha", nil)
-		rig.Sent(t, post)
-		rig.Answered(t, "s-alpha's take", apitest.BearerRequest(t, rig.Handler, http.MethodPut, "/api/v1/comments/"+post+"/deliveries/1/state",
-			map[string]any{"state": "accepted", "actor": apitest.SessionActorOf("s-alpha")}))
-	}},
 	{http.MethodPut, "/api/v2/comments/{id}/deliveries/{attempt}/state", func(t *testing.T, rig *ReleaseOneRig) {
-		post := rig.DirectPost(t, "v1", "s-alpha", nil)
+		post := rig.DirectPost(t, "s-alpha", nil)
 		rig.Sent(t, post)
 		rig.Answered(t, "s-alpha's take", apitest.BearerRequest(t, rig.Handler, http.MethodPut, "/api/v2/comments/"+post+"/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": apitest.SessionActorOf("s-alpha")}))
@@ -420,13 +411,13 @@ func (rig *ReleaseOneRig) Direct(t *testing.T, session, mode string) string {
 	}))
 }
 
-func (rig *ReleaseOneRig) DirectPost(t *testing.T, version, session string, replyTo *string) string {
+func (rig *ReleaseOneRig) DirectPost(t *testing.T, session string, replyTo *string) string {
 	t.Helper()
 	body := map[string]any{"body": apitest.InventoryBody("A direct post of the capture"), "delivery": "steer"}
 	if replyTo != nil {
 		body["reply_to"] = *replyTo
 	}
-	return rig.AnsweredID(t, "a direct post to "+session, rig.Alice(t, http.MethodPost, "/api/"+version+"/agents/"+session+"/comments", body))
+	return rig.AnsweredID(t, "a direct post to "+session, rig.Alice(t, http.MethodPost, "/api/v2/agents/"+session+"/comments", body))
 }
 
 func (rig *ReleaseOneRig) untargetedMessage(t *testing.T) string {

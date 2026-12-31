@@ -158,7 +158,7 @@ test.describe("agents page", () => {
       await expect(toggle).toContainText("No issue");
 
       expect(await sendAndCapturePath(page, field)).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/comments`
+        `/api/v2/agents/${plannerSession.session_id}/comments`
       );
     } finally {
       await context.close();
@@ -208,7 +208,7 @@ test.describe("agents page", () => {
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -337,7 +337,7 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const cancelReply = row.getByRole("button", { name: "Cancel reply" });
       const picker = issueSearchIn(row);
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("i");
@@ -388,11 +388,11 @@ test.describe("agents page", () => {
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
       const reply = row.getByRole("button", { name: "Reply" }).first();
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/comments`
+          new URL(request.url()).pathname === `/api/v2/agents/${plannerSession.session_id}/comments`
       );
 
       await page.keyboard.press("j");
@@ -411,7 +411,7 @@ test.describe("agents page", () => {
       const retried = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/comments`
+          new URL(request.url()).pathname === `/api/v2/agents/${plannerSession.session_id}/comments`
       );
       await row.getByRole("button", { name: "Retry" }).click();
       const first = keyedWrite(await sent);
@@ -439,11 +439,11 @@ test.describe("agents page", () => {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      const directPath = `/api/v1/agents/${plannerSession.session_id}/comments`;
-      const agentPosts = "**/api/v1/agents/*/comments";
-      const postPath = /\/api\/v1\/(agents\/[^/]+|issues\/[^/]+)\/comments$/;
+      const directPath = `/api/v2/agents/${plannerSession.session_id}/comments`;
+      const agentPosts = "**/api/v2/agents/*/comments";
+      const postPath = /\/api\/(v2\/agents\/[^/]+|v1\/issues\/[^/]+)\/comments$/;
       const refuse = await refusePosts(page, agentPosts, DIRECT_POST_REFUSED);
-      const writes = watchWritesUnder(page, ["/api/v1/agents", "/api/v1/issues"]);
+      const writes = watchWritesUnder(page, ["/api/v1/agents", "/api/v2/agents", "/api/v1/issues"]);
       await openAgents(page);
       const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
@@ -514,11 +514,11 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const picker = issueSearchIn(row);
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          /\/api\/v1\/(agents\/[^/]+|issues\/[^/]+)\/comments$/.test(
+          /\/api\/(v2\/agents\/[^/]+|v1\/issues\/[^/]+)\/comments$/.test(
             new URL(request.url()).pathname
           )
       );
@@ -538,7 +538,7 @@ test.describe("agents page", () => {
       }, option);
 
       expect(new URL((await sent).url()).pathname).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/comments`
+        `/api/v2/agents/${plannerSession.session_id}/comments`
       );
       refuse();
       await expect(row.getByText(postRefused)).toBeVisible();
@@ -602,11 +602,11 @@ test.describe("agents page", () => {
       await openAgents(page);
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
       const sent = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          new URL(request.url()).pathname === `/api/v1/agents/${plannerSession.session_id}/comments`
+          new URL(request.url()).pathname === `/api/v2/agents/${plannerSession.session_id}/comments`
       );
 
       await page.keyboard.press("j");
@@ -623,7 +623,7 @@ test.describe("agents page", () => {
       });
 
       expect(new URL((await sent).url()).pathname).toBe(
-        `/api/v1/agents/${plannerSession.session_id}/comments`
+        `/api/v2/agents/${plannerSession.session_id}/comments`
       );
       refuse();
       await expect(row.getByText(postRefused)).toBeVisible();
@@ -652,7 +652,7 @@ test.describe("agents page", () => {
           posts += 1;
         }
       });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -690,7 +690,7 @@ test.describe("agents page", () => {
       const row = shownAgentRows(page).nth(0);
       const field = row.getByRole("textbox", { name: "Comment" });
       const discard = row.getByRole("button", { name: "Discard" });
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -787,7 +787,7 @@ test.describe("agents page", () => {
       const picker = issueSearchIn(row);
       const field = row.getByRole("textbox", { name: "Comment" });
       const comments = `/api/v1/issues/${issueKey}/comments`;
-      const direct = `/api/v1/agents/${plannerSession.session_id}/comments`;
+      const direct = `/api/v2/agents/${plannerSession.session_id}/comments`;
       const sends: (KeyedWrite<unknown> & { path: string })[] = [];
       page.on("request", (request) => {
         const path = new URL(request.url()).pathname;
@@ -902,7 +902,7 @@ test.describe("agents page", () => {
       const field = row.getByRole("textbox", { name: "Comment" });
       const toggle = row.getByRole("button", { name: "Choose issue" });
       const reply = row.getByRole("button", { name: "Reply" }).first();
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");

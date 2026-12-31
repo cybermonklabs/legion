@@ -1029,7 +1029,7 @@ test.each(["still out", "already refused"] as const)(
       await user.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
       const [request, bounds] = send.mock.calls[0] ?? [];
-      expect(request?.path).toBe("/api/v1/agents/planner-session/comments");
+      expect(request?.path).toBe("/api/v2/agents/planner-session/comments");
 
       if (state === "already refused") {
         await act(async () => {
@@ -1438,7 +1438,7 @@ test.each(["a direct message", "an issue comment"] as const)(
       );
       expect(send).toHaveBeenCalledTimes(2);
       expect(send.mock.calls[1]?.[0].path).toBe(
-        onIssue ? "/api/v1/issues/CORE-1/comments" : "/api/v1/agents/planner-session/comments"
+        onIssue ? "/api/v1/issues/CORE-1/comments" : "/api/v2/agents/planner-session/comments"
       );
       expect(send.mock.calls[1]?.[0].body).toMatchObject({
         body: expect.stringContaining(edited),
@@ -1527,7 +1527,7 @@ test.each([
     const first = send.mock.calls[0];
     if (first === undefined) throw new Error("the original request did not go out");
     const [request, bounds] = first;
-    expect(request.path).toBe("/api/v1/agents/planner-session/comments");
+    expect(request.path).toBe("/api/v2/agents/planner-session/comments");
     expect(request.body).toEqual({ body, delivery: "aside" });
     await failToTheDeadline();
     await user.click(screen.getByRole("button", { name: "Stop trying" }));
@@ -1942,7 +1942,7 @@ test("an unchanged Compose resend after a 503 then 400 uses a new key and clears
     expect(wire).toEqual({
       body: { body, delivery: "aside" },
       method: "POST",
-      path: "/api/v1/agents/planner-session/comments",
+      path: "/api/v2/agents/planner-session/comments",
     });
 
     await jump(1_000);

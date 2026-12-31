@@ -236,7 +236,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/agents/known":                 {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
 	"GET /api/v1/agents/states":                {Target: "/api/v1/agents/states?id=$session", Statement: apitest.StatementOf(`\bleft\s+join\s+route_roster\s+r\s+on\s+true\b`)},
 	"GET /api/v1/agents/{session_id}/answers":  {Target: "/api/v1/agents/$session/answers?since=$answersSince", Statement: apitest.StatementOf(`\bwith\s+reached_by_destination\s+as\b`)},
-	"GET /api/v1/agents/{session_id}/comments": {Target: "/api/v1/agents/$session/comments", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+c\.id\s+as\s+root_id\b`)},
 	"GET /api/v1/agents/{session_id}/messages": {Target: "/api/v1/agents/$session/messages", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+c\.id\s+as\s+root_id\b`)},
 	"GET /api/v1/agents/{session_id}/stream/history": {
 		Target:     "/api/v1/agents/$historySession/stream/history?before=probe",

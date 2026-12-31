@@ -799,7 +799,7 @@ func readyAnchorArtifactSpellingFill(t *testing.T) apitest.LockedItemWrite {
 func readyDirectPost(t *testing.T) (*testserver.DirectPostRig, string) {
 	t.Helper()
 	rig := testserver.NewDirectPostRig(t)
-	return rig, rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("The direct post the held row delays."))
+	return rig, rig.Post(t, apitest.DirectSession, apitest.DirectText("The direct post the held row delays."))
 }
 
 func directPostRouteWrite(
@@ -831,7 +831,7 @@ func readyDirectPostReply(t *testing.T) apitest.LockedItemWrite {
 	reply := apitest.DirectText("Alice's next post the held row delays.")
 	return directPostRouteWrite(t, rig, post, "the reply it adds to the post's conversation",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 				map[string]any{"body": reply, "delivery": "steer", "reply_to": post}, "alice")
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {
@@ -863,7 +863,7 @@ func readyDirectPostTake(t *testing.T) apitest.LockedItemWrite {
 	rig, post := readyDirectPost(t)
 	return directPostRouteWrite(t, rig, post, "the take it records on the post's attempt",
 		func(handler http.Handler) *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v1/comments/"+post+"/deliveries/1/state",
+			return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/comments/"+post+"/deliveries/1/state",
 				map[string]any{"state": "accepted", "actor": apitest.SessionActorOf(apitest.DirectSession)})
 		},
 		func(t *testing.T, answer *httptest.ResponseRecorder) {

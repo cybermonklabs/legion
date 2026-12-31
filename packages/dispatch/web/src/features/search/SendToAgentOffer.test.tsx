@@ -474,7 +474,7 @@ test("a send the person stopped says it may have been sent, not that it could no
   const bar = openBar(sessionClaim, "live");
   try {
     bar.createDirectPost.mockRejectedValue(
-      new NetworkError("/api/v1/agents/session-one/comments", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/agents/session-one/comments", new TypeError("Failed to fetch"))
     );
     await typeWords(user);
     const row = await waitFor(() => screen.getByText(offerLabel));

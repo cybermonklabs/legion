@@ -44,7 +44,7 @@ async function lateLiveViewSend(page: Page): Promise<LateLiveViewSend> {
   let refused = 0;
   let held = 0;
   const { promise: released, resolve: release } = Promise.withResolvers<void>();
-  await page.route(`**/api/v1/agents/${plannerSession.session_id}/comments`, async (route) => {
+  await page.route(`**/api/v2/agents/${plannerSession.session_id}/comments`, async (route) => {
     const request = route.request();
     if (request.method() !== "POST") return route.fallback();
     if (request.postDataJSON()?.body !== LIVE_VIEW_SEND) {
@@ -818,7 +818,7 @@ test.describe("agents page", () => {
       const sentMessage = page.waitForRequest(
         (request) =>
           request.method() === "POST" &&
-          /^\/api\/v1\/agents\/[^/]+\/comments$/.test(new URL(request.url()).pathname)
+          /^\/api\/v2\/agents\/[^/]+\/comments$/.test(new URL(request.url()).pathname)
       );
       await field.click();
       await page.keyboard.press("Control+Enter");
@@ -890,7 +890,7 @@ test.describe("agents page", () => {
       const planner = rows.nth(0);
       const reviewer = rows.nth(1);
 
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");
@@ -930,7 +930,7 @@ test.describe("agents page", () => {
       const reviewer = agentRow(page, reviewerSession.session_id);
       const observer = agentRow(page, observerSession.session_id);
 
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -987,7 +987,7 @@ test.describe("agents page", () => {
       const planner = agentRow(page, plannerSession.session_id);
       const reviewer = agentRow(page, reviewerSession.session_id);
 
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -1045,7 +1045,7 @@ test.describe("agents page", () => {
       await openAgents(page);
       const planner = agentRow(page, plannerSession.session_id);
 
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();
@@ -1082,7 +1082,7 @@ test.describe("agents page", () => {
       await openAgents(page);
       const planner = agentRow(page, plannerSession.session_id);
 
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
 
       await page.keyboard.press("j");
       await expect(planner).toBeFocused();

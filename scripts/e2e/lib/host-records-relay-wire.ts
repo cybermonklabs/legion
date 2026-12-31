@@ -206,7 +206,7 @@ export class Relay {
     await this.offers(session, mode);
     const sent = await this.post(
       this.rig.dispatch,
-      `/api/v1/agents/${session}/comments`,
+      `/api/v2/agents/${session}/comments`,
       { body, delivery: mode },
       true
     );

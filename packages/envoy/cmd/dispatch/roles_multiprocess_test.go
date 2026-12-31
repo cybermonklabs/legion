@@ -1065,7 +1065,7 @@ func TestADirectPostWaitsForTheWorkerThatHoldsTheOutbox(t *testing.T) {
 	var post struct {
 		ID string `json:"id"`
 	}
-	answer := serving.call(t, http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/comments",
+	answer := serving.call(t, http.MethodPost, "/api/v2/agents/"+resumeSession.SessionID+"/comments",
 		`{"body":"Written while no worker runs.","delivery":"steer"}`, http.StatusCreated)
 	if err := json.Unmarshal(answer, &post); err != nil || post.ID == "" {
 		t.Fatalf("read the direct post's id: %v: %s", err, answer)

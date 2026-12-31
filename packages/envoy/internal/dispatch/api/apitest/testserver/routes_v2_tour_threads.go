@@ -34,7 +34,7 @@ func threadsTourSteps() []TourStep {
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
 	directPost := func(t *testing.T, tour *RouteTour) string {
 		return writtenPostID(t, "the tour's direct post", apitest.DispatchRequest(t, tour.Handler, http.MethodPost,
-			"/api/v1/agents/"+apitest.TourRecipient+"/comments", map[string]any{"body": "A direct post the tour answers.", "delivery": "btw"}, "alice"),
+			"/api/v2/agents/"+apitest.TourRecipient+"/comments", map[string]any{"body": "A direct post the tour answers.", "delivery": "btw"}, "alice"),
 			http.StatusCreated)
 	}
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
@@ -257,7 +257,7 @@ func threadsTourSteps() []TourStep {
 			Method: http.MethodPut, Pattern: "/comments/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				post := writtenPostID(t, "the tour's direct post to take", apitest.DispatchRequest(t, tour.Handler, http.MethodPost,
-					"/api/v1/agents/"+apitest.TourRecipient+"/comments", map[string]any{"body": "A direct post the tour takes.", "delivery": "steer"}, "alice"),
+					"/api/v2/agents/"+apitest.TourRecipient+"/comments", map[string]any{"body": "A direct post the tour takes.", "delivery": "steer"}, "alice"),
 					http.StatusCreated)
 				return TourRequest{
 					Path: map[string]string{"id": post, "attempt": "1"},

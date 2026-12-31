@@ -140,14 +140,14 @@ export function instance(raw: Schema, extent: Extent, depth = 0, held = document
   }
 }
 
-function operationOf(route: string, version = V1) {
+function operationOf(route: string, version = versionOf(route)) {
   const [method, path] = route.split(" ") as [string, string];
   const operation = version.document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-function answerSchema(route: string, status: number, version = V1): Schema {
+function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
   const answer = operationOf(route, version).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
@@ -156,20 +156,25 @@ function answerSchema(route: string, status: number, version = V1): Schema {
   return schema;
 }
 
-export function answersOf(
-  route: string,
-  version = V1
-): { status: number; branch: number; schema: Schema }[] {
-  const out: { status: number; branch: number; schema: Schema }[] = [];
+export interface DeclaredAnswer {
+  readonly status: number;
+  readonly branch: number;
+  readonly schema: Schema;
+  readonly held: OpenApiDocument;
+}
+
+export function answersOf(route: string, version = versionOf(route)): DeclaredAnswer[] {
+  const held = version.document;
+  const out: DeclaredAnswer[] = [];
   const declared = Object.keys(operationOf(route, version).operation.responses).filter((status) =>
     status.startsWith("2")
   );
   for (const status of declared.map(Number)) {
     const schema = answerSchema(route, status, version);
-    const top = resolved(schema, version.document);
+    const top = resolved(schema, held);
     const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
     for (const [branch, part] of (branches ?? [schema]).entries()) {
-      out.push({ status, branch, schema: part });
+      out.push({ status, branch, schema: part, held });
     }
   }
   return out;

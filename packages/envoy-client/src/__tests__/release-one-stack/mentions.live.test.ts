@@ -117,7 +117,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
 
       expect(run.code).toBe(1);
       expect(run.stdout).toContain("OAUTH_SCOPE_REQUIRED");
-      expect(wrote(mark, `/api/v1/agents/${b.sid}/comments`)).toEqual([]);
+      expect(wrote(mark, `/api/v2/agents/${b.sid}/comments`)).toEqual([]);
       expect(await directPosts(b.sid)).toEqual(before);
       expectNoMessageRoute(mark, "the direct post without the person scope");
     }

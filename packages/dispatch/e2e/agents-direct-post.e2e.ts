@@ -53,7 +53,7 @@ async function send(
   const stored = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&
-      new URL(response.url()).pathname === `/api/v1/agents/${session}/comments` &&
+      new URL(response.url()).pathname === `/api/v2/agents/${session}/comments` &&
       response.ok()
   );
   await field.press("Control+Enter");

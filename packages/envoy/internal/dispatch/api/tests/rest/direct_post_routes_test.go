@@ -72,7 +72,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	person := directCallers[len(directCallers)-1]
 	t.Run("a person's token", func(t *testing.T) {
 		text := apitest.DirectText("A post a person's token reads")
-		post := rig.Post(t, "v1", apitest.DirectSession, text)
+		post := rig.Post(t, apitest.DirectSession, text)
 		token := apitest.MintPersonalToken(t, rig.Handler, "alice", "direct-post-reader", nil).Token
 		read := func(route core.ApiRouteForTest, id string) *httptest.ResponseRecorder {
 			return apitest.BearerTokenRequest(t, rig.Handler, route.Method, directPath(route.Pattern, id, rig.Issue), token, nil)
@@ -103,7 +103,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 		row := apitest.DirectPostRoutes[name]
 		t.Run(string(row.Rule)+" "+strings.ReplaceAll(name, "/", "."), func(t *testing.T) {
 			text := apitest.DirectText("A post of " + name)
-			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			post := rig.Post(t, apitest.DirectSession, text)
 			method, pattern, _ := strings.Cut(name, " ")
 			for index, caller := range directCallers {
 				before := testserver.DirectPostState(t, rig, post)
@@ -130,7 +130,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	}
 	t.Run("each option of a read", func(t *testing.T) {
 		text := apitest.DirectText("A post read with each option")
-		post := rig.Post(t, "v1", apitest.DirectSession, text)
+		post := rig.Post(t, apitest.DirectSession, text)
 		cut := apitest.DatabaseCut(t, rig.Database)
 		apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 		for _, route := range sessionReads {
@@ -163,7 +163,7 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 	})
 	t.Run("an id prefix", func(t *testing.T) {
 		text := apitest.DirectText("A post read by a prefix")
-		post := rig.Post(t, "v1", apitest.DirectSession, text)
+		post := rig.Post(t, apitest.DirectSession, text)
 		for index, caller := range directCallers {
 			response := rig.CallAs(t, caller, http.MethodGet, "/api/v2/comments/"+post[:13], apitest.DirectPostRoute{Rule: apitest.RuleSessionRead}, text)
 			if want := directPostAnswers[apitest.RuleSessionRead][index]; !want.Holds(response) {

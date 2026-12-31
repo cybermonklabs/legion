@@ -263,10 +263,10 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 // left as long ago with no intent: its day counts from its adoption.
 func TestAPostForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 	t.Parallel()
-	direct := func(route, body string, connectedOnly bool) func(*testing.T, *relayRig, string) string {
+	direct := func(version, route, body string, connectedOnly bool) func(*testing.T, *relayRig, string) string {
 		return func(t *testing.T, rig *relayRig, session string) string {
 			t.Helper()
-			return createdID(t, "the post "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/agents/"+session+"/"+route,
+			return createdID(t, "the post "+body, dispatchAs(t, rig.handler, http.MethodPost, "/api/"+version+"/agents/"+session+"/"+route,
 				map[string]any{"body": body, "delivery": "steer", "connected_only": connectedOnly}))
 		}
 	}
@@ -276,15 +276,15 @@ func TestAPostForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 		write      func(*testing.T, *relayRig, string) string
 		forRunning bool
 	}{
-		{"a direct post with connected_only", direct("comments", marked, true), true},
-		{"a direct post that types /model", direct("comments", typedModel, false), true},
-		{"a direct post that types /effort", direct("comments", typedEffort, false), true},
-		{"a post through the message route with connected_only", direct("messages", marked, true), true},
-		{"a post through the message route that types /model", direct("messages", typedModel, false), true},
+		{"a direct post with connected_only", direct("v2", "comments", marked, true), true},
+		{"a direct post that types /model", direct("v2", "comments", typedModel, false), true},
+		{"a direct post that types /effort", direct("v2", "comments", typedEffort, false), true},
+		{"a post through the message route with connected_only", direct("v1", "messages", marked, true), true},
+		{"a post through the message route that types /model", direct("v1", "messages", typedModel, false), true},
 		{"an old message that types /model", func(t *testing.T, rig *relayRig, session string) string {
 			return rig.baseDirectMessage(t, session, typedModel)
 		}, true},
-		{"an ordinary direct post", direct("comments", "An ordinary post.", false), false},
+		{"an ordinary direct post", direct("v2", "comments", "An ordinary post.", false), false},
 		{"an issue comment's mention that reads /model", func(t *testing.T, rig *relayRig, session string) string {
 			return rig.mention(t, typedModel, nil, "session:"+session)
 		}, false},

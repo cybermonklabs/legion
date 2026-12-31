@@ -113,7 +113,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
 
       const { id } = await asPersonThroughProxy<Post>(
         "POST",
-        `/api/v1/agents/${encodeURIComponent(b.sid)}/comments`,
+        `/api/v2/agents/${encodeURIComponent(b.sid)}/comments`,
         { body, delivery: "steer" }
       );
 
@@ -135,7 +135,7 @@ describe.skipIf(!stackEnabled)("release 1 mentions on a local stack", () => {
         `/api/v1/issues/${issue}/comments`
       );
       expect((shown.items ?? []).map((comment) => comment.id)).not.toContain(id);
-      expect(wrote(mark, `/api/v1/agents/${b.sid}/comments`)).toHaveLength(1);
+      expect(wrote(mark, `/api/v2/agents/${b.sid}/comments`)).toHaveLength(1);
       expect(wrote(mark, `/api/v1/comments/${id}/direct-replies`)).toHaveLength(1);
 
       const read = await live.runAs(b.sid, "read", ["--comment", id]);

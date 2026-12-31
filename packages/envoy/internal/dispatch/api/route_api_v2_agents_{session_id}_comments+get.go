@@ -8,7 +8,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
 		Description: "A session's conversations, which need the person scope, the one that moved last first: every root " +
@@ -20,8 +20,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(default 50) and offset. An issue's or a document's comment is listed under its own project's read rule.",
 		Handler:  (&server{Server: s}).listAgentComments,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:    agentCommentsQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[agentCommentRow]{}},
-		Refusals: core.ListRefusals(sessionIDMalformedRefusal),
+		Query:       agentCommentsQuery{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[agentCommentRow]{}},
+		Refusals:    core.ListRefusals(sessionIDMalformedRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

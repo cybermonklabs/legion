@@ -175,7 +175,6 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	"PATCH /api/v1/comments/{id}":                            {body: map[string]any{"body": "A remark."}},
 	"POST /api/v1/comments/{id}/deliveries":                  {body: map[string]any{"actor": apitest.SessionActor(), "delivery": "btw"}},
 	"POST /api/v1/comments/{id}/reply":                       {body: map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
-	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state":   {body: map[string]any{"state": "accepted", "actor": apitest.SessionActor()}, bearer: true},
 	"POST /api/v1/comments/{id}/direct-replies":              {body: map[string]any{"actor": apitest.SessionActor(), "attempt": 1, "body": "A reply."}, bearer: true},
 	"PATCH /api/v1/messages/{id}":                            {body: map[string]any{"body": "A corrected message."}},
 	"POST /api/v1/messages/{id}/deliveries":                  {body: map[string]any{"actor": apitest.SessionActor(), "delivery": "btw"}},

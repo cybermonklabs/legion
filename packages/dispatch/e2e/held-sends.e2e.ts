@@ -67,7 +67,7 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     await openAgents(page);
     const row = agentRow(page, plannerSession.session_id);
     const field = row.getByRole("textbox", { name: "Comment" });
-    const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+    const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
     await page.keyboard.press("j");
     await page.keyboard.press("Enter");
     await expect(field).toBeFocused();
@@ -80,7 +80,7 @@ test("an Agents row send refused while the reader is on the Inbox is there on th
     const refused = page.waitForResponse(
       (response) =>
         response.request().method() === "POST" &&
-        response.url().includes("/api/v1/agents/") &&
+        response.url().includes("/api/v2/agents/") &&
         response.status() === DIRECT_POST_REFUSED.status
     );
     refuse();

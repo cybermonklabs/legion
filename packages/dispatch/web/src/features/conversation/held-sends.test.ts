@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { AgentCommentRow } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
+import type { AgentCommentRow } from "@legion/contracts/dispatch-api-v2";
 import {
   type MutationKey,
   onlineManager,
@@ -559,7 +559,7 @@ test("leaving asks for confirmation only while a send is unconfirmed", async () 
 test("a send pressed offline is tried, goes late, holds its name, and lands", async () => {
   const online = onlineManager.isOnline();
   const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
-    new NetworkError("/api/v1/agents/planner-session/comments", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/agents/planner-session/comments", new TypeError("Failed to fetch"))
   );
   const client = signedIn();
   const { held } = heldOf(keptTab(), client);
@@ -703,7 +703,7 @@ function postsAnswered(answer: () => Promise<CommentWithTrees>) {
   const keys: string[] = [];
   const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/comments` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/comments` });
       keys.push(bounds.key);
       return answer();
     }
@@ -844,7 +844,7 @@ test("nothing went out: a message a reload interrupted while it waited its turn 
 test("a send held for a sign-out in another tab says so, and goes on once released", async () => {
   await onFakeClock(async () => {
     const createDirectPost = spyOn(api, "createDirectPost").mockRejectedValue(
-      new NetworkError("/api/v1/agents/planner-session/comments", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/agents/planner-session/comments", new TypeError("Failed to fetch"))
     );
     const { held, writes } = heldOf();
     const sends = { discard: () => {}, retry: () => {}, stop: () => {} };
@@ -884,7 +884,7 @@ test("a send whose key has run out says so on its turn, with Retry and Discard",
         bounds.sent?.({
           body: input,
           method: "POST",
-          path: `/api/v1/agents/${sessionID}/comments`,
+          path: `/api/v2/agents/${sessionID}/comments`,
         });
         return Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
       }
@@ -931,7 +931,7 @@ test("a send re-pressed under its key sends nothing under it after a reload", as
         bounds.sent?.({
           body: input,
           method: "POST",
-          path: `/api/v1/agents/${sessionID}/comments`,
+          path: `/api/v2/agents/${sessionID}/comments`,
         });
         keys.push(bounds.key);
         return input.body === "Ahead"
@@ -1067,7 +1067,7 @@ test("a base tab's kept message whose key carried a request resumes on its messa
       {
         body: { body: "Status please", delivery: "steer" },
         key: "send-1",
-        path: "/api/v1/agents/planner-session/comments",
+        path: "/api/v2/agents/planner-session/comments",
       },
     ]);
   } finally {
@@ -1122,7 +1122,7 @@ test("a base tab's message that first went out as a direct post goes on the dire
   const direct = {
     body: BASE_MESSAGE_BODY,
     key: "send-1",
-    path: "/api/v1/agents/planner-session/comments",
+    path: "/api/v2/agents/planner-session/comments",
   };
   try {
     keptByBaseTab(tab, agentSend, agentKey, {
@@ -1218,7 +1218,7 @@ test("this build's direct post kept past the resume window retries on the direct
     await settle();
     retryHeld(held, agentKey);
     await settle();
-    const direct = "/api/v1/agents/planner-session/comments";
+    const direct = "/api/v2/agents/planner-session/comments";
     expect(sent.map(({ key, path }) => ({ key, path }))).toEqual([
       { key: "send-1", path: direct },
       { key: "send-1", path: direct },

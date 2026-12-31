@@ -1,6 +1,5 @@
 import { isFinalRefusal, TradeRetryingError } from "@legion/cipher-client/token-errors";
 import type {
-  AcceptedCommentDelivery,
   AcceptedMessageDelivery,
   AcceptSuggestionResponse,
   Actor,
@@ -54,7 +53,6 @@ import type {
   DeployInput,
   DeployResponse,
   DeploysResponse,
-  DirectPostInput,
   DirectReplyInput,
   DispatchApiMethod,
   DispatchEvent,
@@ -168,7 +166,9 @@ import {
   TRANSACTION_TIMEOUT,
 } from "@legion/contracts";
 import {
+  type AcceptedCommentDelivery,
   type ArtifactV2,
+  type DirectPostInput,
   type IssueTreeRead,
   type MeInbox,
   type MergeBotShadowV2,
@@ -2425,7 +2425,7 @@ export class DispatchClient {
   ): Promise<WithWriteRecipients<CommentWithTrees>> {
     return this.#write(
       "POST",
-      ["api", "v1", "agents", sessionId, "comments"],
+      ["api", "v2", "agents", sessionId, "comments"],
       WRITE_ROWS.agentComment,
       input
     );
@@ -2559,11 +2559,10 @@ export class DispatchClient {
    *  Dispatch answers the session that already took the attempt with what it stored. Optional
    *  timing is only for logs. `firstHandling`, the proof of the listener's first-handling record,
    *  goes as `first_handling` with its key as the request's Idempotency-Key, so Dispatch takes an
-   *  attempt older than a minute that the listener saw this session receive in time. The take goes
-   *  to /api/v2 because Dispatch keys a PUT only there: at /api/v1 the key is dropped and such a
-   *  late take is refused. `beforeSend` runs before each send while none can have reached
-   *  Dispatch, and nothing more is sent once it throws. A take that may be stored is sent to its
-   *  end without it, since its answer is what lets a session that closed tell the person. */
+   *  attempt older than a minute that the listener saw this session receive in time. `beforeSend`
+   *  runs before each send while none can have reached Dispatch, and nothing more is sent once it
+   *  throws. A take that may be stored is sent to its end without it, since its answer is what
+   *  lets a session that closed tell the person. */
   async acceptCommentDelivery(
     id: string,
     attempt: number,

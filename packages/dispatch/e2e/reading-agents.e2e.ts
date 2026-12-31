@@ -283,7 +283,7 @@ test("agent-held-send: the live view's held message draws every form but a quest
   await replayTurn([{ text: "Ready for the next step.", type: "text" }]);
   const refuse = await refusePosts(
     page,
-    `**/api/v1/agents/${READING_SESSION_ID}/comments`,
+    `**/api/v2/agents/${READING_SESSION_ID}/comments`,
     DIRECT_POST_REFUSED
   );
   await page.goto(`/agents/${READING_SESSION_ID}/live`);

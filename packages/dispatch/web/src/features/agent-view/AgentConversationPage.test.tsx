@@ -11,7 +11,6 @@ import {
 } from "bun:test";
 import { readFileSync } from "node:fs";
 import type {
-  AgentCommentRow,
   AgentConversationRead,
   AgentInterruptResponse,
   AgentStreamCommand,
@@ -87,6 +86,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../../api/query-refresh";
 import type {
   Agent,
+  AgentCommentRow,
   CommentWithTrees,
   Message,
   UserAgentState,
@@ -152,7 +152,7 @@ function agentMessageSources(send: Mock<typeof api.send>) {
   return send.mock.calls
     .filter(
       ([{ method, path }]) =>
-        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/comments$/u.test(path)
+        method === "POST" && /^\/api\/v2\/agents\/[^/]+\/comments$/u.test(path)
     )
     .map(([request]) => request.messageSource);
 }
@@ -3194,7 +3194,7 @@ test("the delivery picker opens a list of modes that a press or the keys choose 
 });
 
 const dropped = () =>
-  new NetworkError(`/api/v1/agents/${SESSION}/comments`, new TypeError("Failed to fetch"));
+  new NetworkError(`/api/v2/agents/${SESSION}/comments`, new TypeError("Failed to fetch"));
 
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await user.click(composerInput());

@@ -229,7 +229,7 @@ test.describe("agents page pins", () => {
       await field.click();
       await page.keyboard.press("Control+Enter");
       const request = await posted;
-      expect(new URL(request.url()).pathname).toBe("/api/v1/agents/silent-session/comments");
+      expect(new URL(request.url()).pathname).toBe("/api/v2/agents/silent-session/comments");
       expect(request.postDataJSON()).toMatchObject({
         body: "Yes, go ahead",
         reply_to: asked.id,
@@ -295,7 +295,7 @@ test.describe("agents page pins", () => {
       const page = await context.newPage();
       await openAgents(page);
       const rows = shownAgentRows(page);
-      const send = await holdPosts(page, "**/api/v1/agents/*/comments");
+      const send = await holdPosts(page, "**/api/v2/agents/*/comments");
       const silentRow = await roveToSilent(page);
       const field = silentRow.getByRole("textbox", { name: "Comment" });
 
@@ -395,7 +395,7 @@ test.describe("agents page pins", () => {
       const sent = page.waitForResponse(
         (response) =>
           response.request().method() === "POST" &&
-          new URL(response.url()).pathname === `/api/v1/agents/${stale.session_id}/comments`
+          new URL(response.url()).pathname === `/api/v2/agents/${stale.session_id}/comments`
       );
       await field.fill("Third question");
       await field.press("Control+Enter");
@@ -470,7 +470,7 @@ test.describe("agents page pins", () => {
       const refetched = page.waitForResponse(
         (response) =>
           response.request().method() === "GET" &&
-          new URL(response.url()).pathname === `/api/v1/agents/${stale.session_id}/comments`
+          new URL(response.url()).pathname === `/api/v2/agents/${stale.session_id}/comments`
       );
       await replyToDirectPost(second.id, { attempt: 1, body: "Second answer" }, actor);
       await refetched;
@@ -560,7 +560,7 @@ test.describe("agents page pins", () => {
       const row = agentRow(page, plannerSession.session_id);
       const field = row.getByRole("textbox", { name: "Comment" });
       const notice = row.getByText(`Couldn't send — ${DIRECT_POST_REFUSED.error}`);
-      const refuse = await refusePosts(page, "**/api/v1/agents/*/comments", DIRECT_POST_REFUSED);
+      const refuse = await refusePosts(page, "**/api/v2/agents/*/comments", DIRECT_POST_REFUSED);
 
       await page.keyboard.press("j");
       await page.keyboard.press("Enter");

@@ -342,7 +342,6 @@ const SCOPED_BODY = [
   {
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
-      ["PUT", "/api/v1/comments/{id}/deliveries/{attempt}/state"],
       ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions(
@@ -657,7 +656,6 @@ const SCOPED_BODY = [
     match: routes([
       ["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"],
       ["PUT", "/api/v2/messages/{id}/deliveries/{attempt}/state"],
-      ["PUT", "/api/v1/comments/{id}/deliveries/{attempt}/state"],
       ["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"],
     ]),
     fields: exclusions([

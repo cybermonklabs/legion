@@ -218,7 +218,7 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 		t.Fatalf("the carried post names %v before its references are drained, want nothing", targets)
 	}
 
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post naming")+names+cites)
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post naming")+names+cites)
 	replied := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 		map[string]any{"body": apitest.DirectText("A reply in the carried conversation naming") + " dispatch://" + key + ".", "delivery": "steer", "reply_to": historical}, "alice")
 	if replied.Code != http.StatusCreated {

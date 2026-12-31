@@ -227,7 +227,7 @@ sender_party() {
     "select case when author->>'kind' = 'user' then 'person:' || lower(btrim(author->>'id')) else '(not a person)' end from comments where id = '$1'"
 }
 
-send_as_person POST "/api/v1/agents/$(q "$agent")/comments" "$(jq -cn --arg b "Direct $stamp." '{body: $b, delivery: "btw"}')"
+send_as_person POST "/api/v2/agents/$(q "$agent")/comments" "$(jq -cn --arg b "Direct $stamp." '{body: $b, delivery: "btw"}')"
 want_status 201 "$section" "$person sends $agent a direct post"
 direct="$(jq -r .id "$work/body")"
 sender_party "$direct"

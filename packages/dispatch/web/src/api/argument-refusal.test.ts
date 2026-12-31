@@ -40,7 +40,7 @@ const refusals: readonly Refusal[] = [
   },
   {
     call: (api) => api.createDirectPost("", { body: "Ready?", delivery: "btw" }, bounds),
-    message: "/api/v1/agents/{session_id}/comments has no value for {session_id}",
+    message: "/api/v2/agents/{session_id}/comments has no value for {session_id}",
     method: "createDirectPost",
   },
   {

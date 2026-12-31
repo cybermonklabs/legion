@@ -187,37 +187,27 @@ func TestDirectSendTelemetryOmitsKeyedReplayIDs(t *testing.T) {
 	})
 	const body = "The private body of the keyed Send"
 	input := map[string]any{"body": body, "delivery": "steer"}
-	for _, version := range []string{"v1", "v2"} {
-		t.Run(version, func(t *testing.T) {
-			path := "/api/" + version + "/agents/s1/comments"
-			key := "telemetry-" + version
-			first := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
-			again := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
-			if first.Code != http.StatusCreated || apitest.Replayed(first) ||
-				again.Code != http.StatusCreated || !apitest.Replayed(again) {
-				t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
-					first.Code, apitest.Replayed(first), again.Code, apitest.Replayed(again))
-			}
-			original := apitest.DecodeBody[model.Comment](t, first)
-			replay := apitest.DecodeBody[model.Comment](t, again)
-			if original.ID == "" || replay.ID != original.ID ||
-				len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
-				core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
-				core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
-				t.Fatal("the repeat must return the original message and listener envelope")
-			}
-			timingID := first.Header().Get(contracts.DispatchTimingIDHeader)
-			if version == "v1" {
-				if timingID == "" {
-					t.Error("the fresh timed v1 Send must return a request ID")
-				}
-			} else if timingID != "" {
-				t.Error("the v2 Send must not return a browser timing ID")
-			}
-			if again.Header().Get(contracts.DispatchTimingIDHeader) != "" {
-				t.Error("the replay must not return a browser timing ID")
-			}
-		})
+	const path, key = "/api/v2/agents/s1/comments", "telemetry"
+	first := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
+	again := apitest.KeyedRequest(t, web, http.MethodPost, path, input, "alice", key)
+	if first.Code != http.StatusCreated || apitest.Replayed(first) ||
+		again.Code != http.StatusCreated || !apitest.Replayed(again) {
+		t.Fatalf("first=%d replayed=%t, repeat=%d replayed=%t, want 201 and 201 replayed",
+			first.Code, apitest.Replayed(first), again.Code, apitest.Replayed(again))
+	}
+	original := apitest.DecodeBody[model.Comment](t, first)
+	replay := apitest.DecodeBody[model.Comment](t, again)
+	if original.ID == "" || replay.ID != original.ID ||
+		len(original.Deliveries) != 1 || len(replay.Deliveries) != 1 ||
+		core.DerefForTest(original.Deliveries[0].EnvelopeID) != "envelope-1" ||
+		core.DerefForTest(replay.Deliveries[0].EnvelopeID) != "envelope-1" {
+		t.Fatal("the repeat must return the original message and listener envelope")
+	}
+	if first.Header().Get(contracts.DispatchTimingIDHeader) == "" {
+		t.Error("the fresh timed Send must return a request ID")
+	}
+	if again.Header().Get(contracts.DispatchTimingIDHeader) != "" {
+		t.Error("the replay must not return a browser timing ID")
 	}
 }
 

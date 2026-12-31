@@ -718,7 +718,7 @@ async function agentTokenRefused({ A, B, main, page, S, services }: Context): Pr
   );
   await page.shot("agent-token-refused");
   note(
-    `POST /api/v1/agents/${S}/comments "/model ${target}" with the session's Dispatch bearer: ${answer.status} ${code ?? ""} ${JSON.stringify(answer.body)}`
+    `POST /api/v2/agents/${S}/comments "/model ${target}" with the session's Dispatch bearer: ${answer.status} ${code ?? ""} ${JSON.stringify(answer.body)}`
   );
   note(
     `Dispatch still stores ${stored} conversations; get_state ${after.model}, /effort ${effortText(after.effort)}, as before`

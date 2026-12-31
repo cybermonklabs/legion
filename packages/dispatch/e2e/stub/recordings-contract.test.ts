@@ -35,8 +35,6 @@ import {
 
 const SHARED_TREE_PAIRS: readonly string[] = [
   "AcceptSuggestionResponse.body",
-  "AgentComment.body",
-  "AgentCommentRow.body",
   "AgentConversationMessage.body",
   "ArchitectureComponentRead.prose",
   "ArchitectureTreeNoneRead.reason",
@@ -129,6 +127,8 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 ];
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
+  "AgentComment.body",
+  "AgentCommentRow.body",
   "AgentMessageV2.body",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",

@@ -217,7 +217,7 @@ test("a live Send keeps its original row and text from the press to the stored m
     ["Oh My Pi", input("SEND_ROW_OMP")],
     ["Claude Code", input("SEND_ROW_CLAUDE")],
   ]) {
-    const path = `/api/v1/agents/${encodeURIComponent(session)}/comments`;
+    const path = `/api/v2/agents/${encodeURIComponent(session)}/comments`;
     const history = page.waitForResponse((response) => isReadFrom(response, path), {
       timeout: 30_000,
     });
@@ -315,7 +315,7 @@ test("a live Send keeps its original row and text from the press to the stored m
   }
 
   const session = input("SEND_ROW_CLAUDE");
-  const path = `/api/v1/agents/${encodeURIComponent(session)}/comments`;
+  const path = `/api/v2/agents/${encodeURIComponent(session)}/comments`;
   const matcher = `**${path}`;
   const held = page.getByTestId("agent-send-held");
   const refusedText = `Refused Send row check. ${suffix}`;

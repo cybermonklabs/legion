@@ -1826,7 +1826,7 @@ describe("executeDispatchTool", () => {
     expect(dispatch.calls).toEqual([
       {
         method: "POST",
-        path: "/api/v1/agents/ses-b/comments",
+        path: "/api/v2/agents/ses-b/comments",
         body: { body: "Is the dashboard still down?", delivery: "aside" },
       },
     ]);
@@ -1853,7 +1853,7 @@ describe("executeDispatchTool", () => {
     expect(dispatch.calls).toEqual([
       {
         method: "POST",
-        path: "/api/v1/agents/ses-b/comments",
+        path: "/api/v2/agents/ses-b/comments",
         body: { body: "And the deploy after it.", reply_to: NAMED_COMMENT },
       },
     ]);
@@ -1881,7 +1881,7 @@ describe("executeDispatchTool", () => {
     expect(dispatch.calls).toEqual([
       {
         method: "POST",
-        path: "/api/v1/agents/ses-b/comments",
+        path: "/api/v2/agents/ses-b/comments",
         body: { body: "Ask C too.", mentions: [{ target: "session:ses-c" }] },
       },
     ]);

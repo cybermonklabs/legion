@@ -132,7 +132,7 @@ test("unknown outcome: a stopped message, comment and broadcast on the sign-in p
   const down = () => Promise.reject(new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
   const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/comments` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/comments` });
       return down();
     }
   );

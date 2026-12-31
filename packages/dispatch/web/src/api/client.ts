@@ -1960,7 +1960,7 @@ export class DispatchApiClient {
     input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
     bounds: WriteBounds,
     messageSource?: AgentMessageSource
-  ) {
+  ): Promise<CommentWithTrees> {
     return this.send(
       directPostRequest(sessionID, input, messageSource),
       bounds,
@@ -1999,7 +1999,7 @@ export class DispatchApiClient {
     const rows: AgentCommentRow[] = [];
     for (;;) {
       const page = await this.read(
-        "/api/v1/agents/{session_id}/comments",
+        "/api/v2/agents/{session_id}/comments",
         { session_id: sessionID },
         { limit: AGENT_CONVERSATION_PAGE, offset: rows.length, unread: true }
       );

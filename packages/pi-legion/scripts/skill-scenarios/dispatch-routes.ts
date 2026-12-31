@@ -38,7 +38,6 @@ const COMMENT = ["body", "suggestion.replace_with"];
 const REPLY = ["body", "error"];
 
 export const TEXT_ROUTES = [
-  ["POST", "/api/v1/agents/{session_id}/comments", "none", BODY],
   ["POST", "/api/v1/agents/{session_id}/messages", "none", BODY],
   ["POST", "/api/v1/artifacts/{id}/asks", "document", ASK],
   ["POST", "/api/v1/artifacts/{id}/comments", "document", COMMENT],

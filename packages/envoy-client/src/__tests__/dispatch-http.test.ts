@@ -3256,7 +3256,7 @@ describe("a request a Dispatch process answers with no route", () => {
     ["a read", undefined, (client) => client.listProjects()],
     [
       "a direct post",
-      "POST /api/v1/agents/s-fixture/comments",
+      "POST /api/v2/agents/s-fixture/comments",
       (client) => client.agentComment("s-fixture", { body: "Is it?", delivery: "steer" }),
     ],
     [

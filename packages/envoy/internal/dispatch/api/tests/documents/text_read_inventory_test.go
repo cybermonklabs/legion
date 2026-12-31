@@ -588,8 +588,6 @@ func scopedReadInventory() []scopedRead {
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2")},
 
-		{route: "/api/v1/agents/{session_id}/comments", kinds: comment,
-			target: fixed("/api/v1/agents/" + scopedReadSession + "/comments"), texts: scopedConversationItems, expect: agentConversations},
 		{route: "/api/v2/agents/{session_id}/comments", kinds: comment,
 			target: fixed("/api/v2/agents/" + scopedReadSession + "/comments?limit=200"), texts: scopedConversationItems, expect: agentConversations},
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,

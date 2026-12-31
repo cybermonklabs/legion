@@ -135,85 +135,83 @@ func TestExpertPressStatementCounts(t *testing.T) {
 func TestADirectPostSendKeepsTheSendCapability(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAnswersRig(t)
-	for _, version := range []string{"v1", "v2"} {
-		for _, tc := range []struct {
-			name, capability string
-			delegated, early bool
-		}{
-			{name: "web Send", capability: "document-delete, send-at-commit", early: true},
-			{name: "earlier web page", capability: "document-delete"},
-			{name: "unknown capability", capability: "send-at-commit-extra"},
-			{name: "agent sends for a person", capability: "send-at-commit", delegated: true},
-		} {
-			t.Run(version+"/"+tc.name, func(t *testing.T) {
-				path := "/api/" + version + "/agents/s-connected/comments"
-				if tc.delegated {
-					path += "?session=s-role-holder"
-				}
-				request := &apitest.AnswersRequest{
-					Method: http.MethodPost, Path: path, Body: t.Name(), Attempt: 1,
-					Input: map[string]any{"body": t.Name(), "delivery": "steer"}, Headers: make(http.Header),
-				}
-				request.Headers.Set(contracts.DispatchWebBuildHeader, "/assets/index.js")
-				request.Headers.Set(contracts.DispatchWebCapabilitiesHeader, tc.capability)
-				if tc.delegated {
-					request.Headers.Del(contracts.DispatchWebBuildHeader)
-					request.Headers.Set("Authorization", "Bearer "+testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
-				}
-				release := rig.Listened.Hold(t)
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
-				var response *httptest.ResponseRecorder
-				if tc.early {
-					committed := make(chan core.DeliveryWriteForTest, 1)
-					(*api.ServerAfterDeliveryCommitForTest(rig.Served)) = func(_ context.Context, write core.DeliveryWriteForTest) { committed <- write }
-					defer func() { (*api.ServerAfterDeliveryCommitForTest(rig.Served)) = nil }()
-					bound := rig.Fake.Now().Add(core.RelayOutcomeBoundForTest)
-					rig.Send(t, ctx, request)
-					rig.AwaitIntentOf(t, request)
-					response = testwait.Until(t, "the direct post to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {
-						select {
-						case answer := <-request.Answered:
-							return answer, true
-						default:
-							if slices.ContainsFunc(rig.Fake.Armed(), bound.Equal) {
-								cancel()
-								testwait.Receive(t, "the waiting direct post to end", request.Answered)
-								t.Fatal("the direct post armed the relay wait despite naming send-at-commit")
-							}
-							return nil, false
+	for _, tc := range []struct {
+		name, capability string
+		delegated, early bool
+	}{
+		{name: "web Send", capability: "document-delete, send-at-commit", early: true},
+		{name: "earlier web page", capability: "document-delete"},
+		{name: "unknown capability", capability: "send-at-commit-extra"},
+		{name: "agent sends for a person", capability: "send-at-commit", delegated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := "/api/v2/agents/s-connected/comments"
+			if tc.delegated {
+				path += "?session=s-role-holder"
+			}
+			request := &apitest.AnswersRequest{
+				Method: http.MethodPost, Path: path, Body: t.Name(), Attempt: 1,
+				Input: map[string]any{"body": t.Name(), "delivery": "steer"}, Headers: make(http.Header),
+			}
+			request.Headers.Set(contracts.DispatchWebBuildHeader, "/assets/index.js")
+			request.Headers.Set(contracts.DispatchWebCapabilitiesHeader, tc.capability)
+			if tc.delegated {
+				request.Headers.Del(contracts.DispatchWebBuildHeader)
+				request.Headers.Set("Authorization", "Bearer "+testserver.PersonalTokenHolding(t, rig.Database, model.ScopePerson))
+			}
+			release := rig.Listened.Hold(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var response *httptest.ResponseRecorder
+			if tc.early {
+				committed := make(chan core.DeliveryWriteForTest, 1)
+				(*api.ServerAfterDeliveryCommitForTest(rig.Served)) = func(_ context.Context, write core.DeliveryWriteForTest) { committed <- write }
+				defer func() { (*api.ServerAfterDeliveryCommitForTest(rig.Served)) = nil }()
+				bound := rig.Fake.Now().Add(core.RelayOutcomeBoundForTest)
+				rig.Send(t, ctx, request)
+				rig.AwaitIntentOf(t, request)
+				response = testwait.Until(t, "the direct post to answer while its relay is held", func() (*httptest.ResponseRecorder, bool) {
+					select {
+					case answer := <-request.Answered:
+						return answer, true
+					default:
+						if slices.ContainsFunc(rig.Fake.Armed(), bound.Equal) {
+							cancel()
+							testwait.Receive(t, "the waiting direct post to end", request.Answered)
+							t.Fatal("the direct post armed the relay wait despite naming send-at-commit")
 						}
-					})
-					write := testwait.Receive(t, "the direct post's post-commit hook", committed)
-					if write.PostKind != model.IntentPostComment || write.PostID != request.Post || len(write.IntentIDs) != 1 {
-						t.Fatalf("post-commit hook saw %+v, want the comment and its one intent", write)
+						return nil, false
 					}
-				} else {
-					rig.AwaitWaiting(t, ctx, request)
-					release()
-					response = testwait.Receive(t, "the settled direct post answer", request.Answered)
+				})
+				write := testwait.Receive(t, "the direct post's post-commit hook", committed)
+				if write.PostKind != model.IntentPostComment || write.PostID != request.Post || len(write.IntentIDs) != 1 {
+					t.Fatalf("post-commit hook saw %+v, want the comment and its one intent", write)
 				}
-				if response.Code != http.StatusCreated {
-					t.Fatalf("direct post status = %d, want 201: %s", response.Code, response.Body.String())
-				}
-				comment := apitest.DecodeBody[model.Comment](t, response)
-				if comment.ID != request.Post || core.DerefForTest(comment.DirectSessionID) != "s-connected" || len(comment.Deliveries) != 1 {
-					t.Fatalf("direct post answer = %+v, want its comment with one attempt", comment)
-				}
-				attempt := comment.Deliveries[0]
-				if tc.early {
-					if attempt.Attempt != 1 || attempt.State != model.DeliveryStatePending || attempt.SessionID != nil || attempt.EnvelopeID != nil {
-						t.Fatalf("direct post attempt = %+v, want attempt 1 pending and unresolved", attempt)
-					}
-				} else if attempt.Attempt != 1 || attempt.State != model.DeliveryStateSent || core.DerefForTest(attempt.SessionID) != "s-connected" {
-					t.Fatalf("direct post attempt = %+v, want attempt 1 sent to s-connected", attempt)
-				}
+			} else {
+				rig.AwaitWaiting(t, ctx, request)
 				release()
-				if state := testserver.AwaitAttemptSettled(t, rig.Database, comment.ID, "session:s-connected", 1); state != model.DeliveryStateSent {
-					t.Fatalf("relayed direct post attempt = %q, want sent", state)
+				response = testwait.Receive(t, "the settled direct post answer", request.Answered)
+			}
+			if response.Code != http.StatusCreated {
+				t.Fatalf("direct post status = %d, want 201: %s", response.Code, response.Body.String())
+			}
+			comment := apitest.DecodeBody[model.Comment](t, response)
+			if comment.ID != request.Post || core.DerefForTest(comment.DirectSessionID) != "s-connected" || len(comment.Deliveries) != 1 {
+				t.Fatalf("direct post answer = %+v, want its comment with one attempt", comment)
+			}
+			attempt := comment.Deliveries[0]
+			if tc.early {
+				if attempt.Attempt != 1 || attempt.State != model.DeliveryStatePending || attempt.SessionID != nil || attempt.EnvelopeID != nil {
+					t.Fatalf("direct post attempt = %+v, want attempt 1 pending and unresolved", attempt)
 				}
-			})
-		}
+			} else if attempt.Attempt != 1 || attempt.State != model.DeliveryStateSent || core.DerefForTest(attempt.SessionID) != "s-connected" {
+				t.Fatalf("direct post attempt = %+v, want attempt 1 sent to s-connected", attempt)
+			}
+			release()
+			if state := testserver.AwaitAttemptSettled(t, rig.Database, comment.ID, "session:s-connected", 1); state != model.DeliveryStateSent {
+				t.Fatalf("relayed direct post attempt = %q, want sent", state)
+			}
+		})
 	}
 }
 

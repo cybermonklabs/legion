@@ -61,7 +61,7 @@ func seedMovedIntent(t *testing.T, rig *testserver.DirectPostRig, post, kind, wa
 
 func seedReleaseOneRows(t *testing.T, rig *testserver.DirectPostRig) releaseOneRows {
 	t.Helper()
-	rows := releaseOneRows{direct: rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A release-1 direct post"))}
+	rows := releaseOneRows{direct: rig.Post(t, apitest.DirectSession, apitest.DirectText("A release-1 direct post"))}
 	created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, rig.Handler, map[string]any{
 		"body": apitest.DirectText("A broadcast"), "delivery": "steer", "session_ids": []string{apitest.DirectSession},
 	}, "alice"))
@@ -194,7 +194,7 @@ func TestReleaseOneTakesWhatEachGuardSkipLeaves(t *testing.T) {
 		if err := api.ServerSettleOwedDeliveriesForTest(rig.Served, context.Background()); err != nil {
 			t.Fatalf("sweep: %v", err)
 		}
-		rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post the relay sends"))
+		rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post the relay sends"))
 		for _, statement := range log.Statements() {
 			if messageTables.MatchString(statement.Sql) {
 				t.Errorf("release 1 sent a statement naming a message table: %s", strings.Join(strings.Fields(statement.Sql), " "))

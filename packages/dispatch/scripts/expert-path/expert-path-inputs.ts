@@ -38,8 +38,7 @@ export const ROUTES = {
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
   acceptV2: "/api/v2/messages/{id}/deliveries/{attempt}/state",
-  take: "/api/v1/comments/{id}/deliveries/{attempt}/state",
-  takeV2: "/api/v2/comments/{id}/deliveries/{attempt}/state",
+  take: "/api/v2/comments/{id}/deliveries/{attempt}/state",
 } as const;
 
 const TAKE_ROUTES: Readonly<
@@ -47,8 +46,7 @@ const TAKE_ROUTES: Readonly<
 > = {
   [ROUTES.accept]: { method: "POST", record: "messages", verb: "accept", version: "v1" },
   [ROUTES.acceptV2]: { method: "PUT", record: "messages", verb: "state", version: "v2" },
-  [ROUTES.take]: { method: "PUT", record: "comments", verb: "state", version: "v1" },
-  [ROUTES.takeV2]: { method: "PUT", record: "comments", verb: "state", version: "v2" },
+  [ROUTES.take]: { method: "PUT", record: "comments", verb: "state", version: "v2" },
 };
 
 const inboxPressRoutes = Object.values(DISPATCH_TIMING_GET_ROUTES);
@@ -342,7 +340,7 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         break;
       }
       case ROUTES.live:
-        if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/comments$/.exec(path)?.[1])) return;
+        if (!requestSession(/^\/api\/v2\/agents\/([^/]+)\/comments$/.exec(path)?.[1])) return;
         break;
       case ROUTES.ask:
         if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
@@ -373,11 +371,11 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       if (issue === undefined) return;
       kind = "write";
     } else if ((route === ROUTES.live || route === ROUTES.sendV2) && status === 201) {
-      const [version, record] = route === ROUTES.live ? ["v1", "comments"] : ["v2", "messages"];
-      const match = /^\/api\/(v[12])\/agents\/([^/]+)\/(comments|messages)$/.exec(path);
-      const target = requestSession(match?.[2]);
+      const record = route === ROUTES.live ? "comments" : "messages";
+      const match = /^\/api\/v2\/agents\/([^/]+)\/(comments|messages)$/.exec(path);
+      const target = requestSession(match?.[1]);
       message = text(fields.message_id, uuidPattern);
-      if (match?.[1] !== version || match[3] !== record || target === undefined) return;
+      if (match?.[2] !== record || target === undefined) return;
       if (message === undefined && (route !== ROUTES.live || fields.message_id !== undefined))
         return;
       session = message === undefined ? undefined : target;

@@ -1,12 +1,12 @@
 kind: Added
 body: |-
-  Dispatch stores a person's post to one session as a comment that session owns. `POST
-  /agents/{session_id}/comments` writes the post or the person's next post in the conversation
-  under the person scope. It mentions the session alone and answers the attempt as the relay
-  settled it within a second. `GET /agents/{session_id}/comments` lists the session's
+  Dispatch stores a person's post to one session as a comment that session owns.
+  `POST /api/v2/agents/{session_id}/comments` writes the post or the person's next post in the
+  conversation under the person scope. It mentions the session alone and answers the attempt as the
+  relay settled it within a second. `GET /api/v2/agents/{session_id}/comments` lists the session's
   conversations under the person scope. `POST /comments/{id}/direct-replies` takes the session's
-  answer. An `Idempotency-Key` that a session sends with that answer, or with its take of a post
-  at `/api/v2`, belongs to the session that the token proves, so no other session of the same
+  answer. An `Idempotency-Key` that a session sends with that answer, or with its take of a post,
+  belongs to the session that the token proves, so no other session of the same
   person is answered from it. Each comment read and event carries `direct_session_id` and
   `broadcast_id`. A comment route that takes a post's id reads it under the session rule and
   refuses an edit, a delete, a state or a follow with 409 `NOT_AN_ISSUE_MESSAGE`. The reference

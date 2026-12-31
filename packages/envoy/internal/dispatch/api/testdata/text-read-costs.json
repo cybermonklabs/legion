@@ -1,24 +1,4 @@
 {
-  "GET /api/v1/agents/{session_id}/comments": {
-    "cold": {
-      "statements": 10,
-      "round_trips": 17
-    },
-    "warm": {
-      "statements": 10,
-      "round_trips": 10
-    }
-  },
-  "GET /api/v1/agents/{session_id}/comments trees": {
-    "cold": {
-      "statements": 10,
-      "round_trips": 17
-    },
-    "warm": {
-      "statements": 10,
-      "round_trips": 10
-    }
-  },
   "GET /api/v1/agents/{session_id}/messages": {
     "cold": {
       "statements": 10,

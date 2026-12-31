@@ -212,7 +212,7 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 		{"an Ask Rewrite side question", http.MethodGet, "/api/v1/comments/" + side.shapes[storetest.ShapeAskRewriteQuestion][0], nil, asUser(dispatchTestLogin)},
 		{"a post's history", http.MethodGet, "/api/v1/comments/" + side.shapes[storetest.ShapeEdited][0] + "/history", nil, asUser(dispatchTestLogin)},
 		{"a read pinned to a revision", http.MethodGet, "/api/v1/comments/" + side.shapes[storetest.ShapeEdited][0] + "/blocks", nil, asUser(dispatchTestLogin)},
-		{"the Agents page list", http.MethodGet, "/api/v1/agents/" + s + "/comments", nil, asUser(dispatchTestLogin)},
+		{"the Agents page list", http.MethodGet, "/api/v2/agents/" + s + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the agents list", http.MethodGet, "/api/v2/agents", nil, asUser(dispatchTestLogin)},
 		{droppedSchemaSearch, http.MethodGet, "/api/v1/search?q=issue+message", nil, asUser(dispatchTestLogin)},
 		{"a direct-thread dismissal", http.MethodPost, "/api/v1/me/inbox/dismiss", map[string]any{
@@ -227,7 +227,7 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 		{"a message edit", http.MethodPatch, "/api/v1/messages/" + moved, map[string]any{"body": "Edited on the dropped schema."}, asUser(dispatchTestLogin)},
 		{"a broadcast", http.MethodPost, "/api/v1/broadcasts", map[string]any{"body": "A broadcast on the dropped schema.", "delivery": "steer", "session_ids": []string{s}}, keyedAs("dropped-broadcast")},
 		{"a message Retry", http.MethodPost, "/api/v1/messages/" + direct + "/deliveries", map[string]any{"delivery": "steer"}, asUser(dispatchTestLogin)},
-		{"a take at the comment take route", http.MethodPut, "/api/v1/comments/" + take + "/deliveries/1/state",
+		{"a take at the comment take route", http.MethodPut, "/api/v2/comments/" + take + "/deliveries/1/state",
 			map[string]any{"state": "accepted", "actor": map[string]string{"kind": "session", "id": s}}, agentBearer()},
 		{"an answer at direct-replies", http.MethodPost, "/api/v1/comments/" + direct + "/direct-replies", answer, agentBearer()},
 		{droppedSchemaDelegatedAnswer, http.MethodPost, "/api/v2/messages/" + take + "/replies",
@@ -239,7 +239,7 @@ func droppedSchemaRequests(side *droppedSchemaSide, direct, take string, delegat
 func droppedSchemaReads(side *droppedSchemaSide, take string) []droppedSchemaRequest {
 	return []droppedSchemaRequest{
 		{"the issue's comments after the writes", http.MethodGet, "/api/v1/issues/" + side.issue + "/comments", nil, asUser(dispatchTestLogin)},
-		{"the Agents page list after the writes", http.MethodGet, "/api/v1/agents/" + side.sessions[0] + "/comments", nil, asUser(dispatchTestLogin)},
+		{"the Agents page list after the writes", http.MethodGet, "/api/v2/agents/" + side.sessions[0] + "/comments", nil, asUser(dispatchTestLogin)},
 		{"the taken post", http.MethodGet, "/api/v1/comments/" + take, nil, asUser(dispatchTestLogin)},
 	}
 }

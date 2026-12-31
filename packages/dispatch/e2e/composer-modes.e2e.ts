@@ -189,7 +189,7 @@ const DRIVERS: Record<Composer, Driver> = {
       const session = sessionOf(row.mentions[0]);
       const { field } = await openAgentRow(page, session);
       await field.fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
+      return posted(page, `/api/v2/agents/${session.session_id}/comments`, row, () =>
         field.press("Control+Enter")
       );
     },
@@ -203,7 +203,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await card.getByRole("button", { name: "Reply" }).first().click();
       await expect(card.getByRole("button", { name: "Cancel reply" })).toBeVisible();
       await field.fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
+      return posted(page, `/api/v2/agents/${session.session_id}/comments`, row, () =>
         field.press("Control+Enter")
       );
     },
@@ -250,7 +250,7 @@ const DRIVERS: Record<Composer, Driver> = {
       await selectRow(page, agentRowId(seeded(world.root, "direct post")));
       const pane = inboxPane(page);
       await pane.getByRole("textbox", { name: "Comment" }).fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
+      return posted(page, `/api/v2/agents/${session.session_id}/comments`, row, () =>
         pane.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },
@@ -260,7 +260,7 @@ const DRIVERS: Record<Composer, Driver> = {
       const session = sessionOf(row.mentions[0]);
       const dialog = await openCompose(page, session);
       await dialog.getByRole("textbox", { name: "Comment" }).fill(row.body);
-      return posted(page, `/api/v1/agents/${session.session_id}/comments`, row, () =>
+      return posted(page, `/api/v2/agents/${session.session_id}/comments`, row, () =>
         dialog.getByRole("button", { exact: true, name: "Send" }).click()
       );
     },

@@ -1,7 +1,8 @@
 kind: Added
 body: |-
-  A session takes a direct post as its own turn at `PUT /comments/{id}/deliveries/{attempt}/state`
-  (arm `accepted`), under the message accept's checks and codes. It records `accepted_at` and
+  A session takes a direct post as its own turn at
+  `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` (arm `accepted`), under the message
+  accept's checks and codes. It records `accepted_at` and
   `accepted_as` and appends `comment.accepted`. A Stop withdraws the latest attempt of each direct
   post and appends `comment.withdrawn`. A direct post's attempt carries its urgency,
   `connected_only` and command outcome. A switch to a stopped session fails and is not queued. A

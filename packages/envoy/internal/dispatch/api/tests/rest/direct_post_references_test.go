@@ -26,7 +26,7 @@ import (
 func TestTheReferenceReadsTreatADirectPostAsADirectMessage(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post the references read"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post the references read"))
 	var block string
 	if err := rig.Database.Pool.QueryRow(context.Background(),
 		`select block_id from comment_blocks where comment_id = $1 order by block_id limit 1`, post).Scan(&block); err != nil {
@@ -113,7 +113,7 @@ func TestBlockTextsLeavesOutADirectPostsBlock(t *testing.T) {
 		read, held := texts[target]
 		return read, held
 	}
-	if read, held := text(rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post in blocks"))); held {
+	if read, held := text(rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post in blocks"))); held {
 		t.Errorf("the direct post's block reads %q, want no text", read)
 	}
 	onIssue := apitest.DirectText("An issue's comment in blocks")

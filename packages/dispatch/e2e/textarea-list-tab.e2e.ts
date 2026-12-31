@@ -518,7 +518,7 @@ test("S4: Enter in the agent live view stores a message that opens with indented
   const world = await seedWritingBoxes();
   const { field } = await openBox(page, world, "agent live composer");
   await pasteOver(field, CODE);
-  const posted = answerTo(page, "POST", `/api/v1/agents/${SESSION.session_id}/comments`);
+  const posted = answerTo(page, "POST", `/api/v2/agents/${SESSION.session_id}/comments`);
   await field.press("Enter");
   const post = await sessionPost(await createdId(posted));
   expectStored(post?.body, post?.body_tree, CODE, CODE_TREE);
@@ -704,7 +704,7 @@ for (const [id, body, command] of [
     const world = await seedWritingBoxes();
     const { field } = await openBox(page, world, "agent live composer");
     await pasteOver(field, body);
-    const posted = answerTo(page, "POST", `/api/v1/agents/${SESSION.session_id}/comments`);
+    const posted = answerTo(page, "POST", `/api/v2/agents/${SESSION.session_id}/comments`);
     await field.press("Enter");
     expect((await sessionPost(await createdId(posted)))?.body).toBe(command);
   });
@@ -817,7 +817,7 @@ test("W4: the agent live view sends nothing for whitespace alone, and sends a wo
   page,
 }) => {
   const world = await seedWritingBoxes();
-  const path = `/api/v1/agents/${SESSION.session_id}/comments`;
+  const path = `/api/v2/agents/${SESSION.session_id}/comments`;
   const sent = watchWrites(page, "POST", path);
   const { field } = await openBox(page, world, "agent live composer");
   await pasteOver(field, BLANK);

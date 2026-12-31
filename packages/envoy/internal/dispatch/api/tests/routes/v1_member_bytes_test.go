@@ -292,7 +292,6 @@ func TestTheV1AnswersKeepEveryOtherByte(t *testing.T) {
 
 func v1MemberReadOperations() []string {
 	return []string{
-		"GET /api/v1/agents/{session_id}/comments",
 		"GET /api/v1/agents/{session_id}/messages",
 		"GET /api/v1/artifacts/{id}/asks",
 		"GET /api/v1/artifacts/{id}/comments",
@@ -328,7 +327,6 @@ func v1MemberWriteOperations() []string {
 	return []string{
 		"PATCH /api/v1/asks/{id}",
 		"PATCH /api/v1/comments/{id}",
-		"POST /api/v1/agents/{session_id}/comments",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/artifacts/{id}/approval-requests",
 		"POST /api/v1/artifacts/{id}/asks",
@@ -353,8 +351,8 @@ func v1MemberWriteOperations() []string {
 
 func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string) {
 	t.Helper()
-	if len(reads) != 29 || len(writes) != 22 {
-		t.Fatalf("proof inventory has %d reads and %d writes; want 29 and 22", len(reads), len(writes))
+	if len(reads) != 28 || len(writes) != 21 {
+		t.Fatalf("proof inventory has %d reads and %d writes; want 28 and 21", len(reads), len(writes))
 	}
 	var document struct {
 		Paths      map[string]map[string]any `json:"paths"`
@@ -675,16 +673,19 @@ func seedV1MemberFixture(t *testing.T) *v1MemberFixture {
 	apitest.SeedExec(t, database, "the messages of the message lists", `
 		update comments set moved = true where id = any($1::uuid[])
 	`, []string{f.message, callbackMessage.ID})
-	commentedDirect := f.Write(t, "POST /api/v1/agents/{session_id}/comments", "agent-comment", http.MethodPost,
-		"/api/v1/agents/"+v1MemberSession+"/comments", map[string]any{"body": "The direct comment.", "delivery": "btw"}, false, http.StatusCreated)
+	commentedDirect := apitest.KeyedRequest(t, handler, http.MethodPost, "/api/v2/agents/"+v1MemberSession+"/comments",
+		map[string]any{"body": "The direct comment.", "delivery": "btw"}, "alice", "v1-member-agent-comment")
+	if commentedDirect.Code != http.StatusCreated {
+		t.Fatalf("alice's direct post: status=%d body=%s", commentedDirect.Code, commentedDirect.Body.String())
+	}
 	directComment := f.bind(apitest.DecodeBody[model.Comment](t, commentedDirect).ID, "DIRECT_COMMENT")
 	v1MemberAwaitDeliveries(t, f)
 	answeredDirect := f.Write(t, "POST /api/v1/comments/{id}/direct-replies", "direct-reply", http.MethodPost,
 		"/api/v1/comments/"+directComment+"/direct-replies", map[string]any{"actor": callback["actor"], "attempt": 1, "body": "The direct answer."},
 		true, http.StatusCreated)
 	f.bind(apitest.DecodeBody[model.Comment](t, answeredDirect).ID, "DIRECT_COMMENT_REPLY")
-	if len(f.writeCases) != 22 {
-		t.Fatalf("seed exercised %d distinct write operations, want 22", len(f.writeCases))
+	if len(f.writeCases) != 21 {
+		t.Fatalf("seed exercised %d distinct write operations, want 21", len(f.writeCases))
 	}
 	for _, operation := range v1MemberWriteOperations() {
 		if !f.writeCases[operation] {
@@ -799,7 +800,6 @@ func v1MemberReads(f *v1MemberFixture) []v1MemberReadCase {
 			"kind": {"attached_to,mentions"}, "node_kind": {"artifact,block"}}.Encode()
 	}
 	return []v1MemberReadCase{
-		{name: "agent-comments", operation: "GET /api/v1/agents/{session_id}/comments", target: "/api/v1/agents/" + v1MemberSession + "/comments"},
 		{name: "agent-messages", operation: "GET /api/v1/agents/{session_id}/messages", target: "/api/v1/agents/" + v1MemberSession + "/messages"},
 		{name: "artifact-asks", operation: "GET /api/v1/artifacts/{id}/asks", target: artifact + "/asks?state=all"},
 		{name: "artifact-comments", operation: "GET /api/v1/artifacts/{id}/comments", target: artifact + "/comments"},
@@ -890,8 +890,8 @@ func v1MemberAPIProof(t *testing.T, strict bool) {
 			driven[read.operation] = true
 		}
 	}
-	if len(driven) != 29 || conflicts != 6 {
-		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 29 and 6", len(driven), conflicts)
+	if len(driven) != 28 || conflicts != 6 {
+		t.Fatalf("API cases cover %d reads and %d ambiguous refusals; want 28 and 6", len(driven), conflicts)
 	}
 	for _, operation := range v1MemberReadOperations() {
 		if !driven[operation] {

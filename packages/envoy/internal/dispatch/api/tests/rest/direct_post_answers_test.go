@@ -55,7 +55,7 @@ func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testi
 		t.Run(version, func(t *testing.T) {
 			fresh := func(t *testing.T) string {
 				t.Helper()
-				return rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post answered at "+version))
+				return rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post answered at "+version))
 			}
 			issueComment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, rig.Handler, rig.Issue, map[string]any{
 				"body": apitest.DirectText("An issue comment"), "mentions": []map[string]any{{"target": "session:" + apitest.DirectSession}},
@@ -95,13 +95,13 @@ func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testi
 				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
 				{"an outcome on a post with no command", func(t *testing.T) *httptest.ResponseRecorder {
 					post := fresh(t)
-					if took := rig.Take(t, "v1", post, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
+					if took := rig.Take(t, post, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
 						t.Fatalf("S's take: status=%d body=%s", took.Code, took.Body.String())
 					}
 					return answer(version, post, of(apitest.DirectSession, map[string]any{"body": "Done.", "command_outcome": "ran"}))
 				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
 				{"an outcome on an attempt no session took", func(t *testing.T) *httptest.ResponseRecorder {
-					post := rig.Post(t, "v1", apitest.DirectSession, "/compact "+apitest.DirectText(version))
+					post := rig.Post(t, apitest.DirectSession, "/compact "+apitest.DirectText(version))
 					return answer(version, post, of(apitest.DirectSession, map[string]any{"body": "Done.", "command_outcome": "ran"}))
 				}, http.StatusForbidden, "REPLY_FORBIDDEN"},
 				{"an outcome outside its values", func(t *testing.T) *httptest.ResponseRecorder {
@@ -147,7 +147,7 @@ func TestTheDirectReplyRouteAdmitsEachCredentialAndRefusesAsTheSpecSays(t *testi
 					return answer(version, fresh(t), of(apitest.DirectSession, map[string]any{"body": "An answer.", "reply_to_block": "b1", "quote": "words it never held"}))
 				}, http.StatusNotFound, "TARGET_NOT_FOUND"},
 				{"a quote the block holds twice", func(t *testing.T) *httptest.ResponseRecorder {
-					post := rig.Post(t, "v1", apitest.DirectSession, "twice and twice "+apitest.DirectText(""))
+					post := rig.Post(t, apitest.DirectSession, "twice and twice "+apitest.DirectText(""))
 					return answer(version, post, of(apitest.DirectSession, map[string]any{"body": "An answer.", "reply_to_block": "b1", "quote": "twice"}))
 				}, http.StatusConflict, "TARGET_AMBIGUOUS"},
 				{"a deleted post", func(t *testing.T) *httptest.ResponseRecorder {
@@ -230,7 +230,7 @@ func TestTheDirectReplyRouteTakesADelegatedTokenOnlyForItsSessionsAnswer(t *test
 	delegated := testserver.NewDelegationAPIRig(t)
 	post := func(t *testing.T, session string) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, delegated.Handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
+		response := apitest.DispatchRequest(t, delegated.Handler, http.MethodPost, "/api/v2/agents/"+session+"/comments",
 			map[string]any{"body": apitest.DirectText("A direct post to " + session), "delivery": "steer"}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())
@@ -278,7 +278,7 @@ func TestADelegatedWriteOfAnotherSessionsDirectPostIsRefused(t *testing.T) {
 	rig := testserver.NewDelegationAPIRig(t)
 	onIssue := testserver.SeedProject(t, rig.BrokerTokenRig, "ACME", "Delegated writes").Issue
 	text := apitest.DirectText("A direct post to another session")
-	written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/another-subject/comments",
+	written := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/another-subject/comments",
 		map[string]any{"body": text, "delivery": "steer"}, "alice")
 	if written.Code != http.StatusCreated {
 		t.Fatalf("alice's direct post: status=%d body=%s, want 201", written.Code, written.Body.String())
@@ -316,11 +316,11 @@ func TestADelegatedWriteOfAnotherSessionsDirectPostIsRefused(t *testing.T) {
 
 // TestNoSessionIsAnsweredFromAnotherSessionsKey: session S sends its answer to a direct post, or
 // its take of one, under an Idempotency-Key, and session T, whose token proves the same person,
-// sends that request under the same key. At each version T gets the refusal it gets with no key,
-// whether the body names S, T or no one, with neither the answer's text and id nor the post's
-// text. S's own repeat is answered from its key wherever the route takes one, so each row meets
-// a key that holds an answer. gateDeliveryAnswer refuses T before the key is looked up, so the rows
-// do not say whose the key is.
+// sends that request under the same key. At each version of each route T gets the refusal it gets
+// with no key, whether the body names S, T or no one, with neither the answer's text and id nor the
+// post's text. S's own repeat is answered from its key, so each row meets a key that holds an
+// answer. gateDeliveryAnswer refuses T before the key is looked up, so the rows do not say whose the
+// key is.
 func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
@@ -332,7 +332,7 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 		} {
 			t.Run(write.version+" "+write.name+" "+named.name, func(t *testing.T) {
 				text, answer := apitest.DirectText("A direct post to S"), apitest.DirectText("S's answer")
-				path := write.On(rig.Post(t, "v1", apitest.DirectSession, text))
+				path := write.On(rig.Post(t, apitest.DirectSession, text))
 				send := func(t *testing.T, session, method, path, key string, body map[string]any) *httptest.ResponseRecorder {
 					return rig.SendUnderKey(t, rig.SessionToken(session, false), method, path, key, body)
 				}
@@ -342,9 +342,7 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 				if first.Code != write.stored {
 					t.Fatalf("S's request: status=%d body=%s, want %d", first.Code, first.Body.String(), write.stored)
 				}
-				if again := send(t, apitest.DirectSession, write.method, path, key, as(named.first)); !write.keyed {
-					apitest.RequireDirectRefusal(t, "S's repeat, whose route takes no key", again, http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
-				} else if again.Code != write.stored || !apitest.Replayed(again) {
+				if again := send(t, apitest.DirectSession, write.method, path, key, as(named.first)); again.Code != write.stored || !apitest.Replayed(again) {
 					t.Fatalf("S's repeat: status=%d replayed=%t body=%s, want %d from its key", again.Code, apitest.Replayed(again), again.Body.String(), write.stored)
 				}
 				secrets := []string{text, answer}
@@ -365,13 +363,12 @@ func TestNoSessionIsAnsweredFromAnotherSessionsKey(t *testing.T) {
 // TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing: session S sends its answer to a direct post,
 // or its take of one, under an Idempotency-Key, and sends it again under that key, as after a lost
 // answer. With the same token and with one renewed since, S is answered what the first request
-// was, from the key. The take of /api/v1 takes no key, so its repeat is 409 ACCEPT_ALREADY_ACCEPTED,
-// and so is a second take under another key, which a session sends whose record of the first was
-// lost. The session the listener confirms as S's successor gets no answer from the key: S's own
-// request from it, naming S, is 403 ACTOR_SESSION_MISMATCH. Naming itself under a key of its own,
-// it is answered 200 with S's answer, marked duplicate, and its take is 403 ACCEPT_FORBIDDEN. No
-// repeat stores a post, a take or an event. A key that no second request of the session finds
-// fails S's rows.
+// was, from the key. A second take under another key, which a session sends whose record of the
+// first was lost, is 409 ACCEPT_ALREADY_ACCEPTED. The session the listener confirms as S's successor
+// gets no answer from the key: S's own request from it, naming S, is 403 ACTOR_SESSION_MISMATCH.
+// Naming itself under a key of its own, it is answered 200 with S's answer, marked duplicate, and
+// its take is 403 ACCEPT_FORBIDDEN. No repeat stores a post, a take or an event. A key that no
+// second request of the session finds fails S's rows.
 func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
@@ -390,7 +387,7 @@ func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 	for _, write := range directSessionWrites {
 		t.Run(write.version+" "+write.name, func(t *testing.T) {
 			text, answer, key := apitest.DirectText("A direct post to S"), apitest.DirectText("S's answer"), uuid.NewString()
-			post := rig.Post(t, "v1", apitest.DirectSession, text)
+			post := rig.Post(t, apitest.DirectSession, text)
 			send := func(token, session, key string) *httptest.ResponseRecorder {
 				return rig.SendUnderKey(t, token, write.method, write.On(post), key, write.As(session, answer))
 			}
@@ -414,9 +411,7 @@ func TestARepeatOfASessionsOwnAnswerOrTakeStoresNothing(t *testing.T) {
 				{"S's repeat with a renewed token", "renewed-" + apitest.DirectSession},
 			} {
 				again := send(repeat.token, apitest.DirectSession, key)
-				if !write.keyed {
-					apitest.RequireDirectRefusal(t, repeat.name, again, http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
-				} else if again.Code != write.stored || !apitest.Replayed(again) || apitest.DecodeBody[answered](t, again) != first {
+				if again.Code != write.stored || !apitest.Replayed(again) || apitest.DecodeBody[answered](t, again) != first {
 					t.Errorf("%s: status=%d replayed=%t body=%s, want %d from its key, as %+v", repeat.name, again.Code, apitest.Replayed(again), again.Body.String(), write.stored, first)
 				}
 			}
@@ -469,7 +464,7 @@ func TestARepeatUnderThePersonsKeyIsAnsweredToTheConversationAlone(t *testing.T)
 			for _, named := range []string{apitest.DirectSession, ""} {
 				t.Run(strings.ReplaceAll(name, "/", ".")+" "+kind+" naming "+cmp.Or(named, "no one"), func(t *testing.T) {
 					text, answer, key := apitest.DirectText("A direct post to S"), apitest.DirectText("S's answer"), uuid.NewString()
-					path := directPath(route.Pattern, rig.Post(t, "v1", apitest.DirectSession, text), rig.Issue)
+					path := directPath(route.Pattern, rig.Post(t, apitest.DirectSession, text), rig.Issue)
 					send := func(session string) *httptest.ResponseRecorder {
 						body := row.Body(answer)
 						if kind == "error" {
@@ -523,7 +518,7 @@ func TestAReplyOnAnIssueThatNamesADirectPostNamesTheCommandToItsSession(t *testi
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	const writer = "s-delta"
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post answered on an issue"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post answered on an issue"))
 	rig.Listener.NameSuccessors(apitest.DirectSession, apitest.ReadAsBeforeSuccessors{Successors: []string{writer}})
 	if answered := rig.DirectAnswer(t, "v1", post, writer, map[string]any{"attempt": 1, "body": "W answers."}); answered.Code != http.StatusCreated {
 		t.Fatalf("W's answer in the conversation: status=%d body=%s, want 201", answered.Code, answered.Body.String())
@@ -584,15 +579,13 @@ type directSessionWrite struct {
 	name, version, method, path string
 	members                     map[string]any
 	stored                      int
-	keyed                       bool
 	forbidden                   string
 }
 
 var directSessionWrites = []directSessionWrite{
-	{"the answer", "v1", http.MethodPost, "direct-replies", map[string]any{"attempt": 1}, http.StatusCreated, true, "REPLY_FORBIDDEN"},
-	{"the answer", "v2", http.MethodPost, "direct-replies", map[string]any{"attempt": 1}, http.StatusCreated, true, "REPLY_FORBIDDEN"},
-	{"the take", "v1", http.MethodPut, "deliveries/1/state", map[string]any{"state": "accepted"}, http.StatusOK, false, "ACCEPT_FORBIDDEN"},
-	{"the take", "v2", http.MethodPut, "deliveries/1/state", map[string]any{"state": "accepted"}, http.StatusOK, true, "ACCEPT_FORBIDDEN"},
+	{"the answer", "v1", http.MethodPost, "direct-replies", map[string]any{"attempt": 1}, http.StatusCreated, "REPLY_FORBIDDEN"},
+	{"the answer", "v2", http.MethodPost, "direct-replies", map[string]any{"attempt": 1}, http.StatusCreated, "REPLY_FORBIDDEN"},
+	{"the take", "v2", http.MethodPut, "deliveries/1/state", map[string]any{"state": "accepted"}, http.StatusOK, "ACCEPT_FORBIDDEN"},
 }
 
 func (write directSessionWrite) On(post string) string {
@@ -650,7 +643,7 @@ func TestEachAnswerRouteOfADirectPostChecksTheSessionRule(t *testing.T) {
 		for _, credential := range credentials {
 			t.Run(credential.name+" "+strings.ReplaceAll(strings.ReplaceAll(route, "/", "."), "%s", "{id}"), func(t *testing.T) {
 				path := func(post string) string { return strings.Replace(route, "%s", post, 1) }
-				post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post"))
+				post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post"))
 				refused := credential.send(t, path(post), apitest.StrangerSession, map[string]any{"attempt": 1, "body": "Not mine."})
 				apitest.RequireDirectRefusal(t, "T's body", refused, http.StatusForbidden, "REPLY_FORBIDDEN", "")
 				refused = credential.send(t, path(post), apitest.StrangerSession, map[string]any{"attempt": 1, "body": "Not mine.", "command_outcome": "ran"})
@@ -659,8 +652,8 @@ func TestEachAnswerRouteOfADirectPostChecksTheSessionRule(t *testing.T) {
 					t.Errorf("S's answer: status=%d body=%s, want 201", stored.Code, stored.Body.String())
 				}
 
-				command := rig.Post(t, "v1", apitest.DirectSession, "/compact "+apitest.DirectText(""))
-				if took := rig.Take(t, "v1", command, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
+				command := rig.Post(t, apitest.DirectSession, "/compact "+apitest.DirectText(""))
+				if took := rig.Take(t, command, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
 					t.Fatalf("S's take of the command: status=%d body=%s", took.Code, took.Body.String())
 				}
 				refused = credential.send(t, path(command), apitest.SuccessorSession, map[string]any{"attempt": 1, "body": "Compacted.", "command_outcome": "ran"})

@@ -2663,12 +2663,15 @@ func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
 	}
 	type noRoute struct{ method, path, code, hint string }
 	v1Hint, v2Hint := "GET /api/v1 lists every route", "GET /api/v2 lists every route"
+	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	cases := []noRoute{
 		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND", v1Hint},
 		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE", v2Hint},
 		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND", v1Hint},
+		{http.MethodGet, "/api/v1/agents/s-alpha/comments", "NOT_FOUND", v1Hint},
+		{http.MethodPost, "/api/v1/agents/s-alpha/comments", "NOT_FOUND", v1Hint},
+		{http.MethodPut, "/api/v1/comments/" + post + "/deliveries/1/state", "NOT_FOUND", v1Hint},
 	}
-	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodPatch, http.MethodDelete} {
 		cases = append(cases,
 			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND", v1Hint},

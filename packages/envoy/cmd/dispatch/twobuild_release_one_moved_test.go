@@ -100,7 +100,7 @@ func releaseOneDirectPosts(t *testing.T, p *dispatchProcess, session, format str
 			defer func() { <-turns }()
 			header := asReleaseOneKeyed(uuid.NewString())
 			header.Set("Content-Type", "application/json")
-			answer, err := p.trySend(http.MethodPost, "/api/v1/agents/"+session+"/comments", bodies[index], header)
+			answer, err := p.trySend(http.MethodPost, "/api/v2/agents/"+session+"/comments", bodies[index], header)
 			var read struct {
 				ID string `json:"id"`
 			}

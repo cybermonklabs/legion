@@ -41,7 +41,7 @@ func TestASessionAnswersAnAttemptBeforeItsFirstTry(t *testing.T) {
 		{
 			name: "a direct post",
 			write: func(rig *testserver.DirectPostRig) *httptest.ResponseRecorder {
-				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments", map[string]any{
+				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments", map[string]any{
 					"body": apitest.DirectText("A question in the conversation"), "delivery": "steer",
 				}, "alice")
 			},

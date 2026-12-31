@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
-  Each take of a direct post as a session's turn (`PUT /api/v1/comments/{id}/deliveries/{attempt}/state`
-  and its `/api/v2` row, `POST /api/v1/messages/{id}/deliveries/{attempt}/accept` and
+  Each take of a direct post as a session's turn (`PUT /api/v2/comments/{id}/deliveries/{attempt}/state`,
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept` and
   `PUT /api/v2/messages/{id}/deliveries/{attempt}/state`) refuses an attempt that a Stop of that
   session withdrew (`withdrawn_at` set) with `409 ACCEPT_WITHDRAWN`, when no other check refuses the
   take: every existing refusal keeps its code, and a repeat of a take that the Stop followed keeps

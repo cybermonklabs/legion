@@ -724,11 +724,11 @@ func requireReleaseOneFixtureHalf[T any](t *testing.T, what string, run, held []
 }
 
 func releaseOneNewPaths(version, post, session string) []string {
-	return []string{
-		"/api/" + version + "/comments/" + post + "/direct-replies",
-		"/api/" + version + "/agents/" + session + "/comments",
-		"/api/" + version + "/comments/" + post + "/deliveries/1/state",
+	paths := []string{"/api/" + version + "/comments/" + post + "/direct-replies"}
+	if version == "v2" {
+		paths = append(paths, "/api/v2/agents/"+session+"/comments", "/api/v2/comments/"+post+"/deliveries/1/state")
 	}
+	return paths
 }
 
 func releaseOnePatternMatches(pattern, path string) bool {
@@ -747,11 +747,11 @@ func releaseOnePatternMatches(pattern, path string) bool {
 // TestTheBaseAnswersNoRouteAtEachNewPath: release 1 first writes the five kinds of direct post to S
 // (a post that starts a conversation, a reply in it, a broadcast copy, an Ask Rewrite side
 // question, and a Define side question, by its definition's id). Each method, on each post's id,
-// at /api/v1 and /api/v2 comments/{id}/direct-replies, agents/{session_id}/comments and
-// comments/{id}/deliveries/{attempt}/state, on the pinned base answers 404 (NOT_FOUND at /api/v1,
-// NO_ROUTE at /api/v2) with an error that starts "no route for " and Connection: close, and no
-// row changes; the base's route list (GET /api/v2) holds no pattern that matches any of these
-// paths under any method. The base's answers on the first post are the base half of
+// at /api/v1 and /api/v2 comments/{id}/direct-replies and at /api/v2 agents/{session_id}/comments
+// and comments/{id}/deliveries/{attempt}/state, on the pinned base answers 404 (NOT_FOUND at
+// /api/v1, NO_ROUTE at /api/v2) with an error that starts "no route for " and Connection: close,
+// and no row changes; the base's route list (GET /api/v2) holds no pattern that matches any of
+// these paths under any method. The base's answers on the first post are the base half of
 // packages/contracts/fixtures/no_route_answers.json: under -update-no-route-answers, before its
 // assertions run, the row rewrites that half from them, and otherwise a run whose answers differ from
 // it fails.
@@ -1232,7 +1232,7 @@ func TestTheHeadsDirectPostFramesAreTheFixtures(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/api/v1/comments/" + root, "/api/v2/comments/" + root, "/api/v1/messages/" + root,
-		"/api/v1/agents/" + s + "/comments", "/api/v1/agents/" + s + "/messages",
+		"/api/v2/agents/" + s + "/comments", "/api/v1/agents/" + s + "/messages",
 	} {
 		read := releaseOneCall(t, head, http.MethodGet, path, nil, asReleaseOnePerson())
 		requireReleaseOneStatus(t, "a person's GET "+path, read, http.StatusOK)

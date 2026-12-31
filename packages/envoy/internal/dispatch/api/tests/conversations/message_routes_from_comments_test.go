@@ -108,7 +108,7 @@ func (rig *messageRouteRig) directPostTo(t *testing.T, kind postKind, session st
 	t.Helper()
 	body := apitest.DirectText("A direct post to " + session)
 	if kind == releaseOnePost {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+session+"/comments", map[string]any{"body": body, "delivery": "steer"}, "alice")
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+session+"/comments", map[string]any{"body": body, "delivery": "steer"}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("alice's direct post to %s: status=%d body=%s", session, response.Code, response.Body.String())
 		}
@@ -717,7 +717,7 @@ func TestAKeptSendResumesOnTheRouteItWentOutOn(t *testing.T) {
 			if retried.Code != http.StatusCreated || testserver.PostID(t, retried) != id {
 				t.Errorf("the re-pressed Retry rebuilt on the message route: status=%d body=%s, want the first post %s", retried.Code, retried.Body.String(), id)
 			}
-			moved := rig.sendKeyed(t, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments", body, key, nil)
+			moved := rig.sendKeyed(t, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments", body, key, nil)
 			if moved.Code != http.StatusUnprocessableEntity || apitest.RefusalCode(moved.Body.Bytes()) != "KEY_REUSED" {
 				t.Errorf("the kept send on the comment route: status=%d body=%s, want 422 KEY_REUSED", moved.Code, moved.Body.String())
 			}
@@ -725,7 +725,7 @@ func TestAKeptSendResumesOnTheRouteItWentOutOn(t *testing.T) {
 	}
 	t.Run("a kept send whose key carried nothing", func(t *testing.T) {
 		key := uuid.NewString()
-		sent := rig.sendKeyed(t, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments", map[string]any{"body": apitest.DirectText("Never sent"), "delivery": "steer"}, key, nil)
+		sent := rig.sendKeyed(t, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments", map[string]any{"body": apitest.DirectText("Never sent"), "delivery": "steer"}, key, nil)
 		if sent.Code != http.StatusCreated {
 			t.Fatalf("the send on the comment route: status=%d body=%s, want 201", sent.Code, sent.Body.String())
 		}
@@ -842,7 +842,7 @@ func TestAPersonsDirectPostReplyMarksTheSessionsRepliesRead(t *testing.T) {
 	}{
 		{"v1 agent message", "/api/v1/agents/%s/messages", "in_reply_to", "", true},
 		{"v2 agent message", "/api/v2/agents/%s/messages", "in_reply_to", "", true},
-		{"direct post", "/api/v1/agents/%s/comments", "reply_to", "", true},
+		{"direct post", "/api/v2/agents/%s/comments", "reply_to", "", true},
 		{"an agent's reply for alice", "/api/v1/agents/%s/messages", "in_reply_to", token, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -926,8 +926,8 @@ func TestTheMessageReplyRoutesOnADirectPostCheckTheSessionRule(t *testing.T) {
 					if stored := credential.send(t, path, apitest.DirectSession, map[string]any{"attempt": 1, "body": apitest.DirectText("S answers")}); stored.Code != http.StatusCreated {
 						t.Errorf("S's answer: status=%d body=%s, want 201", stored.Code, stored.Body.String())
 					}
-					command := rig.Post(t, "v1", apitest.DirectSession, "/compact "+apitest.DirectText(""))
-					if took := rig.Take(t, "v1", command, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
+					command := rig.Post(t, apitest.DirectSession, "/compact "+apitest.DirectText(""))
+					if took := rig.Take(t, command, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
 						t.Fatalf("S's take of the command: status=%d body=%s", took.Code, took.Body.String())
 					}
 					refused = credential.send(t, fmt.Sprintf(route, command), apitest.SuccessorSession, map[string]any{"attempt": 1, "body": "Compacted.", "command_outcome": "ran"})
@@ -965,7 +965,7 @@ func TestTheMessageReplyRoutesTakeADelegatedTokenOnlyOnItsSessionsPost(t *testin
 				values ($1, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice"}')`, id, session)
 			return id
 		}
-		response := apitest.DispatchRequest(t, delegated.Handler, http.MethodPost, "/api/v1/agents/"+session+"/comments",
+		response := apitest.DispatchRequest(t, delegated.Handler, http.MethodPost, "/api/v2/agents/"+session+"/comments",
 			map[string]any{"body": apitest.DirectText("A direct post to " + session), "delivery": "steer"}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("alice's post to %s: status=%d body=%s", session, response.Code, response.Body.String())

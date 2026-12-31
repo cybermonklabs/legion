@@ -497,7 +497,7 @@ export function createStackHarness(lane: Lane) {
     input: Record<string, unknown>,
     asPerson: PersonRequest = live.asPerson
   ): Promise<Post> =>
-    asPerson<Post>("POST", `/api/v1/agents/${encodeURIComponent(sid)}/comments`, {
+    asPerson<Post>("POST", `/api/v2/agents/${encodeURIComponent(sid)}/comments`, {
       delivery: "steer",
       ...input,
     });

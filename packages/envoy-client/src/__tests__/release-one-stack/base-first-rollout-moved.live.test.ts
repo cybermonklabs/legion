@@ -69,7 +69,7 @@ describe.skipIf(!stackEnabled)("release 1's outbox beside a base process on a lo
 
         const reply = async (body: string): Promise<Reply> => {
           const { id } = CreatedPost.parse(
-            await release1("POST", `/api/v1/agents/${sid}/comments`, {
+            await release1("POST", `/api/v2/agents/${sid}/comments`, {
               body,
               delivery: "steer",
               reply_to: root,

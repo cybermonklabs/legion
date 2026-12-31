@@ -512,7 +512,7 @@ func (r *dispatchBrokerRig) directPost(session string) (string, string, int) {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
-	r.call(http.MethodPost, "/api/v1/agents/"+session+"/comments", true, map[string]any{
+	r.call(http.MethodPost, "/api/v2/agents/"+session+"/comments", true, map[string]any{
 		"body": "Which pull request does this run stand on?",
 	}, http.StatusCreated, &post)
 	if post.ID == "" || len(post.Deliveries) != 1 || post.Deliveries[0].Target != target {

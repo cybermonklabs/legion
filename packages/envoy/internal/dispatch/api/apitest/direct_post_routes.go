@@ -59,7 +59,6 @@ var DirectPostRoutes = map[string]DirectPostRoute{
 	"POST /api/v2/comments/{id}/deliveries": {Rule: RuleRetry, Body: func(string) map[string]any {
 		return map[string]any{"delivery": "aside"}
 	}},
-	"PUT /api/v1/comments/{id}/deliveries/{attempt}/state":   {Rule: RuleTake, Body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
 	"PUT /api/v2/comments/{id}/deliveries/{attempt}/state":   {Rule: RuleTake, Body: func(string) map[string]any { return map[string]any{"state": "accepted"} }},
 	"GET /api/v1/issues/{key}/messages/{id}":                 {Rule: RuleNotOnTheIssue},
 	"GET /api/v1/messages/{id}":                              {Rule: RuleSessionRead, Text: true},

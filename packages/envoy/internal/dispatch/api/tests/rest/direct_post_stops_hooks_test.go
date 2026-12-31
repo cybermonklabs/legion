@@ -26,7 +26,7 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream, EnvoyURL: apitest.WithdrawalListenerURL(t), Relay: true})
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+apitest.InterruptTestSession+"/comments",
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.InterruptTestSession+"/comments",
 		map[string]any{"body": "Do not log these words", "delivery": "steer"}, "alice")
 	if created.Code != http.StatusCreated {
 		t.Fatalf("the direct post: status=%d body=%s", created.Code, created.Body.String())
@@ -64,10 +64,10 @@ func TestAStopWithdrawsTheLatestDirectPostAttempt(t *testing.T) {
 }
 
 // TestATakeOfAWithdrawnAttemptIsRefused: once a Stop of S records the withdrawal of a direct
-// post's attempt, S's take of that attempt at each take route (the comment take at /api/v1 and
-// /api/v2, the message accept of /api/v1 and the message state of /api/v2) is answered 409
-// ACCEPT_WITHDRAWN, and the attempt keeps its withdrawn_at and no accepted_at, with no
-// comment.accepted. Every earlier refusal keeps its code: S's repeat of a take the Stop followed is
+// post's attempt, S's take of that attempt at each take route (the comment take, the message accept
+// of /api/v1 and the message state of /api/v2) is answered 409 ACCEPT_WITHDRAWN, and the attempt
+// keeps its withdrawn_at and no accepted_at, with no comment.accepted.
+// Every earlier refusal keeps its code: S's repeat of a take the Stop followed is
 // answered as a repeat is (409 ACCEPT_ALREADY_ACCEPTED, but 200 with nothing written at the message
 // state of /api/v2), and a withdrawn attempt a Retry superseded is 409 ACCEPT_SUPERSEDED. A take
 // that does not read withdrawn_at fails the first row of each route; one that reads it before the
@@ -101,9 +101,7 @@ func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 		body               map[string]any
 		repeat             apitest.DirectAnswer
 	}{
-		{"the comment take of /api/v1", http.MethodPut, "/api/v1/comments/%s/deliveries/%d/state",
-			map[string]any{"state": "accepted", "actor": actor}, apitest.DirectAnswer{Status: http.StatusConflict, Code: "ACCEPT_ALREADY_ACCEPTED"}},
-		{"the comment take of /api/v2", http.MethodPut, "/api/v2/comments/%s/deliveries/%d/state",
+		{"the comment take", http.MethodPut, "/api/v2/comments/%s/deliveries/%d/state",
 			map[string]any{"state": "accepted", "actor": actor}, apitest.DirectAnswer{Status: http.StatusConflict, Code: "ACCEPT_ALREADY_ACCEPTED"}},
 		{"the message accept of /api/v1", http.MethodPost, "/api/v1/messages/%s/deliveries/%d/accept",
 			map[string]any{"actor": actor}, apitest.DirectAnswer{Status: http.StatusConflict, Code: "ACCEPT_ALREADY_ACCEPTED"}},
@@ -116,7 +114,7 @@ func TestATakeOfAWithdrawnAttemptIsRefused(t *testing.T) {
 		}
 		post := func(t *testing.T) string {
 			t.Helper()
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/"+apitest.InterruptTestSession+"/comments",
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/"+apitest.InterruptTestSession+"/comments",
 				map[string]any{"body": apitest.DirectText("A Send S's Stop withdrew: " + route.name), "delivery": "steer"}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("the direct post: status=%d body=%s", created.Code, created.Body.String())

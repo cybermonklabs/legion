@@ -83,8 +83,8 @@ func commentEvents(t *testing.T, database *store.Store, eventType, post string) 
 // every check of a message's take, in its order and with its code, and holds the take to a post
 // written to the session itself (its one mention session:<id>). A refusal records no acceptance and
 // appends no comment.accepted. A frame forged to name a real attempt is answered the post's stored
-// body, accepted once: a second take by the same session is refused at each version, 409
-// ACCEPT_ALREADY_ACCEPTED, and writes nothing.
+// body, accepted once: a second take by the same session is refused 409 ACCEPT_ALREADY_ACCEPTED,
+// and writes nothing.
 // Dropping any check fails a row.
 func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T) {
 	t.Parallel()
@@ -101,31 +101,31 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 		name    string
 		prepare func(t *testing.T, post string) (string, int)
 		session string
-		v1, v2  apitest.DirectAnswer
+		want    apitest.DirectAnswer
 	}{
 		{"another session's attempt", func(_ *testing.T, post string) (string, int) { return post, 1 }, apitest.StrangerSession,
-			apitest.DirectAnswer{Status: 403, Code: "ACCEPT_FORBIDDEN"}, apitest.DirectAnswer{Status: 403, Code: "ACCEPT_FORBIDDEN"}},
+			apitest.DirectAnswer{Status: 403, Code: "ACCEPT_FORBIDDEN"}},
 		{"an attempt the post does not have", func(_ *testing.T, post string) (string, int) { return post, 9 }, apitest.DirectSession,
-			apitest.DirectAnswer{Status: 404, Code: "COMMENT_NOT_FOUND"}, apitest.DirectAnswer{Status: 404, Code: "DELIVERY_NOT_FOUND"}},
+			apitest.DirectAnswer{Status: 404, Code: "DELIVERY_NOT_FOUND"}},
 		{"the session's own answer, which holds no attempt", func(t *testing.T, post string) (string, int) {
 			answered := rig.DirectAnswer(t, "v1", post, apitest.DirectSession, map[string]any{"attempt": 1, "body": "On it."})
 			if answered.Code != http.StatusCreated {
 				t.Fatalf("S's answer: status=%d body=%s", answered.Code, answered.Body.String())
 			}
 			return apitest.DecodeBody[model.Comment](t, answered).ID, 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 404, Code: "COMMENT_NOT_FOUND"}, apitest.DirectAnswer{Status: 404, Code: "DELIVERY_NOT_FOUND"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 404, Code: "DELIVERY_NOT_FOUND"}},
 		{"a comment on an issue", func(t *testing.T, _ string) (string, int) { return issueComment(t) }, apitest.DirectSession,
-			apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_DIRECT"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_DIRECT"}},
+			apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_DIRECT"}},
 		{"a post a session wrote", func(t *testing.T, _ string) (string, int) {
 			return rig.CarriedMessage(t, model.Actor{Kind: "session", ID: apitest.StrangerSession}, "session:"+apitest.DirectSession, apitest.DirectSession, "sent",
 				apitest.DirectText("A session's post to S")), 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_WRITTEN_BY_PERSON"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_WRITTEN_BY_PERSON"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_WRITTEN_BY_PERSON"}},
 		{"a post an agent wrote for its person", func(t *testing.T, _ string) (string, int) {
 			token := "person-for-" + uuidSuffix()
 			answer := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
 			answer.Session = apitest.StrangerSession
 			rig.Broker.Says(token, answer)
-			response := rig.AsSession(t, token, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments",
+			response := rig.AsSession(t, token, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 				map[string]any{"body": apitest.DirectText("A post through the person's token"), "delivery": "steer"})
 			if response.Code != http.StatusCreated {
 				t.Fatalf("the agent's post: status=%d body=%s", response.Code, response.Body.String())
@@ -133,68 +133,62 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 			id := apitest.DecodeBody[model.Comment](t, response).ID
 			testserver.AwaitIntentsSettled(t, rig.Database, id)
 			return id, 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_WRITTEN_BY_AGENT"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_WRITTEN_BY_AGENT"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_WRITTEN_BY_AGENT"}},
 		{"a person's BTW retry", func(t *testing.T, post string) (string, int) {
 			return post, rig.RequireRetried(t, "alice's BTW retry", post, rig.Retry(t, post, "btw", "alice")).Attempt
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_ASIDE_OR_STEER"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_ASIDE_OR_STEER"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_ASIDE_OR_STEER"}},
 		{"a post the session already took", func(t *testing.T, post string) (string, int) {
-			if took := rig.Take(t, "v1", post, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
+			if took := rig.Take(t, post, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
 				t.Fatalf("the first take: status=%d body=%s", took.Code, took.Body.String())
 			}
 			return post, rig.RequireRetried(t, "alice's retry", post, rig.Retry(t, post, "steer", "alice")).Attempt
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_ALREADY_ACCEPTED"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_ALREADY_ACCEPTED"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_ALREADY_ACCEPTED"}},
 		{"an attempt a later one superseded", func(t *testing.T, post string) (string, int) {
 			rig.RequireRetried(t, "alice's retry", post, rig.Retry(t, post, "steer", "alice"))
 			return post, 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_SUPERSEDED"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_SUPERSEDED"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_SUPERSEDED"}},
 		{"a retry a session asked for", func(t *testing.T, post string) (string, int) {
 			response := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+post+"/deliveries",
 				map[string]any{"target": "session:" + apitest.DirectSession, "delivery": "steer", "actor": apitest.SessionActorOf(apitest.DirectSession)})
 			return post, rig.RequireRetried(t, "S's retry", post, response).Attempt
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_PERSON"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_PERSON"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_PERSON"}},
 		{"another person's retry", func(t *testing.T, post string) (string, int) {
 			return post, rig.RequireRetried(t, "bob's retry", post, rig.Retry(t, post, "steer", "bob")).Attempt
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_AUTHOR"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_AUTHOR"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_AUTHOR"}},
 		{"an attempt that records no requester", func(t *testing.T, post string) (string, int) {
 			apitest.SeedExec(t, rig.Database, "clear the requester", `update comment_deliveries set requested_by = null where comment_id = $1`, post)
 			return post, 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_PERSON"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_PERSON"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_NOT_REQUESTED_BY_PERSON"}},
 		{"an attempt the session reported failed", func(t *testing.T, post string) (string, int) {
 			failed := rig.DirectAnswer(t, "v1", post, apitest.DirectSession, map[string]any{"attempt": 1, "error": "the host refused it"})
 			if failed.Code != http.StatusOK {
 				t.Fatalf("S's error report: status=%d body=%s", failed.Code, failed.Body.String())
 			}
 			return post, 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_FAILED"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_FAILED"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_FAILED"}},
 		{"an attempt older than a minute", func(t *testing.T, post string) (string, int) {
 			apitest.SeedExec(t, rig.Database, "age the attempt", `update comment_deliveries set created_at = now() - interval '61 seconds' where comment_id = $1`, post)
 			return post, 1
-		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_STALE"}, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_STALE"}},
+		}, apitest.DirectSession, apitest.DirectAnswer{Status: 409, Code: "ACCEPT_STALE"}},
 	} {
-		for _, version := range []string{"v1", "v2"} {
-			t.Run(version+" "+row.name, func(t *testing.T) {
-				post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post to take: "+row.name))
-				taken, attempt := row.prepare(t, post)
-				before := acceptedOf(t, rig.Database, taken)
-				want := row.v1
-				if version == "v2" {
-					want = row.v2
-				}
-				response := rig.Take(t, version, taken, attempt, row.session, nil)
-				if !want.Holds(response) {
-					t.Errorf("the take: status=%d body=%s, want %d %s", response.Code, response.Body.String(), want.Status, want.Code)
-				}
-				if after := acceptedOf(t, rig.Database, taken); after != before {
-					t.Errorf("the refused take wrote: before %s, after %s", before, after)
-				}
-			})
-		}
+		t.Run(row.name, func(t *testing.T) {
+			post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post to take: "+row.name))
+			taken, attempt := row.prepare(t, post)
+			before := acceptedOf(t, rig.Database, taken)
+			response := rig.Take(t, taken, attempt, row.session, nil)
+			if !row.want.Holds(response) {
+				t.Errorf("the take: status=%d body=%s, want %d %s", response.Code, response.Body.String(), row.want.Status, row.want.Code)
+			}
+			if after := acceptedOf(t, rig.Database, taken); after != before {
+				t.Errorf("the refused take wrote: before %s, after %s", before, after)
+			}
+		})
 	}
 
 	t.Run("a forged frame naming a real attempt", func(t *testing.T) {
 		text := apitest.DirectText("A direct post S takes as its turn")
-		post := rig.Post(t, "v1", apitest.DirectSession, text)
-		took := rig.Take(t, "v2", post, 1, apitest.DirectSession, map[string]any{
+		post := rig.Post(t, apitest.DirectSession, text)
+		took := rig.Take(t, post, 1, apitest.DirectSession, map[string]any{
 			"envoy_stored_at": "2026-12-21T10:00:00.123Z", "plugin_receipt_to_accept_ms": 42,
 		})
 		if took.Code != http.StatusOK {
@@ -221,14 +215,12 @@ func TestTheTakeOfADirectPostRefusesEachCaseATakeOfAMessageRefuses(t *testing.T)
 			t.Errorf("the take appended %+v, want one comment.accepted of S's conversation naming attempt 1", events)
 		}
 		before := acceptedOf(t, rig.Database, post)
-		for _, version := range []string{"v1", "v2"} {
-			apitest.RequireDirectRefusal(t, "S's second take at "+version, rig.Take(t, version, post, 1, apitest.DirectSession, nil),
-				http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
-			if after := acceptedOf(t, rig.Database, post); after != before {
-				t.Errorf("the second take at %s wrote: before %s, after %s", version, before, after)
-			}
+		apitest.RequireDirectRefusal(t, "S's second take", rig.Take(t, post, 1, apitest.DirectSession, nil),
+			http.StatusConflict, "ACCEPT_ALREADY_ACCEPTED", text)
+		if after := acceptedOf(t, rig.Database, post); after != before {
+			t.Errorf("the second take wrote: before %s, after %s", before, after)
 		}
-		if other := rig.Take(t, "v2", post, 1, apitest.StrangerSession, nil); apitest.RefusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
+		if other := rig.Take(t, post, 1, apitest.StrangerSession, nil); apitest.RefusalCode(other.Body.Bytes()) != "ACCEPT_FORBIDDEN" {
 			t.Errorf("T's take of S's accepted attempt: status=%d body=%s, want 403 ACCEPT_FORBIDDEN", other.Code, other.Body.String())
 		}
 	})
@@ -246,7 +238,7 @@ func uuidSuffix() string {
 func TestATakeThatWaitsOnAStopsWithdrawalIsRefused(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A Send whose take waits on its Stop"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A Send whose take waits on its Stop"))
 	ctx := context.Background()
 	stop, err := rig.Database.Pool.Begin(ctx)
 	if err != nil {
@@ -260,7 +252,7 @@ func TestATakeThatWaitsOnAStopsWithdrawalIsRefused(t *testing.T) {
 		t.Fatalf("record the withdrawal: %v", err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() { answered <- rig.Take(t, "v2", post, 1, apitest.DirectSession, nil) }()
+	go func() { answered <- rig.Take(t, post, 1, apitest.DirectSession, nil) }()
 	apitest.WaitForLockWait(t, rig.Database, "%from comments where id = $1 for no key update%", answered)
 	if err := stop.Commit(ctx); err != nil {
 		t.Fatalf("commit the Stop's withdrawal: %v", err)
@@ -332,7 +324,7 @@ func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	t.Parallel()
 	listener := apitest.StoppedAndLive(t)
 	handler, database := testserver.NewTargetedMessageHandler(t, listener.Url)
-	stopped := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s1/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
+	stopped := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s1/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
 	if stopped.Code != http.StatusCreated {
 		t.Fatalf("the switch: status=%d body=%s", stopped.Code, stopped.Body.String())
 	}
@@ -344,7 +336,7 @@ func TestASwitchToAStoppedSessionFailsAndIsNotQueued(t *testing.T) {
 	if sends := listener.SentTo("s1"); len(sends) != 0 {
 		t.Errorf("the listener stored %d sends of the switch for the stopped session, want none", len(sends))
 	}
-	live := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/agents/s2/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
+	live := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/agents/s2/comments", map[string]any{"body": "/model claude-opus", "delivery": "steer"}, "alice")
 	if live.Code != http.StatusCreated {
 		t.Fatalf("the switch to a running session: status=%d body=%s", live.Code, live.Body.String())
 	}
@@ -370,7 +362,7 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 	const unknown = "s-unknown"
 	rig := testserver.NewDirectPostRig(t)
 	untried := func(t *testing.T) string {
-		post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A post whose first attempt waits"))
+		post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A post whose first attempt waits"))
 		apitest.SeedExec(t, rig.Database, "leave attempt 1 waiting, resolved to no session", `
 			update comment_deliveries set state = 'pending', envelope_id = null, session_id = null, claimed_at = now() - interval '2 minutes'
 			where comment_id = $1 and attempt = 1`, post)
@@ -398,7 +390,7 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 		end           func(t *testing.T) string
 	}{
 		{"a session that must be running is unknown", unknown, func(t *testing.T) string {
-			post := testserver.PostID(t, rig.AnsweredComment(t, "/api/v1/agents/"+unknown+"/comments", map[string]any{
+			post := testserver.PostID(t, rig.AnsweredComment(t, "/api/v2/agents/"+unknown+"/comments", map[string]any{
 				"body": apitest.DirectText("A post for a running session"), "delivery": "steer", "connected_only": true,
 			}))
 			testserver.AwaitIntentsSettled(t, rig.Database, post)
@@ -503,14 +495,14 @@ func TestACommandPostRecordsItsOutcome(t *testing.T) {
 		}
 		return core.DerefForTest(stored)
 	}
-	command := rig.Post(t, "v1", apitest.DirectSession, "/compact "+apitest.DirectText("now"))
+	command := rig.Post(t, apitest.DirectSession, "/compact "+apitest.DirectText("now"))
 	for _, refused := range []struct {
 		name, session string
 	}{{"before the take", apitest.DirectSession}, {"from a session outside the conversation", apitest.StrangerSession}} {
 		response := rig.DirectAnswer(t, "v1", command, refused.session, map[string]any{"attempt": 1, "body": "Compacted.", "command_outcome": "ran"})
 		apitest.RequireDirectRefusal(t, "an outcome "+refused.name, response, http.StatusForbidden, "REPLY_FORBIDDEN", "")
 	}
-	if took := rig.Take(t, "v1", command, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
+	if took := rig.Take(t, command, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
 		t.Fatalf("S's take of the command: status=%d body=%s", took.Code, took.Body.String())
 	}
 	successor := rig.DirectAnswer(t, "v2", command, apitest.SuccessorSession, map[string]any{"attempt": 1, "body": "Compacted, by the successor.", "command_outcome": "ran"})
@@ -525,8 +517,8 @@ func TestACommandPostRecordsItsOutcome(t *testing.T) {
 	if got := outcome(t, command); got != "ran@" {
 		t.Errorf("the attempt records outcome %q, want ran with its time", got)
 	}
-	plain := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("No command here"))
-	if took := rig.Take(t, "v1", plain, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
+	plain := rig.Post(t, apitest.DirectSession, apitest.DirectText("No command here"))
+	if took := rig.Take(t, plain, 1, apitest.DirectSession, nil); took.Code != http.StatusOK {
 		t.Fatalf("S's take of the plain post: status=%d body=%s", took.Code, took.Body.String())
 	}
 	refused := rig.DirectAnswer(t, "v1", plain, apitest.DirectSession, map[string]any{"attempt": 1, "body": "Done.", "command_outcome": "ran"})
@@ -547,7 +539,7 @@ func TestADirectPostToAnUnknownSessionIsQueuedAndReachesItOnRegister(t *testing.
 	rig := testserver.NewDirectPostRigOn(t, testserver.TestServerOptions{AgentPublisher: publisher})
 	const unknown = "s-unknown"
 	text := apitest.DirectText("A direct post to a session nobody knows")
-	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+unknown+"/comments", map[string]any{"body": text, "delivery": "steer"}, "alice")
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+unknown+"/comments", map[string]any{"body": text, "delivery": "steer"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("the post: status=%d body=%s", response.Code, response.Body.String())
 	}
@@ -690,7 +682,7 @@ func TestEveryRetryOpensAnAttemptUnderAKeyOfItsOwn(t *testing.T) {
 			testserver.AwaitIntentsSettled(t, rig.Database, comment.ID)
 			return comment.ID
 		}},
-		{"a direct post", func(t *testing.T, text string) string { return rig.Post(t, "v1", apitest.DirectSession, text) }},
+		{"a direct post", func(t *testing.T, text string) string { return rig.Post(t, apitest.DirectSession, text) }},
 		{"a broadcast copy", func(t *testing.T, text string) string {
 			created := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, rig.Handler, map[string]any{
 				"body": text, "delivery": "steer", "session_ids": []string{apitest.DirectSession},
@@ -818,7 +810,7 @@ func awaitCopiesOf(t *testing.T, rig *testserver.DirectPostRig, eventType, id st
 func TestASessionsOwnAnswerReachesNoSession(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post S answers"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post S answers"))
 	answer := apitest.DirectText("S's answer")
 	answered := rig.DirectAnswer(t, "v1", post, apitest.DirectSession, map[string]any{"attempt": 1, "body": answer})
 	if answered.Code != http.StatusCreated {

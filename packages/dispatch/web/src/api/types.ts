@@ -3,8 +3,6 @@ export type {
   ActorAct,
   ActorOrigin,
   Agent,
-  AgentComment,
-  AgentCommentRow,
   AgentLiveView,
   AgentPodRow,
   AgentStateRow,
@@ -145,7 +143,6 @@ export type {
   DeliveryTimingCell,
   DeliveryTimingDay,
   DeliveryUnownedIssue,
-  DirectPostInput,
   DispatchEvent,
   DispatchScope,
   DispatchTokenScope,
@@ -316,9 +313,26 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type {
+  ArtifactV2,
+  DirectPostInput,
+  Member,
+  ProjectAccess,
+} from "@legion/contracts/dispatch-api-v2";
 
-import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
+import type {
+  CommentWithTrees,
+  IssueCollaboratorAgent,
+  IssueCollaboratorLegion,
+} from "@legion/contracts";
+
+/** A post of an agent's conversation, which the routes of either API version answer. */
+export type AgentComment = CommentWithTrees & { send_request_key?: string };
+
+export type AgentCommentRow = AgentComment & {
+  replies: AgentComment[] | null;
+  unread: boolean;
+};
 
 export type IssueCollaboratorLegionAgent = IssueCollaboratorAgent & {
   readonly legion: IssueCollaboratorLegion;

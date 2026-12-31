@@ -79,7 +79,7 @@ const (
 )
 
 // A message alice sent to session s-planner on the release before this one, which s-planner
-// answered, is one conversation of s-planner's: GET /api/v1/agents/s-planner/comments lists it once
+// answered, is one conversation of s-planner's: GET /api/v2/agents/s-planner/comments lists it once
 // and unread, alice's Inbox lists it once as an Agent row holding the unread reply, and her Agents
 // badge counts that one reply. The three reads take the same roots, so the badge and the list agree
 // with the conversation.
@@ -107,7 +107,7 @@ func TestTheAgentInboxCountsWhatTheConversationShows(t *testing.T) {
 	for _, row := range apitest.DecodeBody[core.PageForTest[struct {
 		ID     string `json:"id"`
 		Unread bool   `json:"unread"`
-	}]](t, read("/api/v1/agents/s-planner/comments")).Items {
+	}]](t, read("/api/v2/agents/s-planner/comments")).Items {
 		if row.ID == movedDirectRoot && row.Unread {
 			conversations++
 		}

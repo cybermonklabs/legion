@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-var routePostAgentsSessionIdComments = core.DeclareRow(func(s *core.Server) core.RouteRow {
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
+		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightUntilPrivateForAPI,
 		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
@@ -32,5 +32,6 @@ var routePostAgentsSessionIdComments = core.DeclareRow(func(s *core.Server) core
 			core.UndeclaredKeyRefusal, core.CommentInvalidRefusal, core.MentionInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			core.PostDeletedRefusal, core.TargetMissingRefusal, core.QuoteAmbiguousRefusal, sessionIDMalformedRefusal,
 		},
+		RefusalForm: core.RefusalProblem,
 	}
 })

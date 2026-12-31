@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { AgentCommentRow, AgentConversationRead } from "@legion/contracts";
+import type { AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
@@ -55,6 +55,7 @@ import { sessionAskCountsQuery, userAgentStateQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
 import type {
   Agent,
+  AgentCommentRow,
   AgentPodRow,
   BroadcastCreated,
   CommentDelivery,
@@ -4219,7 +4220,7 @@ test("a live-view send out when the page reloads is sent again under its key and
     expect(within(held).getByText("Your message")).toBeTruthy();
     expect(within(held).getByText("Status please")).toBeTruthy();
     expect(within(held).getByRole("status").textContent).toBe("Sending…");
-    const path = `/api/v1/agents/${pressed?.[0]}/comments`;
+    const path = `/api/v2/agents/${pressed?.[0]}/comments`;
     expect(send.mock.calls.filter(([request]) => request.path === path)).toEqual([
       [
         { body: pressed?.[1], messageSource: pressed?.[3], method: "POST", path },
@@ -5820,7 +5821,7 @@ test("a send pressed offline goes late with Stop trying, and lands when the netw
   const online = onlineManager.isOnline();
   const page = await renderPlannerLiveView();
   page.createDirectPost.mockRejectedValue(
-    new NetworkError("/api/v1/agents/planner-session/comments", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/agents/planner-session/comments", new TypeError("Failed to fetch"))
   );
   jest.useFakeTimers();
   const user = userOnFakeClock();

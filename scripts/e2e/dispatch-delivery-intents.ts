@@ -108,7 +108,7 @@ const holdLine = "test hold: delivery write held before commit";
  *  it does after the server is admitted, before it sends anything (cmd/dispatch/startup_outbox.go). */
 const outboxHoldLine = "dispatch outbox: took the publisher hold";
 /** The route of a person's send to one session, as its access line names it. */
-const agentMessageRoute = "/api/v1/agents/{session_id}/comments";
+const agentMessageRoute = "/api/v2/agents/{session_id}/comments";
 /** The bounds --timing holds the server's own time of a message create to at this build. */
 const p95BoundMs = 500;
 const p99BoundMs = 2_000;
@@ -664,7 +664,7 @@ function comment(key: string, target: string, marker: string): Promise<unknown> 
 /** The person's send to one session, answered with the attempt as the relay settled it, or
  *  pending. */
 function agentMessage(session: string, marker: string): Promise<unknown> {
-  return asPerson("POST", `/api/v1/agents/${encodeURIComponent(session)}/comments`, {
+  return asPerson("POST", `/api/v2/agents/${encodeURIComponent(session)}/comments`, {
     body: `${marker} - a direct message.`,
     delivery: "aside",
   });

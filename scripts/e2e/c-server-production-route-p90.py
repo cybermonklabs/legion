@@ -35,7 +35,7 @@ ROUTES = [
     ("answer an ask", "POST", "/api/v1/asks/{id}/answer", True),
     ("read comments", "GET", "/api/v1/issues/{key}/comments", True),
     ("post a comment", "POST", "/api/v1/issues/{key}/comments", True),
-    ("Send", "POST", "/api/v1/agents/{session_id}/comments", True),
+    ("Send", "POST", "/api/v2/agents/{session_id}/comments", True),
     ("open an ask, all callers", "GET", "/api/v1/asks/{id}", False),
 ]
 READ_LIMIT = 200000

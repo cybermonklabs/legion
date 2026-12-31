@@ -248,7 +248,7 @@ export const answerCommentBodies = () =>
 export const answerDirectPosts = () =>
   answerRoute<
     (session: string, input: DirectPostInput, bounds: WriteBounds) => Promise<CommentWithTrees>
-  >("POST", "/api/v1/agents/*/comments");
+  >("POST", "/api/v2/agents/*/comments");
 
 export function resetRouteAnswers(): void {
   routes.length = 0;

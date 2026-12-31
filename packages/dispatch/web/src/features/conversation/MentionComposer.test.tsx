@@ -4354,7 +4354,7 @@ test.each([false, true])(
 test("a stopped send the reader comes back to a day later says its key has run out", async () => {
   const createDirectPost = spyOn(api, "createDirectPost").mockImplementation(
     (sessionID, input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: `/api/v1/agents/${sessionID}/comments` });
+      bounds.sent?.({ body: input, method: "POST", path: `/api/v2/agents/${sessionID}/comments` });
       return Promise.reject(
         new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
       );
@@ -4456,7 +4456,7 @@ for (const kind of ["comment", "message"] as const) {
         bounds.sent?.({
           body: input,
           method: "POST",
-          path: `/api/v1/agents/${sessionID}/comments`,
+          path: `/api/v2/agents/${sessionID}/comments`,
         });
         return new Promise<typeof createdPost>(() => {});
       }

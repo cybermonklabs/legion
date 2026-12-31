@@ -56,24 +56,22 @@ func readAgentComments(t *testing.T, response *httptest.ResponseRecorder) agentC
 	return page
 }
 
-// TestTheAgentListFollowsTheSessionRule: GET /agents/{session_id}/comments, at both versions, lists
-// the session's posts and no other session's to a person, and refuses the session's own token and
-// a credential that proves no session 403 OAUTH_SCOPE_REQUIRED, with no text of a post.
+// TestTheAgentListFollowsTheSessionRule: GET /api/v2/agents/{session_id}/comments lists the
+// session's posts and no other session's to a person, and refuses the session's own token and a
+// credential that proves no session 403 OAUTH_SCOPE_REQUIRED, with no text of a post.
 func TestTheAgentListFollowsTheSessionRule(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	text := apitest.DirectText("S's direct post")
-	post := rig.Post(t, "v1", apitest.DirectSession, text)
-	rig.Post(t, "v1", apitest.StrangerSession, apitest.DirectText("T's direct post"))
-	for _, version := range []string{"v1", "v2"} {
-		list := "/api/" + version + "/agents/" + apitest.DirectSession + "/comments"
-		apitest.RequireDirectRefusal(t, version+": S's own token", rig.AsSession(t, rig.SessionToken(apitest.DirectSession, true), http.MethodGet, list, nil),
-			http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
-		apitest.RequireDirectRefusal(t, version+": a credential that proves no session", apitest.BearerRequest(t, rig.Handler, http.MethodGet, list+"?session="+apitest.DirectSession, nil),
-			http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
-		if roots := readAgentComments(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, list, nil, "alice")).roots(); !slices.Equal(roots, []string{post}) {
-			t.Errorf("%s: a person lists %v, want S's post %s alone", version, roots, post)
-		}
+	post := rig.Post(t, apitest.DirectSession, text)
+	rig.Post(t, apitest.StrangerSession, apitest.DirectText("T's direct post"))
+	list := "/api/v2/agents/" + apitest.DirectSession + "/comments"
+	apitest.RequireDirectRefusal(t, "S's own token", rig.AsSession(t, rig.SessionToken(apitest.DirectSession, true), http.MethodGet, list, nil),
+		http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
+	apitest.RequireDirectRefusal(t, "a credential that proves no session", apitest.BearerRequest(t, rig.Handler, http.MethodGet, list+"?session="+apitest.DirectSession, nil),
+		http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
+	if roots := readAgentComments(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, list, nil, "alice")).roots(); !slices.Equal(roots, []string{post}) {
+		t.Errorf("a person lists %v, want S's post %s alone", roots, post)
 	}
 }
 
@@ -136,24 +134,25 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 			return apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "bob")
 		}},
 	}
+	path := "/api/v2/agents/" + apitest.DirectSession + "/comments"
+	for _, reader := range readers {
+		list := reader.read(path)
+		if roots := readAgentComments(t, list).roots(); !slices.Contains(roots, public) {
+			t.Errorf("%s: the list %v lacks the public issue's comment %s", reader.name, roots, public)
+		}
+		for _, text := range hidden {
+			if strings.Contains(list.Body.String(), text) {
+				t.Errorf("%s: the list holds a private comment: %s", reader.name, text)
+			}
+		}
+	}
+	owned := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, path, nil, "alice").Body.String()
+	for _, text := range append(hidden, publicText) {
+		if !strings.Contains(owned, text) {
+			t.Errorf("the private project's owner's list lacks %q", text)
+		}
+	}
 	for _, version := range []string{"v1", "v2"} {
-		for _, reader := range readers {
-			list := reader.read("/api/" + version + "/agents/" + apitest.DirectSession + "/comments")
-			if roots := readAgentComments(t, list).roots(); !slices.Contains(roots, public) {
-				t.Errorf("%s: %s: the list %v lacks the public issue's comment %s", version, reader.name, roots, public)
-			}
-			for _, text := range hidden {
-				if strings.Contains(list.Body.String(), text) {
-					t.Errorf("%s: %s: the list holds a private comment: %s", version, reader.name, text)
-				}
-			}
-		}
-		owned := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.DirectSession+"/comments", nil, "alice").Body.String()
-		for _, text := range append(hidden, publicText) {
-			if !strings.Contains(owned, text) {
-				t.Errorf("%s: the private project's owner's list lacks %q", version, text)
-			}
-		}
 		messages := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.DirectSession+"/messages", nil, "alice")
 		if messages.Code != http.StatusOK {
 			t.Errorf("%s: the private project's owner's message list: status=%d body=%s, want 200", version, messages.Code, messages.Body.String())
@@ -170,13 +169,14 @@ func TestTheAgentListShowsNoCommentTheCallerCannotRead(t *testing.T) {
 // agent list answers one: the root post's own fields, the conversation's session among them, its
 // replies, oldest first, whether the conversation holds a reply its reader has not read, and, to
 // its author alone, the request key of the Send that stored it, which the live view matches a kept
-// Send to its post by. Each version answers it.
+// Send to its post by.
 func TestTheAgentListAnswersTodaysRowShape(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
 	key := uuid.NewString()
 	text := apitest.DirectText("A keyed direct post")
-	sent := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments",
+	list := "/api/v2/agents/" + apitest.DirectSession + "/comments"
+	sent := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, list,
 		map[string]any{"body": text, "delivery": "steer"}, "alice", key)
 	if sent.Code != http.StatusCreated {
 		t.Fatalf("alice's keyed direct post: status=%d body=%s, want 201", sent.Code, sent.Body.String())
@@ -190,36 +190,34 @@ func TestTheAgentListAnswersTodaysRowShape(t *testing.T) {
 		map[string]any{"actor": apitest.SessionActorOf(apitest.DirectSession), "attempt": 1, "body": answer}); answered.Code != http.StatusCreated {
 		t.Fatalf("S's answer: status=%d body=%s, want 201", answered.Code, answered.Body.String())
 	}
-	for _, version := range []string{"v1", "v2"} {
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.DirectSession+"/comments", nil, "alice")
-		page := readAgentComments(t, response)
-		if len(page.Items) != 1 {
-			t.Fatalf("%s: the list holds %d conversations, want the one: %s", version, len(page.Items), response.Body.String())
+	response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, list, nil, "alice")
+	page := readAgentComments(t, response)
+	if len(page.Items) != 1 {
+		t.Fatalf("the list holds %d conversations, want the one: %s", len(page.Items), response.Body.String())
+	}
+	row := page.Items[0]
+	if row.ID != post || row.Body != text || row.DirectSessionID == nil || *row.DirectSessionID != apitest.DirectSession {
+		t.Errorf("the row is %s (%q) of %v, want %s (%q) of %s", row.ID, row.Body, row.DirectSessionID, post, text, apitest.DirectSession)
+	}
+	if row.SendRequestKey == nil || *row.SendRequestKey != key {
+		t.Errorf("the row's send_request_key is %v, want the key %s alice sent it under", row.SendRequestKey, key)
+	}
+	if len(row.Replies) != 1 || row.Replies[0].Body != answer || !row.Unread {
+		t.Errorf("the row's replies are %+v, unread %t, want S's answer, unread", row.Replies, row.Unread)
+	}
+	var raw struct {
+		Items []map[string]json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode the list: %v", err)
+	}
+	for _, member := range []string{"id", "issue_key", "artifact_id", "direct_session_id", "broadcast_id", "author", "body", "reply_to", "answers", "created_at", "mentions", "deliveries", "replies", "unread", "send_request_key"} {
+		if _, held := raw.Items[0][member]; !held {
+			t.Errorf("the row holds no %s: %v", member, slices.Sorted(maps.Keys(raw.Items[0])))
 		}
-		row := page.Items[0]
-		if row.ID != post || row.Body != text || row.DirectSessionID == nil || *row.DirectSessionID != apitest.DirectSession {
-			t.Errorf("%s: the row is %s (%q) of %v, want %s (%q) of %s", version, row.ID, row.Body, row.DirectSessionID, post, text, apitest.DirectSession)
-		}
-		if row.SendRequestKey == nil || *row.SendRequestKey != key {
-			t.Errorf("%s: the row's send_request_key is %v, want the key %s alice sent it under", version, row.SendRequestKey, key)
-		}
-		if len(row.Replies) != 1 || row.Replies[0].Body != answer || !row.Unread {
-			t.Errorf("%s: the row's replies are %+v, unread %t, want S's answer, unread", version, row.Replies, row.Unread)
-		}
-		var raw struct {
-			Items []map[string]json.RawMessage `json:"items"`
-		}
-		if err := json.Unmarshal(response.Body.Bytes(), &raw); err != nil {
-			t.Fatalf("%s: decode the list: %v", version, err)
-		}
-		for _, member := range []string{"id", "issue_key", "artifact_id", "direct_session_id", "broadcast_id", "author", "body", "reply_to", "answers", "created_at", "mentions", "deliveries", "replies", "unread", "send_request_key"} {
-			if _, held := raw.Items[0][member]; !held {
-				t.Errorf("%s: the row holds no %s: %v", version, member, slices.Sorted(maps.Keys(raw.Items[0])))
-			}
-		}
-		other := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/"+version+"/agents/"+apitest.DirectSession+"/comments", nil, "bob")
-		if page := readAgentComments(t, other); len(page.Items) != 1 || page.Items[0].SendRequestKey != nil {
-			t.Errorf("%s: another person's read of the list answers the send key: %s", version, other.Body.String())
-		}
+	}
+	other := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, list, nil, "bob")
+	if page := readAgentComments(t, other); len(page.Items) != 1 || page.Items[0].SendRequestKey != nil {
+		t.Errorf("another person's read of the list answers the send key: %s", other.Body.String())
 	}
 }

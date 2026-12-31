@@ -55,20 +55,20 @@ func TestADirectPostDeliversOnlyToItsSession(t *testing.T) {
 			named[index] = map[string]any{"target": target}
 		}
 		text := apitest.DirectText("A direct post naming " + strings.Join(mentions, " and "))
-		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments",
+		response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 			map[string]any{"body": text, "delivery": "steer", "mentions": named}, "alice")
 		apitest.RequireDirectRefusal(t, "a direct post mentioning "+strings.Join(mentions, ", "), response, http.StatusBadRequest, "MENTION_INPUT", "")
 		if after := directPostCount(t, rig); after != before {
 			t.Errorf("the refused direct post mentioning %v stored rows: %s, then %s", mentions, before, after)
 		}
 	}
-	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments",
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 		map[string]any{"body": apitest.DirectText("A direct post naming nobody"), "mentions": []any{}}, "alice"); response.Code != http.StatusCreated {
 		t.Errorf("a direct post with an empty mentions list: status=%d body=%s, want 201", response.Code, response.Body.String())
 	}
 
 	text := apitest.DirectText("A direct post. Ask [@Beta](dispatch://agent/" + apitest.StrangerSession + ") too.")
-	post := rig.Post(t, "v1", apitest.DirectSession, text)
+	post := rig.Post(t, apitest.DirectSession, text)
 	var mentions, attempts []string
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
 		select coalesce((select array_agg(target order by target) from comment_mentions where comment_id = $1), '{}'),
@@ -99,17 +99,17 @@ func TestADirectPostCreateNeedsThePersonScope(t *testing.T) {
 	rig := testserver.NewDirectPostRig(t)
 	before := directPostCount(t, rig)
 	text := apitest.DirectText("A direct post an agent sent")
-	for version, response := range map[string]func() *httptest.ResponseRecorder{
-		"v1 under the shared agent token": func() *httptest.ResponseRecorder {
-			return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments",
+	for credential, response := range map[string]func() *httptest.ResponseRecorder{
+		"under the shared agent token": func() *httptest.ResponseRecorder {
+			return apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 				map[string]any{"body": text, "delivery": "steer", "actor": apitest.SessionActorOf(apitest.StrangerSession)})
 		},
-		"v2 under a session's token": func() *httptest.ResponseRecorder {
+		"under a session's token": func() *httptest.ResponseRecorder {
 			return rig.AsSession(t, rig.SessionToken(apitest.StrangerSession, false), http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments",
 				map[string]any{"body": text, "delivery": "steer"})
 		},
 	} {
-		apitest.RequireDirectRefusal(t, "a direct post "+version, response(), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
+		apitest.RequireDirectRefusal(t, "a direct post "+credential, response(), http.StatusForbidden, "OAUTH_SCOPE_REQUIRED", text)
 	}
 	if after := directPostCount(t, rig); after != before {
 		t.Errorf("the refused direct posts stored rows: %s, then %s", before, after)
@@ -138,11 +138,11 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 		withAct bool
 	}{
 		{"through the person's token an agent holds", func(text string) *httptest.ResponseRecorder {
-			return rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments", token,
+			return rig.Serve(caller.Presenting(t, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments", token,
 				map[string]any{"body": text, "delivery": "steer"}))
 		}, true},
 		{"from the person's browser", func(text string) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+apitest.DirectSession+"/comments", map[string]any{"body": text, "delivery": "steer"}, "alice")
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/agents/"+apitest.DirectSession+"/comments", map[string]any{"body": text, "delivery": "steer"}, "alice")
 		}, false},
 	} {
 		text := apitest.DirectText("A direct post " + row.name)
@@ -168,7 +168,7 @@ func TestAPostThroughAnAgentsTokenIsNeverATurn(t *testing.T) {
 func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	root := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post T follows"))
+	root := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post T follows"))
 	apitest.RequireDirectRefusal(t, "a follow of the direct thread", apitest.BearerRequest(t, rig.Handler, http.MethodPut,
 		"/api/v1/comments/"+root+"/followers/"+apitest.StrangerSession, map[string]any{"actor": apitest.SessionActorOf(apitest.StrangerSession)}), http.StatusConflict, "NOT_AN_ISSUE_MESSAGE", "")
 	if _, err := rig.Database.Pool.Exec(context.Background(),
@@ -221,7 +221,7 @@ func TestADirectThreadTakesNoFollowAndItsReplyReachesOnlyItsSession(t *testing.T
 func TestADirectPostsEventsCarryNoProject(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDirectPostRig(t)
-	post := rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText("A direct post whose events name no project"))
+	post := rig.Post(t, apitest.DirectSession, apitest.DirectText("A direct post whose events name no project"))
 	answered := apitest.BearerRequest(t, rig.Handler, http.MethodPost, "/api/v1/comments/"+post+"/direct-replies",
 		map[string]any{"actor": apitest.SessionActorOf(apitest.DirectSession), "attempt": 1, "body": "The direct post, answered."})
 	if answered.Code != http.StatusCreated {
@@ -310,7 +310,7 @@ func TestADirectPostCreateAnswersTheOutcomeTheRelaySettled(t *testing.T) {
 			body := map[string]any{"body": text, "delivery": "steer"}
 			maps.Copy(body, row.extra)
 			answered := rig.InBackgroundOn(t, context.Background(), &apitest.AnswersRequest{
-				Method: http.MethodPost, Path: "/api/v1/agents/" + row.session + "/comments", Input: body,
+				Method: http.MethodPost, Path: "/api/v2/agents/" + row.session + "/comments", Input: body,
 			})
 			post := testwait.Until(t, "the direct post to commit its delivery intent", func() (string, bool) {
 				select {

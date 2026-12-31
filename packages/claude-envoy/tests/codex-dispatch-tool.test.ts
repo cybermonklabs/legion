@@ -637,7 +637,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
             writeInit,
           )
         }
-        if (request.method === "POST" && /^\/api\/v1\/agents\/[^/]+\/comments$/.test(pathname)) {
+        if (request.method === "POST" && /^\/api\/v2\/agents\/[^/]+\/comments$/.test(pathname)) {
           return Response.json(
             {
               body: "note",
@@ -1054,7 +1054,7 @@ CODEX_THREAD_ID=${OTHER_THREAD} ${JSON.stringify(process.execPath)} ${JSON.strin
     expect(postedToOther.text).toContain("[exit 0]")
     expect(
       dispatchRequests.filter(
-        (req) => req.method === "POST" && req.path === `/api/v1/agents/${OTHER_THREAD}/comments`,
+        (req) => req.method === "POST" && req.path === `/api/v2/agents/${OTHER_THREAD}/comments`,
       ),
     ).toMatchObject([{ sessionFromToken: CALLING_THREAD }])
 

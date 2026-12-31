@@ -279,7 +279,7 @@ test("the search bar's send to an agent posts a direct post to that session in m
       page.getByRole("heading", { name: "The watch rota" }),
       words
     );
-    const sent = posted(page, `/api/v1/agents/${session}/comments`);
+    const sent = posted(page, `/api/v2/agents/${session}/comments`);
     await bar.getByRole("option", { name: `Send this to the agent on ${issue.key}` }).click();
     const response = await sent;
     const body = `${issue.key}: ${words}`;
@@ -472,7 +472,7 @@ test("the live view's switch to a running session is a direct post with connecte
     const page = await alice.newPage();
     await page.setViewportSize({ height: 800, width: 1280 });
     const messageRoutes = messageRouteRequests(page);
-    const path = `/api/v1/agents/${AGENT.session_id}/comments`;
+    const path = `/api/v2/agents/${AGENT.session_id}/comments`;
     await page.goto(`/agents/${AGENT.session_id}/live`);
     const model = page.getByRole("combobox", { name: "Model" });
     await expect(model).toHaveValue("anthropic/model-a");
@@ -838,7 +838,7 @@ test("a send an old tab kept under a key that carried nothing goes on the direct
     const page = await alice.newPage();
     await plantKept(page, keptAgentSend(key, body, "never out"));
     const messageRoutes = messageRouteRequests(page);
-    const sent = keyedAnswer(page, `/api/v1/agents/${AGENT.session_id}/comments`);
+    const sent = keyedAnswer(page, `/api/v2/agents/${AGENT.session_id}/comments`);
     await openAgents(page);
     const { key: sentKey, response } = await sent;
     expect(sentKey, "the key the send went under").toBe(key);

@@ -155,7 +155,7 @@ const NO_DOCUMENT: DispatchReadingUncarried = {
 };
 
 const DIRECT_MESSAGE_REACH =
-  "/agents, a direct post sent to a session (`POST /api/v1/agents/{session_id}/comments`), and the session's answer at `POST /api/v1/comments/{id}/direct-replies`";
+  "/agents, a direct post sent to a session (`POST /api/v2/agents/{session_id}/comments`), and the session's answer at `POST /api/v1/comments/{id}/direct-replies`";
 
 const DECISIONS_PANEL_PROOF: DispatchReadingProof = {
   file: "packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx",

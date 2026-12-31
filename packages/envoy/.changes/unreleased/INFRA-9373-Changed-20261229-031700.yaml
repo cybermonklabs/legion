@@ -37,6 +37,8 @@ body: |-
   - It shows no direct post of release 1 and stores no answer to one. From pi-envoy 33.9.0 and
     claude-envoy 18.9.0 on, a plugin tells its agent of an answer that was not stored, or after a 503
     that it may have been stored and how to look first.
+  - An old `/api/v1` address can end while this release runs. It then answers 410 with a hint to update
+    and stores nothing, and the person does not see an answer that an outdated plugin sent there.
 
   The message lists, `GET /issues/{key}/messages` and `GET /agents/{session_id}/messages`, hold each
   thread whose first post was a message or came to a recipient through a message route, with its

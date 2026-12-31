@@ -339,7 +339,7 @@ export class ConversationPage {
     const composer = this.page.getByTestId("agent-composer");
     await this.page.getByRole("combobox", { name: "Delivery mode" }).selectOption(mode);
     await composer.locator("textarea").fill(message);
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/comments`;
     await this.page.getByTestId("agent-thread").evaluate(
       (viewport, { url, reader }) => {
         const host = window as SendWatchWindow;
@@ -685,7 +685,7 @@ export class ConversationPage {
   }
 
   async holdSendAnswer(body: string): Promise<HeldAnswer> {
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/comments`;
     const stored = Promise.withResolvers<{ status: number; request: Fields; answer: Fields }>();
     const routes: Route[] = [];
     let holding = true;
@@ -902,7 +902,7 @@ export class ConversationPage {
       await list.leave();
       return false;
     }
-    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/comments`;
+    const url = `${this.url}/api/v2/agents/${encodeURIComponent(this.session)}/comments`;
     const body = `/model ${model}`;
     const [stored] = await Promise.all([
       this.page.waitForResponse(

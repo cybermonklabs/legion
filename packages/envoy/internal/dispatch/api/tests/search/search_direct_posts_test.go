@@ -54,7 +54,7 @@ func TestNoSearchFindsADirectPost(t *testing.T) {
 		"a broadcast's copy":                  "yellowhammer",
 	}
 	posts := map[string]string{
-		"a direct post written on this build": rig.Post(t, "v1", apitest.DirectSession, apitest.DirectText(words["a direct post written on this build"])),
+		"a direct post written on this build": rig.Post(t, apitest.DirectSession, apitest.DirectText(words["a direct post written on this build"])),
 		"a direct message the base wrote":     rig.BaseDirectMessage(t, apitest.DirectSession, apitest.DirectText(words["a direct message the base wrote"])),
 	}
 	broadcast := apitest.DecodeBody[apitest.BroadcastResponse](t, apitest.PostBroadcast(t, rig.Handler, map[string]any{
