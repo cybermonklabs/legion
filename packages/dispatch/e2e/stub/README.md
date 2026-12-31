@@ -36,6 +36,9 @@ An issue's page left open for a second marks the issue as read. A row that check
 page looks can end its seed with `markIssuesRead` (`e2e/stub/read-issues.ts`), after the last
 write that adds an event: the server then holds the mark already, and the page sends none. A row
 about unread state, or about a page marking an issue as read, seeds no such mark.
+When a row ends, the recorder waits until the page has sent nothing for a second, at most 15
+seconds, before it writes the recording: a row that ends as it opens a page then holds that page's
+reads too.
 A recording answers only what one run sent, so a request the page sends only at
 some speeds has no recorded answer. The replay answers two kinds of such reads from the
 `/api/v1/reference-reads` answers the recording holds. When the page asks for reads in batches other

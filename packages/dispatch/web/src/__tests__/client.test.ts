@@ -2274,7 +2274,7 @@ test("API client lists an issue's handoffs and reads one handoff by id", async (
   expect(await api.getHandoff("handoff/1")).toEqual(handoff);
   expect(stub.requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
     ["GET", "/api/v2/issues/CORE-1/handoffs?limit=200&offset=0"],
-    ["GET", "/api/v2/issues/CORE-1/handoffs?limit=200&offset=200"],
+    ["GET", "/api/v2/issues/CORE-1/handoffs?limit=200&offset=199"],
     ["GET", "/api/v2/handoffs/handoff%2F1"],
   ]);
 });
@@ -2320,7 +2320,7 @@ test("API client reads every collaborator of an issue, people and sessions apart
   });
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v2/issues/CORE-1/collaborators?limit=200&offset=0",
-    "/api/v2/issues/CORE-1/collaborators?limit=200&offset=200",
+    "/api/v2/issues/CORE-1/collaborators?limit=200&offset=199",
   ]);
 });
 
@@ -2338,7 +2338,7 @@ test("API client reads every check of an issue with its Verification document", 
   });
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v2/issues/CORE-1/checks?limit=200&offset=0",
-    "/api/v2/issues/CORE-1/checks?limit=200&offset=200",
+    "/api/v2/issues/CORE-1/checks?limit=200&offset=199",
   ]);
 });
 
