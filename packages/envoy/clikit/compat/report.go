@@ -156,7 +156,8 @@ type Input struct {
 	// Head is the program's live catalogue, from FromProgram or from `help --json` of the built
 	// program.
 	Head *Catalogue
-	// Table is the program's migration table.
+	// Table is the program's migration table. Leave it empty to check the table that the head's
+	// catalogue lists.
 	Table []Row
 	// Releases are the catalogues of the supported releases. Leave it empty before the first
 	// Go release of the program.
@@ -168,12 +169,16 @@ type Input struct {
 
 // Verify runs Compare from a program's test. It logs the diff, writes it to RecordDir, and fails
 // the test when the diff fails, when the head lists no command, or when there is neither a
-// released catalogue nor a migration row, so nothing would be compared.
+// released catalogue nor a migration row, in the input or in the head's catalogue, so nothing
+// would be compared.
 func Verify(t T, in Input) Results {
 	t.Helper()
 	if in.Head == nil || len(in.Head.Commands) == 0 {
 		t.Errorf("UNKNOWN: the head's catalogue lists no command, so the compatibility diff compares nothing")
 		return Results{}
+	}
+	if len(in.Table) == 0 {
+		in.Table = TableOf(in.Head)
 	}
 	if len(in.Releases) == 0 && len(in.Table) == 0 {
 		t.Errorf("UNKNOWN: %s has no released catalogue and no migration row, so the compatibility diff compares nothing", in.Head.Program)

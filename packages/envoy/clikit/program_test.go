@@ -82,6 +82,7 @@ func TestCheckRefusesIncompleteOrMisnamedLeaves(t *testing.T) {
 		{"syntax example without reason", []string{"item", "send"}, func(d *clikit.Declaration) { d.Examples[0].Class = "syntax" }, "invalid example"},
 		{"unknown kind", []string{"item", "send"}, func(d *clikit.Declaration) { d.Kind = "thing" }, "command kind"},
 		{"redeclared exit", []string{"item", "send"}, func(d *clikit.Declaration) { d.ExitCodes = []clikit.Exit{{Code: 1, Meaning: "again"}} }, "exit 1"},
+		{"refused flag it takes", []string{"item", "send"}, func(d *clikit.Declaration) { d.RefusedFlags = map[string]string{"json": "item list"} }, "refused flag --json"},
 		{"last word not a verb", []string{"item", "frobnicate"}, nil, "want an entity and a verb"},
 		{"verb alone", []string{"send"}, nil, "want an entity and a verb"},
 		{"four words", []string{"space", "item", "part", "send"}, nil, "want an entity and a verb"},

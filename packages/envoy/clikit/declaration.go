@@ -192,6 +192,11 @@ func (d Declaration) validate(cmd *cobra.Command) error {
 		}
 		exits[exit.Code] = true
 	}
+	for name, owner := range d.RefusedFlags {
+		if cmd.Flags().Lookup(name) != nil || strings.TrimSpace(owner) == "" {
+			return fmt.Errorf("%s: refused flag --%s is a flag of the command or names no command that takes it", cmd.CommandPath(), name)
+		}
+	}
 	return nil
 }
 

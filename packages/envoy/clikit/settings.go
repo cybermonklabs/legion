@@ -24,7 +24,10 @@
 // makes one stat of /dev/null/clikit-parsed, a path that cannot exist, as a marker in system call
 // traces. UserAgent returns "product/version (command path)", without the program name in the
 // path. The catalogue's contract_digest is the SHA-256 of the RFC 8785 form of every catalogue
-// member except build.
+// member except build. Its migration member is Program.Migration whole, in every view and as an
+// empty list for a program with no table, so a reader of the catalogue sees which old forms the
+// program refuses and the new forms it names. A flag named in Declaration.RefusedFlags exits 2
+// before the command runs and names the command that takes it.
 package clikit
 
 import (

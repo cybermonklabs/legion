@@ -207,7 +207,7 @@ func editDistance(a, b string) int {
 	return previous[len(b)]
 }
 
-func (p *Program) flagError(_ *cobra.Command, err error) error {
+func (p *Program) flagError(cmd *cobra.Command, err error) error {
 	var missing *pflag.ValueRequiredError
 	var invalid *pflag.InvalidValueError
 	var unknown *pflag.NotExistError
@@ -218,6 +218,9 @@ func (p *Program) flagError(_ *cobra.Command, err error) error {
 		return Usage("--" + invalid.GetFlag().Name + " has an invalid value.")
 	case errors.As(err, &unknown) && unknown.GetSpecifiedShortnames() != "":
 		return Usage("Unknown flag -" + unknown.GetSpecifiedName() + ".")
+	case errors.As(err, &unknown) && p.decls[cmd].RefusedFlags[unknown.GetSpecifiedName()] != "":
+		name := unknown.GetSpecifiedName()
+		return Usage(fmt.Sprintf("--%s is a flag of %s %s, not of %s.", name, p.Root.Name(), p.decls[cmd].RefusedFlags[name], cmd.CommandPath()))
 	case errors.As(err, &unknown):
 		return Usage("Unknown flag --" + unknown.GetSpecifiedName() + ".")
 	default:
