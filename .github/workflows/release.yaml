@@ -592,27 +592,28 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
           legion legion-v packages/daemon "$RUNNER_TEMP/release-notes.md"
           >> "$GITHUB_OUTPUT"
-      - uses: ./.github/actions/setup-bun
+      - name: Plan the test image's plugin versions
+        id: plugins
         if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
+          for f in pi_envoy:pi-envoy-v:packages/pi-envoy pi_legion:pi-legion-v:packages/pi-legion; do
+            IFS=: read -r family prefix dir <<< "$f"
+            printf '%s=%s\n' "$family" "$("$resolve" --resolved "$family" "$prefix" "$dir")"
+          done >> "$GITHUB_OUTPUT"
       - name: Read the worker image versions
         id: image
         env:
           VERSION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion.version || steps.version.outputs.version }}
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_SOURCE_ROOT: ${{ github.workspace }}/.release-source
+          PI_LEGION: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || steps.plugins.outputs.pi_legion }}
+          PI_ENVOY: ${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || steps.plugins.outputs.pi_envoy }}
         run: |
           image=$(.github/scripts/repo-paths.sh worker_image)
           omp_pin=$(<.omp-pin)
           printf 'omp_version=%s\nname=%s\nlabel=%s\n' "${omp_pin##*@}" "$image" "${VERSION:-sha-${RELEASE_SHA::12}}" >> "$GITHUB_OUTPUT"
-          resolve="$GITHUB_WORKSPACE/.github/scripts/release-resolve-version.sh"
-          for f in pi_envoy:pi-envoy-v:packages/pi-envoy pi_legion:pi-legion-v:packages/pi-legion pi_dispatch:pi-dispatch-v:plugins/pi-dispatch; do
-            IFS=: read -r family prefix dir <<< "$f"
-            v=$(jq -er --arg f "$family" '.[$f].resolved_version // empty | select(test("\\A(0|[1-9][0-9]*)([.](0|[1-9][0-9]*)){2}\\z"))' <<< "$RELEASE_PLAN" 2>/dev/null) || {
-              [ "$GITHUB_EVENT_NAME" != push ] || exit 1
-              v=$("$resolve" --resolved "$family" "$prefix" "$dir")
-            }
-            printf '%s=%s\n' "$family" "$v"
-          done >> "$GITHUB_OUTPUT"
+          printf 'pi_legion=%s\npi_envoy=%s\n' "$PI_LEGION" "$PI_ENVOY" >> "$GITHUB_OUTPUT"
       - name: Read the contract rank
         id: contract_order
         if: github.event_name == 'workflow_dispatch'
@@ -644,7 +645,6 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
-            PI_DISPATCH_VERSION=${{ steps.image.outputs.pi_dispatch }}
       - id: archive
         run: |
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
@@ -676,7 +676,6 @@ jobs:
       version: ${{ steps.image.outputs.label }}
       pi_legion: ${{ steps.image.outputs.pi_legion }}
       pi_envoy: ${{ steps.image.outputs.pi_envoy }}
-      pi_dispatch: ${{ steps.image.outputs.pi_dispatch }}
     steps: *worker_image_steps
 
   dist_build:
@@ -751,7 +750,6 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
-            PI_DISPATCH_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_dispatch.resolved_version || needs.worker_image_test.outputs.pi_dispatch }}
       - name: Build and check the distribution image
         if: *has_dist_recipe
         id: archive

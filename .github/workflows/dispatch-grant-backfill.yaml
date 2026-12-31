@@ -530,7 +530,7 @@ jobs:
             fi
           done
           plan=$(jq -c '
-            .legion_embed_ready = ([.pi_envoy, .pi_legion, .pi_dispatch, .claude_envoy] |
+            .legion_embed_ready = ([.pi_envoy, .pi_legion, .claude_envoy] |
               all((.state == "reserved" or .state == "skipped") and
                 (.resolved_version | type == "string" and length > 0))) |
             .worker_any_reserved = ((.legion.state == "reserved" and .legion_embed_ready) or

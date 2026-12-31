@@ -84,7 +84,7 @@ jobs:
               (if .state == "superseded" then .resolved_version == ""
                else (.resolved_version | semver) end)) and
             ($plan.legion_embed_ready ==
-              ([$plan.pi_envoy, $plan.pi_legion, $plan.pi_dispatch, $plan.claude_envoy] |
+              ([$plan.pi_envoy, $plan.pi_legion, $plan.claude_envoy] |
                 all((.state == "reserved" or .state == "skipped") and (.resolved_version | semver)))) and
             all(["plan_and_reserve", "legion_build", "pi_envoy_build", "pi_legion_build",
                  "pi_dispatch_build", "claude_envoy_build", "codex_envoy_build",
@@ -572,22 +572,21 @@ jobs:
           touch "$notes"
           "$GITHUB_WORKSPACE/.github/scripts/release-publish-npm.sh" @sjawhar/codex-dispatch "$CODEX_DISPATCH" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
           "$GITHUB_WORKSPACE/.github/scripts/release-create.sh" "codex-dispatch-v$CODEX_DISPATCH" "$notes" "$RUNNER_TEMP"/packages/codex-dispatch-tarball/*.tgz
-      # The worker image embeds pi-envoy, pi-dispatch, pi-legion and claude-envoy
+      # The worker image embeds pi-envoy, pi-legion and claude-envoy
       # (codex-envoy derives from claude-envoy). Only those families gate the
-      # worker; cipher and codex-envoy publish independently.
+      # worker; cipher, dispatch and codex-envoy publish independently.
       - name: Allow the worker image
         id: worker_ready
         if: >-
           !cancelled() && steps.validated.outcome == 'success' && steps.source.outcome == 'success' &&
           steps.source.outputs.current == 'true' && steps.source.outputs.pi_envoy == 'true' &&
-          steps.source.outputs.pi_legion == 'true' && steps.source.outputs.pi_dispatch == 'true' &&
+          steps.source.outputs.pi_legion == 'true' &&
           steps.source.outputs.claude == 'true' &&
           fromJSON(inputs.builds).worker_image.result == 'success' &&
           fromJSON(fromJSON(inputs.builds).plan_and_reserve.outputs.plan).legion_embed_ready &&
           (env.LEGION_STATE == 'reserved' || env.LEGION_STATE == 'skipped') &&
           (env.PI_ENVOY_STATE == 'skipped' || (env.PI_ENVOY_STATE == 'reserved' && steps.pi_envoy.outcome == 'success')) &&
           (env.PI_LEGION_STATE == 'skipped' || (env.PI_LEGION_STATE == 'reserved' && steps.pi_legion.outcome == 'success')) &&
-          (env.PI_DISPATCH_STATE == 'skipped' || (env.PI_DISPATCH_STATE == 'reserved' && steps.pi_dispatch.outcome == 'success')) &&
           (env.CLAUDE_STATE == 'skipped' || (env.CLAUDE_STATE == 'reserved' && steps.claude_names.outcome == 'success'))
         run: echo 'ready=true' >> "$GITHUB_OUTPUT"
 
