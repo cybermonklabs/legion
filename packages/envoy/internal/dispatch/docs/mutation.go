@@ -273,8 +273,6 @@ func (s *Service) liveStartOf(fork *crdt.Doc, write *liveWrite) *liveStart {
 		switch {
 		case write.forkMarkdown != nil:
 			start.markdown, start.known = *write.forkMarkdown, &s.renderPaths.beforeFromRoom
-		case write.tree != nil:
-			start.markdown, start.known = write.markdown, &s.renderPaths.beforeFromWrite
 		}
 	}
 	return start
