@@ -114,7 +114,7 @@ Every other consumer of the copy stream loses those copies too: Dispatch's `disp
 The receipts of the copies it removes stay in `ENVOY_CI_RECEIPTS`, so the repair reads their objects where a covered loss range reaches them.
 Before you run the command, confirm that each of those readers can lose the copies below the cutoff.
 It is the only purge that writes gap rows.
-The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scripts/README.md`), removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
+The one other documented purge, `legacy-subjects-purge.sh`, removes only old-form subjects of the rename, each by its literal subject, and no copy on `ENVOY_CI_COPIES`.
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
