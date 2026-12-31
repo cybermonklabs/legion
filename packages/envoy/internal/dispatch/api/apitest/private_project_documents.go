@@ -93,26 +93,32 @@ func AnswerDifferences(hidden, missing *httptest.ResponseRecorder, private *stri
 }
 
 func headerDifferences(hidden, missing *httptest.ResponseRecorder, private *strings.Replacer) []string {
+	got, want := hidden.Header().Clone(), missing.Header().Clone()
+	for _, values := range want {
+		for index, value := range values {
+			values[index] = private.Replace(value)
+		}
+	}
+	if hidden.Body.String() != missing.Body.String() {
+		got.Del("ETag")
+		want.Del("ETag")
+	}
+	return HeaderDifferences(got, want, contracts.DispatchAsOfHeader)
+}
+
+// HeaderDifferences says how the headers of an answer are not those of another. Both answers hold each
+// header that anyValue names or neither does, and only its value may differ.
+func HeaderDifferences(answer, other http.Header, anyValue ...string) []string {
 	var differences []string
-	sameBody := hidden.Body.String() == missing.Body.String()
-	keys := map[string]bool{}
-	for key := range hidden.Header() {
-		keys[key] = true
-	}
-	for key := range missing.Header() {
-		keys[key] = true
-	}
-	for _, key := range slices.Sorted(maps.Keys(keys)) {
-		if key == "Etag" && !sameBody {
+	names := slices.Concat(slices.Collect(maps.Keys(answer)), slices.Collect(maps.Keys(other)))
+	slices.Sort(names)
+	for _, name := range slices.Compact(names) {
+		got, want := answer[name], other[name]
+		free := slices.ContainsFunc(anyValue, func(held string) bool { return http.CanonicalHeaderKey(held) == name })
+		if free && len(got) > 0 && len(want) > 0 || slices.Equal(got, want) {
 			continue
 		}
-		got, want := strings.Join(hidden.Header().Values(key), ", "), private.Replace(strings.Join(missing.Header().Values(key), ", "))
-		if key == contracts.DispatchAsOfHeader && got != "" && want != "" {
-			continue
-		}
-		if got != want {
-			differences = append(differences, fmt.Sprintf("answers the header %s %q, and a missing one %q, want one answer", key, got, want))
-		}
+		differences = append(differences, fmt.Sprintf("answers the header %s %q, and the other answer %q", name, got, want))
 	}
 	return differences
 }

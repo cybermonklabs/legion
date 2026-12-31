@@ -555,26 +555,14 @@ func deltaDifference(route string, whole, delta apitest.AsOfAnswer) string {
 		return fmt.Sprintf("answered %d %s, and %d %s while every row was whole",
 			delta.Status, apitest.AbbreviateAnswer(delta.Body), whole.Status, apitest.AbbreviateAnswer(whole.Body))
 	}
-	presence := func(name string) bool {
-		return slices.ContainsFunc(deltaPresenceHeaders, func(held struct{ route, header, reason string }) bool {
-			return held.route == route && http.CanonicalHeaderKey(held.header) == name
-		})
-	}
-	for _, name := range slices.Sorted(maps.Keys(whole.Header)) {
-		if presence(name) {
-			if len(delta.Header.Values(name)) == 0 {
-				return fmt.Sprintf("it carries no header %s, and carried %q while every row was whole", name, whole.Header.Values(name))
-			}
-			continue
-		}
-		if !slices.Equal(whole.Header.Values(name), delta.Header.Values(name)) {
-			return fmt.Sprintf("its header %s is %q, and was %q while every row was whole", name, delta.Header.Values(name), whole.Header.Values(name))
+	var anyValue []string
+	for _, held := range deltaPresenceHeaders {
+		if held.route == route {
+			anyValue = append(anyValue, held.header)
 		}
 	}
-	for _, name := range slices.Sorted(maps.Keys(delta.Header)) {
-		if _, held := whole.Header[name]; !held {
-			return fmt.Sprintf("it carries the header %s %q, which it did not carry while every row was whole", name, delta.Header.Values(name))
-		}
+	if differences := apitest.HeaderDifferences(delta.Header, whole.Header, anyValue...); len(differences) > 0 {
+		return strings.Join(differences, "; ") + ", the other being its answer while every row was whole"
 	}
 	if !strings.HasPrefix(whole.Header.Get("Content-Type"), "application/json") {
 		if !bytes.Equal(whole.Body, delta.Body) {
