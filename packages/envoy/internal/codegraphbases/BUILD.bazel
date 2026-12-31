@@ -95,6 +95,7 @@ go_test(
         "retire_restart_test.go",
         "retire_route_test.go",
         "retire_test.go",
+        "retire_verdict_test.go",
         "store_decode_test.go",
         "store_publication_reds_test.go",
         "timestamp_contract_test.go",

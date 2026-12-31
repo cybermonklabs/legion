@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -118,9 +119,6 @@ func retirementRouteLog(t *testing.T, evidence string) string {
 	return string(body)
 }
 
-// retirementRouteNative is a fake native runc reader. It records its requests
-// and, at the start of each final pass, how many requests the in-sandbox reader
-// had answered.
 type retirementRouteNative struct {
 	mu              sync.Mutex
 	first, final    retirementStatus
@@ -477,18 +475,60 @@ func TestRetirementRouteCombinesNativeAndSandboxVerdicts(t *testing.T) {
 	}{
 		{name: "both-match", final: "match", sandbox: "match", deleted: true, finalPasses: 1},
 		{name: "native-mismatch", final: "mismatch", sandbox: "match", mismatch: true, finalPasses: 1},
-		{name: "sandbox-mismatch", final: "match", sandbox: "mismatch", mismatch: true, finalPasses: 0},
+		{name: "sandbox-mismatch", final: "match", sandbox: "mismatch", mismatch: true, finalPasses: 1},
 		{name: "native-unknown", final: "unknown", sandbox: "match", pending: true, finalPasses: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, checkout, index, evidence, native := retirementRouteWithNative(t, tc.sandbox,
 				retirementRoutePublicationJSON(t, retirementRoutePublication(7, retirementRouteScope)),
 				func(_, final *retirementStatus) { final.ContentCheck = tc.final })
-			retirementRouteRetire(t, c, checkout)
+			if tc.name == "both-match" {
+				synctest.Test(t, func(t *testing.T) {
+					sandboxStarted := make(chan struct{})
+					releaseSandbox := make(chan struct{})
+					sandboxReplied := make(chan struct{})
+					native.sandboxRequests = func() int {
+						select {
+						case <-sandboxReplied:
+							return 1
+						default:
+							return 0
+						}
+					}
+					c.retirementVerifier = func(_ context.Context, _ retirementRequest, _ *retirementCheckoutBinding) (retirementStatus, error) {
+						close(sandboxStarted)
+						<-releaseSandbox
+						close(sandboxReplied)
+						return retirementStatus{IndexPath: index, Mode: "shared", State: "ready", ContentCheck: "match",
+							Publication: retirementRoutePublication(7, retirementRouteScope)}, nil
+					}
+					done := make(chan error, 1)
+					go func() { done <- c.RetireIndex(t.Context(), checkout) }()
+					select {
+					case <-sandboxStarted:
+					case err := <-done:
+						t.Fatalf("owner did not request the in-sandbox reply: %v", err)
+					}
+					synctest.Wait()
+					started := len(native.sandboxAtFinal) != 0
+					close(releaseSandbox)
+					if err := <-done; err != nil {
+						t.Fatal(err)
+					}
+					if started {
+						t.Fatal("native final pass started while the in-sandbox reply was still held")
+					}
+					if !slices.Equal(native.sandboxAtFinal, []int{1}) {
+						t.Fatalf("native final pass saw %v in-sandbox replies, want [1]", native.sandboxAtFinal)
+					}
+				})
+			} else {
+				retirementRouteRetire(t, c, checkout)
+			}
 			assertLegacyIndex(t, index, !tc.deleted)
 			lifecycleExists(t, retirePendingFile(c, checkout), tc.pending)
 			if len(native.sandboxAtFinal) != tc.finalPasses || slices.ContainsFunc(native.sandboxAtFinal, func(n int) bool { return n != 1 }) {
-				t.Fatalf("native final passes saw %v in-sandbox replies, want %d final passes, each after the one in-sandbox reply\n%s",
+				t.Fatalf("native final passes observed in-sandbox activity %v, want %d final passes, each after one in-sandbox request\n%s",
 					native.sandboxAtFinal, tc.finalPasses, retirementRouteLog(t, evidence))
 			}
 			if tc.mismatch {
@@ -571,8 +611,9 @@ func TestRetirementRouteSandboxUnknownIsUnknown(t *testing.T) {
 	for _, tc := range []struct {
 		name, check, extra string
 		checkpoint         bool
+		finalPasses        int
 	}{
-		{name: "unknown", check: "unknown", extra: publication},
+		{name: "unknown", check: "unknown", extra: publication, finalPasses: 1},
 		{name: "unreadable", check: "match", extra: publication + `,"unreadable":["` + retirementRouteSandboxPath + `"]`},
 		{name: "time-cap", check: "pending", extra: publication + `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`, checkpoint: true},
 		{name: "time-cap-unknown", check: "unknown", extra: publication + `,"verificationCheckpoint":{"cursor":"1","checkedFiles":1,"reason":"time-cap"}`, checkpoint: true},
@@ -580,13 +621,12 @@ func TestRetirementRouteSandboxUnknownIsUnknown(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, checkout, index, evidence, native := retirementRouteWithNative(t, tc.check, tc.extra, nil)
 			retirementRouteRetire(t, c, checkout)
-			if !tc.checkpoint {
-				retirementRouteKept(t, c, checkout, index, evidence, native, "")
-			} else {
-				assertLegacyIndex(t, index, true)
-				if len(native.sandboxAtFinal) != 0 {
-					t.Fatal("native final pass ran before the sandbox completed")
-				}
+			assertLegacyIndex(t, index, true)
+			if len(native.sandboxAtFinal) != tc.finalPasses {
+				t.Fatalf("native final passes = %d, want %d", len(native.sandboxAtFinal), tc.finalPasses)
+			}
+			if log := retirementRouteLog(t, evidence); !tc.checkpoint && !strings.Contains(log, "UNKNOWN") {
+				t.Fatalf("missing UNKNOWN diagnostic: %s", log)
 			}
 			record, err := readJSONFile[pendingIndexDeletion](retirePendingFile(c, checkout))
 			if err != nil {

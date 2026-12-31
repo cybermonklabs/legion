@@ -166,26 +166,21 @@ type retirementStatus struct {
 	Records                []json.RawMessage      `json:"records"`
 	Publication            *retirementPublication `json:"publication"`
 	VerificationCheckpoint *retirementCheckpoint  `json:"verificationCheckpoint,omitempty"`
-
-	route string // the reader route that gave this reply; never decoded
 }
 
 type retirementCheckpoint struct {
-	Cursor         string `json:"cursor"`
-	CheckedFiles   int    `json:"checkedFiles"`
-	Reason         string `json:"reason"`
-	Directory      string `json:"directory,omitempty"`
-	DirectoryToken string `json:"directoryToken,omitempty"`
-	// Phase and First are written only by the owner, for the combined route
-	// of a Legion issue pod: Phase names the later reader that Cursor
-	// belongs to, and First is the native first pass that reader continues.
-	// A checkpoint with no phase belongs to the reader the request names.
-	Phase string               `json:"phase,omitempty"`
-	First *retirementFirstPass `json:"first,omitempty"`
+	Cursor         string               `json:"cursor"`
+	CheckedFiles   int                  `json:"checkedFiles"`
+	Reason         string               `json:"reason"`
+	Directory      string               `json:"directory,omitempty"`
+	DirectoryToken string               `json:"directoryToken,omitempty"`
+	Phase          string               `json:"phase,omitempty"`
+	First          *retirementFirstPass `json:"first,omitempty"`
+	SandboxVerdict string               `json:"sandboxVerdict,omitempty"`
 }
 
-// The combined route's later readers, in their order (ruling 189 item 4).
 const (
+	retirementPhaseNativeFirst = "native-first"
 	retirementPhaseSandbox     = "sandbox"
 	retirementPhaseNativeFinal = "native-final"
 )
@@ -207,12 +202,21 @@ func (checkpoint *retirementCheckpoint) valid() bool {
 		return false
 	}
 	switch checkpoint.Phase {
-	case "":
-		if checkpoint.First != nil {
+	case "", retirementPhaseNativeFirst:
+		if checkpoint.First != nil || checkpoint.SandboxVerdict != "" {
 			return false
 		}
-	case retirementPhaseSandbox, retirementPhaseNativeFinal:
+	case retirementPhaseSandbox:
+		if checkpoint.First == nil || checkpoint.SandboxVerdict != "" {
+			return false
+		}
+	case retirementPhaseNativeFinal:
 		if checkpoint.First == nil {
+			return false
+		}
+		switch checkpoint.SandboxVerdict {
+		case "", "match", "mismatch", "unknown":
+		default:
 			return false
 		}
 	default:
@@ -225,21 +229,14 @@ func (checkpoint *retirementCheckpoint) valid() bool {
 		}) == -1
 }
 
-// readerCheckpointFault refuses a reader's checkpoint that names a phase or a
-// first pass: only the owner writes those.
-func readerCheckpointFault(status retirementStatus) error {
-	if checkpoint := status.VerificationCheckpoint; checkpoint != nil && (checkpoint.Phase != "" || checkpoint.First != nil) {
-		return fmt.Errorf("%w: contract fault: the %s reader's checkpoint names a phase or a first pass (phase %s, first pass present=%t)",
-			errRetirementUnknown, status.route, retirementPrivateBytes([]byte(checkpoint.Phase)), checkpoint.First != nil)
-	}
-	return nil
+func readerCheckpointFault(status retirementStatus) bool {
+	checkpoint := status.VerificationCheckpoint
+	return checkpoint != nil && (checkpoint.Phase != "" || checkpoint.First != nil || checkpoint.SandboxVerdict != "")
 }
 
-// retirementTimeCap reports a reader reply that stopped at its time cap with a
-// checkpoint to resume from: "pending" from today's S1 head, or "unknown" with
-// a checkpoint from S1's next head (ruling 189a item 1 lists four verdicts).
 func retirementTimeCap(status retirementStatus) bool {
-	return (status.ContentCheck == "pending" || status.ContentCheck == "unknown") && len(status.Unreadable) == 0 &&
+	return status.Mode == "shared" && status.State == "ready" &&
+		(status.ContentCheck == "pending" || status.ContentCheck == "unknown") && len(status.Unreadable) == 0 &&
 		status.VerificationCheckpoint.valid()
 }
 
@@ -394,240 +391,330 @@ func retirementRequestBudget(ctx context.Context) int64 {
 	return max(1, budget.Milliseconds())
 }
 
-// verifyRetirementContent asks the reader for the content check, resuming from
-// resume when it names a time cap of the same route.
-func (c Consumer) verifyRetirementContent(ctx context.Context, checkout string, checkoutDir int, target string, resume *retirementCheckpoint) (retirementStatus, error) {
+func (c Consumer) verifyRetirementContent(ctx context.Context, checkout string, checkoutDir int, target string, resume *retirementCheckpoint) (retirementVerdict, error) {
 	name := ""
 	if target != "" {
 		name = filepath.Base(target)
 		if !validRetirementScope(name) {
-			return retirementStatus{}, fmt.Errorf("%w: cannot scope CodeGraph status to index path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{target}))
+			return retirementVerdict{}, fmt.Errorf("%w: cannot scope CodeGraph status to index path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{target}))
 		}
 	}
-	budget := retirementRequestBudget(ctx)
 	binding, err := bindRetirementCheckout(checkout, checkoutDir)
 	if err != nil {
-		return retirementStatus{}, err
+		return retirementVerdict{}, err
 	}
 	defer binding.root.Close()
 	route, err := c.retirementViewRoute(binding)
 	if err != nil {
-		return retirementStatus{}, err
+		return retirementVerdict{}, err
 	}
-	request := retirementRequest{
-		Checkout: checkout, Directory: name, BudgetMS: budget, Route: route,
-	}
-	if resume != nil && resume.Phase == "" {
-		request.Cursor = resume.Cursor
-	}
+	request := retirementRequest{Checkout: checkout, Directory: name, Route: route}
 	verify := c.retirementVerifier
 	if verify == nil {
 		workers := verifierPool{ctx: ctx, consumer: c}
 		defer workers.close()
 		verify = workers.verify
 	}
-	if c.retirementNative != nil && request.Route == retirementRouteSandbox {
-		if resume != nil && resume.Phase != "" {
-			status, err := verifyRetirementOnTwoRoutes(ctx, request, resume, binding, c.retirementNative, verify)
-			if !errors.Is(err, errRetirementStaleCheckpoint) {
-				return status, err
-			}
-			// The saved first pass no longer describes the checkout's
-			// publication, so verify again from a new native first pass.
-		}
-		return verifyRetirementOnTwoRoutes(ctx, request, nil, binding, c.retirementNative, verify)
+	if c.retirementNative != nil && route == retirementRouteSandbox {
+		request.Route = retirementRouteNativeRunc
+		return verifyRetirementOnTwoRoutes(ctx, request, resume, binding, c.retirementNative, verify)
 	}
-	// A checkpoint of the combined route's later readers means nothing to a
-	// single reader, which starts again from its first group.
-	status, err := verify(ctx, request, binding)
-	status.route = request.Route
-	if err == nil {
-		err = readerCheckpointFault(status)
+	verdict := decideRetirementVerdict(request, resume, nil, nil, nil)
+	verdict.next.BudgetMS = retirementRequestBudget(ctx)
+	reply, err := verify(ctx, verdict.next, binding)
+	if err != nil {
+		return retirementVerdict{}, err
 	}
-	return status, err
+	if err := checkRetirementStatus(reply, checkout, request.target()); err != nil {
+		return retirementVerdict{}, err
+	}
+	return decideRetirementVerdict(request, resume, nil, &reply, nil), nil
 }
 
-// errRetirementStaleCheckpoint marks a combined-route checkpoint whose saved
-// first pass a later reader no longer confirms.
-var errRetirementStaleCheckpoint = fmt.Errorf("%w: stale combined-route checkpoint", errRetirementUnknown)
-
-// verifyRetirementOnTwoRoutes runs rulings 189 and 189a for a Legion issue pod:
-// the native first pass, then the in-sandbox reader on only the native
-// reader's sandbox-only paths with its own final pass, then the native final
-// pass over the native first-read records. The result is MATCH only when both
-// readers name one publication, their paths split the scope with no gap and no
-// overlap, and both terminal verdicts are MATCH; otherwise MISMATCH or UNKNOWN.
-// A reader that stops at its time cap gives a checkpoint that names its phase
-// and keeps the first pass, so the next attempt resumes that reader (spec v20g
-// line 684); resume is such a checkpoint, or nil to start with the first pass.
 func verifyRetirementOnTwoRoutes(ctx context.Context, request retirementRequest, resume *retirementCheckpoint, binding *retirementCheckoutBinding,
-	native retirementNativeReader, sandbox func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)) (retirementStatus, error) {
-	nativeRequest := request
-	nativeRequest.Route = retirementRouteNativeRunc
-	roleMounts, err := retirementRoleMounts(request.Checkout)
+	native retirementNativeReader, sandbox func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)) (retirementVerdict, error) {
+	mounts, err := retirementRoleMounts(request.Checkout)
 	if err != nil {
-		return retirementStatus{}, err
+		return retirementVerdict{}, err
 	}
-	nativeRequest.RoleMounts = roleMounts
-	phase := ""
-	var first retirementStatus
-	if resume != nil {
-		phase = resume.Phase
+	if resume != nil && resume.First != nil && checkRetirementStatus(retirementStatus{IndexPath: resume.First.IndexPath}, request.Checkout, request.target()) != nil {
+		resume = nil
+	}
+	var first, local, final *retirementStatus
+	for {
+		verdict := decideRetirementVerdict(request, resume, first, local, final)
+		next := verdict.next
+		if next.Route == "" {
+			return verdict, nil
+		}
+		if verdict.restart {
+			resume, first, local, final = nil, nil, nil, nil
+		}
+		next.BudgetMS = retirementRequestBudget(ctx)
+		var reply retirementStatus
+		switch {
+		case next.Route == retirementRouteSandbox:
+			reply, err = sandbox(ctx, next, binding)
+			local = &reply
+		default:
+			next.RoleMounts = mounts
+			reply, err = native(ctx, next, binding)
+			if err != nil {
+				err = privateRetirementError(err)
+			}
+			if next.FinalPass {
+				final = &reply
+			} else {
+				first = &reply
+			}
+		}
+		if err != nil {
+			return retirementVerdict{}, err
+		}
+		if err := checkRetirementStatus(reply, request.Checkout, request.target()); err != nil {
+			return retirementVerdict{}, err
+		}
+	}
+}
+
+type retirementAction string
+
+const (
+	retirementRetire        retirementAction = "retire"
+	retirementCancel        retirementAction = "cancel"
+	retirementKeepPending   retirementAction = "pending"
+	retirementYield         retirementAction = "yield"
+	retirementCancelLocal   retirementAction = "local"
+	retirementContractFault retirementAction = "contract-fault"
+)
+
+type retirementVerdict struct {
+	action     retirementAction
+	reason     string
+	detail     string
+	indexPath  string
+	route      string
+	checkpoint *retirementCheckpoint
+	next       retirementRequest
+	restart    bool
+}
+
+type retirementCompletedUnknown struct {
+	reason, detail string
+}
+
+func (e *retirementCompletedUnknown) Error() string {
+	if e.detail == "" {
+		return fmt.Sprintf("%v: %s", errRetirementUnknown, e.reason)
+	}
+	return fmt.Sprintf("%v: %s (%s)", errRetirementUnknown, e.reason, e.detail)
+}
+
+func (*retirementCompletedUnknown) Unwrap() error { return errRetirementUnknown }
+
+func retirementPending(reason, detail string) retirementVerdict {
+	return retirementVerdict{action: retirementKeepPending, reason: reason, detail: detail}
+}
+
+func decideRetirementVerdict(request retirementRequest, resume *retirementCheckpoint, first, local, final *retirementStatus) retirementVerdict {
+	phase, cursor := "", ""
+	if resume.valid() {
+		phase, cursor = resume.Phase, resume.Cursor
+	} else {
+		resume = nil
+	}
+	if request.Route != retirementRouteNativeRunc {
+		if local == nil {
+			if phase == "" {
+				request.Cursor = cursor
+			}
+			return retirementVerdict{next: request}
+		}
+		return singleRetirementVerdict(request, *local)
+	}
+
+	readingSavedFirst := phase == retirementPhaseSandbox || phase == retirementPhaseNativeFinal
+	if readingSavedFirst {
 		saved := resume.First
-		first = retirementStatus{
-			IndexPath: saved.IndexPath, Mode: saved.Mode, State: saved.State, ContentCheck: "sandbox-required",
-			SandboxOnly: saved.SandboxOnly, Records: saved.Records, Publication: saved.Publication, route: retirementRouteNativeRunc,
+		first = &retirementStatus{IndexPath: saved.IndexPath, Mode: saved.Mode, State: saved.State,
+			ContentCheck: "sandbox-required", SandboxOnly: saved.SandboxOnly, Records: saved.Records, Publication: saved.Publication}
+	}
+	if first == nil {
+		request.Cursor = cursor
+		return retirementVerdict{next: request}
+	}
+	if first.ContentCheck != "sandbox-required" {
+		if len(first.SandboxOnly) != 0 {
+			return retirementPending("the native reader gave a final pass before the in-sandbox reader read its paths", retirementPrivatePaths(first.SandboxOnly))
 		}
-		if err := checkRetirementStatus(first, request.Checkout, request.target()); err != nil {
-			return retirementStatus{}, fmt.Errorf("%w: %v", errRetirementStaleCheckpoint, err)
+		verdict := singleRetirementVerdict(request, *first)
+		if verdict.action == retirementYield {
+			verdict.checkpoint.Phase = retirementPhaseNativeFirst
 		}
-		if err := checkRetirementCoverage(first.Publication, first.Records, first.SandboxOnly); err != nil {
-			return retirementStatus{}, fmt.Errorf("%w: %v", errRetirementStaleCheckpoint, err)
+		return verdict
+	}
+	if readerCheckpointFault(*first) || first.VerificationCheckpoint != nil || len(first.Unreadable) != 0 || first.Mode != "shared" || first.State != "ready" {
+		if readingSavedFirst {
+			return retirementVerdict{next: request, restart: true}
+		}
+		return retirementReaderVerdict(*first)
+	}
+	if reason, detail := checkRetirementCoverage(first.Publication, first.Records, first.SandboxOnly); reason != "" {
+		if readingSavedFirst {
+			return retirementVerdict{next: request, restart: true}
+		}
+		return retirementPending(reason, detail)
+	}
+
+	stopAt := func(verdict retirementVerdict, phase, sandboxVerdict string) retirementVerdict {
+		verdict.checkpoint.Phase = phase
+		verdict.checkpoint.SandboxVerdict = sandboxVerdict
+		verdict.checkpoint.First = &retirementFirstPass{IndexPath: first.IndexPath, Mode: first.Mode, State: first.State,
+			SandboxOnly: first.SandboxOnly, Records: first.Records, Publication: first.Publication}
+		return verdict
+	}
+	sameReading := func(reply retirementStatus) retirementVerdict {
+		reason, detail := sameRetirementReading(*first, reply)
+		if reason == "" {
+			return retirementVerdict{}
+		}
+		if readingSavedFirst {
+			return retirementVerdict{next: request, restart: true}
+		}
+		return retirementPending(reason, detail)
+	}
+
+	sandboxVerdict := "match"
+	if phase == retirementPhaseNativeFinal {
+		if resume.SandboxVerdict != "" {
+			sandboxVerdict = resume.SandboxVerdict
 		}
 	} else {
-		first, err = native(ctx, nativeRequest, binding)
-		if err != nil {
-			return retirementStatus{}, privateRetirementError(err)
-		}
-		if err := checkRetirementStatus(first, request.Checkout, request.target()); err != nil {
-			return retirementStatus{}, err
-		}
-		first.route = retirementRouteNativeRunc
-		if err := readerCheckpointFault(first); err != nil {
-			return retirementStatus{}, err
-		}
-		if first.ContentCheck != "sandbox-required" {
-			if len(first.SandboxOnly) != 0 {
-				return retirementStatus{}, fmt.Errorf("%w: the native reader gave a final pass before the in-sandbox reader read its paths (%s)",
-					errRetirementUnknown, retirementPrivatePaths(first.SandboxOnly))
+		if local == nil {
+			next := request
+			next.Route = retirementRouteSandbox
+			next.Paths = append([]string{}, first.SandboxOnly...)
+			next.Publication = first.Publication
+			if phase == retirementPhaseSandbox {
+				next.Cursor = cursor
 			}
-			return first, nil
+			return retirementVerdict{next: next}
 		}
-		if len(first.Unreadable) != 0 {
-			return retirementStatus{}, fmt.Errorf("%w: the native reader could not read its paths (%s)", errRetirementUnknown, retirementPrivatePaths(first.Unreadable))
+		if readerCheckpointFault(*local) {
+			return retirementReaderVerdict(*local)
 		}
-		if err := checkRetirementCoverage(first.Publication, first.Records, first.SandboxOnly); err != nil {
-			return retirementStatus{}, err
+		if local.ContentCheck == "sandbox-required" || len(local.SandboxOnly) != 0 {
+			return retirementDelegationFault(retirementRouteSandbox, *local)
 		}
+		if verdict := sameReading(*local); verdict.action != "" || verdict.restart {
+			return verdict
+		}
+		verdict := retirementReaderVerdict(*local)
+		if verdict.action == retirementYield {
+			return stopAt(verdict, retirementPhaseSandbox, "")
+		}
+		if verdict.action == retirementKeepPending && !terminalRetirementUnknown(*local) {
+			return verdict
+		}
+		sandboxVerdict = local.ContentCheck
 	}
-	// sameReading checks a later reply against the first pass; for a resumed
-	// first pass a difference means the checkpoint is stale.
-	sameReading := func(next retirementStatus) error {
-		err := sameRetirementReading(first, next)
-		if err != nil && resume != nil {
-			return fmt.Errorf("%w: %v", errRetirementStaleCheckpoint, err)
+	if final == nil {
+		next := request
+		next.FinalPass = true
+		next.Records = first.Records
+		next.Publication = first.Publication
+		if phase == retirementPhaseNativeFinal {
+			next.Cursor = cursor
 		}
-		return err
+		return retirementVerdict{next: next}
 	}
-	// stopAt turns a later reader's time cap into a checkpoint of its phase.
-	stopAt := func(phase string, reply retirementStatus) retirementStatus {
-		checkpoint := *reply.VerificationCheckpoint
-		checkpoint.Phase = phase
-		checkpoint.First = &retirementFirstPass{
-			IndexPath: first.IndexPath, Mode: first.Mode, State: first.State,
-			SandboxOnly: first.SandboxOnly, Records: first.Records, Publication: first.Publication,
-		}
-		return retirementStatus{
-			IndexPath: reply.IndexPath, Mode: reply.Mode, State: reply.State, ContentCheck: "pending",
-			Publication: reply.Publication, VerificationCheckpoint: &checkpoint, route: reply.route,
-		}
-	}
-	if phase != retirementPhaseNativeFinal {
-		sandboxRequest := request
-		sandboxRequest.Route = retirementRouteSandbox
-		sandboxRequest.Cursor = ""
-		if phase == retirementPhaseSandbox {
-			sandboxRequest.Cursor = resume.Cursor
-		}
-		// Never nil: an empty sandbox-only list is sent as paths: [] (S1's contract).
-		sandboxRequest.Paths = append([]string{}, first.SandboxOnly...)
-		sandboxRequest.Publication = first.Publication
-		sandboxRequest.BudgetMS = retirementRequestBudget(ctx)
-		inSandbox, err := sandbox(ctx, sandboxRequest, binding)
-		if err != nil {
-			return retirementStatus{}, err
-		}
-		inSandbox.route = retirementRouteSandbox
-		if err := readerCheckpointFault(inSandbox); err != nil {
-			return retirementStatus{}, err
-		}
-		if inSandbox.ContentCheck == "sandbox-required" || len(inSandbox.SandboxOnly) != 0 {
-			return inSandbox, nil
-		}
-		if err := sameReading(inSandbox); err != nil {
-			return retirementStatus{}, err
-		}
-		if inSandbox.ContentCheck == "pending" || inSandbox.VerificationCheckpoint != nil {
-			if !retirementTimeCap(inSandbox) {
-				return retirementStatus{}, fmt.Errorf("%w: the in-sandbox reader stopped with no usable checkpoint, so the native final pass did not start (%s)",
-					errRetirementUnknown, retirementPrivateBytes([]byte(inSandbox.ContentCheck)))
-			}
-			return stopAt(retirementPhaseSandbox, inSandbox), nil
-		}
-		if inSandbox.ContentCheck != "match" || len(inSandbox.Unreadable) != 0 {
-			// A mismatch or an UNKNOWN on a sandbox-only path stands (ruling 164).
-			return inSandbox, nil
-		}
-	}
-	finalRequest := nativeRequest
-	finalRequest.Cursor = ""
-	if phase == retirementPhaseNativeFinal {
-		finalRequest.Cursor = resume.Cursor
-	}
-	finalRequest.FinalPass = true
-	finalRequest.Records = first.Records
-	finalRequest.Publication = first.Publication
-	finalRequest.BudgetMS = retirementRequestBudget(ctx)
-	final, err := native(ctx, finalRequest, binding)
-	if err != nil {
-		return retirementStatus{}, privateRetirementError(err)
-	}
-	if err := checkRetirementStatus(final, request.Checkout, request.target()); err != nil {
-		return retirementStatus{}, err
-	}
-	final.route = retirementRouteNativeRunc
-	if err := readerCheckpointFault(final); err != nil {
-		return retirementStatus{}, err
+	if readerCheckpointFault(*final) {
+		return retirementReaderVerdict(*final)
 	}
 	if final.ContentCheck == "sandbox-required" || len(final.SandboxOnly) != 0 {
-		return retirementStatus{}, fmt.Errorf("%w: contract fault: the native final pass delegated to the sandbox (%s)",
-			errRetirementUnknown, retirementPrivatePaths(final.SandboxOnly))
+		return retirementPending("contract fault: the native final pass delegated to the sandbox", retirementPrivatePaths(final.SandboxOnly))
 	}
-	if err := sameReading(final); err != nil {
-		return retirementStatus{}, err
+	if verdict := sameReading(*final); verdict.action != "" || verdict.restart {
+		return verdict
 	}
-	if final.ContentCheck == "pending" || final.VerificationCheckpoint != nil {
-		if !retirementTimeCap(final) {
-			return retirementStatus{}, fmt.Errorf("%w: the native final pass stopped with no usable checkpoint (%s)",
-				errRetirementUnknown, retirementPrivateBytes([]byte(final.ContentCheck)))
-		}
-		return stopAt(retirementPhaseNativeFinal, final), nil
+	verdict := retirementReaderVerdict(*final)
+	if verdict.action == retirementYield {
+		return stopAt(verdict, retirementPhaseNativeFinal, sandboxVerdict)
 	}
-	return final, nil
+	if verdict.action == retirementKeepPending && !terminalRetirementUnknown(*final) {
+		return verdict
+	}
+	if sandboxVerdict == "mismatch" {
+		return retirementVerdict{action: retirementCancel, indexPath: final.IndexPath}
+	}
+	if sandboxVerdict == "unknown" && verdict.action == retirementRetire {
+		return retirementPending("the in-sandbox reader gave no verified match", "")
+	}
+	return verdict
 }
 
-// sameRetirementReading requires a later reply to describe the same index and
-// the same publication as the native first pass.
-func sameRetirementReading(first, next retirementStatus) error {
+func singleRetirementVerdict(request retirementRequest, reply retirementStatus) retirementVerdict {
+	if !readerCheckpointFault(reply) {
+		if reply.ContentCheck == "sandbox-required" || len(reply.SandboxOnly) != 0 {
+			return retirementDelegationFault(request.Route, reply)
+		}
+		if reply.Mode == "local" {
+			if request.Directory != "" {
+				return retirementPending("no shared overlay was verified for scoped retirement", "")
+			}
+			if reply.ContentCheck != "mismatch" {
+				return retirementVerdict{action: retirementCancelLocal, indexPath: reply.IndexPath}
+			}
+		}
+	}
+	return retirementReaderVerdict(reply)
+}
+
+func retirementDelegationFault(route string, reply retirementStatus) retirementVerdict {
+	return retirementVerdict{action: retirementContractFault, route: route, reason: "delegated to the sandbox", detail: retirementPrivatePaths(reply.SandboxOnly)}
+}
+
+func terminalRetirementUnknown(reply retirementStatus) bool {
+	return reply.ContentCheck == "unknown" && reply.VerificationCheckpoint == nil && len(reply.Unreadable) == 0
+}
+
+func retirementReaderVerdict(reply retirementStatus) retirementVerdict {
+	switch {
+	case readerCheckpointFault(reply):
+		return retirementPending("contract fault: the reader's checkpoint contains owner fields", retirementPrivateBytes([]byte(reply.VerificationCheckpoint.Phase)))
+	case len(reply.Unreadable) != 0:
+		return retirementPending("retirement coverage failure: content verification could not read its paths", retirementPrivatePaths(reply.Unreadable))
+	case reply.VerificationCheckpoint != nil || reply.ContentCheck == "pending":
+		if retirementTimeCap(reply) {
+			checkpoint := *reply.VerificationCheckpoint
+			return retirementVerdict{action: retirementYield, indexPath: reply.IndexPath, checkpoint: &checkpoint}
+		}
+		return retirementPending("unverified content checkpoint", retirementPrivateBytes([]byte(reply.ContentCheck)))
+	case reply.Mode == "shared" && reply.State == "ready":
+		switch reply.ContentCheck {
+		case "match":
+			return retirementVerdict{action: retirementRetire, indexPath: reply.IndexPath}
+		case "mismatch":
+			return retirementVerdict{action: retirementCancel, indexPath: reply.IndexPath}
+		}
+	}
+	return retirementPending("index has no verified ready shared match", retirementPrivateBytes(fmt.Appendf(nil, "%q", []string{reply.Mode, reply.State, reply.ContentCheck})))
+}
+
+func sameRetirementReading(first, next retirementStatus) (reason, detail string) {
 	if first.IndexPath != next.IndexPath || first.Mode != next.Mode || first.State != next.State {
-		return fmt.Errorf("%w: the %s and %s readers disagree on index path, mode, or state (%s)", errRetirementUnknown,
-			first.route, next.route, retirementPrivateBytes(fmt.Appendf(nil, "%q", []string{first.IndexPath, first.Mode, first.State, next.IndexPath, next.Mode, next.State})))
+		return "the readers disagree on index path, mode, or state",
+			retirementPrivateBytes(fmt.Appendf(nil, "%q", []string{first.IndexPath, first.Mode, first.State, next.IndexPath, next.Mode, next.State}))
 	}
 	if first.Publication == nil || next.Publication == nil || *next.Publication != *first.Publication {
-		return fmt.Errorf("%w: the %s and %s readers disagree on publication (%s)", errRetirementUnknown,
-			next.route, first.route, retirementPrivateBytes(fmt.Appendf(nil, "%+v %+v", next.Publication, first.Publication)))
+		return "the readers disagree on publication", retirementPrivateBytes(fmt.Appendf(nil, "%+v %+v", next.Publication, first.Publication))
 	}
-	return nil
+	return "", ""
 }
 
-// checkRetirementCoverage accepts a native first pass only when its proven
-// paths and its sandbox-only paths are distinct manifest paths that do not
-// overlap and together give the publication's scope digest (ruling 189a item 2).
-// The in-sandbox reader still refuses a path outside the request scope
-// (ruling 189 item 3).
-func checkRetirementCoverage(publication *retirementPublication, records []json.RawMessage, sandboxOnly []string) error {
+func checkRetirementCoverage(publication *retirementPublication, records []json.RawMessage, sandboxOnly []string) (reason, detail string) {
 	if !publication.complete() {
-		return fmt.Errorf("%w: the native reader named no complete publication (%s)", errRetirementUnknown, retirementPrivateBytes(fmt.Appendf(nil, "%+v", publication)))
+		return "the native reader named no complete publication", retirementPrivateBytes(fmt.Appendf(nil, "%+v", publication))
 	}
 	scope := make([]string, 0, len(records)+len(sandboxOnly))
 	for _, record := range records {
@@ -635,7 +722,7 @@ func checkRetirementCoverage(publication *retirementPublication, records []json.
 			Path string `json:"path"`
 		}
 		if err := json.Unmarshal(record, &proven); err != nil {
-			return fmt.Errorf("%w: unreadable native first-read record count=1 %s", errRetirementUnknown, retirementPrivateBytes(record))
+			return "unreadable native first-read record", retirementPrivateBytes(record)
 		}
 		scope = append(scope, proven.Path)
 	}
@@ -643,15 +730,15 @@ func checkRetirementCoverage(publication *retirementPublication, records []json.
 	seen := make(map[string]bool, len(scope))
 	for _, name := range scope {
 		if seen[name] || !validRetirementManifestPath(name) {
-			return fmt.Errorf("%w: the native reader named a path twice or used an invalid manifest path (%s)", errRetirementUnknown, retirementPrivatePaths([]string{name}))
+			return "the native reader named a path twice or used an invalid manifest path", retirementPrivatePaths([]string{name})
 		}
 		seen[name] = true
 	}
 	if retirementScopeDigest(scope) != publication.ScopeDigest {
-		return fmt.Errorf("%w: the native reader's %d proven and %d sandbox-only paths do not cover scope %s",
-			errRetirementUnknown, len(records), len(sandboxOnly), publication.ScopeDigest)
+		return "the native reader's proven and sandbox-only paths do not cover scope",
+			fmt.Sprintf("proven=%d sandbox-only=%d sha256=%s", len(records), len(sandboxOnly), publication.ScopeDigest)
 	}
-	return nil
+	return "", ""
 }
 
 func validRetirementManifestPath(name string) bool {
@@ -1116,6 +1203,11 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			dirty = true
 		case errors.Is(err, errRetirementUnknown):
+			var completed *retirementCompletedUnknown
+			if resume != nil && errors.As(err, &completed) {
+				record.VerificationCheckpoint = nil
+				dirty = true
+			}
 			markOpaque()
 			c.log("retire-index %q: %v", checkout, err)
 			if requested && c.retirementEnqueueOnly && status.Mode == "shared" && status.State == "ready" &&
@@ -1941,7 +2033,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	if err := check(); err != nil {
 		return rememberTarget(err)
 	}
-	verified, err := c.verifyRetirementContent(ctx, checkout, checkoutDir, target, resume)
+	verdict, err := c.verifyRetirementContent(ctx, checkout, checkoutDir, target, resume)
 	if err != nil {
 		return rememberTarget(err)
 	}
@@ -1963,64 +2055,49 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 			return err
 		}
 	}
-	if verified.ContentCheck == "sandbox-required" || len(verified.SandboxOnly) != 0 {
-		// Ruling 189 items 1 and 5: only the native runc reader may leave paths
-		// to the in-sandbox reader. Any other route that does breaks the reader
-		// contract: keep the index, count a coverage failure, and do not retry.
-		c.log("retire-index %q: retirement coverage failure: contract fault: route %q delegated to the sandbox (%s)",
-			path, verified.route, retirementPrivatePaths(verified.SandboxOnly))
+	switch verdict.action {
+	case retirementContractFault:
+		c.log("retire-index %q: retirement coverage failure: contract fault: route %q %s (%s)",
+			path, verdict.route, verdict.reason, verdict.detail)
 		if err := cancelRemoval(); err != nil {
 			return err
 		}
-		return fmt.Errorf("%w: the %s reader broke its contract, so the index stays", errRetirementIneligible, verified.route)
-	}
-	if target != "" {
-		if verified.Mode == "local" {
-			return fmt.Errorf("%w: no shared overlay was verified for scoped retirement of %q", errRetirementUnknown, path)
-		}
-	}
-	if verified.Mode == "local" && verified.ContentCheck != "mismatch" {
-		if !sameRetirementIndexPath(path, verified.IndexPath) {
-			return fmt.Errorf("%w: local status cannot cancel pending index %q (%s)", errRetirementUnknown, path, retirementPrivatePaths([]string{verified.IndexPath}))
+		return fmt.Errorf("%w: the %s reader broke its contract, so the index stays", errRetirementIneligible, verdict.route)
+	case retirementCancelLocal:
+		if !sameRetirementIndexPath(path, verdict.indexPath) {
+			return fmt.Errorf("%w: local status cannot cancel pending index %q (%s)", errRetirementUnknown, path, retirementPrivatePaths([]string{verdict.indexPath}))
 		}
 		if err := cancelRemoval(); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: verified index at %q is local", errRetirementIneligible, path)
+	case retirementKeepPending:
+		return rememberTarget(&retirementCompletedUnknown{reason: verdict.reason, detail: verdict.detail})
 	}
 	expectedPath := status.IndexPath
 	if target != "" {
 		expectedPath = target
 	}
-	if !sameRetirementIndexPath(verified.IndexPath, expectedPath) {
+	if !sameRetirementIndexPath(verdict.indexPath, expectedPath) {
 		return rememberTarget(fmt.Errorf("%w: verified index path changed during retirement of %q (%s)", errRetirementUnknown,
-			path, retirementPrivatePaths([]string{expectedPath, verified.IndexPath})))
+			path, retirementPrivatePaths([]string{expectedPath, verdict.indexPath})))
 	}
 	if err := verifyRetirementIndexToken(checkout, path, token, directory, removal.DirectoryPath); err != nil {
 		return err
 	}
-	if len(verified.Unreadable) != 0 {
-		return rememberTarget(fmt.Errorf("%w: content verification in %q could not read its paths (%s)", errRetirementUnknown, path, retirementPrivatePaths(verified.Unreadable)))
-	}
-	// The reader's time cap: "pending" from today's S1 head, "unknown" with a
-	// checkpoint from S1's next head (ruling 189a item 1 lists four verdicts).
-	if verified.ContentCheck == "pending" || verified.ContentCheck == "unknown" && verified.VerificationCheckpoint != nil {
-		if verified.Mode != "shared" || verified.State != "ready" || !verified.VerificationCheckpoint.valid() {
-			return fmt.Errorf("%w: unverified content checkpoint for %q", errRetirementUnknown, path)
-		}
-		checkpoint := *verified.VerificationCheckpoint
+	switch verdict.action {
+	case retirementYield:
+		checkpoint := *verdict.checkpoint
 		checkpoint.DirectoryToken = token
 		return &retirementVerificationYield{checkpoint: checkpoint}
-	}
-	if verified.Mode == "shared" && verified.State == "ready" && verified.ContentCheck == "mismatch" {
+	case retirementCancel:
 		if err := cancelRemoval(); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: shared index at %q has content check \"mismatch\"", errRetirementIneligible, path)
-	}
-	if verified.Mode != "shared" || verified.State != "ready" || verified.ContentCheck != "match" {
-		return rememberTarget(fmt.Errorf("%w: index at %q has no verified ready shared match (%s)", errRetirementUnknown, path,
-			retirementPrivateBytes(fmt.Appendf(nil, "%q", []string{verified.Mode, verified.State, verified.ContentCheck}))))
+	case retirementRetire:
+	default:
+		return fmt.Errorf("%w: no retirement verdict for %q", errRetirementUnknown, path)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
