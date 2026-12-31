@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"net/textproto"
 	"strconv"
@@ -228,8 +227,7 @@ func (c *Client) envelopeHeader(subject string, item contracts.Envelope, logical
 func recoverOmittedKeepKey(stored *StoredMessage, header nats.Header) {
 	if stored.Sequence != 0 && stored.Keep.For > 0 && len(header.Values(KeptKeepKeyHeader)) == 0 && KeyedMessageID(stored.MsgID) {
 		role, _, kept := ParseKeptRoleSubject(stored.Subject)
-		var item contracts.Envelope
-		if kept && json.Unmarshal(stored.Data, &item) == nil {
+		if item, err := roleframe.DecodeEnvelope(stored.Data); kept && err == nil {
 			if identity, valid := validatedKeptIdentity(*stored, item, role); valid && identity.Frame != 0 {
 				stored.Keep.Key = identity.Key
 			}
