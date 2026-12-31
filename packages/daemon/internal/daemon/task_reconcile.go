@@ -2115,6 +2115,9 @@ type taskIssueFacts struct {
 	generation      int64
 	stoppedBy       string
 	releasedForWait bool
+	// checking holds, for an issue Dispatch shows done, the worker of an open production check that holds
+	// an own task of the issue, by task key (closedTaskCheckers).
+	checking map[string]claim.Token
 }
 
 func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispatch.WorkflowSnapshot, plans dispatch.TaskPlanClient, defaults []taskgraph.Role) error {
@@ -2143,6 +2146,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 	if err != nil {
 		return err
 	}
+	if local.stoppedBy == "" {
+		if local.checking, err = w.closedTaskCheckers(ctx, snapshot, team); err != nil {
+			return err
+		}
+	}
 	managed := snapshot.Labeled || snapshot.Parent != nil
 	waitingForAdmission := !local.admitted && (snapshot.Admission.Eligible || snapshot.Status == "todo" && managed)
 	admittedWithBlockers := local.admitted && snapshot.Open && !snapshot.Admission.Eligible
@@ -2161,7 +2169,8 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		return err
 	}
 	var failures []error
-	for _, action := range taskgraph.Decide(facts) {
+	actions := taskgraph.Decide(facts)
+	for _, action := range actions {
 		var err error
 		switch action.Kind {
 		case taskgraph.SelectDefault:
@@ -2177,6 +2186,7 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
+	w.closedTaskReleases.note(w.log, snapshot.Issue, facts, actions, local.checking)
 	return errors.Join(outsideErr, errors.Join(failures...))
 }
 
@@ -2371,7 +2381,7 @@ func taskGraphInputs(snapshot dispatch.WorkflowSnapshot, local taskIssueFacts, t
 		facts.Slots = append(facts.Slots, taskgraph.Slot{
 			Key: slot.Key, Attempt: slot.Attempt, TeamRun: slot.TeamRun, Role: cmp.Or(slot.Role, task.Role),
 			Ready: slot.Ready, LaunchReady: slot.LaunchReady && !waitingAttempts[slot.Attempt], Cancelled: slot.Cancelled,
-			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired,
+			Releasing: slot.ClosedAt != nil || slot.ReleaseRequired, Checking: local.checking[slot.Key] != "",
 		})
 		slots[slot.Key] = slot
 	}
