@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -256,6 +258,45 @@ func TestALateCopyIsNotNamedWhileItsEventIsOpen(t *testing.T) {
 	}
 }
 
+func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testing.T) {
+	t.Parallel()
+	scene := newLaneScene(t)
+	var pass batchResult
+	var failed error
+	done := make(chan struct{})
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {
+		if end := scene.outbox.readPriorSends(t.Context()); end != "" {
+			t.Fatalf("the read of the events before the take ended %q", end)
+		}
+		go func() {
+			defer close(done)
+			pass, failed = scanBatch(t.Context(), scene.outbox.deps, unfenced{}, scene.outbox.instance)
+		}()
+	})
+	late := outcome{id: written[2].ID, state: published, reached: laneSubjectsOf("comment.created")}
+	if _, _, err := recordBatch(t.Context(), Deps{Store: scene.database}, []outcome{late}, uuid.New(), graphWrite{}); err != nil {
+		t.Fatalf("the earlier holder's late record: %v", err)
+	}
+	if publishedAt(t, scene.database, late.id) == nil {
+		t.Fatal("setup: the earlier holder's late record did not publish the event")
+	}
+	answer()
+	testwait.Receive(t, "the pass to return", done)
+	if failed != nil || pass.fenced {
+		t.Fatalf("setup: the pass ended %+v, %v, want it to hold at its record", pass, failed)
+	}
+	scene.recordLate(t)
+	before := scene.mark()
+	scene.scan(t).await(t)
+	if after := scene.mark(); after != before {
+		t.Errorf("a later pass sent again: %+v after %+v", after, before)
+	}
+	scene.requireNamedOnce(t, written)
+	if kept := scene.lateKept(); kept != 0 {
+		t.Errorf("%d copies are still kept, want none", kept)
+	}
+}
+
 func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 	t.Parallel()
 	database, broker := storetest.Open(t), events.NewBroker()
@@ -293,7 +334,7 @@ func TestALateCopyIsAddedOnlyWhereItsEventHoldsItInNoForm(t *testing.T) {
 				t.Fatalf("%s: delete the event: %v", row.name, err)
 			}
 		}
-		late.keep([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: outcome{reached: []string{contracts.LegacyAgentSubject(row.session)}}}})
+		late.keep([]*batchEvent{{pendingEvent: pendingEvent{event: event}, outcome: outcome{reached: []string{contracts.LegacyAgentSubject(row.session)}}}}, false, nil)
 		if len(late.kept) != 1 {
 			t.Fatalf("%s: %d copies are kept, want the one", row.name, len(late.kept))
 		}

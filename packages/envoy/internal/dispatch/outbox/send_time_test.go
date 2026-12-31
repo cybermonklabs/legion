@@ -969,7 +969,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		})
 	}
 	record := func(event model.Event, counter *metrics.Counter) error {
-		_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
+		_, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
 		return err
 	}
 	closed := message("closed")
@@ -1040,7 +1040,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	const topic, session = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1"
 	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
 
-	if held, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
+	if held, _, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
 		t.Fatalf("the former holder's record: held %t, %v; want it to find the hold another's", held, err)
 	}
 	if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, []string{session}) || publishedAt(t, database, event.ID) != nil {
@@ -1049,7 +1049,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	if got := publishedTotal(t, registry); got != 0 {
 		t.Fatalf("the former holder's record counted %v events published, want 0 while the event is open", got)
 	}
-	if held, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("the current holder's record: held %t, %v", held, err)
 	}
 	if got := publishedTotal(t, registry); got != 1 || publishedAt(t, database, event.ID) == nil {
