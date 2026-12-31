@@ -200,6 +200,7 @@ func TestAnInboxTheServersRefusalWouldQuoteIsRefusedBeforeAnyDial(t *testing.T) 
 func TestAReconnectWhoseCallbacksLagOpensNoFenceOnTheOldLifesConfirmation(t *testing.T) {
 	t.Parallel()
 	server, seed, _ := replyPathServer(t)
+	setStreamAllowsBatches(t, testnats.Connect(t, server.AdminURL), true)
 	var armed atomic.Bool
 	started, resume := make(chan struct{}), make(chan struct{})
 	rp := dialReplyPathAs(t, server.URL(), seed, WithReplyPathHooks(ReplyPathHooks{ConfirmationStarts: func() {
@@ -265,6 +266,10 @@ func TestAReconnectWhoseCallbacksLagOpensNoFenceOnTheOldLifesConfirmation(t *tes
 	}
 	if err := testwait.Receive(t, "a new window's send while the new life's confirmation is held", rp.WindowUntil(nil).PublishAsync(replyPathEnvelope(3))); !errors.Is(err, ErrReplyPathShut) {
 		t.Fatalf("a new window's send while the new life's confirmation is held answered %v, want %v", err, ErrReplyPathShut)
+	}
+	batch := testwait.Receive(t, "a new window's batch while the new life's confirmation is held", rp.WindowUntil(nil).PublishBatchAsync(t.Context(), AsPublished(internalBatchItems()[:3])).Outcome)
+	if !errors.Is(batch.Err, ErrReplyPathShut) || batch.Sent != 0 {
+		t.Fatalf("a new window's batch while the new life's confirmation is held = %+v, want %v with nothing sent", batch, ErrReplyPathShut)
 	}
 	if err := testwait.Receive(t, "the pinned window's send on the new life", pinned.PublishAsync(replyPathEnvelope(4))); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("the send of the window pinned to the old life, once the new life began, answered %v, want %v", err, ErrUnavailable)
