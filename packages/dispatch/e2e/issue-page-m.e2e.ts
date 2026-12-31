@@ -1658,6 +1658,21 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
   const context = await reader(browser, "alice");
   try {
     const page = await context.newPage();
+    await page.addInitScript(() => {
+      const w = window as unknown as { __found: string[] };
+      w.__found = [];
+      const real = window.getComputedStyle.bind(window);
+      let last = "";
+      window.getComputedStyle = ((element: Element, pseudo?: string | null) => {
+        const list = element instanceof Element ? element.querySelector("[data-event-seq]") : null;
+        if (list !== null && element.closest("[data-testid=\"issue-history\"]") === null) {
+          const now = `${element.isConnected ? "IN PAGE" : "OUTSIDE"} ${element.tagName}`;
+          if (now !== last && w.__found.length < 40) w.__found.push(`${performance.now().toFixed(0)} ${now}`);
+          last = now;
+        }
+        return real(element, pseudo);
+      }) as typeof window.getComputedStyle;
+    });
     await gotoIssue(page, `/issues/${key}/activity`);
     await newestHistoryEntry(page);
     await readHistoryDown(
@@ -1754,7 +1769,7 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
       const box = document.activeElement?.getBoundingClientRect();
       return box === undefined ? null : { bottom: box.bottom, top: box.top };
     });
-    const seen = await page.evaluate(() => (window as unknown as { __log: string[] }).__log);
+    const seen = await page.evaluate(() => { const w = window as unknown as { __found: string[]; __log: string[] }; return [...w.__found.slice(0, 12).map((one) => `LOOKED ${one}`), ...w.__log]; });
     const out = (focused?.top ?? -1) < clip.top - 1 || (focused?.bottom ?? 0) > clip.bottom + 1;
     console.log([`PROBE ${out ? "BAD" : "good"}`, ...seen].map((line) => `P| ${line}`).join("\n"));
     expect(focused, "Show more left the focus nowhere").not.toBeNull();
