@@ -839,7 +839,7 @@
 ["TestTheDaemonTradesAgainWhenTheListenerSaysItsTokenIsNotActive"]	120
 ["TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm"]	120
 ["TestTheDaemonsClientStatesItsContractOnEveryRequest"]	120
-["TestTheDaemonsOutboxListsTheCorePointLaneOnItsClockAndEveryOtherLaneOnTheWallClock"]	120
+["TestTheDaemonsOutboxListsCorePointsOnItsClockAndNoticesOnWallTimeWhenItsClockRunsBehind"]	120
 ["TestTheDaemonsStatusWritesOfOneIssueEachLandOnTheLiveBoard"]	120
 ["TestTheDaemonsToolsArePastItsLauncherDirectory"]	120
 ["TestTheDesignGateAnswersABootsResetMovedReachTheLaneThoughTheBootFailsAfterItsRecord"]	120

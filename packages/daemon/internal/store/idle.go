@@ -199,9 +199,6 @@ func releaseIdleIssueTx(ctx context.Context, tx pgx.Tx, project, issue string, a
 	return true, nil
 }
 
-// insertOutboxRow queues a row due at the moment at, which the caller reads from the daemon's clock. The
-// daemon's outbox reads due rows by that clock, so a row stamped by the database's now() would wait for
-// whatever lies between the two clocks: in production their skew, under a test's clock without end.
 func insertOutboxRow(ctx context.Context, tx pgx.Tx, project, issue string, row IdleReleaseRow, at time.Time) (int64, error) {
 	if !claim.KeyOfProject(project, issue) {
 		return 0, fmt.Errorf("queue the %s row of %s for project %s: %w", row.Kind, issue, project, claim.ErrKeyOfAnotherProject)
