@@ -10,7 +10,7 @@ import type { TestInfo } from "@playwright/test";
 
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
-import { answerAsk, createAsk, createIssue, createProject, patchIssue } from "./api";
+import { createAsk, createIssue, createProject, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
 import { nextFrames } from "./frames";
 import {
@@ -970,56 +970,4 @@ test("on the Threads tab e, s and l away from the list and the open thread keep 
       `${key} on the Conversation tab moved the hidden Threads tab`
     ).toEqual(before);
   }
-});
-
-// SLOW(>=2s): probe.
-test("probe: Escape in the reply box of an answered question", async ({ browser }, testInfo) => {
-  const seeded = await seed({ more: false });
-  await answerAsk(seeded.ids.question, { expected_edited_at: null, selected: ["Ship"] });
-  const seen: Record<string, unknown> = {};
-  for (const [surface, address] of [
-    [INBOX, "/?show=done"],
-    [THREADS, threadsAt(seeded.key, seeded.ids.question)],
-  ] as const) {
-    const alice = await asUser(browser, "alice");
-    try {
-      const page = await alice.newPage();
-      await page.setViewportSize({ height: 900, width: 1440 });
-      await holdReadMarks(page);
-      await page.goto(address);
-      if (surface === INBOX) {
-        await page.locator(surface.list).getByText(WORDS.question).first().click();
-      }
-      const box = page
-        .locator(surface.pane)
-        .locator("textarea, [contenteditable='true']")
-        .filter({ hasNot: page.locator("[data-ask-answer]") });
-      await expect(box.first()).toBeVisible();
-      const boxes = await box.evaluateAll((all) =>
-        all.map((one) => `${one.tagName} ${one.getAttribute("aria-label") ?? ""}`)
-      );
-      await box.first().click();
-      await page.keyboard.type("kept words");
-      const typed = await settledReading(page, surface, seeded, undefined);
-      await page.keyboard.press("Escape");
-      const after = await settledReading(page, surface, seeded, undefined);
-      const active = await page.evaluate(() => {
-        const element = document.activeElement;
-        return element === null
-          ? "none"
-          : `${element.tagName} ${element.getAttribute("data-inbox-row") ?? ""} ${element.getAttribute("aria-label") ?? ""} ${element.getAttribute("data-testid") ?? ""}`;
-      });
-      const words = await box
-        .first()
-        .evaluate((one) =>
-          one instanceof HTMLTextAreaElement ? one.value : (one.textContent ?? "")
-        );
-      seen[surface.name] = { active, after, boxes, typed, words };
-    } finally {
-      await alice.close();
-    }
-  }
-  const record = JSON.stringify(seen, null, 2);
-  console.log(`probe: ${record}`);
-  await testInfo.attach("probe", { body: record, contentType: "application/json" });
 });
