@@ -52,7 +52,7 @@ func recordFor(out io.Writer, path string, sql []byte, previous string) *recordM
 			return nil
 		}
 		open := map[string]bool{}
-		for _, finding := range record.findings {
+		for _, finding := range record.findings[1:] {
 			open[finding] = true
 		}
 		return &recordMatch{acceptedMigration: record, open: open}
