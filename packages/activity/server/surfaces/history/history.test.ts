@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { IssueRecord } from "./dispatch";
+import { trimEvent } from "./collect";
+import { type IssueRecord, issueRecord, type RawIssue } from "./dispatch";
 import { type PullRecord, parsePull } from "./github";
 import { assembleHistory, duration, personName } from "./history";
 
@@ -977,5 +978,109 @@ describe("assembleHistory: pull requests read and not read", () => {
         reason: "GitHub did not return it (API rate limit exceeded); its time shows as not known.",
       },
     ]);
+  });
+
+  test("with no linked pull request read, the summary gives GitHub's reason and no count of those closed without merge", () => {
+    const history = (ids: string[], errors: string[]) =>
+      assembleHistory({
+        root: "DEMO-9",
+        issues: new Map([
+          ["DEMO-9", issue("DEMO-9", { pulls: ids.map((id) => ({ id, linkedAt: h(10) })) })],
+        ]),
+        pulls: new Map(
+          ids.map((id, index): [string, PullRecord] => [
+            id,
+            parsePull(id, null, errors[index] as string),
+          ])
+        ),
+        now: h(100),
+        workHours: 2,
+      });
+    const one = history(["acme/app#6"], ["API rate limit exceeded"]);
+    expect(one.summary).toContain(
+      "The one linked pull request could not be read (GitHub: API rate limit exceeded), so whether it closed without merge is not known."
+    );
+    const three = history(
+      ["acme/app#6", "acme/app#7", "acme/app#8"],
+      ["API rate limit exceeded", "HTTP 502", "HTTP 504"]
+    );
+    expect(three.summary).toContain(
+      "None of the 3 linked pull requests could be read (GitHub: API rate limit exceeded; HTTP 502; 1 more under Not shown), so whether any closed without merge is not known."
+    );
+    for (const { summary } of [one, three])
+      expect(summary.join(" ")).not.toMatch(/\b0 of the\b|of the 0\b/);
+  });
+
+  test("from Dispatch's own records: a pull request linked by a later update of the issue's links waits only from that update", () => {
+    const linkOf = (number: number) => ({
+      url: `https://github.com/acme/app/pull/${number}`,
+      kind: "url",
+      title: `Change ${number}`,
+    });
+    const raw: RawIssue = {
+      key: "DEMO-9",
+      title: "Title of DEMO-9",
+      status: "in_progress",
+      parent: null,
+      assignee: "avery.lee@example.test",
+      created_at: iso(0),
+      closed_at: null,
+      primary_artifact_id: null,
+      plan_artifact_id: null,
+      // The issue as read now names both; only its records say when it named each one.
+      external_links: [linkOf(3), linkOf(8)].map(({ url, kind }) => ({ url, kind })),
+      pull_request: null,
+      children: [],
+      artifacts: [],
+    };
+    const person = { kind: "user", id: "avery.lee@example.test" };
+    // As Dispatch sends them: each record of the links holds every link, with its fields.
+    const events = [
+      {
+        seq: 1,
+        type: "issue.created",
+        created_at: iso(0),
+        actor: person,
+        payload: { status: "in_progress", closed_at: null, external_links: [linkOf(3)] },
+      },
+      {
+        seq: 2,
+        type: "issue.updated",
+        created_at: iso(2),
+        actor: person,
+        payload: { changed: ["title"], status: "in_progress", closed_at: null },
+      },
+      {
+        seq: 3,
+        type: "issue.updated",
+        created_at: iso(5),
+        actor: person,
+        payload: {
+          changed: ["external_links"],
+          status: "in_progress",
+          closed_at: null,
+          external_links: [linkOf(3), linkOf(8)],
+        },
+      },
+    ].map(trimEvent);
+    const record = issueRecord(raw, events, "https://dispatch.example.test");
+    // Both pull requests are ready from hour 1 and nobody reviews them.
+    const ready = (id: string) => pull(id, { createdAt: iso(1) });
+    const history = assembleHistory({
+      root: "DEMO-9",
+      issues: new Map([["DEMO-9", record]]),
+      pulls: new Map([
+        ["acme/app#3", ready("acme/app#3")],
+        ["acme/app#8", ready("acme/app#8")],
+      ]),
+      now: h(10),
+      workHours: 2,
+    });
+    const reviews = (id: string) =>
+      (history.rows[0]?.waits ?? [])
+        .filter((item) => item.ref.label === id && item.state === "review")
+        .map((item) => [item.from, item.to]);
+    expect(reviews("acme/app#3")).toEqual([[iso(1), null]]);
+    expect(reviews("acme/app#8")).toEqual([[iso(5), null]]);
   });
 });

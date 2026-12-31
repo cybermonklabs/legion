@@ -7,6 +7,8 @@ import {
   pullQuery,
   pullWaits,
   pullWork,
+  pushesToRead,
+  suitesCut,
   withEarlierCommits,
 } from "./github";
 
@@ -59,6 +61,14 @@ describe("pullQuery", () => {
     expect(aliases).toEqual(["p0", "p1"]);
     expect(query).toContain('p0: repository(owner: "acme", name: "app") { pullRequest(number: 7)');
     expect(query).toContain('p1: repository(owner: "acme", name: "lib") { pullRequest(number: 12)');
+  });
+
+  test("asks for a hundred check suites of each push and how many GitHub lists", () => {
+    const { query } = pullQuery(["acme/app#7"]);
+    expect(query).toContain("checkSuites(first: 100) { totalCount nodes {");
+    expect(commitsQuery("acme/app#7", "CURSOR")).toContain(
+      "checkSuites(first: 100) { totalCount nodes {"
+    );
   });
 });
 
@@ -130,10 +140,10 @@ describe("pullWaits", () => {
         .filter((item) => item.state === state)
         .map((item) => [item.from, item.to, item.what]);
     expect(of("ci")).toEqual([
-      [ms(1), ms(9), "CI ran"],
-      [ms(20), ms(25), "CI ran"],
+      [ms(1), ms(9), "Checks ran"],
+      [ms(20), ms(25), "Checks ran"],
     ]);
-    expect(of("failed")).toEqual([[ms(9), ms(20), "A check failed, not fixed"]]);
+    expect(of("failed")).toEqual([[ms(9), ms(20), "A check failed, waiting for a fix"]]);
   });
 
   test("a run still going waits until now", () => {
@@ -210,7 +220,7 @@ describe("pullWaits", () => {
     const waits = pullWaits(record, ms(60));
     expect(
       waits.filter((item) => item.state === "ci").map((item) => [item.from, item.to, item.what])
-    ).toEqual([[ms(1), ms(25), "CI ran"]]);
+    ).toEqual([[ms(1), ms(25), "Checks ran"]]);
     expect(waits.filter((item) => item.state === "failed")).toEqual([]);
   });
 
@@ -692,8 +702,8 @@ describe("pullWaits: check runs", () => {
       },
     };
     expect(ci(record)).toEqual([
-      [ms(0), ms(20), "CI ran"],
-      [ms(200), ms(295), "CI ran"],
+      [ms(0), ms(20), "Checks ran"],
+      [ms(200), ms(295), "Checks ran"],
     ]);
   });
 
@@ -704,12 +714,12 @@ describe("pullWaits: check runs", () => {
       checkRuns: { a1: read([run(10, 12), run(20, null)]) },
     };
     expect(ci(record)).toEqual([
-      [ms(10), ms(12), "CI ran"],
-      [ms(20), null, "CI ran"],
+      [ms(10), ms(12), "Checks ran"],
+      [ms(20), null, "Checks ran"],
     ]);
   });
 
-  test("CI from a suite span over two hours says so, with why its check runs are missing; a shorter one does not", () => {
+  test("CI from a suite span over an hour says so, with why its check runs are missing; a shorter one does not", () => {
     const record: PullRecord = {
       ...pull({
         commits: {
@@ -726,10 +736,10 @@ describe("pullWaits: check runs", () => {
     };
     const waits = pullWaits(record, ms(1000)).filter((item) => item.state === "ci");
     expect(waits.map((item) => [item.from, item.to, item.what])).toEqual([
-      [ms(0), ms(180), "CI ran (suite span)"],
-      [ms(200), ms(230), "CI ran"],
-      [ms(300), ms(500), "CI ran (suite span)"],
-      [ms(600), ms(800), "CI ran (suite span)"],
+      [ms(0), ms(180), "Checks ran (may include idle time)"],
+      [ms(200), ms(230), "Checks ran"],
+      [ms(300), ms(500), "Checks ran (may include idle time)"],
+      [ms(600), ms(800), "Checks ran (may include idle time)"],
     ]);
     expect(waits.map((item) => item.reason?.split(".")[0])).toEqual([
       "Push a1: its check runs were not read",
@@ -740,7 +750,7 @@ describe("pullWaits: check runs", () => {
     expect(waits[1]?.reason).toBeNull();
   });
 
-  test("a failed run waits from the end of the push's last failed check run, not the suite's later update", () => {
+  test("a failed run waits from the end of a failed check run, not the suite's later update", () => {
     const record: PullRecord = {
       ...pull({
         commits: {
@@ -763,5 +773,116 @@ describe("pullWaits: check runs", () => {
       [ms(300), ms(400)],
     ]);
     expect(failures({ ...record, checkRuns: undefined })).toEqual([[ms(300), ms(400)]]);
+  });
+
+  test("a failed run waits for a fix from the end of the first failed check run; a re-run shows as checks running", () => {
+    const record: PullRecord = {
+      ...pull({
+        commits: {
+          totalCount: 2,
+          nodes: [
+            commit("a1", [suite(0, 300, "FAILURE")]),
+            commit("b2", [suite(400, 410, "SUCCESS")]),
+          ],
+        },
+      }),
+      // The job failed at 40, nobody looked until 250, and its re-run failed again at 290.
+      checkRuns: { a1: read([run(0, 40, "failure"), run(250, 290, "failure")]) },
+    };
+    const waits = pullWaits(record, ms(1000));
+    expect(
+      waits.filter((wait) => wait.state === "failed").map((wait) => [wait.from, wait.to, wait.what])
+    ).toEqual([[ms(40), ms(400), "A check failed, waiting for a fix"]]);
+    expect(ci(record)).toEqual([
+      [ms(0), ms(40), "Checks ran"],
+      [ms(250), ms(290), "Checks ran"],
+      [ms(400), ms(410), "Checks ran"],
+    ]);
+  });
+
+  test("a push whose checks were open for over an hour in all has its check runs read, and without them may include idle time; an hour or less does neither", () => {
+    const record = pull({
+      commits: {
+        totalCount: 3,
+        nodes: [
+          commit("a1", [suite(0, 60, "SUCCESS")]),
+          commit("b2", [suite(100, 161, "SUCCESS")]),
+          // 70 minutes from the first start to the last end, 60 of them with a check open.
+          commit("c3", [suite(200, 230, "SUCCESS"), suite(240, 270, "SUCCESS")]),
+        ],
+      },
+    });
+    expect(pushesToRead(record, ms(1000))).toEqual(["b2"]);
+    expect(ci(record)).toEqual([
+      [ms(0), ms(60), "Checks ran"],
+      [ms(100), ms(161), "Checks ran (may include idle time)"],
+      [ms(200), ms(230), "Checks ran"],
+      [ms(240), ms(270), "Checks ran"],
+    ]);
+  });
+
+  test("a push with more groups of checks than were read is cut: one page short of GitHub's count, or 20 in an older record", () => {
+    const groups = (count: number) => Array.from({ length: count }, () => suite(0, 5, "SUCCESS"));
+    expect(suitesCut({ totalCount: 130, nodes: groups(100) })).toBe(true);
+    expect(suitesCut({ totalCount: 100, nodes: groups(100) })).toBe(false);
+    expect(suitesCut({ totalCount: 0, nodes: [] })).toBe(false);
+    expect(suitesCut({ nodes: groups(20) })).toBe(true);
+    expect(suitesCut({ nodes: groups(19) })).toBe(false);
+  });
+
+  test("a cut push has its check runs read however short; without them its checks are not known from the push to the next, never a span or zero", () => {
+    const cut = (oid: string, at: number, totalCount?: number) => ({
+      commit: {
+        oid,
+        committedDate: t(at),
+        checkSuites: {
+          totalCount,
+          nodes: Array.from({ length: totalCount === undefined ? 20 : 2 }, () =>
+            suite(at, at + 5, "SUCCESS")
+          ),
+        },
+      },
+    });
+    const record = pull({
+      commits: {
+        totalCount: 3,
+        nodes: [cut("a1", 0, 130), cut("b2", 100), commit("c3", [suite(200, 210, "SUCCESS")])],
+      },
+    });
+    expect(pushesToRead(record, ms(1000))).toEqual(["a1", "b2"]);
+    const waits = pullWaits(record, ms(1000));
+    expect(
+      waits
+        .filter((item) => item.state === "unknown")
+        .map((item) => [item.from, item.to, item.what, item.reason, item.hides])
+    ).toEqual([
+      [
+        ms(0),
+        ms(100),
+        "Checks of acme/app#7",
+        "Push a1: GitHub listed 130 groups of checks and the page read 2, and its check runs were not read, so the time its checks ran is not known.",
+        "ci",
+      ],
+      [
+        ms(100),
+        ms(200),
+        "Checks of acme/app#7",
+        "Push b2: GitHub listed more than 20 groups of checks and the page read 20, and its check runs were not read, so the time its checks ran is not known.",
+        "ci",
+      ],
+    ]);
+    expect(ci(record)).toEqual([[ms(200), ms(210), "Checks ran"]]);
+
+    // With its check runs read, a cut push's checks are their runs, and nothing is unknown.
+    const withRuns: PullRecord = { ...record, checkRuns: { a1: read([run(1, 4)]) } };
+    expect(ci(withRuns)).toEqual([
+      [ms(1), ms(4), "Checks ran"],
+      [ms(200), ms(210), "Checks ran"],
+    ]);
+    expect(
+      pullWaits(withRuns, ms(1000))
+        .filter((item) => item.state === "unknown")
+        .map((item) => item.reason?.split(":")[0])
+    ).toEqual(["Push b2"]);
   });
 });

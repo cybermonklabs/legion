@@ -7,6 +7,7 @@ import {
   type DispatchGet,
   type GitHubGraphql,
   type GitHubRest,
+  githubCli,
   githubRestCli,
   readTree,
   trimEvent,
@@ -122,7 +123,11 @@ type Page = {
   totalCount: number;
   pageInfo: { hasPreviousPage: boolean; startCursor: string };
   nodes: {
-    commit: { oid: string; committedDate: string; checkSuites: { nodes: SuiteOnGitHub[] } };
+    commit: {
+      oid: string;
+      committedDate: string;
+      checkSuites: { totalCount?: number; nodes: SuiteOnGitHub[] };
+    };
   }[];
 };
 
@@ -997,7 +1002,7 @@ const ciOf = (record: PullRecord | undefined) =>
     .map((item) => [item.from, item.to, item.what]);
 
 describe("readTree: check runs of long CI suites", () => {
-  test("a push whose Actions suites span over two hours has its Actions check runs read, and its CI is their union; a short one is not read", async () => {
+  test("a push whose Actions suites span over an hour has its Actions check runs read, and its CI is their union; a short one is not read", async () => {
     const id = "example-org/example-repo#81";
     const github = fakeGitHub({
       [id]: pullWithSuites({
@@ -1042,9 +1047,9 @@ describe("readTree: check runs of long CI suites", () => {
       },
     });
     expect(ciOf(record)).toEqual([
-      [minute(0), minute(20), "CI ran"],
-      [minute(200), minute(230), "CI ran"],
-      [minute(310), minute(330), "CI ran"],
+      [minute(0), minute(20), "Checks ran"],
+      [minute(200), minute(230), "Checks ran"],
+      [minute(310), minute(330), "Checks ran"],
     ]);
   });
 
@@ -1088,16 +1093,16 @@ describe("readTree: check runs of long CI suites", () => {
         [
           minute(0),
           minute(300),
-          "CI ran (suite span)",
-          "Push long2: GitHub did not return its check runs (HTTP 502: Bad Gateway). This is the span of its check suites, from their start to their last update, which can hold hours in which no job ran.",
+          "Checks ran (may include idle time)",
+          "Push long2: GitHub did not return its check runs (HTTP 502: Bad Gateway). This time runs from when its checks were queued to when the last one ended, which can hold hours in which no check ran.",
         ],
       ],
       [
         [
           minute(0),
           minute(300),
-          "CI ran (suite span)",
-          "Push long3: GitHub listed no Actions check runs for it. This is the span of its check suites, from their start to their last update, which can hold hours in which no job ran.",
+          "Checks ran (may include idle time)",
+          "Push long3: GitHub listed no Actions check runs for it. This time runs from when its checks were queued to when the last one ended, which can hold hours in which no check ran.",
         ],
       ],
     ]);
@@ -1106,7 +1111,7 @@ describe("readTree: check runs of long CI suites", () => {
     const up = fakeRest({ long2: [wireRun(iso(0), iso(10))] });
     const second = await read(up.rest);
     expect(up.oids()).toEqual(["long2"]);
-    expect(ciOf(second.pulls.get(down))).toEqual([[minute(0), minute(10), "CI ran"]]);
+    expect(ciOf(second.pulls.get(down))).toEqual([[minute(0), minute(10), "Checks ran"]]);
   });
 
   test("reads check runs a hundred a page; a push with more runs than it reads keeps its suite span", async () => {
@@ -1140,7 +1145,7 @@ describe("readTree: check runs of long CI suites", () => {
       error: "GitHub lists 130 check runs on this push; the page reads 100.",
     });
     expect(ciOf(cut.records.pulls.get(id))).toEqual([
-      [minute(0), minute(300), "CI ran (suite span)"],
+      [minute(0), minute(300), "Checks ran (may include idle time)"],
     ]);
   });
 
@@ -1178,8 +1183,8 @@ describe("readTree: check runs of long CI suites", () => {
     const second = await read();
     expect(second.asked).toEqual([open]);
     expect(second.rest.oids()).toEqual(["o2"]);
-    expect(ciOf(second.result.pulls.get(merged))).toEqual([[minute(0), minute(10), "CI ran"]]);
-    expect(ciOf(second.result.pulls.get(open))[0]).toEqual([minute(0), minute(20), "CI ran"]);
+    expect(ciOf(second.result.pulls.get(merged))).toEqual([[minute(0), minute(10), "Checks ran"]]);
+    expect(ciOf(second.result.pulls.get(open))[0]).toEqual([minute(0), minute(20), "Checks ran"]);
 
     // A merged record cached before check runs were read, and an open one whose runs were read
     // before its suite's last update, are asked for again.
@@ -1226,6 +1231,52 @@ describe("readTree: check runs of long CI suites", () => {
     expect(rest.most()).toBe(4);
   });
 
+  test("a push with more groups of checks than were read has its check runs read however short; a merged record cached with 20 of them is read again once", async () => {
+    const id = "example-org/example-repo#90";
+    const records = world({ "EX-1": { pulls: [id] } });
+    /** A merged pull request whose one push has `count` short Actions suites of `listed`. */
+    const onGitHub = (count: number, listed?: number) => {
+      const pull = pullWithSuites({
+        c1: Array.from({ length: count }, () => actionsSuite(iso(0), iso(5))),
+      });
+      const push = (pull.pages[0] as Page).nodes[0] as Page["nodes"][number];
+      if (listed !== undefined) push.commit.checkSuites.totalCount = listed;
+      return pull;
+    };
+    const read = async (pull: PullOnGitHub, cache: string) => {
+      const github = fakeGitHub({ [id]: pull });
+      const rest = fakeRest({ c1: [wireRun(iso(1), iso(3))] });
+      const result = await readTree("EX-1", {
+        dispatch: fakeDispatch(records).get,
+        github: github.graphql,
+        rest: rest.rest,
+        cacheDir: cache,
+      });
+      return { result, rest, asked: github.batches.flatMap((call) => call.ids) };
+    };
+
+    // GitHub lists 130 groups and the page reads 100: its check runs are its checks.
+    const cut = await read(onGitHub(100, 130), cacheDir());
+    expect(cut.rest.oids()).toEqual(["c1"]);
+    expect(ciOf(cut.result.pulls.get(id))).toEqual([[minute(1), minute(3), "Checks ran"]]);
+    // All 100 listed were read: the short groups are its checks, and no check runs are read.
+    const whole = await read(onGitHub(100, 100), cacheDir());
+    expect(whole.rest.oids()).toEqual([]);
+    expect(ciOf(whole.result.pulls.get(id))).toEqual([[minute(0), minute(5), "Checks ran"]]);
+
+    // A record from when 20 groups were asked for, with no count, holding 20, is cut: its check
+    // runs are read. It is read again once; the check runs read stay its checks.
+    const cache = cacheDir();
+    const older = await read(onGitHub(20), cache);
+    expect([older.asked, older.rest.oids()]).toEqual([[id], ["c1"]]);
+    const again = await read(onGitHub(20, 20), cache);
+    expect(again.asked).toEqual([id]);
+    const cached = await read(onGitHub(20, 20), cache);
+    expect(cached.asked).toEqual([]);
+    expect(cached.rest.oids()).toEqual([]);
+    expect(ciOf(cached.result.pulls.get(id))).toEqual([[minute(1), minute(3), "Checks ran"]]);
+  });
+
   test("a suite spanning two days whose jobs ran 1 and 44 minutes gives 45 minutes of CI", async () => {
     const id = "example-org/example-repo#89";
     const slow = actionsSuite("2026-12-26T03:42:00Z", "2026-12-28T01:14:00Z");
@@ -1255,9 +1306,9 @@ describe("readTree: check runs of long CI suites", () => {
       .filter((item) => item.state === "ci")
       .map((item) => [new Date(item.from).toISOString(), item.to, item.what]);
     expect(ci).toEqual([
-      ["2026-12-26T03:42:00.000Z", Date.parse("2026-12-26T03:43:00Z"), "CI ran"],
-      ["2026-12-28T00:30:00.000Z", Date.parse("2026-12-28T01:14:00Z"), "CI ran"],
-      ["2026-12-28T02:00:00.000Z", Date.parse("2026-12-28T02:20:00Z"), "CI ran"],
+      ["2026-12-26T03:42:00.000Z", Date.parse("2026-12-26T03:43:00Z"), "Checks ran"],
+      ["2026-12-28T00:30:00.000Z", Date.parse("2026-12-28T01:14:00Z"), "Checks ran"],
+      ["2026-12-28T02:00:00.000Z", Date.parse("2026-12-28T02:20:00Z"), "Checks ran"],
     ]);
     const slowMinutes = pullWaits(read.pulls.get(id) as PullRecord, Date.parse("2026-12-31"))
       .filter((item) => item.state === "ci" && (item.to as number) <= Date.parse(slow.updatedAt))
@@ -1290,7 +1341,7 @@ describe("githubRestCli", () => {
   });
 
   // The budget check sleeps on the real clock until a whole Unix second, so this waits for real.
-  test("waits while the owner's wait-until file names a later time", async () => {
+  test("the REST and GraphQL readers wait while the owner's wait-until file names a later time", async () => {
     const saved = process.env.TMPDIR;
     const tmp = join(scratch, "budget");
     const hold = join(tmp, `gh-${process.getuid?.() ?? 0}`, "wait-until.d", "example-org");
@@ -1305,8 +1356,39 @@ describe("githubRestCli", () => {
       writeFileSync(join(hold, "budget"), `${until}\n`);
       await rest("repos/example-org/app/commits/a1/check-runs", "example-org");
       expect(Date.now()).toBeGreaterThanOrEqual(until * 1000);
+      const later = Math.floor(Date.now() / 1000) + 2;
+      writeFileSync(join(hold, "budget"), `${later}\n`);
+      await githubCli(gh)("query { viewer { login } }", "example-org");
+      expect(Date.now()).toBeGreaterThanOrEqual(later * 1000);
     } finally {
       process.env.TMPDIR = saved;
     }
+  });
+
+  test("at most 4 GitHub commands run at once, across GraphQL and REST readers and reads", async () => {
+    const log = join(scratch, "gh-turns.log");
+    const slow = join(bin, "gh-slow");
+    writeFileSync(
+      slow,
+      `#!/bin/sh\necho start >> "${log}"\nsleep 0.3\necho end >> "${log}"\nprintf '{"ok":true}\\n'\n`,
+      { mode: 0o755 }
+    );
+    const rest = githubRestCli(slow);
+    const graphql = githubCli(slow);
+    await Promise.all([
+      ...Array.from({ length: 6 }, (_, index) =>
+        rest(`repos/example-org/app/pulls/${index}`, "example-org")
+      ),
+      ...Array.from({ length: 4 }, () => graphql("query { viewer { login } }", "example-team")),
+    ]);
+    let running = 0;
+    let most = 0;
+    const lines = (await readFile(log, "utf8")).trim().split("\n");
+    for (const line of lines) {
+      running += line === "start" ? 1 : -1;
+      most = Math.max(most, running);
+    }
+    expect(lines).toHaveLength(20);
+    expect(most).toBe(4);
   });
 });

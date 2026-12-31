@@ -524,13 +524,26 @@ export function assembleHistory({
     unread.length,
     refsOf(unread)
   );
-  if (unmerged.length > 0 || unread.length > 0)
+  if (unmerged.length > 0 || unread.length > 0) {
+    const pullWords = (count: number) => `pull ${count === 1 ? "request" : "requests"}`;
+    // GitHub's words for the ones it did not return, so that the count carries its reason.
+    const why = [...new Set(unread.flatMap((found) => (found.error ? [found.error] : [])))];
+    const because =
+      why.length === 0
+        ? ""
+        : ` (GitHub: ${why.slice(0, 2).join("; ")}${why.length > 2 ? `; ${why.length - 2} more under Not shown` : ""})`;
     second.push(
       unread.length === 0
-        ? `${unmerged.length} of the ${linked.length} pull ${linked.length === 1 ? "request" : "requests"} linked when read closed without merge`
-        : `${unmerged.length} of the ${read.length} linked pull ${read.length === 1 ? "request" : "requests"} read closed without merge, and ${unread.length} could not be read`
+        ? `${unmerged.length} of the ${linked.length} ${pullWords(linked.length)} linked when read closed without merge`
+        : read.length > 0
+          ? `${unmerged.length} of the ${read.length} linked ${pullWords(read.length)} read closed without merge, and ${unread.length} could not be read${because}`
+          : `${unread.length === 1 ? "the one linked pull request could not be read" : `none of the ${unread.length} linked pull requests could be read`}${because}, so whether ${unread.length === 1 ? "it" : "any"} closed without merge is not known`
     );
-  if (second.length > 0) summary.push(`${second.join("; ")}.`);
+  }
+  if (second.length > 0) {
+    const line = second.join("; ");
+    summary.push(`${line[0]?.toUpperCase()}${line.slice(1)}.`);
+  }
 
   // The questions and approval requests to the person most of them went to, by how each ended:
   // that person answered it (first or later), an agent answered it for that person, another

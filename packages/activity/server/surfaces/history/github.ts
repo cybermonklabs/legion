@@ -8,7 +8,9 @@ const failed = new Set(["FAILURE", "TIMED_OUT", "STARTUP_FAILURE"]);
 /** GitHub's app that runs Actions: CI is its check suites and runs. */
 export const actionsApp = "github-actions";
 
-const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: 20) { nodes { createdAt updatedAt status conclusion app { slug } } } } }`;
+/** The check suites read per push. A push with more has its check runs read instead (REST). */
+const suitePage = 100;
+const commitFields = `totalCount pageInfo { hasPreviousPage startCursor } nodes { commit { oid committedDate checkSuites(first: ${suitePage}) { totalCount nodes { createdAt updatedAt status conclusion app { slug } } } } }`;
 const timelineTypes = `itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_REVIEW, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
 const timelineFields = `pageInfo { hasNextPage endCursor }
     nodes { __typename
@@ -108,7 +110,14 @@ type PullNode = {
   commits: {
     totalCount: number;
     pageInfo?: { hasPreviousPage: boolean; startCursor: string | null };
-    nodes: { commit: { oid: string; committedDate: string; checkSuites: { nodes: Suite[] } } }[];
+    nodes: {
+      commit: {
+        oid: string;
+        committedDate: string;
+        /** `totalCount` is absent in a record read when only the first 20 suites were asked for. */
+        checkSuites: { totalCount?: number; nodes: Suite[] };
+      };
+    }[];
   };
   timelineItems: {
     /** `endCursor` is absent in a record read before later events were asked for. */
@@ -244,21 +253,33 @@ function suiteSpans(node: PullNode, pushedAt: readonly number[], end: number | n
 
 /**
  * A push whose Actions suites span more than this has its check runs read: a suite runs from its
- * creation to its last update, which can hold hours, even days, in which no job ran.
+ * creation to its last update, which can hold hours, even days, in which no job ran (after a
+ * failed job, until someone ran it again).
  */
-const longSuiteMs = 2 * 60 * 60 * 1000;
+const longSuiteMs = 60 * 60 * 1000;
+
+/**
+ * Whether GitHub listed more check suites for the push than the record holds: more than one page,
+ * or, in a record read when only the first 20 were asked for, 20 of them.
+ */
+export function suitesCut(checkSuites: { totalCount?: number; nodes: readonly unknown[] }) {
+  return checkSuites.totalCount === undefined
+    ? checkSuites.nodes.length >= 20
+    : checkSuites.totalCount > checkSuites.nodes.length;
+}
 
 /**
  * The pushes (commit oids) whose check runs to read: each push whose Actions suites span more
- * than two hours, unless its check runs were read after its last suite update with every run
- * done. `now` ends a suite still going.
+ * than an hour, or whose suites were not all read, unless its check runs were read after its
+ * last suite update with every run done. `now` ends a suite still going.
  */
 export function pushesToRead(pull: PullRecord, now: number): string[] {
   const node = pull.node;
   if (!node) return [];
   const spans = suiteSpans(node, pushTimes(node), pullEnd(pull));
   return node.commits.nodes.flatMap(({ commit }, index) => {
-    if (covered(spans[index] ?? [], now) <= longSuiteMs) return [];
+    if (covered(spans[index] ?? [], now) <= longSuiteMs && !suitesCut(commit.checkSuites))
+      return [];
     const read = pull.checkRuns?.[commit.oid];
     const current =
       read !== undefined &&
@@ -325,8 +346,8 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     return read && "runs" in read ? read.runs : [];
   });
   // When each push's failed Actions run ended: each failed suite's last update; for a push whose
-  // check runs were read, the end of its last failed check run, which a later update of the suite
-  // (another job re-run that passed) does not move.
+  // check runs were read, the end of each failed check run, so that the idle time after the first
+  // failure waits for a fix and a later update of the suite (a job re-run) does not move it.
   const failedAt = commits.map(({ commit }, index) => {
     const suites = commit.checkSuites.nodes.filter(
       (item) =>
@@ -341,7 +362,7 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
         ? [time(run.completedAt)]
         : []
     );
-    return ends.length > 0 ? [Math.max(...ends)] : suites.map((item) => time(item.updatedAt));
+    return ends.length > 0 ? ends : suites.map((item) => time(item.updatedAt));
   });
 
   // Review and merge, in one pass over the pull request's events. It waits for review while it
@@ -458,12 +479,13 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     }
   }
 
-  // CI: for a push whose check runs were read, each Actions job from its start until it ended
-  // (on, while it runs), stopped at the next push; a job that never started adds no time. For any
-  // other push, each Actions suite from its creation until it ended or the next push, whichever
-  // came first; a skipped, stale or never started suite adds no time. Overlapping runs show as
-  // one wait. A suite's span can hold hours in which no job ran, so CI time that comes from
-  // suites spanning over two hours says so. A failed run then waits for the next push,
+  // Checks running: for a push whose check runs were read, each Actions job from its start until
+  // it ended (on, while it runs), stopped at the next push; a job that never started adds no time.
+  // For any other push, each Actions suite from its creation until it ended or the next push,
+  // whichever came first; a skipped, stale or never started suite adds no time. Overlapping runs
+  // show as one wait. A suite's span can hold time in which no job ran, so time that comes from
+  // suites spanning over an hour says so. A push whose suites were not all read and whose check
+  // runs were not read is not known. A failed run then waits for a fix (the next push),
   // overlapping failures as one wait.
   if (truncated) {
     waits.push({
@@ -494,19 +516,37 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
       if (to === null || to > from) running.push({ from, to, span: null });
     }
     if (runs.length === 0) {
-      const suites = spans[index] ?? [];
-      let span: string | null = null;
-      if (covered(suites, now) > longSuiteMs) {
-        const read = pull.checkRuns?.[commit.oid];
-        const why =
-          read === undefined
-            ? "its check runs were not read"
-            : "error" in read
-              ? `GitHub did not return its check runs (${read.error})`
-              : "GitHub listed no Actions check runs for it";
-        span = `Push ${commit.oid.slice(0, 7)}: ${why}. This is the span of its check suites, from their start to their last update, which can hold hours in which no job ran.`;
+      const read = pull.checkRuns?.[commit.oid];
+      const why =
+        read === undefined
+          ? "its check runs were not read"
+          : "error" in read
+            ? `GitHub did not return its check runs (${read.error})`
+            : "GitHub listed no Actions check runs for it";
+      const push = `Push ${commit.oid.slice(0, 7)}`;
+      if (suitesCut(commit.checkSuites)) {
+        const from = pushedAt[index] as number;
+        const stops = [nextPush, end].filter((value): value is number => value !== null);
+        const to = stops.length > 0 ? Math.min(...stops) : null;
+        if (to === null || to > from)
+          waits.push({
+            ...make(
+              "unknown",
+              from,
+              to,
+              `Checks of ${pull.id}`,
+              `${push}: GitHub listed ${commit.checkSuites.totalCount ?? "more than 20"} groups of checks and the page read ${commit.checkSuites.nodes.length}, and ${why}, so the time its checks ran is not known.`
+            ),
+            hides: "ci",
+          });
+      } else {
+        const suites = spans[index] ?? [];
+        const span =
+          covered(suites, now) > longSuiteMs
+            ? `${push}: ${why}. This time runs from when its checks were queued to when the last one ended, which can hold hours in which no check ran.`
+            : null;
+        running.push(...suites.map((item) => ({ ...item, span })));
       }
-      running.push(...suites.map((item) => ({ ...item, span })));
     }
     for (const doneAt of failedAt[index] ?? []) {
       // It waits for a newer push only when none had started before the run ended.
@@ -516,15 +556,23 @@ export function pullWaits(pull: PullRecord, now: number, linkedAt?: number): Wai
     }
   }
   for (const run of joined(running)) {
-    // A joined wait comes from a suite span when any of its parts does.
+    // A joined wait may hold idle time when any of its parts comes from a long suite span.
     const span = running.find(
       (part) => part.span && part.from >= run.from && (run.to === null || part.from <= run.to)
     )?.span;
-    waits.push(make("ci", run.from, run.to, span ? "CI ran (suite span)" : "CI ran", span ?? null));
+    waits.push(
+      make(
+        "ci",
+        run.from,
+        run.to,
+        span ? "Checks ran (may include idle time)" : "Checks ran",
+        span ?? null
+      )
+    );
   }
   // A failed check nobody fixed; while the pull request is a draft it waits on its author instead.
   for (const run of outside(joined(failures), drafts))
-    waits.push(make("failed", run.from, run.to, "A check failed, not fixed"));
+    waits.push(make("failed", run.from, run.to, "A check failed, waiting for a fix"));
 
   // The merge queue: from each entry until it left the queue or merged.
   let entered: number | null = null;

@@ -24,6 +24,7 @@ import {
   pullQuery,
   pushesToRead,
   splitPull,
+  suitesCut,
   timelineQuery,
   withEarlierCommits,
   withLaterTimeline,
@@ -350,15 +351,19 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
   const fromCache = new Set<string>();
   for (const id of ids) {
     const cached = await readJson<PullRecord>(join(cacheDir, `pull-${safe(id)}.json`));
-    // A record read before the author, the kind of each reviewer (person or bot), or the cursor
-    // of its later events was asked for is read again once.
+    // A record read before the author, the kind of each reviewer (person or bot), the cursor of
+    // its later events, or every check suite of a push (only 20 were asked for) was asked for is
+    // read again once.
     const timeline = cached?.node?.timelineItems;
     if (
       cached?.node &&
       cached.node.state === "MERGED" &&
       cached.node.author !== undefined &&
       !(timeline?.pageInfo.hasNextPage && !timeline.pageInfo.endCursor) &&
-      !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined)
+      !timeline?.nodes.some((item) => item.author && item.author.__typename === undefined) &&
+      !cached.node.commits.nodes.some(
+        ({ commit }) => commit.checkSuites.totalCount === undefined && suitesCut(commit.checkSuites)
+      )
     ) {
       pulls.set(id, cached);
       fromCache.add(id);
@@ -521,46 +526,69 @@ async function waitForBudget(owner: string) {
   }
 }
 
+/** The most `gh` commands that run at once, across every read this process runs. */
+export const githubCommandsAtOnce = 4;
+let githubRunning = 0;
+const githubWaiting: (() => void)[] = [];
+
+/** Runs `work` once fewer than `githubCommandsAtOnce` GitHub commands run, in the order asked. */
+async function inGitHubTurn<T>(work: () => Promise<T>): Promise<T> {
+  while (githubRunning >= githubCommandsAtOnce) {
+    const turn = Promise.withResolvers<void>();
+    githubWaiting.push(turn.resolve);
+    await turn.promise;
+  }
+  githubRunning += 1;
+  try {
+    return await work();
+  } finally {
+    githubRunning -= 1;
+    githubWaiting.shift()?.();
+  }
+}
+
 /** A GitHub reader that runs `gh api graphql` for the owner's repositories. */
 export function githubCli(command = "gh"): GitHubGraphql {
-  return async (query, owner) => {
-    await waitForBudget(owner);
-    const child = Bun.spawn([command, "api", "graphql", "--input", "-"], {
-      stdin: new TextEncoder().encode(JSON.stringify({ query })),
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env, GH_REPO: `${owner}/.github` },
+  return (query, owner) =>
+    inGitHubTurn(async () => {
+      await waitForBudget(owner);
+      const child = Bun.spawn([command, "api", "graphql", "--input", "-"], {
+        stdin: new TextEncoder().encode(JSON.stringify({ query })),
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, GH_REPO: `${owner}/.github` },
+      });
+      const [out, err] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      const start = out.indexOf("{");
+      if (start < 0) throw new Error(`GitHub gave no answer: ${err.trim().slice(0, 300)}`);
+      return JSON.parse(out.slice(start));
     });
-    const [out, err] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    const start = out.indexOf("{");
-    if (start < 0) throw new Error(`GitHub gave no answer: ${err.trim().slice(0, 300)}`);
-    return JSON.parse(out.slice(start));
-  };
 }
 
 /** A GitHub reader that runs `gh api <path>` for the owner's repositories. */
 export function githubRestCli(command = "gh"): GitHubRest {
-  return async (path, owner) => {
-    await waitForBudget(owner);
-    const child = Bun.spawn([command, "api", path], {
-      stdout: "pipe",
-      stderr: "pipe",
-      env: { ...process.env, GH_REPO: `${owner}/.github` },
+  return (path, owner) =>
+    inGitHubTurn(async () => {
+      await waitForBudget(owner);
+      const child = Bun.spawn([command, "api", path], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, GH_REPO: `${owner}/.github` },
+      });
+      const [out, err, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      const start = out.indexOf("{");
+      if (code !== 0 || start < 0)
+        throw new Error(
+          `GitHub refused ${path.split("?")[0]}: ${(err.trim() || out.trim()).slice(0, 300)}`
+        );
+      return JSON.parse(out.slice(start));
     });
-    const [out, err, code] = await Promise.all([
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-      child.exited,
-    ]);
-    const start = out.indexOf("{");
-    if (code !== 0 || start < 0)
-      throw new Error(
-        `GitHub refused ${path.split("?")[0]}: ${(err.trim() || out.trim()).slice(0, 300)}`
-      );
-    return JSON.parse(out.slice(start));
-  };
 }
