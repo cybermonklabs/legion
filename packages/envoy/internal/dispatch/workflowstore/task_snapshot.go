@@ -647,6 +647,11 @@ func (w *TaskWorkflow) launchBinding(attempt string, number int64) string {
 	return w.byAttempt[attempt].launchBindings[number]
 }
 
+// LaunchHasBinding compares an input with the saved binding without exposing it on the snapshot.
+func (w *TaskWorkflow) LaunchHasBinding(attempt string, number int64, binding string) bool {
+	return binding != "" && w.launchBinding(attempt, number) == binding
+}
+
 // Slot finds the custody slot by its stable task key, not its current slug.
 func (w *TaskWorkflow) Slot(key string) *TaskSlot {
 	if key == PlanningTaskKey {

@@ -327,7 +327,7 @@ func TestCommitIDFormsReadLegacyMergedPulls(t *testing.T) {
 				Launches: []AttemptLaunch{{Number: 1, Session: "session-1", Agent: "agent-1",
 					Placement: &report.Placement{Workspace: "worktree", PlaceKey: branch, Repository: commitIDFormsRepo, PullRequest: 7}}}}}
 			q := &commitIDFormsQueryer{next: []commitIDFormsRow{
-				{values: []any{true}},
+				{values: []any{true, int64(0), int64(0)}},
 				commitIDFormsHeadRow(tc.head, branch, "ACME-1", "merged", time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)),
 			}}
 			got, err := w.ReadLegacyMergedPulls(t.Context(), q, "session-1")

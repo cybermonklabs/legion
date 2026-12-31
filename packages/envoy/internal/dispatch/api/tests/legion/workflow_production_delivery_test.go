@@ -34,9 +34,11 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 		joins, joinerMerged   bool
 		subject, refusedMerge string
 		offDefault, renamed   bool
+		newerIncomplete       bool
 	}{
 		{name: "a direct delivery checks its own protected merge", subject: own},
 		{name: "the original repository was renamed", subject: own, renamed: true},
+		{name: "a newer incomplete original holds the close across rename", renamed: true, newerIncomplete: true},
 		{name: "a merged-through input checks the joiner's delivered merge", joins: true, joinerMerged: true, subject: joined},
 		{name: "an intermediate merge is refused", joins: true, joinerMerged: true, subject: joined, refusedMerge: intermediate},
 		{name: "an unproven delivery holds the close", joins: true},
@@ -93,6 +95,17 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 					(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{}', now())`, repository, strings.Repeat("b", 40))
 			}
 			apitest.VerifyFixturePullRepository(t, f.Database, repository, apitest.SettlementPull)
+			if tc.newerIncomplete {
+				apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, f.Issue.Key, "main", own)
+				apitest.SeedExec(t, f.Database, "record a newer original-name read without a pull ID", `
+					update pull_request_heads original
+					set pull_repository_id = renamed.pull_repository_id, pull_request_id = null,
+						event_at = renamed.event_at + interval '1 second',
+						checked_at = renamed.event_at + interval '1 second'
+					from pull_request_heads renamed
+					where original.repo = $1 and renamed.repo = $2 and original.number = $3 and renamed.number = $3`,
+					apitest.SettlementRepo, repository, apitest.SettlementPull)
+			}
 
 			productionSlots := func() []workflowstore.TaskSlot {
 				var slots []workflowstore.TaskSlot
@@ -112,7 +125,7 @@ func TestGeneratedProductionChecksTheVerifiedProtectedDelivery(t *testing.T) {
 					t.Fatalf("an input whose joiner is still open counts as delivered: %+v", row)
 				}
 				reason := "waiting for the protected merge"
-				if tc.offDefault {
+				if tc.offDefault || tc.newerIncomplete {
 					reason = "default branch with a merge commit"
 				}
 				testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
