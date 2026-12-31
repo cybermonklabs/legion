@@ -1,4 +1,5 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
+import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import type { SessionNotice } from "./host";
 
 const AGAIN_FIRST_MS = 2_000;
@@ -10,10 +11,11 @@ const SILENT_MS = 2 * 60_000;
 export type HeartbeatEvent =
   | { readonly kind: "up" | "down" | "no-rights" | "time" }
   | { readonly kind: "end" }
+  | { readonly kind: "beat-by"; readonly at: number }
   | { readonly kind: "answer"; readonly beat: number; readonly answer: HeartbeatAnswer };
 
 export type HeartbeatAnswer =
-  | { readonly result: "stands" | "ended" }
+  | { readonly result: "stands" | "ended"; readonly mail?: HeartbeatMail }
   | { readonly result: "unavailable"; readonly retry_after_ms: number }
   | { readonly result: "refused"; readonly code: string }
   | { readonly result: "unfit"; readonly field: string };
@@ -32,6 +34,7 @@ export interface Heartbeat {
   readonly endsFrom: number;
   readonly nextAt: number;
   readonly againAt: number | undefined;
+  readonly mailAt?: number;
   readonly notBefore: number;
   readonly tries: number;
   readonly since: number | undefined;
@@ -84,8 +87,10 @@ export function heartbeatStep(
   const again = state.againAt !== undefined && now >= state.againAt;
   const regularAt = Math.max(state.nextAt, state.notBefore) - (again ? AGAIN_FIRST_MS : 0);
   const isRegular = !isEnd && now >= regularAt;
+  const mailDue =
+    !isEnd && state.mailAt !== undefined && now >= Math.max(state.mailAt, state.notBefore);
   let send: HeartbeatStep["send"];
-  if (state.up && state.ending !== "done" && (isRegular || again)) {
+  if (state.up && state.ending !== "done" && (isRegular || again || mailDue)) {
     const tries = state.tries + 1;
     const beat = state.beats + 1;
     send = { beat, end: isEnd };
@@ -96,6 +101,7 @@ export function heartbeatStep(
       presences: isEnd ? state.presences : [...state.presences, { beat, at: now }],
       tries,
       againAt: now + (isEnd ? END_AGAIN_MS : wait(tries, random)),
+      mailAt: undefined,
       since: state.since ?? now,
       nextAt: isRegular ? now + SESSION_HEARTBEAT_MS : state.nextAt,
     };
@@ -108,6 +114,9 @@ export function heartbeatStep(
   const due = [
     ...(state.up && !isEnd ? [Math.max(state.nextAt, state.notBefore)] : []),
     ...(state.up && state.ending !== "done" && state.againAt !== undefined ? [state.againAt] : []),
+    ...(state.up && !isEnd && state.mailAt !== undefined
+      ? [Math.max(state.mailAt, state.notBefore)]
+      : []),
     ...(silentAt !== undefined && !state.silent ? [silentAt] : []),
     ...(isEnd ? state.presences.map(({ at }) => at + ANSWER_MAX_MS) : []),
   ];
@@ -130,6 +139,8 @@ function taken(
   switch (event.kind) {
     case "time":
       return state;
+    case "beat-by":
+      return state.ending === "no" ? { ...state, mailAt: event.at } : state;
     case "up":
       return { ...state, up: true, open: undefined, againAt: now, notBefore: 0 };
     case "down":

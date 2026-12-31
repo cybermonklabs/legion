@@ -3,7 +3,15 @@ import type {
   AgentInputRefusalCase,
   RoleMailCopy,
   RoleRefuseRequest,
+  SessionTopicGap,
 } from "@legion/contracts/envoy-native";
+import type { SessionGap, SessionNews, TopicChange } from "./session-news";
+import type { SessionItem as Item, SessionMailNotice } from "./session-state";
+
+export type { SessionMailOptions } from "./follows";
+export type { ProjectRecord } from "./project-record";
+export type { ListAt, SessionGap, SessionNews, SessionWord, TopicChange } from "./session-news";
+export type { SessionMailNotice } from "./session-state";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
@@ -25,8 +33,9 @@ interface GapItem {
 
 export type RoleItem = CopyItem | UnreadableItem | GapItem;
 
-type SavedWord = "handled" | "handled-before" | "not-now";
-export type HostWord = SavedWord | "never" | { readonly never: AgentInputRefusalCase };
+/** What a host can say of an item that it can only save: it never refuses one. */
+export type GapWord = "handled" | "handled-before" | "not-now";
+export type HostWord = GapWord | "never" | { readonly never: AgentInputRefusalCase };
 
 export type HoldNotice =
   | { readonly kind: "held" }
@@ -52,9 +61,9 @@ export type RoleGiven = { readonly role: RoleName } & (
   | {
       readonly kind: "unreadable";
       readonly copy: string;
-      readonly answer: (word: SavedWord) => void;
+      readonly answer: (word: GapWord) => void;
     }
-  | (GapItem & { readonly answer: (word: SavedWord) => void })
+  | (GapItem & { readonly answer: (word: GapWord) => void })
 );
 
 export type SessionNotice =
@@ -64,10 +73,39 @@ export type SessionNotice =
   | { readonly kind: "presence-unfit"; readonly field: string }
   | { readonly kind: "no-rights" };
 
-export interface RoleHost {
-  give(given: RoleGiven): void | Promise<void>;
+/** All that a host with role mail alone needs. */
+export interface MailHost<Given = RoleGiven> {
+  give(given: Given): void | Promise<void>;
   tell(role: RoleName, notice: RoleNotice): void;
   tellSession(notice: SessionNotice): void;
+}
+
+/** A followed topic that does not bring everything, and what it leaves out, both in the service's own words. */
+export type LeftOut = SessionTopicGap;
+
+/** The mark `followsSlept` stands in the gap, as it does where a list's answer has brought the gap. */
+export type SessionItem =
+  | Exclude<Item, { readonly kind: "gap" }>
+  | { readonly kind: "gap"; readonly gap: SessionGap };
+
+/** It names no role, and a `RoleGiven` names one. */
+export type SessionGiven =
+  | (Extract<SessionItem, { readonly kind: "message" }> & {
+      readonly answer: (word: HostWord) => void;
+    })
+  | (Exclude<SessionItem, { readonly kind: "message" }> & {
+      readonly answer: (word: GapWord) => void;
+    });
+
+/**
+ * A host that takes session mail too. `save` comes one at a time and again after five seconds where it failed, and it
+ * holds back no mail. `wholeList` is asked where only the host can still know the topics: it saves each as a change
+ * without an answer before it gives them, so that a stop in between loses none.
+ */
+export interface SessionMailHost extends MailHost<RoleGiven | SessionGiven> {
+  tellSession(notice: SessionMailNotice): void;
+  save(news: SessionNews): Promise<void>;
+  wholeList(): Promise<readonly TopicChange[] | "not-known">;
 }
 
 /**

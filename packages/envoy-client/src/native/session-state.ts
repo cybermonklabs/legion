@@ -15,6 +15,7 @@ import type {
   SessionReceiptRequest,
   SessionRefuseRequest,
 } from "@legion/contracts/envoy-native";
+import type { CallBound } from "./call-bound";
 import type { Follows, ListCall, ListMoment } from "./follows";
 import type { HostWord, SessionNotice } from "./host";
 import { type Mailbox, type ReadCall, type ReadReason, type ReceiptCall, TRY_MS } from "./mailbox";
@@ -100,6 +101,7 @@ export type SessionEvent =
     }
   | { readonly kind: "answer"; readonly call: number; readonly answer: SessionAnswer }
   | { readonly kind: "malformed"; readonly call: number }
+  | { readonly kind: "handled-before"; readonly ids: readonly string[] }
   | { readonly kind: "capabilities"; readonly capabilities: readonly string[] }
   | { readonly kind: "word"; readonly call: number; readonly word: HostWord }
   | { readonly kind: "failure"; readonly call: number; readonly error: unknown }
@@ -173,9 +175,12 @@ export interface Session {
   readonly version: number;
   readonly follows: Follows;
   readonly mailbox: Mailbox;
+  /** The ids that the session before has handled still come, and no list goes before them. */
+  readonly awaitsHandled?: true;
   readonly row: Row<Queued>;
   readonly refusals: Refusals;
   readonly calls: number;
+  readonly bound: CallBound;
   readonly attempts: readonly Attempt[];
   readonly past: ReadonlyMap<number, PastTry>;
   readonly lanes: Readonly<Record<Lane, Pace>>;
@@ -205,6 +210,8 @@ export interface Session {
   /** Since when the reads wait for a list. A silence of the list before that held up no mail. */
   readonly mailHeldSince?: number;
   readonly watched: SessionWatch;
+  /** How many heartbeats have shown nothing new while no read was owed. */
+  readonly quietBeats: number;
   readonly unfit: ReadonlySet<SessionRequest["verb"]>;
   /** @internal How many tries of the list in a row have found another program's list. */
   readonly changedTries: number;
