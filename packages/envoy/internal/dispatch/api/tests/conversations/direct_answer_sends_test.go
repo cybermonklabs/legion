@@ -3,14 +3,9 @@
 package conversations_test
 
 import (
-	"bytes"
-	"encoding/json"
-	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -19,82 +14,55 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type sentWords struct {
-	published *apitest.RecordingOutboxPublisher
-	mu        sync.Mutex
-	listener  []struct{ session, words string }
-}
-
-func (s *sentWords) record(_ http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
-		return false
-	}
-	raw, _ := io.ReadAll(r.Body)
-	r.Body = io.NopCloser(bytes.NewReader(raw))
-	var send struct {
-		Session string `json:"target_session"`
-	}
-	_ = json.Unmarshal(raw, &send)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.listener = append(s.listener, struct{ session, words string }{send.Session, string(raw)})
-	return false
-}
-
-func (s *sentWords) places(words string) []string {
-	places := []string{}
-	s.published.Mu.Lock()
-	for _, item := range s.published.Items {
-		if strings.Contains(item.Payload, words) {
-			places = append(places, item.Topic)
-		}
-	}
-	s.published.Mu.Unlock()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, send := range s.listener {
-		if strings.Contains(send.words, words) {
-			places = append(places, contracts.LegacyAgentSubject(send.session))
-		}
-	}
-	slices.Sort(places)
-	return slices.Compact(places)
-}
-
 func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 	t.Parallel()
-	sent := &sentWords{published: &apitest.RecordingOutboxPublisher{}}
-	f := testserver.NewAnswersFixtureWith(t, nil, sent.published, sent.record)
+	published := &apitest.RecordingOutboxPublisher{}
+	f := testserver.NewAnswersFixtureThrough(t, published)
 	tokens := map[string]string{
 		apitest.AnswersSession: apitest.MintPersonalToken(t, f.Handler, "alice", "asker", []string{model.ScopePerson}).Token,
 		apitest.AnswersOther:   apitest.MintPersonalToken(t, f.Handler, "bob", "answerer", []string{model.ScopePerson}).Token,
 	}
 	asker, answerer := contracts.LegacyAgentSubject(apitest.AnswersSession), contracts.LegacyAgentSubject(apitest.AnswersOther)
-	created := func(what string, response *httptest.ResponseRecorder) string {
-		t.Helper()
-		if response.Code != http.StatusCreated {
-			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[struct {
-			ID string `json:"id"`
-		}](t, response).ID
-	}
-	send := func(from, to, body, inReplyTo string) string {
+	send := func(t *testing.T, from, to, body, inReplyTo string) string {
 		t.Helper()
 		input := map[string]any{"body": body, "delivery": "btw"}
 		if inReplyTo != "" {
 			input["in_reply_to"] = inReplyTo
 		}
-		id := created(from+" writes to "+to, apitest.AgentRequest(t, f.Handler, http.MethodPost,
+		id := testserver.CreatedID(t, apitest.AgentRequest(t, f.Handler, http.MethodPost,
 			"/api/v1/agents/"+to+"/messages?session="+from, input, tokens[from]))
 		testserver.AwaitIntentsSettled(t, f.Database, id)
 		return id
 	}
-	reply := func(root, query, body string) {
+	reply := func(t *testing.T, root, query, body string) string {
 		t.Helper()
-		created("answer "+root, apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v1/messages/"+root+"/reply"+query, map[string]any{
+		return testserver.CreatedID(t, apitest.BearerRequest(t, f.Handler, http.MethodPost, "/api/v1/messages/"+root+"/reply"+query, map[string]any{
 			"actor": apitest.AnswersActor(apitest.AnswersOther), "attempt": 1, "body": body,
 		}))
+	}
+	places := func(words string) []string {
+		found := []string{}
+		published.Mu.Lock()
+		for _, item := range published.Items {
+			if strings.Contains(item.Payload, words) {
+				found = append(found, item.Topic)
+			}
+		}
+		published.Mu.Unlock()
+		f.Listener.Lock()
+		defer f.Listener.Unlock()
+		for _, sent := range f.Listener.Sends {
+			if strings.Contains(sent.Body, words) {
+				found = append(found, contracts.LegacyAgentSubject(sent.Target))
+			}
+		}
+		return found
+	}
+	wantPlaces := func(t *testing.T, words string, want ...string) {
+		t.Helper()
+		if got := places(words); !slices.Equal(got, want) {
+			t.Errorf("%q was sent to %v, want %v", words, got, want)
+		}
 	}
 
 	for _, question := range []struct{ name, author string }{
@@ -103,42 +71,35 @@ func TestAnAnswerToADirectMessageIsSentToNoOtherSession(t *testing.T) {
 	} {
 		t.Run(question.name, func(t *testing.T) {
 			words := func(part string) string { return part + " to " + question.name + "." }
-			root := send(apitest.AnswersSession, apitest.AnswersOther, words("The question"), "")
+			asked := "Here is " + question.name + "."
+			root := send(t, apitest.AnswersSession, apitest.AnswersOther, asked, "")
+			wantPlaces(t, asked, answerer)
 			if question.author != "" {
 				apitest.SeedExec(t, f.Database, "name the asker as the author", `update messages set author = $2::jsonb where id = $1`, root, question.author)
 			}
-			reply(root, "", words("The answer"))
-			reply(root, "?follow_up=true", words("A second answer"))
-			send(apitest.AnswersOther, apitest.AnswersOther, words("A note"), root)
-			f.PublishOutbox(t)
-			for _, want := range []struct {
-				words  string
-				places []string
-			}{
-				{words("The question"), []string{answerer}},
-				{words("The answer"), []string{}},
-				{words("A second answer"), []string{}},
-				{words("A note"), []string{answerer}},
-			} {
-				if places := sent.places(want.words); !slices.Equal(places, want.places) {
-					t.Errorf("%q was sent to %v, want %v", want.words, places, want.places)
-				}
+			first := reply(t, root, "", words("The answer"))
+			second := reply(t, root, "?follow_up=true", words("A second answer"))
+			if intents := testserver.IntentsOf(t, f.Database, first, second); len(intents) != 0 {
+				t.Errorf("the two answers have delivery intents %+v, want none", intents)
 			}
+			send(t, apitest.AnswersOther, apitest.AnswersOther, words("An answer sent as a message"), root)
+			f.PublishOutbox(t)
+			wantPlaces(t, words("The answer"))
+			wantPlaces(t, words("A second answer"))
+			wantPlaces(t, words("An answer sent as a message"), answerer)
 		})
 	}
 
 	t.Run("what the answerer addresses to the asker arrives", func(t *testing.T) {
-		send(apitest.AnswersOther, apitest.AnswersSession, "The answerer writes first.", "")
-		if places := sent.places("The answerer writes first."); !slices.Equal(places, []string{asker}) {
-			t.Errorf("the addressed message was sent to %v, want %s", places, asker)
-		}
+		send(t, apitest.AnswersOther, apitest.AnswersSession, "The answerer writes first.", "")
+		wantPlaces(t, "The answerer writes first.", asker)
 	})
 	t.Run("a person's answer on an issue arrives", func(t *testing.T) {
 		root := f.Message(t, map[string]any{"body": "The deploy waits for a review."}, apitest.AnswersSession)
 		f.Message(t, map[string]any{"body": "The review starts now.", "in_reply_to": root}, "alice")
 		f.PublishOutbox(t)
-		if places := sent.places("The review starts now."); !slices.Contains(places, asker) {
-			t.Errorf("the answer on the issue was sent to %v, want %s among them", places, asker)
+		if got := places("The review starts now."); !slices.Contains(got, asker) {
+			t.Errorf("the answer on the issue was sent to %v, want %s among them", got, asker)
 		}
 	})
 }
