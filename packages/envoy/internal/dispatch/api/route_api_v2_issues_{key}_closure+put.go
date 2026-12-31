@@ -82,28 +82,31 @@ func (s *server) putIssueClosureV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, core.Errorf(apicode.StatusChangeInput, "fields go with a close that writes only the named issue"))
 		return
 	}
-	var body, reason *string
-	if input.Reason != nil {
-		note := core.CreateMessageInput{Body: *input.Reason}
-		if _, err := core.ValidateCreateMessage(&note); err != nil {
+	r = r.WithContext(core.ShareGitHubFacts(r.Context()))
+	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+		var body, reason *string
+		if input.Reason != nil {
+			note := core.CreateMessageInput{Body: *input.Reason}
+			if _, err := core.ValidateCreateMessage(&note); err != nil {
+				s.WriteHandlerError(w, r, err)
+				return
+			}
+			body = &note.Body
+			if text.Units16(note.Body) <= contracts.DispatchEventBodyMax {
+				reason = body
+			}
+		}
+		run := &issueStateRun{
+			server: s, key: r.PathValue("key"), change: change, reason: reason, reasonBody: body,
+			fields: input.Fields, writer: writer, requireOpen: true,
+			callerName: apiissues.StatusChangeCallerName(writer.Actor), outliving: core.OutlivingTheClient(r),
+			adviceRoute: core.RouteName(r.Context()),
+		}
+		answer, err := run.write(r.Context())
+		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		body = &note.Body
-		if text.Units16(note.Body) <= contracts.DispatchEventBodyMax {
-			reason = body
-		}
-	}
-	run := &issueStateRun{
-		server: s, key: r.PathValue("key"), change: change, reason: reason, reasonBody: body,
-		fields: input.Fields, writer: writer, requireOpen: true,
-		callerName: apiissues.StatusChangeCallerName(writer.Actor), outliving: core.OutlivingTheClient(r),
-		adviceRoute: core.RouteName(r.Context()),
-	}
-	answer, err := run.write(r.Context())
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	(&apiissues.Server{Server: s.Server}).WriteIssueStateAnswer(w, r, answer)
+		(&apiissues.Server{Server: s.Server}).WriteIssueStateAnswer(w, r, answer)
+	})
 }

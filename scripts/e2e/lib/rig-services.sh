@@ -69,7 +69,7 @@ start_scratch_dispatch() {
     "${dispatch_broker_dispatch_env[@]}" "$@" \
     "$binary"
   await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" \
-    curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
+    curl -fsS "http://127.0.0.1:$port_dispatch/healthz"
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 

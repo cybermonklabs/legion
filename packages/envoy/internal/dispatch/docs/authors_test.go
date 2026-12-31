@@ -1,8 +1,9 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -314,19 +315,6 @@ func TestAnAskInTheRoomBeforeASettlementsTakeKeepsItsAuthor(t *testing.T) {
 	}
 }
 
-func currentLiveMarkdown(t *testing.T, service *Service, artifactID string) string {
-	t.Helper()
-	tree, err := service.liveTree(service.srv.GetDoc(artifactID))
-	if err != nil {
-		t.Fatalf("read live tree: %v", err)
-	}
-	markdown, err := documentMarkdown(tree)
-	if err != nil {
-		t.Fatalf("render live tree: %v", err)
-	}
-	return markdown
-}
-
 func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(room string), write func() error) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
@@ -433,35 +421,6 @@ func TestAPublishedAgentWriteAndABrowserEditLandTogetherEachAskGoesToItsOwnAutho
 	if !blockAskFollows(t, service, artifactID, "agent-ask", session.ID) {
 		t.Errorf("session does not follow its own ask")
 	}
-}
-
-func appendBlockWithCraftedID(t *testing.T, markdown, id string) func(*pmdoc.Node) *pmdoc.Node {
-	t.Helper()
-	parsed, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse appended block: %v", err)
-	}
-	pmdoc.EnsureBlockIDs(parsed)
-	parsed.Children[len(parsed.Children)-1].Attrs.BlockID = pmdoc.Some(id)
-	return func(tree *pmdoc.Node) *pmdoc.Node {
-		tree.Children = append(tree.Children, parsed.Children...)
-		return tree
-	}
-}
-
-func askAuthorByQuestion(t *testing.T, service *Service, artifactID, question string) model.Actor {
-	t.Helper()
-	var raw []byte
-	if err := service.store.Pool.QueryRow(context.Background(), `
-		select author from asks where block_artifact_id = $1 and question = $2
-	`, artifactID, question).Scan(&raw); err != nil {
-		t.Fatalf("read ask %q author: %v", question, err)
-	}
-	var author model.Actor
-	if err := json.Unmarshal(raw, &author); err != nil {
-		t.Fatalf("decode ask author: %v", err)
-	}
-	return author
 }
 
 func TestApplyOpsOwnBlockIDRepairCarriesForwardTheRenamedBlocksAuthor(t *testing.T) {

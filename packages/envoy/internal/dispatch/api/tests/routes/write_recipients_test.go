@@ -530,7 +530,7 @@ func (p *recipientPublisher) record(subject string, item contracts.Envelope) <-c
 func (p *recipientPublisher) PublishAsync(item contracts.Envelope) <-chan error {
 	return p.record(item.Topic, item)
 }
-func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string) <-chan error {
+func (p *recipientPublisher) PublishStoredAsync(subject string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.record(subject, item)
 }
 func (p *recipientPublisher) Request(subject string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {

@@ -30,7 +30,8 @@ type closeLockRetry struct {
 }
 
 func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
-	ctx = MarkDependencyWrites(ctx)
+	ctx, ended := MarkDependencyWrites(ctx)
+	defer ended()
 	call.firstRead = &firstIssueRead{}
 	retry := &closeLockRetry{}
 	if call.Close != nil {
@@ -107,13 +108,16 @@ func (s *Server) prepareIssueRank(ctx context.Context, call *IssueWriteCall) err
 }
 
 func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (IssueWriteResult, error) {
+	if call.Fields.Rank == nil {
+		return s.writeIssueAttemptOrDeadlockRetry(ctx, call)
+	}
 	if err := s.prepareIssueRank(ctx, &call); err != nil {
 		return IssueWriteResult{}, err
 	}
 	var retry IssueRankRetry
 	for {
 		written, err := s.writeIssueAttemptOrDeadlockRetry(ctx, call)
-		if again, err := retry.AfterAttempt(ctx, s, call.Key, call.Fields.Rank != nil, err); !again {
+		if again, err := retry.AfterAttempt(ctx, s, err); !again {
 			return written, err
 		}
 	}
@@ -121,32 +125,24 @@ func (s *Server) writeIssueWithRank(ctx context.Context, call IssueWriteCall) (I
 
 // IssueRankRetry handles rank errors after the attempt's transaction has released its locks.
 type IssueRankRetry struct {
-	changed, backOffs int
+	changed int
 }
 
-func (retry *IssueRankRetry) AfterAttempt(ctx context.Context, s *Server, key string, moving bool, err error) (bool, error) {
+func (retry *IssueRankRetry) AfterAttempt(ctx context.Context, s *Server, err error) (bool, error) {
 	var contended *boardrank.Contended
-	var held *rankOrderOwnersHeld
 	switch {
-	case errors.As(err, &contended), errors.As(err, &held):
-		if err := s.backOff(ctx, key, &retry.backOffs); err != nil {
-			return false, err
-		}
+	case errors.As(err, &contended):
 		pool, err := s.ReadyPool()
-		if err == nil && contended != nil {
+		if err == nil {
 			err = boardrank.WaitKey(ctx, pool, contended)
-		} else if err == nil {
-			err = waitRankOrderOwners(ctx, pool, held)
 		}
 		return err == nil, err
-	case moving && errors.Is(err, boardrank.ErrPlanChanged):
+	case errors.Is(err, boardrank.ErrPlanChanged):
 		if retry.changed++; retry.changed == rankMoveAttempts {
 			return false, rankPlacementChanged()
 		}
 		return true, nil
 	default:
-		s.noteBackOffs(ctx, key, retry.backOffs)
-		retry.backOffs = 0
 		return false, err
 	}
 }

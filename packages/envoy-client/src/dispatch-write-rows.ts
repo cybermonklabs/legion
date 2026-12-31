@@ -343,10 +343,7 @@ export const WRITE_ROWS = {
     })
   ),
   syncArchitectureSources: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSources", () =>
-    z.union([z.array(architectureSource), writeObject({ value: z.array(architectureSource) })])
-  ),
-  syncArchitectureSource: /* @__PURE__ */ lazySchema("WRITE_ROWS.syncArchitectureSource", () =>
-    architectureSource.extend(writeRecipientFields)
+    writeObject({ items: z.array(architectureSource).nullable() })
   ),
   requestApproval: /* @__PURE__ */ lazySchema("WRITE_ROWS.requestApproval", () =>
     writeObject({
@@ -368,14 +365,12 @@ export const WRITE_ROWS = {
   ),
   recordDeploy: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordDeploy", () =>
     writeObject({
-      deploy: z.looseObject({
-        program: z.string(),
-        commit: z.string(),
-        deployed_at: z.string(),
-        source: z.string(),
-        url: z.string(),
-        recorded_by: actor,
-      }),
+      program: z.string(),
+      commit: z.string(),
+      deployed_at: z.string(),
+      source: z.string(),
+      url: z.string(),
+      recorded_by: actor,
     })
   ),
   reviewArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.reviewArtifact", () =>
@@ -393,10 +388,8 @@ export const WRITE_ROWS = {
   dryRunCarryResult: checkResultDryRun,
   retractResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.retractResult", () =>
     writeObject({
-      result_id: z.string(),
-      reason: z.string(),
-      created_at: z.string(),
-      actor,
+      id: z.string(),
+      retracted: z.looseObject({ reason: z.string(), created_at: z.string(), actor }),
     })
   ),
   recordSpecCheckResult: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordSpecCheckResult", () =>
@@ -482,9 +475,6 @@ export const WRITE_ROWS = {
       token: z.string().optional(),
       advice: caughtAdvice,
     })
-  ),
-  nameArtifactVersion: /* @__PURE__ */ lazySchema("WRITE_ROWS.nameArtifactVersion", () =>
-    writeObject({})
   ),
   renameArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.renameArtifact", () =>
     writeObject({

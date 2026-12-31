@@ -53,6 +53,7 @@ import {
   withAccount,
 } from "./failures";
 import { linkFor } from "./links";
+import { comparedByMeaning } from "./meaning-check";
 import {
   refuseServerWithoutAdvances,
   refuseServerWithoutDueDate,
@@ -192,6 +193,27 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
     refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
+    const href = linkFor(`/issues/${encodeURIComponent(created.key)}`, linkBase);
+    const assigned =
+      created.assignee === undefined
+        ? ""
+        : created.assignee === null
+          ? "; unassigned"
+          : `; assigned to ${created.assignee}`;
+    const suffixes = `${assigned}${await notSubscribed(issueTopic(created.key), input.subscriptions)}`;
+    const issueLine = created.created
+      ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
+      : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`;
+    const advice = await comparedByMeaning(
+      context,
+      {
+        line: issueLine,
+        project: created.project,
+        issue: created.key,
+        checked: { title: created.title, ...defined("text", spec) },
+      },
+      created.advice
+    );
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -205,22 +227,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         ...(componentGuidance === undefined ? [] : [componentGuidance]),
       ];
     });
-    const href = linkFor(`/issues/${encodeURIComponent(created.key)}`, linkBase);
-    const assigned =
-      created.assignee === undefined
-        ? ""
-        : created.assignee === null
-          ? "; unassigned"
-          : `; assigned to ${created.assignee}`;
-    const suffixes = `${assigned}${await notSubscribed(issueTopic(created.key), input.subscriptions)}`;
     const result: DispatchToolResult = {
       text: [
-        created.created
-          ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
-          : `Dispatch already holds ${created.key}: ${created.title} → ${href}; nothing was created${suffixes}`,
+        issueLine,
         ...(created.created
           ? [
-              ...relatedCheckLines(created.advice?.suggestions, {
+              ...relatedCheckLines(advice?.suggestions, {
                 project: created.project,
                 text: title,
                 linkBase,
@@ -232,7 +244,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ].join("\n"),
       details: {
         issue: created.key,
-        ...(created.advice === undefined ? {} : { advice: created.advice }),
+        ...(advice === undefined ? {} : { advice }),
       },
     };
     return withWriteRecipients(result, created);
