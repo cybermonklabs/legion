@@ -31,6 +31,20 @@ test("a list longer than a page is read to its end, in the route's order", async
   expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 2 * WHOLE_LIST_PAGE - 2]);
 });
 
+test("a full last page is followed by one more read, so a row written between the count and the rows of a page is not lost", async () => {
+  const before = named(1, WHOLE_LIST_PAGE);
+  const after = [{ id: "row-new" }, ...before];
+  const offsets: number[] = [];
+  const readPage = async ({ limit, offset }: { limit: number; offset: number }) => {
+    offsets.push(offset);
+    const total = offsets.length === 1 ? before.length : after.length;
+    return { items: after.slice(offset, offset + limit), total };
+  };
+
+  expect(await everyRow(readPage, idOf)).toEqual(after);
+  expect(offsets).toEqual([0, WHOLE_LIST_PAGE - 1, 0, WHOLE_LIST_PAGE - 1]);
+});
+
 test("an empty list, answered as no items, is one read", async () => {
   let reads = 0;
   const readPage = async () => {
