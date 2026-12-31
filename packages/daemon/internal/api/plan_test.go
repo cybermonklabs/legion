@@ -843,10 +843,10 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case "/api/v1/artifacts/" + artifactID + "/versions/1":
+		case "/api/v2/artifacts/" + artifactID + "/versions/1":
 			w.WriteHeader(status)
 			_, _ = w.Write(body)
-		case "/api/v1/artifacts/" + artifactID:
+		case "/api/v2/artifacts/" + artifactID:
 			_, _ = w.Write([]byte(`{"id":"` + artifactID + `","issue_key":"ACME-1","slug":"plan-md"}`))
 		default:
 			http.NotFound(w, r)
@@ -931,7 +931,7 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/artifacts/"+planDoc+"/versions/1" {
+		if r.URL.Path != "/api/v2/artifacts/"+planDoc+"/versions/1" {
 			http.NotFound(w, r)
 			return
 		}
@@ -1062,8 +1062,8 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 	const (
 		issue        = "LEGION-209"
 		issueRead    = "GET /api/v2/issues/LEGION-209?exclude=artifacts"
-		approvalRead = "GET /api/v1/artifacts/" + planDoc
-		versionRead  = approvalRead + "/versions/1?blocks=true&task-identities=true"
+		approvalRead = "GET /api/v2/artifacts/" + planDoc
+		versionRead  = approvalRead + "/versions/1?include=blocks&task-identities=true"
 		listRead     = "GET /api/v1/issues?project=LEGION"
 		marker       = "SYNTHETIC-TEST-CREDENTIAL-ownership-response"
 	)
@@ -1113,7 +1113,7 @@ func checkRegisterPlanOwnershipReads(t *testing.T) {
 			})
 			var logged lockedLog
 			log := slog.New(slog.NewTextHandler(&logged, nil))
-			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport), dispatch.Logs(log))
+			client := dispatch.New(httpServer.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", httpServer.Client().Transport))
 			h, facts, _ := newArchitectHarnessGating(t, nil, nil, nil, func(opts *Options) {
 				opts.Dispatch, opts.Log = importedHTTPPlan(client, issue, planDoc), log
 			})
@@ -1206,9 +1206,9 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 	const (
 		issue         = "ACME-1"
 		artifact      = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
-		artifactPath  = "/api/v1/artifacts/" + artifact
+		artifactPath  = "/api/v2/artifacts/" + artifact
 		versionPath   = artifactPath + "/versions/1"
-		versionTarget = versionPath + "?blocks=true&task-identities=true"
+		versionTarget = versionPath + "?include=blocks&task-identities=true"
 		approval      = `{"id":"` + artifact + `","issue_key":"ACME-1","slug":"plan-md","approval":{"state":"none","latest_version":1}}`
 		fakeSecret    = "SYNTHETIC-TEST-CREDENTIAL-plan-response"
 		requestBudget = 10 * time.Second
@@ -1292,7 +1292,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			var logged lockedLog
 			logger := slog.New(slog.NewTextHandler(&logged, nil))
 			client := dispatch.New(dispatchServer.URL, DaemonAPIVersion(),
-				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport), dispatch.Logs(logger),
+				dispatch.BearerTransport("dispatch-test-token", dispatchServer.Client().Transport),
 				dispatch.WithRequestClock(func(method, path string) clock.Clock {
 					if deadline && method == http.MethodGet && strings.HasPrefix(path, versionPath+"?") {
 						return requestClock
@@ -1341,7 +1341,7 @@ func checkRegisterPlanDispatchReads(t *testing.T) {
 			}
 			if tc.path == versionPath {
 				diagnostic = append(diagnostic,
-					diagnosticFact{"block query", `[?&]blocks=true\b`},
+					diagnosticFact{"block query", `[?&]include=blocks\b`},
 					diagnosticFact{"task identity query", `[?&]task-identities=true\b`})
 			}
 			if deadline {
@@ -1727,7 +1727,11 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 
 func seedMember(t *testing.T, h *harness, key, tree string) {
 	t.Helper()
-	parent := tree
+	seedMemberUnder(t, h, key, tree, tree)
+}
+
+func seedMemberUnder(t *testing.T, h *harness, key, tree, parent string) {
+	t.Helper()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return recordtest.WriteIssue(context.Background(), tx, record.NewStore(), record.Issue{
 			Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: tree, Project: testProject, Title: key,
@@ -1742,8 +1746,8 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
 	t.Parallel()
 	h, facts, statuses := authoredPlanHarness(t)
-	seedMember(t, h, "LEGION-209", "LEGION-208")
 	seedMember(t, h, "LEGION-211", "LEGION-208")
+	seedMemberUnder(t, h, "LEGION-209", "LEGION-208", "LEGION-211")
 	sub := newLiveClaimIn(t, h, "LEGION-208", "LEGION-211", claim.RoleArchitect)
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	for version := 1; version <= 3; version++ {
