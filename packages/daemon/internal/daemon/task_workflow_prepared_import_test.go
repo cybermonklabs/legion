@@ -491,6 +491,38 @@ func TestPreparedTaskImportRechecksAfterAnOverlappingLegacyWriter(t *testing.T) 
 	}
 }
 
+func TestThePreparedBasisCarriesTheSavedJoinEvidence(t *testing.T) {
+	const issue, repo = "LEGION-208", "acme/widgets"
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	pool := isolatedOutboxPool(t)
+	st, err := store.Open(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(st.Close)
+	st.Pool().UseProject("LEGION")
+	head := strings.Repeat("a", 40)
+	seedPreparedTaskImport(t, st, issue, repo, claim.TaskBranch(issue, "d"), head, strings.Repeat("b", 40))
+	if _, err := st.Pool().Exec(ctx, `update plan_tasks set legacy_join_evidence = 'contradictory' where issue = $1 and task = 'd'`, issue); err != nil {
+		t.Fatal(err)
+	}
+	basis, err := store.ReadTaskImportPreparedBasis(ctx, st.Pool(), issue, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var read struct {
+		Tasks []map[string]json.RawMessage `json:"tasks"`
+	}
+	if err := json.Unmarshal(basis, &read); err != nil {
+		t.Fatal(err)
+	}
+	d := slices.IndexFunc(read.Tasks, func(row map[string]json.RawMessage) bool { return string(row["task"]) == `"d"` })
+	if d < 0 || string(read.Tasks[d]["legacy_join_evidence"]) != `"contradictory"` {
+		t.Fatalf("the prepared basis tasks = %v, want d with its contradictory checkpoint", read.Tasks)
+	}
+}
+
 func seedPreparedTaskImport(t *testing.T, st *store.Store, issue, repo, branch, inputHead, workHead string) {
 	t.Helper()
 	const planID = "02bc3744-25c8-4d07-8d5f-df8410607089"

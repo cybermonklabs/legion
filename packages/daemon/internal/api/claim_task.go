@@ -330,7 +330,10 @@ func matchesTaskDelivery(c supervise.Claim, generation uint64, delivery string, 
 }
 
 func sameWorkerProof(before, after supervise.Claim) bool {
-	return before.Session == after.Session && before.Pending.TaskLaunchProof == after.Pending.TaskLaunchProof
+	return before.Session == after.Session && before.Pending.TaskLaunchProof == after.Pending.TaskLaunchProof &&
+		before.Locator != nil && after.Locator != nil &&
+		before.Locator.Runtime == after.Locator.Runtime && before.Locator.Claim == after.Locator.Claim &&
+		before.Locator.Incarnation == after.Locator.Incarnation && after.ProcessEndedAt().IsZero()
 }
 
 func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, launch claim.TaskLaunch) error {
@@ -364,6 +367,9 @@ func (s *server) currentTaskDelivery(ctx context.Context, c supervise.Claim, lau
 	}
 	if stoppedBy != "" {
 		return errors.New("the issue's stop does not permit task delivery")
+	}
+	if s.taskDeliveryCheck != nil {
+		return s.taskDeliveryCheck(ctx, client, c, launch)
 	}
 	return nil
 }

@@ -118,7 +118,7 @@ func (t *requestTx) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 
 func (t *requestTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := requireStatementRules(ctx, sql); err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return t.Tx.QueryRow(ctx, sql, args...)
 }
@@ -132,7 +132,7 @@ func (t *requestTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.C
 
 func (t *requestTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	if err := requireBatchRules(ctx, batch); err != nil {
-		return errBatchResults{err: err}
+		return pgx.FailedBatchResults(batch, err)
 	}
 	return t.Tx.SendBatch(ctx, batch)
 }
@@ -240,7 +240,7 @@ func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Row
 func (o ownerReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	rows, err := o.Query(ctx, sql, args...)
 	if err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return batchRow{rows: rows}
 }
@@ -255,7 +255,7 @@ func (o ownerStatements) Query(ctx context.Context, sql string, args ...any) (pg
 }
 func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if err := o.pool.guard(ctx); err != nil {
-		return errRow{err: err}
+		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
 	return o.pool.conn.QueryRow(context.WithValue(ctx, ownerStatementKey{}, true), sql, args...)
 }

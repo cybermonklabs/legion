@@ -19,10 +19,11 @@ import (
 // Create's check mint, followed by enrollment=, name=<the profile the check had reached, empty
 // where it had reached none>, reason=<why it ended> and, where something failed, error=, which
 // never holds a stored value or a token. Such a request takes the path of a request no check ran
-// for: the person is asked, and the release makes the refusal the check did not. It is INFO rather
-// than WARN because nothing is wrong with the request, and it is a line of its own so that an
-// operator can read how often GitHub, the secrets store or the check's bounds leave the verdict
-// unreached without reading it as a failed mint.
+// for: the person is asked, and the release makes the refusal the check did not, or, for a
+// repository out of reach behind the airlock, the grant's first call. It is INFO rather than WARN
+// because nothing is wrong with the request, and it is a line of its own so that an operator can
+// read how often GitHub, the secrets store or the check's bounds leave the verdict unreached
+// without reading it as a failed mint.
 const NarrowingCheckSkippedMessage = "broker: the narrowing check was skipped"
 
 // DefaultNarrowingCheckBudget bounds the whole check of one request — its GitHub profiles and the

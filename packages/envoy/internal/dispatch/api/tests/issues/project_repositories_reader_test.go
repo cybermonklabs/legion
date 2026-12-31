@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 // A verified service-account token is held to the routes of the list that names it whenever any
@@ -153,7 +154,7 @@ func TestAServiceTokenIsAcceptedOnlyWhereItsSettingsListIt(t *testing.T) {
 					continue
 				}
 				refused++
-				if want, _, _ := core.CodePairForTest(route.Version, apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
+				if want, _, _ := apirefusal.VersionPair(core.ApiRouteRefusalFormForTest(route), apicode.Unauthorized); response.Code != http.StatusUnauthorized || code != want {
 					t.Errorf("%s at %s answered %d %s, want 401 %s", name, target, response.Code, apitest.FirstLine(response.Body.String()), want)
 				}
 			}

@@ -29,7 +29,7 @@ import (
 // AskListV2Query asks for asks across the projects that the caller reads.
 type AskListV2Query struct {
 	routing.PageQuery
-	State         string                      `query:"state" enum:"open,answered,resolved,all"`
+	State         string                      `query:"state" closedset:"ask_state_or_all"`
 	Project       []string                    `query:"project"`
 	WaitingOn     routing.QueryFilter[string] `query:"waiting_on"`
 	AuthorSession string                      `query:"author_session"`
@@ -58,7 +58,7 @@ type AskReadV2Query struct {
 // IssueAsksV2Query asks for the asks on an issue or a document.
 type IssueAsksV2Query struct {
 	routing.PageQuery
-	State   string   `query:"state" enum:"all,open,answered,resolved" default:"all"`
+	State   string   `query:"state" closedset:"all_or_ask_state" default:"all"`
 	Include []string `query:"include,comma" enum:"thread,mark" renders:"thread"`
 }
 
@@ -332,7 +332,7 @@ func rowsV2(shown []asks.Shown, marked bool) []displaymodel.AskV2 {
 	rows := make([]displaymodel.AskV2, len(shown))
 	for index, read := range shown {
 		row := &rows[index]
-		row.Ask, row.LastReply, row.ScopeArtifactID = read.Ask, read.LastReply, textOf(read.ScopeDocument)
+		row.Ask, row.LastReply, row.ScopeArtifactID = read.Wire(), read.LastReply, textOf(read.ScopeDocument)
 		if issue := read.Issue; issue != nil {
 			row.Issue = &displaymodel.InboxIssue{Key: issue.Key, Title: issue.Title, Status: issue.Status, Assignee: issue.Assignee}
 			row.Priority = issue.Priority

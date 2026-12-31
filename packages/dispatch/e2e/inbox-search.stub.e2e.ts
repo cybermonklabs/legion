@@ -379,7 +379,12 @@ test.describe("inbox search", () => {
 
     const clear = page.getByRole("button", { name: "Remove Asks from Morning auditor filter" });
     await expect(clear).toHaveText("Asks from Morning auditor×");
+    const threads = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v2/me/inbox" && url.search === "";
+    });
     await clear.click();
+    expect(await (await threads).finished(), "the threads half's read is answered").toBeNull();
 
     await expect(
       page.getByRole("button", { name: "Remove Asks from Morning auditor filter" })

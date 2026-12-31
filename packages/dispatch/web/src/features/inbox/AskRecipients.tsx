@@ -1,16 +1,17 @@
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
-import { api, askFollowerRequest, type WriteBounds } from "../../api/client";
+import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl, PeopleIcon } from "../../components/design-controls";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { useTooltips } from "../../components/tooltips";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
@@ -50,6 +51,18 @@ const EMPTY_SUBSCRIBERS: readonly Subscriber[] = [];
 
 const RECIPIENTS_NOT_LOADED = "Could not load the recipients.";
 
+function useStayedOn(id: string | undefined): boolean {
+  const [stayed, setStayed] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (id === undefined) return;
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => setStayed(id);
+    port2.postMessage(null);
+    return () => port1.close();
+  }, [id]);
+  return id !== undefined && stayed === id;
+}
+
 type AskOwner = Pick<Ask, "artifact_id" | "issue_key">;
 
 interface OwnerSubscription extends Subscribed {
@@ -82,6 +95,7 @@ export interface AskRecipientsProps {
   claimant: string | null;
   disclosure?: boolean;
   followers: readonly AskFollower[];
+  followersUnread?: boolean;
   onHeld?: (held: boolean) => void;
   owner: AskOwner;
   removeFollower?: (askId: string, sessionId: string, bounds: WriteBounds) => Promise<void>;
@@ -188,6 +202,7 @@ export function AskReaches({
       claimant={thread?.claimant ?? null}
       disclosure
       followers={thread?.followers ?? []}
+      followersUnread={thread === undefined}
       onHeld={onHeld}
       owner={ask}
       route={thread?.route ?? null}
@@ -202,6 +217,7 @@ export function AskRecipients({
   claimant,
   disclosure = false,
   followers,
+  followersUnread = false,
   onHeld,
   owner,
   removeFollower = removeAskFollower,
@@ -213,8 +229,9 @@ export function AskRecipients({
   const subscribed = !useContext(ReferenceReadsHeld);
   const human = useIsHuman({ subscribed });
   const readsSubscribers = subscription !== undefined && human;
+  const stayedOn = useStayedOn(subscription?.id);
   const subscribersQuery = useQuery({
-    enabled: readsSubscribers,
+    enabled: readsSubscribers && (stayedOn || !disclosure),
     queryKey: ["subscribers", subscription?.id],
     queryFn: () => {
       if (subscription === undefined) {
@@ -235,7 +252,9 @@ export function AskRecipients({
     routeStatus,
     subscribers: subscriberRows,
   });
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted =
+    !followersUnread &&
+    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const [holdsFocus, setHoldsFocus] = useState(false);
   const asksAnother =
@@ -244,6 +263,7 @@ export function AskRecipients({
       (confirming.kind === "subscriber" && confirming.subscription.id !== subscription?.id));
   if (asksAnother) setConfirming(undefined);
   const [opened, setOpened] = useState(false);
+  const reachesRef = useRef<HTMLButtonElement>(null);
   const listed = !disclosure || opened;
   const text = useAgentText(confirming?.sessionId);
   const [unfollowUnsettled, holdUnfollowThrough] = useReadBound(["ask-thread", askId]);
@@ -333,6 +353,14 @@ export function AskRecipients({
         if (!event.currentTarget.contains(event.relatedTarget)) setHoldsFocus(false);
       }}
       onFocus={() => setHoldsFocus(true)}
+      onKeyDown={(event) => {
+        if (!opened || confirming !== undefined || event.key !== "Escape") return;
+        if (inputMethodKey(event)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        setOpened(false);
+        reachesRef.current?.focus({ preventScroll: true });
+      }}
     >
       {disclosure ? (
         // biome-ignore lint/plugin/native-control: the Reaches disclosure, the card's ghost control (dsGhostControl: 8 px inset, 28 px tall, 36 px on touch) with main's chevron, folded to a people icon and the count below 768 px; the design DisclosureButton draws another look and a triangle, and Button takes only a string child
@@ -341,6 +369,7 @@ export function AskRecipients({
           className={`${dsGhostControl} -ml-2 align-top ${textMutedOnSurface}`}
           data-ask-reaches=""
           onClick={() => setOpened((shown) => !shown)}
+          ref={reachesRef}
           type="button"
         >
           <PeopleIcon className="hidden max-md:block" />
@@ -349,7 +378,11 @@ export function AskRecipients({
             <StripMeasure className="whitespace-nowrap" text="Recipients" />
             <StripMeasure
               className="whitespace-nowrap"
-              text={reachLabel({ count, unknownRoute })}
+              text={
+                subscribersQuery.isError || followersUnread
+                  ? heading
+                  : reachLabel({ count, unknownRoute })
+              }
             />
           </span>
           <span
@@ -481,7 +514,11 @@ export function AskRecipients({
         <div className="mt-2">
           <QueryError
             error={subscribersQuery.error}
-            message="Subscribers unavailable — Envoy listener unreachable."
+            message={
+              isListenerUnreachable(subscribersQuery.error)
+                ? "Subscribers unavailable — Envoy listener unreachable."
+                : RECIPIENTS_NOT_LOADED
+            }
             onRetry={() => subscribersQuery.refetch()}
             retrying={subscribersQuery.isFetching}
           />

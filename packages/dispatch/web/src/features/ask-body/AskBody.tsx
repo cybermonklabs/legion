@@ -18,7 +18,7 @@ import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask, AskRewriteAnswer } from "../../api/types";
 import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { UrgencyWord } from "../../components/list/urgency";
@@ -31,9 +31,8 @@ import { TIMING_ACTION } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import {
   askQuestionProse,
-  bgTransparent,
-  growingField,
   inlineWarningText,
+  lineBoxFlush,
   pageKindBullet,
   pageKindTag,
   pageStateText,
@@ -60,7 +59,7 @@ import { AskReaches } from "../inbox/AskRecipients";
 import { askDocumentProject, askUploadOwner, UnsentBox } from "../inbox/AskThread";
 import { useAnswerDraft } from "../inbox/answer-drafts";
 import { clarificationFailure } from "../inbox/answer-failure";
-import { focusAnswerField } from "../inbox/answer-place";
+import { focusAnswerField, focusChangeForm } from "../inbox/answer-place";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { originalOption } from "../inbox/ask-rewrite";
 import { askTurnHolder } from "../inbox/ask-turn";
@@ -127,7 +126,7 @@ export interface ApprovalFootPress {
   readonly refusalShownBy: string | undefined;
 }
 
-const OUTLINE_FIELD = `block w-full resize-none p-0 text-page-ink outline-none placeholder:text-page-quiet forced-colors:outline-1 forced-colors:outline-solid ${bgTransparent}`;
+const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
 
 export function answerTakesQuote(form: AskAnswerForm, frame: AskFrame): boolean {
   return (
@@ -265,7 +264,7 @@ export interface AskBodyProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalNamesVersion?: boolean;
+  approvalHold?: string | null;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -295,7 +294,7 @@ export function AskBody({
   documentPanel,
   documents,
   approvalFoot,
-  approvalNamesVersion = false,
+  approvalHold = null,
   holdsFoot = false,
 
   documentLink,
@@ -367,6 +366,7 @@ export function AskBody({
     words,
   } = form;
   const reasonRequired = changesPicked && approvalAwaits;
+  const versionHold = approvalFoot === undefined ? null : approvalHold;
   const inFoot = framed && holdsFoot;
   const answerWords = useAnswerDraft(displayedAsk.id);
   const replySent = useReplySent(
@@ -414,7 +414,6 @@ export function AskBody({
         ?.focus({ preventScroll: true });
     }
   }, [answerFieldRef, reasonRequired, reasonFieldShownBefore]);
-  const optionsRef = useRef<HTMLFieldSetElement>(null);
   const formId = useId();
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
@@ -426,11 +425,7 @@ export function AskBody({
   });
   useLayoutEffect(() => {
     const node = formRef.current;
-    if (changing && node !== null && takeChangeFocus()) {
-      const options = optionsRef.current;
-      const firstChoice = options === null ? null : firstFocusableIn(options, () => true);
-      (firstChoice ?? firstFocusableIn(node, () => true))?.focus();
-    }
+    if (changing && node !== null && takeChangeFocus()) focusChangeForm(node);
   }, [changing, formRef, takeChangeFocus]);
   const tooltips = useTooltips();
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
@@ -459,9 +454,8 @@ export function AskBody({
   const [askerOpen, setAskerOpen] = useState(false);
   const [recipientsHeld, setRecipientsHeld] = useState(false);
   const typed = useAnswerWords(words).trim() !== "";
-  const fillsSendRow = typed || approvalNamesVersion;
-  const [reachesAbove, setReachesAbove] = useState(fillsSendRow);
-  if (reachesAbove !== fillsSendRow && !recipientsHeld) setReachesAbove(fillsSendRow);
+  const [reachesAbove, setReachesAbove] = useState(typed);
+  if (reachesAbove !== typed && !recipientsHeld) setReachesAbove(typed);
   const rewriting = useAskRewrite({
     ask: displayedAsk,
     inBlock,
@@ -676,11 +670,17 @@ export function AskBody({
                 {ASK_FORM_WORDS.cancel}
               </button>
               <RefusableButton
-                busy={refusing && answerOut ? ASK_FORM_WORDS.sending : undefined}
+                busy={
+                  refusing && answerOut
+                    ? ASK_FORM_WORDS.sending
+                    : uploading
+                      ? ASK_APPROVAL_WORDS.send_changes
+                      : undefined
+                }
                 held={refusing}
                 look="card"
                 onRefusedPress={refusedPress.answer}
-                refusal={answerRefusal}
+                refusal={versionHold ?? answerRefusal}
                 refusalShownBy={reasonId.answer}
                 type="submit"
                 wordsMark={marks?.pageChrome}
@@ -717,7 +717,7 @@ export function AskBody({
                 held: questionBackOut || uploading,
                 note: words.read,
                 onRefusedPress: refusedPress.approve,
-                refusal: questionBackRefusal,
+                refusal: versionHold ?? questionBackRefusal,
                 refusalShownBy: reasonId.approve,
               })}
               {changesOption === undefined ? null : (
@@ -728,7 +728,9 @@ export function AskBody({
                     focusReasonOnShow.current = true;
                     selectRealOption(changesOption.label);
                   }}
-                  refusal={null}
+                  onRefusedPress={refusedPress.approve}
+                  refusal={versionHold}
+                  refusalShownBy={reasonId.approve}
                   wordsMark={{ ...marks?.pageChrome, "data-ask-request-changes": "" }}
                 >
                   {ASK_APPROVAL_WORDS.request_changes}
@@ -795,10 +797,8 @@ export function AskBody({
               <MentionField
                 {...props}
                 askAnswer={true}
-                className={outline ? undefined : `font-normal ${inFoot ? "" : growingField}`}
                 fieldRef={answerFieldRef}
                 held={refusing}
-                inline={inFoot}
                 issueKey={displayedAsk.issue_key ?? undefined}
                 label={
                   askBackBox
@@ -812,11 +812,12 @@ export function AskBody({
                 labelHidden={askBackBox || !reasonRequired}
                 look={outline ? OUTLINE_FIELD : undefined}
                 onKeyDown={props.onKeyDown}
+                pickerFloats={outline}
                 pickerWords={REF_PICKER_ASK_ANSWER_WORDS}
                 placeholder={askBackBox ? ASK_FORM_WORDS.placeholder.ask_back : boxPlaceholder}
                 project={askDocumentProject(displayedAsk, askOwner)}
-                rows={inFoot || outline ? 1 : props.rows}
                 sharedDraft={sharedDraft}
+                start={inFoot ? "line" : props.start}
                 writing={dispatchWritingBox("ask-answer", "ask-answer")}
               />
             </>
@@ -835,14 +836,18 @@ export function AskBody({
               : changing
                 ? { answer: answerRefusal, anyway: null, approve: null, askBack: null }
                 : {
-                    answer: menu.asksBack ? null : answerRefusal,
+                    answer: menu.asksBack ? null : (versionHold ?? answerRefusal),
                     anyway: null,
                     approve:
-                      approvalFoot === undefined || reasonRequired ? null : questionBackRefusal,
+                      approvalFoot === undefined || reasonRequired
+                        ? null
+                        : (versionHold ?? questionBackRefusal),
                     askBack: clarificationRefusal,
                   }
           }
-          shownAtOnce={reasonRequired && !menu.asksBack ? ["answer"] : []}
+          shownAtOnce={
+            reasonRequired && !menu.asksBack ? ["answer"] : versionHold === null ? [] : ["approve"]
+          }
           upload={upload}
           uploadDraft={ask.id}
           uploadOwner={uploadOwner}
@@ -872,7 +877,7 @@ export function AskBody({
       at={displayedAsk.created_at}
       author={displayedAsk.author}
       marks={marks}
-      rewrite={isApproval ? undefined : rewriting.badge}
+      rewrite={isApproval || completed !== null ? undefined : rewriting.badge}
     />
   ) : null;
   if (completed !== null) {
@@ -976,7 +981,6 @@ export function AskBody({
       <fieldset
         aria-disabled={refusing || undefined}
         className={outline ? "min-w-0" : "min-w-0 space-y-2"}
-        ref={optionsRef}
         {...(inInbox ? ARM_ON_PRESS : undefined)}
         {...marks?.authorText}
       >
@@ -1046,11 +1050,13 @@ export function AskBody({
       }}
       onSubmit={(event) => {
         const press = answerPress.take(event);
-        if (refusing || answerClosed) {
+        if (refusing || answerClosed || uploading) {
           event.preventDefault();
         } else if (menu.asksBack) {
           event.preventDefault();
           sendClarification();
+        } else if (versionHold !== null) {
+          event.preventDefault();
         } else {
           submit(event, press);
         }

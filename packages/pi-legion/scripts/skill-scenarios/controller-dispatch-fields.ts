@@ -52,7 +52,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] team_run",
+    "advances.[] after artifact artifact_id ask_id blocked_by.[] check components.ids.[] folded_into id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[] projects.[] responds_to team_run under",
     "references to other records",
   ],
   [
@@ -220,7 +220,10 @@ const SCOPED_BODY = [
       ],
       ["plan_group tasks.[].workspace", "state or routing tags"],
       ["tasks.[].repository", "references to code, deployments or attachments"],
-      ["tasks.[].attesters.[].task", "the id of a plan task that attests another, a task identifier"]
+      [
+        "tasks.[].attesters.[].task",
+        "the id of a plan task that attests another, a task identifier",
+      ]
     ),
   },
   {
@@ -595,8 +598,8 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
       [
-        "ops.[].node ops.[].under ops.[].serves.[]",
-        "references to other records (the node, its source and the requirements a check serves)",
+        "ops.[].node ops.[].under ops.[].after ops.[].serves.[] ops.[].informed_by.[]",
+        "references to other records (the node, its source, the requirements a check serves and what informed a requirement)",
       ],
       ["ops.[].revision", "write precondition, not the replacement"],
       [

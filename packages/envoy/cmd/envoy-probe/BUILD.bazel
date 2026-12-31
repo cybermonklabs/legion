@@ -78,6 +78,7 @@ go_test(
     size = "small",
     srcs = [
         "probe_live_test.go",
+        "probe_native_live_test.go",
         "probe_process_test.go",
         "rig_test.go",
     ],
@@ -93,6 +94,8 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/natscallout",
+        "//packages/envoy/internal/cipher/sessionlist",
+        "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipherclient",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/ciphertoken/ciphertokentest",
@@ -103,7 +106,10 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 

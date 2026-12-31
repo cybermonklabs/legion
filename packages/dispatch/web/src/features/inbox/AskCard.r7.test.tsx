@@ -25,6 +25,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { quotableSelection } from "../threads/quote-reply";
 import { AskCard } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
   agentWording,
   answeredAsk,
@@ -978,6 +979,7 @@ test("the framed card gives a failed rewrite's reason from its badge, and draws 
     <KeymapProvider>
       <AskCard
         ask={ask}
+        headFrame={AskCardHeadFrame}
         head={{
           issue: { status: "todo", title: "Flag rollout" },
           priority: { priority: 1, priority_from: null, resolved_priority: null },

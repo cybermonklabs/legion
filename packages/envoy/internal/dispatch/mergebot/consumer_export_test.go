@@ -7,6 +7,11 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
+var (
+	PullBackoffForTest  = pullBackoff
+	StoreFailureForTest = storeFailure
+)
+
 // SetRunnerConsumerWaitsForTest changes the consumer's waits before it is bound or run.
 func SetRunnerConsumerWaitsForTest(c *RunnerConsumer, timeout func(context.Context, time.Duration) (context.Context, context.CancelFunc), nak func(*natsgo.Msg, time.Duration, ...natsgo.AckOpt) error) {
 	if timeout != nil {

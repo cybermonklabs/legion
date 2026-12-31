@@ -94,7 +94,7 @@ func TestProtectedConsumerHubDeniesEachNatsgrantUser(t *testing.T) {
 
 	daemonRules := protectedHubRules(t, auth, "daemon")
 	require.Contains(t, daemonRules.Publish.Deny, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.dispatch-ci")
-	for _, name := range []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-dispatch%2", "legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2"} {
+	for _, name := range []string{"legion-go-INFRA-dispatch", "legion-go-INFRA-dispatch%2", "legion-go-INFRA-wake-project", "legion-go-INFRA-private-wake"} {
 		for _, subject := range []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name,
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS." + name + ".notifications.legion.wake",

@@ -35,6 +35,7 @@ import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { beginNamedPress, type NamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_MARK } from "../../lib/timing-contract";
 import { type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
+import { mayChangeAnswer } from "../ask-body/answer-change";
 import { ASK_APPROVAL_WORDS, ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import {
@@ -57,7 +58,6 @@ import {
   useFormRefusal,
   useRefusalSurface,
 } from "../doc/form-refusals";
-import { isViewer } from "../refs/actor";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
@@ -65,6 +65,7 @@ import { markAnswerChange, recordChangeEnd } from "./answer-changes";
 import {
   type AnswerPick,
   type AnswerWords,
+  answerDraft,
   clearAnswerDraft,
   clearAnswerQuestionBack,
   dropAnswerDraft,
@@ -93,6 +94,7 @@ import { askSendReadKey, useInboxAskForm, useInboxSendHold } from "./own-send-la
 import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
+import { clearReplyDraft, useReplyDraftSelected } from "./reply-drafts";
 import { useAskThreadRead } from "./useAskThreadRead";
 
 interface UseAskAnswerFormOptions {
@@ -552,11 +554,14 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press, focus) => {
-      resetLandedAnswer(press.ask.id);
-      setAnswerTextOf(press.ask.id, "");
-      if (drawnFor(press)) {
-        setQuestionChoice(false);
-        setBackLanded(true);
+      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+      if (held === "" || held === press.text.trim()) {
+        resetLandedAnswer(press.ask.id);
+        setAnswerTextOf(press.ask.id, "");
+        if (drawnFor(press)) {
+          setQuestionChoice(false);
+          setBackLanded(true);
+        }
       }
       const drawn = pressWriteOut(focus);
       void readWithinBound(
@@ -612,18 +617,23 @@ export function useAskAnswerForm({
       return seed;
     });
   }, [ask.id, keptAnswerBody, offeredOptions]);
+  const openApproval = displayedAsk.kind === "approval" && displayedAsk.state === "open";
+  const strandedReply = useReplyDraftSelected(ask.id, (draft) =>
+    openApproval && !draft.writtenSettled ? draft.text : ""
+  );
+  useLayoutEffect(() => {
+    if (strandedReply.trim() === "" || !clearReplyDraft(ask.id, strandedReply)) return;
+    setAnswerDraft(ask.id, (current) =>
+      current.trim() === "" ? strandedReply : `${current}\n\n${strandedReply}`
+    );
+  }, [ask.id, strandedReply]);
   useEffect(() => {
     if (formRefusal === undefined || !takeFormRefusalReason(formRefusalKey)) return;
     const reason = formRefusal.changesReason ?? "";
     setAnswerText((note) => withRefusalReason(reason, note));
   }, [formRefusal, formRefusalKey, setAnswerText]);
   const recordedAsk = justAnswered ?? (displayedAsk.state === "open" ? null : displayedAsk);
-  const canChangeAnswer =
-    recordedAsk !== null &&
-    recordedAsk.kind !== "approval" &&
-    recordedAsk.state === "answered" &&
-    recordedAsk.answer !== null &&
-    isViewer({ id: recordedAsk.answer.user, kind: "user" }, viewer);
+  const canChangeAnswer = recordedAsk !== null && mayChangeAnswer(recordedAsk, viewer);
   const startChanging = (takeFocus?: () => boolean) => {
     if (!canChangeAnswer || recordedAsk?.answer === null || recordedAsk === null) return;
     changeFocus.current = takeFocus;

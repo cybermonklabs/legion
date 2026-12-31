@@ -23,6 +23,7 @@ import * as askBody from "../features/ask-body/AskBody";
 import { ApprovalChip } from "../features/doc/ApprovalChip";
 import { setFormRefusal } from "../features/doc/form-refusals";
 import { AskCard } from "../features/inbox/AskCard";
+import { AskCardHeadFrame } from "../features/inbox/AskCardHeadFrame";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
@@ -423,7 +424,14 @@ test("AskCard draws the pane's one-line head in the pane's column, with the list
     issue: { status: "todo", title: "Core work" },
     priority: { priority: null, priority_from: null, resolved_priority: null },
   };
-  const card = <AskCard ask={input} getAskThread={emptyThread(input)} head={head} />;
+  const card = (
+    <AskCard
+      ask={input}
+      getAskThread={emptyThread(input)}
+      head={head}
+      headFrame={AskCardHeadFrame}
+    />
+  );
   const outside = renderCard(card).view;
   try {
     expect(outside.container.querySelector("[data-ask-card-head]")).not.toBeNull();
@@ -690,11 +698,9 @@ test("two AskCard instances for the same ask keep independently labeled answer f
   );
 
   try {
-    const fields = view.getAllByLabelText("Your answer");
+    const fields = [...view.container.querySelectorAll("[data-ask-answer]")];
     expect(fields).toHaveLength(2);
-    expect(fields[0]).not.toBe(fields[1]);
-    expect(fields[0]?.closest("label")).not.toBe(fields[1]?.closest("label"));
-    expect(fields.every((field) => field.closest("label") !== null)).toBe(true);
+    for (const field of fields) expect(field).toHaveAccessibleName("Your answer");
   } finally {
     view.unmount();
   }

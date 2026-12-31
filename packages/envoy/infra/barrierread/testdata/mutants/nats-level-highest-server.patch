@@ -3,8 +3,8 @@
 # must fail: TestLoginLevelEachDeclaredServerMustAnswerAtTheNeededLevel
 --- a/packages/envoy/infra/barrierread/level.go
 +++ b/packages/envoy/infra/barrierread/level.go
-@@ -139,6 +139,8 @@
- 	declared := census.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas)
+@@ -144,6 +144,8 @@
+ 	declared := kubeclient.DeclaredServers(in.HubStatefulSet, sts.FirstOrdinal, sts.Replicas)
  	silent := slices.Clone(declared)
  	var undeclared, unread, below []string
 +highest := 0
@@ -12,7 +12,7 @@
  	for _, s := range reading.Servers {
  		switch {
  		case !slices.Contains(declared, s.Name):
-@@ -148,7 +150,7 @@
+@@ -153,7 +155,7 @@
  			continue
  		case s.Login == nil:
  			unread = append(unread, s.Name)

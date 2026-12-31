@@ -76,6 +76,7 @@ export type PlanReads =
     };
 
 export function PlanFilterBody({
+  children,
   due,
   emptyLine,
   filtered,
@@ -85,10 +86,10 @@ export function PlanFilterBody({
   published,
   reads,
   root,
-  renderRuns,
   stepsRead,
   ...tree
 }: ComponentProps<typeof IssueTree> & {
+  children?: (steps: boolean) => ReactNode;
   /** The issue's due date, `YYYY-MM-DD`: the chart marks the end of that day in the
    *  reader's zone, and nothing where none is given. */
   due?: string | undefined;
@@ -102,7 +103,6 @@ export function PlanFilterBody({
   plan: readonly TreeNode[];
   published: PublishedReferences;
   reads: PlanReads;
-  renderRuns?: (steps: boolean) => ReactNode;
   /** The issue's steps read, where it holds an answer. */
   stepsRead: IssueSteps | undefined;
 }): ReactNode {
@@ -386,7 +386,7 @@ export function PlanFilterBody({
           timeZone={timeZone}
         />
       )}
-      {renderRuns?.(steps)}
+      {children?.(steps)}
     </div>
   );
   return <PublishedReferenceNames published={published}>{drawnBody}</PublishedReferenceNames>;

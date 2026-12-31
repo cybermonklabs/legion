@@ -19,6 +19,7 @@ function line(shown: number, versions: readonly Version[]) {
     <DocumentLine
       createdAt={undefined}
       name="spec.md"
+      named={undefined}
       onPickVersion={() => {}}
       route={undefined}
       version={shown}

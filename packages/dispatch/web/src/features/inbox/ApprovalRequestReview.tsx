@@ -7,7 +7,7 @@ import { artifactQueryOptions } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { successText, textMutedOnCanvas } from "../../theme/classes";
 import {
@@ -19,8 +19,8 @@ import {
 import { sharedDraftKey } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { approvalLabel } from "../doc/ApprovalChip";
+import { approvalDocuments } from "../doc/approval-documents";
 import {
-  approvalDocuments,
   type FormRefusalPress,
   pressOfKeptRetry,
   pressOn,
@@ -47,7 +47,6 @@ import { formRefusalVersionsOf } from "./useAskAnswerForm";
 const APPROVAL_REQUEST_WORDS = Object.freeze({
   approve: "Approve",
   approved: "Approved",
-  approves: "Approves",
   approving: "Approving…",
   awaiting: "Awaiting approval",
   documents: "Documents of this request",
@@ -84,18 +83,12 @@ export function useRequestDocuments(
   });
   return documents.map((document, index): RequestDocument => {
     const read = reads[index];
-    if (read?.data === undefined) {
+    const approval = read?.data?.approval;
+    const approved = approval?.state === "approved" && approval.version === document.version;
+    if (read?.data === undefined || (read.isError && approved)) {
       return { document, state: read?.isError ? "failed" : "pending" };
     }
-    const approval = read.data.approval;
-    return {
-      artifact: read.data,
-      document,
-      state:
-        approval?.state === "approved" && approval.version === document.version
-          ? "approved"
-          : "awaiting",
-    };
+    return { artifact: read.data, document, state: approved ? "approved" : "awaiting" };
   });
 }
 
@@ -215,13 +208,7 @@ export function RequestDocumentList({
   );
 }
 
-function approvesWords(documents: readonly RequestDocument[]): string {
-  const named = documents.map(({ document }) => `${document.name} v${document.version}`);
-  return `${APPROVAL_REQUEST_WORDS.approves} ${named.join(" and ")}`;
-}
-
 export function ApprovalRequestReview({
-  approvesVersion,
   artifact,
   ask,
   documents,
@@ -232,7 +219,6 @@ export function ApprovalRequestReview({
   onRefusedPress,
   refusalShownBy,
 }: {
-  approvesVersion?: number | undefined;
   artifact: Artifact | undefined;
   ask: InboxRow;
   documents: readonly RequestDocument[];
@@ -349,12 +335,9 @@ export function ApprovalRequestReview({
           ref={approveButton}
           refusal={noteRefusal}
           refusalShownBy={refusalShownBy}
-          title={approvesVersion === undefined ? undefined : approvesWords(documents)}
           wordsMark={{ "data-approval-request-approve": "" }}
         >
-          {approvesVersion === undefined
-            ? APPROVAL_REQUEST_WORDS.approve
-            : `${APPROVAL_REQUEST_WORDS.approve} v${approvesVersion}`}
+          {APPROVAL_REQUEST_WORDS.approve}
         </RefusableButton>
       ) : null}
       {approve.late === undefined ? null : (

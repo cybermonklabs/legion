@@ -10,7 +10,7 @@ import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "
 import { authored, type TextMarks } from "./ask-text";
 
 export const BYLINE_NAME =
-  "flex min-w-0 items-center [&_a]:block [&_a]:min-w-0 [&_a]:truncate [&_a]:py-0! [&>[role=img]]:order-last [&>[role=img]]:mr-0 [&>[role=img]]:ml-1 [&>[role=img]]:shrink-0";
+  "flex min-w-0 items-center [&_a]:block [&_a]:min-w-0 [&_a]:truncate [&_a]:py-0! [&>[data-agent-attribution]]:whitespace-pre! [&>[role=img]]:order-last [&>[role=img]]:mr-0 [&>[role=img]]:ml-1 [&>[role=img]]:shrink-0";
 
 export function AskAvatar({ actor }: { actor: Actor }): ReactNode {
   const tooltips = useTooltips();

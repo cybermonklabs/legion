@@ -1,7 +1,8 @@
 import { mkdirSync, writeFileSync } from "node:fs"
-import { lstat, readFile } from "node:fs/promises"
+import { lstat } from "node:fs/promises"
 import { join } from "node:path"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { readKeptText } from "./kept-file"
 
 export interface TakenMessage {
   readonly sessionId: string
@@ -41,14 +42,21 @@ export async function recordTakenMessage(
   }
 }
 
-async function validMarker(directory: string, name: string): Promise<void> {
-  const marker = await lstat(join(directory, name))
-  if (!marker.isFile() || marker.size !== 0 || (marker.mode & 0o400) === 0) {
-    throw new Error(`${directory} holds an unreadable or invalid take marker`)
+function readMark(text: string): true {
+  if (text !== "") throw new Error("a take marker is an empty file")
+  return true
+}
+
+async function isMarked(file: string): Promise<boolean> {
+  const marker = await lstat(file).catch((error: unknown) => {
+    if (hasErrnoCode(error, "ENOENT")) return undefined
+    throw error
+  })
+  if (marker === undefined) return false
+  if (!marker.isFile() || (marker.mode & 0o400) === 0) {
+    throw new Error(`the take marker ${file} cannot be read`)
   }
-  if ((await readFile(join(directory, name))).byteLength !== 0) {
-    throw new Error(`${directory} holds an invalid take marker`)
-  }
+  return (await readKeptText(file, readMark)) === true
 }
 
 export async function readTakenMessages(
@@ -59,14 +67,7 @@ export async function readTakenMessages(
   const directory = takenMessagesDirectory(stateDirectory, sessionId)
   const taken = new Set<string>()
   for (const id of candidates) {
-    if (id === "") continue
-    try {
-      await validMarker(directory, takenMarkerName(id))
-    } catch (error) {
-      if (hasErrnoCode(error, "ENOENT")) continue
-      throw error
-    }
-    taken.add(id)
+    if (id !== "" && (await isMarked(join(directory, takenMarkerName(id))))) taken.add(id)
   }
   return taken
 }

@@ -34,6 +34,7 @@ import { usePaintMark } from "../../components/list/paint-mark";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";
+import { compareTimestamps } from "../../lib/timestamps";
 import {
   badgePrimary,
   inlineWarningText,
@@ -100,12 +101,14 @@ import { unreadWrites, useSteadyThreadLayout } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
 import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
 import { rowApprovalGate, threadDocument, threadOwner } from "./list-row";
-import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PaneCardColumn } from "./pane-card-column";
+import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { replyDraft } from "./reply-drafts";
@@ -615,10 +618,14 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
   return (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== "";
 }
 
-function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined): DwellRef {
+function useThreadRead(
+  thread: MyReplyThreadRow,
+  owner: RepliesOwner | undefined,
+  newestShownAt: string | undefined
+): DwellRef {
   return useMarkThreadRead({
     enabled: thread.unread,
-    newestShownAt: thread.reply.created_at,
+    newestShownAt,
     owner,
     threadId: thread.thread_id,
   }).ref;
@@ -633,17 +640,15 @@ function useAgentThreadRead(
   replies: readonly MessageWithTrees[]
 ): DwellRef {
   const unreadIds = thread.unread_reply_ids;
-  const seen = `${thread.thread_id} ${unreadIds.join(" ")}`;
+  const shown = replies.filter((reply) => unreadIds.includes(reply.id));
+  const seen = `${thread.thread_id} ${shown.map((reply) => reply.id).join(" ")}`;
   const [read, setRead] = useState<string | undefined>(undefined);
   const ref = useDwell({
-    enabled: thread.unread && unreadIds.length > 0,
+    enabled: thread.unread && shown.length > 0,
     onDwell: () => setRead(seen),
     resetKey: seen,
   });
-  useMarkShownRepliesRead(
-    thread.session.id,
-    read === seen ? replies.filter((reply) => unreadIds.includes(reply.id)) : NO_REPLIES
-  );
+  useMarkShownRepliesRead(thread.session.id, read === seen ? shown : NO_REPLIES);
   return ref;
 }
 
@@ -702,14 +707,6 @@ function CommentThreadBody({
   turnActions: TurnActions | undefined;
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
-  const markNewest = useThreadRead(
-    thread,
-    owner === undefined
-      ? undefined
-      : owner.kind === "issue"
-        ? { issue: owner.issueKey }
-        : { artifact: owner.artifactId }
-  );
   const issueKey = owner?.kind === "issue" ? owner.issueKey : undefined;
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
   const commentsKey = commentQuery(thread.thread_id).queryKey;
@@ -722,6 +719,15 @@ function CommentThreadBody({
   const opening = owner === undefined ? firstRead(comments, document) : firstRead(comments);
   const read = opening === undefined ? comments.data : undefined;
   useInboxOpenResult(timing.open, read, thread.thread_id);
+  const markNewest = useThreadRead(
+    thread,
+    owner === undefined
+      ? undefined
+      : owner.kind === "issue"
+        ? { issue: owner.issueKey }
+        : { artifact: owner.artifactId },
+    (read?.replies?.at(-1) ?? read?.comment)?.created_at
+  );
   const replies = useMemo(() => (read?.replies ?? []).map(commentTurn), [read?.replies]);
   const root = read?.comment;
   return (
@@ -813,7 +819,6 @@ function MessageThreadBody({
   turnActions: TurnActions | undefined;
 }): ReactNode {
   const { sending } = useSending(threadSendKey(thread.thread_id));
-  const markNewest = useThreadRead(thread, { issue: issueKey });
   const issue = useQuery(issueQuery(issueKey));
   const messageKey = messageQuery(issueKey, thread.thread_id).queryKey;
   const timing = useInboxOpenRead(messageKey, DISPATCH_TIMING_GET_ROUTES.issueMessage);
@@ -825,6 +830,11 @@ function MessageThreadBody({
   useInboxOpenResult(timing.open, messages.data, thread.thread_id);
   const root = messages.data?.message;
   const replies = messages.data?.replies ?? NO_REPLIES;
+  const markNewest = useThreadRead(
+    thread,
+    { issue: issueKey },
+    (replies.at(-1) ?? root)?.created_at
+  );
   const last = root === undefined ? undefined : newestAttempt([root, ...replies]);
   return (
     <QuotableReplyThread
@@ -836,13 +846,12 @@ function MessageThreadBody({
             parentKind="message"
           />
         ) : (
-          <StoredReplies value={replies}>
+          <StoredReplies key={`composer:${thread.thread_id}`} value={replies}>
             <MentionComposer
               box="inbox-thread-reply"
               closed={issue.data !== undefined && issue.data.closed_at !== null}
               frame="mt-2"
               inline
-              key={`composer:${thread.thread_id}`}
               mutationKey={threadSendKey(thread.thread_id)}
               onClose={noReturn}
               onSent={noReturn}
@@ -907,15 +916,21 @@ function AskThreadBody({
   thread: MyReplyThreadRow;
 }): ReactNode {
   const issueKey = thread.issue?.key;
+  const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const markNewest = useThreadRead(
     thread,
     issueKey !== undefined
       ? { issue: issueKey }
       : artifactId === undefined
         ? undefined
-        : { artifact: artifactId }
+        : { artifact: artifactId },
+    read.data === undefined
+      ? undefined
+      : [read.data.ask.answer?.at, read.data.replies?.at(-1)?.created_at].reduce<string>(
+          (newest, at) => (at !== undefined && compareTimestamps(at, newest) > 0 ? at : newest),
+          read.data.ask.created_at
+        )
   );
-  const { open, thread: read } = useInboxAskRead(thread.thread_id);
   const document = threadDocument(thread);
   const issueHead = useReplyAskIssueHead(thread);
   const pane = usePaneScroll();
@@ -965,6 +980,7 @@ function AskThreadBody({
           }
           ask={document === undefined ? read.data.ask : { ...read.data.ask, document }}
           frame={frame}
+          headFrame={AskCardHeadFrame}
           head={head ?? issueHead}
           initialThread={read.data}
           key={read.data.ask.id}
@@ -1079,7 +1095,7 @@ function AgentThreadBody({
       <ThreadTurns
         composer={
           agent === undefined || read === undefined || newest === undefined ? null : (
-            <div data-inbox-agent-composer="">
+            <div data-inbox-agent-composer="" key={`composer:${thread.thread_id}`}>
               {noDelivery !== undefined ? (
                 <>
                   <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
@@ -1093,7 +1109,6 @@ function AgentThreadBody({
                 <AgentMessageComposer
                   agent={agent}
                   hold={hold}
-                  key={`composer:${thread.thread_id}`}
                   onCancelReply={noReturn}
                   onClose={noReturn}
                   replyParent={newest}

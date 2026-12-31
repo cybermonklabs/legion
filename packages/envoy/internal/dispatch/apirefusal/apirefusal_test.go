@@ -834,6 +834,8 @@ func TestRestatedProblemMakesTheDetailAgainFromTheError(t *testing.T) {
 		{"an error that is no string", header + `"detail":"d","code":"STATE_STALE","error":null}`},
 		{"two error members", header + `"detail":"d","code":"STATE_STALE","error":"n","error":"m"}`},
 		{"no code member", header + `"detail":"d","error":"m"}`},
+		{"a second detail after the header", header + `"detail":"d","code":"STATE_STALE","error":"m","detail":"again"}`},
+		{"a second type after the header", header + `"detail":"d","code":"STATE_STALE","error":"m","type":"t"}`},
 	} {
 		if got, err := apirefusal.RestatedProblem([]byte(row.body)); err == nil {
 			t.Errorf("%s: RestatedProblem(%q) = %q, want it refused", row.name, row.body, got)
@@ -974,4 +976,34 @@ func TestRelayWritesTheBytesItIsGiven(t *testing.T) {
 		apirefusal.Relay(w, http.StatusBadGateway, []byte(body))
 	})
 	requireAnswer(t, got, http.StatusBadGateway, body)
+}
+
+type heldRefusal struct {
+	*httptest.ResponseRecorder
+	name string
+}
+
+func (h *heldRefusal) HoldRefusal(name string) { h.name = name }
+
+func TestNoteBodyCodeReadsTheOneCodeMemberEveryReaderReads(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, body, want string
+	}{
+		{"a code", `{"code":"TEST_HOOK_FAILED","error":"m"}`, "TEST_HOOK_FAILED"},
+		{"a code with no error", `{"code":"TEST_HOOK_FAILED"}`, "TEST_HOOK_FAILED"},
+		{"a member spelled CODE", `{"CODE":"TEST_HOOK_FAILED","error":"m"}`, ""},
+		{"a member spelled Code", `{"Code":"TEST_HOOK_FAILED","error":"m"}`, ""},
+		{"two code members", `{"code":"FIRST_CODE","code":"TEST_HOOK_FAILED","error":"m"}`, ""},
+		{"two error members", `{"code":"TEST_HOOK_FAILED","error":"m","error":"n"}`, ""},
+		{"a code that is no string", `{"code":7,"error":"m"}`, ""},
+		{"an empty code", `{"code":"","error":"m"}`, ""},
+		{"no JSON object", "<html>Bad Gateway</html>", ""},
+	} {
+		held := &heldRefusal{ResponseRecorder: httptest.NewRecorder()}
+		apirefusal.NoteBodyCode(held, []byte(row.body))
+		if held.name != row.want {
+			t.Errorf("%s: NoteBodyCode(%s) noted %q, want %q", row.name, row.body, held.name, row.want)
+		}
+	}
 }

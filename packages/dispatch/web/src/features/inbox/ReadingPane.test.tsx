@@ -26,7 +26,7 @@ import {
 } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { ApiError, api } from "../../api/client";
-import { issueDocumentAsksQuery, myAsksKey } from "../../api/queries";
+import { issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -1908,6 +1908,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       myAsksKey,
+      myInboxKey,
       ["inbox"],
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
@@ -1976,6 +1977,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
     const expected = [
       myAsksKey,
+      myInboxKey,
       ["inbox"],
       ["projects"],
       projectList,
@@ -2606,20 +2608,32 @@ test("Cancel of Request changes keeps the error of an Approve that failed before
   }
 });
 
-test("an approved document whose later read fails keeps its approval, with no Approve or Request changes to press", async () => {
+test("a document counts as approved only from a good read: a later read that fails offers Approve and Request changes and keeps the text", async () => {
   await warmMarkdownRenderer();
   const { client, view } = renderPane({
     ask: withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)),
     seed: (seeded) => seedPhoneSpec(seeded, "approved"),
   });
+  const refetch = () =>
+    act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+  const decisions = () =>
+    ["Approve", "Request changes"].map(
+      (name) => within(heldFoot()).queryAllByRole("button", { name }).length
+    );
   try {
     await screen.findByLabelText("Document version 4");
+    expect(decisions()).toEqual([0, 0]);
+
     getArtifact.mockRejectedValue(new Error("the document is unread"));
-    await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+    await refetch();
     expect(client.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
-    const foot = within(heldFoot());
-    expect(foot.queryByRole("button", { name: "Request changes" })).toBeNull();
-    expect(foot.queryByRole("button", { name: "Approve" })).toBeNull();
+    await waitFor(() => expect(decisions()).toEqual([1, 1]));
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+
+    getArtifact.mockResolvedValue(phoneSpec("approved"));
+    await refetch();
+    await waitFor(() => expect(decisions()).toEqual([0, 0]));
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
   } finally {
     view.unmount();
   }
@@ -3813,7 +3827,7 @@ for (const { ask, name } of [
   { ask: issueAsk({ id: "ask-a" }), name: "a question" },
   { ask: decisionAsk({ id: "ask-a" }), name: "a decision" },
 ]) {
-  for (const from of ["the scroller", "the head's issue link", "nothing in the pane"] as const) {
+  for (const from of ["the scroller", "the head's More", "nothing in the pane"] as const) {
     test(`the read of ${name}'s thread lands with the focus on ${from}: the pane keeps a focus it held, scrolls nothing and takes none it did not hold`, async () => {
       const read = Promise.withResolvers<AskRead>();
       const getAsk = spyOn(api, "getAsk").mockImplementation(() => read.promise);
@@ -3827,7 +3841,8 @@ for (const { ask, name } of [
           const held =
             from === "the scroller"
               ? opening
-              : within(opening).getByRole("link", { name: /^CORE-1/ });
+              : opening.querySelector<HTMLElement>("[data-ask-more]");
+          if (held === null) throw new Error("the opening head draws no More");
           act(() => held.focus());
           expect(held).toHaveFocus();
         }

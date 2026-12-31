@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -193,7 +194,7 @@ func requirePresentedTheFilesToken(t *testing.T, given []string, token string) {
 
 func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T) {
 	t.Parallel()
-	hub, admin, stream := tokenHub(t, readServiceToken)
+	hub, _, stream := tokenHub(t, readServiceToken)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
 	cfg := daemonGrantConfig(hub.URL())
 	credential, err := natsauth.DaemonCredential("", tokenFile(t, token), cfg.NatsURLs, "", lookup(nil))
@@ -231,41 +232,6 @@ func TestTheWorkflowConnectsThroughTheAuthServiceByItsServiceToken(t *testing.T)
 		t.Fatalf("the auth service workflow created the retired GitHub durable or failed to read it: %v", err)
 	}
 
-	exception := make(chan []byte, 1)
-	subscription, err := subscribeNoticeExceptions(conn, func(data []byte) {
-		select {
-		case exception <- append([]byte(nil), data...):
-		default:
-		}
-	})
-	if err != nil {
-		t.Fatalf("subscribe to role-lane exceptions: %v", err)
-	}
-	defer subscription.Unsubscribe()
-	if err := conn.Flush(); err != nil {
-		t.Fatalf("flush the exceptions subscription: %v", err)
-	}
-	if err := admin.Publish("notifications.envoy.exceptions.notifications.role.example", []byte("retry this notice")); err != nil {
-		t.Fatalf("publish the role-lane exception as the admin: %v", err)
-	}
-	if err := admin.Flush(); err != nil {
-		t.Fatalf("flush the role-lane exception: %v", err)
-	}
-	var got []byte
-	testwait.Eventually(t, "the daemon receiving the role-lane exception, or a refusal of its subscription", func() bool {
-		select {
-		case got = <-exception:
-			return true
-		default:
-			return tokenPermissionRefusals(logs, hub) != ""
-		}
-	})
-	if got == nil {
-		t.Fatalf("the auth service's grant refused the daemon's role-lane exceptions:\n%s", tokenPermissionRefusals(logs, hub))
-	}
-	if string(got) != "retry this notice" {
-		t.Fatalf("the role-lane exception = %q, want %q", got, "retry this notice")
-	}
 	if refusals := tokenPermissionRefusals(logs, hub); refusals != "" {
 		t.Fatalf("the daemon's connection was refused a permission:\n%s", refusals)
 	}
@@ -335,6 +301,11 @@ func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub)
 	cfg := workflowConfig(t, "")
 	hub := testnatscallout.Start(t, "daemon/-/"+scope+"="+tokenAccount, readServiceToken,
 		testnatscallout.DaemonProjects(tokenAccount, cfg.Project))
+	return newScopedBusRigOn(t, cfg, hub), hub
+}
+
+func newScopedBusRigOn(t *testing.T, cfg config.Config, hub *testnatscallout.Hub) *busRig {
+	t.Helper()
 	cfg.NatsURLs = []string{hub.URL()}
 	cfg.NatsDaemonServiceTokenFile = tokenFile(t, testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour)))
 	cfg.ScopedNATSIntake = true
@@ -347,7 +318,16 @@ func newScopedBusRig(t *testing.T, scope string) (*busRig, *testnatscallout.Hub)
 	}); err != nil {
 		t.Fatalf("create the notification stream: %v", err)
 	}
-	return newBusRigOn(newLiveProofThrough(t, cfg, js, true)), hub
+	return newBusRigOn(newLiveProofThrough(t, cfg, js, true))
+}
+
+func showGatedRoot(r *busRig, issue int) {
+	r.t.Helper()
+	key := r.key(issue)
+	r.gatedRoot(key, "spec-"+key, 1)
+	r.board.sequence(key, "A1", 1)
+	r.board.feed(key, 1)
+	r.store(r.issueUpdated(key, "in_progress", 1))
 }
 
 func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
@@ -383,9 +363,13 @@ func requireScopedIntake(r *busRig, hub *testnatscallout.Hub, issue int) {
 			return err == nil && consumer.CachedInfo().NumWaiting > 0
 		})
 	}
+	const report = "notifications.envoy.exceptions.notifications.role.LEGION.example"
 	own, replies := natsgrant.InboxPrefix(tokenAccount)+".", 0
 	for _, connection := range connections() {
 		for _, subject := range connection.Subscriptions {
+			if every, wildcard := strings.CutSuffix(subject, ">"); subject == report || wildcard && strings.HasPrefix(report, every) {
+				r.t.Errorf("the daemon's connection %q subscribes %s, want no daemon to hear the report of a failed role message", connection.Name, subject)
+			}
 			if !strings.HasPrefix(subject, nats.InboxPrefix) {
 				continue
 			}
@@ -407,11 +391,7 @@ func TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect(t *testing.T) {
 			t.Parallel()
 			r, hub := newScopedBusRig(t, scope)
 			for issue := 1; issue <= 2; issue++ {
-				key := r.key(issue)
-				r.gatedRoot(key, "spec-"+key, 1)
-				r.board.sequence(key, "A1", 1)
-				r.board.feed(key, 1)
-				r.store(r.issueUpdated(key, "in_progress", 1))
+				showGatedRoot(r, issue)
 			}
 			r.boot()
 			if lines := linesNaming(r.logs.String(), "legion daemon connects to NATS", `"scopedIntake":true`); len(lines) != 1 {

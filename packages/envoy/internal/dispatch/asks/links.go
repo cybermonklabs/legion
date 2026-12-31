@@ -17,10 +17,10 @@ func (u *Unsent) queueText(ctx context.Context, ask Ask, previous *string, inBlo
 	tx := u.writes.Tx()
 	var pending *refs.PendingDocument
 	if previous == nil {
-		pending = refs.PendingAskDocument(ask)
+		pending = refs.PendingAskDocument(ask.Wire())
 	}
 	reader := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, u.origins, pending)
-	indexed := refs.AskIndexedText(ask, inBlock)
+	indexed := refs.AskIndexedText(ask.Wire(), inBlock)
 	found := text.Refs(reader.Mentions(indexed.Question))
 	var edited []refs.Target
 	if previous != nil {
@@ -53,7 +53,7 @@ func (u *Unsent) queueText(ctx context.Context, ask Ask, previous *string, inBlo
 func (u *Unsent) queueAnswer(ctx context.Context, ask Ask, inBlock bool, at time.Time) (model.ReferenceChanges, error) {
 	ctx = u.writes.ReadContext(ctx)
 	reader := refs.NewReader(ctx, u.writes.Tx(), ask.Author, "ask", ask.ID, u.origins)
-	indexed := refs.AskIndexedText(ask, inBlock)
+	indexed := refs.AskIndexedText(ask.Wire(), inBlock)
 	parts, index, err := u.planParts(ctx, reader, ask, indexed, at)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -106,7 +106,7 @@ func (u *Unsent) planParts(ctx context.Context, reader *refs.Reader, ask Ask, in
 	if err != nil {
 		return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}
-	indexing, err := refs.PlanAskParts(index, reader, ask, indexed, at)
+	indexing, err := refs.PlanAskParts(index, reader, ask.Wire(), indexed, at)
 	if err != nil {
 		return refs.ItemIndexing{}, refs.ItemIndex{}, fmt.Errorf("index the parts of ask %s: %w", ask.ID, err)
 	}

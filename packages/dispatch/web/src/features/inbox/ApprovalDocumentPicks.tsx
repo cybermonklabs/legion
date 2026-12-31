@@ -2,7 +2,7 @@ import { Tab, TabList, Tabs } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskApprovalDocument, Version } from "../../api/types";
-import { StripMeasure } from "../../components/strip-text";
+import { StripMeasure } from "../../components/strip-measure";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { borderDefault } from "../../theme/shell-classes";
@@ -24,17 +24,19 @@ export function DocumentTabs({
   documents,
   onPick,
   shown,
+  shownVersion,
 }: {
   documents: readonly AskApprovalDocument[];
   onPick: (artifactId: string) => void;
   shown: string;
+  shownVersion?: number | undefined;
 }): ReactNode {
   if (documents.length < 2) return null;
   return (
     <Tabs value={shown}>
       <TabList aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 border-b-0">
         {documents.map((document) => {
-          const version = ` v${document.version}`;
+          const version = ` v${document.artifact_id === shown ? (shownVersion ?? document.version) : document.version}`;
           return (
             <Tab
               className="max-w-full"
@@ -61,18 +63,28 @@ export function DocumentTabs({
 export function VersionControl({
   className = "mb-2",
   held = false,
+  named,
   onPick,
   shown,
   versions,
 }: {
   className?: string;
   held?: boolean;
+  named?: number | undefined;
   onPick: (version: number) => void;
   shown: number;
   versions: readonly Version[];
 }): ReactNode {
   if (versions.length === 0 && !held) return null;
-  const numbers = held ? [shown] : versions.map((version) => version.number);
+  const numbers = held
+    ? [shown]
+    : [
+        ...new Set([
+          shown,
+          ...(named === undefined ? [] : [named]),
+          ...versions.map(({ number }) => number),
+        ]),
+      ].sort((left, right) => right - left);
   return (
     <span className={`ds-press inline-flex max-w-56 min-w-0 ${className}`}>
       {/* biome-ignore lint/plugin/native-control: a native select, which its tests read as an HTMLSelectElement; the design Select opens a popup list, which changes how a version is chosen */}

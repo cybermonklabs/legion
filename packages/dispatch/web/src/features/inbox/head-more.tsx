@@ -7,6 +7,7 @@ import { walkMenuItems } from "../../components/MoreMenu";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
 import { usePanelDismiss } from "../../components/usePanelDismiss";
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { COPY_FALLBACK_ATTRIBUTE } from "../../lib/clipboard";
 import { pageHairBorder, pageMenu, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
@@ -16,7 +17,6 @@ import type { DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, HeadAssign } from "./AssignToMe";
 import { HeadActsContext } from "./head-acts";
-import { PANE_TIGHT_ICON } from "./pane-head-tight";
 
 function answerControlNear(
   from: HTMLElement | null,
@@ -79,14 +79,8 @@ export function AskMoreMenu({
     setOpen(false);
     (to ?? trigger.current)?.focus({ preventScroll: true });
   };
-  usePanelDismiss({
-    dialogScope: "[data-ask-card]",
-    onOpenChange: setOpen,
-    open,
-    panelRef: panel,
-    triggerRef: trigger,
-  });
-  if (
+  const empty =
+    (acts === undefined || headActs(acts.of) === null) &&
     assign === undefined &&
     onNextChange === undefined &&
     onShowInDocument === undefined &&
@@ -94,9 +88,16 @@ export function AskMoreMenu({
     openPage === undefined &&
     reference === undefined &&
     reviews === undefined &&
-    sessionAuthor === undefined
-  )
-    return null;
+    sessionAuthor === undefined;
+  if (empty && open) setOpen(false);
+  usePanelDismiss({
+    dialogScope: "[data-ask-card]",
+    onOpenChange: setOpen,
+    open,
+    panelRef: panel,
+    triggerRef: trigger,
+  });
+  if (empty) return null;
   const name = namesQuestion ? `More for ${label}` : "More";
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the More button and its menu as one unit: focus that leaves both closes the menu, and while the menu is open the page's letter and digit keys stand down; the button and the menu items are its controls
@@ -115,6 +116,11 @@ export function AskMoreMenu({
         if (open && !event.altKey && !event.ctrlKey && !event.metaKey && /^.$/u.test(event.key))
           event.stopPropagation();
       }}
+      onKeyDownCapture={(event) => {
+        if (open && event.key === "Escape" && !inputMethodKey(event)) {
+          event.preventDefault();
+        }
+      }}
     >
       {/* biome-ignore lint/plugin/native-control: the head's More trigger, a ghost control (dsGhostControl) that narrows below 14 rem of head and is held at 44 px on a coarse pointer by styles.css; the design IconButton takes no className, so it cannot do either */}
       <button
@@ -122,7 +128,7 @@ export function AskMoreMenu({
         aria-expanded={open}
         aria-haspopup="menu"
         aria-label={name}
-        className={`${tooltips ? dsGhostControl : dsPageGhostControl} @max-[14rem]/askhead:pointer-fine:px-1 ${PANE_TIGHT_ICON}`}
+        className={`${tooltips ? dsGhostControl : dsPageGhostControl} ask-tight:justify-center ask-tight:px-1 @min-[14rem]/askhead:ask-tight:min-w-7 @max-[14rem]/askhead:pointer-fine:px-1`}
         data-ask-more=""
         onClick={(event) => {
           if (!open) event.currentTarget.focus({ preventScroll: true });

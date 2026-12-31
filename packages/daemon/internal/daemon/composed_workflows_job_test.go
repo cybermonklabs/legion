@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 )
 
 func TestComposedWorkflowsOutsideJob(t *testing.T) {
@@ -45,8 +47,12 @@ func TestComposedWorkflowsOutsideJob(t *testing.T) {
 		if pick == "child-wait-open" {
 			probe = "TestComposedWorkflowOpenChildLive"
 		}
-		command = exec.CommandContext(t.Context(), "go", "-C", "packages/daemon", "test", "-tags", "e2e", "-v", "-count=1",
-			"-run", "^"+probe+"$", "./internal/daemon")
+		stamp, err := testbuild.NATSServerStamp(filepath.Join(root, "packages/envoy"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		args := append([]string{"-C", "packages/daemon", "test", "-tags", "e2e", "-v", "-count=1"}, stamp...)
+		command = exec.CommandContext(t.Context(), "go", append(args, "-run", "^"+probe+"$", "./internal/daemon")...)
 		command.Env = append(os.Environ(), "LEGION_E2E_REPO_ROOT="+root, "LEGION_E2E_NATS_URL="+natsURL, "LEGION_E2E_COMPOSED_EVIDENCE="+evidence)
 	} else {
 		args := []string{"scripts/e2e/composed-workflows.sh", "--cases", pick, "--evidence-dir", evidence}

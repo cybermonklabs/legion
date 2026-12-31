@@ -700,19 +700,22 @@ for (const config of WINDOWS) {
 }
 
 function answerBox(card: Locator): Locator {
-  return foot(card).locator("[data-whole-lines]").first();
+  return foot(card).locator("[data-held-foot-box] textarea").first();
 }
 
 async function wholeLines(card: Locator): Promise<{ lines: number; scrolls: boolean }> {
-  return answerBox(card)
-    .locator("textarea")
-    .evaluate((field) => {
-      const lineHeight = Number.parseFloat(getComputedStyle(field).lineHeight);
-      return {
-        lines: Math.round((field.clientHeight / lineHeight) * 100) / 100,
-        scrolls: field.scrollHeight > field.clientHeight + 1,
-      };
-    });
+  return answerBox(card).evaluate((field) => {
+    const style = getComputedStyle(field);
+    const lineHeight = Number.parseFloat(style.lineHeight);
+    const text =
+      field.clientHeight -
+      Number.parseFloat(style.paddingTop) -
+      Number.parseFloat(style.paddingBottom);
+    return {
+      lines: Math.round((text / lineHeight) * 100) / 100,
+      scrolls: field.scrollHeight > field.clientHeight + 1,
+    };
+  });
 }
 
 for (const config of WINDOWS) {
@@ -856,9 +859,11 @@ for (const config of WINDOWS) {
   });
 }
 
+const VERSION_HOLD = "You are reading version 1 of spec.md. This request is for version 2.";
+
 for (const config of WINDOWS) {
   // SLOW(>=2s): an approval of two documents seeded with two versions of each, then the older one read.
-  test(`at ${config.width} px with an older version picked, Approve names the versions it approves and the send row stays on one line`, async ({
+  test(`at ${config.width} px with an older version picked, Approve is held with its reason above the box, and the send row stays on one line`, async ({
     page,
   }) => {
     await seedProject();
@@ -898,18 +903,19 @@ for (const config of WINDOWS) {
     const versions = card.getByRole("combobox", { name: /^Version \d$/ });
     await versions.selectOption("1");
     await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
-    await expect(approve, "Approve names what it approves").toHaveText("Approve v2");
-    await expect(approve).toHaveAttribute("title", "Approves spec.md v2 and verification.md v2");
+    await expect(approve, "Approve is held").toHaveAttribute("aria-disabled", "true");
     await expect(
-      foot(card)
-        .locator("[data-ask-box-head]")
-        .getByRole("button", { name: /^Reaches \d/ }),
-      "Reaches makes room in the send row"
-    ).toBeVisible();
-    await expectOneSendLine(card, `${config.width} px with version 1 picked`, "above the box");
+      foot(card).locator("[data-ask-box-head]"),
+      "the hold's reason above the box"
+    ).toContainText(VERSION_HOLD);
+    await expectOneSendLine(card, `${config.width} px with version 1 picked`);
 
     await versions.selectOption("2");
-    await expect(approve, "the approved version is read again").toHaveText("Approve");
+    await expect(approve, "the request's version is read again").not.toHaveAttribute(
+      "aria-disabled",
+      "true"
+    );
+    await expect(foot(card)).not.toContainText(VERSION_HOLD);
     await expectOneSendLine(card, `${config.width} px with version 2 picked again`);
   });
 }
@@ -1332,7 +1338,7 @@ test("S6 at 1440 px: j, k, ← and → and the head's Previous and Next walk the
     );
     return item(row).evaluate((card) => {
       const held = [...card.querySelectorAll<HTMLElement>("[data-held-foot]")].at(-1);
-      const box = held?.querySelector("[data-whole-lines]")?.getBoundingClientRect();
+      const box = held?.querySelector("[data-held-foot-box] textarea")?.getBoundingClientRect();
       const tops = [...(held?.querySelectorAll("[data-held-foot-box] button") ?? [])]
         .map((button) => button.getBoundingClientRect())
         .filter((one) => one.height > 0 && box !== undefined && one.top >= box.bottom)

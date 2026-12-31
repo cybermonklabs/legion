@@ -1,4 +1,4 @@
-import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 import { focusAnswerField } from "./answer-place";
 import { ASK_OPTION_KEYS, allInOwnCard, askOptionForKey, inOwnCard } from "./option-digits";
@@ -90,8 +90,9 @@ export function useAskCardKeys(
     const held = card();
     const focus = document.activeElement;
     if (held === null || focus === null || !held.contains(focus)) return false;
-    const documents = takesText(focus) ? focus.closest("[data-ask-documents]") : null;
-    return documents === null || !held.contains(documents);
+    if (focus.matches(PANE_SCROLLER_SELECTOR)) return false;
+    const outside = focus.closest("[data-ask-documents], [data-ask-card-head]");
+    return outside === null || !held.contains(outside);
   };
   useKeymap(scope, [
     ...lead,

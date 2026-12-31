@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import {
   observeElementRect,
   useVirtualizer,
@@ -229,7 +230,9 @@ function TableGroupLine({
             onClick={onToggle}
             type="button"
           >
-            <span className={`w-4 ${textMutedOnSurfaceMuted}`}>{expanded ? "▾" : "▸"}</span>
+            <span className={textMutedOnSurfaceMuted}>
+              <Icon name={expanded ? "chevron-down" : "chevron-right"} />
+            </span>
             {title}
             {continued ? (
               <span className={`font-normal ${textMutedOnSurfaceMuted}`}>(continued)</span>

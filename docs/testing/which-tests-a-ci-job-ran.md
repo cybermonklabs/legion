@@ -1,13 +1,17 @@
 # Which tests a CI job ran
 
 On a GitHub pull request, the required `ci` check runs the changed modules' vets and the small, non-manual tests in each changed Bazel package.
+When the workflow receives the repository's `BUILD_SERVICE` secret, it also runs `//docs/site:typecheck`, the medium `//docs/site:build` and `//docs/site:build_keeps_no_remote_test` on every pull request that is not a draft, as `.github/workflows/ci.yaml` lists them, since their inputs reach most of the repository.
+Without the secret, as on a pull request from a fork or from Dependabot, the job has no cache for those inputs and the workflow adds none of them; a change in `docs/site` still selects that package's small tests, the typecheck and the tag test among them, and the docs workflow on `main` runs the build after the merge.
+The merge bot's staging pushes do not add them.
 A build or test failure stops that job's remaining tests.
 On a split pull request, the other groups continue.
 Only tests that finish have results.
 The nearest `BUILD` or `BUILD.bazel` above a changed path determines its package, including for deletions and both sides of a rename.
-Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
 A changed changelog entry (`.changes/unreleased/<entry>.yaml`) is the exception if the comparison base's `.github/changelog-packages` names its package and the entry is a regular file before and after the change, where it exists.
 For that path the check runs `//:changelog_fragments_test`, and neither the package's tests nor its module's vets; each other changed path still selects its own package.
+Changing either BUILD filename, or another file Gazelle reads, also selects the root Gazelle test.
+Changing a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`.
 The comparison base's `.github/scripts/ci-required.py` lists the module vets and names each test it omits because it fails on `main`.
 For `tools`, `scripts/nats-census`, `scripts/red-at-base`, `packages/envoy/alerts/check` and `packages/envoy/infra/frontdoor-tailscale/servetest`, look for `go list` and `go vet` in the selection step rather than in Bazel's test reports.
 The commands run in the changed module with the workspace disabled, even when there are no Bazel test labels.
@@ -15,16 +19,22 @@ The check fails if the package list is empty or either command fails.
 Remove a label from `KNOWN_FAILURES` with its repair.
 The required check fails if a required test from the comparison base still exists under the same rule label but is no longer a small, non-manual test.
 Keep a small test at that label and add larger coverage under a new label, or first get an exception for that exact label reviewed and merged separately in `DEMOTION_EXCEPTIONS` on `main`.
-The check reports removed or renamed tests without blocking the change.
+The check reports removed or renamed tests without blocking the change, except the two broker checks that `BROKER_LABELS` in the comparison base's `.github/scripts/ci-required.py` lists.
+The selector runs those two for changes in other packages, so removing or renaming one fails the check as a demotion does; first merge a selector that no longer names it, or get a `DEMOTION_EXCEPTIONS` entry.
+When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
 The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
-A failed inventory check stops that job before its tests.
+Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
+On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
 `Larger package tests` runs the non-manual medium, large and enormous tests of the changed packages without omissions for failures on `main`.
+It leaves out the shards of the daemon test that `RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py` names, because one GitHub runner cannot finish them before its time limit.
+Its log warns that they are not judged and need the build service, and `not-judged.txt` in `bazel-bep-larger` lists them.
 It runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft; a later push alone starts no run, so to test a later head, add the `full-ci` label.
 Its first job, `Find an earlier Full CI run`, removes that label (if it cannot, its log warns; remove the label and add it again) and skips `Larger package tests` when an earlier run of the same merge commit of the head and base is still running or has a result, and names that run; if it cannot read the earlier runs, the tests run.
 After merging, `Main cache` checks the test inventory and selects the affected targets, including small tests omitted from the required check.
+It also runs the affected shards of the daemon test, at most 14 to a job, in the jobs `runner-bound-1` to `runner-bound-K`.
 A merge-bot staging push and a push to `main` build first, and run the tests only after a build without a failure.
 The `bazel-bep` artifact contains Bazel's Build Event Protocol (BEP) records: `bep.json` for the tests and `build.json` for the build.
 On a pull request, download `bazel-bep` from `CI`, and `bazel-bep-larger` from the `Full CI` run whose `Larger package tests` tested that head.

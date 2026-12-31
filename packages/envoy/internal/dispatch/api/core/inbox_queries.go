@@ -47,6 +47,12 @@ func (s askServer) QueueReplies(b *pgx.Batch, askIDs []string) *asking.Replies {
 }
 
 func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *asking.Replies, completing asking.Completing) (asking.Routes, error) {
+	if completing.Viewer != nil {
+		var err error
+		if ctx, _, err = WithSnapshotViewer(ctx, *completing.Viewer); err != nil {
+			return nil, err
+		}
+	}
 	var sides pgx.Batch
 	var applySides func()
 	var applyCut func() map[string]bool
@@ -60,15 +66,12 @@ func (s askServer) CompleteReplies(ctx context.Context, tx pgx.Tx, replies *aski
 	}
 	routes := &askRoutes{server: s.Server}
 	if completing.Routed {
-		if completing.Refused == nil {
-			routes.queued = s.QueueRouteRoster(&sides)
-		} else {
-			routes.queued = &queuedRouteRoster{err: completing.Refused}
-		}
+		routes.queued = s.QueueRouteRoster(&sides)
 	}
 	if sides.Len() != 0 {
 		err := s.sendStage(ctx, tx, &sides).Close()
 		if unprepared, refused := errors.AsType[pgx.ErrPreprocessingBatch](err); refused && unprepared.SQL() == routeRosterQuery {
+			warnRoutesUnknown(ctx, err)
 			return nil, &asking.RoutesRefused{Err: err}
 		}
 		switch {

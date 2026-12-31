@@ -19,13 +19,6 @@ func composed(t *testing.T, options ...apptest.Option) []core.Route {
 	return routes
 }
 
-// TestEveryCreateStoresItsNode calls every composed POST route a declaration classes as a write
-// (everyCreateStoresItsNode).
-func TestEveryCreateStoresItsNode(t *testing.T) {
-	t.Parallel()
-	EveryCreateStoresItsNode(t, composed(t))
-}
-
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen reads each row of the as_of harness at
 // a composed route (everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen).
 func TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T) {

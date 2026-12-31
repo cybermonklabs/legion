@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/listener/session_relay.go
++++ b/packages/envoy/cmd/listener/session_relay.go
+@@ -2317,7 +2317,7 @@
+ 	}
+ 	msg := bus.SessionMessage{Subject: stored.Subject, Header: stored.Header, Data: stored.Data,
+ 		StreamSeq: stored.Sequence, StoredAt: stored.Time, Delivered: frame.delivered, SessionAcker: frame.acker}
+-	checked, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
++	checked, refusal := copyrules.ReadStoredFrame("", msg.Data)
+ 	verdict, taken := frameDrops(refusal), roleFrameResult{}
+ 	if refusal != "" {
+ 		refuseStoredFrame(m.cfg, msg.Subject, msg.Data, refusal)

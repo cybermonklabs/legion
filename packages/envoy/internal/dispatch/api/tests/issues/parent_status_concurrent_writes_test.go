@@ -97,7 +97,7 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
 			d := rig.FileIn(t, ruleUnlistedProject, fmt.Sprintf("D %d", i), "done", p)
 			return []apitest.RuleWrite{
-				patchOf(p, map[string]any{"status": "done"}),
+				apitest.PatchOf(p, map[string]any{"status": "done"}),
 				{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": apitest.RuleProject, "title": fmt.Sprintf("X %d", i), "parent": d, "force": true}},
 			}
 		}},
@@ -106,14 +106,14 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 			d := rig.FileIn(t, ruleUnlistedProject, fmt.Sprintf("D %d", i), "done", p)
 			x := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("X %d", i), "todo", "")
 			return []apitest.RuleWrite{
-				patchOf(p, map[string]any{"status": "done"}),
-				patchOf(x, map[string]any{"parent": d}),
+				apitest.PatchOf(p, map[string]any{"status": "done"}),
+				apitest.PatchOf(x, map[string]any{"parent": d}),
 			}
 		}},
 		{"a3 close of P against a create directly under P", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
 			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
 			return []apitest.RuleWrite{
-				patchOf(p, map[string]any{"status": "done"}),
+				apitest.PatchOf(p, map[string]any{"status": "done"}),
 				{Method: http.MethodPost, Path: "/api/v1/issues", Body: map[string]any{"project": apitest.RuleProject, "title": fmt.Sprintf("X %d", i), "parent": p, "force": true}},
 			}
 		}},
@@ -123,8 +123,8 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 			e := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("E %d", i), "done", d)
 			apitest.SetIssueStatus(t, rig.Handler, d, "done")
 			return []apitest.RuleWrite{
-				patchOf(p, map[string]any{"status": "done"}),
-				patchOf(e, map[string]any{"status": "todo"}),
+				apitest.PatchOf(p, map[string]any{"status": "done"}),
+				apitest.PatchOf(e, map[string]any{"status": "todo"}),
 			}
 		}},
 		{"b1 two reopens under one closed chain", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
@@ -135,16 +135,16 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 			apitest.SetIssueStatus(t, rig.Handler, p, "done")
 			apitest.SetIssueStatus(t, rig.Handler, g, "done")
 			return []apitest.RuleWrite{
-				patchOf(c1, map[string]any{"status": "todo"}),
-				patchOf(c2, map[string]any{"status": "todo"}),
+				apitest.PatchOf(c1, map[string]any{"status": "todo"}),
+				apitest.PatchOf(c2, map[string]any{"status": "todo"}),
 			}
 		}},
 		{"b2 close of P against a reopen of its closed child C", func(t *testing.T, rig testserver.RuleRig, i int) []apitest.RuleWrite {
 			p := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("P %d", i), "in_progress", "")
 			c := rig.FileIn(t, apitest.RuleProject, fmt.Sprintf("C %d", i), "done", p)
 			return []apitest.RuleWrite{
-				patchOf(p, map[string]any{"status": "done"}),
-				patchOf(c, map[string]any{"status": "todo"}),
+				apitest.PatchOf(p, map[string]any{"status": "done"}),
+				apitest.PatchOf(c, map[string]any{"status": "todo"}),
 			}
 		}},
 	}
@@ -184,11 +184,11 @@ func TestRuleOneHoldsUnderConcurrentWrites(t *testing.T) {
 				var w apitest.RuleWrite
 				switch write {
 				case "close X":
-					w = patchOf(x, map[string]any{"status": "done"})
+					w = apitest.PatchOf(x, map[string]any{"status": "done"})
 				case "move X out":
-					w = patchOf(x, map[string]any{"parent": nil})
+					w = apitest.PatchOf(x, map[string]any{"parent": nil})
 				default:
-					w = patchOf(x, map[string]any{"status": "in_progress"})
+					w = apitest.PatchOf(x, map[string]any{"status": "in_progress"})
 				}
 				var repairErr error
 				codes := &raceCodes{}

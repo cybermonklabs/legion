@@ -246,7 +246,7 @@ func (l *aloneListener) awaitInterest(t *testing.T, sessionID, machineID string)
 		what = fmt.Sprintf("listener %s's interest cache to hold no row of %s that names a listener", l.name, sessionID)
 	}
 	testwait.Until(t, what, func() (string, bool) {
-		status, body := callListener(t, l.port, http.MethodGet, "/v1/interests/", "")
+		status, body := l.list(t, "/v1/interests/")
 		var rows []store.Interest
 		if status != http.StatusOK || json.Unmarshal([]byte(body), &rows) != nil {
 			return fmt.Sprintf("%d %s", status, body), false
@@ -551,7 +551,7 @@ func (r *aloneRig) awaitUnlisted(t *testing.T, sessionID string) {
 func (l *aloneListener) awaitUnlisted(t *testing.T, sessionID string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("listener %s to list %s no more", l.name, sessionID), func() (string, bool) {
-		status, body := callListener(t, l.port, http.MethodGet, "/v1/sessions", "")
+		status, body := l.list(t, "/v1/sessions")
 		return fmt.Sprintf("%d %s", status, body), status == http.StatusOK && !strings.Contains(body, `"`+sessionID+`"`)
 	})
 }

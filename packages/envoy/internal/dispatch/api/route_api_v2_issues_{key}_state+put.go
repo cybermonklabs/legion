@@ -3,7 +3,6 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -21,20 +20,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.RouteDescriptionNumbers.Sprintf("A reason longer than the %d-unit event body limit, measured in UTF-16 units, is 400 CAP_EXCEEDED. ",
 				contracts.DispatchEventBodyMax) +
 			"include_children moves open issues below with " +
-			"it; unlink_children makes open direct children roots; expected_sequence fences the write on " +
+			"it; unlink_children makes open direct children roots, at most 1,023 of them in one write, else 400 " +
+			"CAP_EXCEEDED; expected_sequence fences the write on " +
 			"the issue's sequence; dry_run plans without writing. A body equal to the present state from " +
 			"the caller who set it with no relatives moving answers 200 and writes nothing. " +
-			childStatusRightsText +
+			childStatusRightsText + dependencyConflictText +
 			"Answers the issue and changed. 400 STATE_INVALID for an unrecognized state, 409 PARENT_STATUS_CONFLICT " +
 			"when a close would leave open issues below, 409 ISSUE_CHANGED when expected_sequence is " +
 			"stale, 404 ISSUE_NOT_FOUND.",
 		Handler:  (&server{Server: s}).putIssueStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]any{
-			"triage": issues.StateInput{}, "icebox": issues.StateInput{}, "backlog": issues.StateInput{},
-			"todo": issues.StateInput{}, "in_progress": issues.StateInput{}, "testing": issues.StateInput{},
-			"needs_review": issues.StateInput{}, "retro": issues.StateInput{}, "done": issues.StateInput{},
-		}},
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: issueStateArms()},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.StatusChangeAnswer{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}}},
@@ -43,7 +39,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, parentLoopRefusal,
-			core.IssueStatusInvalidRefusal, parentStatusConflictRefusal,
+			core.IssueStatusInvalidRefusal, core.ParentStatusConflictRefusal, graphMovedRefusal,
 			core.MessageInvalidRefusal, core.MessageInputRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},

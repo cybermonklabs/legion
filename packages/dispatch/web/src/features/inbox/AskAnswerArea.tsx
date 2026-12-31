@@ -18,7 +18,10 @@ interface Answered<Name extends string> {
 }
 
 type AskAnswerFieldProps = Required<
-  Pick<ComponentProps<typeof MentionField>, "body" | "onChange" | "onKeyDown" | "readOnly" | "rows">
+  Pick<
+    ComponentProps<typeof MentionField>,
+    "body" | "onChange" | "onKeyDown" | "readOnly" | "start"
+  >
 > &
   Pick<ComponentProps<typeof MentionField>, "onDrop" | "onPaste">;
 
@@ -120,7 +123,7 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
                   if (!readOnly) upload.paste(event, uploadOwner, uploadDraft);
                 },
           readOnly,
-          rows: 2,
+          start: "noteTwoByTouch",
         },
         reasonsInField ? reasons : undefined
       )}

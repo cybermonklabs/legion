@@ -32,6 +32,7 @@ import {
 } from "./inbox-threads";
 import { chooseView, drawnIds, openField } from "./inbox-view";
 import { pressOnceTheShellListens } from "./keyboard";
+import { inboxRead } from "./pick-writes";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -622,10 +623,8 @@ test("after a refused refresh of the replies, the Project list says its rows did
   try {
     const page = await context.newPage();
     let refuse = false;
-    await page.route("**/api/v1/me/replies**", (route) =>
-      refuse && route.request().method() === "GET"
-        ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 })
-        : route.fallback()
+    await page.route(inboxRead, (route) =>
+      refuse ? route.fulfill({ json: { code: "TEST_REFUSED" }, status: 403 }) : route.fallback()
     );
     await page.goto("/");
     const rows = page.locator("[data-inbox-row]");

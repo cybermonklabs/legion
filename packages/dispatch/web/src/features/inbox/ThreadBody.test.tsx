@@ -9,12 +9,13 @@ import { installIntersectionObserver } from "../../__tests__/intersection-observ
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { statesOf } from "../../__tests__/registry-states";
 import { test } from "../../__tests__/unmounting-test";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, type MyInboxRead } from "../../api/client";
 import { agentMessagesQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
   Agent,
   Ask,
   Comment,
+  InboxRow,
   IssueDetails,
   Message,
   MessageRead,
@@ -1334,12 +1335,13 @@ function threadCardHead(askId?: string): HTMLElement {
   return heads[0] as HTMLElement;
 }
 
-for (const { assigns, person, snoozes, state } of [
-  { assigns: true, person: "", snoozes: true, state: "open" },
-  { assigns: false, person: "bob", snoozes: true, state: "open" },
-  { assigns: false, person: "", snoozes: false, state: "answered" },
+for (const { assigns, listed, person, snoozes, state } of [
+  { assigns: false, listed: true, person: "alice", snoozes: true, state: "open" },
+  { assigns: true, listed: false, person: "", snoozes: false, state: "open" },
+  { assigns: false, listed: false, person: "bob", snoozes: false, state: "open" },
+  { assigns: false, listed: false, person: "", snoozes: false, state: "answered" },
 ] as const) {
-  test(`the thread card of an ${state} ask ${person === "" ? "nobody has" : `${person} has`} offers ${snoozes ? "Snooze" : "no Snooze"} and ${assigns ? "Assign to me" : "no Assign to me"} in its head`, async () => {
+  test(`the thread card of an ${state} ask ${person === "" ? "nobody has" : `${person} has`}, ${listed ? "which the reader's Inbox list holds" : "which the read Inbox list lacks"}, offers ${snoozes ? "Snooze" : "no Snooze"} and ${assigns ? "Assign to me" : "no Assign to me"} in its head`, async () => {
     const facts = { issue_key: "CORE-1", waiting_on: "human", waiting_on_person: person } as const;
     const ask = state === "open" ? openAsk(facts) : answeredAsk(facts);
     spy("getAsk", { ...askRead(ask), replies: [] });
@@ -1348,7 +1350,7 @@ for (const { assigns, person, snoozes, state } of [
     const client = renderCard(
       commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
     );
-    act(() => client.setQueryData(inboxQuery().queryKey, []));
+    act(() => client.setQueryData(inboxQuery().queryKey, listed ? [ask as InboxRow] : []));
 
     const head = within(await waitFor(() => threadCardHead(ask.id)));
     await head.findByRole("button", { name: /^More for CORE-1/u });
@@ -1356,6 +1358,65 @@ for (const { assigns, person, snoozes, state } of [
     expect(head.queryAllByRole("button", { name: "Assign CORE-1 to me" })).toHaveLength(
       assigns ? 1 : 0
     );
+  });
+}
+
+for (const outcome of ["holds the ask", "fails"] as const) {
+  test(`the thread card of an open ask that waits on the reader offers no Snooze, held or ready, while its read of the Inbox list is pending, and ${outcome === "fails" ? "none once that read fails" : "Snooze once that read holds the ask"}`, async () => {
+    const ask = openAsk({ issue_key: "CORE-1", waiting_on: "human", waiting_on_person: "alice" });
+    spy("getAsk", { ...askRead(ask), replies: [] });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    spy("getIssueSubscribers", []);
+    const list = Promise.withResolvers<MyInboxRead>();
+    const getMyInbox = spyOn(api, "getMyInbox").mockReturnValue(list.promise);
+    restores.push(getMyInbox);
+    const client = renderCard(
+      commentRow({ kind: "ask", ref: `/issues/CORE-1?ask=${ask.id}`, thread_id: ask.id })
+    );
+
+    try {
+      const head = within(await waitFor(() => threadCardHead(ask.id)));
+      await head.findByRole("button", { name: /^More for CORE-1/u });
+      expect(getMyInbox).toHaveBeenCalledTimes(1);
+      expect(
+        head
+          .queryAllByRole("button", { name: /Snooze/u })
+          .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+        "the Snooze controls the head draws"
+      ).toEqual([]);
+      await act(async () => {
+        if (outcome === "fails") {
+          list.reject(new ApiError(503, { code: "OVERLOADED", error: "unavailable" }));
+        } else {
+          list.resolve({
+            answer: {
+              counts: { asks_waiting: 1, by_type: {}, needs_you: 1, threads_unread: 0 },
+              items: [{ ask, at: ask.created_at, kind: "ask", type: "question" }],
+              total: 1,
+            },
+            asOf: ask.created_at,
+          } as unknown as MyInboxRead);
+        }
+        await list.promise.catch(() => undefined);
+      });
+      await waitFor(() =>
+        expect(client.getQueryState(inboxQuery().queryKey)?.status).toBe(
+          outcome === "fails" ? "error" : "success"
+        )
+      );
+      if (outcome === "fails") {
+        expect(
+          head
+            .queryAllByRole("button", { name: /Snooze/u })
+            .map((button) => button.getAttribute("aria-label") ?? button.textContent),
+          "the Snooze controls the head draws"
+        ).toEqual([]);
+      } else {
+        expect(await head.findAllByLabelText(/^Snooze CORE-1: /u)).toHaveLength(1);
+      }
+    } finally {
+      list.reject(new Error("the test ended with the read still out"));
+    }
   });
 }
 
@@ -1458,7 +1519,9 @@ test("a Done card whose later read fails keeps the ask it drew", async () => {
   expect(drawn()).not.toBeNull();
 });
 
-function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"): Ask {
+const SETTLED = ["answered", "declined", "retracted", "withdrawn", "resolved"] as const;
+
+function settledAsk(state: (typeof SETTLED)[number], urgency: "blocking" | "high"): Ask {
   return state === "answered"
     ? answeredAsk({ issue_key: "CORE-1", urgency })
     : answeredAsk({
@@ -1467,7 +1530,7 @@ function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"
         resolution: {
           actor: { id: "session-1", kind: "session" },
           at: "2026-10-08T03:00:00Z",
-          kind: "retracted",
+          kind: state,
           reason: "Settled elsewhere.",
         },
         state: "resolved",
@@ -1475,13 +1538,13 @@ function settledAsk(state: "answered" | "resolved", urgency: "blocking" | "high"
       });
 }
 
-for (const state of ["answered", "resolved"] as const) {
+for (const state of SETTLED) {
   for (const [urgency, word] of [
     ["high", "High"],
     ["blocking", "Blocking"],
   ] as const) {
     for (const surface of ["thread card", "Done card"] as const) {
-      test(`a ${urgency} ${state} ask's ${surface} names its urgency in its one head, as an open card does, and draws no notch`, async () => {
+      test(`a ${urgency} ${state} ask's ${surface} names no urgency in its one head, keeps it in the card's name, and draws no notch`, async () => {
         const ask = settledAsk(state, urgency);
         spy("getAsk", { ...askRead(ask), replies: [] });
         spy("getIssue", { closed_at: null } as unknown as IssueDetails);
@@ -1519,11 +1582,10 @@ for (const state of ["answered", "resolved"] as const) {
         });
         const heads = card.querySelectorAll<HTMLElement>("[data-ask-card-head]");
         expect(heads).toHaveLength(1);
-        const urgencyWord = heads[0]?.querySelector<HTMLElement>("[data-ask-head-urgency]");
-        expect([urgencyWord?.textContent, urgencyWord?.getAttribute("aria-label")]).toEqual([
-          word,
-          `Urgency: ${word}`,
-        ]);
+        expect(heads[0]?.querySelector("[data-ask-head-urgency]")).toBeNull();
+        expect(card.querySelector(`[data-ask-card="${ask.id}"]`)?.getAttribute("aria-label")).toBe(
+          `Urgency: ${word}`
+        );
         expect(card.querySelectorAll("[data-ask-urgency-notch]")).toHaveLength(0);
       });
     }
@@ -1779,7 +1841,8 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(queryClient.getQueryState(inboxQuery().queryKey)?.dataUpdateCount).toBe(1);
+    expect(getInbox).toHaveBeenCalledTimes(inboxThreadReads());
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>
@@ -2078,6 +2141,61 @@ test("ThreadBody keeps its place for an order given after it opened", async () =
     column.remove();
   }
 });
+
+for (const kind of ["comment", "message", "agent"] as const) {
+  test(`a change of order keeps the ${kind} thread's reply box, its words and its undo`, async () => {
+    const user = userEvent.setup();
+    const onIssue = { issue_key: "CORE-1", target: null };
+    const root = message("message-1", "Which checks have you read?", onIssue);
+    const answer = message("message-2", "Both hold.", {
+      ...onIssue,
+      author: { id: "planner", kind: "session" },
+      created_at: "2026-10-12T01:00:00Z",
+      in_reply_to: root.id,
+    });
+    spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+    if (kind === "agent") {
+      listed([session]);
+      spy("listAgentMessages", [{ message: root, replies: [answer] } satisfies MessageRead]);
+    } else if (kind === "message") {
+      spy("getMessage", { message: root, replies: [answer] });
+    } else {
+      serveCommentThread([
+        comment("comment-1", "The retry budget is too small."),
+        comment("comment-2", "Agreed.", {
+          created_at: "2026-10-12T01:00:00Z",
+          reply_to: "comment-1",
+        }),
+      ]);
+    }
+    const row =
+      kind === "agent"
+        ? plannerAgentRow()
+        : kind === "message"
+          ? commentRow({ kind, ref: "/issues/CORE-1?message=message-1", thread_id: root.id })
+          : commentRow();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <OrderPicker />
+          <ThreadRowCard thread={row} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox");
+    await user.click(box);
+    await user.keyboard("Hold the lease");
+    await user.click(screen.getByRole("button", { name: "Newest first" }));
+    const after = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(after).toHaveValue("Hold the lease");
+    expect(after).toBe(box);
+    await user.click(after);
+    await user.keyboard("{Control>}z{/Control}");
+    expect(after).toHaveValue("");
+  });
+}
 
 test("the agent-turn Markdown keeps the ellipsis rule on a retained edit", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { BrowserContext, Cookie } from "@playwright/test";
 
+import { keepTodaysConversation } from "./conversation-option";
 import { harnessPorts } from "./harness-ports";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
 import { oidcSignIn } from "./harness-signin";
@@ -200,6 +201,7 @@ export async function signInVerified(
 ): Promise<Cookie[]> {
   const cookies = await verifiedSignIn(person);
   await context.addCookies(cookies);
+  await keepTodaysConversation(context, person.email);
   if (options.secondOrigin === true) {
     await context.addCookies(cookies.map((cookie) => ({ ...cookie, domain: "localhost" })));
   }

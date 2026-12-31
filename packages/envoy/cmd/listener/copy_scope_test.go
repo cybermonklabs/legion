@@ -8,11 +8,38 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
+
+func copyScopeOf(reader, subject, origin string, data []byte) copyScope {
+	frame, refusal := copyrules.ReadStoredFrame(subject, data)
+	if refusal != "" {
+		return copyScope{reader: reader, subject: subject, origin: origin, refusal: refusal}
+	}
+	return checkedCopyScope(reader, origin, frame)
+}
+
+func messageScope(reader string, msg bus.SessionMessage) copyScope {
+	return copyScopeOf(reader, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data)
+}
+
+func (m *sessionRelays) privateWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.privateCheckedWithholds(sessionID, bus.KeepOf(msg.Subject, msg.Header).Origin, frame)
+}
+
+func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) frameVerdict {
+	frame, refusal := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
+	if refusal != "" {
+		return frameDrops(refusal)
+	}
+	return m.edgeCheckedWithholds(sessionID, msg, frame)
+}
 
 func storedScope(reader, subject string, data []byte) copyScope {
 	return copyScopeOf(reader, subject, subject, data)
@@ -26,7 +53,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 	private.view.Store(&privateProjectsView{projects: []string{"PRIV"}, readAt: private.now(), known: true})
 	rig := newPrivateRig(t)
 	for sessionID, named := range projects {
-		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true}); err != nil {
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: named, BrokerToken: true, ProjectsCheckedAt: private.now().UnixMilli()}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -47,17 +74,8 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 		item.Role = role
 		return marshalListenerEnvelope(t, item)
 	}
-	author := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
-	statusEvent := issueEvent("ALPHA", "comment.created", map[string]any{
-		"id": commentID, "author": author, "body": "Dispatch reopened this issue because PRIV-2 is open.",
-	})
-	statusEvent.Actor = author
-	status, _, err := outbox.Envelope(statusEvent, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	statusSubject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", statusEvent.Type)
-	status.Topic = statusSubject
+	statusSubject := contracts.DispatchIssueSubject("ALPHA", "ALPHA-1", "comment.created")
+	status := withTopic(t, dispatchFrame(t, "the outbox's copy of a status comment on ALPHA-1 naming PRIV-2 in its summary"), statusSubject)
 	origin := func(subject string) natsgo.Header { return natsgo.Header{native.HeaderOriginSubject: {subject}} }
 	for _, row := range []struct {
 		name           string
@@ -67,7 +85,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 		privatePasses  bool
 	}{
 		{"Dispatch's form", func(reader string) (string, natsgo.Header, []byte) {
-			return formSubject(t, "PRIV", reader), nil, routed(t, issueEvent("PRIV", "comment.created", comment("PRIV-1", "private")), contracts.AgentSubject("PRIV", reader), "")
+			return formSubject(t, "PRIV", reader), nil, dispatchComment(t, "PRIV", "private", contracts.AgentSubject("PRIV", reader), "")
 		}, false, false, false},
 		{"the merge-state form", func(reader string) (string, natsgo.Header, []byte) {
 			item := listenerTestEnvelope(contracts.LegacyAgentSubject(reader), "scope-judge-merge-state")
@@ -136,7 +154,7 @@ func TestEveryJudgeReadsTheScopeTheFunctionDerives(t *testing.T) {
 			return stored, origin(native.NoticePrefix + "INFRA." + previous), envelope(stored, "agent")
 		}, false, false, true},
 		{"a Dispatch status comment that names a private project", func(string) (string, natsgo.Header, []byte) {
-			return statusSubject, nil, marshalListenerEnvelope(t, status)
+			return statusSubject, nil, status
 		}, true, true, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {

@@ -15,6 +15,7 @@ import { DOCUMENT_NAME } from "./ApprovalRequestReview";
 export interface DocumentLineFacts {
   readonly createdAt: string | undefined;
   readonly name: string;
+  readonly named: number | undefined;
   readonly onPickVersion: (version: number) => void;
   readonly route: string | undefined;
   readonly version: number;
@@ -24,6 +25,7 @@ export interface DocumentLineFacts {
 export function DocumentLine({
   createdAt,
   name,
+  named,
   onPickVersion,
   route,
   version,
@@ -31,7 +33,7 @@ export function DocumentLine({
 }: DocumentLineFacts): ReactNode {
   const reading = versions.length === 0;
   const picks = reading ? version > 1 : versions.length > 1;
-  const named = (
+  const title = (
     <>
       <DocumentName name={name} />
       {picks ? null : <span className="shrink-0 whitespace-pre">{` v${version}`}</span>}
@@ -43,16 +45,17 @@ export function DocumentLine({
       data-approval-document-line=""
     >
       {route === undefined ? (
-        <span className={`${DOCUMENT_NAME} ${textSecondaryOnSurface}`}>{named}</span>
+        <span className={`${DOCUMENT_NAME} ${textSecondaryOnSurface}`}>{title}</span>
       ) : (
         <Link className={`${DOCUMENT_NAME} underline ${linkText} ${linkHoverText}`} to={route}>
-          {named}
+          {title}
         </Link>
       )}
       {picks ? (
         <VersionControl
           className=""
           held={reading}
+          named={named}
           onPick={onPickVersion}
           shown={version}
           versions={versions}

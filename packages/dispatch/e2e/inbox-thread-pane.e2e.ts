@@ -82,7 +82,7 @@ const documentContent = [
   "",
   ...WINDOW_NOTES,
 ].join("\n");
-const ANCHORED_REPLY = "One hour, then it gives up.";
+const ANCHORED_REPLY = "One hour, then replay gives up.";
 
 async function seedAnchoredThread(content = documentContent) {
   await createProject({ key: "CORE", name: "Core" });
@@ -100,7 +100,10 @@ async function seedAnchoredThread(content = documentContent) {
   expect(blockId).toBeTruthy();
   await createArtifactComment(
     document.artifact.id,
-    { body: ANCHORED_REPLY, reply_to: root.id },
+    {
+      body: "One hour, then `replay` gives up.\n\nIt tries:\n\n- once a minute\n- three times",
+      reply_to: root.id,
+    },
     asSession()
   );
   return { artifactId: document.artifact.id, blockId, markId, root };
@@ -130,6 +133,20 @@ test("the pane opens an anchored thread's document at its section, quote lit, th
         return slot !== null && block !== null && slot.previousElementSibling === block;
       }, blockId)
     ).toBe(true);
+
+    const reply = anchored.locator("[data-inbox-thread-turn]").last();
+    for (const [part, space] of [
+      [reply.locator("p").first(), "12px"],
+      [reply.getByText("It tries:", { exact: true }), "14px"],
+      [reply.getByRole("list"), "14px"],
+      [reply.getByRole("listitem").first(), "3.5px"],
+    ] as const) {
+      await expect(part).toBeVisible();
+      await expect(part).toHaveCSS("margin-bottom", space);
+    }
+    const code = reply.getByText("replay", { exact: true });
+    await expect(code).toHaveCSS("font-size", "12.6px");
+    await expect(code).toHaveCSS("line-height", "20.16px");
 
     const placement = () =>
       pane.evaluate(

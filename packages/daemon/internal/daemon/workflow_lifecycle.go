@@ -64,6 +64,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		},
 	}
 
+	if w.engine != nil {
+		spec.KnowsSession = w.engine.KnowsSession
+	}
 	if w.dispatch != nil {
 		spec.ReadDispatchEvent = w.dispatch.IssueEvent
 		spec.ReadDispatchProjectEvent = w.dispatch.ProjectEvent
@@ -240,19 +243,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	group.Go(func() error {
 		w.releaseReadied(pg.Worker(running, pg.ClassSupervise))
 		return nil
-	})
-	group.Go(func() error {
-
-		sub, err := subscribeNoticeExceptions(w.conn.Load(), func(data []byte) {
-			if err := w.outbox.rehold(pg.Worker(running, pg.ClassSupervise), data); err != nil {
-				w.log.Error("role-lane exception not re-held", "error", err)
-			}
-		})
-		if err != nil {
-			return err
-		}
-		<-running.Done()
-		return sub.Unsubscribe()
 	})
 	group.Go(func() error {
 		select {

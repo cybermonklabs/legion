@@ -19,6 +19,7 @@ import {
   resolveAsk,
 } from "./api";
 import { failTooltip, holdTooltip, holdTooltipRequest, missingDescriptions } from "./cold-tooltip";
+import { designFindings } from "./design-audits";
 import { control, controlRow } from "./filters";
 import { drawer } from "./inbox-drawer";
 import {
@@ -370,7 +371,7 @@ async function expectRecordRead(record: Locator, seeded: SeededRecord): Promise<
   await expect(header).toHaveAttribute("data-ask-urgency", seeded.urgency);
 }
 
-async function expectRecordHeadWord(
+async function expectRecordHeadNamesNoUrgency(
   card: Locator,
   record: Locator,
   seeded: SeededRecord,
@@ -388,13 +389,16 @@ async function expectRecordHeadWord(
     expectedAgeWords(seeded.ask.created_at, clock, "short"),
     true
   );
-  const words = URGENCY_WORDS[seeded.urgency];
-  const word = listForm(card.locator("[data-ask-card-head]"), "urgency", "head");
-  await expect(word).toHaveCount(1);
-  await expect(word).toHaveAttribute("data-ask-urgency", seeded.urgency);
-  await expectExposed(word, [`- 'img "Urgency: ${words}"': ${words}`]);
-  await word.scrollIntoViewIfNeeded();
-  await expect(word, "the urgency word stands wholly in view").toBeInViewport({ ratio: 1 });
+  const head = card.locator("[data-ask-card-head]");
+  await expect(head.locator("[data-ask-state]"), "the head names the ask's state").toBeVisible();
+  await expect(
+    listForm(head, "urgency", "head"),
+    "a completed ask's head names no urgency"
+  ).toHaveCount(0);
+  await expect(
+    card.locator(`xpath=descendant-or-self::*[@data-ask-card="${seeded.ask.id}"]`).first(),
+    "the card keeps the urgency in its name"
+  ).toHaveAttribute("aria-label", `Urgency: ${URGENCY_WORDS[seeded.urgency]}`);
   await expect(listForm(card, "urgency", "notch")).toHaveCount(0);
   if (strip !== undefined) await expect(listForm(strip, "urgency", "notch")).toHaveCount(0);
 }
@@ -522,6 +526,51 @@ test("Board column heads draw each full column's status pill, its rings icon hid
         [`- text: ${words}`]
       );
     }
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): seeds two claimed issues with asks and threads, then reads five pages.
+test("The tables, the board, the Inbox's rows and an issue's status draw the card's corner and their words as typed", async ({
+  browser,
+}) => {
+  const seeded = await seedMatrix();
+  const alice = await asUser(browser, READER);
+  try {
+    const page = await readerPage(alice, seeded.clock);
+    const corners = async (boxes: Locator) => {
+      await expect(boxes.first()).toBeVisible();
+      expect(
+        await boxes.evaluateAll((all) => [
+          ...new Set(all.map((box) => getComputedStyle(box).borderRadius)),
+        ])
+      ).toEqual(["8px"]);
+    };
+    await openIssuesTab(page);
+    await corners(page.getByTestId("issues-table-scroll"));
+
+    const board = await openBoard(page);
+    await corners(board.locator('[data-list-part="issue-card"]'));
+    await corners(board.getByTestId("board-column-header"));
+    await corners(board.getByText("Nothing here"));
+    await page.getByRole("button", { name: "Show lanes" }).click();
+    await expect(page.getByRole("region", { name: "P0 lane" })).toBeVisible();
+    expect(
+      await designFindings(page, 'section[aria-label$=" lane"] > h2', "type"),
+      "the lanes' headings"
+    ).toEqual([]);
+
+    await page.goto(`/issues/${seeded.issues.own.key}`);
+    const status = page.locator('[data-list-part="status"]').filter({ hasText: "In progress" });
+    await expect(status.first()).toBeVisible();
+    expect(
+      await designFindings(page, '[data-list-part="status"]', "type"),
+      "the issue's status"
+    ).toEqual([]);
+
+    await page.goto("/");
+    await corners(page.locator('[data-list-part="inbox-row-frame"]'));
   } finally {
     await alice.close();
   }
@@ -727,7 +776,7 @@ test("Inbox reading pane and phone reading view draw each ask's priority control
 });
 
 // SLOW(>=2s): seeds four completed ask threads, then reads their records in the Inbox drawer.
-test("Inbox drawer completed high and blocking ask cards name their urgency in the head band, with no notch @phone", async ({
+test("Inbox drawer completed high and blocking ask cards name no urgency in the head band, keep it in the card's name, and draw no notch @phone", async ({
   browser,
 }) => {
   const seeded = await seedRecords();
@@ -740,7 +789,7 @@ test("Inbox drawer completed high and blocking ask cards name their urgency in t
       const row = rowFrame(inboxListFrame(inbox), replyRowId(record.ask.id));
       await expect(row).toHaveCount(1);
       const card = row.locator("[data-inbox-thread-card]");
-      await expectRecordHeadWord(
+      await expectRecordHeadNamesNoUrgency(
         card,
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
@@ -753,7 +802,7 @@ test("Inbox drawer completed high and blocking ask cards name their urgency in t
 });
 
 // SLOW(>=2s): seeds four completed ask threads, then opens each in the Inbox pane or phone view, and the answered ones in Done.
-test("Inbox reading pane, phone reading view and Done name a completed high and blocking ask's urgency in the card's head band, with no notch on the card or the strip @phone", async ({
+test("Inbox reading pane, phone reading view and Done name no urgency in a completed high and blocking ask's head band, keep it in the card's name, and draw no notch on the card or the strip @phone", async ({
   browser,
 }) => {
   const seeded = await seedRecords();
@@ -773,7 +822,7 @@ test("Inbox reading pane, phone reading view and Done name a completed high and 
         ? readingViewOf(page, id).locator("[data-inbox-reading-bar]")
         : undefined;
       if (strip !== undefined) await expect(strip).toBeVisible();
-      await expectRecordHeadWord(
+      await expectRecordHeadNamesNoUrgency(
         card,
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,
@@ -784,7 +833,7 @@ test("Inbox reading pane, phone reading view and Done name a completed high and 
     for (const record of seeded.records.filter(({ state }) => state === "answered")) {
       await openAnswered(page, record.ask.id);
       const card = inboxPane(page).locator(`[data-ask-card="${record.ask.id}"]`);
-      await expectRecordHeadWord(
+      await expectRecordHeadNamesNoUrgency(
         card,
         card.locator(`[data-ask-record="${record.ask.id}"]`),
         record,

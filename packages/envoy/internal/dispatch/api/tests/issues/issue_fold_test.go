@@ -476,9 +476,12 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 		if early, answered := storetest.WaitForQueuedBehind(t, gate, pid, fold); answered {
 			t.Fatalf("the fold answered %d %s before it waited for the owner lock of %s", early.Code, early.Body, child)
 		}
+		if created := rig.Issue(t, nil, "", ""); created != unborn {
+			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
+		}
 		locked := make(chan error, 1)
 		go func() {
-			locked <- core.LockProjectIssueDependenciesForTest(ctx, gate, apitest.BrokerTestProject)
+			locked <- core.LockDeploymentIssueDependenciesForTest(ctx, gate)
 		}()
 		if err := testwait.Receive(t, "the test's transaction to take the dependency lock", locked); err != nil {
 			if !store.ReadSQLState(err).Is(pgerrcode.DeadlockDetected) {
@@ -489,9 +492,6 @@ func TestAFoldRunAgainAfterADeadlockRefusesATargetCreatedSinceItsFirstRead(t *te
 				testwait.Receive(t, "the fold's answer", fold), http.StatusBadRequest, "INVALID_ISSUE", unborn)
 			t.Logf("round %d: Postgres broke the cycle in the test's transaction; running again", round)
 			continue
-		}
-		if created := rig.Issue(t, nil, "", ""); created != unborn {
-			t.Fatalf("the project's next issue is %s, want %s", created, unborn)
 		}
 		if err := gate.Commit(ctx); err != nil {
 			t.Fatal(err)

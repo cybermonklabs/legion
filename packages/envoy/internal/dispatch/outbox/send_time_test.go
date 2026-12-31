@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -385,6 +386,15 @@ func walkedPayloads() []walkedPayload {
 	}
 }
 
+func walkedPayloadOf(t *testing.T, eventType string, members map[string]any) any {
+	t.Helper()
+	raw, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return storedPayload(Deps{}, model.Event{ID: 1, Type: eventType}, raw)
+}
+
 var walkedActors = []struct {
 	name  string
 	actor model.Actor
@@ -452,7 +462,8 @@ func walkEveryTypeOnEveryOwner(t *testing.T) {
 			for _, actor := range walkedActors {
 				for _, variant := range walkedPayloads() {
 					event := owner.event
-					event.ID, event.Type, event.Actor, event.Payload = 1, eventType, actor.actor, variant.payload
+					event.ID, event.Type, event.Actor = 1, eventType, actor.actor
+					event.Payload = walkedPayloadOf(t, eventType, variant.payload)
 					event.Notify = broker.Notify(event)
 					walked := fmt.Sprintf("%s %s with %s on %s", actor.name, eventType, variant.name, owner.name)
 					published, asksUnfollow := asPublished(event)
@@ -508,21 +519,21 @@ func timeAPassOverStoredEvents(t *testing.T) {
 	alice, daemon := model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "legion-daemon:TT"}
 	guide := seedDocument(t, database, nil, "guide", alice)
 	message := func() model.Event {
-		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: map[string]any{"id": uuid.NewString()}}
+		return model.Event{IssueKey: new("T-1"), Type: "message.created", Actor: alice, Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString()}}}
 	}
 	written := appendEvents(t, database, rig.broker,
 		message(),
-		model.Event{ArtifactID: &guide, Type: "artifact.version", Actor: alice, Payload: map[string]any{"artifact_id": guide}},
-		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: map[string]any{}},
+		model.Event{ArtifactID: &guide, Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{ArtifactID: guide}},
+		model.Event{ProjectKey: new("TT"), Type: "project.updated", Actor: alice, Payload: model.ProjectUpdatedEventPayload{}},
 		model.Event{Type: model.PlanRecordedEventType, Actor: daemon, Payload: model.PlanRecordedEventPayload{
 			PlanRecord: model.PlanRecord{ID: recordPlanID, Issue: "T-1", Generation: 1, Source: "default",
 				Tasks: []model.PlanTask{{ID: "default", Steps: []string{"implement"}}}},
 			Changed: []string{"issue", "generation", "source", "tasks"},
 		}},
 		model.Event{IssueKey: new("T-1"), Type: report.TaskChangedEvent, Actor: daemon, Payload: report.TaskChanged{Task: "work"}},
-		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: map[string]any{
-			"repository": "acme/widgets", "number": 2, "state": "merged", "base": "main",
-			"head": strings.Repeat("b", 40), "merge": strings.Repeat("c", 40),
+		model.Event{IssueKey: new("T-1"), Type: "pull_request.finalized", Actor: daemon, Payload: model.PullRequestFinalizedEventPayload{
+			Repository: "acme/widgets", Number: 2, State: "merged", Base: "main",
+			Head: strings.Repeat("b", 40), Merge: strings.Repeat("c", 40),
 		}},
 	)
 
@@ -715,7 +726,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				releaseSend := sync.OnceFunc(func() { close(release) })
 				t.Cleanup(releaseSend)
 				var answered atomic.Int32
-				rig.deps.afterIntentSend = func(model.DeliveryIntent) { answered.Add(1) }
+				setAfterIntentSend(t, &rig.deps, func(model.DeliveryIntent) { answered.Add(1) })
 				rig.deps.Intents = func(
 					ctx context.Context, _ model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 				) (model.IntentOutcome, error) {
@@ -831,7 +842,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "left by an older build"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "left by an older build"}},
 	})
 	var created time.Time
 	if err := database.Pool.QueryRow(ctx, `
@@ -917,7 +928,7 @@ func TestTheOutboxCountsEachEventItPublishes(t *testing.T) {
 	message := func(body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	first, second := message("first"), message("second")
@@ -954,7 +965,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 	message := func(body string) model.Event {
 		return appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: body}},
 		})
 	}
 	record := func(event model.Event, counter *metrics.Counter) error {
@@ -1020,7 +1031,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	event := appendEvent(t, database, events.NewBroker(), model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "batched"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "batched"}},
 	})
 	registry, counter := publishedCounter()
 	deps := Deps{Store: database, EventsPublished: counter}
@@ -1074,7 +1085,7 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"}},
 	})
 	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })

@@ -11,7 +11,7 @@ import {
 import { Link } from "react-router-dom";
 
 import type { Ask, AskUrgency, InboxThreadType, MyReplyRow } from "../../api/types";
-import { ClockIcon, dsGhostControl, dsHeight } from "../../components/design-controls";
+import { dsHeight } from "../../components/design-controls";
 import { Timestamp } from "../../components/list/age";
 import { PriorityControl } from "../../components/list/priority";
 import { StatusGlyph } from "../../components/list/status";
@@ -32,7 +32,6 @@ import { AskMoreMenu } from "./head-more";
 import { HeadStepControls } from "./head-steps";
 import type { InboxListRow } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
-import { PANE_TIGHT_ICON } from "./pane-head-tight";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { SnoozeControl } from "./SnoozeControl";
 import { isIndefinite } from "./snooze";
@@ -115,14 +114,11 @@ export interface HeadActions {
   readonly assign?: AssignFacts;
   readonly dismiss?: MyReplyRow;
   readonly more: HeadMore;
-  readonly snooze?:
-    | { readonly kind: "held" }
-    | {
-        readonly askId: string;
-        readonly kind: "ready";
-        readonly label: string;
-        readonly until: string | null;
-      };
+  readonly snooze?: {
+    readonly askId: string;
+    readonly label: string;
+    readonly until: string | null;
+  };
 }
 
 export interface HeadSteps {
@@ -135,6 +131,7 @@ export interface HeadPlaces {
   readonly actions: HeadActions;
   readonly flow: "line" | "wrap";
   readonly issue?: HeadIssue;
+  readonly issueHeld?: boolean;
   readonly kind?: {
     readonly compactInTightHead: keyof typeof TIGHT_KIND | undefined;
     readonly kind: InboxThreadType;
@@ -181,7 +178,11 @@ function useFocusThatMoves(
     return () => {
       const focused = document.activeElement;
       if (own == null || focused === null || !own.contains(focused)) return;
-      moved.current = focused.closest("[data-inbox-mark]") === null ? "issue" : "mark";
+      const left: MovedPart = focused.closest("[data-inbox-mark]") === null ? "issue" : "mark";
+      moved.current = left;
+      queueMicrotask(() => {
+        if (moved.current === left) moved.current = null;
+      });
     };
   }, [box, moved]);
 }
@@ -200,7 +201,7 @@ const TIGHT_KIND = {
   thread: "@max-[30rem]/askhead:sr-only",
 } as const;
 
-const KIND_WORD_ROOM = "@max-[51rem]/askhead:sr-only";
+const KIND_WORD_ROOM = "@max-card-head-kind-word/askhead:sr-only";
 
 function KindLabel({
   compact,
@@ -212,7 +213,7 @@ function KindLabel({
   const tooltips = useTooltips();
   return (
     <span
-      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap @max-[26rem]/askhead:gap-1 text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
+      className={`inline-flex h-7 shrink-0 items-center gap-2 whitespace-nowrap ask-tight:gap-1 text-xs font-normal pointer-coarse:h-9 ${pageMutedText}`}
       data-ask-kind={kind}
       title={tooltips && (compact || !phone) ? KIND_WORDS[kind] : undefined}
       {...page?.pageChrome}
@@ -331,12 +332,12 @@ function Mark({ mark, moved }: { mark: HeadMark; moved: RefObject<MovedPart | nu
 
 const GIVES_WAY = {
   assign: {
-    inHead: "md:not-empty:@min-[64rem]/askhead:flex",
-    inMenu: "md:@min-[64rem]/askhead:hidden",
+    inHead: "md:not-empty:@min-card-head-assign/askhead:flex",
+    inMenu: "md:@min-card-head-assign/askhead:hidden",
   },
   pin: {
-    inHead: "md:not-empty:@min-[28rem]/askhead:flex",
-    inMenu: "md:@min-[28rem]/askhead:hidden",
+    inHead: "md:not-empty:not-ask-tight:flex",
+    inMenu: "md:not-ask-tight:hidden",
   },
 } as const;
 
@@ -412,29 +413,15 @@ function Snooze({
 }): ReactNode {
   return (
     <span className="relative inline-flex shrink-0 items-center">
-      <SnoozeRoom until={snooze.kind === "ready" ? snooze.until : null} />
-      {snooze.kind === "ready" ? (
-        <RefusalHost.Provider value={refusalHost}>
-          <SnoozeControl
-            askId={snooze.askId}
-            label={snooze.label}
-            look="design"
-            snoozedUntil={snooze.until}
-          />
-        </RefusalHost.Provider>
-      ) : (
-        // biome-ignore lint/plugin/native-control: the held stand-in for SnoozeControl's own ghost control until the snooze state reads, icon below 768 px and word above it; the design Button takes only a string child and no className
-        <button
-          aria-disabled="true"
-          className={`${dsGhostControl} ${PANE_TIGHT_ICON}`}
-          type="button"
-        >
-          <ClockIcon className="hidden max-md:block @max-[40rem]/askhead:block @max-[51rem]/panehead:block" />
-          <span className="max-md:sr-only @max-[40rem]/askhead:sr-only @max-[51rem]/panehead:sr-only">
-            Snooze
-          </span>
-        </button>
-      )}
+      <SnoozeRoom until={snooze.until} />
+      <RefusalHost.Provider value={refusalHost}>
+        <SnoozeControl
+          askId={snooze.askId}
+          label={snooze.label}
+          look="design"
+          snoozedUntil={snooze.until}
+        />
+      </RefusalHost.Provider>
     </span>
   );
 }
@@ -452,7 +439,7 @@ export function HeadIssuePlace({
   if (issue === undefined) return null;
   return (
     <span
-      className={`flex min-w-0 items-center gap-2 ${inLine ? "flex-1" : ""}`}
+      className={`flex min-w-0 items-center gap-2 ${inLine ? "flex-1 md:@max-[24rem]/askhead:basis-full" : ""}`}
       data-ask-head-issue=""
       ref={box}
     >
@@ -473,13 +460,7 @@ export function HeadIssuePlace({
   );
 }
 
-export function HeadControlsPlace({
-  below = false,
-  drawn,
-}: {
-  below?: boolean;
-  drawn: DrawnHead;
-}): ReactNode {
+export function HeadControlsPlace({ drawn }: { drawn: DrawnHead }): ReactNode {
   const tooltips = useTooltips();
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   const { controlsRef, head, refusalHost, stacked } = drawn;
@@ -490,19 +471,19 @@ export function HeadControlsPlace({
   const phone = drawn.phone;
   const actsOf = actions.dismiss?.thread_id;
   const pin = actsOf === undefined || phone ? null : headActs(actsOf);
-  const inLine = head.issue !== undefined && !stacked;
+  const inLine = head.issue !== undefined && !stacked && head.issueHeld !== true;
   const wrap = head.flow === "wrap";
   const ofThread =
     wrap && dismiss !== undefined
       ? "@max-[24rem]/askhead:basis-full @max-[30rem]/askhead:pointer-coarse:-mr-2"
       : "";
-  const place = below ? "ds-press-below col-span-2 row-start-2" : "";
+  const place = `${drawn.phone ? "ds-press-below" : ""} ${stacked ? "col-span-2 row-start-2" : ""}`;
   return (
     <span
       className={
         wrap
-          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1 pointer-coarse:gap-y-2 md:flex-nowrap ${place}`
-          : `flex min-w-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1 ${place}`
+          ? `flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 ask-tight:gap-x-1 pointer-coarse:gap-y-2 md:@min-[24rem]/askhead:flex-nowrap ${place}`
+          : `flex min-w-0 items-center gap-2 ask-tight:gap-x-1 md:@max-[24rem]/askhead:flex-wrap md:@max-[24rem]/askhead:gap-y-1 ${place}`
       }
       data-ask-head-controls=""
       ref={controlsRef}
@@ -510,7 +491,7 @@ export function HeadControlsPlace({
       {stacked || mark === undefined ? null : <Mark mark={mark} moved={drawn.moved} />}
       {urgency.priority === undefined ? null : (
         <span
-          className="inline-flex shrink-0 md:-mx-2 md:@max-[26rem]/askhead:-mr-1 md:@max-[37rem]/panehead:-mr-1"
+          className="inline-flex shrink-0 md:-mx-2 md:ask-tight:-mr-1 md:not-first:ask-tight:-ml-1"
           data-ask-head-priority=""
           data-ask-priority=""
         >
@@ -529,7 +510,7 @@ export function HeadControlsPlace({
       {urgency.word === undefined ? null : <UrgencyHeadWord urgency={urgency.word} />}
       {status === undefined ? null : (
         <span
-          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold @max-[26rem]/askhead:gap-1 @max-[37rem]/panehead:gap-1"
+          className="inline-flex shrink-0 items-center gap-2 text-xs font-semibold ask-tight:gap-1"
           data-ask-head-status=""
         >
           {status.issue === undefined ? null : <StatusGlyph status={status.issue} />}
@@ -547,10 +528,10 @@ export function HeadControlsPlace({
           data-inbox-reply-chip=""
           title={`${replied} replied`}
         >
-          <span className="md:@max-[72rem]/askhead:sr-only">{replied} replied</span>
+          <span className="md:@max-card-head-replied-word/askhead:sr-only">{replied} replied</span>
           <span
             aria-hidden="true"
-            className="hidden size-5 items-center justify-center md:@max-[72rem]/askhead:inline-flex"
+            className="hidden size-5 items-center justify-center md:@max-card-head-replied-word/askhead:inline-flex"
           >
             <KindGlyph kind="agent" />
           </span>
@@ -560,8 +541,8 @@ export function HeadControlsPlace({
       <span
         className={
           wrap
-            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
-            : "ml-auto flex shrink-0 items-center gap-2 @max-[26rem]/askhead:gap-x-1 @max-[37rem]/panehead:pointer-fine:gap-x-1"
+            ? `ml-auto flex max-w-full ${tooltips ? "shrink-0" : "min-w-0"} flex-wrap items-center justify-end gap-2 ask-tight:not-any-pointer-coarse:gap-x-1 md:shrink-0 md:flex-nowrap ${inReadingView ? "min-h-9" : dismiss === undefined ? "" : "max-md:min-h-8"} ${ofThread}`
+            : "ml-auto flex shrink-0 items-center gap-2 ask-tight:not-any-pointer-coarse:gap-x-1"
         }
       >
         {assign === undefined ? null : (

@@ -1,5 +1,5 @@
-import { ToolbarGlyph } from "@legion/design/ui";
-import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { Icon, ToolbarGlyph } from "@legion/design/ui";
+import { type KeyboardEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 
 import { roveFocus } from "../features/shell/roving";
 import { surfaceMutedHoverBg } from "../theme/classes";
@@ -70,8 +70,8 @@ function Item({ action, close }: { action: BarActionProps; close: () => void }):
         {...described}
         {...heldPress(refusal !== undefined, onPress)}
       >
-        <span aria-hidden="true" className={checked ? undefined : "invisible"}>
-          ✓
+        <span className={checked ? undefined : "invisible"}>
+          <Icon name="check" />
         </span>
         <ToolbarGlyph glyph={icon} />
         {words(action)}
@@ -105,6 +105,11 @@ export interface MoreMenuProps {
 
 export function MoreMenu({ actions, display, size = "comfortable" }: MoreMenuProps): ReactNode {
   const [open, setOpen] = useState(false);
+  const displayOpen = useRef(false);
+  useLayoutEffect(() => {
+    if (display === undefined && displayOpen.current) setOpen(false);
+    displayOpen.current = display?.open === true;
+  });
   return (
     <PanelTrigger
       align="right"

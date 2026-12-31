@@ -24,9 +24,10 @@ import {
   TESTER,
 } from "./ask-card";
 import { setModelRules } from "./fake-model-helpers";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { handOnPerson } from "./hand-on";
 import { drawer, peekTrigger } from "./inbox-drawer";
-import { inboxRow } from "./inbox-pane";
+import { inboxPane, inboxRow, paneScroller, readingViewOf } from "./inbox-pane";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -96,7 +97,9 @@ async function expectMenu(
   for (const [id, label, key] of groups.flat()) {
     const item = menu(page).locator(`[data-ask-menu-item="${id}"]`);
     await expect(item).toContainText(label);
-    await expect(item.locator("kbd")).toHaveText(key);
+    const shifted = key.startsWith("⇧");
+    await expect(item.locator("kbd")).toHaveText(shifted ? key.slice(1) : key);
+    await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(shifted ? 1 : 0);
   }
   await expect(menu(page).locator('[data-ask-menu-item="define"]')).toHaveAttribute(
     "aria-disabled",
@@ -618,4 +621,123 @@ test("the held foot's Reaches opens the Reaches list, whose Unfollow takes a ses
   } finally {
     await alice.close();
   }
+});
+
+const REACHES_ESCAPE_PLACES = [
+  ["in the reading pane at 1440 px", "reading pane", "desktop"],
+  ["in the Inbox drawer", "inbox row", "desktop"],
+  ["on a phone", "reading pane", "phone"],
+] as const;
+
+for (const [place, surface, screen] of REACHES_ESCAPE_PLACES) {
+  // SLOW(>=2s): one question and a session's reply seeded through the server, then the card's Reaches list opened and shut from the keyboard.
+  test(`${place} Escape closes the card's open Reaches list first and puts the focus on Reaches, and the next Escape is the page's${screen === "phone" ? " @phone-only" : ""}`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const seeded = await seedSurface(surface);
+    const replier = { id: "legion-demo-demo-1-reviewer", kind: "session" as const };
+    await createComment(
+      seeded.issueKey,
+      { ask_id: seeded.askId, body: "The mirror run is green on my side." },
+      { actor: replier, as: "agent" }
+    );
+    await setLiveSessions([TESTER, { session_id: replier.id, title: "DEMO-1 reviewer" }]);
+    const { card } = await openSurface(page, surface, seeded, screen);
+    const reaches = card.locator("[data-ask-reaches]");
+    const recipients = card.getByRole("region", { name: "Recipients" });
+    const stays = async (after: string) => {
+      if (surface === "inbox row") {
+        await expect(drawer(page), `${after}, the drawer stays open`).toBeVisible();
+      } else if (screen === "phone") {
+        await expect(
+          readingViewOf(page, seeded.askId),
+          `${after}, the reading view stays open`
+        ).toBeVisible();
+      } else {
+        await expect(inboxRow(page, seeded.askId), `${after}, the item stays open`).toHaveAttribute(
+          "data-inbox-selected",
+          "true"
+        );
+        await expect(inboxPane(page).locator(`[data-ask-card="${seeded.askId}"]`)).toBeVisible();
+      }
+    };
+
+    await expect(reaches, "the card's Reaches").toHaveText(/^Reaches \d/);
+    await reaches.focus();
+    await page.keyboard.press("Enter");
+    await expect(reaches, "Enter opens the list").toHaveAttribute("aria-expanded", "true");
+    const unfollow = recipients
+      .getByRole("list", { name: "Followers" })
+      .getByRole("button", { name: "Unfollow" })
+      .first();
+    await unfollow.focus();
+    await expect(unfollow, "the focus inside the open list").toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(reaches, "Escape inside the list closes it").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(recipients.getByRole("list", { name: "Followers" })).toHaveCount(0);
+    await expect(reaches, "Escape inside the list puts the focus on Reaches").toBeFocused();
+    await stays("Escape inside the list");
+
+    await page.keyboard.press("Enter");
+    await expect(reaches, "Enter opens the list again").toHaveAttribute("aria-expanded", "true");
+    await page.keyboard.press("Escape");
+    await expect(reaches, "Escape on Reaches closes the list").toHaveAttribute(
+      "aria-expanded",
+      "false"
+    );
+    await expect(reaches, "Escape on Reaches keeps the focus there").toBeFocused();
+    await stays("Escape on Reaches");
+
+    await page.keyboard.press("Escape");
+    if (surface === "inbox row") {
+      await expect(
+        drawer(page).locator(`[data-inbox-row="${seeded.askId}"]`),
+        "the next Escape puts the focus on the card's row"
+      ).toBeFocused();
+    } else if (screen === "phone") {
+      await expect(
+        paneScroller(page),
+        "the next Escape puts the focus on the reading view's body"
+      ).toBeFocused();
+    } else {
+      await expect(
+        inboxRow(page, seeded.askId),
+        "the next Escape puts the focus back on the item's row"
+      ).toBeFocused();
+    }
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await stays("the next Escape");
+  });
+}
+
+// SLOW(>=2s): one question seeded through the server, in a second Chromium launched with no font.
+test("the Shift key hint in a card's menu draws in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    const { card } = await openSurface(page, "reading pane", seeded);
+    await card.locator("[data-ask-menu-button]").click();
+    await expect(menu(page)).toBeVisible();
+    expect(
+      await blankPlaces([
+        [
+          "the Shift hint of Rewrite with instructions",
+          menu(page).locator('[data-ask-menu-item="rewrite-with-instructions"] kbd'),
+        ],
+      ]),
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

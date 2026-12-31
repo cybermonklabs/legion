@@ -51,6 +51,20 @@ These work on every page.
 | `Shift+S` | Toggle the sidebar (wide screens) |
 | `Shift+M` | Toggle the margin (wide screens, on a page with a document) |
 
+## Panels
+
+On the Inbox page, in the Inbox drawer and on the Agents page, `Shift+F` opens the **Filter**
+panel. On the Inbox page and in the drawer, `Shift+V` opens the **View** menu. The focus goes to
+the first control inside. If the panel is already open, the key moves the focus into it. In the
+panel, `Tab` moves between the controls. `Enter` on a field opens its list: typing narrows the
+list, the arrow keys move in it, and `Enter` turns a value on or off. The arrow keys move between
+the choices of a group and select one. The first `Escape` closes the open list, and the next one
+closes the panel. The focus then goes back to where it was before you pressed the key.
+
+Each key works only while the page shows its control, in the bar or in **More**, and not from
+inside an open panel. In the Inbox's single-item layout, both controls are in **Inbox options**,
+so neither key works there.
+
 ## Inbox
 
 From 1024 px the Inbox page is two columns, and these keys act on the **selected** row: the one
@@ -76,6 +90,8 @@ opened while it stands in place of the list. In the Inbox drawer they act on the
 | `a` | In **Done**, press **Agree** on the selected answered ask, or take the mark off |
 | `r` | Move the caret into the current thread's reply box. In **Done**, press **Change answer** on the selected answered ask |
 | `f` | Move the focus to the **Search asks** box above the list |
+| `Shift+F` | Open the filter panel |
+| `Shift+V` | Open the display menu |
 | `n` | Write a message to one or more agents (the **New message** dialog); in a text field it types the letter |
 | `Escape` | Leave the search box for the selected row or the first row. Leave the reading pane for the row `l` was pressed on or the row it shows. In the single-item layout, return to the list after leaving the question or closing its menu. An active text field handles Escape first. Escape leaves the bulk snooze menu for the list. When no row is focused, it clears the selection |
 
@@ -91,6 +107,7 @@ does nothing on it.
 These act on the ask card in hand: the card that holds the focus, or the card of the row the Inbox has selected.
 `?` lists them first, under **Ask card**.
 Inside the card's answer box only `Ctrl+Enter` and `Escape` work, so the other letters type text.
+`Ctrl+Enter` sends from the answer box, an option or another control of the question, and not from the reading column itself, the card's head or a document the card shows.
 
 | Keys | Action |
 | --- | --- |
@@ -177,6 +194,29 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Conversation tree
+
+These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.
+`Enter`, the digits, `a`, `e` and `r` act on the selected row.
+
+| Keys | Action |
+| --- | --- |
+| `j` or `↓` | Next row |
+| `k` or `↑` | Row above |
+| `Home` / `End` | First row / last row |
+| `←` | Fold the row, or go to the row above it |
+| `→` | Unfold the row, or go to the first row under it |
+| `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
+| `Tab` / `Shift+Tab` | Put the row, or the row being written, one level in / one level out |
+| `.` / `,` | Zoom into the row / zoom back out one level |
+| `n` / `q` | Next proposal that waits for you / next open question |
+| `1` – `9`, `0` | Pick a numbered option of the question |
+| `a` | Accept the proposal |
+| `e` | Edit the proposal's words in place |
+| `r` | Reject the proposal; a requirement's own checks go with it |
+| `Ctrl+Z` or `u` | Undo your last accept, reject, edit or new row |
+| `Enter`, `Ctrl+Enter` or `Escape` | Save the proposal's words and stop editing |
+
 ## Document
 
 These work in an issue's documents and in a project's documents.
@@ -207,6 +247,7 @@ document you cannot edit, it does nothing.
 | `i` | Pick an issue for the message |
 | `Shift+P` | Pin or unpin the focused agent |
 | `x` | Select or deselect the focused agent |
+| `Shift+F` | Open the filter panel |
 | `Escape` | Close the issue picker, or go back to the agent row |
 
 ## Dialogs

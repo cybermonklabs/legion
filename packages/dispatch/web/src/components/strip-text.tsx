@@ -2,19 +2,10 @@ import { firstGrapheme, stepCharacters } from "@legion/contracts/text-cut";
 import { CardHeaderIssueTitle } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 
+import { StripMeasure } from "./strip-measure";
 import { TruncatedText } from "./TruncatedText";
 
 export const stripTextLine = "flex h-[1lh] flex-wrap-reverse content-start overflow-hidden";
-
-export function StripMeasure({ className, text }: { className: string; text: string }): ReactNode {
-  return (
-    <span
-      aria-hidden="true"
-      className={`invisible h-0 before:content-[attr(data-strip-size)] ${className}`}
-      data-strip-size={text}
-    />
-  );
-}
 
 export function StripText({
   children,

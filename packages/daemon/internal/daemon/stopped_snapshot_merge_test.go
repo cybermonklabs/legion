@@ -43,9 +43,6 @@ func readStoppedMergeRows(t *testing.T, pool *store.Pool, key string) stoppedMer
 	return rows
 }
 
-// serveQuietHistory answers Dispatch's page of key's events after a cursor with one comment at each
-// later revision through revision, a history that holds no stop. The issue worker reads it before it
-// applies a snapshot past the revision it records (recoverMissedTaskStop).
 func serveQuietHistory(w http.ResponseWriter, r *http.Request, key string, revision int64) bool {
 	if r.Method != http.MethodGet || r.URL.Path != "/api/v1/issues/"+key+"/events" {
 		return false
@@ -126,8 +123,6 @@ func seedStoppedMergeIssue(t *testing.T, pool *store.Pool, records *record.Postg
 	if !stopped {
 		return "in_progress"
 	}
-	// The issue worker attaches the history read it made of the root's events, which holds no verified
-	// close, to a stop of a root that began work (recoverVerifiedCloseBeforeTaskStop).
 	applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: key, Seq: 2, Type: "issue.updated", Status: "backlog", Title: key,
 		Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true, PersonActor: "smoke", StatusChanged: true, StatusMoveSeq: 2,
 		TaskRootHistory: &intake.TaskRootHistoryRead{After: 1, Through: 2}}, engine)

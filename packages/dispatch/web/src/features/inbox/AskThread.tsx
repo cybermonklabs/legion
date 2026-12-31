@@ -444,7 +444,6 @@ export function AskReplyComposer({
             {...props}
             held={held}
             fieldRef={fieldHandle}
-            inline={inFoot}
             issueKey={ask.issue_key ?? undefined}
             label="Reply"
             labelClassName={
@@ -459,7 +458,7 @@ export function AskReplyComposer({
               else props.onPaste?.(event);
             }}
             placeholder={inFoot ? "Reply" : undefined}
-            rows={inFoot ? 1 : props.rows}
+            start={inFoot ? "line" : props.start}
             sharedDraft={{ askId: ask.id, store: "reply" }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />

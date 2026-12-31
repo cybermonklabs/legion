@@ -1,4 +1,5 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from "react";
 
@@ -21,6 +22,7 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { ThreadHead, type ThreadHeadProps } from "../threads/ThreadHead";
 import { AskCard, type AskCardHead } from "./AskCard";
+import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import {
   DoneActLine,
   type DoneView,
@@ -145,6 +147,7 @@ function PressedCard({
   return (
     <AskCard
       ask={{ ...ask.ask, document: owner }}
+      headFrame={AskCardHeadFrame}
       head={head}
       initialThread={ask}
       mode={opens ? "change" : "answer"}
@@ -269,10 +272,10 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
           <LabelPill>{state}</LabelPill>
         )}
         {agreed ? (
-          <span data-done-entry-agreed="">
-            <span aria-hidden="true" className={linkText}>
-              ✓
-            </span>{" "}
+          <span className="flex items-center gap-1" data-done-entry-agreed="">
+            <span className={linkText}>
+              <Icon name="check" />
+            </span>
             {WORDS.agreed}
           </span>
         ) : null}
@@ -353,16 +356,23 @@ export function AnsweredPane({ answered }: { answered: AnsweredAsk }): ReactNode
 
 export function AnsweredCard({
   answered,
+  children,
   mark,
 }: {
   answered: AnsweredAsk;
+  children?: ReactNode;
   mark?: DoneMark;
 }): ReactNode {
   const view = useContext(DoneViewContext);
   const keepPlace = useKeepPlaceOnChange(answered);
   const thread = answered.thread;
   const changeOn = view?.changing?.askId === answered.id && view.changing.open;
-  const record = <DoneTail answered={answered} />;
+  const record = (
+    <>
+      <DoneTail answered={answered} />
+      {children}
+    </>
+  );
   return (
     <div data-done-card="" data-inbox-pane-body="answered" onClickCapture={keepPlace}>
       {thread === undefined || changeOn ? (

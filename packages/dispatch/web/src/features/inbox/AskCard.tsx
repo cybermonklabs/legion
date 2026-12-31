@@ -33,30 +33,29 @@ import { composerFirst } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { useUnreadReplies } from "../threads/useUnreadReplies";
-import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
+import type { AskCardHeadFrameComponent } from "./AskCardHeadFrame";
+import type { AskCardHead } from "./AskFrameHead";
 import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
-import { PANE_FILL, PaneCardColumn, usePaneScroll } from "./pane-scroll";
+import { PANE_FILL, usePaneScroll } from "./pane-scroll";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
-import { useAskSnoozeState } from "./useAskSnooze";
 
 export type { AskCardHead } from "./AskFrameHead";
 
 export const ASK_CARD_FRAME = `relative w-full rounded-lg border ${dsCardFrame}`;
 
-export interface AskCardProps {
+interface AskCardParts {
   artifactSlug?: string;
   ask: OwnedAsk & Partial<Pick<InboxRow, "snoozed_until">>;
   owner?: DocumentOwner;
   thread?: "inline" | "collapsed";
   variant?: "compact" | "full";
   frame?: AskFrame;
-  head?: AskCardHead;
   // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
   approvalState?: ReactNode;
   approvalAwaits?: boolean;
@@ -67,7 +66,7 @@ export interface AskCardProps {
   documents?: ReactNode;
   // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
   approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
-  approvalNamesVersion?: boolean;
+  approvalHold?: string | null;
   getAskThread?: (id: string) => Promise<AskRead>;
   initialThread?: AskRead;
   initialThreadUpdatedAt?: number;
@@ -85,6 +84,12 @@ export interface AskCardProps {
   children?: ReactNode;
 }
 
+export type AskCardProps = AskCardParts &
+  (
+    | { head?: undefined; headFrame?: undefined }
+    | { head: AskCardHead | undefined; headFrame: AskCardHeadFrameComponent }
+  );
+
 export const AskCard = memo(function AskCard({
   artifactSlug,
   ask,
@@ -93,13 +98,14 @@ export const AskCard = memo(function AskCard({
   variant = "full",
   frame = "card",
   head,
+  headFrame: HeadFrame,
   approvalState,
   approvalAwaits,
   documentPanel,
   documentLoading = false,
   documents,
   approvalFoot,
-  approvalNamesVersion = false,
+  approvalHold = null,
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -138,11 +144,6 @@ export const AskCard = memo(function AskCard({
   const askOwner = ask.document ?? owner;
   const reference = itemRoute("ask", displayedAsk, askOwner);
   const uploadOwner = askUploadOwner(displayedAsk, askOwner);
-  const snoozeState = useAskSnoozeState(
-    ask.id,
-    head?.actions?.snoozes === true && completed === null && displayedAsk.state === "open",
-    ask.snoozed_until
-  );
   const tooltips = useTooltips();
   const urgency = askUrgency(displayedAsk.urgency);
   const dense = useContext(ReadingViewSlotsContext) !== null;
@@ -277,7 +278,7 @@ export const AskCard = memo(function AskCard({
       documentPanel={documentPanel}
       documents={documents}
       approvalFoot={approvalFoot}
-      approvalNamesVersion={approvalNamesVersion}
+      approvalHold={approvalHold}
       holdsFoot={paneHoldsFoot && head !== undefined && completed === null}
       documentLink={documentLink}
       form={form}
@@ -291,8 +292,6 @@ export const AskCard = memo(function AskCard({
       renderText={markdownText}
       rewrite={rewriteAsk}
       showHighUrgency={showHighUrgency}
-      /** In the outline the rows under the question are the thread, so the card draws none of it:
-          open or answered, the words of a reply stand once, in their own row. */
       thread={threadInBody && !outline ? threadNode : undefined}
     />
   );
@@ -301,7 +300,7 @@ export const AskCard = memo(function AskCard({
       <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
     );
 
-  if (head === undefined) {
+  if (head === undefined || HeadFrame === undefined) {
     if (completed !== null) {
       return outline ? (
         <>
@@ -371,29 +370,6 @@ export const AskCard = memo(function AskCard({
     </>
   );
 
-  const framedContent = (
-    <>
-      <AskFrameHead
-        ask={{ ...ask, ...currentAsk }}
-        key={displayedAsk.id}
-        head={head}
-        owner={askOwner}
-        reference={reference}
-        snoozeState={snoozeState}
-      />
-      <div
-        className={`px-4 max-md:px-3 ${
-          dense
-            ? "pt-2 pb-3"
-            : variant === "compact"
-              ? "pt-3 pb-3"
-              : "pt-3 pb-4 pointer-coarse:pt-2"
-        }`}
-      >
-        {content}
-      </div>
-    </>
-  );
   return (
     <>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
@@ -416,10 +392,31 @@ export const AskCard = memo(function AskCard({
       >
         {inBlock || inset ? (
           content
-        ) : scrolls ? (
-          <PaneCardColumn pane={pane}>{framedContent}</PaneCardColumn>
         ) : (
-          framedContent
+          <HeadFrame
+            ask={{ ...ask, ...currentAsk }}
+            bodyClassName={`px-4 max-md:px-3 ${
+              dense
+                ? "pt-2 pb-3"
+                : variant === "compact"
+                  ? "pt-3 pb-3"
+                  : "pt-3 pb-4 pointer-coarse:pt-2"
+            }`}
+            head={head}
+            owner={askOwner}
+            pane={pane}
+            reference={reference}
+            snooze={{
+              askId: ask.id,
+              on:
+                head.actions?.snoozes === true &&
+                completed === null &&
+                displayedAsk.state === "open",
+              until: ask.snoozed_until,
+            }}
+          >
+            {content}
+          </HeadFrame>
         )}
       </article>
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomBelow} /> : null}

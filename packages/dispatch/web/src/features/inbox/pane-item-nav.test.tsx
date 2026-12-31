@@ -148,7 +148,7 @@ const DRAWN: DrawnHead = {
         reference: undefined,
         sessionAuthor: undefined,
       },
-      snooze: { kind: "held" },
+      snooze: { askId: "ask-1", label: "CORE-1 approval", until: null },
     },
     flow: "wrap",
     issue: { issue: { elementTiming: undefined, issueKey: "CORE-1", title: "Core work" } },

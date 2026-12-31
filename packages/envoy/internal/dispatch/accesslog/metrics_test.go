@@ -487,6 +487,33 @@ func TestEveryStatusAHandlerCanWriteIsOneOfTheFiveClasses(t *testing.T) {
 	}
 }
 
+func TestEachAnswerThatRefusesWorkIsCountedOnceByItsCode(t *testing.T) {
+	t.Parallel()
+	rig := newObservedRig()
+	refuse := func(codes ...string) {
+		rig.serve(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edits", nil), "/edits", func(w http.ResponseWriter, r *http.Request) {
+			for _, code := range codes {
+				NoteOverloadRefusal(r.Context(), code)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+	}
+	refuse()
+	refuse("EDIT_QUEUE_FULL")
+	refuse("EDIT_QUEUE_FULL", "EDIT_QUEUE_FULL")
+	refuse("OVERLOADED")
+	text := string(rig.registry.Text(OverloadRefusalsMetric))
+	for code, want := range map[string]string{"EDIT_QUEUE_FULL": "2", "OVERLOADED": "1"} {
+		line := OverloadRefusalsMetric + `{method="POST",route="/edits",code="4xx",error="` + code + `"} ` + want + "\n"
+		if !strings.Contains(text, line) {
+			t.Errorf("the refusals read\n%s\nwant the line %s", text, line)
+		}
+	}
+	if got := strings.Count(text, OverloadRefusalsMetric+"{"); got != 2 {
+		t.Errorf("the refusals hold %d series, want one for each code", got)
+	}
+}
+
 func prioritiesSeries(t *testing.T, registry *metrics.Registry, api, form, code string) (accesslogtest.Series, bool) {
 	t.Helper()
 	return accesslogtest.HistogramSeries(t, string(registry.Text(PrioritiesRequestDurationMetric)),

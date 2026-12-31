@@ -44,6 +44,7 @@ export interface AskCardHead {
     onNextChange?: () => void;
     onShowInDocument?: () => void;
     onSkipToAnswer?: () => void;
+    shownDocument?: string;
     oneQuestion?: boolean;
   };
   mark?:
@@ -108,7 +109,6 @@ export function askHeadActs({
   more: Pick<HeadMore, "askId" | "label" | "namesQuestion" | "reviews" | "sessionAuthor">;
   snooze: HeadActions["snooze"];
 } {
-  const until = snoozeState.state === "ready" ? snoozeState.until : null;
   return {
     assign:
       issueKey !== null && actions?.assigns === true && actions.viewer !== undefined
@@ -125,21 +125,18 @@ export function askHeadActs({
       namesQuestion: actions?.oneQuestion !== true,
       reviews:
         ask.kind === "approval" && ask.approval != null
-          ? { artifactId: ask.approval.artifact_id, issueKey }
+          ? { artifactId: actions?.shownDocument ?? ask.approval.artifact_id, issueKey }
           : undefined,
       sessionAuthor: sessionHandles(ask.author),
     },
     snooze:
-      actions?.snoozes !== true || ask.state !== "open"
+      actions?.snoozes !== true || ask.state !== "open" || snoozeState.state !== "ready"
         ? undefined
-        : snoozeState.state === "ready"
-          ? {
-              askId: ask.id,
-              kind: "ready",
-              label,
-              until: isSnoozed({ snoozed_until: until }) ? until : null,
-            }
-          : { kind: "held" },
+        : {
+            askId: ask.id,
+            label,
+            until: isSnoozed({ snoozed_until: snoozeState.until }) ? snoozeState.until : null,
+          },
   };
 }
 
@@ -263,7 +260,7 @@ export function AskFrameHead({
               priority === undefined || issueKey === null
                 ? undefined
                 : { chevron: state === "open", disabled: issueClosed, issueKey, priority },
-            word: askUrgency(ask.urgency),
+            word: state === "open" ? askUrgency(ask.urgency) : undefined,
           },
         }}
       />

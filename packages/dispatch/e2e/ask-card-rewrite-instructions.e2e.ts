@@ -235,7 +235,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   const item = items.nth(1);
   await expect(item).toHaveAttribute("data-ask-menu-item", "rewrite-with-instructions");
   await expect(item).toContainText("Rewrite with instructions…");
-  await expect(item.locator("kbd")).toHaveText("⇧R");
+  await expect(item.locator("kbd")).toHaveText("R");
+  await expect(item.locator('kbd svg[data-icon="shift"]')).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(page.locator("[data-ask-menu]"), "Escape closes the menu").toHaveCount(0);
   await hand.card.locator("[data-ask-menu-button]").click();
@@ -255,6 +256,8 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
     { instructions: TYPED },
     BY_TYPED
   );
+  const editRecord = hand.card.locator("p", { hasText: /^Edited / });
+  await expect(editRecord, "the first rewrite leaves no edit record").toHaveCount(0);
 
   await setModelRules([await instructedRule(seeded.askId, SHORTER, BY_TYPED, BY_SHORTER)]);
   await hand.grab();
@@ -299,10 +302,7 @@ async function instructionsOn(page: Page, surface: Surface): Promise<void> {
   );
   await expectRuleLine(page, hand, surface, LABEL_RULE);
   await expect(hand.question).toContainText(BY_SHORTER);
-  await expect(
-    hand.card.locator("p", { hasText: /^Edited / }),
-    "the failed run leaves the card's one edit record"
-  ).toHaveCount(1);
+  await expect(editRecord, "the failed run leaves the card's one edit record").toHaveCount(1);
   await pressBadgeAction(page, hand, surface);
   await expectOpenAboveQuestion(hand);
   await expect(field).toHaveValue(RELABEL);

@@ -36,6 +36,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
+import { setAnswerDraft, setAnswerPick } from "./answer-drafts";
 import {
   installInboxApiMocks,
   issueAsk,
@@ -551,98 +552,119 @@ test("Decline to answer returns focus to its opener after a backdrop click in th
   }
 });
 
-test("below the split width Request changes on the last approval leaves focus on the Inbox", async () => {
-  const user = userEvent.setup();
-  const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
-    approval: {
-      artifact_id: "artifact-1",
-      documents: null,
+function answerVersionReads() {
+  return spyOn(api, "getArtifactVersion").mockImplementation(async (_id, version) => ({
+    authors: [],
+    created_at: "2026-09-11T00:00:00Z",
+    markdown: "The spec.\n",
+    named: false,
+    number: version,
+    summary: null,
+  }));
+}
+
+test.each([PHONE_LAYOUT_WIDTH, 1280])(
+  "at %i px Request changes on the last approval keeps focus through the empty reread",
+  async (width) => {
+    const user = userEvent.setup();
+    const viewport = movableReadingPaneWidth(width);
+    const only = inboxIssue("ask-a", "CORE-1", "Approve spec.md at version 4?", {
+      approval: {
+        artifact_id: "artifact-1",
+        documents: null,
+        name: "spec.md",
+        requested_version: 4,
+        version: 4,
+      },
+      approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+      kind: "approval",
+      options: [{ label: "Approve" }, { label: "Request changes" }],
+    });
+    const reread = Promise.withResolvers<InboxRow[]>();
+    const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+    const getAsk = mockAskReads([only]);
+    const getIssue = mockIssueReads();
+    const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+      approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+      created_at: only.created_at,
+      created_by: { id: "alice", kind: "user" },
+      id: "artifact-1",
+      issue_key: "CORE-1",
+      kind: "doc",
       name: "spec.md",
-      requested_version: 4,
-      version: 4,
-    },
-    approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
-    kind: "approval",
-    options: [{ label: "Approve" }, { label: "Request changes" }],
-  });
-  const reread = Promise.withResolvers<InboxRow[]>();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
-  const getAsk = mockAskReads([only]);
-  const getIssue = mockIssueReads();
-  const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
-    approval: { carries_version: null, latest_version: 4, state: "awaiting" },
-    created_at: only.created_at,
-    created_by: { id: "alice", kind: "user" },
-    id: "artifact-1",
-    issue_key: "CORE-1",
-    kind: "doc",
-    name: "spec.md",
-    primary: true,
-    project: "CORE",
-    ref_key: "CORE-1/spec",
-    session_id: null,
-    slug: "spec",
-    versions: [],
-  });
-  const written = Promise.withResolvers<InboxRow>();
-  const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
-  const reason = "Name the rollback step.";
-  const changesRequested: InboxRow = {
-    ...only,
-    answer: {
-      at: "2026-09-11T03:00:00Z",
-      selected: ["Request changes"],
-      text: reason,
-      user: "alice",
-    },
-    state: "answered",
-  };
-  const { unmount } = renderInbox();
-  try {
-    const inbox = await screen.findByRole("region", { name: "Inbox" });
-    await waitFor(() => expect(rowIds()).toEqual([only.id]));
-    await user.click(shortRow(only.id));
-    const view = await screen.findByTestId("inbox-reading-view");
-    const opener = await within(view).findByRole("button", { name: "Request changes" });
-    act(() => opener.focus());
-    await user.keyboard("{Enter}");
-    const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
-    await user.type(box, reason);
-    const submit = within(view).getByRole("button", { name: "Send request for changes" });
-    act(() => submit.focus());
-    await user.keyboard("{Enter}");
-    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-    expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
-      selected: ["Request changes"],
-      text: reason,
+      primary: true,
+      project: "CORE",
+      ref_key: "CORE-1/spec",
+      session_id: null,
+      slug: "spec",
+      versions: [],
     });
-    await afterFrameAndTasks();
-    expect(submit).toHaveFocus();
+    const getVersion = answerVersionReads();
+    const written = Promise.withResolvers<InboxRow>();
+    const answerAsk = answerAskAnswers().mockReturnValue(written.promise);
+    const reason = "Name the rollback step.";
+    const changesRequested: InboxRow = {
+      ...only,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: ["Request changes"],
+        text: reason,
+        user: "alice",
+      },
+      state: "answered",
+    };
+    const { unmount } = renderInbox();
+    try {
+      const split = width === 1280;
+      const landingName = split ? "Inbox list" : "Inbox";
+      await waitFor(() => expect(rowIds()).toEqual([only.id]));
+      const inbox = screen.getByRole("region", { name: landingName });
+      await user.click(shortRow(only.id));
+      const view = await screen.findByTestId(split ? "inbox-pane" : "inbox-reading-view");
+      const opener = await within(view).findByRole("button", { name: "Request changes" });
+      act(() => opener.focus());
+      await user.keyboard("{Enter}");
+      const box = await within(view).findByRole("textbox", { name: "Reason (required)" });
+      await user.type(box, reason);
+      const submit = within(view).getByRole("button", { name: "Send request for changes" });
+      act(() => submit.focus());
+      await user.keyboard("{Enter}");
+      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+      expect(answerAsk.mock.calls[0]?.[1]).toMatchObject({
+        selected: ["Request changes"],
+        text: reason,
+      });
+      await afterFrameAndTasks();
+      expect(submit).toHaveFocus();
 
-    getInbox.mockReturnValue(reread.promise);
-    await act(async () => written.resolve(changesRequested));
-    await waitFor(() => expect(view).not.toBeInTheDocument());
-    expect(rowIds()).toEqual([only.id]);
-    expect(inbox).toHaveFocus();
+      getInbox.mockReturnValue(reread.promise);
+      await act(async () => written.resolve(changesRequested));
+      await waitFor(() => expect(view).not.toBeInTheDocument());
+      expect(rowIds()).toEqual([only.id]);
+      expect(inbox).toHaveFocus();
 
-    await act(async () => reread.resolve([]));
-    await waitFor(() => expect(rowIds()).toEqual([]));
-    await afterFrameAndTasks();
-    expect(submit).not.toBeInTheDocument();
-    expect(inbox).toHaveFocus();
-  } finally {
-    await act(async () => {
-      written.resolve(changesRequested);
-      reread.resolve([]);
-    });
-    unmount();
-    answerAsk.mockRestore();
-    getArtifact.mockRestore();
-    getAsk.mockRestore();
-    getInbox.mockRestore();
-    getIssue.mockRestore();
+      await act(async () => reread.resolve([]));
+      await waitFor(() => expect(rowIds()).toEqual([]));
+      await afterFrameAndTasks();
+      expect(submit).not.toBeInTheDocument();
+      expect(screen.getByRole("region", { name: landingName })).toBe(inbox);
+      expect(inbox).toHaveFocus();
+    } finally {
+      await act(async () => {
+        written.resolve(changesRequested);
+        reread.resolve([]);
+      });
+      unmount();
+      viewport.restore();
+      answerAsk.mockRestore();
+      getArtifact.mockRestore();
+      getVersion.mockRestore();
+      getAsk.mockRestore();
+      getInbox.mockRestore();
+      getIssue.mockRestore();
+    }
   }
-});
+);
 
 test("below the split width a snooze from the reading view's head reads the next row, and the last one goes back to the list", async () => {
   const user = userEvent.setup();
@@ -1102,7 +1124,9 @@ test.each([
         .getByTestId("inbox-reading-view")
         .querySelector<HTMLElement>("[data-inbox-reading-bar]");
       if (strip === null) throw new Error("the bar's going drew no strip");
-      expect(within(strip).getByRole("button", { name: "Next item" })).toBeEnabled();
+      expect(within(strip).getByRole("button", { name: "Next item" })).not.toHaveAttribute(
+        "aria-disabled"
+      );
       await afterFrameAndTasks();
 
       expect(placeOf(document.activeElement)).toBe("the body");
@@ -1869,7 +1893,17 @@ test("below the split width the list drawn again while the first thread read is 
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox("/", { asksReadBefore: rows });
+  const readAsksAgain = async () => {
+    const read = threads.nextRead();
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await read.requested;
+    });
+    await read.land([]);
+    await act(() => refetched);
+  };
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1878,9 +1912,7 @@ test("below the split width the list drawn again while the first thread read is 
     await user.unhover(shortRow("ask-a"));
 
     served = rows.slice(1);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?item=ask-a");
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1888,9 +1920,7 @@ test("below the split width the list drawn again while the first thread read is 
 
     act(() => shortRow("ask-b").focus());
     served = [];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(shortRow("ask-b")).toHaveFocus();
 
@@ -2580,10 +2610,21 @@ test("below the split width an open row the reader's own Assign to me left in th
       },
       rows[1] as InboxRow,
     ];
+    const readsBeforeLanding = getInbox.mock.calls.length;
     await act(async () => {
       save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
       await save.promise;
     });
+    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBeforeLanding));
+    const landingRead = getInbox.mock.results[readsBeforeLanding]?.value as
+      | Promise<InboxRow[]>
+      | undefined;
+    await act(async () => {
+      await landingRead;
+    });
+    const drawnAfterLanding = await landingRead;
+    expect(drawnAfterLanding?.find((row) => row.id === "ask-oa")?.waiting_on_person).toBe("alice");
+    await afterFrameAndTasks();
     await waitFor(() =>
       expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
     );
@@ -2596,6 +2637,49 @@ test("below the split width an open row the reader's own Assign to me left in th
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?assignee=everyone");
     expect(screen.getByText("This item left your Inbox.")).toBeTruthy();
+  } finally {
+    unmount();
+    patchIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+test("below the split width an open row the list read after the reader's own Assign to me no longer holds moves the view to the next row and says nothing left", async () => {
+  const user = userEvent.setup();
+  const rows = [
+    orphanAsk("ask-oa", "CORE-3", "First orphan?"),
+    orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
+  ];
+  let served: InboxRow[] = rows;
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+  const { unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
+    await user.click(shortRow("ask-oa"));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.unhover(shortRow("ask-oa"));
+    await user.click(within(view).getByRole("button", { name: "Assign CORE-3 to me" }));
+    await waitFor(() =>
+      expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
+    );
+    served = [rows[1] as InboxRow];
+    await act(async () => {
+      save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
+      await save.promise;
+    });
+
+    await waitFor(() => expect(address()).toBe("/?item=ask-ob&assignee=everyone"));
+    expect(screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row")).toBe(
+      "ask-ob"
+    );
+    expect(screen.queryByText("This item left your Inbox.")).toBeNull();
   } finally {
     unmount();
     patchIssue.mockRestore();
@@ -2773,7 +2857,7 @@ test("beside the column, Back over a row opened below the split width goes back 
   }
 });
 
-test("below the split width a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
+test("below the split width a return onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2781,11 +2865,10 @@ test("below the split width a reload onto a thread row whose read lands after th
   const getIssue = mockIssueReads();
   const getComment = mockCommentThreadReads([]);
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox([
-    "/agents",
-    "/",
-    { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } },
-  ]);
+  const { unmount } = renderInbox(
+    ["/agents", "/", { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } }],
+    { asksReadBefore: rows }
+  );
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -3244,7 +3327,8 @@ async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
   ready: (queryClient: QueryClient) => Promise<T>,
-  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
+  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>,
+  { asksReadBefore }: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
   const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
   const hold = spyOn(browserTimings, "holdFirstScreenWithoutContent").mockImplementation(
@@ -3253,7 +3337,7 @@ async function onFirstScreenOfLoad<T>(
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
-  const { queryClient, unmount } = renderInbox(route, { main: true });
+  const { queryClient, unmount } = renderInbox(route, { asksReadBefore, main: true });
   try {
     const loaded = await ready(queryClient);
     await onFakeClock(async () => {
@@ -3284,18 +3368,25 @@ async function onFirstScreenOfLoad<T>(
 async function timesFirstScreenOfLoad(
   key: string,
   route: string,
-  drawn: () => Promise<{ painted: Element; target: Element }>
+  drawn: () => Promise<{ painted: Element; target: Element }>,
+  options: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
-  await onFirstScreenOfLoad(key, route, drawn, async ({ painted, target }, { mark, paint }) => {
-    expect(watchedTarget()).toBe(target);
-    await jump(310);
-    paint(painted, 300);
-    expect(mark.mock.calls).toEqual([
-      [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-    ]);
-    await jump(PRESS_LIMIT_MS);
-    expect(mark).toHaveBeenCalledTimes(1);
-  });
+  await onFirstScreenOfLoad(
+    key,
+    route,
+    drawn,
+    async ({ painted, target }, { mark, paint }) => {
+      expect(watchedTarget()).toBe(target);
+      await jump(310);
+      paint(painted, 300);
+      expect(mark.mock.calls).toEqual([
+        [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+      ]);
+      await jump(PRESS_LIMIT_MS);
+      expect(mark).toHaveBeenCalledTimes(1);
+    },
+    options
+  );
 }
 
 test.each([
@@ -3365,15 +3456,20 @@ test.each([
     });
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
-      await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
-        if (threads === "refused") await screen.findByText("Could not load your replies.");
-        await screen.findByRole("heading", { name: "Credential requests" });
-        await waitFor(() =>
-          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
-        );
-        const heading = screen.getByRole("heading", { name: "Credential requests" });
-        return { painted: heading, target: heading };
-      });
+      await timesFirstScreenOfLoad(
+        `credential-requests-${width}-${threads}`,
+        "/",
+        async () => {
+          if (threads === "refused") await screen.findByText("Could not load your replies.");
+          await screen.findByRole("heading", { name: "Credential requests" });
+          await waitFor(() =>
+            expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
+          );
+          const heading = screen.getByRole("heading", { name: "Credential requests" });
+          return { painted: heading, target: heading };
+        },
+        threads === "refused" ? { asksReadBefore: [] } : {}
+      );
     } finally {
       getCredentialCapabilities.mockRestore();
       listMyReplies.mockRestore();
@@ -3437,7 +3533,8 @@ test.each([
           expect(watchedTarget()).toBe(target);
           paint(target, PRESS_LIMIT_MS + 300);
           expect(mark).not.toHaveBeenCalled();
-        }
+        },
+        failure === "asks" ? {} : { asksReadBefore: [] }
       );
     } finally {
       heldThreads?.restore();
@@ -3586,5 +3683,243 @@ test("credential content supplies no target beside a held row", async () => {
     getIssue.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
+  }
+});
+
+test("a second Ctrl+Enter pressed after the first answer landed and the reading view moved on answers nothing on the next row", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-twice-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  const second = inboxIssue("ask-twice-b", "CORE-2", "Which format?", {
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+  });
+  setAnswerPick(second.id, { held: false, other: false, selected: ["PDF"] });
+  let served = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, second]);
+  const getIssue = mockIssueReads();
+  const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
+    const asked = id === first.id ? first : second;
+    served = served.filter((row) => row.id !== id);
+    return {
+      ...asked,
+      answer: {
+        at: "2026-09-11T03:00:00Z",
+        selected: input.selected ?? [],
+        text: "",
+        user: "alice",
+      },
+      state: "answered",
+    };
+  });
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([first.id, second.id]));
+    await user.click(shortRow(first.id));
+    const view = await screen.findByTestId("inbox-reading-view");
+    await user.click(await within(view).findByRole("radio", { name: "Ship" }));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(address()).toBe(`/?item=${second.id}`));
+    const next = screen.getByTestId("inbox-reading-view");
+    await waitFor(() => expect(within(next).getByTestId("inbox-pane-scroller")).toHaveFocus());
+    expect(within(next).getByRole("radio", { name: "PDF" })).toBeChecked();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await afterFrameAndTasks();
+    expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([first.id]);
+  } finally {
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
+  }
+});
+
+const NEXT_HOLDS = ["a picked option", "typed words kept from before"] as const;
+const FIRST_SENDS = [
+  "a question answered with words",
+  "an approval sent as Request changes",
+] as const;
+const SECOND_PRESS = ["a new press", "a key repeat"] as const;
+
+describe.each([...NEXT_HOLDS])("two columns, the next item holding %s", (holds) => {
+  describe.each([...FIRST_SENDS])("the first item %s", (sends) => {
+    test.each([...SECOND_PRESS])(
+      "a second Ctrl+Enter as %s on the next item's column sends nothing more",
+      async (press) => {
+        const user = userEvent.setup();
+        const viewport = movableReadingPaneWidth(1280);
+        const tag = `${NEXT_HOLDS.indexOf(holds)}${FIRST_SENDS.indexOf(sends)}${SECOND_PRESS.indexOf(press)}`;
+        const approval = sends === "an approval sent as Request changes";
+        const first = approval
+          ? inboxIssue(`ask-col-a${tag}`, "CORE-1", "Approve spec.md at version 4?", {
+              approval: {
+                artifact_id: "artifact-1",
+                documents: null,
+                name: "spec.md",
+                requested_version: 4,
+                version: 4,
+              },
+              approval_artifact: { name: "spec.md", primary: true, project: "CORE", slug: "spec" },
+              kind: "approval",
+              options: [{ label: "Approve" }, { label: "Request changes" }],
+            })
+          : inboxIssue(`ask-col-a${tag}`, "CORE-1", "Which approach?", { options: [] });
+        const picked = holds === "a picked option";
+        const second = inboxIssue(
+          `ask-col-b${tag}`,
+          "CORE-2",
+          "Which format?",
+          picked ? { options: [{ label: "Markdown" }, { label: "PDF" }] } : { options: [] }
+        );
+        if (picked) setAnswerPick(second.id, { held: false, other: false, selected: ["PDF"] });
+        else setAnswerDraft(second.id, "Use PDF for the export.");
+        let served = [first, second];
+        const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+        const getAsk = mockAskReads([first, second]);
+        const getIssue = mockIssueReads();
+        const getArtifact = spyOn(api, "getArtifact").mockResolvedValue({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting" },
+          created_at: first.created_at,
+          created_by: { id: "alice", kind: "user" },
+          id: "artifact-1",
+          issue_key: "CORE-1",
+          kind: "doc",
+          name: "spec.md",
+          primary: true,
+          project: "CORE",
+          ref_key: "CORE-1/spec",
+          session_id: null,
+          slug: "spec",
+          versions: [],
+        });
+        const getVersion = answerVersionReads();
+        const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
+          const asked = id === first.id ? first : second;
+          served = served.filter((row) => row.id !== id);
+          return {
+            ...asked,
+            answer: {
+              at: "2026-09-11T03:00:00Z",
+              selected: input.selected ?? [],
+              text: input.text ?? "",
+              user: "alice",
+            },
+            state: "answered",
+          };
+        });
+        const { unmount } = renderInbox();
+        try {
+          await waitFor(() => expect(rowIds()).toEqual([first.id, second.id]));
+          await user.click(shortRow(first.id));
+          const pane = await screen.findByTestId("inbox-pane");
+          if (approval) {
+            const opener = await within(pane).findByRole("button", { name: "Request changes" });
+            act(() => opener.focus());
+            await user.keyboard("{Enter}");
+            await user.type(
+              await within(pane).findByRole("textbox", { name: "Reason (required)" }),
+              "Name the rollback step."
+            );
+          } else {
+            await user.type(
+              await within(pane).findByRole("textbox", { name: "Your answer" }),
+              "Ship on Friday."
+            );
+          }
+          const held = press === "a key repeat";
+          await user.keyboard(held ? "{Control>}{Enter>}" : "{Control>}{Enter}{/Control}");
+          await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+          await waitFor(() =>
+            expect(
+              within(screen.getByTestId("inbox-pane")).getByTestId(`ask-${second.id}`)
+            ).toBeTruthy()
+          );
+          await waitFor(() =>
+            expect(
+              within(screen.getByTestId("inbox-pane")).getByTestId("inbox-pane-scroller")
+            ).toHaveFocus()
+          );
+          if (held) {
+            fireEvent.keyDown(document.activeElement ?? document.body, {
+              code: "Enter",
+              ctrlKey: true,
+              key: "Enter",
+              repeat: true,
+            });
+            await user.keyboard("{/Enter}{/Control}");
+          } else await user.keyboard("{Control>}{Enter}{/Control}");
+          await afterFrameAndTasks();
+          await act(async () => {
+            await new Promise((settle) => setTimeout(settle, 50));
+          });
+          expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([first.id]);
+          await user.keyboard("{Enter}");
+          expect(document.activeElement?.matches("[data-ask-answer]")).toBe(true);
+          expect(
+            within(screen.getByTestId(`ask-${second.id}`)).getByLabelText("Your answer")
+          ).toHaveFocus();
+          await user.keyboard("{Control>}{Enter}{/Control}");
+          await waitFor(() =>
+            expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([first.id, second.id])
+          );
+        } finally {
+          unmount();
+          viewport.restore();
+          setAnswerPick(second.id, { held: false, other: false, selected: [] });
+          setAnswerDraft(second.id, "");
+          answerAsk.mockRestore();
+          getArtifact.mockRestore();
+          getVersion.mockRestore();
+          getAsk.mockRestore();
+          getInbox.mockRestore();
+          getIssue.mockRestore();
+        }
+      }
+    );
+  });
+});
+
+test("two columns: Ctrl+Enter with the focus on the page body or on the column's own stop sends nothing, and Enter from the column takes it to the answer box, where Ctrl+Enter sends", async () => {
+  const user = userEvent.setup();
+  const viewport = movableReadingPaneWidth(1280);
+  const only = inboxIssue("ask-col-body", "CORE-2", "Which format?", {
+    options: [{ label: "Markdown" }, { label: "PDF" }],
+  });
+  setAnswerPick(only.id, { held: false, other: false, selected: ["PDF"] });
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([only]);
+  const getAsk = mockAskReads([only]);
+  const getIssue = mockIssueReads();
+  const answerAsk = answerAskAnswers().mockReturnValue(Promise.withResolvers<InboxRow>().promise);
+  const { unmount } = renderInbox();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([only.id]));
+    await user.click(shortRow(only.id));
+    const pane = await screen.findByTestId("inbox-pane");
+    expect(await within(pane).findByRole("radio", { name: "PDF" })).toBeChecked();
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    expect(document.activeElement).toBe(document.body);
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await afterFrameAndTasks();
+    expect(answerAsk).not.toHaveBeenCalled();
+    const column = within(pane).getByTestId("inbox-pane-scroller");
+    act(() => column.focus());
+    expect(column).toHaveFocus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await afterFrameAndTasks();
+    expect(answerAsk).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
+    expect(within(pane).getByLabelText("Your answer")).toHaveFocus();
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await waitFor(() => expect(answerAsk.mock.calls.map(([id]) => id)).toEqual([only.id]));
+  } finally {
+    unmount();
+    viewport.restore();
+    setAnswerPick(only.id, { held: false, other: false, selected: [] });
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    getIssue.mockRestore();
   }
 });
