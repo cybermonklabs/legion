@@ -136,6 +136,10 @@ func Open(ctx context.Context, tx pgx.Tx, project, tree string, authority Author
 		if err != nil {
 			return Lifecycle{}, fmt.Errorf("open next tree lifecycle %s: %w", tree, err)
 		}
+		// Each claim still in the tree joined an earlier lifetime; its admission clears the mark.
+		if _, err := tx.Exec(ctx, `update claims set tree_left = true where project = $1 and tree = $2`, project, tree); err != nil {
+			return Lifecycle{}, fmt.Errorf("mark the claims of the earlier lifetime of tree %s: %w", tree, err)
+		}
 		return lifecycle, nil
 	}
 	if lifecycle.Authority != authority {

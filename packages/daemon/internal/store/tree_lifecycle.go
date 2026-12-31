@@ -109,7 +109,11 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 					if err != nil {
 						return err
 					}
-					if !c.OperatorTree || !previous.HeldByOperator() {
+					left, err := claimLeftItsTree(ctx, tx, c.Token)
+					if err != nil {
+						return err
+					}
+					if left || !c.OperatorTree || !previous.HeldByOperator() {
 						c.Tree = tree
 					}
 				case err != nil && !errors.Is(err, pgx.ErrNoRows):
@@ -125,7 +129,7 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 				return err
 			}
 			// No decision of this release reads tree_epoch; a daemon of the release before reads it after a rollback.
-			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2 where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
+			if _, err := tx.Exec(ctx, `update claims set tree_epoch = $2, tree_left = false where token = $1`, string(c.Token), int64(lifecycle.Epoch)); err != nil {
 				return fmt.Errorf("record the epoch claim %s joined for the release before: %w", c.Token, err)
 			}
 			return nil
@@ -142,11 +146,27 @@ func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Cl
 	return c, nil
 }
 
+func claimLeftItsTree(ctx context.Context, tx pgx.Tx, token claim.Token) (bool, error) {
+	var left bool
+	err := tx.QueryRow(ctx, `select coalesce(tree_left, false) from claims where token = $1`, string(token)).Scan(&left)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, fmt.Errorf("read whether claim %s left its tree: %w", token, err)
+	}
+	return left, nil
+}
+
 func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return nil
 	}
 	check := func(ctx context.Context, tx pgx.Tx) error {
+		left, err := claimLeftItsTree(ctx, tx, c.Token)
+		if err != nil {
+			return err
+		}
+		if left {
+			return fmt.Errorf("launch claim %s: tree %s was opened again since the claim joined it: %w", c.Token, c.Tree, treelifecycle.ErrLifecycleClosed)
+		}
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}

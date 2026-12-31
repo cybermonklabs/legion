@@ -213,6 +213,52 @@ func TestAClaimDoesNotLaunchInItsTreeOpenedAgainUnderTheOtherAuthority(t *testin
 	}
 }
 
+// A claim that joined an earlier lifetime of the operator's tree neither launches in the tree the
+// operator opened again nor stays in it once its issue has moved.
+func TestAClaimOfAnEarlierLifetimeOfTheOperatorsTreeNeitherLaunchesNorStaysInIt(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("the operator opens the tree: %v", err)
+	}
+	seedLingeringRoot(t, store, 1)
+	reviewer, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-reviewer"), Project: "legion",
+		Tree: rootIssue, Issue: childIssue, Role: claim.RoleReviewer, State: supervise.StateQueued})
+	if err != nil || !reviewer.OperatorTree {
+		t.Fatalf("the operator's reviewer = %+v, err %v; want it in the operator's tree", reviewer, err)
+	}
+	lifecycle, reserved, err := store.ReserveOperatorTreeCleanup(ctx, "legion", rootIssue)
+	if err != nil || !reserved {
+		t.Fatalf("reserve the cleanup of the operator's tree = %+v, reserved %t, err %v", lifecycle, reserved, err)
+	}
+	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, &countingReleaser{}); err != nil {
+		t.Fatalf("clean up the operator's tree: %v", err)
+	}
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityOperator); err != nil {
+		t.Fatalf("the operator opens the tree again: %v", err)
+	}
+	if err := store.CheckLaunch(ctx, reviewer); !errors.Is(err, treelifecycle.ErrLifecycleClosed) {
+		t.Fatalf("launch of the reviewer of the earlier lifetime = %v, want the closed lifecycle's refusal", err)
+	}
+	const moved = "LEGION-300"
+	if _, err := store.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, 'LEGION', $2, $1, 'implementing', 1, 'in_progress', '', 1)`, childIssue, moved); err != nil {
+		t.Fatalf("record %s under %s: %v", childIssue, moved, err)
+	}
+	if _, err := store.OpenTreeLifecycle(ctx, "legion", moved, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("the workflow opens %s: %v", moved, err)
+	}
+	reviewer.State = supervise.StateFailed
+	retried, err := store.AdmitClaim(ctx, reviewer)
+	if err != nil || retried.Tree != moved || retried.OperatorTree {
+		t.Fatalf("the retried reviewer = tree %s, operator %t, err %v; want it in its issue's tree %s", retried.Tree, retried.OperatorTree, err, moved)
+	}
+	if err := store.CheckLaunch(ctx, retried); err != nil {
+		t.Fatalf("launch of the retried reviewer in its issue's tree = %v, want none", err)
+	}
+}
+
 func TestLaunchCheckRefusesAnAlreadyHandedStartAtOrBeforeItsStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

@@ -1,5 +1,6 @@
 -- 20261231045511_claims_operator_tree.up.sql — a claim records whether it joined its tree under the
--- operator, so no decision reads the epoch of that tree.
+-- operator and whether that tree has been opened again since, so no decision reads the epoch of the
+-- tree.
 --
 -- claims.tree_epoch (0033_tree_lifecycle) holds the epoch of the tree lifecycle a claim joined. Two
 -- reads decided by it: a launch check refused a claim whose tree had been cleaned up and opened again
@@ -7,26 +8,35 @@
 -- tree only while the operator held the lifetime the claim had joined (store.Store.AdmitClaim). An
 -- issue's run is Dispatch's attempt now, which Dispatch confirms before each task launch, and the
 -- stop of a claim's start (claims.stopped_start_row) refuses an obsolete start, so no decision reads
--- the epoch. The daemon decides by claims.operator_tree instead: a retry keeps a claim that joined
--- under the operator in the operator's tree while the operator holds it, and a launch check refuses a
--- claim whose tree is open under the other authority than the one it joined under. A claim of an
--- earlier lifetime of a tree opened again under the same authority is no longer refused by an epoch.
+-- the epoch. The daemon decides by two columns instead. claims.tree_left is set on each claim of a
+-- tree when the tree is opened again after its cleanup, and cleared when the claim is admitted, so it
+-- holds what an epoch other than the tree's current one meant: a launch check refuses the claim, and
+-- a retry moves a moved issue's claim to its issue's tree. claims.operator_tree records whether the
+-- claim joined its tree while the operator held it: a retry keeps such a claim in the operator's tree
+-- while the operator holds it, and a launch check refuses a claim whose tree is open under the other
+-- authority than the one it joined under.
 --
--- The column is nullable with no default, so no claim row is rewritten. A claim with no value, which
--- each claim of the release before has, and each claim a daemon of that release writes after a
--- rollback, is read as having joined under its tree's current authority, which is what that release
--- decided for each claim bound to its tree's current epoch. A claim admitted again gets its value.
+-- Both columns are nullable with no default, so no claim row is rewritten. A claim with no
+-- operator_tree, which each claim of the release before has, and each claim a daemon of that release
+-- writes after a rollback, is read as having joined under its tree's current authority, and a claim
+-- with no tree_left as not having left it, which is what that release decided for each claim bound to
+-- its tree's current epoch. A claim that joined an earlier lifetime before the upgrade holds no
+-- process, as a cleanup waits for every claim of its tree to run nothing, and the restart drops any
+-- retry it had armed, so its next launch admits it again, which sets both columns. A tree that a
+-- daemon of the release before opens again after a rollback marks none of its claims.
 --
 -- tree_epoch stays: the daemon still writes the epoch a claim binds at admission and no longer reads
 -- it, so a daemon of the release before decides by it as before after a rollback. A later release
 -- drops it, once no published release reads it.
 --
 -- The way back, run with every daemon stopped and before the release before starts, drops
--- operator_tree and deletes this migration's version row, so a roll forward runs this file again.
+-- operator_tree and tree_left and deletes this migration's version row, so a roll forward runs this file again.
 -- Each statement runs again with no error.
 --
 -- begin;
 -- alter table claims drop column if exists operator_tree;
+-- alter table claims drop column if exists tree_left;
 -- delete from schema_version where version = 20261231045511;
 -- commit;
 alter table claims add column operator_tree boolean;
+alter table claims add column tree_left boolean;

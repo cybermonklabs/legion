@@ -57,12 +57,12 @@ func TestTheOperatorTreeMigrationKeepsEachEpochAndReadsAClaimOfTheReleaseBeforeU
 	migrateThrough(t, st, operatorTreeVersion)
 	for _, c := range claims {
 		var epoch int64
-		var recorded *bool
-		if err := st.Pool().QueryRow(ctx, `select tree_epoch, operator_tree from claims where token = $1`, c.token).Scan(&epoch, &recorded); err != nil {
+		var recorded, left *bool
+		if err := st.Pool().QueryRow(ctx, `select tree_epoch, operator_tree, tree_left from claims where token = $1`, c.token).Scan(&epoch, &recorded, &left); err != nil {
 			t.Fatalf("read the claim %s after the migration: %v", c.token, err)
 		}
-		if epoch != c.epoch || recorded != nil {
-			t.Errorf("the claim %s after the migration holds epoch %d and operator tree %v, want epoch %d and no value", c.token, epoch, recorded, c.epoch)
+		if epoch != c.epoch || recorded != nil || left != nil {
+			t.Errorf("the claim %s after the migration holds epoch %d, operator tree %v and tree left %v; want epoch %d and no values", c.token, epoch, recorded, left, c.epoch)
 		}
 		read, found, err := st.ReadClaim(ctx, claim.Token(c.token))
 		if err != nil || !found {
