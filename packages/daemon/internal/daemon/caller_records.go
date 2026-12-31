@@ -14,10 +14,10 @@ import (
 
 const callerRecordsKey = "caller_records"
 
-// callerRecordsClient refuses a kubeconfig user that runs a credential command (exec or
-// auth-provider): client-go runs that command without the request's context, so a cancelled
-// request stays blocked until the command exits, and a pass could outlive callerrecord's
-// one-minute bound on a pass.
+// callerRecordsClient refuses two kinds of kubeconfig user. An exec user runs a credential command,
+// and client-go runs that command without the request's context, so a cancelled request stays
+// blocked until the command exits, and a pass could outlive callerrecord's one-minute bound on a
+// pass. An auth-provider user names an in-process plugin, and the daemon links no such plugin.
 func callerRecordsClient(cfg config.Config) (kubernetes.Interface, error) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil, fmt.Errorf("%s is set, but the runtime %s tells the daemon no caller a record can list", callerRecordsKey, cfg.Runtime.Name)
@@ -27,17 +27,13 @@ func callerRecordsClient(cfg config.Config) (kubernetes.Interface, error) {
 	if err != nil {
 		return nil, err
 	}
-	command := ""
 	switch {
 	case rc.ExecProvider != nil:
-		command = "exec"
+		return nil, fmt.Errorf("%s.kubeconfig %s: its user is an exec user, which runs a credential command, and client-go does not end that command when a request ends, "+
+			"so a request for the caller record could last longer than the one-minute limit of a pass", callerRecordsKey, block.Kubeconfig)
 	case rc.AuthProvider != nil:
-		command = "auth-provider"
-	}
-	if command != "" {
-		return nil, fmt.Errorf("%s.kubeconfig %s: its user runs a credential command (%s), and client-go does not end that command when a request ends, "+
-			"so a request for the caller record could last longer than the one-minute limit of a pass; "+
-			"the user must give a token, a token file or a client certificate", callerRecordsKey, block.Kubeconfig, command)
+		return nil, fmt.Errorf("%s.kubeconfig %s: its user is an auth-provider user (%s), which this build of the daemon cannot use: it links no auth-provider plugin",
+			callerRecordsKey, block.Kubeconfig, rc.AuthProvider.Name)
 	}
 	kube, err := kubernetes.NewForConfig(rc)
 	if err != nil {
