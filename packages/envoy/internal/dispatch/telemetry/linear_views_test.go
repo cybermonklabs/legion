@@ -3,6 +3,7 @@ package telemetry_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -126,10 +127,11 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 	t.Logf("parity queries and controls: %s", time.Since(comparisonStart))
 }
 
-// One issue of LINUX-3996's shape, the issue production's refresh failed on (7,825 claim changes
-// over 4 roles, 11 phase changes, 1 slot change, on 2026-12-22), and the refresh over 20 of them
-// (claimsFill: 10,001 claim changes over 4 roles, 10 phase changes and 1 slot change each), on a
-// server of its own sized 4 GiB, so a query's own limit is what stops it:
+// TestTheRefreshStoresIssuesOfTenThousandClaimChanges: one issue of LINUX-3996's shape, the issue
+// production's refresh failed on (7,825 claim changes over 4 roles, 11 phase changes, 1 slot
+// change, on 2026-12-22), and the refresh over 20 of them (claimsFill: 10,001 claim changes over 4
+// roles, 10 phase changes and 1 slot change each), on a server of its own sized 4 GiB, so a query's
+// own limit is what stops it:
 //   - one issue's events.issue_state_spans and events.issue_intervals each read under
 //     max_memory_usage = 1,000,000,000, and so does its stored timeline (events.issue_timeline);
 //   - the refresh's own SELECT over the 20 issues reads under 2,000,000,000, its definer's limit in
@@ -139,68 +141,185 @@ func TestTheLinearViewsGiveTheQuadraticViewsRows(t *testing.T) {
 //     issue_intervals of one issue each fail under 1,000,000,000, and the refresh's SELECT with
 //     either quadratic view in place fails under 2,000,000,000 with ClickHouse's memory limit
 //     (code 241), as production's refresh did.
-func TestTheRefreshStoresIssuesOfTenThousandClaimChanges(t *testing.T) {
-	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	store.MigrateSchema(t)
-	holdTimelineRefreshes(t, store)
-	admin := store.Client(telemetrytest.Admin)
+//
+// The case runs in parts (claimChangesParts), in their order, on one store: each part goes on from
+// the store the part before it left (claimChangesAt), so each of the case's writes, reads and
+// checks runs once, as in one case.
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue(t *testing.T) {
+	runClaimChanges(t)
+}
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl(t *testing.T) {
+	runClaimChanges(t)
+}
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl(t *testing.T) {
+	runClaimChanges(t)
+}
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects(t *testing.T) { runClaimChanges(t) }
+
+func TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes(t *testing.T) {
+	runClaimChanges(t)
+}
+
+const (
+	claimChangesIssue        = " WHERE project = 'CLM' AND issue_key = 'CLM-1'"
+	claimChangesReadLimit    = 1_000_000_000
+	claimChangesRefreshLimit = 2_000_000_000
+)
+
+// claimChanges is a part of TestTheRefreshStoresIssuesOfTenThousandClaimChanges and its store.
+type claimChanges struct {
+	t     *testing.T
+	store *telemetrytest.Store
+}
+
+// claimChangesParts are the case's parts, in their order, by test name.
+var claimChangesParts = []struct {
+	name string
+	run  func(*claimChanges)
+}{
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesReadsOneIssue", func(v *claimChanges) { v.fills(); v.readsOneIssue() }},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticSpansControl", func(v *claimChanges) { v.selectsWithQuadratic("issue_state_spans") }},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesQuadraticIntervalsControl", func(v *claimChanges) { v.selectsWithQuadratic("issue_intervals") }},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesSelects", (*claimChanges).selects},
+	{"TestTheRefreshStoresIssuesOfTenThousandClaimChangesRefreshes", (*claimChanges).refreshes},
+}
+
+// claimChangesLeft is the part of TestTheRefreshStoresIssuesOfTenThousandClaimChanges that ran
+// last in this test binary and passed, the index of the part after it, and how many stores the
+// binary had started then: that part goes on from its store, unless another test has started a
+// store since, which resets the same server and takes that store away.
+var claimChangesLeft struct {
+	v      *claimChanges
+	next   int
+	stores uint64
+}
+
+// runClaimChanges runs the part of claimChangesParts the test names, and leaves its store to the
+// next part if it passed.
+func runClaimChanges(t *testing.T) {
+	t.Helper()
+	at := slices.IndexFunc(claimChangesParts, func(part struct {
+		name string
+		run  func(*claimChanges)
+	}) bool {
+		return part.name == t.Name()
+	})
+	if at < 0 {
+		t.Fatalf("claimChangesParts holds no part %s", t.Name())
+	}
+	v := claimChangesAt(t, at)
+	claimChangesParts[at].run(v)
+	if !t.Failed() {
+		claimChangesLeft.v, claimChangesLeft.next = v, at+1
+		claimChangesLeft.stores = telemetrytest.StoresStarted()
+	}
+}
+
+// claimChangesAt gives the part at index at of claimChangesParts. Where the part before it passed
+// in this test binary and no test has started a store since, the part goes on from the store that
+// part left: the case reads and writes ClickHouse alone, over HTTP, so it needs no connection or
+// reader of the part before it. Otherwise, as when a part runs alone, it first runs the parts
+// before it, with their checks.
+func claimChangesAt(t *testing.T, at int) *claimChanges {
+	t.Helper()
+	left := claimChangesLeft
+	claimChangesLeft.v = nil
+	if left.v != nil && left.next == at && left.stores == telemetrytest.StoresStarted() {
+		left.v.t = t
+		t.Log("went on from the store the part before it left")
+		return left.v
+	}
+	v := &claimChanges{t: t}
+	if at > 0 {
+		t.Logf("no part before it passed in this test binary, so it runs parts 0 to %d first", at-1)
+	}
+	for _, part := range claimChangesParts[:at] {
+		part.run(v)
+	}
+	return v
+}
+
+// fills makes the store, holds its timeline refreshes, and fills project CLM (claimsFill).
+func (v *claimChanges) fills() {
+	t := v.t
+	v.store = telemetrytest.Start(t, telemetrytest.EnvOptions())
+	v.store.MigrateSchema(t)
+	holdTimelineRefreshes(t, v.store)
+	admin := v.store.Client(telemetrytest.Admin)
 	for _, statement := range claimsFill {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill CLM: %v", err)
 		}
 	}
-	if got := count(t, store, "SELECT count() FROM events.legion_state_events WHERE project = 'CLM' AND issue_key = 'CLM-1'"); got != 10_012 {
+	if got := count(t, v.store, "SELECT count() FROM events.legion_state_events WHERE project = 'CLM' AND issue_key = 'CLM-1'"); got != 10_012 {
 		t.Fatalf("CLM-1 holds %d state events, want 10,012", got)
 	}
+}
 
-	const oneIssue = " WHERE project = 'CLM' AND issue_key = 'CLM-1'"
-	const readLimit, refreshLimit = 1_000_000_000, 2_000_000_000
+// readsOneIssue reads each linear view of CLM-1 under the read limit, and its quadratic control.
+func (v *claimChanges) readsOneIssue() {
+	t, store := v.t, v.store
 	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		memory, err := readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+oneIssue, readLimit)
+		memory, err := readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events."+view+claimChangesIssue, claimChangesReadLimit)
 		if err != nil {
-			t.Errorf("events.%s of CLM-1 under max_memory_usage %d: %v", view, readLimit, err)
+			t.Errorf("events.%s of CLM-1 under max_memory_usage %d: %v", view, claimChangesReadLimit, err)
 		}
 		t.Logf("events.%s of CLM-1: %d bytes at its peak", view, memory)
 		quadratic := viewBeside(t, store, view, quadraticMigrations[view], "_quadratic")
-		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+oneIssue, readLimit)
+		memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM "+quadratic+claimChangesIssue, claimChangesReadLimit)
 		t.Logf("control: the quadratic events.%s of CLM-1: %d bytes at its peak, %v", view, memory, err)
 		if !telemetry.IsCode(err, 241) {
-			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, readLimit, err)
+			t.Errorf("control: the quadratic events.%s of CLM-1 under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesReadLimit, err)
 		}
 	}
+}
 
-	refresh := refreshSelect(t)
-	for _, view := range []string{"issue_state_spans", "issue_intervals"} {
-		restore := viewInPlace(t, store, view, quadraticMigrations[view])
-		memory, err := readUnder(t, store, telemetrytest.Schema, refresh, refreshLimit)
-		t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
-		if !telemetry.IsCode(err, 241) {
-			t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, refreshLimit, err)
-		}
-		restore()
+// selectsWithQuadratic reads the refresh's SELECT of the 20 issues with the quadratic view in
+// place, a control, under the refresh's limit, and puts the linear view back.
+func (v *claimChanges) selectsWithQuadratic(view string) {
+	t, store := v.t, v.store
+	restore := viewInPlace(t, store, view, quadraticMigrations[view])
+	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
+	t.Logf("control: the refresh's SELECT of the 20 issues with the quadratic events.%s: %d bytes at its peak, %v", view, memory, err)
+	if !telemetry.IsCode(err, 241) {
+		t.Errorf("control: the refresh's SELECT with the quadratic events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", view, claimChangesRefreshLimit, err)
 	}
-	memory, err := readUnder(t, store, telemetrytest.Schema, refresh, refreshLimit)
+	restore()
+}
+
+// selects reads the refresh's SELECT of the 20 issues with the linear views, after both controls,
+// under the refresh's limit.
+func (v *claimChanges) selects() {
+	t, store := v.t, v.store
+	memory, err := readUnder(t, store, telemetrytest.Schema, refreshSelect(t), claimChangesRefreshLimit)
 	if err != nil {
-		t.Fatalf("the refresh's SELECT of the 20 issues under max_memory_usage %d: %v", refreshLimit, err)
+		t.Fatalf("the refresh's SELECT of the 20 issues under max_memory_usage %d: %v", claimChangesRefreshLimit, err)
 	}
 	t.Logf("the refresh's SELECT of the 20 issues: %d bytes at its peak", memory)
-	if memory > refreshLimit/2 {
-		t.Errorf("the refresh's SELECT of the 20 issues used %d bytes at its peak, want at most %d (half its definer's limit)", memory, refreshLimit/2)
+	if memory > claimChangesRefreshLimit/2 {
+		t.Errorf("the refresh's SELECT of the 20 issues used %d bytes at its peak, want at most %d (half its definer's limit)", memory, claimChangesRefreshLimit/2)
 	}
+}
 
-	// The refresh itself, its definer held to production's limit.
-	if err := admin.Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(refreshLimit)); err != nil {
+// refreshes runs the refresh itself, its definer held to production's limit, and reads CLM-1's
+// stored timeline under the read limit.
+func (v *claimChanges) refreshes() {
+	t, store := v.t, v.store
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "ALTER USER "+telemetrytest.Schema.User+" SETTINGS max_memory_usage = "+strconv.Itoa(claimChangesRefreshLimit)); err != nil {
 		t.Fatal(err)
 	}
-	refreshReads(t, store)
+	markRefreshReads(t, store)
 	refreshTimeline(t, store)
 	t.Logf("the refresh of the 20 issues: %d bytes at its peak", refreshPeak(t, store))
 	if got := count(t, store, "SELECT count() FROM events.issue_timeline_rows FINAL WHERE project = 'CLM' AND notEmpty(segments)"); got != 20 {
 		t.Errorf("the refresh stored segments of %d issues of CLM, want 20", got)
 	}
-	memory, err = readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events.issue_timeline"+oneIssue, readLimit)
+	memory, err := readUnder(t, store, telemetrytest.Admin, "SELECT * FROM events.issue_timeline"+claimChangesIssue, claimChangesReadLimit)
 	if err != nil {
-		t.Errorf("events.issue_timeline of CLM-1 under max_memory_usage %d: %v", readLimit, err)
+		t.Errorf("events.issue_timeline of CLM-1 under max_memory_usage %d: %v", claimChangesReadLimit, err)
 	}
 	t.Logf("events.issue_timeline of CLM-1: %d bytes at its peak", memory)
 }
@@ -267,9 +386,7 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
 	}
-	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
-		t.Fatal(err)
-	}
+	store.FlushLogs(t)
 	return count(t, store, "SELECT max(memory_usage) FROM system.query_log WHERE log_comment = '"+comment+"' AND type != 'QueryStart'"), err
 }
 

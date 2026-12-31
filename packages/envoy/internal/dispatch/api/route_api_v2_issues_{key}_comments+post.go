@@ -25,10 +25,18 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the write, 404 ISSUE_NOT_FOUND. " + core.CommentQuoteDescription(),
 		Handler:  (&server{Server: s}).createIssueCommentV2,
 		Resource: "comments", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
-		Shape: core.RouteShape{Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{}, Refusals: core.AnchorRefusalAnswers()},
+		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.CommentInput{}},
+		Shape: core.RouteShape{
+			Status: http.StatusCreated, Response: core.CommentWriteResponse{}, Advice: displaymodel.WriteAdvice{},
+			Refusals: append(core.AnchorRefusalAnswers(), core.UploadPreconditionRefusalAnswers()...),
+		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
-		Replay:   core.ReplayRecovered(s, s.ReplayComment),
-		Refusals: core.CommentWriteRefusals(core.IssueMissingRefusal, core.IssueClosedRefusal, core.AnchorDocumentMissingRefusal, core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal),
+		Replay: core.ReplayRecovered(s, s.ReplayComment),
+		Refusals: core.CommentWriteRefusals(
+			core.IssueMissingRefusal, core.IssueClosedRefusal, core.RetiredDecisionsWrittenRefusal,
+			core.DocumentPreconditionRefusal, core.AnchorDocumentMissingRefusal,
+			core.UnderRefusal, core.AfterRefusal, core.RespondsToRefusal,
+		),
+		RefusalForm: core.RefusalProblem,
 	}
 })

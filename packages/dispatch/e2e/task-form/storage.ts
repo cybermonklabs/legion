@@ -131,8 +131,39 @@ export async function awaitAskReconciliation(
   reconciliation.reconciled_version = registered;
   reconciliation.reconciled_durable = durable;
   expect(registered.markdown).toBe(markdown);
-  expect(registered.markdown_tree).toEqual(expectedTree);
+  const reconciled = registered.markdown_tree as Node;
+  expect(withoutIds(reconciled)).toEqual(withoutIds(expectedTree));
+  const ids = reconciledIds(expectedTree, reconciled, blockId);
+  expect(ids.reconciled).toEqual(ids.expected);
   expectFormReading(durable.tree, entry);
+}
+
+function reconciledIds(
+  seeded: Node,
+  reconciled: Node,
+  ask: string
+): { expected: string[]; reconciled: string[] } {
+  let askPath: number[] | undefined;
+  walk(seeded, (node, path) => {
+    if (node.type === "ask") askPath = path;
+  });
+  if (askPath === undefined) throw new Error("the seeded version holds no ask");
+  const holder = askPath;
+  const expected: string[] = [];
+  const found: string[] = [];
+  walk(seeded, (node, path) => {
+    const before = node.attrs?.blockId;
+    const after = at(reconciled, path).attrs?.blockId;
+    if (before === undefined && after === undefined) return;
+    const place = `${path.join(".")} ${node.type}`;
+    const holds =
+      path.length < holder.length && path.every((index, depth) => holder[depth] === index);
+    if (node.type === "ask") expected.push(`${place} ${ask}`);
+    else expected.push(`${place} ${holds ? "derived anew" : String(before)}`);
+    const anew = holds && typeof after === "string" && after !== before;
+    found.push(`${place} ${anew ? "derived anew" : String(after)}`);
+  });
+  return { expected, reconciled: found };
 }
 
 interface TaskBoxQuote {

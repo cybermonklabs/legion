@@ -603,7 +603,7 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // holds it on a relation that readers can see, and Exec reports that as a *LockTimeoutError whose
 // RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
+// rolled back. Any other error comes back prefixed with the migration's file
 // name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
 // before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
 // (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of
