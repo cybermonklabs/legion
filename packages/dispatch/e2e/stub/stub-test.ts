@@ -30,7 +30,7 @@ import {
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
 
-const IN_FLIGHT_READS_MS = 5_000;
+const SETTLE_READS = { quietMs: 1_000, withinMs: 5_000 } as const;
 
 export async function answerTheBuildPoll(page: Page): Promise<void> {
   await page.route("**/api/v1/dashboard/builds", async (route) => {
@@ -198,7 +198,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       await answerTheLiveSocket(page);
       const recorded = await captureReads(page);
       await use(value);
-      await settleCapturedReads(recorded, IN_FLIGHT_READS_MS);
+      await settleCapturedReads(recorded, SETTLE_READS);
       await context.close();
       if (test.status === "skipped") {
         rmSync(scene, { force: true });

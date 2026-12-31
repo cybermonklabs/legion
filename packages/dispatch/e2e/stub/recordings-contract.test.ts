@@ -1085,7 +1085,7 @@ describe("every committed recording answers what the generated contract declares
     const { read, route } = await heldReads();
     const answer = Promise.withResolvers<void>();
     const sent = route("/api/v2/me/inbox", answer.promise);
-    const settling = settleCapturedReads(read, 5_000);
+    const settling = settleCapturedReads(read, { quietMs: 10, withinMs: 5_000 });
     answer.resolve();
     expect(await settling).toBe(0);
     expect(read.log.entries.map(({ request }) => request.url)).toEqual([
@@ -1094,10 +1094,23 @@ describe("every committed recording answers what the generated contract declares
     await sent;
   });
 
+  test("a recording keeps a read the page sends after the row's last step, before it goes quiet", async () => {
+    const { read, route } = await heldReads();
+    const settling = settleCapturedReads(read, { quietMs: 50, withinMs: 5_000 });
+    const answer = Promise.withResolvers<void>();
+    const sent = route("/api/v1/issues?open=true&project=OPS", answer.promise);
+    answer.resolve();
+    expect(await settling).toBe(0);
+    expect(read.log.entries.map(({ request }) => request.url)).toEqual([
+      "http://127.0.0.1:4319/api/v1/issues?open=true&project=OPS",
+    ]);
+    await sent;
+  });
+
   test("a recording stops waiting at its bound for a read the server never answers", async () => {
     const { read, route } = await heldReads();
     void route("/api/v1/issues/CORE-1", Promise.withResolvers<void>().promise);
-    expect(await settleCapturedReads(read, 20)).toBe(1);
+    expect(await settleCapturedReads(read, { quietMs: 10, withinMs: 20 })).toBe(1);
     expect(read.log.entries).toEqual([]);
   });
 
