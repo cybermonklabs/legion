@@ -296,7 +296,11 @@ func transcriptPublishBounds(t *testing.T, route transcriptRoute, calibration ma
 		return bounds
 	}
 	if live {
-		return append(bounds, transcriptRouteBound{"the relay frame its holder reads", route.maxPayload, transcriptFrameOverhead(route.in, calibrated.Data, lane)})
+		bounds = append(bounds, transcriptRouteBound{"the relay frame its holder reads", route.maxPayload, transcriptFrameOverhead(route.in, calibrated.Data, lane)})
+		if calibration["source"] == "dispatch" {
+			bounds = append(bounds, transcriptRouteBound{"the forward of a copy for a session", transcriptCap, transcriptStoredBytes(calibrated) - transcriptCalibration})
+		}
+		return bounds
 	}
 	return append(bounds, transcriptRouteBound{"the kept lane", route.maxPayload, transcriptStoredBytes(calibrated) - transcriptCalibration})
 }
@@ -402,14 +406,15 @@ func transcriptRoleSendCase(t *testing.T, in *transcriptInput, kind string) tran
 // TestTranscriptRouteBoundSizesAnInputToTheByte holds rows 11, 12 and 12b's sizing to the bytes each
 // route measures. Each input is sized to the first bound its request meets: the request body limit,
 // admission, the publish's measure of the stored message, the role send's measure of the stamped
-// envelope, the relay frame a holder or a session reads, or the kept lane. At that bound's max the
-// route gives its own answer, and one byte past it that bound refuses the input with its exact text.
+// envelope, the forward of a Dispatch copy to its holder with the forward's headers, the relay frame a
+// holder or a session reads, or the kept lane. At that bound's max the route gives its own answer, and
+// one byte past it that bound refuses the input with its exact text.
 func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 	t.Parallel()
 	tr := newDeliveryTranscript("route edges")
 	const publish, roleSend, directSend = "publish", "role send", "direct send"
 	const accepted, kept, notKept, refusedBySource = "accepted", "kept", "not kept", "refused by its source"
-	const admission, frame, keptLane, body = "admission refusal", "frame refusal", "kept lane refusal", "body refusal"
+	const admission, forward, frame, keptLane, body = "admission refusal", "forward refusal", "frame refusal", "kept lane refusal", "body refusal"
 	routeCases := map[string]func(*testing.T, *transcriptInput, string) transcriptRouteCase{
 		publish:    transcriptPublishCase,
 		roleSend:   transcriptRoleSendCase,
@@ -426,9 +431,9 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 		{publish, "daemon with a live holder", accepted, 0, transcriptHolder},
 		{publish, "daemon with a live holder", frame, 1, ""},
 		{publish, "dispatch with a live holder", accepted, 0, transcriptHolder},
-		{publish, "dispatch with a live holder", admission, 1, ""},
+		{publish, "dispatch with a live holder", forward, 1, ""},
 		{publish, "dispatch kept for a time with a live holder", accepted, 0, transcriptHolder},
-		{publish, "dispatch kept for a time with a live holder", admission, 1, ""},
+		{publish, "dispatch kept for a time with a live holder", forward, 1, ""},
 		{publish, "unanswered with a live holder", refusedBySource, 0, ""},
 		{publish, "unanswered with a live holder", body, 1, ""},
 		{publish, "session with no holder", kept, 0, ""},
@@ -518,7 +523,7 @@ func TestTranscriptRouteBoundSizesAnInputToTheByte(t *testing.T) {
 					t.Fatalf("an input past the body limit: error %q, want %q", answer.Error, apiBodyTooLarge)
 				}
 				return
-			case admission:
+			case admission, forward:
 				past.Room = native.OriginHeaderRoomBytes
 				past.MaxPayload += past.Room
 			case frame:
