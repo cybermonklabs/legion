@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -709,6 +710,56 @@ func TestAnApprovalBeforeAMergeOfMainKeepsANativeTaskReady(t *testing.T) {
 			}
 			if got := readTaskReadinessPushPull(t, r, 7).GitHubReadiness; got.State != row.want || got.Head != head {
 				t.Fatalf("task readiness %+v, want %s at %s (stored %v)", got, row.want, head, readGitHubReadinessTest(t, r))
+			}
+		})
+	}
+}
+
+// A pass asks GitHub whether classic branch protection applies once for each repository and base,
+// not once for each pull request: two pull requests approved before a merge of main share one
+// branch read, whether it answers or fails.
+func TestAPassReadsClassicProtectionOncePerRepositoryAndBase(t *testing.T) {
+	t.Parallel()
+	for _, gone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the branch read fails: %t", gone), func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			r, fake := newReadinessTestReconcile(t)
+			var pulls []map[string]any
+			for _, number := range []int{7, 8} {
+				head := fmt.Sprintf("head-%d", number)
+				p := readinessTestPull("MERGEABLE", "base")
+				p["number"], p["headRefOid"], p["headRefName"] = number, head, fmt.Sprintf("branch-%d", number)
+				p["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}
+				p["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{map[string]any{"id": fmt.Sprintf("review-%d", number),
+					"databaseId": number, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z", "author": map[string]any{"login": "alice"},
+					"commit": map[string]any{"oid": fmt.Sprintf("approved-%d", number)}}}
+				pulls = append(pulls, p)
+			}
+			fake.mu.Lock()
+			fake.pulls = pulls
+			fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
+				"parameters": map[string]any{"required_approving_review_count": 1}}}
+			fake.readinessClassicGone = gone
+			fake.mu.Unlock()
+			if err := r.Pass(ctx); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			fake.classicBranchReads = 0
+			fake.mu.Unlock()
+			if err := r.sweepGitHubReadiness(ctx); err != nil {
+				t.Fatal(err)
+			}
+			fake.mu.Lock()
+			reads := fake.classicBranchReads
+			fake.mu.Unlock()
+			if reads != 1 {
+				t.Fatalf("the pass read the branch %d times for two pull requests on main, want once", reads)
+			}
+			got, counted := readGitHubReadinessTest(t, r)["head_approvals"]
+			if counted == gone || counted && got != 1.0 {
+				t.Fatalf("control: #7's earlier approval counted %v (%t), want it counted only where the branch read answers", got, counted)
 			}
 		})
 	}

@@ -108,6 +108,7 @@ type windowTestGitHub struct {
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
+	classicBranchReads   int
 	approvalCheckRefused bool
 	refuseInternal       bool
 	nodeRefused          map[int]string
@@ -500,6 +501,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 	})
 	fake.handle("GET /repos/{owner}/{repo}/branches/{branch}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
+		state.classicBranchReads++
 		classic, gone := state.readinessClassic, state.readinessClassicGone
 		state.mu.Unlock()
 		if gone {
