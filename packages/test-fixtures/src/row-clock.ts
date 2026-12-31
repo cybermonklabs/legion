@@ -182,7 +182,7 @@ function timeoutOf(wait: Wait, running: Clock | undefined): Bound {
       of = running.of;
     }
   }
-  const end = currentScope()?.hook ? undefined : bazelBudgetLeft(now, `the child of ${wait.part}`);
+  const end = bazelBudgetLeft(now, `the child of ${wait.part}`);
   if (end !== undefined) {
     const left = Math.floor(end.leftMs);
     if (left < timeout) {
