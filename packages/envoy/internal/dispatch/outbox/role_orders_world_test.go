@@ -743,3 +743,12 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	}
 	return wrong
 }
+
+// postKey is the key of a post without what each way of handing it to a session puts before it.
+func postKey(key string) string {
+	key = strings.TrimPrefix(strings.TrimPrefix(key, contracts.RoleForwardDedupePrefix), "publish.")
+	if sent, ofSession := strings.CutPrefix(key, "agent."); ofSession {
+		_, key, _ = strings.Cut(sent, ".")
+	}
+	return key
+}

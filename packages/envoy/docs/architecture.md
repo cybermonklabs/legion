@@ -4380,7 +4380,8 @@ Until the answer is recorded, the role's present holder replies as the role's ho
 A call that records nothing names nobody, since a session that an attempt names may answer it for good.
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
 The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
-A try that Dispatch stopped before its record has no cause in its row, and neither has one that is on its way: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
+The cause also stays in the row while a later try is on its way, since a batch can decide another copy of the comment meanwhile (`stampTry`).
+Where no earlier answer was lost, a try that is on its way has no cause in its row, and neither has one that Dispatch stopped before its record: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 While the role service keeps a mention, the session that holds the role and takes its mode gets no copy of its own, since the mention comes to it (`keptMentionComesTo`).

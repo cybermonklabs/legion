@@ -7,8 +7,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // An order is one course of events around a post for a role: what the first try reads, how it ends, who
@@ -241,15 +239,6 @@ func everyOrder(part orderPart) (orders []order, left []int) {
 		}
 	}
 	return orders, left
-}
-
-// postKey is the key of a post without what each way of handing it to a session puts before it.
-func postKey(key string) string {
-	key = strings.TrimPrefix(strings.TrimPrefix(key, contracts.RoleForwardDedupePrefix), "publish.")
-	if sent, ofSession := strings.CutPrefix(key, "agent."); ofSession {
-		_, key, _ = strings.Cut(sent, ".")
-	}
-	return key
 }
 
 // orderLimits are the ends that are agreed, each by its name and with how many it excuses. An order that
