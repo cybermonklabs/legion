@@ -9802,7 +9802,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessCreatesAStagedElementOnlyWhenTold"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessDoesNotRegisterWhileItsAssetsAreGone"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_7","go",["TestAProcessDoesNotRegisterWhileItsAssetsAreGone"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestAProcessRollsBackRegistrationWhenAnOlderPruneDeletesItsBuild"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_16","go",["TestAProcessStartedWhileNATSIsDownServesAndConnectsLater"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLater"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestAProcessStoppedWhileWaitingForAdmissionExitsCleanly"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAProcessThatExitsBeforeItIsHealthySaysWhy"]	120	-
