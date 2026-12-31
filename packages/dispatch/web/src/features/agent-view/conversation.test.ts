@@ -1373,13 +1373,12 @@ describe("the subagents a call's line remembers from the session's list", () => 
     subagents: rows.map(([id, state]) => ({ id, state, title: id, toolCallId: "c1", toolCount })),
     v: 1,
   });
-  const shown = (state: AgentConversation) =>
-    toThreadMessages(state)
-      .flatMap(({ content }) => (typeof content === "string" ? [] : content))
-      .flatMap((part) => {
-        const view = part.type === "tool-call" ? (part as ToolThreadPart).tool?.result : undefined;
-        return view?.kind === "subagent" ? view.children.map((child) => child.state) : [];
-      });
+  const subagentsOf = (state: AgentConversation, toolCallId = "c1") =>
+    Array.from(
+      state.rememberedSubagents?.get(toolCallId)?.children.values() ?? [],
+      ({ subagent }) => subagent
+    );
+  const shown = (state: AgentConversation) => subagentsOf(state).map((child) => child.state);
 
   test("a call keeps a child known only from the list, with its end, however many children of other calls come after", () => {
     const others = Array.from({ length: 40 }, (_, batch) => ({
@@ -1403,8 +1402,36 @@ describe("the subagents a call's line remembers from the session's list", () => 
       ...others,
       listed(50, []),
     ]);
-    expect(state.rememberedSubagents?.size).toBe(1 + 40 * 64);
+    expect([...(state.rememberedSubagents?.keys() ?? [])]).toEqual(["c1"]);
     expect(shown(state)).toEqual(["completed", "failed"]);
+  });
+
+  test("while older rows are on their way, the page keeps what the list says of calls it has not loaded, and forgets it after", () => {
+    const list = (state: AgentConversation, awaitsRows: boolean, seq: number, rows: Row[]) => {
+      const frame = liveFrame(listed(seq, rows));
+      if (frame === undefined) throw new Error("the list is not readable");
+      return applyRenderableFrame(state, frame, awaitsRows);
+    };
+    const ended = list(EMPTY_CONVERSATION, true, 3, [["Scout", "completed"]]);
+    const left = list(ended, true, 4, []);
+    for (const take of [mergeHistory, mergeReplay]) {
+      const loaded = take(left, [call, result(2, [["Scout", "running"]])]);
+      expect(shown(loaded)).toEqual(["completed"]);
+      expect(shown(list(loaded, false, 5, []))).toEqual(["completed"]);
+    }
+    expect(list(left, false, 5, []).rememberedSubagents).toBeUndefined();
+    expect(list(ended, false, 4, []).rememberedSubagents).toBeUndefined();
+  });
+
+  test("a result sent again for its subagents alone leaves the call's turn the same object, and one with new words does not", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [call, result(2, [["Scout", "running"]])]);
+    const [turn] = toThreadMessages(state);
+    const again = applyFrames(state, [result(3, [["Scout", "completed"]])]);
+    expect(shown(again)).toEqual(["completed"]);
+    expect(toThreadMessages(again)[0]).toBe(turn);
+    const said = result(4, [["Scout", "completed"]]);
+    const words = { ...said, result: { ...said.result, output: "Started." } };
+    expect(toThreadMessages(applyFrames(again, [words]))[0]).not.toBe(turn);
   });
 
   test("the list's newer state of a child stands against an older result that comes late, though the list did not change", () => {
@@ -1419,7 +1446,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
     }
   });
 
-  test("a list that says nothing new of a call leaves that call's turn the same object", () => {
+  test("a list redraws only the lines of the calls it says something new of", () => {
     const state = applyFrames(EMPTY_CONVERSATION, [
       call,
       result(2, [["Scout", "running"]]),
@@ -1430,13 +1457,19 @@ describe("the subagents a call's line remembers from the session's list", () => 
     const more = listed(4, [["Scout", "running"]], 7);
     const next = applyFrames(state, [{ ...more, subagents: [...more.subagents, other] }]);
     expect(next.rememberedSubagents).not.toBe(state.rememberedSubagents);
-    expect(toThreadMessages(next)[0]).toBe(turn);
+    expect(next.rememberedSubagents?.get("c1")).toBe(state.rememberedSubagents?.get("c1"));
+    const ended = applyFrames(next, [
+      { ...more, seq: 5, subagents: [{ ...other, state: "completed" }, ...more.subagents] },
+      { ...listed(6, [["Scout", "completed"]]) },
+    ]);
+    expect(shown(ended)).toEqual(["completed"]);
+    expect(toThreadMessages(ended)[0]).toBe(turn);
   });
 
   test("stays the same while only a child's live figures change", () => {
     const before = applyFrames(EMPTY_CONVERSATION, [listed(3, [["Scout", "running"]])]);
     const after = applyFrames(before, [listed(4, [["Scout", "running"]], 3)]);
-    expect(before.rememberedSubagents?.get("c1")?.size).toBe(1);
+    expect(before.rememberedSubagents?.get("c1")?.children.size).toBe(1);
     expect(after.subagents).not.toBe(before.subagents);
     expect(after.rememberedSubagents).toBe(before.rememberedSubagents);
   });
@@ -1475,8 +1508,8 @@ describe("the subagents a call's line remembers from the session's list", () => 
       listed(3, [["Scout", "completed"]]),
       listed(5, [["Tests", "failed"]]),
     ]);
-    expect(state.rememberedSubagents?.get("c1")?.size).toBe(2);
-    expect(resetStreamedTurns(state, 4).rememberedSubagents?.get("c1")?.size).toBe(1);
+    expect(state.rememberedSubagents?.get("c1")?.children.size).toBe(2);
+    expect(resetStreamedTurns(state, 4).rememberedSubagents?.get("c1")?.children.size).toBe(1);
     expect(resetStreamedTurns(state, 5).rememberedSubagents).toBeUndefined();
     const cleared = applyFrames(state, [{ kind: "conversation-cleared", seq: 6, v: 1 }]);
     expect(cleared.rememberedSubagents).toBeUndefined();
@@ -1576,9 +1609,9 @@ describe("the subagents a call's line remembers from the session's list", () => 
   );
 
   const drawn = (state: AgentConversation) => {
-    const view = state.results.c1?.view;
-    if (view?.kind !== "subagent") return undefined;
-    return { omitted: view.omitted, rows: view.children.map(({ id, state }) => `${id} ${state}`) };
+    const rows = subagentsOf(state).map(({ id, state }) => `${id} ${state}`);
+    const named = state.rememberedSubagents?.get("c1")?.named ?? 0;
+    return { omitted: Math.max(0, named - rows.length), rows };
   };
   const naming = (seq: number, children: readonly object[], omitted?: number) => {
     const frame = result(seq, []);
@@ -1601,7 +1634,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
         naming(5, [scout, child("Writer", 5, "completed")]),
       ]);
       const some = [child("Writer", 7, "running")];
-      const expected = { omitted: undefined, rows: ["Scout completed", "Writer running"] };
+      const expected = { omitted: 0, rows: ["Scout completed", "Writer running"] };
       expect(drawn(take(held, [naming(seq, some)]))).toEqual(expected);
       expect(drawn(take(held, [naming(seq, some, 1)]))).toEqual(expected);
       expect(drawn(take(held, [naming(seq, some, 2)]))).toEqual({ ...expected, omitted: 1 });
@@ -1623,7 +1656,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
       const held = applyFrames(EMPTY_CONVERSATION, [call, naming(5, children(0))]);
       const state = applyFrames(held, [naming(9, children(count), 1)]);
       const rows = [...children(0), ...children(count)].map(({ id }) => `${id} completed`);
-      expect(drawn(state)).toEqual({ omitted: undefined, rows });
+      expect(drawn(state)).toEqual({ omitted: 0, rows });
       expect(shown(state)).toHaveLength(2 * count);
       expect(shown(mergeReplay(state, [naming(10, children(0))]))).toHaveLength(2 * count);
       expect(shown(mergeHistory(state, [naming(1, children(0), 1)]))).toHaveLength(2 * count);
@@ -1631,18 +1664,6 @@ describe("the subagents a call's line remembers from the session's list", () => 
   });
 
   test("a child known only from the list keeps its line and its end after it leaves the list", () => {
-    const lines = (state: AgentConversation) =>
-      toThreadMessages(state)
-        .flatMap(({ content }) => (typeof content === "string" ? [] : content))
-        .flatMap((part) =>
-          part.type === "tool-call" ? [(part as ToolThreadPart).tool?.result] : []
-        )
-        .flatMap((view) => (view?.kind === "subagent" ? [view] : []))
-        .map(({ children, omitted }) => [
-          children.map(({ id, state }) => `${id} ${state}`),
-          omitted,
-        ])
-        .at(0);
     const running = applyFrames(EMPTY_CONVERSATION, [
       call,
       listed(2, [
@@ -1655,12 +1676,12 @@ describe("the subagents a call's line remembers from the session's list", () => 
       ]),
       listed(4, [["Writer", "running"]]),
     ]);
-    expect(lines(running)).toEqual([["Scout completed", "Writer running"], undefined]);
+    expect(drawn(running)).toEqual({ omitted: 0, rows: ["Scout completed", "Writer running"] });
     const named = naming(5, [{ id: "Writer", seq: 5, state: "completed", title: "Writer" }], 2);
-    expect(lines(applyFrames(running, [named, listed(6, [])]))).toEqual([
-      ["Writer completed", "Scout completed"],
-      1,
-    ]);
+    expect(drawn(applyFrames(running, [named, listed(6, [])]))).toEqual({
+      omitted: 1,
+      rows: ["Scout completed", "Writer completed"],
+    });
   });
 
   test("in any order of lists, results, replays and earlier pages, every named child stays, in the state it had when last named", () => {
@@ -1696,12 +1717,7 @@ describe("the subagents a call's line remembers from the session's list", () => 
           state = take(state, [naming(take === mergeHistory ? 1 : ++clock, some)]);
         }
         for (const { id, state } of some) named.set(id, state);
-        const rows = toThreadMessages(state)
-          .flatMap(({ content }) => (typeof content === "string" ? [] : content))
-          .map((part) =>
-            part.type === "tool-call" ? (part as ToolThreadPart).tool?.result : undefined
-          )
-          .flatMap((view) => (view?.kind === "subagent" ? view.children : []));
+        const rows = subagentsOf(state);
         const seen = Object.fromEntries(rows.map(({ id, state }) => [id, state]));
         expect([run, step, seen]).toEqual([run, step, Object.fromEntries(named)]);
       }

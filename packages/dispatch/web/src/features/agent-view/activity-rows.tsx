@@ -3,7 +3,7 @@ import type {
   AgentStreamPlanChange,
   AgentStreamToolStatus,
 } from "@legion/contracts/agent-stream-tools";
-import { type ReactNode, useContext, useId } from "react";
+import { memo, type ReactNode, useContext, useId } from "react";
 
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -129,7 +129,11 @@ function Dot(): ReactNode {
   return <span className="shrink-0 whitespace-pre"> · </span>;
 }
 
-function SubagentLine({ subagent }: { subagent: AgentStreamSubagent }): ReactNode {
+const SubagentLine = memo(function SubagentLine({
+  subagent,
+}: {
+  subagent: AgentStreamSubagent;
+}): ReactNode {
   const open = useContext(SubagentOpener);
   const { agent, state, title, transcriptCursor } = subagent;
   const look = SUBAGENT_LOOKS[state];
@@ -173,7 +177,7 @@ function SubagentLine({ subagent }: { subagent: AgentStreamSubagent }): ReactNod
       )}
     </div>
   );
-}
+});
 
 function subagentsWords(count: number): string {
   return `${count} ${count === 1 ? "subagent" : "subagents"}`;

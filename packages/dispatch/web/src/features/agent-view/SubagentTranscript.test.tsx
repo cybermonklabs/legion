@@ -491,22 +491,23 @@ describe("a subagent's transcript", () => {
     ["failed", 4, "completed", 7, "done"],
     ["incomplete", 4, "completed", 3, "incomplete"],
   ] as const)(
-    "a child that the list last showed %s at %i and an earlier page says is %s since %i reads %s",
+    "a child that the list showed %s at %i, while an earlier page that says it is %s since %i was on its way, reads %s",
     async (listed, listSeq, paged, pageSeq, shown) => {
+      const older = Promise.withResolvers<PageAnswer>();
       const view = openLiveView(
-        (before) =>
-          before === "older"
-            ? page([taskCall("a-task", "call-task", 400, 1), taskResult(pageSeq, paged)])
-            : page([]),
+        (before) => (before === "older" ? older.promise : page([])),
         ENTRIES,
         [SESSION],
         0,
         "older"
       );
-      view.frame(subagents(listSeq, scout({ state: listed, toolCallId: "call-task" })));
-      view.frame(subagents(5));
       await userEvent.click(await screen.findByRole("button", { name: "Load earlier turns" }));
       expect(view.reads()).toEqual(["older"]);
+      view.frame(subagents(listSeq, scout({ state: listed, toolCallId: "call-task" })));
+      view.frame(subagents(5));
+      await act(async () =>
+        older.resolve(page([taskCall("a-task", "call-task", 400, 1), taskResult(pageSeq, paged)]))
+      );
       const parentThread = await screen.findByTestId("agent-thread");
       expect(await within(parentThread).findByTestId("agent-subagent-line")).toHaveTextContent(
         `Map the relay · task · ${shown}`

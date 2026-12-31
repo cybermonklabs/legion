@@ -110,6 +110,10 @@ export const EMPTY_HISTORY: AgentHistory = {
   top: { kind: "unknown" },
 };
 
+export function awaitsRows({ beforeReplay, loadingGap, top }: AgentHistory): boolean {
+  return beforeReplay !== undefined || loadingGap !== undefined || top.kind === "loading";
+}
+
 export function pauseHistory(
   { conversation, history }: HistoryTranscript,
   newSubscription = false

@@ -1061,6 +1061,25 @@ describe("a call that started subagents", () => {
     ]);
   });
 
+  test("says in an earlier page the state of the last list sent before the page was asked for, though the child left the list", async () => {
+    const { publisher } = harness(delegate);
+    const secret = new Uint8Array(32);
+    publisher.attachHistory("s1", { read: () => undefined }, () => false, secret);
+    publisher.record(SUBJECT, task, false);
+    publisher.record(SUBJECT, done, false);
+    const asked = async () => {
+      const page = await publisher.history("s1", historyCursor(secret, undefined));
+      const view = viewOf(results(page?.frames ?? [])[0]);
+      return view?.kind === "subagent" ? view.children.map(({ state }) => state) : [];
+    };
+    publisher.setSubagents(SUBJECT, [reader]);
+    expect(await asked()).toEqual(["running"]);
+    publisher.setSubagents(SUBJECT, [{ ...reader, state: "completed" }]);
+    expect(await asked()).toEqual(["completed"]);
+    publisher.setSubagents(SUBJECT, []);
+    expect(await asked()).toEqual(["completed"]);
+  });
+
   test("learns a child from a list the runtime holds back, and sends its call's result once when the next list goes out", () => {
     const { published, publisher } = harness(delegate);
     publisher.record(SUBJECT, task, false);
