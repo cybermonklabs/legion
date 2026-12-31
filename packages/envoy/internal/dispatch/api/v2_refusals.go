@@ -9,6 +9,8 @@ var (
 	sessionIDMalformedRefusal = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
 
 	referenceInvalidRefusal = apicode.Refusal{Condition: apicode.ReferenceQueryInvalid, Code: apicode.InvalidReference}
+
+	referencedByIncompleteRefusal = apicode.Refusal{Condition: apicode.ReferencedByListingIncomplete, Code: apicode.InvalidQuery}
 )
 
 var (

@@ -84,12 +84,12 @@ type drainedBody struct {
 
 func (b *drainedBody) Read(p []byte) (int, error) {
 	if b.refusal != nil {
-		return 0, b.refusal
+		return 0, core.CallerEnded{Refusal: b.refusal}
 	}
 	n, err := b.receive(p)
 	if n > 0 || err == nil || errors.Is(err, io.EOF) {
 		if b.refusal = b.ask(); b.refusal != nil {
-			return 0, b.refusal
+			return 0, core.CallerEnded{Refusal: b.refusal}
 		}
 	}
 	return n, err

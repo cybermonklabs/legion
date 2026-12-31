@@ -203,6 +203,36 @@ func TestASpecSourceIsReadFromABranchTheAppReads(t *testing.T) {
 	}
 }
 
+// The log line of a spec source's refused access check names the file of the save that asked, though
+// an architecture source's save shares the check: where the App has no installation, and where the
+// repository has no such branch.
+//
+// Control: with checkSourceAccess or sourceAccessError off apirefusal.Forwards, the line names
+// architecture_source.go.
+func TestASpecSourcesRefusedAccessCheckLogsItsOwnFile(t *testing.T) {
+	t.Parallel()
+	logged, logger := apitest.ServerLog()
+	options := testserver.ArchitectureAppOptions(t, apitest.SpecSourceFake("acme/app"))
+	options.Logger = logger
+	handler, _, _ := testserver.NewTestServer(t, options)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	for _, refused := range []struct{ repo, branch string }{{"acme/missing", "main"}, {"acme/app", "gone"}} {
+		before := len(logged.String())
+		if response := apitest.DispatchRequest(t, handler, http.MethodPut, specSourcePath("CORE", refused.repo), map[string]any{"branch": refused.branch}, "alice"); response.Code != http.StatusConflict {
+			t.Fatalf("a save of %s on %q answers %d %s, want 409", refused.repo, refused.branch, response.Code, response.Body.String())
+		}
+		var lines []string
+		for _, line := range strings.Split(logged.String()[before:], "\n") {
+			if strings.Contains(line, " code=SOURCE_ACCESS ") {
+				lines = append(lines, line)
+			}
+		}
+		if len(lines) != 1 || !strings.Contains(lines[0], "/spec_source.go:") {
+			t.Errorf("the refused save of %s on %q logs %q, want one line whose site is in spec_source.go", refused.repo, refused.branch, lines)
+		}
+	}
+}
+
 // Every write of a spec source is a write of a setting, so each needs the settings scope. The
 // shared token, which holds no scope, is refused 403 OAUTH_SCOPE_REQUIRED naming settings for a
 // new source, for a move and for a removal, each leaving the sources as they stood and appending

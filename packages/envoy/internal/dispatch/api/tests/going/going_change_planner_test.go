@@ -171,7 +171,8 @@ func TestAPlannersFaultReachesItsLogWithoutItsText(t *testing.T) {
 
 func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	t.Parallel()
-	broken := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}, ServerGoingState: core.ServerGoingState{GoingRunEvents: api.NewGoingRunEventSignal()}}
+	var logs logtest.Buffer
+	broken := &core.Server{Deps: core.Deps{Logger: slog.New(slog.NewTextHandler(&logs, nil))}, ServerGoingState: core.ServerGoingState{GoingRunEvents: api.NewGoingRunEventSignal()}}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	planner := core.ServerChangePlannerForTest(broken, ctx)
@@ -182,6 +183,9 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	core.AgentListenerHoldChangeForTest(planner, held, release, "planner", agentwire.ClaimedRun{ID: "run"})
 	if held.Err() == nil {
 		t.Fatal("a hold that panics leaves its run at work")
+	}
+	if logged := logs.String(); strings.Count(logged, " panicked\"") != 2 || strings.Count(logged, " panic_type=runtime.") != 2 {
+		t.Fatalf("the two panics log no line each with the type of its value:\n%s", logged)
 	}
 }
 
