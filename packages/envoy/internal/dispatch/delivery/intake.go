@@ -214,6 +214,10 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 			}
 		}
 	}
+	if defaultBranchRunSubject(strings.Split(envelope.Topic, ".")) {
+		failed(partDefaultBranch, in.oweDefaultBranchRead(ctx, envelope.Payload))
+		return false, failures
+	}
 	raw := envelope.Payload
 	if raw == "" {
 		failed(partMergeWindow, in.applyWindow(ctx, envelope, nil, nil))

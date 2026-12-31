@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -17,12 +18,14 @@ import (
 )
 
 const (
-	repositoryBranchStaleAfter = time.Hour
-	repositoryBranchRetryAfter = 2 * WindowReconcileInterval
-	repositoryBranchPassLimit  = 45 * time.Second
-	repositoryBranchReadLimit  = 25 * time.Second
-	repositoryBranchWriteLimit = 15 * time.Second
-	repositoryBranchDelayLimit = 5 * time.Second
+	repositoryBranchStaleAfter       = 24 * time.Hour
+	repositoryBranchOwedAfter        = time.Hour
+	repositoryBranchHiddenRetryAfter = time.Hour
+	repositoryBranchRetryAfter       = 2 * WindowReconcileInterval
+	repositoryBranchPassLimit        = 45 * time.Second
+	repositoryBranchReadLimit        = 25 * time.Second
+	repositoryBranchWriteLimit       = 15 * time.Second
+	repositoryBranchDelayLimit       = 5 * time.Second
 )
 
 const repositoryBranchCorrectionBatch = 500
@@ -47,7 +50,8 @@ const repositoryBranchesQuery = `
 	left join repository_default_branches b using (repo)
 	left join repository_default_branch_read_retries retry using (repo)
 	cross join lateral (
-		select (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing)
+		select (b.read_at is null or b.read_at <= statement_timestamp() - $1::interval or id.missing
+				or b.read_owed_at is not null and b.read_at <= statement_timestamp() - $3::interval)
 			and (retry.retry_at is null or retry.retry_at <= statement_timestamp()) as due
 	) read
 	where (read.due or b.corrections_after is not null)
@@ -56,6 +60,8 @@ const repositoryBranchesQuery = `
 
 // RefreshRepositoryBranches is one pass over the repositories whose default branch or GitHub id is
 // due a read, or whose finished pull requests are still owed the answer of a changed default branch.
+// A recorded branch is due a read a day after its last read, or an hour after it where a run on the
+// repository's default branch has named another branch since (oweRepositoryRead).
 // It lasts at most repositoryBranchPassLimit, and at most repositoryBranchDelayLimit more for the
 // last wait that it stores. A repository with no recorded id goes first until it fails, and then the
 // one that has waited longest. One whose read fails, or the write of what that read answered, waits
@@ -79,7 +85,7 @@ func refreshRepositoryBranches(ctx context.Context, pool *store.Pool, broker *ev
 
 func refreshRepositoryBranchesIn(ctx, pass context.Context, pool *store.Pool, broker *events.Broker, client *githubapp.Client, repository string) error {
 	pass = githubrate.WithCaller(pass, "repository_branches")
-	rows, err := pool.Query(pass, repositoryBranchesQuery, repositoryBranchStaleAfter, repository)
+	rows, err := pool.Query(pass, repositoryBranchesQuery, repositoryBranchStaleAfter, repository, repositoryBranchOwedAfter)
 	if err != nil {
 		return fmt.Errorf("list the repositories Dispatch resolves: %w", err)
 	}
@@ -126,7 +132,7 @@ func recordRepositoryFromGitHub(ctx context.Context, pool *store.Pool, broker *e
 	cancelRead()
 	if err != nil {
 		if cannotSeeRepository(err) {
-			retry.at = readAt.Add(repositoryBranchStaleAfter)
+			retry.at = readAt.Add(repositoryBranchHiddenRetryAfter)
 		}
 		return retry, fmt.Errorf("read the default branch of %s: %w", repo, err)
 	}
@@ -156,6 +162,30 @@ func delayRepositoryRead(ctx context.Context, pool *store.Pool, repo string, ret
 		on conflict (repo) do update set retry_at = excluded.retry_at, write_failed = excluded.write_failed`,
 		repo, retry.at, retry.writeFailed); err != nil {
 		return fmt.Errorf("delay the next default branch read of %s: %w", repo, err)
+	}
+	return nil
+}
+
+func (in *Intake) oweDefaultBranchRead(ctx context.Context, payload string) error {
+	var run struct {
+		Repo       string `json:"repo"`
+		HeadBranch string `json:"head_branch"`
+	}
+	if err := json.Unmarshal([]byte(payload), &run); err != nil {
+		return fmt.Errorf("%w: %w", errMalformedPayload, err)
+	}
+	if run.Repo == "" || run.HeadBranch == "" {
+		return nil
+	}
+	return oweRepositoryRead(ctx, in.pool, run.Repo, run.HeadBranch, in.readTime())
+}
+
+func oweRepositoryRead(ctx context.Context, pool *store.Pool, repo, branch string, at time.Time) error {
+	if _, err := duty.ExecFenced(ctx, pool, `
+		update repository_default_branches set read_owed_at = $3
+		where repo = lower($1) and default_branch <> $2 and (read_owed_at is null or read_owed_at < $3)`,
+		repo, branch, at); err != nil {
+		return fmt.Errorf("owe %s a read of its default branch: %w", repo, err)
 	}
 	return nil
 }
@@ -211,7 +241,8 @@ const recordRepositoryBranchQuery = `
 	), written as (
 		insert into repository_default_branches (repo, default_branch, read_at)
 		values (lower($1), $2, $3)
-		on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at
+		on conflict (repo) do update set default_branch = excluded.default_branch, read_at = excluded.read_at,
+			read_owed_at = case when repository_default_branches.read_owed_at >= excluded.read_at then repository_default_branches.read_owed_at end
 		where repository_default_branches.read_at < excluded.read_at
 		returning repo, default_branch, read_at
 	), ended_wait as (

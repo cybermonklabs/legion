@@ -173,7 +173,7 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 				ageBranch := func() {
 					t.Helper()
 					apitest.SeedExec(t, database, "age the default branch past the refresh interval",
-						`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`, tc.mergeRepo)
+						`update repository_default_branches set read_at = now() - interval '25 hours' where repo = $1`, tc.mergeRepo)
 				}
 				alternateBranch.Store(true)
 				ageBranch()

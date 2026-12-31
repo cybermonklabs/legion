@@ -291,7 +291,7 @@ func TestARepositoryWhoseWriteFailsLeavesTheNextPassToTheOthers(t *testing.T) {
 			if _, err := pool.Exec(ctx, `update repository_default_branch_read_retries set retry_at = now() - interval '1 minute'`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '2 hours'`); err != nil {
+			if _, err := pool.Exec(ctx, `update repository_default_branches set read_at = now() - interval '25 hours'`); err != nil {
 				t.Fatal(err)
 			}
 			if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
@@ -432,7 +432,7 @@ func TestARepositoryWithoutItsGitHubIDGoesBeforeOneWithAnOldBranch(t *testing.T)
 	if _, err := pool.Exec(ctx, `
 		with unrecorded as (delete from project_repository_ids where repo = 'acme/b-no-id')
 		insert into repository_default_branches (repo, default_branch, read_at) values
-			('acme/a-old-branch', 'main', now() - interval '2 hours'), ('acme/b-no-id', 'main', now())`); err != nil {
+			('acme/a-old-branch', 'main', now() - interval '25 hours'), ('acme/b-no-id', 'main', now())`); err != nil {
 		t.Fatal(err)
 	}
 	if err := RefreshRepositoryBranches(ctx, pool, events.NewBroker(), fake.newTestClient()); err != nil {
@@ -480,7 +480,7 @@ func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 		"the release before changes it in the middle":    {change: previousRelease, branch: "trunk", first: 3, rest: 1},
 		"another writer records the same branch between": {change: record, branch: "main", protected: true, first: 2, rest: 2},
 		"the App loses the repository in the middle": {
-			change: atOnce(`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`),
+			change: atOnce(`update repository_default_branches set read_at = now() - interval '25 hours' where repo = $1`),
 			branch: "main", protected: true, first: 2, rest: 2, reads: 1,
 		},
 		"the repository waits after a refused read": {

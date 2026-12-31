@@ -18,17 +18,18 @@ import (
 type eventPart string
 
 const (
-	partEnvelope    eventPart = "envelope"
-	partPullRequest eventPart = "pull_request"
-	partPush        eventPart = "push"
-	partChecks      eventPart = "checks"
-	partDeployRun   eventPart = "deploy_run"
-	partMergeWindow eventPart = "merge_window"
-	partMergeGroup  eventPart = "merge_group"
-	partAuthority   eventPart = "authority"
+	partEnvelope      eventPart = "envelope"
+	partPullRequest   eventPart = "pull_request"
+	partPush          eventPart = "push"
+	partChecks        eventPart = "checks"
+	partDeployRun     eventPart = "deploy_run"
+	partMergeWindow   eventPart = "merge_window"
+	partMergeGroup    eventPart = "merge_group"
+	partAuthority     eventPart = "authority"
+	partDefaultBranch eventPart = "default_branch"
 )
 
-var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority}
+var eventParts = []eventPart{partEnvelope, partPullRequest, partPush, partChecks, partDeployRun, partMergeWindow, partMergeGroup, partAuthority, partDefaultBranch}
 
 type partFailure struct {
 	part eventPart
@@ -61,7 +62,7 @@ func fateOf(f partFailure, spent bool) fate {
 		return keep
 	case !spent:
 		return handBack
-	case f.part == partMergeGroup:
+	case f.part == partMergeGroup, f.part == partDefaultBranch:
 		return giveUp
 	}
 	return keep
