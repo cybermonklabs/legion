@@ -1,0 +1,8 @@
+delivery.DeployInput commit none
+delivery.DeployInput config_fingerprint none
+delivery.DeployInput deployed_at none
+delivery.DeployInput generation none
+delivery.DeployInput image_digest none
+delivery.DeployInput program none
+delivery.DeployInput repo none
+delivery.DeployInput url none
