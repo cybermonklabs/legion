@@ -286,14 +286,6 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 			return err
 		}
 		w.admission.QueueRetainedListings(ctx, retained)
-		// Each row this reconcile read gives its recorded issue the row's links where they differ,
-		// whether or not admission moved the record (R53): a level read moves none, and a link only a
-		// given-up event carried is not lost (workflow.Engine.TakeReadLinks).
-		for _, key := range slices.Sorted(maps.Keys(reads)) {
-			if err := w.engine.TakeReadLinks(ctx, tx, reads[key]); err != nil {
-				return fmt.Errorf("take the links of the read of %s: %w", key, err)
-			}
-		}
 		return nil
 	})
 }
