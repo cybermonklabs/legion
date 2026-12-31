@@ -208,7 +208,6 @@ func StoreWriteCallSites() map[string]string {
 		// inserting the comment rows. The lock-order test for Write covers that graph write.
 		"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
-		"cmd/dispatch-seed/write_items.go#writeComments":      "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",
