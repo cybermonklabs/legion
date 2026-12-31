@@ -2,11 +2,14 @@ import { afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { answerRequests } from "../../__tests__/network";
+import { renderWithQueries } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { TextMargin } from "./TextMargin";
@@ -54,7 +57,11 @@ const deletedRoot = comment("root-1", "", {
   deleted_by: { id: "bob", kind: "user" },
 });
 
-function landingOn(reply: Comment, rootComment = root): AddressedTextThread {
+function landingOn(
+  reply: Comment,
+  rootComment = root,
+  replies: Comment[] = [reply]
+): AddressedTextThread {
   return {
     artifactSlug: "spec",
     issueKey: "CORE-1",
@@ -64,7 +71,7 @@ function landingOn(reply: Comment, rootComment = root): AddressedTextThread {
       anchor: null,
       key: root.id,
       lastReplyAt: reply.created_at,
-      replies: [reply],
+      replies,
       resolved: false,
       root: { comment: rootComment, kind: "comment" },
     },
@@ -209,17 +216,8 @@ test("Reply answers the root once the post under a refused reply is deleted, and
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
   const reply = comment("reply-1", "The export ledger.", { reply_to: root.id });
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
-  const page = (named: Comment) => (
-    <MemoryRouter>
-      <QueryClientProvider client={queryClient}>
-        <Margin landing={landingOn(named)} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  const view = render(page(reply));
+  const page = (named: Comment) => <Margin landing={landingOn(named)} />;
+  const view = renderWithQueries(page(reply), { wrapper: MemoryRouter });
   try {
     await user.click(screen.getByRole("button", { name: "Reply" }));
     await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Then rename it.");
@@ -249,3 +247,52 @@ test("Reply answers the root once the post under a refused reply is deleted, and
     createComment.mockRestore();
   }
 });
+
+for (const accepted of [true, false]) {
+  const decided = accepted ? "accepted" : "rejected";
+  test(`words kept for one nested post stay beside another's address once the suggestion is ${decided}`, async () => {
+    const user = userEvent.setup();
+    const suggested = (decision: boolean | null) =>
+      comment("root-1", "Name the export ledger.", {
+        suggestion: { accepted: decision, replace_with: "the export ledger" },
+      });
+    answerRequests(
+      http.get(`/api/v2/comments/${root.id}`, () =>
+        Response.json({
+          ...suggested(accepted),
+          replies: [],
+          suggestion_decision: {
+            actor: { id: "alice", kind: "user" },
+            at: "2026-09-10T00:02:00Z",
+          },
+        })
+      )
+    );
+    const first = comment("reply-1", "The export ledger.", {
+      author: { id: "carol", kind: "user" },
+      reply_to: root.id,
+    });
+    const second = comment("reply-2", "The import ledger.", { reply_to: root.id });
+    const page = (named: Comment, decision: boolean | null) => (
+      <Margin landing={landingOn(named, suggested(decision), [first, second])} />
+    );
+    const keptLine =
+      "Your reply to the comment by carol is kept. Press Continue reply to go on with it.";
+    const lines = () => screen.queryAllByRole("status").map((line) => line.textContent);
+    const view = renderWithQueries(page(first, null), { wrapper: MemoryRouter });
+    try {
+      await user.click(screen.getByRole("button", { name: "Reply" }));
+      await user.type(await screen.findByRole("textbox", { name: "Reply" }), "Then rename it.");
+      view.rerender(page(second, null));
+      expect(lines()).toEqual([keptLine]);
+
+      view.rerender(page(second, accepted));
+      const label = accepted ? "Accepted" : "Rejected";
+      expect(await screen.findByText(new RegExp(`${label} by alice`))).toBeVisible();
+      expect(lines()).toEqual([keptLine]);
+      expect(screen.getByRole("button", { name: "Continue reply" })).toBeVisible();
+    } finally {
+      view.unmount();
+    }
+  });
+}

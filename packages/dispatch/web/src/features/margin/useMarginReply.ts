@@ -78,7 +78,7 @@ function useReplyState(
   let current: ReplyState = saved.scope === scope ? saved : { choice: "unset", scope };
   const chosen = openReplyOf(current)?.post;
   const chosenPost = chosen === undefined ? undefined : (postIn(thread, chosen.id) ?? chosen);
-  const chosenDeleted = chosenPost !== undefined && postDeletion(chosenPost) !== null;
+  const chosenDeleted = postDeletion(chosenPost) !== null;
   if (chosenDeleted) current = { choice: "unset", scope };
   const fallback =
     openReplyOf(current) === undefined ? preferredPost(thread, named, held) : undefined;

@@ -619,7 +619,7 @@ export function ThreadCard({
       />
     );
   const otherKeptReply = (post: ThreadComment) =>
-    reply === undefined || post.id === replyParent.id || decidedWithNoSend ? null : (
+    reply === undefined || post.id === replyParent.id ? null : (
       <OtherKeptReply onOpen={reply.open} post={post} />
     );
   const articleRef = useRef<HTMLElement>(null);
