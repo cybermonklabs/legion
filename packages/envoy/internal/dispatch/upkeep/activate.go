@@ -49,12 +49,17 @@ func (r *runner) activate(ctx context.Context) error {
 		return fmt.Errorf("reconcile the earlier search queue: %w", err)
 	}
 	for {
-		done, err := r.fillAges(ctx)
+		done, held, err := r.fillAges(ctx)
 		if err != nil {
 			return fmt.Errorf("fill search window ages: %w", err)
 		}
 		if done {
 			break
+		}
+		if held {
+			if err := r.waitForHeld(ctx); err != nil {
+				return err
+			}
 		}
 	}
 	return r.fillCounts(ctx)
@@ -378,9 +383,8 @@ var ageFillBatch = `select kind, id from embeddings
 	where (kind, id) > ($1, $2) and kind ~ '^(` + windowKindAlternation + `)$'
 	order by kind, id limit $3`
 
-func (r *runner) fillAges(ctx context.Context) (bool, error) {
-	var done bool
-	err := r.write(ctx, func(tx pgx.Tx) error {
+func (r *runner) fillAges(ctx context.Context) (done, held bool, err error) {
+	err = r.write(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlanByKey); err != nil {
 			return err
 		}
@@ -402,17 +406,24 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 		}
 		if len(items) != 0 {
 			kinds, ids := itemInputs(items)
-			kept, err := TakeItems(ctx, tx, kinds, ids)
+			taken, err := TakeItems(ctx, tx, kinds, ids)
 			if err != nil {
 				return err
+			}
+			free := 0
+			for free < len(taken) && taken[free] == free {
+				free++
+			}
+			if held = free == 0; held {
+				return nil
 			}
 			if err := r.requireActivation(ctx, tx, true); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, RefreshWindowAges, pick(kinds, kept), pick(ids, kept)); err != nil {
+			if _, err := tx.Exec(ctx, RefreshWindowAges, kinds[:free], ids[:free]); err != nil {
 				return err
 			}
-			last := items[len(items)-1]
+			last := items[free-1]
 			_, err = tx.Exec(ctx, `update search_upkeep_state set ages_cursor = array[$1, $2]::text[] where id`, last.kind, last.id)
 			return err
 		}
@@ -423,7 +434,7 @@ func (r *runner) fillAges(ctx context.Context) (bool, error) {
 		_, err = tx.Exec(ctx, `update search_upkeep_state set ages_filled_at = clock_timestamp(), ages_cursor = null where id`)
 		return err
 	})
-	return done, err
+	return done, held, err
 }
 
 const RefreshWindowAges = `with keys as materialized (
