@@ -83,6 +83,14 @@ func outsideWriteMayStand(ctx context.Context) {
 const pointOutside = "outside"
 
 func (s *server) beforeOutsideWrite(ctx context.Context) error {
+	if err := s.storePointOutside(ctx); err != nil {
+		return err
+	}
+	store.AttemptFrom(ctx).RecordDurable("a write outside the database starts")
+	return nil
+}
+
+func (s *server) storePointOutside(ctx context.Context) error {
 	claim, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
 	if !keyed || claim.Generation == "" {
 		return nil

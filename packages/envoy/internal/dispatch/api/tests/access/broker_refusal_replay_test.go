@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -56,6 +59,38 @@ func TestAKeptBrokerDeleteReplaysNoContent(t *testing.T) {
 				t.Fatalf("first answer and replay called the broker %v, want only %q", calls, row.call)
 			}
 		})
+	}
+}
+
+func TestAWriteToTheBrokerDoesNotRunAgain(t *testing.T) {
+	t.Parallel()
+	broker := apitest.NewTourSecretsBroker(t)
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{TestHooks: true, AgentSecretsURL: broker.Server.URL})
+	for _, write := range []struct {
+		name, method, path, call string
+		body                     any
+	}{
+		{"grant", http.MethodDelete, "/api/v2/credential-grants/%s", "/v1/grants/%s/revoke-by-approver", nil},
+		{"machine login", http.MethodDelete, "/api/v2/machine-logins/%s", "/v1/launcher-credentials/%s/revoke-by-approver", nil},
+		{"sign-in", http.MethodDelete, "/api/v2/me/signins/%s", "/v1/person-signins/%s/revoke", nil},
+		{"approval", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/approve", map[string]any{"state": "approved"}},
+		{"dismissal", http.MethodPut, "/api/v2/credential-requests/%s/state", "/v1/credential-requests/%s/dismiss", map[string]any{"state": "dismissed"}},
+	} {
+		for form, key := range map[string]string{"without a key": "", "with a key": "broker-write-" + uuid.NewString()} {
+			id := uuid.NewString()
+			path := fmt.Sprintf(write.path, id)
+			response := apitest.KeyedRequest(t, handler, write.method, path, write.body, "alice", key)
+			if response.Code/100 != 2 {
+				t.Errorf("%s %s: %d %s, want it taken", write.name, form, response.Code, response.Body)
+			}
+			if calls := broker.CallsTo(http.MethodPost, fmt.Sprintf(write.call, id)); calls != 1 {
+				t.Errorf("%s %s called the broker %d times, want one", write.name, form, calls)
+			}
+			attempts := testserver.AttemptsOf(t, handler, write.method, path)
+			if len(attempts) != 1 || !slices.Contains(attempts[0].Durable, "a write outside the database starts") {
+				t.Errorf("%s %s ran %+v, want one attempt that no other may follow", write.name, form, attempts)
+			}
+		}
 	}
 }
 
