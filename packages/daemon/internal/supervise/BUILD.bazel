@@ -245,6 +245,7 @@ go_test(
         "takeback_restart_test.go",
         "task_confirmed_test.go",
         "task_readmission_test.go",
+        "task_retry_checks_test.go",
         "task_run_fence_test.go",
         "task_text_test.go",
         "taskway_delivery_test.go",

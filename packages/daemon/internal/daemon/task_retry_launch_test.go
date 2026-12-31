@@ -1057,23 +1057,49 @@ func (r *taskRetryRig) retryInANewSession(what string) {
 
 func (r *taskRetryRig) failWhileTheDaemonIsDown() supervise.Claim {
 	r.t.Helper()
+	return r.failWhileTheDaemonIsDownAs("locator = null", false)
+}
+
+func (r *taskRetryRig) failWithItsProcessEnded() supervise.Claim {
+	r.t.Helper()
+	return r.failWhileTheDaemonIsDownAs(`process_ended_at = now(), process_ended_generation = generation,
+		process_ended_incarnation = locator->>'incarnation'`, true)
+}
+
+func (r *taskRetryRig) failWhileTheDaemonIsDownAs(process string, keepsLocator bool) supervise.Claim {
+	r.t.Helper()
 	if loc := r.claim(r.token).Locator; loc != nil {
 		if err := r.rt.Runtime.Stop(r.ctx, *loc); err != nil {
 			r.t.Fatalf("end the process of %s: %v", r.token, err)
 		}
 	}
 	r.d.stop()
-	if _, err := r.pool.Exec(r.ctx, `update claims set state = 'failed', locator = null, failure = 'the runtime refused its launch',
+	if _, err := r.pool.Exec(r.ctx, `update claims set state = 'failed', `+process+`, failure = 'the runtime refused its launch',
 		failure_cause = 'launch_refused', failed_at = now() where token = $1`, string(r.token)); err != nil {
 		r.t.Fatalf("fail %s while the daemon is down: %v", r.token, err)
 	}
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	failed := r.awaitState(r.token, supervise.StateFailed, "the boot reads the worker failed")
-	if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return r.launches() != r.spawned }); brought || failed.Locator != nil {
-		r.t.Fatalf("the premise does not stand: the boot brought the failed worker back. %s; want it failed with no process", r.say("after the boot"))
+	if brought := testwait.Holds(taskRetryHold, testwait.Poll, func() bool { return r.launches() != r.spawned }); brought ||
+		(failed.Locator != nil) != keepsLocator || keepsLocator && failed.ProcessEndedAt().IsZero() {
+		r.t.Fatalf("the premise does not stand: the boot brought the failed worker back, or it reads the worker's locator %+v with its "+
+			"process end at %s. %s; want it failed with no process, keeping its locator %t", failed.Locator, failed.ProcessEndedAt(),
+			r.say("after the boot"), keepsLocator)
 	}
 	return failed
+}
+
+func TestAFreshSessionRetryOfATaskWorkerWhoseProcessEndedStartsItsNextLaunchInANewSession(t *testing.T) {
+	t.Parallel()
+	r := newTaskRetryRig(t)
+	failed := r.failWithItsProcessEnded()
+	r.retryInANewSession("the retry in a new session")
+	_, successor := r.awaitNext("the retry in a new session")
+	if successor.Session == failed.Session {
+		t.Fatalf("the retry in a new session started launch %d in the session %s that the failed worker held. %s; want a new session",
+			r.took.Launch+1, failed.Session, r.say("after the retry"))
+	}
 }
 
 func TestARetriedTaskWorkerThatAsksForItsTaskByCommandIsNotToldItHasNone(t *testing.T) {

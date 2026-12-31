@@ -449,6 +449,42 @@ func (m *Machine) ReadStoredStop(ctx context.Context) error {
 	return nil
 }
 
+// CheckTaskRetry asks what PrepareTaskRetry asks before the retry changes anything: whether the claim stands as
+// the retry read it, whether the record still asks it for its step, and, for a new session, whether the claim
+// runs no live process and whether another process holds its session and role.
+func (m *Machine) CheckTaskRetry(ctx context.Context, r TaskRetry) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "CheckTaskRetry"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	return m.taskRetryRefusal(ctx, r, false)
+}
+
+func (m *Machine) taskRetryRefusal(ctx context.Context, r TaskRetry, pass bool) error {
+	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
+		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
+		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
+			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+	}
+	if err := judgeStanding(ctx, m.claim.Token, pass); err != nil {
+		return err
+	}
+	if !r.Fresh {
+		return nil
+	}
+	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+		return &RefusedError{State: m.claim.State, Request: "retry in a new session",
+			Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+	}
+	if _, err := forgottenBy(r.By); err != nil {
+		return err
+	}
+	_, err := m.mayForget(ctx, "retry in a new session")
+	return err
+}
+
 func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -456,17 +492,11 @@ func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if !RunsNothingState(m.claim.State) || m.claim.Generation != r.Generation ||
-		m.claim.StoppedStartRow != r.StoppedRow || m.claim.StopHolds() != r.Stopped || !m.holdsRetriedTask(r) {
-		return &RefusedError{State: m.claim.State, Request: "retry the task launch",
-			Reason: "the claim no longer stands as this retry read it: its stop, its generation or the launch it holds moved on; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
+	if err := m.taskRetryRefusal(ctx, r, true); err != nil {
+		return err
 	}
 	why := ""
 	if r.Fresh {
-		if m.claim.Locator != nil {
-			return &RefusedError{State: m.claim.State, Request: "retry in a new session",
-				Reason: "the claim has a process now, so its session was kept; read the claim's state (`read_state`, or `legion claims list`), then send the retry again"}
-		}
 		forgot, err := forgottenBy(r.By)
 		if err != nil {
 			return err

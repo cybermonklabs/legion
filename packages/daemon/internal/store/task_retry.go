@@ -28,7 +28,9 @@ func (s *Store) EndStoppedTaskLaunch(ctx context.Context, token claim.Token, lau
 		tag, err := tx.Exec(ctx, `update task_agent_launches l
 			set ended_at = coalesce(l.ended_at, c.process_ended_at, now())
 			from claims c
-			where c.token = l.claim_token and c.token = $1 and c.locator is null and c.state = any($8)
+			where c.token = l.claim_token and c.token = $1 and c.state = any($8)
+			  and (c.locator is null or c.process_ended_at is not null and c.process_ended_generation = c.generation
+			       and c.locator->>'incarnation' = c.process_ended_incarnation)
 			  and c.stopped_start_row = $9 and c.generation = $10
 			  and (c.stopped_start_row <> 0 and c.last_start_row <= greatest(c.stopped_start_row, 0)) = $11::boolean
 			  and l.issue = $2 and l.task_key = $3 and l.attempt = $4::uuid and l.launch = $5

@@ -7,11 +7,13 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -84,13 +86,26 @@ func (s *server) retryHeldTask(w http.ResponseWriter, r *http.Request, m *superv
 			return store.StartTaskRetryPastStop(ctx, pool, worker, mark)
 		}
 	}
+	ctx, cancel := s.decision(r, token)
+	decided := sync.OnceFunc(cancel)
+	defer decided()
+	if err := m.CheckTaskRetry(ctx, retry); err != nil {
+		s.operationFailure(w, r, by, "retry", token, err)
+		return 0, "", false, false
+	}
+	if launch != nil {
+		if err := s.endRetriedTaskWaits(r.Context(), *launch); err != nil {
+			s.logRequestFailure(r, err, "api: end the task waits of a launch the operator retries", "claim", token)
+			s.refuse(w, r, http.StatusServiceUnavailable, fmt.Sprintf("could not end the wait of %s's launch before its retry, so nothing changed: %v", token, err))
+			return 0, "", false, false
+		}
+	}
 	if launch != nil && (c.StopHolds() || fresh) && s.endStoppedTaskLaunch != nil {
 		if err := s.endTheStoppedLaunch(r.Context(), c, *launch); err != nil {
 			s.operationFailure(w, r, by, "retry", token, err)
 			return 0, "", false, false
 		}
 	}
-	ctx, decided := s.decision(r, token)
 	err := m.PrepareTaskRetry(ctx, retry)
 	decided()
 	if err != nil {
@@ -115,9 +130,42 @@ func (s *server) endTheStoppedLaunch(ctx context.Context, c supervise.Claim, lau
 	err := s.endStoppedTaskLaunch(ctx, c.Token, launch, c.Pending.TaskLaunchProof, c.StoppedStartRow, c.StopHolds(), c.Generation)
 	if errors.Is(err, store.ErrTaskCustodyChanged) {
 		return &supervise.RefusedError{State: c.State, Request: "retry the task launch", Err: fmt.Errorf(
-			"%w; its stop and launch stay as they are: read the claim's state (`read_state`, or `legion claims list`), then send the retry again", err)}
+			"%w; this retry ended neither its stop nor its launch: read the claim's state (`read_state`, or `legion claims list`), then send the retry again", err)}
 	}
 	return err
+}
+
+func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunch) error {
+	client, ok := s.dispatch.(dispatch.TaskWaitClient)
+	if !ok || s.pool == nil {
+		return nil
+	}
+	pending, err := store.ReadOnly(ctx, s.pool, "read whether a task wait of the issue is pending", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var pending bool
+		err := tx.QueryRow(ctx, `select exists (
+			select 1 from outbox o join processed_events e on e.source = 'task-wait-deadline' and e.event_id = o.payload->>'id'
+			where o.issue = $1 and o.kind = $2)`, launch.Issue, record.OutboxKindWaitDue).Scan(&pending)
+		return pending, err
+	})
+	if err != nil || !pending {
+		return err
+	}
+	saved, found, err := store.TaskWaitLaunch(ctx, s.pool, launch.Issue, launch.Task, launch.Attempt, launch.Launch)
+	if err != nil || !found {
+		return err
+	}
+	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
+	if err != nil {
+		return err
+	}
+	for _, wait := range snapshot.TaskWaits() {
+		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
+			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, saved.TaskWaitProof()); err != nil {
+				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *server) taskHeldRetry(r *http.Request, c supervise.Claim) (*claim.TaskLaunch, []string, bool, error) {
@@ -136,7 +184,6 @@ func (s *server) taskHeldRetry(r *http.Request, c supervise.Claim) (*claim.TaskL
 		return nil, nil, false, err
 	}
 	if s.reconcilesTaskIssue != nil {
-		// An outside issue whose grant was released has no task left to give, and its reconcile would refuse it after the retry changed the claim.
 		issues = slices.DeleteFunc(issues, func(issue string) bool { return !s.reconcilesTaskIssue(issue) })
 	}
 	if len(issues) == 0 {
