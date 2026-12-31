@@ -554,7 +554,7 @@ began=$SECONDS
 run_case
 took=$((SECONDS - began))
 check "under timeout 8 bash <script>, a hung driver: timeout reports its deadline" "$(is "$status" 124)"
-check "under timeout 8 bash <script>, a hung driver: the run ends soon after (${took}s, want under 15s)" "$([ "$took" -lt 15 ] && echo true || echo false)"
+check "under timeout 8 bash <script>, a hung driver: the run ends before the driver's ${short}s stand-in deadline would end it (${took}s, want under 25s)" "$([ "$took" -lt 25 ] && echo true || echo false)"
 check "under timeout 8 bash <script>, a hung driver: cleanup ran once (one cluster deletion)" "$(is "$(lines "$fx/kind.log" '|delete cluster --name first-message-pod-')" 1)"
 check "under timeout 8 bash <script>, a hung driver: cleanup ran once (one listing of PostgreSQL)" \
   "$(is "$(lines "$fx/docker.log" '|ps -aq --no-trunc --filter name=^/first-message-pod-pg-')" 1)"

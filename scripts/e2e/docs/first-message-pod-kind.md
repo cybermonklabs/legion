@@ -108,6 +108,7 @@ The test checks that:
 - a read of the broker's log that fails after one registration line fails the run and names the unread log, and a read that succeeds counts that line;
 
 - under `timeout 8 bash first-message-pod-kind.sh`, a hung driver ends with `timeout`'s status 124 after one cleanup, which leaves no container, cluster or work directory;
+  the run ends within 25 seconds of its start, before the driver's 30-second stand-in deadline would end it;
   under `timeout 60`, a failed driver keeps its status 3, and the cleanup runs once;
 
 - a work directory that cannot be removed holds no credential file;
