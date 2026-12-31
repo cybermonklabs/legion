@@ -17,10 +17,9 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).renameArtifact(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteLeftOutToolCall,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/artifacts/{id}"),
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
+	Successor:  core.SuccessorIs(http.MethodPatch, "/artifacts/{id}"),
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.Artifact{}, Request: renameArtifactInput{},
 	},

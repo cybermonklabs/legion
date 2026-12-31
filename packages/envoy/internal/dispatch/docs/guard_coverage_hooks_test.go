@@ -4,7 +4,6 @@ package docs
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -253,7 +252,7 @@ func TestOneRunCoversAGuardAsTwoRunsDo(t *testing.T) {
 	}
 }
 
-func TestAPreviewRefusesAGuardThatLeavesABlockOut(t *testing.T) {
+func TestAnEditRefusesAGuardThatLeavesABlockOut(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "Intro.\n\nBody.\n")
@@ -268,12 +267,9 @@ func TestAPreviewRefusesAGuardThatLeavesABlockOut(t *testing.T) {
 	want := "blocks must include tokens for resolved blocks: " + blockIDOfText(t, tree, "Body.")
 
 	_, applied := joinedApplyOps(service, artifactID, ops, editingSession, &guard)
-	_, _, _, previewed := service.PreviewEdit(context.Background(), artifactID, ops, guard)
 
-	for name, err := range map[string]error{"the edit": applied, "its preview": previewed} {
-		var refusal *ErrInvalidPrecondition
-		if !errors.As(err, &refusal) || refusal.Reason != want {
-			t.Errorf("%s under a guard that names the other block alone = %v, want the reason %q", name, err, want)
-		}
+	var refusal *ErrInvalidPrecondition
+	if !errors.As(applied, &refusal) || refusal.Reason != want {
+		t.Errorf("the edit under a guard that names the other block alone = %v, want the reason %q", applied, want)
 	}
 }

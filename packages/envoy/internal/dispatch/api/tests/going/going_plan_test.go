@@ -1,0 +1,163 @@
+//go:build testhooks
+
+package going_test
+
+import (
+	"fmt"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func carryOutCommandRows(t *testing.T, client agentwire.Client, runID string, want []int) map[int]int {
+	t.Helper()
+	run, step := apitest.ClaimCommandRows(t, client, runID, want)
+	answered := make(map[int]int)
+	for _, row := range run.Rows {
+		result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+		if err != nil {
+			t.Fatalf("carry out row %d: %v", row.Row, err)
+		}
+		answered[row.Row] = result.Status
+		body := apitest.CommandJSON(t, map[string]any{
+			"call":   map[string]any{"tool": row.Tool, "arguments": row.Arguments},
+			"result": fmt.Sprintf("step %d, call 1: status %d\n%s", step, result.Status, result.Body),
+		})
+		if _, err := client.Step(t.Context(), agentwire.StepRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+			Step: step, Kind: agentwire.StepTool, Body: body}); err != nil {
+			t.Fatalf("save the result of row %d: %v", row.Row, err)
+		}
+		step++
+	}
+	if err := client.End(t.Context(), agentwire.EndRequest{Run: run.ID, LeaseToken: run.LeaseToken, State: agentwire.StateDone}); err != nil {
+		t.Fatal(err)
+	}
+	return answered
+}
+
+func TestGoingCatalogueUsesNodeAndDomainOperations(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry schedule")
+	blocker := w.FileIssue(t, "Dock repairs")
+	hull := w.FileIssue(t, "Hull work")
+	paint := w.FileIssue(t, "Paint the hull")
+	open := w.SessionAsk(t, issue, "Should we ship the timetable?")
+	taken := w.SessionAsk(t, issue, "Should we ship the rota?")
+	bobs := apitest.DispatchRequest(t, w.Bob, http.MethodPost, "/api/v1/asks/"+taken.ID+"/answer", map[string]any{"selected": []string{"Ship"}}, "")
+	apitest.RequireCommandStatus(t, "bob answers the rota ask first", bobs, http.StatusOK)
+	bobAnswer := apitest.DecodeBody[model.Ask](t, bobs).Answer
+	notes := apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe ferry leaves at nine.\n").Artifact.ID
+	moving := apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "moving.md", "# Moving\n\nThe dock opens at eight.\n").Artifact.ID
+
+	answer := func(selected string, replaces *time.Time) map[string]any {
+		body := map[string]any{"state": "answered", "selected": []string{selected}, "expected_edited_at": nil}
+		if replaces != nil {
+			body["expected_answer_at"] = replaces.Format(time.RFC3339Nano)
+		}
+		return body
+	}
+	review := map[string]any{"state": "approved", "version": 1}
+	create := apitest.CommandCall(t, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.CommandWitnessProject, "parent": hull, "title": "Hull survey",
+	})
+	moveUnder := func(child string) agentwire.PlanChange {
+		change := apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{"parent": "$5"})
+		change.Needs = []int{5}
+		return change
+	}
+	path, client := w.Propose(t, "Answer the asks, approve the documents, block the schedule and survey the hull",
+		apitest.CommandCall(t, http.MethodPut, "/api/v2/asks/"+open.ID+"/state", answer("Ship", nil)),
+		apitest.CommandCall(t, http.MethodPut, "/api/v2/asks/"+taken.ID+"/state", answer("Hold", &bobAnswer.At)),
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+notes+"/reviews", review),
+		apitest.CommandCall(t, http.MethodPost, "/api/v2/artifacts/"+moving+"/reviews", review),
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_add": []string{blocker}}),
+		create, moveUnder(paint), moveUnder(hull))
+	plan := w.ReadPlan(t, path)
+	if len(plan.Rows) != 8 || plan.State != "waiting" {
+		t.Fatalf("the plan holds %d rows in %s, want 8 waiting", len(plan.Rows), plan.State)
+	}
+	apitest.UploadDocument(t, w.Alice, "/api/v1/issues/"+issue, "moving.md", "# Moving\n\nThe dock opens at seven.\n")
+
+	ticks := make([]apitest.CommandTick, len(plan.Rows))
+	for row := range ticks {
+		ticks[row] = apitest.CommandTick{Row: row, Tick: true}
+	}
+	apitest.RequireCommandStatus(t, "approve every row", w.Review(t, path, plan, ticks...), http.StatusOK)
+	answered := carryOutCommandRows(t, client, plan.Run, []int{0, 1, 2, 3, 4, 5, 6, 7})
+
+	want := map[int]int{
+		0: http.StatusOK, 1: http.StatusForbidden, 2: http.StatusCreated, 3: http.StatusConflict,
+		4: http.StatusOK, 5: http.StatusCreated, 6: http.StatusOK,
+	}
+	for row, status := range want {
+		if answered[row] != status {
+			t.Errorf("row %d answered %d, want %d", row, answered[row], status)
+		}
+	}
+	if answered[7] < http.StatusBadRequest {
+		t.Errorf("row 7, the move of the hull under its own new child, answered %d, want a refusal", answered[7])
+	}
+	states := make([]string, len(plan.Rows))
+	for at, row := range w.ReadPlan(t, path).Rows {
+		states[at] = row.State
+	}
+	if wantStates := []string{"done", "failed", "done", "failed", "done", "done", "done", "failed"}; !slices.Equal(states, wantStates) {
+		t.Errorf("the rows ended %v, want %v", states, wantStates)
+	}
+
+	if got := w.ReadAsk(t, open.ID); got.State != "answered" || got.Answer == nil ||
+		model.CanonicalLogin(got.Answer.User) != apitest.CommandWitnessAlice || !slices.Equal(got.Answer.Selected, []string{"Ship"}) {
+		t.Errorf("the ask alice may answer reads %+v, want her Ship answer", got.Answer)
+	}
+	if got := w.ReadAsk(t, taken.ID); got.Answer == nil || model.CanonicalLogin(got.Answer.User) != apitest.CommandWitnessBob ||
+		!slices.Equal(got.Answer.Selected, []string{"Ship"}) {
+		t.Errorf("the ask bob answered reads %+v, want bob's Ship answer kept", got.Answer)
+	}
+	if actors := w.RunEvents(t, plan.Run, "ask.answered"); !slices.Equal(actors, []string{apitest.CommandWitnessAlice}) {
+		t.Errorf("the run stored ask.answered events by %v, want one by alice", actors)
+	}
+	if got := w.Reviews(t, notes); len(got) != 1 || got[0].State != "approved" || got[0].Version != 1 ||
+		model.CanonicalLogin(got[0].Actor.ID) != apitest.CommandWitnessAlice {
+		t.Errorf("the reviews of the unchanged document are %+v, want alice's approval of version 1", got)
+	}
+	if got := w.Reviews(t, moving); len(got) != 0 {
+		t.Errorf("the document that moved past the shown version holds reviews %+v, want none", got)
+	}
+	if got := w.Blockers(t, issue); !slices.Equal(got, []string{blocker}) {
+		t.Errorf("the schedule is blocked by %v, want %s", got, blocker)
+	}
+
+	issues := w.Issues(t)
+	find := func(key, title string) apitest.CommandIssue {
+		t.Helper()
+		at := slices.IndexFunc(issues, func(issue apitest.CommandIssue) bool { return key != "" && issue.Key == key || issue.Title == title })
+		if at < 0 {
+			t.Fatalf("no issue %s %q in %+v", key, title, issues)
+		}
+		return issues[at]
+	}
+	survey := find("", "Hull survey")
+	if survey.Parent != hull || find(paint, "").Parent != survey.Key || find(hull, "").Parent != "" {
+		t.Errorf("after the moves the survey is under %q, the paint issue under %q and the hull under %q; want %s, %s and none",
+			survey.Parent, find(paint, "").Parent, find(hull, "").Parent, hull, survey.Key)
+	}
+
+	path, client = w.Propose(t, "Unblock the schedule",
+		apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"needs_remove": []string{blocker}}))
+	plan = w.ReadPlan(t, path)
+	apitest.RequireCommandStatus(t, "approve the removal", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
+	if answered := carryOutCommandRows(t, client, plan.Run, []int{0}); answered[0] != http.StatusOK {
+		t.Errorf("the removal of the blocker answered %d, want 200", answered[0])
+	}
+	if got := w.Blockers(t, issue); len(got) != 0 {
+		t.Errorf("after the removal the schedule is blocked by %v, want nothing", got)
+	}
+}

@@ -23,6 +23,7 @@ import {
   type RunLevel,
 } from "../RunControls";
 import type { EndAction } from "../run-states";
+import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
 import {
   approveHeld,
@@ -340,17 +341,26 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   const said = notKept.map((one) => {
     const name = choiceName(one);
     if (one.untick) return `you had unticked ${name}`;
-    return one.row.class === "create_plain"
-      ? `you had changed the title of ${name} to “${one.edit ?? ""}”`
-      : `you had changed the words of ${name}`;
+    if (one.row.class === "create_plain") {
+      return `you had changed the title of ${name} to “${one.edit ?? ""}”`;
+    }
+    if (one.values !== undefined) {
+      return `you had changed ${Object.keys(one.values).map(valueName).join(", ")} in ${name}`;
+    }
+    return `you had changed the words of ${name}`;
   });
   return `Not kept: ${said.join("; ")}.`;
 }
 
-function showNewest(view: HTMLElement): void {
+// Where the newest turn's question stands below the top of the view.
+function newestOffset(view: HTMLElement): number | undefined {
   const turn = view.querySelector<HTMLElement>("[data-plan-turn]");
-  if (turn === null) return;
-  view.scrollTop += turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  if (turn === null) return undefined;
+  return turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+}
+
+function showNewest(view: HTMLElement): void {
+  view.scrollTop += newestOffset(view) ?? 0;
 }
 
 type Read = "none" | "some" | "all";
@@ -620,6 +630,7 @@ export function restingModel(
     changed: live.changed,
     corrections: turns.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended: live.ended,
     enter: live.approve,
@@ -654,6 +665,7 @@ export function restingModel(
     toggle: live.toggle,
     undo: live.undo,
     undoRun: live.undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: false,
     words: turns[0] ?? run?.words ?? "",
@@ -737,12 +749,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const view = viewRef.current;
     if (view === null || !following.current) return;
     showNewest(view);
-    placedAt.current = view.scrollTop;
+    placedAt.current = newestOffset(view);
   }, []);
+  // The person scrolled away when the newest question moved in the view. The browser also scrolls
+  // the view when the content above the question grows, but it keeps the question where it was, so
+  // that is no move of the person's, and the view still follows.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
-    if (Math.abs(view.scrollTop - placedAt.current) > 1) following.current = false;
+    const now = newestOffset(view);
+    if (now === undefined || Math.abs(now - placedAt.current) > 1) following.current = false;
   }, []);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
@@ -1491,6 +1507,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     changed: live.changed,
     corrections: said.slice(1),
     edit: live.edit,
+    editValue: live.editValue,
     edits: live.edits,
     ended,
     enter: enterOnPlan,
@@ -1550,6 +1567,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     toggle: live.toggle,
     undo: live.undo,
     undoRun,
+    values: live.values,
     undoable: run?.undoable === true,
     waitsForChanges: kept,
     words: said[0] ?? asked,

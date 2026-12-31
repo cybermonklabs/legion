@@ -32,9 +32,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).dismissInbox(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
-	WriteClass:  core.ScopeSessionForAPI,
+	Successor:  core.SuccessorIs(http.MethodPatch, "/me/marks"),
+	WriteClass: core.ScopeSessionForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: inboxDismissResponse{}, Request: inboxDismissRequest{},
 	},

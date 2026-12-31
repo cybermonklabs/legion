@@ -1,0 +1,157 @@
+import { afterEach, beforeAll, beforeEach, expect, jest, test } from "bun:test";
+import { screen, within } from "@testing-library/react";
+
+import { realClock, tick } from "../../../__tests__/fake-clock";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
+import {
+  type Bar,
+  flush,
+  give,
+  openBar,
+  planRowElement,
+  planSeen,
+  runOf,
+  writes,
+} from "./plan-bar-fixture";
+import { broadcastCall, changePlan, commentCall, issueCall } from "./plan-fixture";
+import { resetKeptRun } from "./run-store";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+  resetKeptRun();
+});
+
+const REVIEW = "/api/v2/going-runs/run-1/plan-review";
+
+function reviewed(bar: Bar): readonly unknown[] {
+  return writes(bar, "PUT", REVIEW);
+}
+
+const INPUT_ROLES = ["textbox", "spinbutton", "combobox", "checkbox"] as const;
+
+function inputs(row: HTMLElement): readonly string[] {
+  return INPUT_ROLES.flatMap((role) =>
+    within(row)
+      .queryAllByRole(role)
+      .filter((input) => input.getAttribute("data-plan-tick") === null)
+      .map(() => role)
+  );
+}
+
+test("a call row in review gives each editable value an input by its type, and Approve sends the changed values", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVIEW}`, () => changePlan([issueCall], { state: "approved" }));
+  try {
+    await planSeen(bar, changePlan([issueCall]));
+    const row = within(planRowElement(0));
+    expect(planRowElement(0).textContent).toContain(
+      "Change an issue “Export the board as CSV” DEMO-15"
+    );
+    expect(planRowElement(0).textContent).toContain("Labelsexport");
+    expect(row.queryByRole("textbox", { name: "Labels" })).toBeNull();
+    expect(inputs(planRowElement(0))).toEqual(["textbox", "spinbutton", "combobox", "checkbox"]);
+    const priority = row.getByRole<HTMLInputElement>("spinbutton", { name: "Priority" });
+    expect(priority.value).toBe("2");
+    await bar.user.clear(priority);
+    await bar.user.type(priority, "1");
+    const status = row.getByRole("combobox", { name: "Status" });
+    expect(status.textContent).toContain("Todo");
+    await bar.user.click(status);
+    await flush();
+    await bar.user.click(screen.getByRole("option", { name: "Done" }));
+    await flush();
+    expect(status.textContent).toContain("Done");
+    const title = row.getByRole<HTMLInputElement>("textbox", { name: "Title" });
+    await bar.user.clear(title);
+    await bar.user.type(title, "Export the board as CSV");
+    await bar.user.click(row.getByRole("checkbox", { name: "Notify" }));
+    await tick(600, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 1 change" }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [
+          {
+            row: 0,
+            tick: true,
+            values: { notify: true, priority: 1, status: "done", title: "Export the board as CSV" },
+          },
+        ],
+      }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("Approve stays held while an edited call value does not fit its type", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar, changePlan([issueCall]));
+    const priority = within(planRowElement(0)).getByRole("spinbutton", { name: "Priority" });
+    await bar.user.clear(priority);
+    await tick(600, 100);
+    expect(planRowElement(0).textContent).toContain("Priority needs a whole number.");
+    await bar.user.click(screen.getByRole("button", { name: "Approve 1 change" }));
+    await flush();
+    expect(reviewed(bar)).toEqual([]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a comment call row shows its body to edit, and the edited body goes with the approval", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVIEW}`, () => changePlan([commentCall], { state: "approved" }));
+  try {
+    await planSeen(bar, changePlan([commentCall]));
+    const body = within(planRowElement(0)).getByRole<HTMLTextAreaElement>("textbox", {
+      name: "Body",
+    });
+    expect(body.value).toBe("The ferry is late.");
+    await bar.user.clear(body);
+    await bar.user.type(body, "The ferry is an hour late.");
+    await tick(600, 100);
+    await bar.user.click(screen.getByRole("button", { name: "Approve 1 change" }));
+    await flush();
+    expect(reviewed(bar)).toEqual([
+      expect.objectContaining({
+        rows: [{ row: 0, tick: true, values: { body: "The ferry is an hour late." } }],
+      }),
+    ]);
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a done broadcast-like call row shows its recipients and words with no input", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVIEW}`, () => changePlan([broadcastCall], { state: "approved" }));
+  try {
+    await planSeen(bar, changePlan([broadcastCall]));
+    expect(planRowElement(0).textContent).toContain("Cannot be undone");
+    await bar.user.click(screen.getByRole("button", { name: "Approve 1 change" }));
+    await flush();
+    const done = changePlan([{ ...broadcastCall, state: "done" }], { state: "done" });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), plan: done, state: "done" });
+    await give(bar, "run-1", "row", { plan: 1, row: 0 });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    const row = planRowElement(0);
+    expect(row.getAttribute("data-plan-mark")).toBe("done");
+    expect(inputs(row)).toEqual([]);
+    expect(row.textContent).toContain("Standup moves to ten.");
+    expect(
+      [...row.querySelectorAll("[data-plan-values] span")].map((one) => one.textContent)
+    ).toEqual(expect.arrayContaining(["s-ana", "s-ben"]));
+  } finally {
+    bar.restore();
+  }
+});

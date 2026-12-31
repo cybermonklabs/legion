@@ -15,9 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).settleNode(arg0, arg1)
 	},
-	GoingExempt: core.GoingWriteLeftOutToolCall,
-	WriteClass:  core.ScopeProjectForAPI,
-	ID:          &core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
+	WriteClass: core.ScopeProjectForAPI,
+	ID:         &core.IdRoute{Reason: "a node's store address under the issue, which FindNodeUnderIssue decodes and no prefix shortens"},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: nodeStateWritten{}, Request: core.ActorInput{}, OptionalRequest: true,
 		Refusals: []core.RouteAnswer{{Status: http.StatusGone, Body: core.ArtifactDeletedBody{}}},

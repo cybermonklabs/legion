@@ -15,9 +15,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&server{Server: apiMoveServer}).deleteArchitectureSource(arg0, arg1)
 	},
-	GoingExempt: goingWriteArchitecture,
-	Successor:   core.SuccessorIs(http.MethodDelete, "/projects/{key}/architecture-sources/{owner}/{repo}"),
-	WriteClass:  core.ScopeProjectForAPI,
+	Successor:  core.SuccessorIs(http.MethodDelete, "/projects/{key}/architecture-sources/{owner}/{repo}"),
+	WriteClass: core.ScopeProjectForAPI,
 	Shape: core.RouteShape{
 		Status: http.StatusNoContent, Request: core.ActorInput{}, OptionalRequest: true,
 	},

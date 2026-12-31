@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -84,18 +84,35 @@ func sameGoingRoster(saved, current []byte) bool {
 	return reflect.DeepEqual(prior, now)
 }
 
-func (s *Server) goingRosterTold(ctx context.Context, reader model.Actor, answer agentwire.CallAnswer) (agentwire.CallAnswer, error) {
-	if answer.Status != http.StatusOK {
-		return answer, nil
-	}
-	if answer.Cut {
-		answer.Body = nil
-		return answer, nil
-	}
+func (s *Server) goingRosterTold(ctx context.Context, caller ResolvedCaller) (agentwire.CallAnswer, error) {
+	var answer agentwire.CallAnswer
 	var listed []AgentResponse
-	if err := json.Unmarshal(answer.Body, &listed); err != nil {
-		return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
+	seen := make(map[string]bool)
+	for offset := 0; ; {
+		answer = s.ServeAgentRead(ctx, caller, "/api/v2/agents?limit="+strconv.Itoa(MaxListLimit)+"&offset="+strconv.Itoa(offset))
+		if answer.Status != http.StatusOK {
+			return answer, nil
+		}
+		if answer.Cut {
+			answer.Body = nil
+			return answer, nil
+		}
+		var listedPage Page[AgentResponse]
+		if err := json.Unmarshal(answer.Body, &listedPage); err != nil {
+			return agentwire.CallAnswer{}, fmt.Errorf("decode the agent roster: %w", err)
+		}
+		for _, agent := range listedPage.Items {
+			if !seen[agent.SessionID] {
+				seen[agent.SessionID] = true
+				listed = append(listed, agent)
+			}
+		}
+		offset += len(listedPage.Items)
+		if len(listedPage.Items) == 0 || offset >= listedPage.Total {
+			break
+		}
 	}
+	reader := caller.Actor
 	viewer, err := s.ViewerOf(ctx, reader)
 	if err != nil {
 		return agentwire.CallAnswer{}, err

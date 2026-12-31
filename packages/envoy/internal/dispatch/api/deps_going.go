@@ -18,6 +18,10 @@ type GoingDepsInput struct {
 	// WebSearch searches the web for a run, through the provider the operator configured
 	// (cmd/dispatch: DISPATCH_WEB_SEARCH_KIND); nil means this server has no web search, which it
 	// says to a run that asks for one.
-	WebSearch      websearch.Provider
-	GoingRunEvents *core.GoingRunEventSignal
+	WebSearch websearch.Provider
+	// WouldDeliver is Auto-review's delivery rule; see Deps.WouldDeliver.
+	WouldDeliver core.DeliveryRule
+	// WouldDeliverStored is its rule over stored events; see Deps.WouldDeliverStored.
+	WouldDeliverStored core.StoredDeliveryRule
+	GoingRunEvents     *core.GoingRunEventSignal
 }

@@ -531,13 +531,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 			return
 		}
 	}
-	mutation := core.GoingMutation(r.Context())
 	var comment model.Comment
-	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
-		err := mutation.PrepareIssueWrite(ctx, tx)
-		if err == nil {
-			comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
-		}
+	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		comment, err = s.lockedComment(ctx, tx, r.PathValue("id"))
 		if err == nil && action != "resolve" {
 			err = core.LockSuggestionPlanHolder(ctx, tx, comment)
 		}
@@ -550,33 +546,6 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 	defer tx.Rollback(r.Context())
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
-	var keep func(context.Context, pgx.Tx) error
-	if mutation != nil {
-		effect := mutation.Reject
-		if action != "reject" || effect == nil || effect.Comment != comment.ID ||
-			comment.IssueKey == nil || *comment.IssueKey != effect.Item {
-			s.WriteHandlerError(w, r, core.ErrGoingMutation)
-			return
-		}
-		keep = func(ctx context.Context, tx pgx.Tx) error {
-			return mutation.Keep(ctx, tx, nil, http.StatusOK)
-		}
-		if comment.DeletedAt != nil || comment.Resolved || comment.Suggestion == nil ||
-			comment.Suggestion.Accepted != nil || comment.Anchor == nil || comment.Anchor.Orphaned {
-			mutation.KeptRejection()
-			if err := ledger.CommitReading(r.Context(), keep); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return
-			}
-			core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
-			return
-		}
-		if comment.Anchor.ArtifactID != effect.Artifact || comment.Anchor.MarkID != comment.ID {
-			s.WriteHandlerError(w, r, core.ErrGoingMutation)
-			return
-		}
-		documentCtx = docs.WithReplacementRejection(documentCtx)
-	}
 	artifactName, err := s.CommentArtifactName(r.Context(), tx, comment)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -643,21 +612,9 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 				markErr = s.Deps.Docs.RejectSuggestion(documentCtx, comment.Anchor.ArtifactID, comment.Anchor.MarkID, actor)
 			}
 			if markErr != nil {
-				if mutation != nil && errors.Is(markErr, docs.ErrSuggestionNoLongerReplacement) {
-					mutation.KeptRejection()
-					if err := ledger.CommitReading(r.Context(), keep); err != nil {
-						s.WriteHandlerError(w, r, err)
-						return
-					}
-					core.WriteJSON(w, http.StatusOK, texttrees.NewShapedComment(comment, texttrees.Wanted(r)))
-					return
-				}
 				if !errors.Is(markErr, docs.ErrAnchorOrphaned) {
 					s.WriteHandlerError(w, r, markErr)
 					return
-				}
-				if mutation != nil {
-					mutation.KeptRejection()
 				}
 				changed := !comment.Anchor.Orphaned
 				if err := recordOrphanedCommentAnchor(ledger, &comment); err != nil {
@@ -671,7 +628,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 						return
 					}
 				}
-				if err := ledger.CommitReading(r.Context(), keep); err != nil {
+				if err := ledger.CommitReading(r.Context(), nil); err != nil {
 					s.WriteHandlerError(w, r, err)
 					return
 				}
@@ -775,7 +732,7 @@ func (s *server) commentActionAs(w http.ResponseWriter, r *http.Request, actor m
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := ledger.CommitReading(r.Context(), keep); err != nil {
+	if err := ledger.CommitReading(r.Context(), nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
