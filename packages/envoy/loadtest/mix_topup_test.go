@@ -438,7 +438,7 @@ func TestMixTopUpReadsTheCredentialOwnersAnswers(t *testing.T) {
 	defer srv.Close()
 	mr := newMixRun(s, newLogger("test", io.Discard))
 	rows := newCollector[reqRec](1)
-	mr.send(t.Context(), newAPI(srv.URL, mixAgentToken, 1), req, true, rows)
+	mr.send(t.Context(), newAPI(srv.URL, mixAgentToken, 1), req, true, &requestLoad{recs: rows})
 	if sent := rows.snapshot(); len(sent) != 1 || sent[0].status != http.StatusOK {
 		t.Fatalf("own-answer request was answered %+v", sent)
 	}

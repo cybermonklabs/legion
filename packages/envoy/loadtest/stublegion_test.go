@@ -870,7 +870,7 @@ func TestStubLegionClosesActualNATSPublisherAndKeepsPubAckUnknown(t *testing.T) 
 	}
 	first := testwait.Receive(t, "the phase's NATS connection", transports)
 	testwait.Receive(t, "the first phase's connected NATS transport", connected)
-	testwait.Eventually(t, "a real PubAck", func() bool { return stand.published.Load() > 0 })
+	testwait.Eventually(t, "a real PubAck", func() bool { return stand.counts.of(stubLegionKey).published.Load() > 0 })
 	if status := set("mode=hold"); status != http.StatusOK {
 		t.Fatalf("hold answered %d", status)
 	}

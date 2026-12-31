@@ -390,7 +390,7 @@ func TestTheFailoverMatchFindsEachWriteOfTheDaemon(t *testing.T) {
 					t.Fatalf("%s drew no target", mount)
 				}
 				recs := newCollector[reqRec](1)
-				if mr.send(ctx, a, req, true, recs); len(recs.snapshot()) != 1 || recs.snapshot()[0].status/100 != 2 {
+				if mr.send(ctx, a, req, true, &requestLoad{recs: recs}); len(recs.snapshot()) != 1 || recs.snapshot()[0].status/100 != 2 {
 					t.Fatalf("%s %s %v was answered %+v, want 2xx", req.method, req.path, req.body, recs.snapshot())
 				}
 			}

@@ -534,7 +534,7 @@ func checkOneLiveSession(t *testing.T, s *mixSetup, base string) {
 	}
 	subscribed(1)
 	dialed := make(chan string, 1)
-	d.sockets.replace(ctx, &d.done, func() {}, func(_, _ int64, status int, err error) { dialed <- fmt.Sprintf("%d %v", status, err) }, func(int) {})
+	d.sockets.replace(ctx, &d.done, func(int64) {}, func(_, _ int64, status int, err error) { dialed <- fmt.Sprintf("%d %v", status, err) }, func(int) {})
 	if got, want := testwait.Receive(t, "the answer to the live session's second socket", dialed), fmt.Sprintf("%d <nil>", http.StatusSwitchingProtocols); got != want {
 		t.Errorf("GET %s was answered %s, want %s", accesslog.LiveSocketRoute, got, want)
 	}
@@ -586,7 +586,9 @@ func TestTheServerAnswersEveryReadThatTheReplaySends(t *testing.T) {
 	mr := newMixRun(s, newLogger("test", io.Discard))
 	recs := newCollector[reqRec](1 << 12)
 	began := time.Now()
-	keeper.sendAll(base, reads, func(ctx context.Context, a *api, req mixRequest) { mr.send(ctx, a, req, true, recs) })
+	keeper.sendAll(base, reads, func(ctx context.Context, a *api, req mixRequest) {
+		mr.send(ctx, a, req, true, &requestLoad{recs: recs})
+	})
 
 	sent, refused := map[string]int{}, map[string]bool{}
 	searches, unnamedSearches := 0, 0

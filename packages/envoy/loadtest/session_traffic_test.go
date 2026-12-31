@@ -24,7 +24,7 @@ func TestListedMixSessionsExcludePullRequestSubscribers(t *testing.T) {
 		{"subscriber record unread", 22990, nil, "subscriber heartbeat failed", measureUnmeasured},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows := loadMeasures(judgeInput{Floors: floorsTenfold, Load: &loadFacts{RegisteredScheduled: 2289, SessionsScheduled: 22890, SessionsListed: &tc.listed, Subscribers: tc.subscribers, SubscribersReason: tc.why}})
+			rows := loadMeasures(judgeInput{Floors: floorsTenfold, Load: &loadFacts{RegisteredScheduled: 2289, SessionsScheduled: 22890, SessionsListed: &listedSessions{Path: listedSessionsPath, Reads: 60, Lowest: &tc.listed, Highest: &tc.listed}, Subscribers: tc.subscribers, SubscribersReason: tc.why}})
 			for _, m := range rows {
 				if m.ID != measureLoadLiveSessions {
 					continue
@@ -68,7 +68,7 @@ func TestSessionTrafficChecksTheIdsSentAgainstTheFullPopulationPlan(t *testing.T
 					t.Fatal("poll drew no request")
 				}
 				mr.sessionTraffic.plan(req)
-				mr.send(context.Background(), a, req, true, newCollector[reqRec](1))
+				mr.send(context.Background(), a, req, true, &requestLoad{recs: newCollector[reqRec](1)})
 			}
 			rec := mr.sessionTraffic.record()
 			rows := sessionTrafficMeasures(judgeInput{SessionTraffic: rec})
