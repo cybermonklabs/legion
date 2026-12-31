@@ -24,6 +24,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,6 +111,45 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type sleepsAtOnce struct{ *clocktest.Fake }
+
+func (c sleepsAtOnce) Sleep(_ context.Context, d time.Duration) error {
+	c.Advance(d)
+	return nil
+}
+
+//nolint:paralleltest // each row's logtest.SetDefault sets the process's default logger, which the retry's WARN lines go to
+func TestARetrysLinesNameLockTimeoutOnlyWhereALockWaitEndedTheAttempt(t *testing.T) {
+	for _, row := range []struct {
+		lost  string
+		ended *pgconn.PgError
+		bound bool
+	}{
+		{"gave up waiting for a lock", &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}, true},
+		{"was refused a lock", &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}, false},
+		{"lost a deadlock", &pgconn.PgError{Code: deadlockDetected}, false},
+		{"could not serialize", &pgconn.PgError{Code: serializationFailure}, false},
+	} {
+		t.Run(row.lost, func(t *testing.T) {
+			records := &logtest.Recorder{}
+			logtest.SetDefault(t, records)
+			err := Locking{RetryBudget: 3 * time.Second, Clock: sleepsAtOnce{clocktest.New(time.Unix(0, 0).UTC())}}.RetryTableConflicts(t.Context(), "a fill", "held", func(context.Context) error { return row.ended })
+			if !errors.Is(err, row.ended) {
+				t.Fatalf("the retry returned %v, want the attempts' error %v", err, row.ended)
+			}
+			paused, last := warnings(records, "pgmigrate: a fill "+row.lost+"; after its pause"), warnings(records, "pgmigrate: a fill "+row.lost+" on its last attempt")
+			if len(paused) == 0 || len(last) != 1 {
+				t.Fatalf("the retry wrote %d lines about a pause and %d about its last attempt, want at least one and one", len(paused), len(last))
+			}
+			for _, line := range append(paused, last...) {
+				if bound, named := line["lock_timeout"]; named != row.bound {
+					t.Errorf("the line of attempt %s names lock_timeout %q: %t, want %t", line["attempt"], bound, named, row.bound)
+				}
+			}
+		})
 	}
 }
 
