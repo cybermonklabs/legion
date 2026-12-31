@@ -37,7 +37,8 @@ f"{ROOT}/scripts/a.sh"; it does not join a path that the program builds from par
 os.path.join(ROOT, "scripts", "a.sh") gives only a.sh. Files lists each entry and each script it
 reached. A script reached through relative links inside the checkout is listed with the file
 that the links name, resolved one path step at a time as the system does, and that file's
-relative paths are followed too; a file is scanned once from each directory it is reached in.
+relative paths are followed too, from the resolved directory of the name that reached it; a file
+is scanned once for each such directory and extension (.py is read as Python, others as shell).
 A script reached through a link that leaves the checkout, on the file or on a directory of its
 path, is listed and not read, as is an absolute link inside the checkout and a chain of links
 that does not end. Data lists the other files under .github/ that a reached file names, leaving
@@ -140,7 +141,7 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		}
 	}
 	files, data, tools := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	scanned := map[[2]string]bool{}
+	scanned := map[[3]string]bool{}
 	queue := slices.Clone(entries)
 	for len(queue) > 0 {
 		file := path.Clean(queue[len(queue)-1])
@@ -160,10 +161,12 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		case !info.Mode().IsRegular():
 			continue
 		}
-		key := [2]string{real, path.Dir(file)}
-		if dir, _, err := executedResolve(root, key[1]); err == nil {
-			key[1] = dir
+		here, _, err := executedResolve(root, path.Dir(file))
+		if err != nil {
+			return executedInventory{}, fmt.Errorf("stat %s: %w", path.Dir(file), err)
 		}
+		ext := path.Ext(file)
+		key := [3]string{real, here, ext}
 		files[file] = true
 		if scanned[key] {
 			continue
@@ -176,7 +179,6 @@ func executedInventoryOf(root executedTree, entries []string) (executedInventory
 		if real != file {
 			queue = append(queue, real)
 		}
-		here, ext := path.Dir(file), path.Ext(file)
 		lines := executedShellCode(string(text))
 		if ext == ".py" {
 			lines = executedPythonCode(string(text))
@@ -334,7 +336,7 @@ func executedResolve(root executedTree, name string) (string, fs.FileInfo, error
 			return "", nil, err
 		}
 		if path.IsAbs(link) {
-			return "", nil, fmt.Errorf("%w: %s is an absolute link to %s", errExecutedLinkOut, current, link)
+			return "", nil, fmt.Errorf("%w: %s is an absolute link to %q", errExecutedLinkOut, current, link)
 		}
 		pending = slices.Concat(strings.Split(link, "/"), pending)
 	}

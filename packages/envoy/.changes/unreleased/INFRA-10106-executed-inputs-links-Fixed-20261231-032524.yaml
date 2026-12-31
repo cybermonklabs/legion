@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  `merge-bot-check executed-inputs` keeps inside its workspace in the build service's gVisor pods, where a rooted lookup follows a directory link to an absolute path outside the root. It resolves each path one link at a time before any other lookup, refuses an entry whose link leaves the checkout, and lists without reading a script or `.github` data name whose link leaves it. A name below a regular file, or a link through one, is missing, as the system finds it, instead of ending the command. Two links to their own directory no longer make the scan go on, and an absolute link is refused by name.
+  `merge-bot-check executed-inputs` keeps inside its workspace in the build service's gVisor pods, where a rooted lookup follows a directory link to an absolute path outside the root. It resolves each path one link at a time before any other lookup, refuses an entry whose link leaves the checkout, and lists without reading a script or `.github` data name whose link leaves it. Where a script names a file below a regular file, or a link through one, the name is missing, as the system finds it, and no longer ends the command; such an entry is still refused. Two links to their own directory no longer make the scan go on. An entry that is an absolute link is refused with a message that names the link; a script reached through one is listed and not read.
 time: 2026-12-31T03:25:24Z
 custom:
   Issue: INFRA-10106
