@@ -152,6 +152,7 @@ func (p *projectPause) launchOwed(ctx context.Context, c supervise.Claim, pauseI
 			return err
 		}
 		late, err := store.QueueLatePauseLaunchTx(ctx, tx, held, c.Token, pause.OwedStartRow)
+		p.log.Info("pause dbg late launch", "late", fmt.Sprintf("%+v", late), "err", fmt.Sprint(err), "claim", c.Token, "last", c.LastStartRow, "stopped", c.StoppedStartRow, "added", added)
 		if err != nil || late == nil {
 			return err
 		}

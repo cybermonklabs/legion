@@ -2,6 +2,12 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -101,4 +107,64 @@ func storedState(t *testing.T, pool *store.Pool, token claim.Token) (string, str
 		t.Fatalf("read the stored claim %s: %v", token, err)
 	}
 	return state, session
+}
+
+func init() {
+	if !slices.Contains(os.Args, "-test.run=TestPairs") {
+		return
+	}
+	must := func(err error) {
+		if err != nil {
+			fmt.Println("PAIRS BROKEN", err)
+			os.Exit(3)
+		}
+	}
+	here, err := os.Getwd()
+	must(err)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(here))))
+	raw, err := os.ReadFile("testdata/ab/map.json")
+	must(err)
+	replaced := map[string]map[string]string{}
+	must(json.Unmarshal(raw, &replaced))
+	work, err := os.MkdirTemp("", "pairs")
+	must(err)
+	for _, side := range []string{"M", "S"} {
+		overlay := map[string]string{}
+		for path, by := range replaced[side] {
+			if by != "" {
+				by = filepath.Join(root, by)
+			}
+			overlay[filepath.Join(root, path)] = by
+		}
+		body, err := json.Marshal(map[string]any{"Replace": overlay})
+		must(err)
+		must(os.WriteFile(filepath.Join(work, side+".json"), body, 0o600))
+		began := time.Now()
+		build := exec.Command("go", "test", "-c", "-overlay", filepath.Join(work, side+".json"), "-o", filepath.Join(work, side+".test"), ".")
+		build.Stdout, build.Stderr = os.Stdout, os.Stdout
+		must(build.Run())
+		fmt.Println("PAIRS BUILT", side, time.Since(began).Round(time.Second))
+	}
+	const name = "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels"
+	sides := []string{"M", "S"}
+	for round := range 10 {
+		for i := range sides {
+			side := sides[(round+i)%len(sides)]
+			began := time.Now()
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			fmt.Printf("\nPAIRS RUN %s %d\n", side, round)
+			child := exec.CommandContext(ctx, filepath.Join(work, side+".test"), "-test.run=^"+name+"$", "-test.v", "-test.count=1", "-test.timeout=75s", "-test.paniconexit0")
+			child.Stdout, child.Stderr = os.Stdout, os.Stdout
+			child.WaitDelay = 10 * time.Second
+			err := child.Run()
+			cancel()
+			verdict := "PASS"
+			if err != nil {
+				verdict = "FAIL"
+			}
+			fmt.Printf("\nPAIRS %s %s %d %s\n", verdict, side, round, time.Since(began).Round(100*time.Millisecond))
+		}
+	}
+	fmt.Println("PAIRS DONE")
+	os.Exit(0)
 }

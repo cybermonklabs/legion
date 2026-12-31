@@ -485,6 +485,7 @@ func (r *outbox) endsLeftover(ctx context.Context, row record.OutboxRow, cause e
 }
 
 func (r *outbox) finish(ctx context.Context, row record.OutboxRow, successor *record.OutboxRow) error {
+	defer func() { r.log.Info("outbox dbg row finished", "row", row.ID, "kind", row.Kind) }()
 	if r.failFinish != nil {
 		if err := r.failFinish(row); err != nil {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
@@ -3021,6 +3022,17 @@ func (r *outbox) handOffImportedWorkerStart(ctx context.Context, row record.Outb
 }
 
 func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest) (runErr error) {
+	r.log.Info("outbox dbg row runs", "row", row.ID, "payload", fmt.Sprintf("%+v", string(row.Payload)))
+	defer func() {
+		state := "none"
+		if token, err := payload.ClaimOf(r.project, payload.ClaimIssue(row.Issue)); err == nil {
+			if m, ok := r.supervisor.Machine(token); ok {
+				v := m.View()
+				state = fmt.Sprintf("%s gen=%d session=%q last=%d stopped=%d owed=%t cancelled=%t wake=%+v pending=%t", v.Claim.State, v.Claim.Generation, v.Claim.Session, v.Claim.LastStartRow, v.Claim.StoppedStartRow, v.Claim.BootRelaunchOwed, v.Claim.BootRelaunchCancelled, v.WakeWaiting, v.Claim.Pending != nil)
+			}
+		}
+		r.log.Info("outbox dbg row ran", "row", row.ID, "op", payload.Op, "err", fmt.Sprint(runErr), "claim", state)
+	}()
 	var releasedOutside bool
 	if r.releaseOutsideForTeam != nil && (payload.Op == "issue_close" || payload.Op == "tree_close") {
 		// A superseded row can settle custody it already closed before the outbox acknowledges it.
