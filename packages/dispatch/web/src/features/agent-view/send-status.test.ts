@@ -76,6 +76,7 @@ const ordinary = stored("ordinary", "Done: it is at /dash.", {
 const watchedListed: SendStatusContext = {
   listed: true,
   now: NOW,
+  reportsSaved: false,
   rowsSince: undefined,
   sessionId: SESSION,
   state: undefined,
@@ -263,6 +264,40 @@ test.each([
       ? "role:reviewer"
       : `session:${SESSION}`;
     expect(line([...deliveries], context, { target })).toEqual(expected);
+  }
+);
+
+const WAITS = "The agent has not read this yet. It waits until the agent can take it.";
+const reports = { reportsSaved: true } as const;
+
+test.each([
+  ["on the page that sent it", [attempt()], reports, {}, { sendStatus: WAITS }],
+  [
+    "on another person's page whose rows reach back past it",
+    [attempt()],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_START },
+    { author: { id: "ana", kind: "user" } },
+    { sendStatus: WAITS },
+  ],
+  [
+    "on a page whose rows do not reach back past it",
+    [attempt()],
+    { ...reports, ...notSending, rowsSince: ROWS_FROM_JUST_BEFORE },
+    {},
+    {},
+  ],
+  ["until it did", [attempt(accepted)], reports, {}, { sendStatus: ACCEPTED }],
+  ["that is a side question", [attempt({ delivery: "btw" })], reports, {}, {}],
+  ["that has its reply", [attempt({ reply_id: ordinary.id })], reports, {}, {}],
+  ["that did not leave Dispatch", [attempt({ state: "failed" })], reports, {}, {}],
+  ["from another agent", [attempt()], reports, { author: { id: "x", kind: "session" } }, {}],
+  ["to several agents", [attempt()], reports, { broadcast_id: "b1" }, {}],
+  ["to a role", [attempt()], reports, { target: "role:reviewer" }, {}],
+  ["to an agent that does not report", [attempt()], {}, {}, {}],
+] as const)(
+  "a message that no agent reported as saved, %s",
+  (_, deliveries, context, message, expected) => {
+    expect(line([...deliveries], context, message)).toEqual(expected);
   }
 );
 

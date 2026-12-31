@@ -237,7 +237,8 @@ function mergeTranscript(
   viewer: string | undefined,
   windowClock: number | undefined,
   sessionListed: boolean | undefined,
-  rowsSince: number | undefined
+  rowsSince: number | undefined,
+  reportsSaved: boolean
 ) {
   const { byMessage, deferred, posted, slots, storedById } = rows;
   const timeline: TranscriptMessage[] = [];
@@ -277,6 +278,7 @@ function mergeTranscript(
       ? sendStatusMarks(source, {
           listed: sessionListed,
           now,
+          reportsSaved,
           rowsSince,
           sessionId,
           state: unreadStates.get(source.id),
@@ -540,6 +542,7 @@ export function AgentRuntimeThread({
   placeholder,
   replayCount,
   replayedIds,
+  reportsSaved,
   resetKey,
   rowsSince,
   sendAgain,
@@ -570,6 +573,7 @@ export function AgentRuntimeThread({
   placeholder: string;
   replayCount: number;
   replayedIds: ReadonlySet<string>;
+  reportsSaved: boolean;
   resetKey: string;
   rowsSince: number | undefined;
   sendAgain: SendAgainControl;
@@ -613,9 +617,11 @@ export function AgentRuntimeThread({
         viewer,
         windowClock,
         sessionListed,
-        rowsSince
+        rowsSince,
+        reportsSaved
       ),
     [
+      reportsSaved,
       rows,
       rowsSince,
       sessionId,

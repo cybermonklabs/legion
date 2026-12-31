@@ -636,6 +636,7 @@ export function AgentConversationPage({
           }
           replayCount={replays}
           replayedIds={replayedIds}
+          reportsSaved={agent?.capabilities?.includes("acp") === true}
           resetKey={sessionId}
           rowsSince={rowsSince}
           sendAgain={{ pending: sendingAgain, press: onSend }}
