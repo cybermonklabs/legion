@@ -301,6 +301,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of that agent's state", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
 		{What: "a person's read of their marks on agents", Gate: "core.(*Server).LeaveOutUnseenReplies", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/me/agents/state", nil)},
+		{What: "a person's read of their mark on a thread", Gate: "inbox.(*Server).requireSeen", Status: http.StatusOK,
+			Send: asPerson(http.MethodGet, "/api/v2/me/marks/thread/"+own.Comment, nil)},
 		{What: "a person's read of the earlier messages of an agent", Gate: "access.(*Server).readsSessionContent", Status: http.StatusConflict,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
 		{What: "a person's marks on a document", Gate: "access.(*Server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",

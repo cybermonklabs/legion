@@ -71,7 +71,7 @@ func TestAFailedPrincipalReadIsDiagnosedOnceWithoutItsBackendsDetail(t *testing.
 			if len(warnings) != 1 {
 				t.Fatalf("the failed principal read wrote %d diagnoses, want one:\n%s", len(warnings), logged)
 			}
-			for _, field := range []string{" route=" + read.path + " ", " code=IDENTITY_ERROR ", `sentinel="context deadline exceeded"`} {
+			for _, field := range []string{" route=" + read.path + " ", " code=IDENTITY_ERROR ", " sentinels=[context.DeadlineExceeded] "} {
 				if !strings.Contains(warnings[0], field) {
 					t.Errorf("the diagnosis omits %s: %s", field, warnings[0])
 				}
