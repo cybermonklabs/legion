@@ -19,7 +19,7 @@ type EditAskInput struct {
 	Multiple    *bool              `json:"multiple"`
 	Urgency     *string            `json:"urgency" closedset:"urgency"`
 	Actor       *model.Actor       `json:"actor"`
-	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at another count is refused 409 and stores nothing."`
+	DeleteCount *int64             `json:"delete_count" minimum:"0" description:"For an ask held in a document's block, the document's count of deletes (the delete_count its text read answers) the reword was made at; absent is 0. A reword made at a count below the document's is refused 409; one naming a count above it, which no read printed, is refused 400 DELETE_COUNT_NOT_READ, or 409 EARLIER_PAGE_REFUSED from a page of an earlier build. Neither stores anything."`
 }
 
 func (input EditAskInput) empty() bool {
