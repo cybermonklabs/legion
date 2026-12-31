@@ -94,7 +94,7 @@ func (r *scopeRig) indexItem(kind, id string) {
 		kind, id).Scan(&owed.EnqueuedAt); err != nil {
 		r.t.Fatalf("read the mark of %s %s: %v", kind, id, err)
 	}
-	if indexed, err := refs.ReindexOwed(ctx, r.database.Pool, owed, testOrigins); err != nil || !indexed {
+	if indexed, err := r.service.reindexOwed(ctx, owed); err != nil || !indexed {
 		r.t.Fatalf("index %s %s as its writer does = %v, %v", kind, id, indexed, err)
 	}
 }
