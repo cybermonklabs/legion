@@ -3216,6 +3216,9 @@ case $1 in
     [ "$2" = -seed-dump-sha256 ] && [ -n "$3" ] || exit 2
     printf '%s\n' "-- replay fixture preparation $3"
     ;;
+  replay-seed-named)
+    [ "$2" = -manifest ] && [ -f "$3" ] || exit 2
+    ;;
   trigger-sql) printf '%s\n' '-- the commit-time trigger of loadgen trigger-sql' ;;
   open-docs-reading) cat -- "$FAKE_OPEN_DOCS_EMBEDDED" ;;
   replay-input)
@@ -3982,6 +3985,10 @@ case $sql in
   "-- replay fixture preparation "*)
     changed=1
     [ "${FAKE_FIXTURE:-}" != unverified ] || changed=0
+    if [ "${FAKE_FIXTURE:-}" = projects ]; then
+      echo 'ERROR:  replay fixture preparation refuses: expected migration-114 LINUX fixture with its replay seed session project.created' >&2
+      exit 3
+    fi
     jq -cn --arg sha "${sql#-- replay fixture preparation }" --argjson n "$changed" \
       '{ran: true, seed_dump_sha256: $sha, project: "LINUX", person: "person-seed", events_changed: $n}'
     ;;
@@ -11893,6 +11900,37 @@ mountdir=$(jq -r '.spec.template.spec.containers[0].volumeMounts[0].mountPath' <
 pass "prepare --seed-manifest refuses a dump's flags beside it, no --seed-issue, a multiple other than 1, a --seed-wait that is no duration or not inside the restore's deadline and a manifest with no seed or a failed check before the tool's create; and run-job carries the manifest under its own name"
 }
 
+part_prepare_seed_fields() {
+
+local bad wrong=$tmp/replay-wrong-field.json
+prepare_seed_setup
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-fields
+for bad in '.seed.creator_event_prepard = true|the unknown field seed.creator_event_prepard' \
+  '.creator_event_prepared = true|the unknown field creator_event_prepared' \
+  '.seed.creator_event_prepared = "true"|seed.creator_event_prepared is "true", not true or false' \
+  '.seed.creator_event_prepared = null|seed.creator_event_prepared is null, not true or false' \
+  '.seed.unindexed_documents = "4"|seed.unindexed_documents is "4", not a whole number of 0 or more' \
+  '.seed.unindexed_documents = -1|seed.unindexed_documents is -1, not a whole number of 0 or more' \
+  '.seed.unindexed_documents = 4.5|seed.unindexed_documents is 4.5, not a whole number of 0 or more' \
+  '.seed.counts.projects = 2|the seed holds 2 projects and its creator event is not prepared'; do
+  jq "${bad%%|*}" "$manifest" >"$wrong"
+  run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#$manifest/$wrong}"
+  { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "prepare took a manifest with ${bad%%|*}, or does not say '${bad#*|}': $(cat "$tmp/out")"
+done
+FAKE_LOADGEN_FAIL=replay-creator-sql run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]}"
+{ ((RC != 0)) && grep -qF -- "the seed $sha of ${manifest##*/} is not the immutable fixture loadgen prepares" "$tmp/out"; } ||
+  fail "prepare took a seed that loadgen will not prepare, or does not say so: $(cat "$tmp/out")"
+jq '.seed.creator_event_prepared = true' "$manifest" >"$wrong"
+FAKE_LOADGEN_FAIL=replay-seed-named run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${seed_args[@]/#$manifest/$wrong}"
+{ ((RC != 0)) && grep -qF -- "the seed $sha of ${wrong##*/} is not one that loadgen knows" "$tmp/out"; } ||
+  fail "prepare took a prepared seed that no manifest of the repository names, or does not say so: $(cat "$tmp/out")"
+no_create || fail "prepare created something for a seed that it refuses"
+[ ! -s "$fake/scratch-sql-calls" ] || fail "prepare ran the instance tool for a seed that it refuses: $(cat "$fake/scratch-sql-calls")"
+[ -z "$(find "$LOADTEST_CLUSTER_ROOT" -maxdepth 1 -name '.checker.*' 2>/dev/null)" ] || fail "a refused prepare left the scratch directory of its loadgen"
+pass "prepare --seed-manifest refuses, before the tool's create, a manifest with an unknown field, a creator_event_prepared that is no boolean, an unindexed_documents that is no whole number, a seed of two projects whose creator event is not prepared, a seed loadgen will not prepare, and a prepared seed that no manifest of the repository names"
+}
+
 part_prepare_seed() {
 
 local run_dir prep_json doc
@@ -11944,7 +11982,39 @@ jq -e --slurpfile p "$prep_json" '.ready_at == $p[0].frozen_at' "$fake/runner/wo
   jq -e '.search_index_build == {outcome: "none", line: null, failures: []}' "$prep_json" >/dev/null &&
   grep -qF "prepare: dispatch-fill logs no search index build and none runs on dispatch, so dispatch-fill stops" "$tmp/out" ||
   fail "prepare whose dispatch-fill logs no search index build, as main's or a head's that found its indexes built, did not end the wait at its first reading, say so, and record search_index_build none with a null line: $(grep -c 'pg_stat_progress_create_index' "$fake/pod-calls") database reads, $(jq -c .search_index_build "$prep_json" 2>/dev/null)"
+for f in kubectl.log kubectl-calls.log scratch-sql-calls pod-calls runner-starts loadgen.log job-events.log created.yaml applied.yaml restore-runs psql-runs runner-cps job-files-runs; do
+  [ ! -f "$fake/$f" ] || printf 'CALLB64 %s %s\n' "$f" "$(gzip -c <"$fake/$f" | base64 -w0)"
+done
+printf 'CALLB64 prepare.json %s\n' "$(gzip -c <"$prep_json" | base64 -w0)"
+printf 'CALLB64 out %s\n' "$(gzip -c <"$tmp/out" | base64 -w0)"
+fail "the dump of the calls"
 pass "prepare --seed-manifest restores the seed in the restore's pod of the restore identity with no dump mount and its /work sized for the seed's parts and joined dump, behind the guard on postgres and on dispatch, its restore waiting for the parts its carrier brings into /work/seed, records it in state.json with its issue, marks it, reads its migration against the manifest's, runs loadgen replay-creator-sql's fixture preparation for its SHA-256, runs the head's migrate Job, copies it at multiple 1 from the restored source, and names the seed and its fixture preparation in prepare.json with no dump snapshot; its dispatch-fill, logging no search index build, stops at the wait's first reading, and prepare.json's search_index_build is none with a null line"
+}
+
+part_prepare_seed_prepared() {
+
+local name prep_json=$fake/runner/work/copy/prepare.json
+prepare_seed_setup
+jq '.seed += {migration: 20261230183000, creator_event_prepared: true, unindexed_documents: 7, counts: {projects: 2}}' "$manifest" >"$tmp/prepared.json" &&
+  mv -- "$tmp/prepared.json" "$manifest"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-seed-prepared
+seed_prepare "$parts" FAKE_SEED_MIGRATION=20261230183000 FAKE_FIXTURE=projects FAKE_LOADGEN_FAIL=replay-creator-sql
+((RC == 0)) || fail "prepare on a prepared seed of two projects exited $RC: $(cat "$tmp/out") (its carrier: $(cat "$tmp/carry.out"))"
+[ "$(grep -E '^replay-(seed-named|creator-sql) ' "$fake/loadgen.log")" = "replay-seed-named -manifest $manifest" ] ||
+  fail "prepare did not ask loadgen once whether the repository names the prepared seed, or asked for the creator's statement: $(grep '^replay-' "$fake/loadgen.log")"
+! grep -qF -- '-- replay fixture preparation' "$fake/kubectl.log" || fail "prepare ran the creator's statement on a prepared seed"
+in_order "mark=$(kline '-f /work/mark.sql')" "migration=$(kline 'select max(version) from schema_migrations')" \
+  "migrate=$(awk '$1 == "create" && $2 == "migrate-dispatch" { print $3; exit }' "$fake/job-events.log")" "multiply=$(kline 'copy-multiply')"
+jq -e --arg sha "$sha" '.seed.fixture_preparation == {ran: false, seed_dump_sha256: $sha, creator_event_prepared: true}' "$prep_json" >/dev/null ||
+  fail "prepare.json does not say that the seed's creator event was prepared before: $(jq -c .seed "$prep_json" 2>/dev/null)"
+grep -qF "the manifest ${manifest##*/} says that the seed's creator event is prepared, so loadgen replay-creator-sql's statement does not run" "$tmp/out" ||
+  fail "prepare's log does not say that it leaves the creator's statement out: $(grep -F 'fixture' "$tmp/out")"
+for name in prepare-seed-vectors copy-seed-finish; do
+  grep -A8 -- "^$name " "$fake/runner-starts" | grep -qF -- ' -unindexed-documents 7 -timeout ' ||
+    fail "$name does not take the manifest's count of documents that no server indexes: $(grep -A8 -- "^$name " "$fake/runner-starts")"
+done
+pass "prepare --seed-manifest copies a seed of two projects whose manifest says that its creator event is prepared: it asks loadgen whether the repository names the seed, runs no creator's statement, holds the seed's migration to the manifest's, says so in its log and prepare.json, and takes the count of documents that no server indexes from the manifest"
 }
 
 part_prepare_seed_old_ids() {
@@ -11991,11 +12061,11 @@ prepare_seed_stops() {
   local first=$1 last=$2 flags i
   local -a rows
   prepare_seed_setup
-  rows=("|FAKE_LOADGEN_FAIL=replay-creator-sql|is not the immutable fixture loadgen prepares|restore-none"
-    "|FAKE_SEED_WAIT_S=1|no carrier finished the seed's parts: /work/seed/ready was not there within the restore's -seed-wait 60m|restore"
+  rows=("|FAKE_SEED_WAIT_S=1|no carrier finished the seed's parts: /work/seed/ready was not there within the restore's -seed-wait 60m|restore"
     "$changed|FAKE_SEED_WAIT_S=60|part linux-replay-seed-0114.dump.part00 has SHA-256 $(sha256sum <"$changed/linux-replay-seed-0114.dump.part00" | cut -d' ' -f1); the manifest says $(jq -r '.seed.parts[0].sha256' "$manifest")|restore"
     "$parts|FAKE_SEED_MIGRATION=113|the restored seed is at migration 113, the manifest says 114|fixture"
-    "$parts|FAKE_FIXTURE=unverified|the fixture preparation returned no verified changed-event record|fixture")
+    "$parts|FAKE_FIXTURE=unverified|the fixture preparation returned no verified changed-event record|fixture"
+    "$parts|FAKE_FIXTURE=projects|loadgen replay-creator-sql's statement failed on the restored seed|fixture")
   for ((i = first; i <= last; i++)); do
     IFS='|' read -r -a flags <<<"${rows[i - 1]}"
     reset_fake
@@ -12003,7 +12073,6 @@ prepare_seed_stops() {
     seed_prepare "${flags[0]}" "${flags[1]}"
     { ((RC == 1)) && grep -qF -- "${flags[2]}" "$tmp/out"; } || fail "prepare --seed-manifest under ${flags[1]} exited $RC or does not say '${flags[2]}': $(cat "$tmp/out")"
     case ${flags[3]} in
-      restore-none) [ ! -s "$fake/pod-calls" ] && [ ! -s "$fake/restore-job.log" ] || fail "prepare under ${flags[1]} ran the restore: $(cat "$fake/pod-calls" 2>/dev/null)" ;;
       restore)
         [ "$(tail -n1 "$fake/pod-calls")" = "restore seed replay-2026-10-26.json EXAMPLE-639 60m" ] && [ "$(awk '$1 == "delete"' "$fake/restore-job.log" | wc -l)" = 1 ] &&
           ! grep -qF -- '-f /work/mark.sql' "$fake/kubectl.log" || fail "prepare under ${flags[1]} went on after the seed's restore, or did not delete its Job: $(cat "$fake/pod-calls")"
@@ -12019,20 +12088,20 @@ prepare_seed_stops() {
 
 part_prepare_seed_stops() {
 
-prepare_seed_stops 1 2
-pass "a seed loadgen will not prepare and no carrier by the restore's wait stop prepare --seed-manifest before what follows, and it runs down and names the instance's delete command"
+prepare_seed_stops 1 1
+pass "no carrier by the restore's wait stops prepare --seed-manifest before what follows, and it runs down and names the instance's delete command"
 }
 
 part_prepare_seed_part_stops() {
 
-prepare_seed_stops 3 4
+prepare_seed_stops 2 3
 pass "a carried part that does not verify and another migration stop prepare --seed-manifest before what follows, and it runs down and names the instance's delete command"
 }
 
 part_prepare_seed_fixture_stops() {
 
-prepare_seed_stops 5 5
-pass "an unverified fixture stops prepare --seed-manifest before the migrate step and the copy, and it runs down and names the instance's delete command"
+prepare_seed_stops 4 5
+pass "an unverified fixture and a restored seed that the creator's statement refuses stop prepare --seed-manifest before the migrate step and the copy, and it runs down and names the instance's delete command"
 }
 
 part_seed_fetch() {
@@ -13648,6 +13717,7 @@ shape_start_by_graph() {
   local end_case=$1 gby graph_late
   shape_start_by_setup
   shape_start_by_late_copy
+  jq '.source.unindexed_documents = 6' "$reuse" >"$reuse.count" && mv -- "$reuse.count" "$reuse"
   gby=$(date -u -d "@$((clock_start + 3600))" +%Y-%m-%dT%H:%M:%SZ)
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-start-by-$end_case
@@ -13656,6 +13726,8 @@ shape_start_by_graph() {
   FAKE_GRAPH_LATE=$graph_late FAKE_GRAPH_TAKES=7200 run_cluster_fake_clock shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" \
     --delete-after "$fda" --start-by "$gby"
   ((RC == 75)) || fail "shape whose graph wait ended past its --start-by ($end_case) exited $RC, not 75: $(cat "$tmp/out")"
+  grep -A8 -- '^reuse-seed-finish ' "$fake/runner-starts" | grep -qF -- ' -unindexed-documents 6 -timeout ' ||
+    fail "a run on the copy of a seed whose manifest names six documents that no server indexes takes another count: $(grep -A8 -- '^reuse-seed-finish ' "$fake/runner-starts")"
   grep -qF -- " -deadline $gby " "$fake/graph-runs" ||
     fail "the measured graph wait ($end_case) is not bound at --start-by $gby: $(cat "$fake/graph-runs" 2>/dev/null)"
   ! grep -qE '^(replay-mix|pg|neighbour)-' "$fake/runner-starts" && ! grep -qF 'run -source mix' "$fake/kubectl.log" ||

@@ -3,8 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +22,73 @@ func TestReplaySeedPreparationRefusesOtherSources(t *testing.T) {
 	for _, checksum := range []string{"", strings.Repeat("0", 64), strings.ToUpper(replaySeedDumpSHA256)} {
 		if statement, err := replaySeedCreatorSQL(checksum); err == nil || statement != "" {
 			t.Errorf("checksum %q produced a statement instead of a source refusal: %v", checksum, err)
+		}
+	}
+}
+
+func seedManifestOf(t *testing.T, sum string, facts map[string]any) (*seedManifest, []byte) {
+	t.Helper()
+	seed := map[string]any{"dump_sha256": sum, "parts": []any{map[string]any{"file": "seed.part00", "sha256": strings.Repeat("a", 64), "bytes": 1}}}
+	maps.Copy(seed, facts)
+	raw, err := json.Marshal(map[string]any{"schema": 1, "window": map[string]any{"to": "2026-10-26T23:34:00Z"}, "seed": seed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "replay-given.json")
+	if err := os.WriteFile(path, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := readSeedManifest(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m, raw
+}
+
+func TestAReplaySeedIsKnownAsARepositorysManifestNamesIt(t *testing.T) {
+	t.Parallel()
+	october, made, unknown := strings.Repeat("1", 64), strings.Repeat("2", 64), strings.Repeat("3", 64)
+	prepared := map[string]any{"creator_event_prepared": true, "unindexed_documents": 7}
+	_, octobers := seedManifestOf(t, october, nil)
+	_, mades := seedManifestOf(t, made, prepared)
+	named := fstest.MapFS{"replay-a.json": {Data: octobers}, "replay-b.json": {Data: mades}, "replay-none.json": {Data: []byte(`{"schema": 1, "seed": null}`)}}
+	for _, tc := range []struct {
+		name, sum string
+		facts     map[string]any
+		want      string
+	}{
+		{"the prepared seed", made, prepared, ""},
+		{"the seed with no new field", october, nil, ""},
+		{"a checksum that no manifest names", unknown, prepared, unknown},
+		{"a seed that its manifest does not call prepared", october, map[string]any{"creator_event_prepared": true}, "seed.creator_event_prepared"},
+		{"another count of documents", made, map[string]any{"creator_event_prepared": true, "unindexed_documents": 9}, "seed.unindexed_documents"},
+		{"no count of documents", made, map[string]any{"creator_event_prepared": true}, "seed.unindexed_documents"},
+	} {
+		m, _ := seedManifestOf(t, tc.sum, tc.facts)
+		err := refuseUnnamedSeed(named, m)
+		if tc.want == "" && err != nil {
+			t.Errorf("%s was refused: %v", tc.name, err)
+		}
+		if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Errorf("%s answered %v; want a refusal that says %q", tc.name, err, tc.want)
+		}
+	}
+	m, _ := seedManifestOf(t, replaySeedDumpSHA256, nil)
+	if err := refuseUnnamedSeed(replaySeedManifests, m); err != nil {
+		t.Errorf("loadgen does not know the seed of the repository's own manifest: %v", err)
+	}
+}
+
+func TestASeedsSourceRecordHoldsTheManifestsCountOfUnindexedDocuments(t *testing.T) {
+	t.Parallel()
+	for name, facts := range map[string]map[string]any{"a manifest with no count": nil, "a manifest with a count": {"unindexed_documents": 7}} {
+		m, raw := seedManifestOf(t, strings.Repeat("1", 64), facts)
+		written, err := json.Marshal(seedSource(m, raw, "replay-given.json", "EXAMPLE-639", time.Now(), time.Now()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.Contains(string(written), `"unindexed_documents":7`), facts != nil; got != want || strings.Contains(string(written), "unindexed_documents") != want {
+			t.Errorf("%s: the copy's source is %s", name, written)
 		}
 	}
 }

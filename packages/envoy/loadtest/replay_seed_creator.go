@@ -1,6 +1,10 @@
 package main
 
-import "fmt"
+import (
+	"embed"
+	"fmt"
+	"io/fs"
+)
 
 const replaySeedSchema = 114
 const replaySeedDumpSHA256 = "9b0349e48790a80eafe98e3698f999024579020d3cc54289f5d83af037fd6ca0"
@@ -61,3 +65,8 @@ func runReplayCreatorSQL(args []string) error {
 	fmt.Print(statement)
 	return nil
 }
+
+//go:embed replay-*.json
+var replaySeedManifests embed.FS
+
+func refuseUnnamedSeed(fs.FS, *seedManifest) error { return nil }
