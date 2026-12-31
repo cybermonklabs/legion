@@ -1473,9 +1473,6 @@ func TestScopedBlockedReplacementReplayNamesTheOriginalCheckoutAfterRepositoryCo
 	if line["pod"] != podUpdatePod || line["round"] != podUpdateRound || line["recoveryBlocked"] != volume.BlockedBy {
 		t.Errorf("replay found the wrong pod, round or block: %+v, want %s, %s and %q", line, podUpdatePod, podUpdateRound, volume.BlockedBy)
 	}
-	if _, reported := line["workspaceReadError"]; reported {
-		t.Errorf("the replay reported a workspace read it did not need: %+v", line)
-	}
 	if got := cluster.diskID(name); got != disk || len(rig.replacements()) != 0 {
 		t.Fatalf("blocked replay changed the disk or attempted replacement: disk=%q, want %q, calls=%+v", got, disk, rig.replacements())
 	}

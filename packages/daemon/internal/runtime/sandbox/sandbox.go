@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -136,7 +135,6 @@ type Runtime struct {
 	cacheDial                                func(ctx context.Context, network, address string) (net.Conn, error)
 	gitBaseURL                               string
 	gitCA                                    []byte
-	originTips                               workspace.OriginTips
 
 	lifetime                          context.Context
 	dyn                               dynamic.Interface
@@ -403,8 +401,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		dispatchTokenUnread: map[claim.Token]string{},
 		slotFences:          map[slotKey]*slotFence{},
 		cacheConfig:         opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
-		originTips: opts.OriginTips,
-		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 		pool: newWarmPool(),
 	}
 	if len(r.agent) == 0 {
@@ -1062,140 +1059,6 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 		return nil, nil
 	}
 	return s, nil
-}
-
-var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
-
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
-	if err != nil {
-		return work, err
-	}
-	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.claimWorkspaceWork(ctx, issue, token, heads)
-	}), nil
-}
-
-func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
-	conn, held, err := r.runningClaimConn(ctx, issue, token)
-	if err != nil {
-		return runtime.WorkspaceWork{}, err
-	}
-	pod := held.Locator.Sandbox.PodUID
-	work, err := conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
-	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead):
-		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
-		if errors.Is(fallbackErr, runtime.ErrNoWorkspaceReader) {
-			return work, fmt.Errorf("read %s's workspace in pod %s: the shim did not count side heads and the launcher cannot read them: %w", issue, pod, runtime.ErrWorkspaceSideHeadsNotRead)
-		}
-		return work, fallbackErr
-	case errors.Is(err, runtime.ErrShimCannotReadWorkspace):
-		return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, []string{shimCannotRead(token, err)})
-	case err != nil && refusedSideHeadWidth(err.Error()):
-		work, fallbackErr := r.launcherWorkspaceRead(ctx, issue, pod, mergedHeads)
-		if fallbackErr != nil {
-			return work, fmt.Errorf("read %s's workspace over %s: %w; the all-head read through the pod's launcher: %w", issue, token, err, fallbackErr)
-		}
-		return work, nil
-	case err != nil:
-		return runtime.WorkspaceWork{}, fmt.Errorf("read %s's workspace over %s: %w", issue, token, err)
-	}
-	work.PodUID = pod
-	if held.Role != claim.RoleReviewer || work.HoldsWork() || (r.contracts.Daemon > 0 && held.PluginContract == r.contracts.Daemon) {
-		return work, nil
-	}
-	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
-}
-
-func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked claim.Token, mergedHeads, shims []string) (runtime.WorkspaceWork, error) {
-	none := runtime.WorkspaceWork{PodUID: pod}
-	session, silent := r.launchers.podLaunchers(issue, pod)
-	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
-	}
-	var unasked []claim.Token
-	if len(shims) == 0 {
-		claims, err := r.store.IssueClaims(ctx, r.project, issue)
-		if err != nil {
-			return none, fmt.Errorf("read %s's workspace in pod %s: %w", issue, pod, err)
-		}
-		var conns []podRoleConn
-		conns, unasked = r.podRoleConns(claims, issue, pod, asked)
-		for _, other := range conns {
-			work, err := other.conn.WorkspaceWork(ctx, issue, runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout), mergedHeads)
-			if errors.Is(err, runtime.ErrShimCannotReadWorkspace) {
-				shims = append(shims, shimCannotRead(other.token, err))
-				break
-			}
-			if err != nil {
-				return none, fmt.Errorf("read %s's workspace over %s in pod %s: %w", issue, other.token, pod, err)
-			}
-			work.PodUID = pod
-			return work, nil
-		}
-	}
-	return none, noLauncherRead(issue, pod, silent, shims, unasked)
-}
-
-func shimCannotRead(token claim.Token, err error) string {
-	return fmt.Sprintf("the shim of %s sent the read on to Oh My Pi, which refused it: %q", token, runtime.RefusalReason(err))
-}
-
-type podRoleConn struct {
-	token claim.Token
-	conn  runtime.Conn
-}
-
-func (r *Runtime) podRoleConns(claims []supervise.Claim, issue, pod string, except claim.Token) (conns []podRoleConn, unasked []claim.Token) {
-	for _, c := range claims {
-		if c.Project != r.project || c.Issue != issue || c.Token == except || c.Role == claim.RoleReviewer ||
-			c.Locator == nil || c.Locator.Sandbox == nil || c.Locator.Sandbox.PodUID != pod {
-			continue
-		}
-		conn, err := r.runningProcessConn(*c.Locator)
-		if err != nil {
-			unasked = append(unasked, c.Token)
-			continue
-		}
-		conns = append(conns, podRoleConn{token: c.Token, conn: conn})
-	}
-	slices.SortFunc(conns, func(a, b podRoleConn) int { return strings.Compare(string(a.token), string(b.token)) })
-	slices.Sort(unasked)
-	return conns, unasked
-}
-
-func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token claim.Token) (runtime.Conn, supervise.Claim, error) {
-	stored, found, err := r.store.ReadClaim(ctx, token)
-	if err != nil {
-		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	if !found || stored.Locator == nil {
-		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %s holds no role process to read it", issue, token)
-	}
-	conn, err := r.runningProcessConn(*stored.Locator)
-	if err != nil {
-		return nil, supervise.Claim{}, fmt.Errorf("read %s's workspace: %w", issue, err)
-	}
-	return conn, stored, nil
-}
-
-func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) {
-	if err := r.checkLocator(loc); err != nil {
-		return nil, err
-	}
-	view, err := r.view(loc.Sandbox.Name)
-	if err != nil {
-		return nil, err
-	}
-	if view.pod == nil || string(view.pod.UID) != loc.Sandbox.PodUID || terminal(view.pod) {
-		return nil, fmt.Errorf("%s's recorded role process %s is not in its running issue pod", loc.Claim, loc.Incarnation)
-	}
-	conn, ok := r.conns.Conn(loc.Claim)
-	if !ok {
-		return nil, fmt.Errorf("%s has no connection to ask over", loc.Claim)
-	}
-	return conn, nil
 }
 
 func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
