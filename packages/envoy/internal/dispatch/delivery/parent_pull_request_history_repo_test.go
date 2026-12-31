@@ -294,7 +294,7 @@ func nameTheParentsPullRequest(t *testing.T, ctx context.Context, pool *store.Po
 // request of the same number (as a read-through of the fork's commit writes it), read the fork's
 // own pull request and never the parent's: the head repair the window's list drives
 // (WindowReconcile.headRow), and the owed read of a link to the fork's pull request
-// (refreshPullRequestHead with owedRead). Each holds its caller's headReadMode.ownPullRequest.
+// (refreshPullRequestHead). Each holds its caller's headReadMode.ownPullRequest.
 func TestTheWindowReadsTheForksOwnPullRequestOfANumberItsParentShares(t *testing.T) {
 	t.Parallel()
 	t.Run("the head repair of the window's list", func(t *testing.T) {

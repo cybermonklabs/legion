@@ -467,7 +467,10 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 		return err
 	}
 	refresh := func(ctx context.Context, head PullRequestHead) error {
-		_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, head.Repo, head.Number, now, false)
+		read, err := r.attributor.freshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, nil, head.Repo, head.Number, now, headReadMode{})
+		if err == nil && read.answered && !read.applied {
+			err = settleRefusedAnswer(ctx, r.pool, read.head.PullRequestHead, now)
+		}
 		if err == nil {
 			return nil
 		}
