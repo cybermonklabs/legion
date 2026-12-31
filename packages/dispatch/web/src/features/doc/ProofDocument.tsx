@@ -69,6 +69,7 @@ import {
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
 import type { AskAnswered } from "../ask-body/ask-writes";
+import { editorPlacement, markAnchor } from "../conversation/composer-model";
 import { KeptEditsPanel } from "../kept-edits/KeptEdits";
 import { keptInputSettled, recordShownDocument } from "../kept-edits/kept-rows";
 import { useMargin } from "../margin/margin-context";
@@ -926,7 +927,7 @@ export function ProofDocument({
         marginRef.current.registerDocument({
           artifactId: artifact.id,
           focusComment: (anchor) => {
-            if (bound) handle.focusComment(anchor);
+            if (bound) handle.focusComment({ ...anchor, placement: editorPlacement(anchor) });
           },
           focusBlock: (blockId) => {
             requestAnimationFrame(() => {
@@ -1154,12 +1155,7 @@ export function ProofDocument({
                     case "suggest":
                     case "ask":
                       return marginRef.current.composeForMark({
-                        anchor: {
-                          artifact: artifact.id,
-                          mark_id: action.markId,
-                          placement: action.placement ?? undefined,
-                          quote: action.quote,
-                        },
+                        anchor: markAnchor(artifact.id, action),
                         kind: composerKindFor(action.kind),
                       });
                     case "quote-comment": {
