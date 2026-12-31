@@ -174,7 +174,7 @@ func ListenerBuckets() []string {
 	return []string{InterestBucket, RoleClaimBucket, SessionBucket, KnownSessionBucket, LegionAgentBucket, CIStateBucket, MergeStateBucket, DPoPProofBucket}
 }
 
-// CopiedBuckets are the buckets a listener keeps a watcher-fed copy of (internal/kvwatch): the
+// CopiedBuckets lists the watcher-fed buckets that the operator provisions. It includes the
 // interest and role-claim buckets (internal/store), the session registry and the known-session
 // store (internal/session), and the CI state bucket (internal/cistore). No program of a
 // deployment creates one (EnsureKeyValue, CreateCopiedBucketsOn): a write one of them acknowledged
@@ -588,9 +588,10 @@ func SessionReplySubject(inbox, sessionID string) string {
 // must: an id of * admits every session's replies, and since the entry ends in >, the entry of an
 // id also admits the replies of every id that extends it by a dot (a's entry admits a.b's, and
 // a.b's admits a.b.c's), so no session id may hold a dot. An id such as a* is one plain token and
-// admits nothing extra. The one builder of a session grant checks it first: natsgrant.Session
-// calls natsgrant.SessionToken before it calls SessionReplies, and the NATS auth service refuses
-// such an id as bad_session_id (natscallout's decideSession).
+// admits nothing extra. Both builders of a session's grant check it first: natsgrant.Session calls
+// natsgrant.SessionToken before it calls SessionReplies, and natsgrant.NativeSession has
+// natsgrant.RoleSession refuse it. The NATS auth service refuses such an id as bad_session_id
+// (natscallout's decideSession).
 func SessionReplies(sessionID string) string {
 	return nats.InboxPrefix + "*." + sessionID + ".>"
 }
@@ -621,7 +622,7 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // filters build delivers one: the stream carries the prefix (streamCarriedSubjects) where no filter
 // built from the stream's subjects does (StreamSubjects), and the listener's durable, whose filter
 // takes every subject the stream stores, acknowledges a record under it undelivered
-// (cmd/listener's durableNeedsDelivery). A reader of one of its notice families reads that family
+// (cmd/listener's jetStreamDeliveryHandler). A reader of one of its notice families reads that family
 // from the stream itself.
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
@@ -950,6 +951,13 @@ func StreamSubjects() []string {
 // the stream takes it.
 func StreamCarriedSubjects() []string {
 	return slices.Clone(streamCarriedSubjects)
+}
+
+// StreamCapturableSubjects reports every subject the stream captures or can take: what
+// StreamCarriedSubjects reports and the two envoy lanes (streamFilterLanes). A caller that judges
+// what a deployed stream can hold takes it.
+func StreamCapturableSubjects() []string {
+	return slices.Concat(streamCarriedSubjects, streamFilterLanes)
 }
 
 // StreamCaptures reports whether the stream retains a publish to topic: some subject this binary

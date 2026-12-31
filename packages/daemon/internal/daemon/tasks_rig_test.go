@@ -672,13 +672,18 @@ func (r *tasksRig) keepSessionFile(issue, session string) {
 
 func (r *tasksRig) nextPrompt(what string) (*stepClaimant, shimwire.Prompt) {
 	r.t.Helper()
+	return r.nextPromptWithin(what, r.stepWait())
+}
+
+func (r *tasksRig) nextPromptWithin(what string, bound time.Duration) (*stepClaimant, shimwire.Prompt) {
+	r.t.Helper()
 	if len(r.queue) > 0 {
 		next := r.queue[0]
 		r.queue = r.queue[1:]
 		return next.agent, next.prompt
 	}
 	var got takenPrompt
-	wait := testwait.Bounded(r.t, stepRecordsWait, testwait.Margin())
+	wait := testwait.Bounded(r.t, bound, testwait.Margin())
 	if !testwait.Holds(wait, 100*time.Millisecond, func() bool {
 		r.attach()
 		r.observe()
