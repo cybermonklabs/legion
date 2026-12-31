@@ -18,6 +18,7 @@ go_library(
         "read.go",
         "reports.go",
         "task_approval.go",
+        "task_check_rerun.go",
         "task_checks.go",
         "task_custody.go",
         "task_dependency_graph.go",

@@ -393,7 +393,7 @@ func (w *TaskWorkflow) readyForTaskInputs(slot *TaskSlot, inputs []AttemptInput)
 		_, selected := w.MatchTask(slot.Key)
 		return selected != nil && selected.Testing() && !selected.ProducesWork()
 	}
-	return !a.Delivered && a.Decision != report.TaskWaiting
+	return !a.Delivered && (a.Decision != report.TaskWaiting || w.changedCheckAwaitsRun(a))
 }
 
 func sameAttemptInputs(expected, saved []AttemptInput) bool {

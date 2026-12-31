@@ -1771,6 +1771,10 @@ func (w *TaskWorkflow) deriveAttempts() {
 			a.Decision = report.TaskWaiting
 			continue
 		}
+		if w.reviewCheckRunOwed(a) {
+			a.Decision = report.TaskWaiting
+			continue
+		}
 		if a.Report == nil || !PlanTask(a.Definition).Testing() || state.decision != report.TaskPass {
 			continue
 		}

@@ -585,7 +585,7 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 		if pending {
 			continue
 		}
-		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, 0, nil, TestingResult{}); err != nil {
+		if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, w.DecidedCheckSerial(a, launch.Placement, a.Report.Commit), nil, TestingResult{}); err != nil {
 			return nil, err
 		}
 		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
