@@ -100,12 +100,14 @@ const ASK_OPTIONS_CONTRACT =
 
 const ASK_BLOCK_FORM = `An ask block looks like this. The list at its end holds the options. Leave the list out if there are none.
 
+\`\`\`md
 :::ask{urgency="med"}
 The context, then the question.
 
 - First option: what it causes
 - Second option: what it causes
-:::`;
+:::
+\`\`\``;
 
 const RELEASE_ASK_OPTIONS = [
   {
