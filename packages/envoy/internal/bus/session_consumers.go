@@ -1007,6 +1007,8 @@ func (s *SessionConsumers) ProbeConsumerCalls(ctx context.Context) error {
 
 func (s *SessionConsumers) ConsumerCallAnswered() bool { return s.client.consumerAnswered.Load() }
 
+func (s *SessionConsumers) LastErrorForDiag() error { return s.client.Connection().LastError() }
+
 const sessionConsumerListSubject = "$JS.API.CONSUMER.LIST." + Stream
 
 func (s *SessionConsumers) listConsumerPage(ctx context.Context, offset int) (consumerListPage, error) {

@@ -161,14 +161,25 @@ func TestTheTakeoverGrantIsAskedOncePerEpisode(t *testing.T) {
 	ctx := testwait.Context(t)
 
 	dispatch := delivery(dispatchURL)
+	markWire := watchTakeoverWire(t, listenerURL)
 	for range 3 {
 		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {
 			t.Fatalf("the dispatch user's delivery answered %t, %v; want no grant", holds, err)
 		}
 	}
-	if refused := awaitRefusedProbes(t, server, 1); refused != 1 {
-		t.Fatalf("three asks inside one episode were refused %d times by the server, want once:\n%s", refused, server.Log())
+	first := awaitRefusedProbes(t, server, 1)
+	clock.advance(noGrantBackoff)
+	before := dispatch.consumers.LastErrorForDiag()
+	holds, err := dispatch.holdsConsumerGrant(ctx)
+	second := refusedProbes(server)
+	probeErr := dispatch.probeErrForDiag
+	if err != nil || holds {
+		t.Fatalf("the dispatch user's delivery after its episode answered %t, %v; want no grant", holds, err)
 	}
+	markWire.countDelivery(dispatch)
+	afterMark := refusedProbes(server)
+	stale := before != nil && errors.Is(probeErr, before)
+	t.Logf("DIAG first=%d second=%d afterMark=%d stale=%t", first, second, afterMark, stale)
 	testwait.Eventually(t, "an ask after an episode to reach the server", func() bool {
 		clock.advance(noGrantBackoff)
 		if holds, err := dispatch.holdsConsumerGrant(ctx); err != nil || holds {

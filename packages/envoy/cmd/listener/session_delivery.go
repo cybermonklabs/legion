@@ -166,6 +166,7 @@ type sessionDelivery struct {
 	noGrantLogged   bool
 	grantedAt       time.Time
 	grantProbe      chan struct{}
+	probeErrForDiag error
 	// createsMu protects consumer creates that outlive the session lock, and the
 	// starting positions that the next registration must reuse after a failed create.
 	createsMu sync.Mutex
@@ -1413,6 +1414,7 @@ func (m *sessionDelivery) holdsConsumerGrant(ctx context.Context) (bool, error) 
 		return holds, nil
 	}
 	err := m.consumers.ProbeConsumerCalls(ctx)
+	m.probeErrForDiag = err
 	switch {
 	case err == nil:
 		m.granted()
