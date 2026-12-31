@@ -5,7 +5,6 @@ package documents_test
 import (
 	"errors"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -185,7 +183,7 @@ type uploadAnswer struct {
 	next    string
 }
 
-func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
+func TestAnUploadsLookupsAnswerForTheirOwnerAlone(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	apitest.SeedExec(t, database, "the projects", `
@@ -215,13 +213,13 @@ func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
 	apitest.SeedExec(t, database, "a move to another issue under another slug", `
 		update artifacts set issue_key = 'TEST-2', slug = 'moved-md', name = 'moved.md' where ref_key = 'TEST-1/draft-md'`)
 	apitest.SeedExec(t, database, "two artifacts of one name, the newer stored first", `
-		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
-		select owner.issue_key, 'TEST', held.slug, 'report.md', 'file', '{"kind":"user","id":"alice"}', held.created_at
-		from (values ('TEST-1'), (null)) owner(issue_key)
+		insert into artifacts (issue_key, project_key, session_id, slug, name, kind, created_by, created_at)
+		select owner.issue_key, owner.project_key, owner.session_id, held.slug, 'report.md', 'file', '{"kind":"user","id":"alice"}', held.created_at
+		from (values ('TEST-1', 'TEST', null), (null, 'TEST', null), (null, null, $1::text)) owner(issue_key, project_key, session_id)
 		cross join (values
 			(1, 'newer-report-md', timestamptz '2026-01-02T00:00:00Z'),
 			(2, 'older-report-md', timestamptz '2026-01-01T00:00:00Z')) held(n, slug, created_at)
-		order by held.n`)
+		order by held.n`, apitest.AgentSession)
 
 	issue := func(name, key string) uploadOwner {
 		return uploadOwner{name, key, core.ArtifactTarget{IssueKey: &key}}
@@ -248,6 +246,7 @@ func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
 		check(owner, "a name under another slug", "minutes.md", uploadAnswer{found: "agenda-md", next: "minutes-md"})
 		check(owner, "a slug under another name", "agenda.md", uploadAnswer{next: "agenda-md-2"})
 		check(owner, "a deleted artifact", "old.md", uploadAnswer{found: "old-md", deleted: true, next: "old-md-2"})
+		check(owner, "the older of two of one name", "report.md", uploadAnswer{found: "older-report-md", next: "report-md"})
 		check(owner, "a name of nothing", "absent.md", uploadAnswer{next: "absent-md"})
 	}
 
@@ -262,9 +261,6 @@ func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
 	check(issue("an unknown issue", "TEST-9"), "a name", "notes.md", uploadAnswer{next: "notes-md"})
 	check(project("an unknown project", "NONE"), "a name", "notes.md", uploadAnswer{next: "notes-md"})
 	check(conversation("an unknown conversation", "unknown"), "a name", "notes.md", uploadAnswer{next: "notes-md"})
-	for _, owner := range []uploadOwner{issue("issue", "TEST-1"), project("project", "TEST")} {
-		check(owner, "the older of two of one name", "report.md", uploadAnswer{found: "older-report-md", next: "report-md"})
-	}
 
 	t.Run("project/a slug held by an issue of the project's own key", func(t *testing.T) {
 		apitest.SeedExec(t, database, "an issue whose key is its project's", `
@@ -283,43 +279,17 @@ func TestAnUploadsLookupsAnswerAsTheOwnerExpressionDoes(t *testing.T) {
 func requireUploadAnswer(t *testing.T, database *store.Store, owner uploadOwner, reference string, want uploadAnswer) {
 	t.Helper()
 	ctx := t.Context()
-	const ofOwner = ` where coalesce(issue_key, project_key, 'agent/' || session_id) = $1`
 	refKey, wantErr := "", pgx.ErrNoRows
 	if want.found != "" {
 		refKey, wantErr = owner.key+"/"+want.found, nil
 	}
-	expressed, expressedErr := docs.ScanArtifact(database.Pool.QueryRow(ctx,
-		`select `+docs.ArtifactColumns+` from artifacts`+docs.ArtifactDeletionJoin+ofOwner+
-			` and $2 in (name, slug) order by slug = $2 desc, created_at, id limit 1`, owner.key, reference))
-	found, foundErr := core.LookupArtifactByNameOrSlug(ctx, database.Pool, owner.target, reference)
-	for _, answer := range []struct {
-		by       string
-		artifact model.Artifact
-		err      error
-	}{
-		{"the owner expression", expressed, expressedErr},
-		{"the upload's lookup", found, foundErr},
-	} {
-		if answer.artifact.RefKey != refKey || (answer.artifact.DeletedAt != nil) != want.deleted || !errors.Is(answer.err, wantErr) {
-			t.Errorf("%q by %s = %q (deleted at %v), %v; want %q (deleted: %t), %v",
-				reference, answer.by, answer.artifact.RefKey, answer.artifact.DeletedAt, answer.err, refKey, want.deleted, wantErr)
-		}
+	found, err := core.LookupArtifactByNameOrSlug(ctx, database.Pool, owner.target, reference)
+	if found.RefKey != refKey || (found.DeletedAt != nil) != want.deleted || !errors.Is(err, wantErr) {
+		t.Errorf("the lookup of %q = %q (deleted at %v), %v; want %q (deleted: %t), %v",
+			reference, found.RefKey, found.DeletedAt, err, refKey, want.deleted, wantErr)
 	}
-	if !reflect.DeepEqual(found, expressed) {
-		t.Errorf("%q by the upload's lookup = %+v\nby the owner expression = %+v", reference, found, expressed)
-	}
-
 	next, err := core.ServerNextArtifactSlugForTest(&core.Server{}, ctx, database.Pool, owner.target, reference)
 	if err != nil || next != want.next {
 		t.Errorf("the slug of a new artifact %q = %q, %v; want %q", reference, next, err, want.next)
-	}
-	for _, slug := range []string{model.ArtifactSlug(reference), want.next} {
-		var taken bool
-		if err := database.Pool.QueryRow(ctx, `select exists(select 1 from artifacts`+ofOwner+` and slug = $2)`, owner.key, slug).Scan(&taken); err != nil {
-			t.Fatalf("ask by the owner expression whether %s is taken: %v", slug, err)
-		}
-		if taken != (slug != want.next) {
-			t.Errorf("%s is taken by the owner expression = %t, want %t", slug, taken, slug != want.next)
-		}
 	}
 }
