@@ -14,7 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument: the guard the test binary puts around
@@ -35,8 +36,8 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 		t.Fatal("the /api/v2 table has no bound GET row without a path parameter to copy")
 	}
 	problem, plain := routes[index], routes[index]
-	problem.Pattern, problem.RefusalForm = "/api/v2/refusal-guard-probe", core.RefusalProblem
-	plain.Pattern, plain.RefusalForm = "/api/v2/refusal-guard-probe-plain", core.RefusalPlain
+	problem.Pattern, problem.RefusalForm = "/api/v2/refusal-guard-probe", routing.RefusalProblem
+	plain.Pattern, plain.RefusalForm = "/api/v2/refusal-guard-probe-plain", routing.RefusalPlain
 	rendered, err := api.RenderV2OpenAPIDocumentForTest([]core.ApiRouteForTest{problem}, false)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +49,7 @@ func TestTheV2GuardHoldsAProblemFormRoutesRefusalToItsDocument(t *testing.T) {
 	const malformed = `{"code":"INTERNAL","error":"the probe's malformed problem"}`
 	answer := func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("body") == "malformed" {
-			w.Header().Set("Content-Type", apirefusal.ProblemContentType)
+			w.Header().Set("Content-Type", refusalform.ProblemContentType)
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(malformed))
 			return

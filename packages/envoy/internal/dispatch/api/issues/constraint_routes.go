@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -186,7 +187,7 @@ func (s *Server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	}
 	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.shape)
 	s.StoreDisplayTrees(ctx, id, core.WalkedTexts(answer.texts)...)
-	core.WriteJSON(w, http.StatusCreated, answer)
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 var issueConstraintsQuery = `
@@ -257,5 +258,5 @@ func (s *Server) listIssueConstraints(w http.ResponseWriter, r *http.Request) {
 		read.Constraints[index].shape(trees)
 	}
 	trees.Resolve()
-	core.WriteJSON(w, http.StatusOK, read)
+	routing.WriteJSON(w, http.StatusOK, read)
 }

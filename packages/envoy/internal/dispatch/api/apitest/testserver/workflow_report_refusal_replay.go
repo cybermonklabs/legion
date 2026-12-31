@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -256,7 +257,7 @@ func (f *reportObservationReplayFixture) intakeGitHub(t *testing.T) *githubapp.C
 			githubtest.Unexpected(t, w, r)
 			return
 		}
-		core.WriteJSON(w, http.StatusOK, []any{map[string]any{
+		routing.WriteJSON(w, http.StatusOK, []any{map[string]any{
 			"sha": f.facts.Commit, "commit": map[string]any{"message": "Add widget support"},
 		}})
 	}})
