@@ -408,7 +408,10 @@ export function isPreconditionFailed(error: unknown): error is ApiError {
 }
 
 export function isCapExceeded(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.code === "CAP_EXCEEDED";
+  return (
+    error instanceof ApiError &&
+    (error.code === "CAP_EXCEEDED" || error.code === "REQUEST_TOO_LARGE")
+  );
 }
 
 export function isSpecFormRefusal(error: unknown): error is ApiError {

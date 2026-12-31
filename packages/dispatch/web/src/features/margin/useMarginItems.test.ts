@@ -970,7 +970,7 @@ test("a failed action carries the API's reason, and a refusal of what it writes 
     },
     {
       error: new ApiError(413, {
-        code: "CAP_EXCEEDED",
+        code: "REQUEST_TOO_LARGE",
         error: "document too large to store: shorten the change, or split the document",
       }),
       want: {
