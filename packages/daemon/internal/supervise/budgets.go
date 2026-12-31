@@ -359,6 +359,32 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 	return m.persist(ctx)
 }
 
+// TakeNewTaskAttempt takes the first launch of a new attempt of a task at the claim that runs it: a claim
+// that failed is queued again with its budgets whole and the hour of its failed launches started over, so
+// that a launch an earlier attempt could not make, such as one of a role or a model the deployment lacked,
+// does not hold back the corrected attempt. The daemon calls it only for an attempt that has no launch yet,
+// so the attempt that failed, and an event that brings no new attempt, still start nothing.
+func (m *Machine) TakeNewTaskAttempt(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "TakeNewTaskAttempt"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.claim.State != StateFailed || ClaimOver(&m.claim) {
+		return nil
+	}
+	m.log.Info("supervise: a new task attempt queues the failed task claim again with its budgets whole",
+		"cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
+	m.clearLaunchFailures()
+	m.claim.State = StateQueued
+	m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
+	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt = "", "", time.Time{}
+	m.claim.LeakCheckCause = ""
+	m.endLaunchFailureHold()
+	return m.persist(ctx)
+}
+
 func (m *Machine) endLaunchFailureHold() {
 	if !m.waitsOutLaunchFailures() {
 		return
