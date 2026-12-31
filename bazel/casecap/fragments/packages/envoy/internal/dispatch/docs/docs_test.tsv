@@ -21,6 +21,7 @@
 ["TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow"]	300
 ["TestABrowserAppendFromARoomBehindTheHeadIsStoredAndTheRoomNeverFails"]	300
 ["TestABrowserAppendLandsWhileACompactionIsInsideItsFold"]	300
+["TestABrowserAppendOnAClosedIssueIsRefusedWithoutItsNotification"]	300
 ["TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused"]	300
 ["TestABrowserEditAfterARoomReloadIsOwed"]	300
 ["TestABrowserEditAfterAVersionsCaptureStaysOwed"]	300
@@ -226,6 +227,7 @@
 ["TestALogWithASkippedClockRangeFoldsIntoItsState"]	300
 ["TestALoneUpdateAndABatchHoldingItStoreItOnce"]	300
 ["TestALosingPreloadIsReleasedAtOnce"]	300
+["TestALostWriteNamesTheParticipantsOfEveryProcess"]	300
 ["TestALowerRulesDrainLeavesAHigherRulesMark"]	300
 ["TestAMarginMayNotGrowPastWhatADocumentMayHold"]	300
 ["TestAMarginWriteFromAColdForkIsRenderedByTheRoomItIsPublishedInto"]	300
