@@ -274,8 +274,10 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		return preparedBuild{}, err
 	}
 	fmt.Fprintf(b.stderr, "codegraph peak RSS: %d bytes\n", output.PeakRSSBytes)
+	fmt.Fprintf(b.stderr, "codegraph heap limit: %d bytes (%s)\n", output.NodeHeapLimitBytes, output.NodeHeapLimitSource)
 	if b.measurements != nil {
 		b.measurements.ProcessPeakRSSBytes = output.PeakRSSBytes
+		b.measurements.NodeHeapLimitBytes, b.measurements.NodeHeapLimitSource = output.NodeHeapLimitBytes, output.NodeHeapLimitSource
 	}
 	if output.WriteBytes != nil {
 		fmt.Fprintf(b.stderr, "codegraph update wrote %d bytes\n", *output.WriteBytes)
