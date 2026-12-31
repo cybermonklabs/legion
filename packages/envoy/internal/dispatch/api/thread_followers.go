@@ -71,8 +71,7 @@ func (s *server) changeThreadFollowerV2(w http.ResponseWriter, r *http.Request, 
 
 type threadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error
 
-// The trigger that stores an event's session title runs at commit, after a threadFollowRead.
-func titleStampedBy(actor model.Actor, sessionID string) string {
+func titleStoredAtCommit(actor model.Actor, sessionID string) string {
 	if actor.Kind != "session" || actor.ID != sessionID || actor.Origin == nil {
 		return ""
 	}
@@ -122,7 +121,7 @@ func (s *server) changeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		CommentID: root, SessionID: sessionID, By: actor,
 	}))
 	if err == nil && read != nil {
-		err = read(ctx, tx, root, sessionID, titleStampedBy(actor, sessionID))
+		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
