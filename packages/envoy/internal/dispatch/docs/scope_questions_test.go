@@ -76,7 +76,6 @@ func (r *scopeRig) writeVersion(markdown string) {
 	}
 }
 
-// comment indexes at once, as the request that writes a comment does.
 func (r *scopeRig) comment(body string) string {
 	r.t.Helper()
 	id := createRawComment(r.t, r.database, body)
@@ -196,19 +195,20 @@ func (r *scopeRig) wantNoAsk(comment, why string) {
 	}
 }
 
-// wantCounted compares what the worker counted since the rig's first settlement, which indexes the
-// whole scope once.
-func (r *scopeRig) wantCounted(unchanged, changed, whole, sources int) {
+type scopeCounts struct{ unchanged, changed, whole, sources int }
+
+func (r *scopeRig) wantCounted(want scopeCounts) {
 	r.t.Helper()
 	text := string(r.registry.Text(scopePassesCounter, scopeSourcesCounter))
-	for _, want := range []string{
-		fmt.Sprintf(`%s{outcome="unchanged"} %d`, scopePassesCounter, unchanged),
-		fmt.Sprintf(`%s{outcome="changed"} %d`, scopePassesCounter, changed),
-		fmt.Sprintf(`%s{outcome="whole"} %d`, scopePassesCounter, whole+1),
-		fmt.Sprintf(`%s %d`, scopeSourcesCounter, sources),
+	const firstSettlement = 1
+	for _, line := range []string{
+		fmt.Sprintf(`%s{outcome="unchanged"} %d`, scopePassesCounter, want.unchanged),
+		fmt.Sprintf(`%s{outcome="changed"} %d`, scopePassesCounter, want.changed),
+		fmt.Sprintf(`%s{outcome="whole"} %d`, scopePassesCounter, want.whole+firstSettlement),
+		fmt.Sprintf(`%s %d`, scopeSourcesCounter, want.sources),
 	} {
-		if !strings.Contains(text, want+"\n") {
-			r.t.Fatalf("the counters read\n%s\nwant the line %s", text, want)
+		if !strings.Contains(text, line+"\n") {
+			r.t.Fatalf("the counters read\n%s\nwant the line %s", text, line)
 		}
 	}
 }
@@ -241,7 +241,7 @@ func TestAVersionWithTheSameQuestionsReadsAndLocksNothingOfItsScope(t *testing.T
 		t.Fatalf("the worker sent %d statements for a scope whose questions stayed, want at most 4:\n%s", len(sent), strings.Join(sent, "\n---\n"))
 	}
 	rig.wantAsk(comment, asks["q1"], "after a version with the same questions")
-	rig.wantCounted(1, 0, 0, 0)
+	rig.wantCounted(scopeCounts{unchanged: 1})
 }
 
 func TestARenamedQuestionIndexesOnlyTheCommentsThatNameIt(t *testing.T) {
@@ -262,7 +262,7 @@ func TestARenamedQuestionIndexesOnlyTheCommentsThatNameIt(t *testing.T) {
 	rig.wantAsk(next, renamed, "after the rename")
 	rig.wantAsk(kept, asks["q1"], "after the rename")
 	rig.wantNoAsk(number, "after the rename")
-	rig.wantCounted(0, 1, 0, 2)
+	rig.wantCounted(scopeCounts{changed: 1, sources: 2})
 }
 
 func TestAChangeInTheFirstOfThreeVersionsReachesItsComment(t *testing.T) {
@@ -277,7 +277,7 @@ func TestAChangeInTheFirstOfThreeVersionsReachesItsComment(t *testing.T) {
 	rig.takeMark()
 
 	rig.wantAsk(comment, ask, "after three versions")
-	rig.wantCounted(0, 1, 0, 1)
+	rig.wantCounted(scopeCounts{changed: 1, sources: 1})
 }
 
 func TestAQuestionThatLeftAndCameBackReachesACommentWrittenBetween(t *testing.T) {
@@ -301,7 +301,7 @@ func TestAQuestionThatLeftAndCameBackReachesACommentWrittenBetween(t *testing.T)
 			rig.takeMark()
 
 			rig.wantAsk(comment, asks["q2"], "once the question is back")
-			rig.wantCounted(0, 1, 0, 1)
+			rig.wantCounted(scopeCounts{changed: 1, sources: 1})
 		})
 	}
 }
@@ -411,11 +411,11 @@ func TestADocumentWithNoSettledQuestionsIsIndexedWholeOnce(t *testing.T) {
 	rig.writeVersion(specWith("q1"))
 	rig.takeMark()
 	rig.wantAsk(comment, asks["q1"], "after the whole scope")
-	rig.wantCounted(0, 0, 1, 3)
+	rig.wantCounted(scopeCounts{whole: 1, sources: 3})
 
 	rig.writeVersion(specWith("q1"))
 	rig.takeMark()
-	rig.wantCounted(1, 0, 1, 3)
+	rig.wantCounted(scopeCounts{unchanged: 1, whole: 1, sources: 3})
 }
 
 func TestMoreVersionsThanTheBoundIndexTheWholeScopeOnce(t *testing.T) {
@@ -429,7 +429,7 @@ func TestMoreVersionsThanTheBoundIndexTheWholeScopeOnce(t *testing.T) {
 	rig.takeMark()
 
 	rig.wantAsk(comment, asks["q2"], "after more versions than the bound")
-	rig.wantCounted(0, 0, 1, 1)
+	rig.wantCounted(scopeCounts{whole: 1, sources: 1})
 }
 
 func (r *scopeRig) demote(number int, text, next string, sum [32]byte) {
@@ -467,7 +467,7 @@ func TestAPackedVersionBetweenIsCompared(t *testing.T) {
 			rig.takeMark()
 
 			rig.wantAsk(comment, asks["q2"], "once the question is back")
-			rig.wantCounted(0, stored.changed, stored.whole, stored.sources)
+			rig.wantCounted(scopeCounts{changed: stored.changed, whole: stored.whole, sources: stored.sources})
 		})
 	}
 }
@@ -539,7 +539,7 @@ func TestAnAskOfASettledQuestionReachesItsComment(t *testing.T) {
 
 	rig.wantAsk(comment, ask, "once the question has its ask")
 	rig.wantAsk(kept, asks["q1"], "once the other question has its ask")
-	rig.wantCounted(0, 2, 0, 2)
+	rig.wantCounted(scopeCounts{changed: 2, sources: 2})
 }
 
 func TestACopiedQuestionReachesTheCommentsThatNameIt(t *testing.T) {
@@ -562,7 +562,7 @@ func TestACopiedQuestionReachesTheCommentsThatNameIt(t *testing.T) {
 	rig.takeMark()
 	rig.wantAsk(between, asks["q1"], "once the copy has its first source again")
 	rig.wantAsk(kept, asks["q1"], "once the copy has its first source again")
-	rig.wantCounted(0, 2, 0, 3)
+	rig.wantCounted(scopeCounts{changed: 2, sources: 3})
 }
 
 func TestAVersionStoredAsAFileLeavesTheQuestionsAsTheyWere(t *testing.T) {
@@ -583,5 +583,5 @@ func TestAVersionStoredAsAFileLeavesTheQuestionsAsTheyWere(t *testing.T) {
 	rig.takeMark()
 
 	rig.wantAsk(comment, asks["q1"], "once the latest version is text again")
-	rig.wantCounted(1, 0, 0, 0)
+	rig.wantCounted(scopeCounts{unchanged: 1})
 }

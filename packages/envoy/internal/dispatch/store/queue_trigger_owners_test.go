@@ -61,7 +61,6 @@ var queueWrites = []queueWrite{
 		stored: "decisions:ask:a1"},
 }
 
-// movedAskThread is no row of queueWrites: the release before queues the two documents alone.
 var movedAskThread = queueWrite{
 	name: "an ask that moves queues its comments and their replies", function: "refs_grammar_owe_ask_scope()",
 	before: `insert into comments (id, issue_key, author, body, ask_id, reply_to) values

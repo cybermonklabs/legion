@@ -399,8 +399,6 @@ func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRe
 	return read, true, nil
 }
 
-// askLinkTexts is each text that the ask's own indexes read links from, and none for an ask that is gone.
-// Its question is one of the parts.
 func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string, error) {
 	read, found, err := askForParts(ctx, q, askID)
 	if err != nil || !found {

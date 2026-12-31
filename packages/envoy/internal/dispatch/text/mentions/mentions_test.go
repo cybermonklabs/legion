@@ -2,9 +2,11 @@ package mentions
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -398,6 +400,39 @@ func TestCitesQuestionAsksForEachNameAlone(t *testing.T) {
 		if got := CitesQuestion(row.body, text.Origins{}, row.names); got != row.want {
 			t.Errorf("CitesQuestion(%q, %q) = %t, want %t", row.body, row.names, got, row.want)
 		}
+	}
+}
+
+func TestCitesQuestionStaysQuickOverManyWordsAndNames(t *testing.T) {
+	t.Parallel()
+	numbered := func(count int, format string) []string {
+		words := make([]string, count)
+		for i := range words {
+			words[i] = fmt.Sprintf(format, i)
+		}
+		return words
+	}
+	const idleTransactionLimit = 15 * time.Second
+	names := append(numbered(500, "q%d"), numbered(500, "1a2b3c4d-%04d")...)
+	for name, body := range map[string]string{
+		"one word many times":    strings.Repeat("#z ", 100_000),
+		"many words":             "#w" + strings.Join(numbered(40_000, "%05d"), " #w"),
+		"many shortened ids":     "#" + strings.Join(numbered(30_000, "ffff%05d"), " #"),
+		"many issue keys":        strings.Join(numbered(30_000, "CORE-%d"), " "),
+		"many words with a tail": "#w" + strings.Join(numbered(40_000, "%05d"), "_ #w"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			start := time.Now()
+			if CitesQuestion(body, text.Origins{}, names) {
+				t.Error("the body cites none of the names, and the answer is yes")
+			}
+			if took := time.Since(start); took > idleTransactionLimit {
+				t.Errorf("%d bytes against %d names took %s, want less than the %s that a transaction may sit idle", len(body), len(names), took, idleTransactionLimit)
+			}
+			if !CitesQuestion(body+" #q499", text.Origins{}, names) {
+				t.Error("the body cites the last name, and the answer is no")
+			}
+		})
 	}
 }
 

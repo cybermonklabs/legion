@@ -22,24 +22,24 @@ import (
 const ScopeVersionBound = 64
 
 // ScopeChange says which sources of a document's scope can point elsewhere than when the scope was
-// last settled. Its zero value names none.
+// last settled. Its zero value names none. WholeBecause says why every source that names any question is
+// read, and is empty where only the changed names count.
 type ScopeChange struct {
-	// WholeBecause says why every source that names any question is read. It is empty where names holds
-	// what changed.
 	WholeBecause string
 	names        []string
 
 	document string
 	version  int
-	// asks holds "" for a question without an ask: the ask can come and the question leave before the
-	// next look, and a source written between points at it.
-	asks map[string]string
+	asks     map[string]string
 }
 
 // ReadScopeChange compares the questions of document doc with those that its scope was last settled
 // against. A name changed where it leads to another ask than then, and where a version since has it and
-// another has not: a source written between two such versions was indexed against the one it met. Read it
-// before ScopeSources, so that a version which arrives between the two is left for the next look.
+// another has not: a source written between two such versions was indexed against the one it met. A
+// question without an ask counts too, since its ask can come and the question leave before the next look.
+// A version that is a file counts as none, because the question map looks past it to the text before.
+// Read the change before ScopeSources, so that a version which arrives between the two is left for the
+// next look.
 func ReadScopeChange(ctx context.Context, q store.Queryer, doc string) (ScopeChange, error) {
 	var version int
 	var stored []byte
@@ -113,7 +113,6 @@ func noteDifferencesBetween(ctx context.Context, q store.Queryer, changed map[st
 	var before map[string]string
 	for _, number := range numbers {
 		if stored[number].File {
-			// The question map looks past a file to the text before it, so no source met one.
 			continue
 		}
 		declared := map[string]string{}

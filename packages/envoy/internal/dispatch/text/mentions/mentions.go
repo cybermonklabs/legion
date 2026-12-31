@@ -94,12 +94,23 @@ func CitesQuestion(body string, origins text.Origins, names []string) bool {
 		return false
 	}
 	spans := text.ReferenceSpans(body)
-	candidates, _, _ := bareCandidates(body, spans)
+	candidates, _, hasID := bareCandidates(body, spans)
+	if !hasID {
+		return false
+	}
+	questions := make(map[string]text.Ref, len(names))
+	for _, name := range names {
+		questions[name] = text.Ref{}
+	}
+	leads := map[string]bool{"": false}
 	cited := slices.DeleteFunc(candidates, func(item bareMention) bool {
-		return !slices.ContainsFunc(names, func(name string) bool {
-			_, leads := questionRef(map[string]text.Ref{name: {}}, item.id)
-			return leads
-		})
+		leading, asked := leads[item.id]
+		if !asked {
+			_, count := questionsNamed(questions, item.id)
+			leading = count > 0
+			leads[item.id] = leading
+		}
+		return !leading
 	})
 	if len(cited) == 0 {
 		return false
@@ -235,42 +246,43 @@ func isHexByte(c byte) bool {
 }
 
 func questionRef(questions map[string]text.Ref, id string) (text.Ref, bool) {
-	shortened := strings.TrimRight(id, "_-")
-	if shortened == id {
-		shortened = ""
-	}
-	if ref, ok := questions[id]; ok {
-		return ref, true
-	}
-	if shortened != "" {
-		if ref, ok := questions[shortened]; ok {
-			return ref, true
-		}
-	}
-	if ref, ok := questionPrefix(questions, id); ok {
-		return ref, true
-	}
-	if shortened != "" {
-		return questionPrefix(questions, shortened)
-	}
-	return text.Ref{}, false
+	ref, count := questionsNamed(questions, id)
+	return ref, count == 1
 }
 
-func questionPrefix(questions map[string]text.Ref, value string) (text.Ref, bool) {
+func questionsNamed(questions map[string]text.Ref, id string) (text.Ref, int) {
+	values := []string{id}
+	if shortened := strings.TrimRight(id, "_-"); shortened != id && shortened != "" {
+		values = append(values, shortened)
+	}
+	for _, value := range values {
+		if ref, ok := questions[value]; ok {
+			return ref, 1
+		}
+	}
+	for _, value := range values {
+		if ref, count := questionsBeginning(questions, value); count > 0 {
+			return ref, count
+		}
+	}
+	return text.Ref{}, 0
+}
+
+func questionsBeginning(questions map[string]text.Ref, value string) (text.Ref, int) {
 	if !IsIDPrefix(value) {
-		return text.Ref{}, false
+		return text.Ref{}, 0
 	}
 	found, count := text.Ref{}, 0
 	for id, ref := range questions {
 		if len(id) < len(value) || !strings.EqualFold(id[:len(value)], value) {
 			continue
 		}
-		if count++; count > 1 {
-			return text.Ref{}, false
+		if found = ref; count == 1 {
+			return found, 2
 		}
-		found = ref
+		count = 1
 	}
-	return found, count == 1
+	return found, count
 }
 
 func keyAt(body string, start int) (end int, ok bool) {
