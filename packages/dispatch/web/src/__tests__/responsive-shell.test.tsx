@@ -555,7 +555,6 @@ function stubOutlineReads(): { mockRestore(): void }[] {
   return [
     ...stubReads(),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "listSteps").mockResolvedValue({ issue: issue.key, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue({
       agents: [],
