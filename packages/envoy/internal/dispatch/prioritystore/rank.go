@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const rankKey = `attributes->>'` + AttributeRank + `' collate "C"`
@@ -65,7 +64,7 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 }
 
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.LockPriorityRank().Exec(ctx, tx); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`); err != nil {
 		return fmt.Errorf("lock priority rank allocation: %w", err)
 	}
 	return nil

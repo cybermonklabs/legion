@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -293,7 +293,7 @@ with writers as materialized (
      held as materialized (
        select l.pid, bool_or(l.locktype = 'virtualxid') as in_transaction,
               bool_or(l.locktype = 'advisory' and l.granted and l.objsubid = 2
-                      and l.classid = ` + strconv.Itoa(int(advisorystore.LeaseNamespace)) + `::oid
+                      and l.classid = ` + strconv.Itoa(int(duty.LeaseNamespace)) + `::oid
                       and l.objid = hashtext('` + searchIndexCompactionLease + `')::oid) as step_lease
          from pg_locks l where l.locktype in ('virtualxid', 'advisory') group by l.pid)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),

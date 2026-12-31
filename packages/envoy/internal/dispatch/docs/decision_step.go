@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -77,19 +76,19 @@ import (
 // standing, since no write outside the step changes a stored document's slug or issue, or undoes
 // its retirement; a write past a retired document's marks is probed apart (retiredDecisionsOwed).
 //
-// The runner takes a session advisory lock of its own (advisorystore.DecisionStepKey) for phases
-// 1 and 2, so two processes do not run them both at once. A booting process waits for it only
-// while phase 1 owes a row, so every process has phase 1 behind it before it serves. Where phase 1
-// owes nothing, a booting process takes no lock, so a tick that holds the lock for phase 2, or a
+// The runner takes a session advisory lock of its own (decisionStepLock) for phases 1 and 2, so
+// two processes do not run them both at once. A booting process waits for it only while phase 1
+// owes a row, so every process has phase 1 behind it before it serves. Where phase 1 owes
+// nothing, a booting process takes no lock, so a tick that holds the lock for phase 2, or a
 // process stalled while it holds it, keeps no boot waiting. A tick that finds the lock held skips,
 // since the holder is doing the work. Phase 3 takes a second key of its own
-// (advisorystore.DecisionRestoreKey) once phases 1 and 2 are behind it and the first key is
-// released, so a process that boots while a pass of phase 3 runs - every owed issue, one
-// transaction each - or while someone runs it by hand waits for no part of that pass; a tick that
-// finds the second key held skips phase 3. A tick runs no phase 3 after a catch-up that failed: the
-// restore's finder reads an answer from its ask's node, and an answer the catch-up did not state
-// there would read as none. A failure on one batch of phase 1 rolls back that batch, and one on one
-// ask of phase 2 that ask; either is logged with its reason and tried again at the next tick.
+// (decisionRestoreLock) once phases 1 and 2 are behind it and the first key is released, so a
+// process that boots while a pass of phase 3 runs - every owed issue, one transaction each - or
+// while someone runs it by hand waits for no part of that pass; a tick that finds the second key
+// held skips phase 3. A tick runs no phase 3 after a catch-up that failed: the restore's finder
+// reads an answer from its ask's node, and an answer the catch-up did not state there would read
+// as none. A failure on one batch of phase 1 rolls back that batch, and one on one ask of phase 2
+// that ask; either is logged with its reason and tried again at the next tick.
 // kept for one release: decisions-step
 type DecisionStep struct {
 	database  *store.Store
@@ -194,21 +193,15 @@ func (s *DecisionStep) log() *slog.Logger {
 }
 
 // kept for one release: decisions-step
-type stepLock struct {
-	key  int64
-	take func(advisorystore.Mode) advisorystore.Take
-}
+const decisionStepLock int64 = 0x4444454349534E53
 
 // kept for one release: decisions-step
-var (
-	stepPhasesLock  = stepLock{key: advisorystore.DecisionStepKey, take: advisorystore.LockDecisionStep}
-	stepRestoreLock = stepLock{key: advisorystore.DecisionRestoreKey, take: advisorystore.LockDecisionRestore}
-)
+const decisionRestoreLock int64 = 0x44524553544F5245
 
 // kept for one release: decisions-step
 type stepConn struct {
 	conn *pgxpool.Conn
-	held *stepLock
+	held int64
 }
 
 // kept for one release: decisions-step
@@ -221,39 +214,39 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 }
 
 // kept for one release: decisions-step
-func (c *stepConn) lock(ctx context.Context, lock *stepLock, wait bool) (bool, error) {
-	c.held = lock
+func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
+	c.held = key
 	if wait {
-		if _, err := lock.take(advisorystore.Exclusive).Exec(ctx, c.conn); err != nil {
-			return false, duty.CloseSession(c.conn.Conn(), err)
+		if err := store.ExecSessionLockWait(ctx, c.conn.Conn(), `select pg_advisory_lock($1)`, key); err != nil {
+			return false, err
 		}
 		return true, nil
 	}
-	locked, err := lock.take(advisorystore.Tried).Try(ctx, c.conn)
+	locked, err := store.TrySessionLock(ctx, c.conn.Conn(), `select pg_try_advisory_lock($1)`, key)
 	if err != nil {
-		return false, duty.CloseSession(c.conn.Conn(), err)
+		return false, err
 	}
 	if !locked {
-		c.held = nil
+		c.held = 0
 	}
 	return locked, nil
 }
 
 // kept for one release: decisions-step
 func (c *stepConn) release(logger *slog.Logger) {
-	if c.held == nil {
+	if c.held == 0 {
 		c.conn.Release()
 		return
 	}
-	err := duty.FreeSessionUnlock(c.conn, c.held.take(advisorystore.Exclusive).Unlock())
+	err := duty.FreeSessionLock(c.conn, `select pg_advisory_unlock($1)`, c.held)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
 		logTo(logger).Info("dispatch: the decisions step's connection was closed before its unlock; its session ended the lock",
-			"key", c.held.key, "error", err)
+			"key", c.held, "error", err)
 	default:
 		logTo(logger).Error("dispatch: the decisions step's lock was not released; its connection leaves the pool",
-			"key", c.held.key, "error", err)
+			"key", c.held, "error", err)
 	}
 }
 
@@ -283,7 +276,7 @@ func (s *DecisionStep) Boot(ctx context.Context) error {
 		return err
 	}
 	defer conn.release(s.logger)
-	if _, err := conn.lock(ctx, &stepPhasesLock, true); err != nil {
+	if _, err := conn.lock(ctx, decisionStepLock, true); err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
 	if owed, err = graphcensus.ObjectsOwed(ctx, s.database); err != nil || !owed {
@@ -321,7 +314,7 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 		return err
 	}
 	defer conn.release(s.logger)
-	locked, err := conn.lock(ctx, &stepPhasesLock, false)
+	locked, err := conn.lock(ctx, decisionStepLock, false)
 	if err != nil {
 		return fmt.Errorf("take the decision step's lock: %w", err)
 	}
@@ -366,11 +359,11 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 
 // kept for one release: decisions-step
 func (c *stepConn) takeRestoreLock(ctx context.Context, wait bool) (bool, error) {
-	if _, err := stepPhasesLock.take(advisorystore.Exclusive).Unlock().Try(ctx, c.conn); err != nil {
+	if _, err := c.conn.Exec(ctx, `select pg_advisory_unlock($1)`, decisionStepLock); err != nil {
 		return false, fmt.Errorf("release the decision step's lock: %w", err)
 	}
-	c.held = nil
-	locked, err := c.lock(ctx, &stepRestoreLock, wait)
+	c.held = 0
+	locked, err := c.lock(ctx, decisionRestoreLock, wait)
 	if err != nil {
 		return false, fmt.Errorf("take the lock of the decision step's third phase: %w", err)
 	}

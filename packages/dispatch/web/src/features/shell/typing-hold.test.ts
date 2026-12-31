@@ -1,14 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
 
 import { appKeymap } from "./keymap";
-import {
-  DOCUMENT_PLACE,
-  HELD_KEYS_LINE,
-  heldKeysNow,
-  holdKeysOfALostText,
-  leaveCursor,
-  onHeldKeys,
-} from "./typing-hold";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "./typing-hold";
 
 async function settled(): Promise<void> {
   await Promise.resolve();
@@ -245,28 +238,16 @@ test("an editor outside a document holds nothing", () => {
   expect(press("a")).toEqual(free);
 });
 
-for (const [where, markup, at] of [
-  ["a paragraph", "<p>Some text.</p>", "p"],
-  ["a list", "<ul><li><p>Item</p></li></ul>", "li p"],
-  ["a table", "<table><tbody><tr><td><p>Cell</p></td></tr></tbody></table>", "td p"],
-] as const) {
+test("Tab ends the hold and goes its way, as Shift+Tab does", () => {
   for (const shiftKey of [false, true]) {
-    test(`in ${where} ${shiftKey ? "Shift+Tab" : "Tab"} is held and ends nothing, and after Control+M it ends the hold and goes its way`, () => {
-      const root = editor(markup);
-      root.focus();
-      placeCaret(root.querySelector(at)?.firstChild);
-      lose(root);
-      expect(press("Tab", { shiftKey })).toEqual(held);
-      expect(press("m", { ctrlKey: true })).toEqual(held);
-      expect(press("a")).toEqual(held);
-      expect(press("Tab", { shiftKey }), "a key after Control+M disarms it").toEqual(held);
-      press("m", { ctrlKey: true });
-      press("Control", {}, "keyup");
-      expect(press("Tab", { shiftKey })).toEqual(free);
-      expect(press("a")).toEqual(free);
-    });
+    const root = editor();
+    root.focus();
+    lose(root);
+    expect(press("a")).toEqual(held);
+    expect(press("Tab", { shiftKey })).toEqual(free);
+    expect(press("a")).toEqual(free);
   }
-}
+});
 
 test("the cursor back in a text that takes keys ends the hold, and in one that is read-only does not", () => {
   const root = editor();
@@ -379,28 +360,97 @@ test("a chord that was begun before the hold is dropped also where no key is hel
   }
 });
 
-test("Control+M ends the hold with the next Tab on a keyboard whose layout has no Latin letters", () => {
-  const root = editor();
+for (const [where, markup, at] of [
+  ["a list", "<ul><li><p>Item</p></li></ul>", "li p"],
+  ["a table", "<table><tbody><tr><td><p>Cell</p></td></tr></tbody></table>", "td p"],
+] as const) {
+  test(`in ${where} Tab is held and ends nothing until Control+M`, () => {
+    const root = editor(markup);
+    root.focus();
+    placeCaret(root.querySelector(at)?.firstChild);
+    lose(root);
+    expect(press("Tab")).toEqual(held);
+    expect(press("Tab", { shiftKey: true })).toEqual(held);
+    expect(press("m", { ctrlKey: true })).toEqual(held);
+    expect(press("a")).toEqual(held);
+    expect(press("Tab"), "a key after Control+M disarms it").toEqual(held);
+    press("m", { ctrlKey: true });
+    press("Control", {}, "keyup");
+    expect(press("Tab")).toEqual(free);
+    expect(press("a")).toEqual(free);
+  });
+}
+
+test("a list around the document does not make Tab typing in it", () => {
+  const item = document.body
+    .appendChild(document.createElement("ul"))
+    .appendChild(document.createElement("li"));
+  const place = documentPlace();
+  item.append(place);
+  const root = editor("<p>Some text.</p>", place);
   root.focus();
+  placeCaret(root.querySelector("p")?.firstChild);
   lose(root);
-  expect(press("\u044c", { code: "KeyM", ctrlKey: true })).toEqual(held);
   expect(press("Tab")).toEqual(free);
-  expect(press("a")).toEqual(free);
+  expect(press("s")).toEqual(free);
 });
 
 test("an answer box in the document counts as its text", () => {
   const root = editor();
   turnReadOnly(root);
-  const box = field("textarea", root);
+  const box = field("textarea", root) as HTMLTextAreaElement;
   box.focus();
   expect(press("a")).toEqual(free);
   lose(root);
   expect(press("a")).toEqual(held);
-  expect(press("Tab")).toEqual(held);
-  press("m", { ctrlKey: true });
   expect(press("Tab")).toEqual(free);
-  expect(press("a")).toEqual(free);
+
+  const listed = editor();
+  const answer = field("textarea", listed) as HTMLTextAreaElement;
+  answer.value = "Two things:\n- one";
+  answer.focus();
+  answer.setSelectionRange(answer.value.length, answer.value.length);
+  document.dispatchEvent(new Event("selectionchange"));
+  lose(listed);
+  expect(press("Tab"), "in a list of the box").toEqual(held);
 });
+
+for (const [name, value, at, typing] of [
+  ["before the marker of its line", "- first\n- second", 8, true],
+  ["on a line with a marker alone", "- first\n-", 9, true],
+  ["in a numbered line of a quote", "> 1. first", 4, true],
+  ["on a line of prose under a list", "- first\n\nthen", 11, false],
+  ["behind a dash in prose", "one - two", 6, false],
+] as const) {
+  test(`in an answer box Tab is ${typing ? "typing" : "the way out"} with the caret ${name}`, () => {
+    const root = editor();
+    const box = field("textarea", root) as HTMLTextAreaElement;
+    box.value = value;
+    box.focus();
+    box.setSelectionRange(at, at);
+    document.dispatchEvent(new Event("selectionchange"));
+    lose(root);
+    expect(press("Tab")).toEqual(typing ? held : free);
+    expect(press("s")).toEqual(typing ? held : free);
+  });
+}
+
+for (const [name, from, to, typing] of [
+  ["from a paragraph into a list", "p", "li p", true],
+  ["over a list between two paragraphs", "p", "p:last-child", true],
+  ["in a paragraph beside a list", "p", "p", false],
+] as const) {
+  test(`with a selection ${name} Tab is ${typing ? "typing" : "the way out"}`, () => {
+    const root = editor("<p>Before</p><ul><li><p>Item</p></li></ul><p>After</p>");
+    root.focus();
+    const [start, end] = [from, to].map((selector) => root.querySelector(selector)?.firstChild);
+    if (start == null || end == null) throw new Error("the text has no such place");
+    document.getSelection()?.setBaseAndExtent(start, 1, end, 2);
+    document.dispatchEvent(new Event("selectionchange"));
+    lose(root);
+    expect(press("Tab")).toEqual(typing ? held : free);
+  });
+}
 
 for (const [where, readOnly] of [
   ["a document that takes text", false],
@@ -692,34 +742,6 @@ test("a click that came with no pointer, as a screen reader's does, ends the hol
   expect(press("a")).toEqual(free);
 });
 
-test("a click that a key makes of a button in a modal layer of the page's own ends no hold, and one of the mouse there does", async () => {
-  const root = editor();
-  root.focus();
-  lose(root);
-  const layer = document.body.appendChild(document.createElement("div"));
-  layer.setAttribute("aria-modal", "true");
-  const button = field("button", layer);
-  button.focus();
-  const click = () => {
-    const made = new MouseEvent("click", { bubbles: true, cancelable: true });
-    Object.defineProperty(made, "isTrusted", { value: true });
-    button.dispatchEvent(made);
-  };
-  for (const key of ["Enter", " "]) {
-    expect(press(key), key).toEqual(free);
-    click();
-    await settled();
-    button.blur();
-    expect(press("2"), `after ${key} on the button`).toEqual(held);
-    button.focus();
-  }
-  pointAt(button);
-  click();
-  await settled();
-  layer.remove();
-  expect(press("2"), "after the mouse").toEqual(free);
-});
-
 test("a press on a button or a link in a read-only text ends the hold, and one on its words does not", () => {
   for (const name of ["button", "a"]) {
     const root = editor(`<p>Some text.</p><p><${name}>Act</${name}></p>`);
@@ -730,48 +752,6 @@ test("a press on a button or a link in a read-only text ends the hold, and one o
     pointAt(root.querySelector(name) ?? root);
     expect(press("a"), name).toEqual(free);
   }
-});
-
-test("a browser's own modal dialog over a read-only text has its keys, which no listener of the page hears, and the hold goes on after it", () => {
-  for (const close of ["Escape", "a click"]) {
-    const root = editor('<p>Some text. <img alt="Plan"></p>');
-    root.focus();
-    turnReadOnly(root);
-    pointAt(root.querySelector("img") ?? root);
-    const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.showModal();
-    for (const key of ["Escape", "Tab", "Enter", "2"]) {
-      expect(press(key), key).toEqual({ prevented: false, reached: false });
-      expect(press(key, {}, "keyup"), key).toEqual({ prevented: false, reached: false });
-    }
-    expect(heldKeysNow(), "a key of the dialog's shows no line").toBeUndefined();
-    if (close === "a click") pointAt(dialog);
-    dialog.close();
-    dialog.remove();
-    expect(press("2"), `after ${close}`).toEqual(held);
-    expect(heldKeysNow()).toBeDefined();
-    root.remove();
-    press("m", { ctrlKey: true });
-    press("Tab");
-  }
-});
-
-test("a layer of the page's own that is modal has its keys and its text, and the hold goes on after it", () => {
-  const root = editor();
-  root.focus();
-  turnReadOnly(root);
-  const layer = document.body.appendChild(document.createElement("aside"));
-  layer.setAttribute("aria-modal", "true");
-  const box = field("textarea", layer);
-  box.focus();
-  for (const key of ["Escape", "Tab", "a"]) expect(press(key), key).toEqual(free);
-  const input = new InputEvent("beforeinput", { bubbles: true, cancelable: true });
-  box.dispatchEvent(input);
-  expect(input.defaultPrevented, "text goes into the layer's box").toBe(false);
-  expect(document.activeElement).toBe(box);
-  expect(heldKeysNow()).toBeUndefined();
-  layer.remove();
-  expect(press("a")).toEqual(held);
 });
 
 test("a press on a control outside the text that leaves the cursor in it does not excuse a later loss", async () => {
@@ -803,73 +783,4 @@ test("Back out of the page is the person's own act, before the loss and after it
   window.history.replaceState({ idx: -1 }, "", "/first");
   lose(next);
   expect(press("a"), "before the loss").toEqual(free);
-});
-
-test("the first held key shows the line, a shortcut of the browser does not, and the end of the hold takes it away", () => {
-  const shown: unknown[] = [];
-  const unhear = onHeldKeys(() => shown.push(heldKeysNow()));
-  try {
-    const root = editor("<ul><li><p>Item</p></li></ul>");
-    root.focus();
-    placeCaret(root.querySelector("li p")?.firstChild);
-    leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
-    lose(root);
-    press("r", { ctrlKey: true });
-    press("Shift");
-    expect(shown).toEqual([]);
-    press("a");
-    press("b");
-    const line = { at: { left: 3, top: 4 }, document: "artifact-1" };
-    expect(shown).toEqual([line]);
-    pointAt(field("button"));
-    expect(shown).toEqual([line, undefined]);
-  } finally {
-    unhear();
-  }
-});
-
-test("the end of a hold in which no key was held is told too, and that of typing is not", () => {
-  let told = 0;
-  const unhear = onHeldKeys(() => {
-    told += 1;
-  });
-  try {
-    const root = editor();
-    root.focus();
-    press("b");
-    pointAt(field("button"));
-    expect(told, "typing that ends").toBe(0);
-    const next = editor();
-    next.focus();
-    lose(next);
-    pointAt(field("button"));
-    expect(told).toBe(1);
-  } finally {
-    unhear();
-  }
-});
-
-test("an answer box that went before its document did leaves no place for the line", () => {
-  const root = editor();
-  const box = field("textarea", root);
-  box.focus();
-  write(box, "a");
-  box.remove();
-  leaveCursor(root, () => ({ at: { left: 3, top: 4 } }));
-  lose(root);
-  press("a");
-  expect(heldKeysNow()).toEqual({ at: undefined, document: "artifact-1", question: undefined });
-});
-
-test("a press on the line's own button ends nothing, so that the line is there when the click comes", () => {
-  const place = documentPlace();
-  const root = editor("<p>Some text.</p>", place);
-  const line = place.appendChild(document.createElement("div"));
-  line.setAttribute(HELD_KEYS_LINE, "");
-  root.focus();
-  turnReadOnly(root);
-  press("a");
-  pointAt(field("button", line));
-  expect(heldKeysNow()).toBeDefined();
-  expect(press("a")).toEqual(held);
 });

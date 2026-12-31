@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type windowReadinessReviewRef struct {
@@ -115,8 +115,7 @@ func readinessRunPhase(state string) int {
 }
 
 func lockReadinessChecks(ctx context.Context, tx pgx.Tx, repo, sha string) error {
-	_, err := advisorystore.LockMergeWindowReadinessCheck(repo, sha).Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`, repo, sha)
 }
 
 func writeRecentReadinessChecks(ctx context.Context, tx pgx.Tx, repo string, checks []windowReadinessStatus) error {

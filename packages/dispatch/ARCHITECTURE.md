@@ -84,28 +84,15 @@ Each concern goes through one module (paths under `web/src/`):
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
   The hold is about that field, so an answer box that goes holds the keys although its document stays.
   What an act of the person led to excuses a loss, never the time at which it came: the focus moved on while the field still took keys, the person went to another page, or an answer was sent and nothing was written after it.
-  Escape and Tab excuse alone what happens to the cursor in the same task, since they can lead out of a text.
+  Escape and Tab excuse alone what happens to the cursor in the same task, since they lead out of a text.
   The router gives a page that a person opens a new number in `history.state` and lets a page that corrects its own address keep the old one, which tells the two apart also where a link opens only after a read, so code that writes the address itself passes `history.state` on.
-  The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Control+M and then Tab, opens another page or presses the pointer outside the document.
+  The hold lasts until the cursor stands in a document's text that takes keys, or the person presses Tab, opens another page or presses the pointer outside the document.
   A press into the document ends it only once its text takes keys, also where the text is gone and the press lands where it stood, or on a button or a link, which takes the focus.
   A focus set by script on a control or in another field ends nothing.
-  A modal dialog over the document has its own keys, also those that press a button in it, and the hold goes on when they have closed it, since the press that opened it, as on a picture or a comment's highlight, went into a text that takes none, or it opened by itself.
-  A press of the pointer in a layer of the page's own, as in the comments sheet, ends the hold like one beside the document.
-  The browser's own dialog (`features/refs/picture-lightbox.ts`) has no scope in the keymap, so there the keys reach the browser alone and no listener of the page.
-  Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
+  Where Tab is typing by the rules of the editor or the answer box, in a list or a table, it is held too, and Control+M and then Tab ends the hold, as it leaves the text at other times.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
   `main.tsx` imports it before every other module, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
-
-- The line that the first held key shows: `features/doc/HeldKeysLine.tsx`, where the cursor was, or in view where that is not.
-  It says whether the text comes back, waits for a click, stays closed or needs a reload, and how the keyboard gets out.
-  Its live region stands in the document empty before that, because a screen reader reads out only what changes in a region that it already knows.
-  Where the whole document has left the page, as with a row whose block somebody else deletes, its line stands at the head of the page (`features/doc/lost-document-line.ts`), in a region that leaves the page with the last document and the hold.
-  A page can keep a second copy of the document hidden, as the Plan panel does behind another tab, so the line asks for a copy that can be seen, and the cursor's place is read from the copy that had the cursor.
-  The words follow what the editor takes, not that there is one: the text of the Inbox's reading pane takes no keys, but the box of the question that the person was answering does while that question is open, and so does the reply box of the thread that the pane shows, and a document whose edit the server refused takes none until it is built again.
-  It asks for a reload only where the page's build is behind the one that is served (`features/doc/build-behind.ts`), because the server admits a page read-only for other reasons too, as to a plan that Legion has taken over.
-  A press on the line ends nothing, so that its own Reload is still there when the click comes.
-  `ProofDocument` tells the hold where the cursor stands before each change that takes the text away (`features/doc/left-cursor.ts`), since nothing on the page shows it afterwards.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
 

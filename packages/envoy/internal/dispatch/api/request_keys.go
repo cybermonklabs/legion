@@ -65,14 +65,6 @@ func keyedAnswerPost(stored []byte) string {
 	return post.ID
 }
 
-type dropKeyedAnswerKey struct{}
-
-func dropKeyedAnswer(ctx context.Context) {
-	if drop, ok := ctx.Value(dropKeyedAnswerKey{}).(*atomic.Bool); ok {
-		drop.Store(true)
-	}
-}
-
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
@@ -205,7 +197,7 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}()
 		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
-		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
+		runs = context.WithValue(runs, core.DropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))

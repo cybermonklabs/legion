@@ -26,6 +26,12 @@ var capabilityReadStatement = regexp.MustCompile(`^(?:\(\s*)*(?:select|with)\b`)
 
 var capabilityEffectStatement = regexp.MustCompile(`\b(?:pg_notify|nextval|setval|pg_logical_emit_message)"?\s*\(`)
 
+var SessionTieLockStatement = NormalizedStatement(`
+	with person_locked as (
+		select pg_advisory_xact_lock_shared(hashtext($3), hashtext($2::text))
+	)
+	select pg_advisory_xact_lock(hashtext('dispatch-session-tie'), hashtext($1)) from person_locked`)
+
 var SessionTieWriteStatement = NormalizedStatement(`
 	with written as (
 		insert into session_owners (session_id, login, first_at)

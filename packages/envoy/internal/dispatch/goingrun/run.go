@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -24,6 +23,8 @@ const (
 
 	kept            = 7 * 24 * time.Hour
 	queuedPerPerson = 20
+	personLock      = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
+	tryPersonLock   = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 
 	// Read paths use the same window as the sweep, based on the newest run of the conversation.
 	visibleRun = `r.id = $1::uuid and r.author_login = $2 and r.state is not null and
@@ -38,8 +39,7 @@ var (
 )
 
 func lockPersonRuns(ctx context.Context, tx pgx.Tx, login string) error {
-	_, err := advisorystore.LockGoingRuns(login).Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, personLock, login)
 }
 
 // Context is the page and optional item named on the command bar when the person asked.

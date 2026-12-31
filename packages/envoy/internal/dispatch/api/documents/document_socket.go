@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -59,6 +60,9 @@ func (socket PlanDocumentSocket) ServeHTTP(w http.ResponseWriter, r *http.Reques
 	reader := ctx.Value(DocumentSocketReaderKey{}).(DocumentSocketReader)
 	if room := r.PathValue("room"); !reader.caller.ReadOnly && apiform.CanonicalUUID(room) {
 		protected, err := managedPlanRoom(ctx, socket.Server.Deps.Store.Pool, room)
+		if (&apiaccess.Server{Server: socket.Server}).RefusedBySocketCheck(w, r) {
+			return
+		}
 		if err != nil {
 			socket.Server.WriteHandlerError(w, r, err)
 			return

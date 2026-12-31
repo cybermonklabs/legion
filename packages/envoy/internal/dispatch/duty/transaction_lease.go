@@ -5,8 +5,9 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
+
+const takeTransactionLease = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 
 // TryTransactionLease takes the lease named name for the rest of tx's transaction, and reports
 // whether it took it. False is another session holding it, for a transaction of its own or for a
@@ -26,8 +27,8 @@ import (
 // (store.Store.TryDrainSearchItemsQueue). Its name is a lease name like the others, listed with
 // them in store.LeasePoolSize's comment.
 func TryTransactionLease(ctx context.Context, tx pgx.Tx, name string) (bool, error) {
-	took, err := advisorystore.TryDutyLeaseForTransaction(name).Try(ctx, tx)
-	if err != nil {
+	var took bool
+	if err := tx.QueryRow(ctx, takeTransactionLease, LeaseNamespace, name).Scan(&took); err != nil {
 		return false, fmt.Errorf("try for the lease %s for a transaction: %w", name, err)
 	}
 	return took, nil

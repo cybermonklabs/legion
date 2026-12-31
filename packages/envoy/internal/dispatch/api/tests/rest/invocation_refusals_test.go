@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func TestInvocationRefusalNamesEarlierCommittedSteps(t *testing.T) {
@@ -739,5 +741,153 @@ func TestARepeatedStepWhoseRowItsCallerMayNotReadNamesTheStepsThatCommitted(t *t
 	}
 	if text := repeat.Body.String(); strings.Contains(text, issue) || strings.Contains(text, reworded) {
 		t.Errorf("the repeat tells of the ask that its caller may not read: %s", text)
+	}
+}
+
+type lateInvocation struct {
+	database *store.Store
+	served   *api.ServerForTest
+	clock    *clocktest.Fake
+	issue    string
+	comment  func(issue string) *http.Request
+	end      func()
+	lose     func()
+}
+
+func newSignInInvocation(t *testing.T) lateInvocation {
+	t.Helper()
+	pair := testserver.NewCheckPair(t, 0)
+	pair.CreateSpec(t)
+	return lateInvocation{
+		database: pair.Database, served: pair.B.Served, clock: pair.B.Clock, issue: "TEST-1",
+		comment: func(issue string) *http.Request {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "One step."}, "")
+			request.Header = pair.Cookie.Clone()
+			request.Header.Set("Content-Type", "application/json")
+			return request
+		},
+		end: func() { pair.A.SignOut(t) },
+	}
+}
+
+func newBrokerInvocation(t *testing.T) lateInvocation {
+	t.Helper()
+	const token = "a-token-invoking-late"
+	fake := clocktest.New(time.Now())
+	transport := &lateBroker{clock: fake}
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Clock: fake}, func(options *ciphertoken.Options) {
+		options.Now, options.HTTP = fake.Now, &http.Client{Transport: transport}
+	})
+	caller := testserver.NewBrokerCaller(t)
+	rig.Broker.Says(token, apitest.PersonScopedTokenAnswer(caller.Jkt))
+	return lateInvocation{
+		database: rig.Database, served: rig.Served, clock: fake,
+		issue: testserver.SeedProject(t, rig, apitest.BrokerTestProject, "Late").Issue,
+		comment: func(issue string) *http.Request {
+			return caller.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", token, map[string]any{"body": "One step."})
+		},
+		end:  func() { rig.Broker.Says(token, ciphertoken.Introspection{Active: false}) },
+		lose: func() { transport.down = true },
+	}
+}
+
+// TestALateRefusalNamesStepsOnlyWhileItsCredentialLives sends the second step of a named invocation
+// and changes what its credential is worth once the request was admitted: while its body arrives, or
+// between its handler's start and its first storing transaction. A credential that ended gets its
+// next request's refusal, which names no step. An outage ends no credential, so that refusal names
+// the first step, as one for another reason does.
+//
+// Controls: a late refusal that keeps the admitted caller names the first step in each row whose
+// credential ended, and one that drops the caller on every late refusal names none while the broker
+// is down.
+func TestALateRefusalNamesStepsOnlyWhileItsCredentialLives(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		as      func(*testing.T) lateInvocation
+		late    func(lateInvocation)
+		missing bool
+		status  int
+		code    string
+		ended   bool
+	}{
+		{name: "a sign-in that ended", as: newSignInInvocation, late: func(l lateInvocation) { l.end() }, status: http.StatusUnauthorized, code: "NO_IDENTITY", ended: true},
+		{name: "a broker token that was revoked", as: newBrokerInvocation, late: func(l lateInvocation) { l.end() }, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE", ended: true},
+		{name: "a broker that went away", as: newBrokerInvocation, late: func(l lateInvocation) { l.lose() }, status: http.StatusServiceUnavailable, code: "BROKER_UNAVAILABLE"},
+		{name: "a live sign-in and no such issue", as: newSignInInvocation, late: func(lateInvocation) {}, missing: true, status: http.StatusNotFound, code: "ISSUE_NOT_FOUND"},
+	} {
+		for _, place := range []string{"while its body arrives", "before it stores"} {
+			t.Run(row.name+" "+place, func(t *testing.T) {
+				t.Parallel()
+				rig := row.as(t)
+				var beforeStore func()
+				mux := http.NewServeMux()
+				for _, route := range api.ServerRoutesForTest(rig.served) {
+					if route.Method+" "+route.Pattern != "POST /api/v2/issues/{key}/comments" {
+						continue
+					}
+					own := route.Handler
+					route.Handler = func(w http.ResponseWriter, r *http.Request) {
+						if meanwhile := beforeStore; meanwhile != nil {
+							beforeStore = nil
+							meanwhile()
+						}
+						own(w, r)
+					}
+					mux.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(rig.served, route))
+				}
+				step := func(issue, key string) *http.Request {
+					request := rig.comment(issue)
+					request.Header.Set("Dispatch-Invocation-Id", "late-invocation")
+					request.Header.Set("Dispatch-Invocation-Digest", strings.Repeat("a", 64))
+					request.Header.Set("Idempotency-Key", key)
+					return request
+				}
+				if first := apitest.ServedBy(mux, step(rig.issue, "first")); first.Code != http.StatusCreated {
+					t.Fatalf("the first step: %d %s, want 201", first.Code, first.Body)
+				}
+				testserver.AwaitBackgroundWrites(t, rig.served)
+
+				issue := rig.issue
+				if row.missing {
+					issue = "NONE-1"
+				}
+				meanwhile := func() {
+					row.late(rig)
+					rig.clock.Advance(apitest.RevokedWithin)
+				}
+				second := step(issue, "second")
+				if place == "before it stores" {
+					beforeStore = meanwhile
+				} else {
+					second = endLate(t, second, 1, meanwhile)
+				}
+				late := apitest.ServedBy(mux, second)
+				if late.Code != row.status || apitest.ResponseCode(t, late) != row.code {
+					t.Fatalf("the second step: %d %s, want %d %s", late.Code, late.Body, row.status, row.code)
+				}
+				if stored := apitest.CountRows(t, rig.database, `select count(*) from comments where body = 'One step.'`); stored != 1 {
+					t.Errorf("%d steps wrote a comment, want the first alone", stored)
+				}
+				named := apitest.DecodeBody[struct {
+					Steps *[]struct {
+						Key string `json:"key"`
+					} `json:"invocation_steps"`
+				}](t, late).Steps
+				if !row.ended {
+					if named == nil || len(*named) != 1 || (*named)[0].Key != "first" {
+						t.Errorf("the refusal of a caller whose credential lives: %s, want its first step named", late.Body)
+					}
+					return
+				}
+				if named != nil {
+					t.Errorf("the refusal of a credential that ended: %s, want no steps", late.Body)
+				}
+				requireAnsweredAsANewRequest(t, late, apitest.ServedBy(mux, step(issue, "second")), row.status, row.code)
+				if held := apitest.CountRows(t, rig.database, `select count(*) from request_invocation_steps where step_key = 'second'`); held != 0 {
+					t.Errorf("the refused step holds %d rows of its invocation, want none", held)
+				}
+			})
+		}
 	}
 }

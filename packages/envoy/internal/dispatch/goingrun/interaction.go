@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 func writeGoingRunInteraction(ctx context.Context, tx pgx.Tx, id, login, project, conversation string, at time.Time) error {
@@ -84,8 +83,8 @@ func sweepGoingConversation(ctx context.Context, pool *store.Pool, conversation,
 		return err
 	}
 	defer tx.Rollback(ctx)
-	locked, err := advisorystore.TryGoingRuns(login).Try(ctx, tx)
-	if err != nil || !locked {
+	var locked bool
+	if err := tx.QueryRow(ctx, tryPersonLock, login).Scan(&locked); err != nil || !locked {
 		return err
 	}
 	const conversationRows = `select id::text from going_runs where coalesce(conversation_id, id) = $1::uuid order by id`

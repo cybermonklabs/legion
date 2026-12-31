@@ -57,7 +57,6 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The registry's intervals. Variables rather than constants only so this package's serial tests,
@@ -84,13 +83,14 @@ var (
 
 const heartbeatTimeout = 2 * time.Second
 
-// LockRegistry takes the registry's lock (advisorystore.ProcessRegistry) in tx until tx ends, a
-// wait that lifts the session's default statement_timeout and keeps any bound the transaction set
-// of its own, as every registry take that waits does (advisorystore's lockwait.go): the admission
-// or the renewal of another process, or the dashboard prune, ahead holds it through its whole
-// transaction.
+const registryLock int64 = 0x4450524F43524547
+
+// LockRegistry takes registryLock in tx until tx ends, a wait that lifts the session's default
+// statement_timeout and keeps any bound the transaction set of its own (store.ExecLockWait): the
+// admission or the renewal of another process, or the dashboard prune, ahead holds it through its
+// whole transaction.
 func LockRegistry(ctx context.Context, tx pgx.Tx) error {
-	if _, err := advisorystore.LockProcessRegistry().Exec(ctx, tx); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1)`, registryLock); err != nil {
 		return fmt.Errorf("lock the server process registry: %w", err)
 	}
 	return nil
@@ -334,9 +334,9 @@ func LiveDashboardBuilds(ctx context.Context, db store.Queryer) ([]string, error
 }
 
 // LiveGoingRunShape returns the highest saved command-bar run shape a live process can work,
-// or 0 when none can. It holds the registry's lock (LockRegistry) until tx ends, serializing the
-// decision with registration and renewal. Read the database's clock after taking the lock so a
-// heartbeat that lapsed while this transaction waited no longer protects queued work.
+// or 0 when none can. It holds registryLock until tx ends, serializing the decision with
+// registration and renewal. Read the database's clock after taking the lock so a heartbeat
+// that lapsed while this transaction waited no longer protects queued work.
 func LiveGoingRunShape(ctx context.Context, tx pgx.Tx) (int, error) {
 	if err := LockRegistry(ctx, tx); err != nil {
 		return 0, fmt.Errorf("lock the live run capability: %w", err)
@@ -469,11 +469,11 @@ type Precondition func(ctx context.Context, tx pgx.Tx) (bool, error)
 // refusal. The caller serves nothing meanwhile, since it serves only once Register returns, and
 // ctx ending ends the wait with ctx's error.
 //
-// Each admission is one transaction under the registry's lock (admit, LockRegistry), so two
-// processes booting at once are serialised: the second reads the first's row and is refused if the
-// two do not share. A row whose heartbeat is older than LiveWindow is a process gone, and refuses
-// nothing; should that process resume, its heartbeat checks its keys against this one before it
-// counts as live again (Registration.renew).
+// Each admission is one transaction under registryLock (admit), so two processes booting at once
+// are serialised: the second reads the first's row and is refused if the two do not share. A row
+// whose heartbeat is older than LiveWindow is a process gone, and refuses nothing; should that
+// process resume, its heartbeat checks its keys against this one before it counts as live again
+// (Registration.renew).
 //
 // The registry's statements, especially the heartbeat, run on a separate pool. Register opens it
 // from the configuration the shared pool gives it (store.Pool.RegistryConfig, sized at

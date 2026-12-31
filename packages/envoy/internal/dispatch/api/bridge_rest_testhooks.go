@@ -58,6 +58,10 @@ type CompressingWriterForTest = compressingWriter
 
 var DecodeDelegatedBodyForTest = decodeDelegatedBody
 
+const SignInCommitAgeForTest = signInCommitAge
+
+const PendingDefinitionForTest = pendingDefinition
+
 var DeniedStepForTest = deniedStep
 
 var DispatchLinkForTest = dispatchLink
@@ -197,6 +201,8 @@ var ServerKeptRoleHolderForTest = func(apiMoveServer *server, arg0 apiMoveContex
 
 var ServerKeyLeaseForTest = (*server).keyLease
 
+var ServerLateBodyAskForTest = (*server).lateBodyAsk
+
 var ServerLookUpRoleHolderReplyForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 string, arg2 *string, arg3 model.Actor, arg4 string) (conversations.RoleHolderReply, error) {
 	return (&conversations.Server{Server: apiMoveServer.Server}).LookUpRoleHolderReply(arg0, arg1, arg2, arg3, arg4)
 }
@@ -255,9 +261,15 @@ var ServerStatusChangeKeyedRouteForTest = func(apiMoveServer *server) apiMoveCor
 
 func ServerTestHooksForTest(v *server) **core.TestHookFanout { return &v.Hooks.Fanout }
 
+var ServerTrackWriteCredentialForTest = (*server).trackWriteCredential
+
 var ServerVerifyRefusalForTest = (*server).VerifyRefusal
 
 var ServerWithDocumentWriterForTest = (*server).WithDocumentWriter
+
+var ServerWithResolvedCallerForTest = (*server).WithResolvedCaller
+
+var ServerWithWriteCredentialCheckForTest = (*server).withWriteCredentialCheck
 
 var ServerWithinProjectScopeForTest = (*server).withinProjectScope
 

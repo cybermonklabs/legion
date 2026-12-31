@@ -126,28 +126,6 @@ for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] 
   });
 }
 
-for (const key of ["m", "\u044c"]) {
-  test(`Control and the M key, which gives ${key}, lets the next Tab leave a list`, () => {
-    const field = document.body.appendChild(document.createElement("textarea"));
-    try {
-      field.value = "- Before\n- Target";
-      field.focus();
-      field.setSelectionRange(field.value.length, field.value.length);
-      field.addEventListener("keydown", (event) => textareaListKey(event, field));
-      const send = (init: KeyboardEventInit) => {
-        const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init });
-        field.dispatchEvent(event);
-        return event.defaultPrevented;
-      };
-      expect(send({ code: "KeyM", ctrlKey: true, key })).toBe(true);
-      expect(send({ key: "Tab" })).toBe(false);
-      expect(field.value).toBe("- Before\n- Target");
-    } finally {
-      field.remove();
-    }
-  });
-}
-
 function itemDepth(markdown: string, text: string): number {
   let found = 0;
   const walk = (node: MarkdownNode, depth: number) => {

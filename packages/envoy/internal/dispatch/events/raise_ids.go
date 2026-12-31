@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // No id repeats after a restore only while Dispatch draws at most 500 ids in any one second, those
@@ -28,12 +27,14 @@ const (
 	raiseIDsBound    = 45 * time.Second
 )
 
+const tryRaiseLock = `select pg_try_advisory_xact_lock(hashtext('dispatch-event-ids'))`
+
 func pollRaiseLock(ctx context.Context, tx pgx.Tx, lockWait time.Duration) error {
 	end := clock.Real().Now().Add(lockWait)
 	pause := store.KeyPollFirstPause
 	for {
-		granted, err := advisorystore.TryEventIDsRaise().Try(ctx, tx)
-		if err != nil {
+		var granted bool
+		if err := tx.QueryRow(ctx, tryRaiseLock).Scan(&granted); err != nil {
 			return fmt.Errorf("try the lock of the event id raise: %w", err)
 		}
 		if granted {

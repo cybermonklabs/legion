@@ -7,8 +7,7 @@ import (
 )
 
 // A move of the priority order waits for the rank allocation's lock past the role's default
-// statement_timeout and gives its transaction back the bound in force before, as every take of
-// the advisory lock registry that waits does (advisorystore's lockwait.go):
+// statement_timeout and gives its transaction back the bound in force before (store.ExecLockWait):
 // the move ahead holds the lock through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault).
 //

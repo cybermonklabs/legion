@@ -15,17 +15,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+const readinessPolicyLockKey = `hashtextextended('merge-window-readiness-policy:' || $1, 0)`
+
 func lockReadinessPolicy(ctx context.Context, tx pgx.Tx, repo string) error {
-	_, err := advisorystore.LockMergeWindowReadinessPolicy(repo, advisorystore.Exclusive).Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+readinessPolicyLockKey+`)`, repo)
 }
 
 func lockReadinessPolicyShared(ctx context.Context, tx pgx.Tx, repo string) error {
-	_, err := advisorystore.LockMergeWindowReadinessPolicy(repo, advisorystore.Shared).Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared(`+readinessPolicyLockKey+`)`, repo)
 }
 
 type windowReadinessPolicy struct {

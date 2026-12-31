@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -193,13 +192,16 @@ func RecordProjectRepository(ctx context.Context, pool *store.Pool, broker *even
 	return err
 }
 
+const repositoryBranchLockKey = `hashtextextended('dispatch.repository-default-branch:' || lower(repo), 0)`
+
 // LockRepositoryHeadWrites takes, in tx, the lock of each of repositories that a write of a pull
 // request's head shares and the write of the repository's default branch holds alone, to tx's end.
 // The default branch's write then takes owner locks, so a transaction that takes this lock and owner
 // locks takes this lock first, and before LockPullRequestHead's.
 func LockRepositoryHeadWrites(ctx context.Context, tx pgx.Tx, repositories []string) error {
-	_, err := advisorystore.LockRepositoryHeadWrites(repositories).Exec(ctx, tx)
-	return err
+	return store.ExecLockWait(ctx, tx, `
+		select pg_advisory_xact_lock_shared(`+repositoryBranchLockKey+`)
+		from (select distinct lower(repo) as repo from unnest($1::text[]) named(repo) order by 1) locked`, repositories)
 }
 
 const recordRepositoryBranchQuery = `
@@ -265,7 +267,8 @@ func inRepositoryBranchWrite(ctx context.Context, pool *store.Pool, broker *even
 		return err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := advisorystore.LockRepositoryDefaultBranch(repo).Exec(ctx, tx); err != nil {
+	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(`+repositoryBranchLockKey+`)
+		from (values ($1::text)) named(repo)`, repo); err != nil {
 		return err
 	}
 	written, err := write(tx)

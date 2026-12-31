@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const roomAppendLinger = 50 * time.Millisecond
@@ -207,13 +206,12 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		}
 	}
 
-	opening := &pgx.Batch{}
+	opening := &store.LockBatch{}
 	opening.Queue(`begin`)
-	var locks advisorystore.Batch
-	locks.Queue(opening, advisorystore.LockDocumentRoom(room, advisorystore.Exclusive, advisorystore.Transaction))
+	queueRoomLock(opening, room)
 	gate := queueAppendGate(opening, room, nil)
 	open = true
-	if err := locks.Send(ctx, tx, opening).Close(); err != nil {
+	if err := store.SendBatch(ctx, tx, opening); err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			finish()
 		}
@@ -379,7 +377,6 @@ func closeRoomConnection(logger *slog.Logger, conn *pgxpool.Conn, room string, c
 		logTo(logger).Error("dispatch: close the room append's connection",
 			"room", room, "rollback", cause, "error", err)
 	}
-	advisorystore.ReportClosed(dead)
 }
 
 func (s *Service) roomBatchThrough(room string, class *queuedClass, linger bool) (through uint64, wake <-chan struct{}, wait time.Duration) {

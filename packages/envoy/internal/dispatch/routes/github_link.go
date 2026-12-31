@@ -319,13 +319,18 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
 		return
 	}
-	if err := connections.CompleteLink(work, claim, user, tokens, client); err != nil {
+	if err := connections.CompleteLink(r.askAtCommit(work, w, req), claim, user, tokens, client); err != nil {
 		if errors.Is(err, store.ErrGitHubLinkOutcomeUnknown) {
 			slog.Error("dispatch: a GitHub account link's outcome is unknown", append([]any{"email", email}, apirefusal.LogFields(err)...)...)
 			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkOutcomeUnknown, "GitHub may have been linked. Open Settings to see whether it is connected.")
 			return
 		}
 		revokeUnkeptGitHubToken(work, client, tokens.AccessToken)
+		var refused *core.WriteCredentialRefusal
+		if errors.As(err, &refused) {
+			identity.WriteError(w, req, apirefusal.V1, refused.Err)
+			return
+		}
 		if errors.Is(err, store.ErrGitHubLinkEnded) {
 			apirefusal.Write(w, req, apirefusal.V1, apicode.GitHubLinkEnded, "the GitHub link was ended while it completed; start again in Settings")
 			return
@@ -341,6 +346,7 @@ func (r *router) authGitHubComplete(w http.ResponseWriter, req *http.Request) {
 func (r *router) requireLinkPerson(w http.ResponseWriter, req *http.Request) (string, auth.Principal, bool) {
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
+		core.ForgetEndedCaller(req.Context(), w.Header(), err)
 		identity.WriteError(w, req, apirefusal.V1, err)
 		return "", auth.Principal{}, false
 	}
