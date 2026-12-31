@@ -34,8 +34,8 @@ type Write struct {
 
 // ConflictError is a write that found the graph changed under it: in each of its rounds, or by an
 // issue that its last round looked for and did not find. Trees are the trees that it did not hold as
-// it must, each by its root or by the issue that it did not find, and Needed is how many trees its
-// last round needed with those.
+// it must, each by its root or by the issue that it did not find, and Needed is how many trees a next
+// round would have taken.
 type ConflictError struct {
 	Rounds int
 	Trees  []string
@@ -114,8 +114,9 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // It takes the locks in rounds, each in a savepoint: it reads which trees the issues are in, waits
 // for those trees in the order of their lock ids, and reads the write's issues again under them. A
 // tree that the second read needs and the round does not hold ends the round, which frees its
-// locks, and the next round starts with that tree too. So a write never waits for a tree while it
-// holds a later one. The third miss is a ConflictError.
+// locks. The next round takes the trees of all that this second read needed, held or not, and no
+// others: a tree that the write no longer reads must not count towards the limit. So a write never
+// waits for a tree while it holds a later one. The third miss is a ConflictError.
 func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 	if !write.TreesAlone {
 		if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
@@ -142,9 +143,13 @@ func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
 			return trees, nil
 		}
 		if round == roundLimit {
-			return nil, &ConflictError{Rounds: round, Trees: missed.trees(), Needed: missed.held + len(missed.roots)}
+			next, _, err := locksOf(ctx, tx, missed.read)
+			if err != nil {
+				return nil, err
+			}
+			return nil, &ConflictError{Rounds: round, Trees: missed.trees(), Needed: len(next)}
 		}
-		wanted.addAll(missed.needs)
+		wanted = missed.read
 	}
 }
 
@@ -153,10 +158,9 @@ func runRound(ctx context.Context, tx pgx.Tx, write Write, named, wanted needs) 
 	if err != nil {
 		return nil, misses{}, err
 	}
-	missed := misses{needs: needs{}, roots: map[string]struct{}{}}
+	missed := misses{read: needs{}, needs: needs{}, roots: map[string]struct{}{}}
 	trees, err := lockRound(ctx, savepoint, wanted)
 	if err == nil {
-		missed.held = trees.Count()
 		err = missed.judge(ctx, trees, named)
 	}
 	if err == nil && write.Walk != nil {
@@ -176,10 +180,10 @@ type treeLock struct {
 	mode advisorystore.Mode
 }
 
-func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
+func locksOf(ctx context.Context, tx pgx.Tx, wanted needs) (map[int32]treeLock, map[string]treeRoot, error) {
 	roots, err := readRoots(ctx, tx, slices.Collect(maps.Keys(wanted)))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	locks := map[int32]treeLock{}
 	add := func(id int32, root string, mode advisorystore.Mode) {
@@ -192,6 +196,14 @@ func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
 		if wanted[issue].newRoot {
 			add(at.ownID, issue, wanted[issue].mode)
 		}
+	}
+	return locks, roots, nil
+}
+
+func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
+	locks, roots, err := locksOf(ctx, tx, wanted)
+	if err != nil {
+		return nil, err
 	}
 	if len(locks) > treeLimit {
 		return nil, &TooManyError{Trees: len(locks)}
@@ -215,14 +227,14 @@ func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
 }
 
 type misses struct {
-	needs needs
-	roots map[string]struct{}
-	held  int
+	read, needs needs
+	roots       map[string]struct{}
 }
 
 func (m misses) trees() []string { return slices.Sorted(maps.Keys(m.roots)) }
 
 func (m misses) judge(ctx context.Context, trees *Trees, wanted needs) error {
+	m.read.addAll(wanted)
 	unheld, err := trees.unheld(ctx, wanted)
 	for issue, at := range unheld {
 		m.needs.add(issue, wanted[issue])

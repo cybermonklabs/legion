@@ -325,12 +325,12 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			walks := 0
 			w.lock(Write{Exclusive: keys[:1], Walk: func(ctx context.Context, _ pgx.Tx, holder Holder) error {
 				walks++
-				return holder.Hold(ctx, keys[1:walks+1])
+				return holder.Hold(ctx, keys[max(1, walks-1):walks+1])
 			}})
 			got := testwait.Receive(t, "the write's answer", w.answered)
 			conflict, ok := errors.AsType[*ConflictError](got.err)
-			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, keys[4:]) || conflict.Needed != 5 {
-				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 5 trees and did not hold %v", got.trees, got.err, keys[4:])
+			if !ok || conflict.Rounds != 3 || !slices.Equal(conflict.Trees, keys[4:]) || conflict.Needed != 3 {
+				t.Fatalf("answer = %+v, %#v, want a conflict after 3 rounds that needed 3 trees in the last and did not hold %v", got.trees, got.err, keys[4:])
 			}
 			w.requireHeld(nil)
 		},
@@ -351,6 +351,23 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			}
 			if trees := g.writer().lockNow(Write{Shared: keys[1:]}); trees.Count() != 1024 {
 				t.Fatalf("trees = %d, want the 1024 that a write may lock", trees.Count())
+			}
+		},
+		"a tree that the walk no longer reads counts no more towards the limit": func(t *testing.T, g graph) {
+			g.root("LEG-1", "LEG-2")
+			g.exec(`insert into issues (key, project_key, number, title, status, created_by, rank)
+				select 'LEG-' || n, 'LEG', n, 'n', 'todo', '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1001, 2200) n`)
+			const blockMany = `insert into issue_links (issue_key, target_key, kind)
+				select 'LEG-2', 'LEG-' || n, 'blocked_by' from generate_series($1::int, $2::int) n`
+			g.exec(blockMany, 1001, 1600)
+			holder, w := g.holding("LEG-2"), g.writer()
+			w.lock(Write{Exclusive: []string{"LEG-1"}, Walk: walkBlockers("LEG-2")})
+			w.waitsBehind(holder)
+			g.execOn(holder, `delete from issue_links where issue_key = 'LEG-2'`)
+			g.execOn(holder, blockMany, 1601, 2200)
+			g.commit(holder)
+			if trees := w.trees(); trees.Rounds != 2 || trees.Count() != 602 {
+				t.Fatalf("rounds = %d, trees = %d, want 2 and 602", trees.Rounds, trees.Count())
 			}
 		},
 		"the caller's lock_timeout ends the wait": func(t *testing.T, g graph) {
