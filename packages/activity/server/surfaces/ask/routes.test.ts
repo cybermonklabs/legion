@@ -17,7 +17,7 @@ import type {
   SurfaceDependencies,
 } from "../../surface-modules";
 import { mainRoutes } from "./index";
-import { answer, failureCode, type RunMessage, runJob } from "./job";
+import { answer, failureCode, type RunMessage, runJob, shownCollector } from "./job";
 import { createQuery, runQuery } from "./query";
 import { type ReadRequest, readModel as readAskModel } from "./read";
 
@@ -2911,4 +2911,38 @@ test("the service runs at most eight question processes across all callers", asy
 
 test("a bad pull request number keeps its own failure code", () => {
   expect(failureCode("invalid_pull_number")).toBe("invalid_pull_number");
+});
+
+// Fails if an answer that shows more sessions than the limit lists them all, keeps a snapshot other
+// than its first read of the model, or ends without saying what it shows when no model read gave a
+// snapshot.
+test("an answer past the shown-session limit keeps its first model read's revision and generation", () => {
+  const first = { revision: "first-revision", generation: "first-generation" };
+  const under = shownCollector(2);
+  under.add([{ host: "alpha", sessionId: "one" }]);
+  under.add([{ host: "alpha", sessionId: "one" }], first);
+  under.add([{ host: "alpha", sessionId: "two" }], { revision: "later", generation: "later" });
+  expect(under.result()).toEqual({
+    sessions: [
+      ["alpha", "one"],
+      ["alpha", "two"],
+    ],
+  });
+  const over = shownCollector(2);
+  over.add([{ host: "alpha", sessionId: "one" }]);
+  over.add(
+    [
+      { host: "alpha", sessionId: "two" },
+      { host: "alpha", sessionId: "three" },
+    ],
+    first
+  );
+  over.add([{ host: "alpha", sessionId: "four" }], { revision: "later", generation: "later" });
+  expect(over.result()).toEqual(first);
+  const unknown = shownCollector(1);
+  unknown.add([
+    { host: "alpha", sessionId: "one" },
+    { host: "alpha", sessionId: "two" },
+  ]);
+  expect(() => unknown.result()).toThrow("Ask could not record what this answer shows.");
 });

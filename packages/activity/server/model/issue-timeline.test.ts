@@ -15,8 +15,10 @@ import { TimelineRead } from "../surfaces/timeline/read";
 import { migrations } from "../surfaces/timeline/storage";
 import { type Model, openModel, openReadModel } from "./index";
 import {
+  answerWithholds,
   IssueTimelineReadError,
   issueTimelineReplayVisibility,
+  issueTimelineVisibility,
   withheldSessionSql,
 } from "./issue-timeline";
 import { migrate } from "./schema";
@@ -1082,4 +1084,34 @@ test("the check of a withheld session looks up that session's memberships by hos
       /^SEARCH held_link USING COVERING INDEX memberships_session \(host=\? AND session_id=\?\)/
     )
   );
+});
+
+// Fails if a saved Ask answer's listed sessions are not checked against the holds, if a session of
+// another project counts as withheld, or if an answer that kept only its first read's withdrawal
+// revision and generation is still served after a hold or a new generation.
+test("an Ask answer's shown sessions, or its first read's snapshot, tell whether a hold now withholds what it showed", () => {
+  using db = new Database(":memory:");
+  migrate(db);
+  db.run(
+    "INSERT INTO generation (singleton, id) VALUES (1, 'g1') ON CONFLICT (singleton) DO UPDATE SET id = excluded.id"
+  );
+  db.run(
+    "INSERT INTO issues VALUES ('DEMO-1', 'DEMO', NULL, NULL), ('OTHER-1', 'OTHER', NULL, NULL)"
+  );
+  db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     VALUES ('DEMO-1', 'alpha', 'held', 'Held run', NULL, 0, NULL, '[]'),
+       ('OTHER-1', 'alpha', 'open', 'Open run', NULL, 0, NULL, '[]')`
+  );
+  const held = { sessions: [["alpha", "held"] as [string, string]] };
+  const open = { sessions: [["alpha", "open"] as [string, string]] };
+  const snapshot = { revision: issueTimelineVisibility(db).revision, generation: "g1" };
+  const check = () => [held, open, snapshot].map((shown) => answerWithholds(db, shown));
+  expect(check()).toEqual([false, false, false]);
+  db.run("INSERT INTO issue_timeline_project_holds VALUES ('DEMO', 'w', 1)");
+  expect(check()).toEqual([true, false, true]);
+  db.run("DELETE FROM issue_timeline_project_holds");
+  expect(check()).toEqual([false, false, false]);
+  db.run("UPDATE generation SET id = 'g2'");
+  expect(check()).toEqual([false, false, true]);
 });

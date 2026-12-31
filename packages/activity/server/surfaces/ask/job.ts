@@ -248,10 +248,7 @@ export async function answer(
     );
   };
   let issueEventsProof: IssueEventsProof | undefined;
-  // Each session whose title or transcript a read shows, up to one past the limit, and the
-  // withdrawal revision and generation of the first read of the model.
-  const shown = new Map<string, [string, string]>();
-  let firstRead: { revision: string; generation: string } | undefined;
+  const shown = shownCollector();
   const result = await query({
     deps,
     input,
@@ -268,13 +265,7 @@ export async function answer(
     onIssueEventsRead: (proof) => {
       issueEventsProof = proof;
     },
-    onSessionsShown: (sessions, snapshot) => {
-      firstRead ??= snapshot;
-      for (const { host, sessionId } of sessions) {
-        if (shown.size > shownSessionLimit) break;
-        shown.set(sessionKey(host, sessionId), [host, sessionId]);
-      }
-    },
+    onSessionsShown: (sessions, snapshot) => shown.add(sessions, snapshot),
   });
   const checked = askResultSchema.safeParse(result);
   if (!checked.success) {
@@ -284,16 +275,40 @@ export async function answer(
     );
     throw new HttpError(500, "answer_unavailable", "Ask could not build a valid answer.");
   }
-  if (shown.size > shownSessionLimit && !firstRead)
-    throw new HttpError(500, "answer_unavailable", "Ask could not record what this answer shows.");
   return {
     answer: checked.data,
     sessions: parsed.sessions,
     sessionHost: parsed.sessionHost,
     followable: checked.data.kind === "verified" && canBeFollowed(parsed, prior),
     issueEventsProof,
-    shown:
-      shown.size > shownSessionLimit && firstRead ? firstRead : { sessions: [...shown.values()] },
+    shown: shown.result(),
+  };
+}
+
+/**
+ * Collects the sessions whose title or transcript an answer shows, up to one past `limit`, and the
+ * withdrawal revision and generation of the answer's first read of the model. Past `limit` the
+ * answer keeps only that first read's revision and generation.
+ */
+export function shownCollector(limit = shownSessionLimit) {
+  const shown = new Map<string, [string, string]>();
+  let firstRead: { revision: string; generation: string } | undefined;
+  return {
+    add(
+      sessions: readonly { host: string; sessionId: string }[],
+      snapshot?: { revision: string; generation: string }
+    ) {
+      firstRead ??= snapshot;
+      for (const { host, sessionId } of sessions) {
+        if (shown.size > limit) break;
+        shown.set(sessionKey(host, sessionId), [host, sessionId]);
+      }
+    },
+    result(): ShownSessions {
+      if (shown.size <= limit) return { sessions: [...shown.values()] };
+      if (firstRead) return firstRead;
+      throw new HttpError(500, "answer_unavailable", "Ask could not record what this answer shows.");
+    },
   };
 }
 
