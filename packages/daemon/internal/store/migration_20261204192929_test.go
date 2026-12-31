@@ -36,7 +36,9 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}
 
 	store := emptyStore(t)
-	migrateThrough(t, store, taskWorkflowImportsVersion-1)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
 	exec := func(sql string, args ...any) error {
 		_, err := store.Pool().Exec(ctx, sql, args...)
 		return err
@@ -47,18 +49,6 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 			t.Fatalf("%s: %v", sql, err)
 		}
 	}
-	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo)
-		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1, 'acme/widgets', 'Acme/Widgets')`)
-	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
-		values ('LEGION-210', 'LEGION-210', 'LEGION', 'the replayed issue', 'reviewing', 1, 'needs_review', 'C', 1, 'acme/widgets', 'acme/widgets', 'main'),
-		('LEGION-211', 'LEGION-211', 'LEGION', 'the planned issue', 'reviewing', 1, 'needs_review', 'D', 1, 'acme/widgets', 'acme/widgets', 'main')`)
-	seed(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
-		values ('LEGION-211', 1, 1, 'owner', 'artifact-211', 'legion-legion-legion-211-architect', now())`)
-	seed(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch)
-		values ('LEGION-211', 1, 'a', 1, 'Build the widget.', 'running', 'legion/LEGION-211')`)
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
 	keys := rowsAsText(t, store, pullRequestKeys)
 	if strings.Join(keys, "\n") == strings.Join(baseKeys, "\n") {
 		t.Fatalf("the keys after the migration = %q, the keys of the version before: the migration keyed nothing", keys)
@@ -68,6 +58,16 @@ func TestTheWayBackOfThePullRequestsMigrationRestoresTheKeyOfTheBase(t *testing.
 	}) {
 		t.Fatalf("the keys after the migration = %q, want an index of pull_requests on the issue alone: each read of an issue's pull requests filters on it", keys)
 	}
+	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo)
+		values ('LEGION-208', 'LEGION-208', 'LEGION', 'the issue', 'reviewing', 1, 'needs_review', 'A', 1, 'acme/widgets', 'Acme/Widgets')`)
+	seed(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, github_repo, default_branch)
+		values ('LEGION-210', 'LEGION-210', 'LEGION', 'the replayed issue', 'reviewing', 1, 'needs_review', 'C', 1, 'acme/widgets', 'acme/widgets', 'main'),
+		('LEGION-211', 'LEGION-211', 'LEGION', 'the planned issue', 'reviewing', 1, 'needs_review', 'D', 1, 'acme/widgets', 'acme/widgets', 'main')`)
+	seed(`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+		values ('LEGION-211', 1, 1, 'owner', 'artifact-211', 'legion-legion-legion-211-architect', now())`)
+	seed(`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, branch)
+		values ('LEGION-211', 1, 'a', 1, 'Build the widget.', 'running', 'legion/LEGION-211')`)
+	seed(pendingImportOfEachIssue)
 	pullRequest := `insert into pull_requests (issue, repo, number, branch, base, state, head_sha, head_updated_at, failing, fix_attempts,
 		blocked_attempts, check_runs, generation, snapshot, head_counted, review_decision)
 		values ($1, $2, $3::integer, $4, $5, $6, $7, $8::timestamptz, '[]', 0, 0, '[]', 0, '', '', $9)`

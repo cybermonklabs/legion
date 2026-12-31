@@ -9,6 +9,13 @@ import (
 
 const taskWorkflowImportsVersion = 20261228153458
 
+// pendingImportOfEachIssue stages for each recorded issue a task workflow import that has sent
+// nothing yet, as the upgrade stages one for each active issue. The way back of
+// 20261228174929_open_check_claims_over counts an issue still in the workflow as work Dispatch may
+// hold only once its import is done, so an older test's issues let its rollback pass the task import.
+const pendingImportOfEachIssue = `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+	select key, project, gen_random_uuid(), generation, '[]', '{}' from issues`
+
 const legacyGroupSeed = `
 	insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
 	values ('LEGION-209', 'LEGION-209', 'LEGION', 'Check a recorded change', 'testing', 1, 'in_progress', 'A', 1);
