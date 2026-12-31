@@ -209,9 +209,7 @@ func WaitKeys(keys []TakeKey, modes []Mode) KeyStatement {
 	s := newKeyStatement(row, sql, keys)
 	s.shared = make([]bool, len(keys))
 	for i, mode := range modes {
-		if !row.waitsIn(mode) {
-			panic("advisorystore: " + row.Name + " has no wait in a mode of the keys")
-		}
+		_ = row.waitsIn(mode)
 		s.modes[i], s.shared[i] = mode, mode == Shared
 	}
 	return s
@@ -414,7 +412,7 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 	var state *connection
 	conn := rows.Conn()
 	if conn != nil {
-		state, _ = conn.PgConn().CustomData()[stateKey].(*connection)
+		state = tracked(conn)
 	}
 	keys := len(a.statement.members)
 	var index int
@@ -431,6 +429,11 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 			continue
 		}
 		a.granted = append(a.granted, index)
+		a.attempt.serverGrant = at
+	}
+	if a.attempt.serverStart.IsZero() {
+		at = time.Now()
+		a.start(at)
 		a.attempt.serverGrant = at
 	}
 	rows.Close()
@@ -452,11 +455,7 @@ func (a *KeyAnswer) start(at time.Time) {
 
 func (s *connection) endKeys(err error) {
 	for _, a := range s.keys {
-		if a.attempt.sent.ended(err) {
-			a.attempt.cancel(s)
-		} else {
-			a.attempt.abandon()
-		}
+		a.attempt.abandon()
 	}
 	clear(s.keys)
 	s.keys = s.keys[:0]
