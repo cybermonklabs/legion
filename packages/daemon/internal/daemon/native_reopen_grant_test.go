@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing.T) {
+func TestANativeReopenGrantsOnlyTheRequestedImplementation(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
@@ -44,30 +44,12 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		}
 		return plan
 	}
-	read := func() dispatch.WorkflowSnapshot {
-		t.Helper()
-		snapshot, err := client.WorkflowSnapshot(ctx, issue)
-		if err != nil || snapshot.Issue != issue {
-			t.Fatalf("read the selected workflow of %s: %+v, %v", issue, snapshot, err)
-		}
-		return snapshot
-	}
-	slot := func(snapshot dispatch.WorkflowSnapshot, task string) dispatch.WorkflowTaskSlot {
-		t.Helper()
-		for _, row := range snapshot.Tasks {
-			if row.ID == task {
-				return row
-			}
-		}
-		t.Fatalf("the workflow of %s holds no task %s: %+v", issue, task, snapshot.Tasks)
-		return dispatch.WorkflowTaskSlot{}
-	}
 	first := selectPlan(priorGeneration, 1, a)
-	aKey := slot(read(), "a").Key
+	aKey := typedPlanSlot(t, readTypedPlan(t, client, issue), "a").Key
 	attempt, receipt := uuid.NewString(), uuid.NewString()
 	recordScratchProtectedMerge(t, board.database, issue)
 	seedReopenDelivery(t, board, issue, first.ID, aKey, attempt, receipt)
-	beforeClose := read()
+	beforeClose := readTypedPlan(t, client, issue)
 
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -81,7 +63,7 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		t.Fatalf("seed %s before its verified close: %v", issue, err)
 	}
 	work := &workflowRuntime{pool: pool, dispatch: client, dispatchProject: "LEGION", records: records, engine: engine, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +110,7 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	}
 	x := dispatch.WorkflowTask{ID: "x", Role: "implementer", Needs: []string{needA}, Text: "Handle the empty widget."}
 	selected := selectPlan(nextGeneration, 2, a, x)
-	waiting := slot(read(), "x")
+	waiting := typedPlanSlot(t, readTypedPlan(t, client, issue), "x")
 	if waiting.Attempt != "" || waiting.LaunchReady || waiting.Cancelled {
 		t.Fatalf("the requested task took a run before admission: %+v", waiting)
 	}
@@ -141,42 +123,51 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	if move := started.Readmitted(); move == nil || move.Issue != issue || move.Seq != todo.Revision {
 		t.Fatalf("the change of %s recorded readmission %+v, want its authorized move at %d", issue, move, todo.Revision)
 	}
-	current := read()
+	current := readTypedPlan(t, client, issue)
 	if current.Plan == nil || current.Plan.ID != selected.ID || current.Plan.Generation != nextGeneration ||
 		current.Plan.Source != record.PlanSourceOwner || current.Plan.ArtifactID == nil || *current.Plan.ArtifactID != artifact ||
 		current.Plan.Version == nil || *current.Plan.Version != 2 || len(current.Plan.Tasks) != 2 {
 		t.Fatalf("the reopen changed the owner's generation-%d plan: %+v", nextGeneration, current.Plan)
 	}
 	if i := slices.IndexFunc(current.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "x" }); i < 0 || !slices.Equal(current.Plan.Tasks[i].Needs, []string{needA}) {
-		t.Fatalf("the carried plan of %s lost x's dependency on a: %+v", issue, current.Plan.Tasks)
+		t.Fatalf("the selected plan of %s lost x's dependency on a: %+v", issue, current.Plan.Tasks)
 	}
-	if got := slot(current, "a"); got.Key != aKey || got.Attempt != attempt || got.Ready || got.LaunchReady || got.Cancelled {
+	if got := typedPlanSlot(t, current, "a"); got.Key != aKey || got.Attempt != attempt || got.Ready || got.LaunchReady || got.Cancelled {
 		t.Fatalf("the reopen restarted a or replaced its settled slot: %+v", got)
 	}
 	if got, found := taskAttemptOf(current, attempt); !found || !got.Delivered || got.Report == nil || got.Report.ID != receipt || len(got.Launches) != 1 {
 		t.Fatalf("the reopen lost a's completed attempt or report %s: %+v", receipt, got)
 	}
-	if got := slot(current, "x"); got.Key != waiting.Key || got.Attempt != "" || got.LaunchReady || got.Cancelled {
+	if got := typedPlanSlot(t, current, "x"); got.Key != waiting.Key || got.Attempt != "" || got.LaunchReady || got.Cancelled {
 		t.Fatalf("the new change holds x at %+v, want the same waiting task", got)
 	}
 	setDispatchStatus(t, board.base, issue, "in_progress")
-	runnable := read()
-	done, requested := slot(runnable, "a"), slot(runnable, "x")
+	runnable := readTypedPlan(t, client, issue)
+	done, requested := typedPlanSlot(t, runnable, "a"), typedPlanSlot(t, runnable, "x")
 	if done.Ready || done.LaunchReady || !requested.Ready || requested.Attempt != "" || len(requested.DependencyInputs) != 0 {
-		t.Fatalf("after admission, want only x ready with no external dependency evidence: a %+v, x %+v", done, requested)
+		t.Fatalf("after admission, want a still complete and x ready with no external dependency evidence: a %+v, x %+v", done, requested)
+	}
+	for _, slot := range runnable.Tasks {
+		if slot.Key == requested.Key || !slot.Ready && !slot.LaunchReady {
+			continue
+		}
+		// Dispatch may offer a retrospective for a's completed delivery.
+		if slot.Role != "retro" || slot.Serves == nil || *slot.Serves != aKey {
+			t.Fatalf("after admission, Dispatch offered work besides x and a's retrospective: %+v", slot)
+		}
 	}
 	grant, err := client.TakeTask(ctx, issue, requested.Key, dispatch.TaskTake{TeamRun: uuid.NewString(),
 		RequestID: uuid.NewString(), ReadinessRevision: requested.ReadinessRevision, DependencyInputs: requested.DependencyInputs})
 	if err != nil || grant.Task != requested.Key || grant.Attempt == "" {
 		t.Fatalf("take of the requested task x = %+v, %v", grant, err)
 	}
-	taken := read()
+	taken := readTypedPlan(t, client, issue)
 	wantInputs := []dispatch.WorkflowInput{{Attempt: attempt}}
 	if got, found := taskAttemptOf(taken, grant.Attempt); !found || got.Task != "x" || got.TaskKey != waiting.Key ||
 		!slices.Equal(got.Inputs, wantInputs) {
 		t.Fatalf("the granted x = %+v, want exactly a's original attempt as input: %+v", got, wantInputs)
 	}
-	if got := slot(taken, "a"); got.Attempt != attempt || got.Ready || got.LaunchReady {
+	if got := typedPlanSlot(t, taken, "a"); got.Attempt != attempt || got.Ready || got.LaunchReady {
 		t.Fatalf("taking x brought back completed a: %+v", got)
 	}
 }
