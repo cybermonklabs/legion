@@ -22,6 +22,11 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	t.Parallel()
+	apitest.OnEachNodeRoutes(t, aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn)
+}
+
+func aReasoningNodeNamesTheSessionItsBodyNamesAsItsWriterOn(t *testing.T, routes apitest.NodeRoutes) {
+	t.Parallel()
 	ctx := context.Background()
 	issuer := apitest.NewServiceTokenIssuer(t)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Oidc: issuer.Verifier(t)})
@@ -37,7 +42,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 	post := func(token, session, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
 		body["actor"] = map[string]any{"kind": "session", "id": session}
-		response := apitest.AgentRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, body, token)
+		response := apitest.AgentRequest(t, handler, http.MethodPost, routes.Under(issue.Key, path), body, token)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("POST %s as session %s: status=%d body=%s", path, session, response.Code, response.Body.String())
 		}
@@ -133,11 +138,7 @@ func TestAReasoningNodeNamesTheSessionItsBodyNamesAsItsWriter(t *testing.T) {
 			if lens.Visibility != graphstore.VisibilityProject {
 				t.Errorf("%s reads the shared bearer's pre-mortem at visibility %q, want project", name, lens.Visibility)
 			}
-			response := request("/api/v1/issues/" + issue.Key + "/constraints")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s's read of the constraints: status=%d body=%s", name, response.Code, response.Body.String())
-			}
-			listed := apitest.DecodeBody[issues.IssueConstraintsForTest](t, response).Constraints
+			listed := testserver.ConstraintsOf(t, routes, issue.Key, request(routes.Constraints(issue.Key)))
 			if len(listed) != 1 || listed[0].ID != constraint.ID {
 				t.Fatalf("%s lists the constraints %+v, want the shared bearer's", name, listed)
 			}
