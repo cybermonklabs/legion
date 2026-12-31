@@ -110,7 +110,7 @@ export function PersonPage(): ReactNode {
       <ShowMore
         fetching={nodes.isFetchingNextPage}
         hasMore={nodes.hasNextPage}
-        onFetch={() => void nodes.fetchNextPage()}
+        onFetch={() => nodes.fetchNextPage()}
       />
     </section>
   );

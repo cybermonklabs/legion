@@ -33,6 +33,7 @@ import {
   landNearest,
   pressArmed,
   pressLive,
+  pressMadeIn,
   pressOfWrite,
   pressWriteOut,
   resolveHeldControlLoss,
@@ -504,6 +505,30 @@ test.each(["before", "after"] as const)(
     });
   }
 );
+
+test("a press on a control a portal drew into a place stays made in that place once React takes the place down", () => {
+  function Place() {
+    const [slot, setSlot] = useState<HTMLElement | null>(null);
+    return createElement(
+      "section",
+      { "aria-label": "Place" },
+      createElement("div", { ref: setSlot }),
+      slot === null ? null : createPortal(createElement("button", { type: "button" }, "Held"), slot)
+    );
+  }
+  const page = render(createElement(Place));
+  const place = page.getByRole("region", { name: "Place" });
+  const held = page.getByRole("button", { name: "Held" });
+  try {
+    held.focus();
+    armHandOff(held);
+    page.unmount();
+    expect(place.contains(held)).toBe(false);
+    expect(pressMadeIn(place)).toBe(true);
+  } finally {
+    disarm();
+  }
+});
 
 test("held-loss arbitration leaves a plain armed control's removal unowned", async () => {
   await inMain([], async (main) => {

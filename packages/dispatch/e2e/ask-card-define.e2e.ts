@@ -45,6 +45,7 @@ import {
   selectJoinedWords,
   selectWords,
   TESTER,
+  tapWords,
   tester,
 } from "./ask-card";
 import { setDefaultFont } from "./default-font";
@@ -654,7 +655,7 @@ for (const pointer of ["mouse", "touch"] as const) {
       const page = await alice.newPage();
       await setDefaultFont(page, 32);
       const hand = await openSurface(page, "reading pane", seeded, "phone");
-      if (pointer === "touch") await hand.question.tap();
+      if (pointer === "touch") await tapWords(hand.question, WORDS);
       await selectWords(hand.question, WORDS);
       await expect(barActions(page)).toHaveText(["Quote replyq", "Defined"]);
       expect(await overTheEdge(page)).toEqual([]);
