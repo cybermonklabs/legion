@@ -134,6 +134,7 @@ type DispatchArgs struct {
 	NatsSeedSecret pulumi.StringInput `pulumi:"natsSeedSecret,optional"`
 	NatsAudience   string             `pulumi:"natsAudience,optional"`
 	OwnReplyInbox  bool               `pulumi:"ownReplyInbox,optional"`
+	RoleDelivery   string             `pulumi:"roleDelivery,optional"`
 
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
@@ -472,6 +473,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"mergeWindowImage", args.MergeWindowImage},
 		{"mergeBotRunnerGoogleServiceAccount", args.MergeBotRunnerGoogleServiceAccount},
 		{"natsAudience", args.NatsAudience},
+		{"roleDelivery", args.RoleDelivery},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -797,6 +799,7 @@ type dispatchSettings struct {
 	broker                                      dispatchBroker
 	natsAudience                                string
 	ownReplyInbox                               bool
+	roleService                                 bool
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -1246,6 +1249,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"natsSeedSecret", args.NatsSeedSecret != nil},
 		{"natsAudience", args.NatsAudience != ""},
 		{"ownReplyInbox", args.OwnReplyInbox},
+		{"roleDelivery", args.RoleDelivery != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -2277,6 +2281,13 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.broker = broker
 	s.natsAudience = args.NatsAudience
 	s.ownReplyInbox = args.OwnReplyInbox
+	switch args.RoleDelivery {
+	case "", "listener":
+	case "service":
+		s.roleService = true
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be listener or service", args.RoleDelivery)
+	}
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)

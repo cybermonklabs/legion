@@ -807,6 +807,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.ownReplyInbox {
 		appEnv = append(appEnv, valueEnv("ENVOY_MACHINE_ID", s.hostname))
 	}
+	if s.roleService {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
+	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}

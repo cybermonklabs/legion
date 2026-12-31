@@ -590,7 +590,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
-	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser"} {
+	for _, input := range []string{"existingNetwork", "databaseName", "databaseUser", "roleDelivery"} {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
