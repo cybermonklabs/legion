@@ -176,7 +176,6 @@ export interface AskAnswerForm {
   readonly pickHeld: boolean;
   readonly approveRefusal: string | null;
   readonly questionBackOut: boolean;
-  readonly questionBackRefusal: string | null;
   readonly questionLabel: () => string;
   readonly questionReads: ReactNode;
   readonly reasonFieldShownBefore: { current: boolean };
@@ -350,6 +349,10 @@ export function useAskAnswerForm({
         : sharedDraftKey({ askId, store: "answer" }),
       ""
     );
+  const holdsOnlySent = (press: AskPress, sent: string) => {
+    const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
+    return held === "" || held === sent.trim();
+  };
   const question = useQuestionLabel(ask);
   const changeMark = useRef<symbol | null>(null);
   const endChange = (press: WritePress) => {
@@ -498,8 +501,7 @@ export function useAskAnswerForm({
         setJustAnswered(updatedAsk);
         if (!changed) setLandedOn(press.ask.id);
       }
-      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
-      if (held === "" || held === (press.input.text ?? "").trim()) {
+      if (holdsOnlySent(press, press.input.text ?? "")) {
         resetLandedAnswer(press.ask.id);
         setAnswerTextOf(press.ask.id, "");
         if (!drawnFor(press) && !changed) dropAnswerDraft(press.ask.id);
@@ -578,8 +580,7 @@ export function useAskAnswerForm({
       submitGuard.release();
     },
     onSuccess: (_comment, press, focus) => {
-      const held = (drawnFor(press) ? words.read() : answerDraft(press.ask.id)).trim();
-      if (held === "" || held === press.text.trim()) {
+      if (holdsOnlySent(press, press.text)) {
         resetLandedAnswer(press.ask.id);
         setAnswerTextOf(press.ask.id, "");
         if (drawnFor(press)) {
@@ -936,7 +937,6 @@ export function useAskAnswerForm({
     approveRefusal: versionHold ?? questionBackRefusal,
     choice: questionChoice,
     clarificationRefusal,
-    questionBackRefusal,
     versionHold,
   };
   const [heldForm, setHeldForm] = useState<typeof formNow | null>(null);
@@ -1023,7 +1023,6 @@ export function useAskAnswerForm({
     otherSelected,
     pickHeld,
     questionBackOut,
-    questionBackRefusal: shown.questionBackRefusal,
     questionLabel: question.line,
     questionReads: question.reads,
     reasonFieldShownBefore,

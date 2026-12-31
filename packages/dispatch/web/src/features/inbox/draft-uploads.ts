@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 
-export type DraftUploadKey = `answer:${string}` | `reply:${string}`;
+type DraftUploadKey = `answer:${string}` | `reply:${string}`;
 
 const running = new Map<DraftUploadKey, number>();
 const listeners = new Set<() => void>();
