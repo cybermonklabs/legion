@@ -42,6 +42,11 @@ func installEarlierSchemaAgain(t *testing.T) {
 	}
 }
 
+func installThirdSpellingSchema(t *testing.T) {
+	t.Helper()
+	installCalloutDefaults(t, "warning", nil)
+}
+
 func installAtFirstTwoWriteChecks(t *testing.T, service *Service) *int {
 	t.Helper()
 	checks := new(int)
@@ -51,7 +56,7 @@ func installAtFirstTwoWriteChecks(t *testing.T, service *Service) *int {
 		case 1:
 			installRespellingSchema(t)
 		case 2:
-			installEarlierSchemaAgain(t)
+			installThirdSpellingSchema(t)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnWriteSchemaCheckForTest(nil) })
@@ -124,7 +129,7 @@ func TestAResidentReadTwoInstallsOvertakeAnswersAsAReadMadeAfterThem(t *testing.
 		case 1:
 			installRespellingSchema(t)
 		case 2:
-			installEarlierSchemaAgain(t)
+			installThirdSpellingSchema(t)
 		}
 	})
 	testcleanup.Add(t, func() { service.OnResidentBuildForTest(nil) })
@@ -141,7 +146,7 @@ func TestAResidentReadTwoInstallsOvertakeAnswersAsAReadMadeAfterThem(t *testing.
 	if err != nil {
 		t.Fatalf("read the same text after the installs: %v", err)
 	}
-	if got != want {
+	if got != want || strings.Count(got, calloutKindThird) != 2 {
 		t.Errorf("the overtaken read answered %q, want what the read after the installs answers, %q", got, want)
 	}
 	type placed struct {
@@ -397,7 +402,7 @@ func TestAnEditTwoInstallsOvertakeStoresWhatAnEditMadeAfterThemStores(t *testing
 	if undisturbed != 1 {
 		t.Fatalf("the edit after the installs ran %d times, want once", undisturbed)
 	}
-	if got != want || got.versions != 1 || !strings.Contains(got.version, "edited by an agent") {
+	if got != want || got.versions != 1 || !strings.Contains(got.version, "edited by an agent") || strings.Count(got.version, calloutKindThird) != 2 {
 		t.Errorf("the edit two installs overtook answered and stored\n  %+v\nwant what the edit after them does, one version with the edit\n  %+v", got, want)
 	}
 }
