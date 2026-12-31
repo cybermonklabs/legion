@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -145,7 +146,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	testcleanup.Add(t, envoy.Close)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Metrics: metrics.New(), Tracer: gates, EnvoyURL: envoy.URL, PushPublicKey: apitest.PushTestPublicKey,
-		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, Serve: gates.Serve,
+		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, AgentStream: agentstream.NewMemory(), Serve: gates.Serve,
 	}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	scoped := apitest.LiveNamedToken(caller.Jkt)
@@ -272,6 +273,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of the sessions on the roster", Gate: "core.VisibleSessions", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of that agent's state", Gate: "core.HiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
+		{What: "a person's read of the earlier messages of an agent", Gate: "api.(*server).readsSessionContent", Status: http.StatusConflict,
+			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
 		{What: "a person's marks on a document", Gate: "api.(*server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
 		{What: "a person's marks on an ask", Gate: "api.(*server).unseenAsks", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
