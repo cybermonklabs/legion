@@ -441,3 +441,48 @@ func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
 		t.Errorf("after 40 steps %d groups and %d stagings are recorded, and %d groups after 20; want the count of groups to stop growing, with #1, #2 and #3, #4 each staged once", got, stagingCount(t, r), settled)
 	}
 }
+
+// Rules 6 and 7, case 8 of the review of d132bf00: every run of #1 to #4 fails with no failed-test
+// file, so the group splits until each half of one pull request ends unknown. Such halves make the
+// split no result for their members, which may stage the group again at its base, but the units
+// that ended unknown are held at that base, so the stagings stop growing, with the whole group
+// staged at most twice there. The control moves the base, and the group is staged there.
+func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.g.everyRun(redStagingJobs())
+	whole := func(base string) int {
+		var n int
+		for _, s := range r.all(t) {
+			if s.BaseSHA == base && slices.Equal(stagedNumbers(s), []int{1, 2, 3, 4}) {
+				n++
+			}
+		}
+		return n
+	}
+	settled := 0
+	for step := 1; step <= 40; step++ {
+		r.step(t)
+		if step == 30 {
+			settled = stagingCount(t, r)
+		}
+	}
+	var unknownHalves int
+	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings where half_of is not null and verdict='unknown'`).Scan(&unknownHalves); err != nil {
+		t.Fatal(err)
+	}
+	if unknownHalves == 0 {
+		t.Fatalf("control: no half ended unknown; the stagings are %v", stagedSets(t, r))
+	}
+	if got, n := stagingCount(t, r), whole("base"); got != settled || n == 0 || n > 2 {
+		t.Fatalf("after 40 steps %d stagings, %d after 30, and the whole group is staged %d times at its base; want the count to stop growing with the group staged once or twice; the stagings are %v", got, settled, n, stagedSets(t, r))
+	}
+	r.group.BaseSHA = "moved"
+	r.recordGroup(t)
+	for range 4 {
+		r.step(t)
+	}
+	if whole("moved") != 1 {
+		t.Fatalf("control: after the base moved the stagings are %v; want #1 to #4 staged at the new base", stagedSets(t, r))
+	}
+}
