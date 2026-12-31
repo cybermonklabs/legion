@@ -3,9 +3,9 @@
 # must fail: TestAVerifierAsksForTheStoredPathOnlyWhereItIsMadeToAsk/a_verifier_that_asks_a_broker_from_before_the_question
 --- a/packages/envoy/internal/ciphertoken/introspect.go
 +++ b/packages/envoy/internal/ciphertoken/introspect.go
-@@ -101,6 +101,9 @@
+@@ -100,6 +100,9 @@
+ 		PathInstall:     answer.PathInstall,
  		ListDiffers:     answer.ListDiffers,
- 		SessionUse:      sessionUseOf(answer),
  	}
 +	if caller.StoredPathPlace == nil {
 +		caller.StoredPathPlace = new(int64)

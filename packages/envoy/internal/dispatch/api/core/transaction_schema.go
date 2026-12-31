@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
@@ -38,23 +39,25 @@ func (answer *SchemaAnswer) send() {
 
 func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Request, step func(http.ResponseWriter, *http.Request) T) T {
 	type attempted struct {
-		answer *SchemaAnswer
-		value  T
+		answer     *SchemaAnswer
+		value      T
+		violations func()
 	}
 	made, err := docs.UnderTransactionSchema(withFirstAnswers(r.Context()), func(ctx context.Context) (attempted, error) {
 		answer := &SchemaAnswer{HeldAnswer: HoldAnswer(w)}
-		ctx = context.WithValue(ctx, decodedWriteSchemaKey{}, true)
+		ctx, violations := apirefusal.HoldViolations(context.WithValue(ctx, decodedWriteSchemaKey{}, true))
 		value := step(answer, r.WithContext(ctx))
 		if s.DecodedWriteStepped != nil {
 			s.DecodedWriteStepped()
 		}
-		return attempted{answer: answer, value: value}, nil
+		return attempted{answer: answer, value: value, violations: violations}, nil
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		var zero T
 		return zero
 	}
+	made.violations()
 	made.answer.send()
 	return made.value
 }

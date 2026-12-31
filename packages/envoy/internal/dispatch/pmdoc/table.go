@@ -87,7 +87,13 @@ type WriteBudget struct {
 	elements     elementCount
 	inlinedBytes int
 	definitions  bool
+
+	droppedImageLinks int
 }
+
+// DroppedImageLinks is the number of pictures that a write charged to b stores without the link
+// around them, since this build does not create that link yet and the document holds none.
+func (b *WriteBudget) DroppedImageLinks() int { return b.droppedImageLinks }
 
 // ReadLinkDefinition reports whether a write charged to b read a link reference definition.
 func (b *WriteBudget) ReadLinkDefinition() bool { return b.definitions }

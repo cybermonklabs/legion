@@ -965,7 +965,11 @@ const OptionUnlinkChildrenForTest = OptionUnlinkChildren
 
 var OutsideProjectScopeErrorForTest = OutsideProjectScopeError
 
-var OwnerEventForTest = Owner.Event
+func OwnerEventForTest(own Owner, eventType string, actor model.Actor, payload any) model.Event {
+	event := own.Event(actor)
+	event.Type, event.Payload = eventType, payload
+	return event
+}
 
 type OwnerForTest = Owner
 
@@ -1293,7 +1297,9 @@ var ScanCommentDeliveryForTest = ScanCommentDelivery
 
 var ScanMessageDeliveryForTest = ScanMessageDelivery
 
-var ScanSearchRowsForTest = scanSearchRows
+func ScanSearchRowsForTest(rows pgx.Rows, q string, limit, offset int, trees bool) (displaymodel.SearchResponse, error) {
+	return scanSearchRows(context.Background(), rows, SearchParameters{Text: q, Limit: limit, Offset: offset, Trees: trees})
+}
 
 const ScopeDeploymentForTest = ScopeDeploymentForAPI
 
