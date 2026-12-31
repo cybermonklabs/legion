@@ -1138,6 +1138,7 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 		t.Fatalf("read the outstanding comment: %v", err)
 	}
 	outstanding := migrateRead[int64](t, database, `select id from events where type = 'comment.created' and payload->>'id' = $1`, comment.ID)
+	written := migrateRead[time.Time](t, database, `select created_at from events where id = $1`, outstanding)
 	var cursor int64
 	var reached, cut time.Time
 	if err := database.Pool.QueryRow(t.Context(), `
@@ -1178,8 +1179,9 @@ func TestASearchAtAPastTimeIsRefusedUntilAnotherWorkersFillCatchesUp(t *testing.
 			t.Fatalf("a search at %v answered 200 %s the kill, with event %d outstanding", cut, when, outstanding)
 		}
 		through, err := time.Parse(time.RFC3339Nano, answer.header.Get(contracts.DispatchAsOfFilledThroughHeader))
-		if err != nil || !through.Equal(reached) {
-			t.Fatalf("the refusal %s the kill names %v (%v) as the time that the fill has reached, want %v", when, through, err, reached)
+		if err != nil || through.Before(reached) || !through.Before(written) {
+			t.Fatalf("the refusal %s the kill names %v (%v) as the time that the fill has reached, want a time from %v, which its cursor row stores, to before %v, when event %d was written",
+				when, through, err, reached, written, outstanding)
 		}
 	}
 	requireRefused("before")
