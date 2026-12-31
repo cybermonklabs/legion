@@ -351,7 +351,7 @@ The store admits one in-flight staging per repository. Its inputs are an explici
 ordered sequence of pull-request numbers and immutable heads. The worker creates one squash
 commit per member in that order, each with one parent, the commit before it, and returns each
 commit, the final commit and its tree. Each commit's subject is
-`merge bot staging: <head> (#<number>)`, with the member's whole 40-hex head: the chain has one
+`merge bot staging: <head> (#<number>)`, with the member's whole head: the chain has one
 parent per commit, so its subjects are where a reader of it finds which head each commit staged,
 and `merge-group-entries.sh` reads the number at the subject's end. For a stacked member it first
 checks that the upper head contains its recorded lower head, then merges using that lower head as

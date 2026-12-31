@@ -115,6 +115,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -2067,6 +2068,7 @@ func postgresConfig(server url.URL, application, what string, end time.Time, bou
 		return nil, fmt.Errorf("parse the %s connection's URL: %w", what, err)
 	}
 	config.RuntimeParams["application_name"] = application
+	advisorystore.TraceConn(config)
 	return config, nil
 }
 
