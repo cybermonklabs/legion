@@ -137,9 +137,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   },
 ];
 
-// NAMED_WRITE_ROUTES holds the call each command makes. A program behind `dispatch proxy` can try the
-// same write at the other API version, and these are the writes whose method or path differs there.
-const OTHER_VERSION_WRITE_ROUTES: readonly WriteRoute[] = [
+const NAMED_WRITES_AT_OTHER_API_VERSION: readonly WriteRoute[] = [
   { method: "PUT", pattern: "/api/v2/issues/{key}/state", commands: ["issue-update"] },
   { method: "PUT", pattern: "/api/v2/issues/{key}/claim", commands: ["claim"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
@@ -184,7 +182,7 @@ function unversionedSegments(path: string): string[] {
   return path.replace(/^\/api\/v[12]\//, "/api/").split("/");
 }
 
-const WRITE_ROUTE_SEGMENTS = [...WRITE_ROUTES, ...OTHER_VERSION_WRITE_ROUTES].map((row) => ({
+const WRITE_ROUTE_SEGMENTS = [...WRITE_ROUTES, ...NAMED_WRITES_AT_OTHER_API_VERSION].map((row) => ({
   row,
   segments: unversionedSegments(row.pattern),
 }));
