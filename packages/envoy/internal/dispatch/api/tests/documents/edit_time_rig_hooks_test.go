@@ -388,6 +388,22 @@ func emptyKeyColumns(t *testing.T, database *store.Store) {
 	}
 }
 
+func dropStatistics(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		delete from pg_statistic s using pg_class c where c.oid = s.starelid and c.relnamespace = 'public'::regnamespace
+	`); err != nil {
+		t.Fatalf("drop the statistics of the tables: %v", err)
+	}
+	var kept int
+	if err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stats where schemaname = 'public'`).Scan(&kept); err != nil {
+		t.Fatalf("count the statistics that are left: %v", err)
+	}
+	if kept != 0 {
+		t.Fatalf("%d columns still have statistics", kept)
+	}
+}
+
 func (s *editServer) head(document editedDocument) (int64, error) {
 	var head int64
 	err := s.database.Pool.QueryRow(context.Background(),
@@ -456,6 +472,7 @@ type editRig struct {
 	*editServer
 	second *editServer
 	tracer *editTracer
+	edits  map[*pgx.Conn]int
 }
 
 func newServerEditRig(t *testing.T, database *store.Store, customize ...func(*testserver.TestServerOptions)) *editRig {
@@ -465,6 +482,7 @@ func newServerEditRig(t *testing.T, database *store.Store, customize ...func(*te
 		editServer: newEditServer(t, database, tracer, customize...),
 		second:     newEditServer(t, database, nil, customize...),
 		tracer:     tracer,
+		edits:      make(map[*pgx.Conn]int),
 	}
 }
 
@@ -520,6 +538,8 @@ type timedEdit struct {
 	hold, request time.Duration
 	statements    []editStatement
 	work          []editWork
+
+	onItsConnection int
 }
 
 func (e timedEdit) bytes(kind string, phases ...editPhase) int {
@@ -570,9 +590,10 @@ func (r *editRig) try(t *testing.T, document editedDocument, edit editRequest) (
 	case edit.between != nil && !trace.ranBetween:
 		return timedEdit{}, errEditLoadedNothingBefore
 	}
+	r.edits[trace.conn]++
 	return timedEdit{
 		granted: trace.granted, hold: trace.committed.Sub(trace.granted), request: took - trace.asideFor,
-		statements: trace.statements, work: trace.work,
+		statements: trace.statements, work: trace.work, onItsConnection: r.edits[trace.conn],
 	}, nil
 }
 

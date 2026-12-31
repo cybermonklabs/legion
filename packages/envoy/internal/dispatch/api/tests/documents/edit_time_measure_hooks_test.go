@@ -78,6 +78,8 @@ const (
 	silentHoldGoal     = holdGoal + 0.5
 	silentRequestGoal  = requestGoal + 1.5
 	repeats            = 4
+	editsBeforeACell   = 6
+	bareShapeSuffix    = "-no-statistics"
 	repeatNeeds        = 5 * time.Minute
 )
 
@@ -152,6 +154,7 @@ func editedProse() string {
 type editShape struct {
 	name     string
 	archived bool
+	bare     bool
 	markdown func(t *testing.T) string
 	stored   func(t *testing.T, uploaded []byte) []byte
 }
@@ -172,11 +175,16 @@ func builtInShapes() map[string]editShape {
 		t.Helper()
 		return grownState(t, uploaded, grownStateBytes)
 	}
-	return map[string]editShape{
+	shapes := map[string]editShape{
 		"table":  {name: "table", markdown: text(editedTable), stored: grown},
 		"blocks": {name: "blocks", markdown: text(editedBlocks), stored: grown},
 		"prose":  {name: "prose", markdown: text(editedProse), stored: grown},
 	}
+	for name, shape := range maps.Clone(shapes) {
+		shape.name, shape.bare = name+bareShapeSuffix, true
+		shapes[shape.name] = shape
+	}
+	return shapes
 }
 
 func oftenShape() editShape {
@@ -546,6 +554,9 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		fmt.Printf("SHAPE shape=%s stored=%d took=%.1fs\n", shape.name, server.storedBytes(t, document), time.Since(start).Seconds())
 		server.stop()
 		emptyKeyColumns(t, database)
+		if shape.bare {
+			dropStatistics(t, database)
+		}
 		return nil
 	}}
 }
@@ -591,8 +602,8 @@ func (m *editTimeMeasure) note(cell editCell, run, number, stored int, edit cont
 	if m.controls[cell.shape].counts(edit) {
 		counts = "yes"
 	}
-	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f database=%.3f request=%.3f logged=%d control=%.4f,%.4f counts=%s%s\n",
-		cell, run, number, stored, edit.hold.Seconds(), database.Seconds(), edit.request.Seconds(), edit.logged, edit.before.Seconds(), edit.after.Seconds(), counts, more)
+	fmt.Printf("EDIT %s run=%d edit=%d stored=%d hold=%.3f database=%.3f request=%.3f logged=%d on-its-connection=%d control=%.4f,%.4f counts=%s%s\n",
+		cell, run, number, stored, edit.hold.Seconds(), database.Seconds(), edit.request.Seconds(), edit.logged, edit.onItsConnection, edit.before.Seconds(), edit.after.Seconds(), counts, more)
 	if _, known := m.times[cell]; !known {
 		m.cells = append(m.cells, cell)
 		m.times[cell] = nil
@@ -679,6 +690,19 @@ func warmUp(t *testing.T, rig *editRig, document editedDocument) timedEdit {
 	})
 }
 
+func (r *editRig) reuseItsPlans(t *testing.T, document editedDocument, places editPlaces) {
+	t.Helper()
+	place := places.change[len(places.change)-1]
+	changed := place.phrase + " again"
+	for number := range editsBeforeACell {
+		op := model.EditOp{Op: "replace", Find: place.phrase, With: changed}
+		if number%2 == 1 {
+			op.Find, op.With = changed, place.phrase
+		}
+		r.edit(t, document, editRequest{ops: []model.EditOp{op}})
+	}
+}
+
 func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, run int) {
 	t.Helper()
 	var customize []func(*testserver.TestServerOptions)
@@ -700,6 +724,7 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if owner != nil {
 		owner.owns(t, rig.database, document)
 	}
+	rig.reuseItsPlans(t, document, places)
 	last := editsInACell
 	if cell.operation == editOften {
 		last = 1
@@ -833,6 +858,7 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 }
 
 func timesOperation(operation, shape string) bool {
+	shape = strings.TrimSuffix(shape, bareShapeSuffix)
 	switch operation {
 	case editRow:
 		return shape != "blocks" && shape != "prose"

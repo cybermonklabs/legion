@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly built_in_shapes='table blocks prose'
+readonly built_in_shapes='table blocks prose table-no-statistics blocks-no-statistics prose-no-statistics'
 readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
 readonly edit_tests='internal/dispatch/api/tests/documents'
 readonly history_test='TestFiftyRewritesThroughTheRoute'
@@ -13,7 +13,8 @@ usage() {
   cat >&2 <<USAGE
 usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   processor   a part of the processor's model name, such as 8481C, or any for a trial
-  shapes      with commas: table, blocks, prose (these three by default), history,
+  shapes      with commas: table, blocks, prose (these three by default), each with
+              -no-statistics for a database that has none, history,
               or the name of an archive of stored states in \$RT_INPUTS
   runs        3 by default. An edit counts when the control writes right before and right after it
               are quiet; the run takes up to four more to have that many that count, and else
