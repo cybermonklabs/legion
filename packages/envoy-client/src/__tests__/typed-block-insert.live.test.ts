@@ -53,9 +53,11 @@ describe.skipIf(!dispatchStackEnabled)(
         "verification.md",
         `:::check{#k1 serves="dispatch://${issue.key}/spec#b-r1" surface="cli" run="go test ./..."}\nThe check that proves it.\n:::\n`
       );
-      const spec = `/api/v1/artifacts/${issue.primary_artifact_id}`;
-      const { markdown } = await asPerson<{ markdown: string }>("GET", `${spec}/text`);
-      const blocks = await asPerson<ArtifactBlock[]>("GET", `${spec}/blocks`);
+      const spec = `/api/v2/artifacts/${issue.primary_artifact_id}`;
+      const { markdown, blocks } = await asPerson<{ markdown: string; blocks: ArtifactBlock[] }>(
+        "GET",
+        `${spec}?include=text,blocks`
+      );
       const paragraph = blocks.find(
         (block) =>
           block.type === "paragraph" &&
@@ -68,7 +70,7 @@ describe.skipIf(!dispatchStackEnabled)(
         { op: "insert", after: `block:${paragraph.id}`, markdown: INSERTED },
       ]);
 
-      const after = await asPerson<{ markdown: string }>("GET", `${spec}/text`);
+      const after = await asPerson<{ markdown: string }>("GET", `${spec}?include=text`);
       expect(after.markdown).toContain(
         `:::requirement{#r1}\nThe read succeeds.\n\n${INSERTED}\n:::\n\nAfter.\n`
       );
