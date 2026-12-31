@@ -383,7 +383,7 @@ func logGiveUp(logger *slog.Logger, given record.IntakeFailure, delivered uint64
 		"project", given.Project, "consumer", given.Consumer, "subject", storetext.Text(given.Subject), "stream_seq", given.StreamSeq,
 		"stored_at", given.StoredAt.Format(time.RFC3339Nano), "event_id", given.EventID, "delivered", delivered,
 		"first_failed_at", given.FirstFailedAt.Format(time.RFC3339Nano), "reason", string(given.GiveUpReason), "record", given.ID,
-		"error", given.LastError,
+		"record_kept", !given.Dropped, "error", given.LastError,
 	}, attributes...)...)
 	storetext.LogWhole(logger, giveUpErrorInFull, whole, "record", given.ID, "consumer", given.Consumer, "stream_seq", given.StreamSeq)
 }

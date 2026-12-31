@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,8 +49,28 @@ func failingMessage(project string, seq uint64) IntakeMessage {
 	}
 }
 
+// recordGiveUpIssue records the Legion issue whose event message is, so that its give-up keeps a
+// record: the give-up of an event of an issue no one records keeps none.
+func recordGiveUpIssue(t *testing.T, st *store.Store, message IntakeMessage) {
+	t.Helper()
+	key, ok := GiveUpIssue(message.Project, message.Subject)
+	if !ok {
+		return
+	}
+	var recorded *Issue
+	inTx(t, st, func(tx pgx.Tx) {
+		var err error
+		recorded, err = NewStore().Issue(context.Background(), tx, key)
+		must(t, err)
+	})
+	if recorded == nil {
+		seedGiveUpIssue(t, st, message.Project, key)
+	}
+}
+
 func giveUpAt(t *testing.T, st *store.Store, message IntakeMessage, now time.Time) IntakeFailure {
 	t.Helper()
+	recordGiveUpIssue(t, st, message)
 	ctx := context.Background()
 	records := NewStore()
 	var given IntakeFailure
@@ -75,13 +96,16 @@ type intakeNotice struct {
 	notice Notice
 }
 
+// intakeNotices are the message-refused notices that a give-up record names.
 func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	t.Helper()
 	ctx := context.Background()
 	var notices []intakeNotice
 	inTx(t, st, func(tx pgx.Tx) {
 		rows, err := tx.Query(ctx, `select `+outboxColumns+` from outbox
-			where kind = 'notice' and payload->>'kind' = 'event-given-up' order by id`)
+			where kind = 'notice' and payload->>'kind' = 'message-refused'
+				and exists (select 1 from intake_failures told where told.notice_id = outbox.id)
+			order by id`)
 		must(t, err)
 		defer rows.Close()
 		for rows.Next() {
@@ -89,7 +113,7 @@ func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 			must(t, err)
 			payload, err := DecodeOutboxPayload(row)
 			if err != nil {
-				t.Fatalf("decode the event-given-up notice %d: %v", row.ID, err)
+				t.Fatalf("decode the give-up notice %d: %v", row.ID, err)
 			}
 			notices = append(notices, intakeNotice{row: row, notice: payload.(Notice)})
 		}
@@ -98,16 +122,25 @@ func intakeNotices(t *testing.T, st *store.Store) []intakeNotice {
 	return notices
 }
 
-func architectGiveUps(issue string, count int, giveUps ...NoticeGiveUp) Notice {
-	return Notice{Kind: EventGivenUpNotice, Role: claim.RoleArchitect, Reason: eventGivenUpReason(issue), Count: count, GiveUps: giveUps}
+// toldIn are the ids of the give-up records that name notice, in id order.
+func toldIn(t *testing.T, st *store.Store, notice int64) []int64 {
+	t.Helper()
+	var ids []int64
+	inTx(t, st, func(tx pgx.Tx) {
+		rows, err := tx.Query(context.Background(), `select id from intake_failures where notice_id = $1 order by id`, notice)
+		must(t, err)
+		ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		must(t, err)
+	})
+	return ids
 }
 
-func noticeGiveUps(n int) []NoticeGiveUp {
-	giveUps := make([]NoticeGiveUp, n)
-	for i := range giveUps {
-		giveUps[i] = NoticeGiveUp{ID: int64(i + 1), Consumer: "legion-go-LEGION-dispatch", Subject: fmt.Sprintf("notifications.dispatch.issue.LEGION-%d.issue.updated", i+1)}
+func architectGiveUps(issue string, count int, failures ...IntakeFailure) Notice {
+	named := make([]namedGiveUp, len(failures))
+	for i, failure := range failures {
+		named[i] = namedGiveUp{id: failure.ID, consumer: failure.Consumer, subject: storetext.Text(failure.Subject)}
 	}
-	return giveUps
+	return giveUpsNotice(issue, count, named)
 }
 
 func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
@@ -117,10 +150,6 @@ func noticeIDOf(t *testing.T, st *store.Store, id int64) int64 {
 		must(t, tx.QueryRow(context.Background(), `select coalesce(notice_id, 0) from intake_failures where id = $1`, id).Scan(&notice))
 	})
 	return notice
-}
-
-func named(failure IntakeFailure) NoticeGiveUp {
-	return NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
 }
 
 func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string {
@@ -142,15 +171,26 @@ func leaseNotice(t *testing.T, st *store.Store, id int64, now time.Time) string 
 func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
+	ctx := context.Background()
 	st := migratedStore(t)
 	seedGiveUpIssue(t, st, "LEGION", "LEGION-208")
+	refused, err := NewOutboxRow("LEGION-208", Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: "a message the issue's lane refused"}, now)
+	must(t, err)
+	var other int64
+	inTx(t, st, func(tx pgx.Tx) {
+		other, err = NewStore().EnqueueID(ctx, tx, refused)
+		must(t, err)
+	})
 
 	first := giveUpAt(t, st, failingMessage("LEGION", 41), now)
 	second := giveUpAt(t, st, failingMessage("LEGION", 42), now.Add(10*time.Second))
 
+	if first.NoticeID == other {
+		t.Fatalf("the give-up joined the message-refused notice %d that tells of no give-up", other)
+	}
 	notices := intakeNotices(t, st)
 	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d event-given-up notices after two give-ups 10 seconds apart, want one: %#v", len(notices), notices)
+		t.Fatalf("the outbox holds %d give-up notices after two give-ups 10 seconds apart, want one: %#v", len(notices), notices)
 	}
 	got := notices[0]
 	if got.row.Issue != "LEGION-208" {
@@ -159,8 +199,7 @@ func TestAGiveUpBeforeTheNoticeIsLeasedJoinsIt(t *testing.T) {
 	if want := now.Add(giveUpNoticeDelay); !got.row.NextAt.Equal(want) {
 		t.Errorf("the notice is due at %s, want %s: the first give-up's time plus %s", got.row.NextAt.UTC(), want, giveUpNoticeDelay)
 	}
-	want := architectGiveUps("LEGION-208", 2, named(first), named(second))
-	if !reflect.DeepEqual(got.notice, want) {
+	if want := architectGiveUps("LEGION-208", 2, first, second); !reflect.DeepEqual(got.notice, want) {
 		t.Errorf("the notice reads %#v, want %#v", got.notice, want)
 	}
 	for _, failure := range []IntakeFailure{first, second} {
@@ -187,16 +226,16 @@ func TestAGiveUpThatFindsTheNoticeLeasedOpensTheNext(t *testing.T) {
 	}
 	notices := intakeNotices(t, st)
 	if len(notices) != 2 {
-		t.Fatalf("the outbox holds %d event-given-up notices, want the leased one and the next: %#v", len(notices), notices)
+		t.Fatalf("the outbox holds %d give-up notices, want the leased one and the next: %#v", len(notices), notices)
 	}
 	leased, next := notices[0], notices[1]
-	if want := architectGiveUps("LEGION-208", 1, named(first)); !reflect.DeepEqual(leased.notice, want) {
+	if want := architectGiveUps("LEGION-208", 1, first); !reflect.DeepEqual(leased.notice, want) {
 		t.Errorf("the leased notice reads %#v, want it as it was leased, %#v", leased.notice, want)
 	}
 	if next.row.ID != second.NoticeID || !next.row.NextAt.Equal(secondAt.Add(giveUpNoticeDelay)) {
 		t.Errorf("the next notice is row %d due at %s, want row %d due at %s", next.row.ID, next.row.NextAt.UTC(), second.NoticeID, secondAt.Add(giveUpNoticeDelay))
 	}
-	if want := architectGiveUps("LEGION-208", 1, named(second)); !reflect.DeepEqual(next.notice, want) {
+	if want := architectGiveUps("LEGION-208", 1, second); !reflect.DeepEqual(next.notice, want) {
 		t.Errorf("the next notice reads %#v, want %#v", next.notice, want)
 	}
 }
@@ -223,75 +262,57 @@ func TestAGiveUpAfterAFailedAttemptOfTheNoticeOpensTheNext(t *testing.T) {
 	}
 	third := giveUpAt(t, st, failingMessage("LEGION", 43), secondAt.Add(5*time.Second))
 	if third.NoticeID != second.NoticeID {
-		t.Fatalf("the give-up after the second was counted in notice %d, want the second's notice %d, which no attempt has run", third.NoticeID, second.NoticeID)
+		t.Fatalf("the give-up after the second was told in notice %d, want the second's notice %d, which no attempt has run", third.NoticeID, second.NoticeID)
 	}
 
 	notices := intakeNotices(t, st)
 	if len(notices) != 2 {
-		t.Fatalf("the outbox holds %d event-given-up notices, want the retried one and the next: %#v", len(notices), notices)
+		t.Fatalf("the outbox holds %d give-up notices, want the retried one and the next: %#v", len(notices), notices)
 	}
 	retried, next := notices[0], notices[1]
-	if want := architectGiveUps("LEGION-208", 1, named(first)); retried.row.ID != first.NoticeID ||
+	if want := architectGiveUps("LEGION-208", 1, first); retried.row.ID != first.NoticeID ||
 		!reflect.DeepEqual(retried.notice, want) {
 		t.Errorf("the retried notice is row %d reading %#v, want row %d as its attempt read it, %#v", retried.row.ID, retried.notice, first.NoticeID, want)
 	}
 	if !next.row.NextAt.Equal(secondAt.Add(giveUpNoticeDelay)) {
 		t.Errorf("the next notice is due at %s, want %s", next.row.NextAt.UTC(), secondAt.Add(giveUpNoticeDelay))
 	}
-	if want := architectGiveUps("LEGION-208", 2, named(second), named(third)); !reflect.DeepEqual(next.notice, want) {
+	if want := architectGiveUps("LEGION-208", 2, second, third); !reflect.DeepEqual(next.notice, want) {
 		t.Errorf("the next notice reads %#v, want %#v", next.notice, want)
 	}
-	namedIn := map[int64][]int64{}
-	counted := 0
-	for _, n := range notices {
-		counted += n.notice.Count
-		for _, g := range n.notice.GiveUps {
-			namedIn[g.ID] = append(namedIn[g.ID], n.row.ID)
-		}
-	}
-	if counted != 3 {
-		t.Errorf("the notices count %d give-ups, want the 3", counted)
-	}
-	for _, failure := range []IntakeFailure{first, second, third} {
-		if kept := noticeIDOf(t, st, failure.ID); !reflect.DeepEqual(namedIn[failure.ID], []int64{kept}) {
-			t.Errorf("give-up %d is named in notices %v and its record keeps notice %d, want it named in that one notice alone", failure.ID, namedIn[failure.ID], kept)
+	for notice, want := range map[int64][]int64{retried.row.ID: {first.ID}, next.row.ID: {second.ID, third.ID}} {
+		if got := toldIn(t, st, notice); !reflect.DeepEqual(got, want) {
+			t.Errorf("notice %d is named by the records %v, want %v", notice, got, want)
 		}
 	}
 }
 
-func TestANoticeNamesAtMostAHundredGiveUps(t *testing.T) {
+func TestAGiveUpNoticeNamesAtMostTwentyGiveUps(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-	ctx := context.Background()
 	st := migratedStore(t)
-	records := NewStore()
-	const burst = 150
-	var names []NoticeGiveUp
-	inTx(t, st, func(tx pgx.Tx) {
-		for i := range burst {
-			giveUp := NoticeGiveUp{ID: int64(i + 1), Consumer: intakeConsumers("LEGION")[i%3], Subject: fmt.Sprintf("notifications.dispatch.issue.LEGION-208.issue.updated.%d", i)}
-			if _, err := records.countIntakeGiveUp(ctx, tx, "LEGION-208", giveUp, now.Add(time.Duration(i)*time.Millisecond)); err != nil {
-				t.Fatalf("count give-up %d: %v", i+1, err)
-			}
-			if i < giveUpNoticeNames {
-				names = append(names, giveUp)
-			}
-		}
-	})
+	const burst = giveUpNoticeNames + 7
+	var given []IntakeFailure
+	for i := range burst {
+		message := failingMessage("LEGION", uint64(100+i))
+		message.Consumer = intakeConsumers("LEGION")[i%3]
+		given = append(given, giveUpAt(t, st, message, now.Add(time.Duration(i)*time.Millisecond)))
+	}
 	notices := intakeNotices(t, st)
 	if len(notices) != 1 {
-		t.Fatalf("the outbox holds %d event-given-up notices after a burst, want one", len(notices))
+		t.Fatalf("the outbox holds %d give-up notices after a burst, want one", len(notices))
 	}
 	got := notices[0].notice
-	if got.Count != burst || len(got.GiveUps) != giveUpNoticeNames {
-		t.Fatalf("the notice counts %d and names %d, want %d and %d", got.Count, len(got.GiveUps), burst, giveUpNoticeNames)
+	if want := architectGiveUps("LEGION-208", burst, given[:giveUpNoticeNames]...); !reflect.DeepEqual(got, want) {
+		t.Errorf("the notice reads\n%q\nwant the first %d give-ups named, in order:\n%q", got.Reason, giveUpNoticeNames, want.Reason)
 	}
-	if !reflect.DeepEqual(got.GiveUps, names) {
-		t.Errorf("the notice names %v, want the first %d give-ups in order", got.GiveUps, giveUpNoticeNames)
+	if !strings.Contains(got.Reason, fmt.Sprintf("%d events of LEGION-208", burst)) || !strings.Contains(got.Reason, "; and 7 more.") ||
+		strings.Contains(got.Reason, fmt.Sprintf("%d (consumer", given[giveUpNoticeNames].ID)) {
+		t.Errorf("the notice reads %q, want it to count %d events, name %d and say 7 more", got.Reason, burst, giveUpNoticeNames)
 	}
 }
 
-func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
+func TestEachGiveUpIsToldInExactlyOneNotice(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 	ctx := context.Background()
@@ -353,28 +374,32 @@ func TestEachGiveUpIsCountedInExactlyOneNotice(t *testing.T) {
 		got = testwait.Receive(t, "the second give-up to return", second)
 	}
 	must(t, got.err)
-	given = append(given, gave, got.failure)
 	if gave.NoticeID != got.failure.NoticeID {
-		t.Errorf("two overlapping give-ups were counted in notices %d and %d, want one", gave.NoticeID, got.failure.NoticeID)
+		t.Errorf("two overlapping give-ups were told in notices %d and %d, want one", gave.NoticeID, got.failure.NoticeID)
 	}
+	given = append(given, gave, got.failure)
 
-	notices := intakeNotices(t, st)
-	counted := 0
-	namedIn := map[int64][]int64{}
-	for _, n := range notices {
-		counted += n.notice.Count
-		for _, g := range n.notice.GiveUps {
-			namedIn[g.ID] = append(namedIn[g.ID], n.row.ID)
-		}
-	}
-	if counted != len(given) {
-		t.Errorf("the notices count %d give-ups, want %d: %#v", counted, len(given), notices)
-	}
+	byID := map[int64]IntakeFailure{}
 	for _, failure := range given {
-		kept := noticeIDOf(t, st, failure.ID)
-		if !reflect.DeepEqual(namedIn[failure.ID], []int64{kept}) || kept == 0 {
-			t.Errorf("give-up %d is named in notices %v and its record keeps notice %d, want it named in that one notice alone", failure.ID, namedIn[failure.ID], kept)
+		whole, found := failureOf(t, st, failure.ID)
+		if !found || whole.NoticeID == 0 {
+			t.Fatalf("give-up %d keeps no record naming its notice", failure.ID)
 		}
+		byID[failure.ID] = whole
+	}
+	told := 0
+	for _, notice := range intakeNotices(t, st) {
+		var named []IntakeFailure
+		for _, id := range toldIn(t, st, notice.row.ID) {
+			named = append(named, byID[id])
+		}
+		told += len(named)
+		if want := architectGiveUps("LEGION-208", len(named), named...); !reflect.DeepEqual(notice.notice, want) {
+			t.Errorf("notice %d reads %q, want the give-ups whose records name it, %q", notice.row.ID, notice.notice.Reason, want.Reason)
+		}
+	}
+	if told != len(given) {
+		t.Errorf("the notices tell %d give-ups, want %d", told, len(given))
 	}
 }
 
@@ -391,7 +416,7 @@ func TestGiveUpsOfTwoIssuesEventsGoToEachIssuesOwnNotice(t *testing.T) {
 	second := giveUpAt(t, st, message, now.Add(time.Second))
 	notices := intakeNotices(t, st)
 	if len(notices) != 2 {
-		t.Fatalf("the outbox holds %d event-given-up notices after give-ups of two issues' events, want one for each: %#v", len(notices), notices)
+		t.Fatalf("the outbox holds %d give-up notices after give-ups of two issues' events, want one for each: %#v", len(notices), notices)
 	}
 	for i, want := range []struct {
 		issue string
@@ -399,30 +424,36 @@ func TestGiveUpsOfTwoIssuesEventsGoToEachIssuesOwnNotice(t *testing.T) {
 	}{{"LEGION-208", first}, {"LEGION-209", second}} {
 		got := notices[i]
 		if got.row.Issue != want.issue || got.row.ID != want.given.NoticeID ||
-			!reflect.DeepEqual(got.notice, architectGiveUps(want.issue, 1, named(want.given))) {
+			!reflect.DeepEqual(got.notice, architectGiveUps(want.issue, 1, want.given)) {
 			t.Errorf("notice %d is row %d on %s reading %#v, want row %d on %s naming give-up %d", i, got.row.ID, got.row.Issue, got.notice,
 				want.given.NoticeID, want.issue, want.given.ID)
 		}
 	}
 }
 
-func TestTheEventGivenUpNoticeIsTheArchitectsAlone(t *testing.T) {
+func TestTheGiveUpNoticeIsTheArchitectsAndNamesWhatAnOperatorRuns(t *testing.T) {
 	t.Parallel()
-	if !validNoticeKind(EventGivenUpNotice) {
-		t.Fatalf("the %s kind is not on the architect's list, so the notice the daemon writes would be refused", EventGivenUpNotice)
+	if class, classed := ControllerNoticeClass(MessageRefusedNotice); classed {
+		t.Fatalf("the %s kind is classed %q for the controller, want no class: the issue's architect is told", MessageRefusedNotice, class)
 	}
-	if class, classed := ControllerNoticeClass(EventGivenUpNotice); classed {
-		t.Fatalf("the %s kind is classed %q for the controller, want no class: the issue's architect is told", EventGivenUpNotice, class)
+	notice := giveUpsNotice("LEGION-208", 3, []namedGiveUp{
+		{id: 41, consumer: "legion-go-LEGION-dispatch", subject: "notifications.dispatch.issue.LEGION-208.issue.updated"},
+		{id: 42, consumer: "legion-go-LEGION-dispatch", subject: "notifications.dispatch.issue.LEGION-208.issue.closed"},
+	})
+	want := "Legion could not process 3 events of LEGION-208 and gave up: it applies no given-up event unless an operator replays it, " +
+		"so what Legion holds of LEGION-208 can be out of date. The give-ups, by record: " +
+		"41 (consumer legion-go-LEGION-dispatch, subject notifications.dispatch.issue.LEGION-208.issue.updated); " +
+		"42 (consumer legion-go-LEGION-dispatch, subject notifications.dispatch.issue.LEGION-208.issue.closed); and 1 more. " +
+		"An operator applies one again with `legion intake replay --give-up <id>`, or closes it with " +
+		"`legion intake discard --give-up <id> --reason <why>`."
+	if notice.Kind != MessageRefusedNotice || notice.Role != claim.RoleArchitect || notice.Reason != want {
+		t.Fatalf("the notice is %s for %s reading\n%q\nwant message-refused for the architect reading\n%q", notice.Kind, notice.Role, notice.Reason, want)
 	}
 	at := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
-	giveUps := []NoticeGiveUp{{ID: 41, Consumer: "legion-go-LEGION-dispatch", Subject: "notifications.dispatch.issue.LEGION-208.issue.updated"}}
-	if _, err := NewOutboxRow("LEGION-208", architectGiveUps("LEGION-208", 1, giveUps...), at); err != nil {
+	if _, err := NewOutboxRow("LEGION-208", notice, at); err != nil {
 		t.Fatalf("the notice the daemon writes is refused: %v", err)
 	}
-	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: EventGivenUpNotice, Role: claim.RoleArchitect, Reason: "r"}, at); err == nil {
-		t.Fatalf("a notice that counts and names no give-up is taken, and an architect reading it would learn nothing")
-	}
-	if _, err := NewOutboxRow("LEGION", ControllerNotice{Kind: "intake-gave-up", Count: 1, GiveUps: giveUps}, at); err == nil {
+	if _, err := NewOutboxRow("LEGION", ControllerNotice{Kind: "intake-gave-up"}, at); err == nil {
 		t.Fatalf("the controller's intake-gave-up notice is still taken")
 	}
 }

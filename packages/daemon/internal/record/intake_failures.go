@@ -23,7 +23,7 @@ import (
 
 const giveUpNoticeDelay = time.Minute
 
-const giveUpNoticeNames = 100
+const giveUpNoticeNames = 20
 
 const ConsumerMovedPastError = "the consumer moved past it without delivering it again"
 
@@ -77,6 +77,8 @@ type IntakeFailure struct {
 	DiscardedAt     time.Time
 	DiscardedBy     string
 	DiscardReason   string
+	// Dropped says the give-up kept no record: no Legion issue owns its event.
+	Dropped bool
 }
 
 func (f IntakeFailure) GivenUp() bool { return !f.GivenUpAt.IsZero() }
@@ -410,8 +412,9 @@ func GiveUpIssue(project, subject string) (string, bool) {
 	return key, ok && claim.KeyOfProject(project, key)
 }
 
-// countGiveUps names each give-up of an event of a Legion issue in that issue's notice to its
-// architect. A give-up of any other event goes to nobody: its record and the give-up log line keep it.
+// countGiveUps tells the architect of a Legion issue of each give-up of that issue's event. A
+// give-up of an event of an issue the daemon does not record is deleted: no Legion issue owns it, so
+// the give-up log line is all that is kept of it. Any other give-up keeps its record for an operator.
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
 	for i := range failures {
 		failure := &failures[i]
@@ -424,64 +427,108 @@ func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, 
 			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
 		}
 		if issue == nil || !TreeMember(*issue) {
+			if _, err := tx.Exec(ctx, `delete from intake_failures where id = $1`, failure.ID); err != nil {
+				return fmt.Errorf("delete the give-up %d of an event no Legion issue owns: %w", failure.ID, err)
+			}
+			failure.Dropped = true
 			continue
 		}
-		named := NoticeGiveUp{ID: failure.ID, Consumer: failure.Consumer, Subject: storetext.Text(failure.Subject)}
-		notice, err := s.countIntakeGiveUp(ctx, tx, key, named, now)
+		notice, err := s.tellGiveUp(ctx, tx, key, failure.ID, now)
 		if err != nil {
 			return err
-		}
-		if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, failure.ID, notice); err != nil {
-			return fmt.Errorf("keep notice %d on intake record %d: %w", notice, failure.ID, err)
 		}
 		failure.NoticeID = notice
 	}
 	return nil
 }
 
-func eventGivenUpReason(issue string) string {
-	return fmt.Sprintf("Legion could not process these events of %s and gave them up. giveUps names each by its give-up record's id, "+
-		"its consumer and its subject. An operator applies a give-up again with legion intake replay, or closes it with legion intake discard.", issue)
-}
-
-func (s *Postgres) countIntakeGiveUp(ctx context.Context, tx pgx.Tx, issue string, giveUp NoticeGiveUp, now time.Time) (int64, error) {
+// tellGiveUp names the give-up record in the notice not yet attempted that tells issue's architect of
+// give-ups, opened if there is none, and writes every give-up the notice names into its words. The
+// records name their notice, which sets these notices apart from the issue's other message-refused
+// notices.
+func (s *Postgres) tellGiveUp(ctx context.Context, tx pgx.Tx, issue string, record int64, now time.Time) (int64, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return 0, err
 	}
 	if err := pg.TakeLock(ctx, tx, pg.KeyIntakeGiveUpNotice, issue); err != nil {
-		return 0, fmt.Errorf("lock %s's %s notice: %w", issue, EventGivenUpNotice, err)
+		return 0, fmt.Errorf("lock %s's give-up notice: %w", issue, err)
 	}
-	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+	var notice int64
+	err := tx.QueryRow(ctx, `select id from outbox
 		where kind = '`+string(OutboxKindNotice)+`' and issue = $1 and payload->>'kind' = $2 and lease_until is null and attempts = 0
-		order by id limit 1 for update`, issue, string(EventGivenUpNotice)))
+			and exists (select 1 from intake_failures told where told.notice_id = outbox.id)
+		order by id limit 1 for update`, issue, string(MessageRefusedNotice)).Scan(&notice)
 	if errors.Is(err, pgx.ErrNoRows) {
-		opened, err := NewOutboxRow(issue, Notice{Kind: EventGivenUpNotice, Role: claim.RoleArchitect, Reason: eventGivenUpReason(issue),
-			Count: 1, GiveUps: []NoticeGiveUp{giveUp}}, now.Add(giveUpNoticeDelay))
-		if err != nil {
-			return 0, fmt.Errorf("open %s's %s notice: %w", issue, EventGivenUpNotice, err)
+		opened, openErr := NewOutboxRow(issue, giveUpsNotice(issue, 1, nil), now.Add(giveUpNoticeDelay))
+		if openErr != nil {
+			return 0, fmt.Errorf("open %s's give-up notice: %w", issue, openErr)
 		}
-		return s.EnqueueID(ctx, tx, opened)
+		notice, err = s.EnqueueID(ctx, tx, opened)
 	}
 	if err != nil {
-		return 0, fmt.Errorf("read %s's %s notice: %w", issue, EventGivenUpNotice, err)
+		return 0, fmt.Errorf("find %s's give-up notice: %w", issue, err)
 	}
-	payload, err := DecodeOutboxPayload(row)
+	if _, err := tx.Exec(ctx, `update intake_failures set notice_id = $2 where id = $1`, record, notice); err != nil {
+		return 0, fmt.Errorf("keep notice %d on intake record %d: %w", notice, record, err)
+	}
+	rows, err := tx.Query(ctx, `select id, consumer, subject, count(*) over () from intake_failures
+		where notice_id = $1 order by id limit $2`, notice, giveUpNoticeNames)
 	if err != nil {
-		return 0, fmt.Errorf("read %s's %s notice: %w", issue, EventGivenUpNotice, err)
+		return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
 	}
-	notice, _ := payload.(Notice)
-	notice.Count++
-	if len(notice.GiveUps) < giveUpNoticeNames {
-		notice.GiveUps = append(notice.GiveUps, giveUp)
+	var named []namedGiveUp
+	count := 0
+	for rows.Next() {
+		var giveUp namedGiveUp
+		var subject []byte
+		if err := rows.Scan(&giveUp.id, &giveUp.consumer, &subject, &count); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
+		}
+		giveUp.subject = storetext.Text(string(subject))
+		named = append(named, giveUp)
 	}
-	counted, err := NewOutboxRow(row.Issue, notice, row.NextAt)
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("read the give-ups told in notice %d: %w", notice, err)
+	}
+	told, err := NewOutboxRow(issue, giveUpsNotice(issue, count, named), now)
 	if err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's %s notice %d: %w", issue, EventGivenUpNotice, row.ID, err)
+		return 0, fmt.Errorf("tell the give-ups of notice %d: %w", notice, err)
 	}
-	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, row.ID, string(counted.Payload)); err != nil {
-		return 0, fmt.Errorf("count a give-up in %s's %s notice %d: %w", issue, EventGivenUpNotice, row.ID, err)
+	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, notice, string(told.Payload)); err != nil {
+		return 0, fmt.Errorf("tell the give-ups of notice %d: %w", notice, err)
 	}
-	return row.ID, nil
+	return notice, nil
+}
+
+type namedGiveUp struct {
+	id       int64
+	consumer string
+	subject  string
+}
+
+func giveUpsNotice(issue string, count int, named []namedGiveUp) Notice {
+	events := "an event"
+	if count != 1 {
+		events = fmt.Sprintf("%d events", count)
+	}
+	names := make([]string, len(named))
+	for i, giveUp := range named {
+		names[i] = fmt.Sprintf("%d (consumer %s, subject %s)", giveUp.id, giveUp.consumer, giveUp.subject)
+	}
+	list := strings.Join(names, "; ")
+	if more := count - len(named); more > 0 && len(named) > 0 {
+		list += fmt.Sprintf("; and %d more", more)
+	}
+	reason := fmt.Sprintf("Legion could not process %s of %s and gave up: it applies no given-up event unless an operator replays it, "+
+		"so what Legion holds of %s can be out of date.", events, issue, issue)
+	if list != "" {
+		reason += " The give-ups, by record: " + list + "."
+	}
+	reason += " An operator applies one again with `legion intake replay --give-up <id>`, or closes it with " +
+		"`legion intake discard --give-up <id> --reason <why>`."
+	return Notice{Kind: MessageRefusedNotice, Role: claim.RoleArchitect, Reason: reason}
 }
 
 func (s *Postgres) ClearIntakeFailure(ctx context.Context, tx pgx.Tx, project, consumer string, streamSeq uint64, storedAt time.Time) (bool, error) {

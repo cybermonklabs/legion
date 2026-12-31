@@ -52,8 +52,6 @@ type Notice struct {
 	Root             string           `json:"root,omitempty"`
 	Update           *UpdateStalled   `json:"update,omitempty"`
 	Volume           *VolumeNearFull  `json:"volume,omitempty"`
-	Count            int              `json:"count,omitempty"`
-	GiveUps          []NoticeGiveUp   `json:"giveUps,omitempty"`
 	OwnerStep        *NoticeStep      `json:"ownerStep,omitempty"`
 	HeldSince        *time.Time       `json:"heldSince,omitempty"`
 }
@@ -90,12 +88,6 @@ type NoticeStep supervise.OwnerStepRun
 
 func (s NoticeStep) StepPlace() StepPlace {
 	return StepPlace{Task: s.Task, Kind: s.Kind, Place: s.Place}
-}
-
-type NoticeGiveUp struct {
-	ID       int64  `json:"id"`
-	Consumer string `json:"consumer"`
-	Subject  string `json:"subject"`
 }
 
 type VolumeNearFull struct {

@@ -201,7 +201,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
-	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
+	"pr-merged", "pr-closed-unmerged", "pull-request-missing", MessageRefusedNotice,
 	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
@@ -215,7 +215,7 @@ var validNoticeKinds = []NoticeKind{
 	"next-change-workspace", "worker-restarts-stopped",
 	"close-waits", "check-failed", "check-unknown", "defect-reported", "next-change", CloseWaitNoResultNotice,
 	CloseWaitStandingNotice, "checks-unapproved", GoalCheckNotice,
-	HookPromptUndeliveredNotice, EventGivenUpNotice,
+	HookPromptUndeliveredNotice,
 	ClosedCheckFailedNotice,
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }

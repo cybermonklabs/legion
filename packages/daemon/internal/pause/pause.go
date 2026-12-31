@@ -348,4 +348,3 @@ func pauseRow(issue string, payload record.OutboxPayload, at time.Time) (store.P
 	}
 	return store.PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
 }
-

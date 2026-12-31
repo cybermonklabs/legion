@@ -158,9 +158,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Kind == ArchitectStalledNotice && value.Reason == "" {
 			return fmt.Errorf("an architect-stalled notice carries the reason that names its arm, the root and what the record says")
 		}
-		if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
-			return err
-		}
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
@@ -568,9 +565,6 @@ func validateNotice(issue string, value Notice) error {
 	if err := validateNoticeEscalation(value.Kind, value.Reason, value.Escalation); err != nil {
 		return err
 	}
-	if err := validateNoticeGiveUps(value.Kind, value.Role, value.Count, value.GiveUps); err != nil {
-		return err
-	}
 	if err := validateNoticeStopper(value.Kind, value.StoppedBy); err != nil {
 		return err
 	}
@@ -610,30 +604,6 @@ func validateNoticeEscalation(kind NoticeKind, reason, escalation string) error 
 	}
 	if kind != "held" || reason != string(HoldEscalated) {
 		return fmt.Errorf("a %s notice with reason %q carries the architect's words for an escalation; only a held notice of an escalation does", kind, reason)
-	}
-	return nil
-}
-
-func validateNoticeGiveUps(kind NoticeKind, role claim.Role, count int, giveUps []NoticeGiveUp) error {
-	if kind != EventGivenUpNotice {
-		if count != 0 || len(giveUps) > 0 {
-			return fmt.Errorf("a %s notice carries a count or names give-ups; only an event-given-up notice does", kind)
-		}
-		return nil
-	}
-	if role != claim.RoleArchitect {
-		return fmt.Errorf("an event-given-up notice is for the architect of the issue whose events were given up, not for %q", role)
-	}
-	if count < 1 {
-		return fmt.Errorf("an event-given-up notice counts one give-up or more, not %d", count)
-	}
-	if most := min(count, giveUpNoticeNames); len(giveUps) < 1 || len(giveUps) > most {
-		return fmt.Errorf("an event-given-up notice that counts %d names between 1 and %d of them, not %d", count, most, len(giveUps))
-	}
-	for _, giveUp := range giveUps {
-		if giveUp.ID <= 0 {
-			return fmt.Errorf("an event-given-up notice names each give-up by its positive record id, not %d", giveUp.ID)
-		}
 	}
 	return nil
 }
