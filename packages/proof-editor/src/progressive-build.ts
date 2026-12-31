@@ -21,7 +21,7 @@ type Block = Y.XmlElement | Y.XmlText | Y.XmlHook;
 
 const BATCH_BUDGET_MS = 120;
 
-const FIRST_BATCH_BLOCKS = 8;
+const FIRST_BATCH_BLOCKS = 100_000;
 
 const MAX_BATCH_BLOCKS = 512;
 
