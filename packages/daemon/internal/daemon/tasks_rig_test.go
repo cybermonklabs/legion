@@ -818,28 +818,6 @@ func (r *tasksRig) passOver(c *stepClaimant, prompt shimwire.Prompt) {
 	c.endTurn()
 }
 
-func (r *tasksRig) takeStarts(tasks ...string) map[string]takenPrompt {
-	r.t.Helper()
-	taken := map[string]takenPrompt{}
-	var held []takenPrompt
-	for len(taken) < len(tasks) {
-		c, prompt := r.nextPrompt("the first steps of tasks " + strings.Join(tasks, ", "))
-		step, ok := taskStepOf(prompt)
-		if _, dup := taken[step.task]; !ok || step.place != 1 || !slices.Contains(tasks, step.task) || dup {
-			held = append(held, takenPrompt{agent: c, prompt: prompt})
-			continue
-		}
-		taken[step.task] = takenPrompt{agent: c, prompt: prompt}
-	}
-	r.queue = append(held, r.queue...)
-	for _, task := range tasks {
-		step, _ := taskStepOf(taken[task].prompt)
-		r.take(taken[task].agent, taken[task].prompt, step)
-	}
-	r.together = r.taskStates()
-	return taken
-}
-
 func (r *tasksRig) nextStep(what string) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	return r.stepWhere(what, func(taskStep) bool { return true })
