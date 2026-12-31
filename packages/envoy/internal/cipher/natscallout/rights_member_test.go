@@ -138,7 +138,7 @@ func TestAnUnreadKindIsTriedAgain(t *testing.T) {
 			return projectaccess.ClassifyMember("of-a-later-release", person, nil)
 		}, projectaccess.ErrUnknownMemberKind},
 		{"no kind and no error", memberAnswer(rights.MemberUnknown, nil), nil},
-		{"a person who was last limited, while Dispatch does not answer", projectaccess.Members(keptBy(limitedKeeper{}, away.URL), nil), projectaccess.ErrKeptLimited},
+		{"a person last limited while Dispatch does not answer", projectaccess.Members(keptBy(limitedKeeper{}, away.URL), nil), projectaccess.ErrKeptLimited},
 		{"nobody to ask", nil, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
