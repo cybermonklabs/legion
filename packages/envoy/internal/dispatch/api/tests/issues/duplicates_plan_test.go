@@ -205,3 +205,43 @@ func TestThePicksSetStatementRunsThePlanForItsValuesOnEveryRun(t *testing.T) {
 		requireLexemeCutsReadTheirValues(t, fmt.Sprintf("run %d of the set statement on a connection as the server's pool keeps it", run+1), plan)
 	}
 }
+
+func TestTheTwoSeedsAreAlike(t *testing.T) {
+	for _, filler := range []int{16, 40} {
+		t.Run(fmt.Sprint(filler), func(t *testing.T) {
+			t.Parallel()
+			read := func(seed func(*testing.T, *store.Store, int)) map[string]string {
+				_, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+				began := time.Now()
+				seed(t, database, filler)
+				t.Logf("filler %d: the seed took %s", filler, time.Since(began).Round(time.Millisecond))
+				found := map[string]string{}
+				for name, query := range map[string]string{
+					"search_items": `select format('%s rows, %s', count(*), md5(string_agg(line, chr(10) order by line))) from (
+						select regexp_replace(replace(to_jsonb(s)::text, coalesce(a.id::text, '~'), 'the spec of ' || coalesce(a.issue_key, '~')), '"written_at": "[^"]*"', '') as line
+						  from search_items s left join artifacts a on a.id::text = s.id) l`,
+					"search_word_counts":   `select format('%s rows, %s', count(*), md5(string_agg(to_jsonb(c)::text, chr(10) order by to_jsonb(c)::text))) from search_word_counts c`,
+					"search_word_projects": `select format('%s rows, %s', count(*), md5(string_agg(concat_ws(' ', project_key, items, listed), chr(10) order by project_key))) from search_word_projects`,
+					"document_search":      `select format('%s rows, %s', count(*), md5(string_agg(concat_ws(' ', a.issue_key, d.number, d.search, d.project_key, d.owner, d.parties), chr(10) order by a.issue_key))) from document_search d join artifacts a on a.id = d.artifact_id`,
+					"issues":               `select format('%s rows, %s', count(*), md5(string_agg(concat_ws(' ', key, title, status, search), chr(10) order by key))) from issues`,
+					"queue":                `select count(*)::text from search_items_queue`,
+					"sizes":                `select string_agg(format('%s %s pages %s rows', relname, relpages, reltuples), '; ' order by relname) from pg_class where relkind in ('r', 'i') and relnamespace = 'public'::regnamespace and (relname like 'search_items%' or relname like 'search_word%' or relname in ('issues', 'artifacts', 'artifact_versions', 'document_search', 'projects'))`,
+				} {
+					var value string
+					if err := database.Pool.QueryRow(t.Context(), query).Scan(&value); err != nil {
+						t.Fatalf("%s: %v", name, err)
+					}
+					found[name] = value
+				}
+				return found
+			}
+			before, after := read(apitest.SeedNearCopyPlanCorpusOld), read(apitest.SeedNearCopyPlanCorpus)
+			for name, was := range before {
+				t.Logf("filler %d, %s\n  old: %s\n  new: %s", filler, name, was, after[name])
+				if was != after[name] && name != "sizes" {
+					t.Errorf("filler %d: %s differs", filler, name)
+				}
+			}
+		})
+	}
+}
