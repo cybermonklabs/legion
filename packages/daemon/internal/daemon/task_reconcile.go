@@ -145,12 +145,6 @@ func (q *taskIssueQueue) offerWork(ctx context.Context, hint intake.IssueHint, r
 			if replay != nil {
 				return q.applyListedStatusReplay(ctx, replay)
 			}
-			q.mu.Lock()
-			_, replaying := q.statusReplayRelists[current.Issue]
-			q.mu.Unlock()
-			if replaying {
-				return fmt.Errorf("the issue worker is replaying the listed status history of %s", current.Issue)
-			}
 			if refreshRank && q.work.admission != nil {
 				if err := q.work.readRankOrder(ctx); err != nil {
 					return err
