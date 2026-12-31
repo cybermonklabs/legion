@@ -416,8 +416,9 @@ func (s *Store) MarkActorDeleted(ctx context.Context, project, uid string) (Acto
 // CloseUnboundActorOwner closes the record of the actor atespace/name of project that never got a UID, because
 // CreateActor never created the actor, for the reason unbound, as MarkActorDeleted closes a record. A record that
 // holds a UID is refused with ErrActorUIDBound: its actor may exist, so it is closed by MarkActorDeleted once Agent
-// Substrate has deleted the actor. An actor that no record of project names is refused with ErrNoActorOwner. Closing it
-// again changes nothing.
+// Substrate has deleted the actor. So it never writes over the reason cleanup or rescued: only a record that holds a
+// UID holds either one (the table's constraint actor_owners_bound). An actor that no record of project names is
+// refused with ErrNoActorOwner. Closing it again changes nothing.
 func (s *Store) CloseUnboundActorOwner(ctx context.Context, project, atespace, name string) (ActorOwner, error) {
 	closed, err := s.closeActorOwner(ctx, true, namedActorOwner, project, atespace, name)
 	if err != nil {

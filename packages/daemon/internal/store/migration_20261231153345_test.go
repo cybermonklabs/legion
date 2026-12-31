@@ -71,25 +71,45 @@ func TestTheActorOwnersMigrationKeepsOneLiveActorForEachOwnerAndItsWayBackDropsT
 		t.Fatalf("the live rows after the refused way back are %q, want the three that were live", got)
 	}
 
-	// The operator closes each row with the statements of the header, once its actor is gone: the controller's actor
-	// by the UID its row holds, the second actor of LEGION-1 by the UID that GetActor found, and the actor of LEGION-2,
-	// which GetActor did not find, as unbound.
+	// The operator closes each row with the statements of the header, once its actor is gone. A statement picks its row
+	// by the atespace, the name and the UID: a row of the atespace legion-other with the name of a row that the operator
+	// closes stays open, and a close of the controller's row with a UID that the row does not hold changes no row.
 	deleted, unbound := closeStatements(t)
+	closeRow := func(statement, atespace, name, uid string) (int64, string, error) {
+		statement = strings.NewReplacer("<atespace>", atespace, "<actor_name>", name, "<uid>", uid).Replace(statement)
+		tag, err := st.Pool().Exec(t.Context(), statement)
+		return tag.RowsAffected(), statement, err
+	}
+	execAll(t, st, `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
+		values ('legion-other', 'legion-1-bbbbbbbb', 'OTHER', 'issue', 'OTHER-1', 'legion-actor', 'running'),
+			('legion-other', 'legion-2-aaaaaaaa', 'OTHER', 'issue', 'OTHER-2', 'legion-actor', 'running')`)
+	if changed, statement, err := closeRow(deleted, "legion-legion", "controller-aaaaaaaa", "uid-x"); err != nil || changed != 0 {
+		t.Fatalf("the header's close of controller-aaaaaaaa with the UID uid-x, which its row does not hold, changed %d rows, %v; want none: %s",
+			changed, err, statement)
+	}
+	// The controller's actor closes by the UID its row holds, the second actor of LEGION-1 by the UID that GetActor
+	// found, and the actor of LEGION-2, which GetActor did not find, as unbound.
 	for _, row := range []struct{ statement, name, uid string }{
 		{deleted, "controller-aaaaaaaa", "uid-c"},
 		{deleted, "legion-1-bbbbbbbb", "uid-b"},
 		{unbound, "legion-2-aaaaaaaa", ""},
 	} {
-		statement := strings.NewReplacer("<atespace>", "legion-legion", "<actor_name>", row.name, "<uid>", row.uid).Replace(row.statement)
-		tag, err := st.Pool().Exec(t.Context(), statement)
-		if err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("the header's close of %s changed %d rows, %v; want one: %s", row.name, tag.RowsAffected(), err, statement)
+		if changed, statement, err := closeRow(row.statement, "legion-legion", row.name, row.uid); err != nil || changed != 1 {
+			t.Fatalf("the header's close of %s changed %d rows, %v; want one: %s", row.name, changed, err, statement)
 		}
 	}
-	if got := rowsAsText(t, st, `select actor_name || ' ' || coalesce(actor_uid, 'no-uid') || ' ' || delete_reason || ' ' || (deleted_at is not null)
-		from actor_owners order by actor_name`); !slices.Equal(got, []string{"controller-aaaaaaaa uid-c cleanup true",
-		"legion-1-aaaaaaaa uid-1 cleanup true", "legion-1-bbbbbbbb uid-b rescued true", "legion-2-aaaaaaaa no-uid unbound true"}) {
-		t.Fatalf("the rows after the header's closes are %q, want each closed, with its UID and its reason", got)
+	if got := rowsAsText(t, st, `select atespace || ' ' || actor_name || ' ' || coalesce(actor_uid, 'no-uid') || ' ' ||
+		coalesce(nullif(delete_reason, ''), 'no-reason') || ' ' || (deleted_at is not null) from actor_owners order by atespace, actor_name`); !slices.Equal(got, []string{
+		"legion-legion controller-aaaaaaaa uid-c cleanup true", "legion-legion legion-1-aaaaaaaa uid-1 cleanup true",
+		"legion-legion legion-1-bbbbbbbb uid-b rescued true", "legion-legion legion-2-aaaaaaaa no-uid unbound true",
+		"legion-other legion-1-bbbbbbbb no-uid no-reason false", "legion-other legion-2-aaaaaaaa no-uid no-reason false"}) {
+		t.Fatalf("the rows after the header's closes are %q, want each row of legion-legion closed, with its UID and its reason, and each row of legion-other open", got)
+	}
+	// The actors of legion-other were never made: their rows close as unbound, and then no row is live.
+	for _, name := range []string{"legion-1-bbbbbbbb", "legion-2-aaaaaaaa"} {
+		if changed, statement, err := closeRow(unbound, "legion-other", name, ""); err != nil || changed != 1 {
+			t.Fatalf("the header's close of %s of legion-other changed %d rows, %v; want one: %s", name, changed, err, statement)
+		}
 	}
 	if err := runWayBack(t, st, block); err != nil {
 		t.Fatalf("run the way back once every row is closed: %v", err)
@@ -138,9 +158,11 @@ func closeStatements(t *testing.T) (deleted, unbound string) {
 	return deleted, unbound
 }
 
-// Each rule of actor_owners that the store keeps is also a constraint of the table, so plain SQL cannot break it. Each
-// subtest writes a row that breaks one rule and wants Postgres to refuse it with that rule's constraint, and writes
-// the nearest row that keeps the rule, which Postgres must take.
+// Each rule below is a check constraint of actor_owners, so plain SQL cannot write a row that breaks it. These rules
+// hold within one row. The one-way changes of a row (a UID is written once, a record intended deleted stays so, a
+// closed record stays closed) are no constraint of the table: the store keeps them. Each subtest writes a row that
+// breaks one rule and wants Postgres to refuse it with that rule's constraint, and writes the nearest row that keeps
+// the rule, which Postgres must take.
 func TestTheActorOwnersTableRefusesARowThatBreaksARule(t *testing.T) {
 	t.Parallel()
 	const columns = `insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state, delete_reason,
@@ -156,9 +178,9 @@ func TestTheActorOwnersTableRefusesARowThatBreaksARule(t *testing.T) {
 			`('legion-test', 'controller-aaaaaaaa', 'TEST', 'controller', 'TEST', 'legion-actor', 'running', '', null, null)`},
 		{"a record intended deleted holds a reason", "actor_owners_reason_when_deleted",
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', '', null, null)`,
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, null)`},
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, 'uid-1')`},
 		{"a reason belongs to a record intended deleted", "actor_owners_reason_when_deleted",
-			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', 'rescued', null, null)`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', 'rescued', null, 'uid-1')`,
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'suspended', '', null, null)`},
 		{"only a record intended deleted is closed", "actor_owners_closed_when_deleted",
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'running', '', clock_timestamp(), null)`,
@@ -172,6 +194,12 @@ func TestTheActorOwnersTableRefusesARowThatBreaksARule(t *testing.T) {
 		{"a row with the reason unbound is closed", "actor_owners_unbound",
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', null, null)`,
 			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'unbound', clock_timestamp(), null)`},
+		{"a row intended deleted for cleanup holds its actor UID", "actor_owners_bound",
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, null)`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'cleanup', null, 'uid-1')`},
+		{"a row closed for rescued holds its actor UID", "actor_owners_bound",
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), null)`,
+			`('legion-test', 'test-1-aaaaaaaa', 'TEST', 'issue', 'TEST-1', 'legion-actor', 'deleted', 'rescued', clock_timestamp(), 'uid-1')`},
 	} {
 		t.Run(rule.name, func(t *testing.T) {
 			t.Parallel()

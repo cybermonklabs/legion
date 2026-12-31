@@ -298,7 +298,7 @@ func TestAReservationWhoseConflictIsGoneWhenItReadsInsertsItsOwnRecord(t *testin
 		got := <-done
 		t.Fatalf("the reservation answered %q, inserted %v, %v before the trigger let it read; want it held after its insert", got.owner.Name, got.inserted, got.err)
 	}
-	if _, err := conn.Exec(ctx, `update actor_owners set intended_state = 'deleted', delete_reason = 'cleanup', deleted_at = clock_timestamp()
+	if _, err := conn.Exec(ctx, `update actor_owners set intended_state = 'deleted', delete_reason = 'unbound', deleted_at = clock_timestamp()
 		where actor_name = $1`, first.Name); err != nil {
 		t.Fatalf("close the first actor's record: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestAReservationWhoseNameTheOwnersNextRecordTookAnswersThatRecord(t *testin
 	putActorIssues(t, st, testProject, "TEST-1")
 	first := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
 	trace := &reservationInterleave{config: st.pool.Config().ConnConfig.Copy(), writes: []string{
-		`update actor_owners set intended_state = 'deleted', delete_reason = 'cleanup', deleted_at = clock_timestamp()
+		`update actor_owners set intended_state = 'deleted', delete_reason = 'unbound', deleted_at = clock_timestamp()
 			where actor_name = '` + first.Name + `'`,
 		`insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
 			values ('legion-test', 'test-1-bbbbbbbb', '` + testProject + `', 'issue', 'TEST-1', 'legion-actor', 'running')`,
@@ -865,6 +865,57 @@ func TestCloseUnboundActorOwnerClosesOnlyARecordThatNeverGotAUID(t *testing.T) {
 		t.Fatalf("a close of an actor with no record = %v, want ErrNoActorOwner", err)
 	}
 	reserveActor(t, st, issueActor("TEST-1", "test-1-bbbbbbbb"))
+}
+
+// A record that holds the reason cleanup or rescued holds its UID: ChangeActorOwner records either reason only by the
+// UID, and the table refuses either reason on a record with no UID. CloseUnboundActorOwner refuses a record that holds
+// a UID, so it cannot replace either reason with unbound: not while the record is intended deleted, and not once
+// MarkActorDeleted has closed it.
+func TestCloseUnboundActorOwnerKeepsTheReasonOfARecordDeletedByItsUID(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1", "TEST-2", "TEST-3")
+	for _, actor := range []struct {
+		key, name, uid string
+		reason         ActorDeleteReason
+	}{
+		{"TEST-1", "test-1-aaaaaaaa", "uid-1", ActorDeleteCleanup},
+		{"TEST-2", "test-2-aaaaaaaa", "uid-2", ActorDeleteRescued},
+	} {
+		owner := boundActor(t, st, issueActor(actor.key, actor.name), actor.uid)
+		refused := func(when string, want ActorOwner) {
+			t.Helper()
+			if _, err := st.CloseUnboundActorOwner(ctx, testProject, owner.Atespace, owner.Name); !errors.Is(err, ErrActorUIDBound) {
+				t.Fatalf("a close as unbound of the record %s for %s = %v, want ErrActorUIDBound", when, actor.reason, err)
+			}
+			read, _, err := st.ActorOwnerByUID(ctx, testProject, actor.uid)
+			if err != nil || read.DeleteReason != actor.reason || read.Revision != want.Revision || (read.DeletedAt == nil) != (want.DeletedAt == nil) {
+				t.Fatalf("the record %s after the refused close = %q at revision %d, deleted at %v, %v; want %q at revision %d, unchanged",
+					when, read.DeleteReason, read.Revision, read.DeletedAt, err, actor.reason, want.Revision)
+			}
+		}
+		refused("intended deleted", intendDeleted(t, st, actor.uid, actor.reason))
+		closed, err := st.MarkActorDeleted(ctx, testProject, actor.uid)
+		if err != nil || closed.DeletedAt == nil {
+			t.Fatalf("mark the actor %s deleted = deleted at %v, %v; want it closed", actor.uid, closed.DeletedAt, err)
+		}
+		refused("closed", closed)
+	}
+
+	// A record with no UID cannot hold cleanup or rescued, so the only reason that CloseUnboundActorOwner writes over
+	// is none.
+	unbound := reserveActor(t, st, issueActor("TEST-3", "test-3-aaaaaaaa"))
+	for _, reason := range []ActorDeleteReason{ActorDeleteCleanup, ActorDeleteRescued} {
+		_, err := st.Pool().Exec(ctx, `update actor_owners set intended_state = 'deleted', delete_reason = $1 where actor_name = $2`, string(reason), unbound.Name)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "23514" || pgErr.ConstraintName != "actor_owners_bound" {
+			t.Fatalf("the reason %s written to the record with no UID = %v, want a check violation (23514) of actor_owners_bound", reason, err)
+		}
+	}
+	if closed, err := st.CloseUnboundActorOwner(ctx, testProject, unbound.Atespace, unbound.Name); err != nil || closed.DeleteReason != ActorDeleteUnbound || closed.DeletedAt == nil {
+		t.Fatalf("the close of the record with no UID = %q, deleted at %v, %v; want it closed for the reason unbound", closed.DeleteReason, closed.DeletedAt, err)
+	}
 }
 
 // Two binds of one UID to one record: the second waits for the first's lock of the record, then finds the UID written
