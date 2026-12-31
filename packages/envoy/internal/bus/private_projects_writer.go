@@ -314,8 +314,10 @@ const (
 
 func (k projectKey) act(says ProjectPrivacy) keyAct {
 	switch {
-	case !says.Explained:
+	case !says.Explained && k.at == 0:
 		return leaveKey
+	case !says.Explained:
+		return deleteKey
 	case k.at != 0 && says.NewestState == switchCancelled:
 		return deleteKey
 	case says.NewestState == switchCancelled, k.revision == says.Newest && k.state == says.NewestState:
