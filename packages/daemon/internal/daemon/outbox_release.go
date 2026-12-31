@@ -154,27 +154,73 @@ func (r *outbox) bootStartComing(ctx context.Context, held supervise.ClaimView) 
 }
 
 // releasedArchitectStartComes says whether a start comes for a root architect a project release stopped, in a tree
-// that runs: the boot's restart by workflow.BootRestartsReleasedArchitect, the relaunch the supervisor owes it at the
-// boot, or the task roster's where native task custody holds the claim. The release's forecast decides by the same
-// rule (bootLeaves).
+// that runs, by the decision the release's forecast makes (bootLeaves): releasedArchitectRouteTx, then
+// releasedArchitectStarts. A start the forecast cannot tell is not waited for.
 func (r *outbox) releasedArchitectStartComes(ctx context.Context, root record.Issue, held supervise.ClaimView) (bool, error) {
 	c := &record.RoleClaim{State: held.State, Launch: held.Generation, Session: held.Session, LastStartRow: held.LastStartRow,
 		StoppedStartRow: held.StoppedStartRow, ProjectReleaseStopped: held.ProjectReleaseStopped}
-	switch {
-	case !workflow.ReleasedArchitectMayStart(root, true, c):
-		return false, nil
-	case r.bootRelaunchOwed(held) || workflow.BootRestartsReleasedArchitect(root, true, c):
-		return true, nil
-	}
-	var native bool
+	owed := r.bootRelaunchOwed(held)
+	var route releasedArchitectRoute
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		native, err = store.TaskClaimHeldTx(ctx, tx, held.Token)
+		route, err = releasedArchitectRouteTx(ctx, tx, root, true, held.Token, c, owed)
 		return err
 	}); err != nil {
-		return false, fmt.Errorf("read whether native task custody holds %s: %w", held.Token, err)
+		return false, fmt.Errorf("read how a start comes for %s: %w", held.Token, err)
 	}
-	return native, nil
+	starts, _, err := r.releasedArchitectStarts(ctx, root, held.Token, route)
+	return starts, err
+}
+
+// releasedArchitectRoute is the way a start can come for a root architect a project release stopped.
+type releasedArchitectRoute int
+
+const (
+	// releasedArchitectLeft: no start comes.
+	releasedArchitectLeft releasedArchitectRoute = iota
+	// releasedArchitectRestart: the boot restarts it (workflow.BootRestartsReleasedArchitect), or the supervisor
+	// relaunches it as the boot owes.
+	releasedArchitectRestart
+	// releasedArchitectRoster: native task custody holds the claim, so only the task roster can start it.
+	releasedArchitectRoster
+)
+
+// releasedArchitectRouteTx reads the way a start can come for the root architect token of issue, with its claim as
+// released and its tree's run as runs. Native task custody comes first: the boot does not restart a claim it holds,
+// and the supervisor yields such a claim's launch to the roster (supervise.Machine.launchGated).
+func releasedArchitectRouteTx(ctx context.Context, tx pgx.Tx, issue record.Issue, runs bool, token claim.Token,
+	released *record.RoleClaim, relaunchOwed bool) (releasedArchitectRoute, error) {
+	if !workflow.ReleasedArchitectMayStart(issue, runs, released) {
+		return releasedArchitectLeft, nil
+	}
+	native, err := store.TaskClaimHeldTx(ctx, tx, token)
+	switch {
+	case err != nil:
+		return releasedArchitectLeft, fmt.Errorf("read whether native task custody holds %s: %w", token, err)
+	case native:
+		return releasedArchitectRoster, nil
+	case relaunchOwed || workflow.BootRestartsReleasedArchitect(issue, runs, released):
+		return releasedArchitectRestart, nil
+	}
+	return releasedArchitectLeft, nil
+}
+
+// releasedArchitectStarts says whether the start route names comes: Dispatch must still hold the issue in the
+// workflow, as the launch gate checks (checkArchitectProcessStart), and where the roster decides, its launch must run
+// on the claim (nativeArchitectBootStarts). It reports why where only Dispatch or admission can tell.
+func (r *outbox) releasedArchitectStarts(ctx context.Context, issue record.Issue, token claim.Token,
+	route releasedArchitectRoute) (bool, string, error) {
+	if route == releasedArchitectLeft {
+		return false, "", nil
+	}
+	active, err := releasedArchitectInWorkflow(ctx, r.dispatch, issue)
+	if err != nil || !active {
+		return false, "", err
+	}
+	if route == releasedArchitectRoster {
+		return r.nativeArchitectBootStarts(ctx, issue, token)
+	}
+	return true, "", nil
 }
 
 func (r *outbox) fenceReleaseStart(ctx context.Context, id int64, issue record.Issue,
