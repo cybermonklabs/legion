@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -74,7 +75,7 @@ func (m Migrations) MigrateUpgradedFromMain8e961beb(databaseURL string) error {
 
 func (m Migrations) MigrateThrough20261202061244(ctx context.Context, databaseURL string) error {
 	return m.onStore(ctx, databaseURL, func(database *store.Store) error {
-		if err := database.MigrateThrough(ctx, 20261202061244); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261202061244); err != nil {
 			return fmt.Errorf("migrate through 20261202061244: %w", err)
 		}
 		return nil
@@ -83,7 +84,7 @@ func (m Migrations) MigrateThrough20261202061244(ctx context.Context, databaseUR
 
 func (m Migrations) FinishUpgradedFromMain8684184e(ctx context.Context, databaseURL string) error {
 	return m.onStore(ctx, databaseURL, func(database *store.Store) error {
-		if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261205103102); err != nil {
 			return fmt.Errorf("migrate through 20261205103102: %w", err)
 		}
 
@@ -94,7 +95,7 @@ func (m Migrations) FinishUpgradedFromMain8684184e(ctx context.Context, database
 			return err
 		}
 
-		if err := database.MigrateThrough(ctx, 20261206023337); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261206023337); err != nil {
 			return fmt.Errorf("migrate through main 8684184e tip (20261206023337): %w", err)
 		}
 
@@ -123,7 +124,7 @@ func (m Migrations) FinishUpgradedFromMain8e961beb(ctx context.Context, database
 		}); err != nil {
 			return err
 		}
-		if err := database.MigrateThrough(ctx, 20261205103102); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261205103102); err != nil {
 			return fmt.Errorf("migrate through 20261205103102: %w", err)
 		}
 		if err := applyOriginal(ctx, database, pgmigrate.Migration{
@@ -132,7 +133,7 @@ func (m Migrations) FinishUpgradedFromMain8e961beb(ctx context.Context, database
 		}); err != nil {
 			return err
 		}
-		if err := database.MigrateThrough(ctx, 20261206113015); err != nil {
+		if err := storetest.MigrateThrough(ctx, database, 20261206113015); err != nil {
 			return fmt.Errorf("migrate through main 8e961beb tip (20261206113015): %w", err)
 		}
 

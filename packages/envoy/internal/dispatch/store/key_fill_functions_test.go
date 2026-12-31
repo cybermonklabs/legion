@@ -50,6 +50,6 @@ func TestTheKeyFillRunsNoFunctionThatNobodyJudged(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireJudgedFunctions(t, functionsRunBy(t, catalog.database, func(counted *Store) error {
-		return counted.FillKeys(t.Context(), discardLog)
+		return counted.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills())
 	}), functionsThatTheKeyFillRuns)
 }

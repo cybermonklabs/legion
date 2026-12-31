@@ -203,7 +203,7 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Du
 	if stored != nil && !at.After(*stored) {
 		return TextVersions{Cut: cut}, nil
 	}
-	reach, reached, err := s.textVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
+	reach, reached, err := s.TextVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
@@ -221,12 +221,8 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Du
 // It reads the cursor row and computes the reach again (ComputeTextVersionsReach), with the
 // store's TextVersionsReachMargin, in one read-only READ COMMITTED transaction, and answers the
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
-// the one the fill stored.
-func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
-	return s.textVersionsReach(ctx)
-}
-
-func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
+// the one the fill stored. The transaction runs each statement of settings first.
+func (s *Store) TextVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)

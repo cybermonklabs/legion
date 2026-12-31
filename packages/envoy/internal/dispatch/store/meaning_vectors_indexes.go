@@ -67,17 +67,6 @@ var meaningVectorGraphsSQL = `select c.relname::text, coalesce(p.key, ''), s.suf
 const meaningVectorPartitionTakesNoGraph = `exists (select from public.projects p
 	where public.meaning_vectors_partition_name(p.key) = $1 and (` + HiddenProjectSQL + ` or not ` + meaningVectorProjectHasPartition + `))`
 
-func (s *Store) MeaningVectorWorkSettled(ctx context.Context) (bool, error) {
-	var settled bool
-	if err := s.Pool.QueryRow(ctx, `select not exists (select 1 from public.projects p where `+meaningVectorPartitionOwed+`)
-		and not exists (select 1 from public.projects p where `+meaningVectorPartitionMustGo+`)
-		and (f.paused or (f.done and not `+meaningVectorPartitionAwaitsGraph+`))
-		from public.meaning_vectors_fill f where f.singleton`).Scan(&settled); err != nil {
-		return false, fmt.Errorf("read meaning vector work: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))
-	}
-	return settled, nil
-}
-
 type MeaningGraphBuild struct {
 	Partition string
 	Kind      MeaningGraphKind

@@ -154,12 +154,12 @@ func closeTestIssue(t *testing.T, handler http.Handler, issue string) {
 }
 
 // protectedDeliveryCounts answers the three delivery members of the fact issue_unmet_blockers
-// judges the issue by, read through the join the product writes (store.IssueBlockerDeliveryJoin).
+// judges the issue by, read through the join the product writes (store.IssueBlockerDecisionJoin).
 func protectedDeliveryCounts(t *testing.T, database *store.Store, issue string) (integrations, qualified, owed int64) {
 	t.Helper()
 	if err := database.Pool.QueryRow(t.Context(), `
 		select t_delivery.integrations, t_delivery.qualified, t_delivery.owed
-		from issues t`+store.IssueBlockerDeliveryJoin("t")+` where t.key = $1`, issue).
+		from issues t`+store.IssueBlockerDecisionJoin("t")+` where t.key = $1`, issue).
 		Scan(&integrations, &qualified, &owed); err != nil {
 		t.Fatalf("read the delivery counts of %s: %v", issue, err)
 	}

@@ -43,7 +43,7 @@ func TestQuestionMapsKeepTheirAnswersAcrossBothMigrationHistories(t *testing.T) 
 			database := history.open(t)
 			if history.firstText {
 				before := qmRecordedMigrations(t, database)
-				err := database.MigrateSet(ctx, qmMigrationsWithoutReplaces(t))
+				err := storetest.MigrateSet(ctx, database, qmMigrationsWithoutReplaces(t))
 				if err == nil || !strings.Contains(err.Error(), strconv.Itoa(qmRevisionVersion)) {
 					t.Fatalf("boot without the replaces line: %v, want a refusal naming %d", err, qmRevisionVersion)
 				}

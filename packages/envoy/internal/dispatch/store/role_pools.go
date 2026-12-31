@@ -185,7 +185,7 @@ func (s *PoolSizes) field(kind poolKind) **int {
 
 func DefaultPoolSizes(set roles.Set) PoolSizes {
 	var sizes PoolSizes
-	for kind, row := range poolTable {
+	for kind, row := range PoolTable() {
 		if row.Configurable && set&row.Roles != 0 {
 			*sizes.field(poolKind(kind)) = new(row.DefaultFor(set))
 		}
@@ -215,7 +215,7 @@ func (s PoolSizes) Check(set roles.Set) error {
 // roles that reserve no lease caller open no lease pool, so they take it at 0 alone.
 func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 	var refused []*PoolSizeError
-	for kind, row := range poolTable {
+	for kind, row := range PoolTable() {
 		if !row.Configurable {
 			continue
 		}
@@ -248,7 +248,7 @@ type effectivePoolSizes [poolKindCount]int
 
 func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 	var sizes effectivePoolSizes
-	for kind, row := range poolTable {
+	for kind, row := range PoolTable() {
 		if set&row.Roles == 0 {
 			continue
 		}

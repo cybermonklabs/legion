@@ -60,7 +60,7 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 	}
 	// Healthy is the deliberate exception: it probes its own pool, so it cannot close the
 	// cycle the guard prevents and must answer even for a caller holding a connection.
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := database.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("health probe inside a transaction: %v, want success", err)
 	}
 	if _, err := database.Pool.Acquire(ctx); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -70,12 +70,6 @@ func TestPoolRefusesASecondConnectionInsideATransaction(t *testing.T) {
 		return nil
 	}); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("connection acquired for a function inside a transaction: %v, want ErrNestedAcquire", err)
-	}
-	if conns := database.Pool.AcquireAllIdle(ctx); conns != nil {
-		for _, conn := range conns {
-			conn.Release()
-		}
-		t.Fatal("idle connections taken inside a transaction, want none")
 	}
 	if _, err := database.Pool.CopyFrom(ctx, pgx.Identifier{"schema_migrations"}, []string{"version"},
 		pgx.CopyFromRows(nil)); !errors.Is(err, poolguard.ErrNestedAcquire) {
@@ -523,7 +517,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 		_, err := database.Pool.Rooms()
 		return err, errors.Is(err, ErrPoolClosed)
 	})
-	if _, err := database.Pool.Healthy(ctx); err != nil {
+	if _, err := database.Pool.HealthyOn(ctx, nil); err != nil {
 		t.Fatalf("health probe while Close waits for a connection in use: %v, want an answer", err)
 	}
 	if use := database.Pool.Use(); use.InUse != 1 {
@@ -538,7 +532,7 @@ func TestHealthyAnswersWhileCloseWaitsForAConnectionInUse(t *testing.T) {
 	held.Release()
 	released = true
 	testwait.Receive(t, "Close to return once the connection in use came back", closed)
-	if _, err := database.Pool.Healthy(ctx); !errors.Is(err, ErrPoolClosed) {
+	if _, err := database.Pool.HealthyOn(ctx, nil); !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("health probe after Close: %v, want ErrPoolClosed", err)
 	}
 }

@@ -454,7 +454,7 @@ func (rr *replayRun) queryEndState(ctx context.Context, logged []string) ([]repl
 		return nil, nil, fmt.Errorf("artifact_versions: %w", err)
 	}
 	latestVersion := `select coalesce(max(number), 0),
-				coalesce((select coalesce(` + form.SizeOf("") + `, octet_length(content), 0) from public.artifact_versions
+				coalesce((select coalesce(` + sizeOf(form) + `, octet_length(content), 0) from public.artifact_versions
 					where artifact_id = $1 order by number desc limit 1), 0)
 				from public.artifact_versions where artifact_id = $1`
 	docs := make([]replayEndDoc, 0, len(logged))

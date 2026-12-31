@@ -42,7 +42,7 @@ func insertTextTrees(t *testing.T, store *Store, version, count int, from string
 func flushTableStats(t *testing.T, pool *Pool) {
 	t.Helper()
 	ctx := context.Background()
-	for _, conn := range pool.AcquireAllIdle(ctx) {
+	for _, conn := range pool.pool.AcquireAllIdle(ctx) {
 		_, err := conn.Exec(ctx, `select pg_stat_force_next_flush()`)
 		conn.Release()
 		if err != nil {
