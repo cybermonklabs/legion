@@ -616,12 +616,13 @@ func resolvedCandidatesQuery() string {
 // (WindowReconcile.WithHeads, and its evaluator's LoadWindowSnapshot). The API builds its own
 // (api.NewDeps). mergeWindow is the repositories the merge window runs for (WithMergeWindow),
 // none by default, approvalCheck the window's approval check (WithApprovalCheck), none by
-// default, and waits the clock its own reads wait on between a page's tries (WithPageWaits), the
-// real clock by default.
+// default, ownCIJob the deployment's own CI job (WithOwnCIJob), none by default, and waits the
+// clock its own reads wait on between a page's tries (WithPageWaits), the real clock by default.
 type Attributor struct {
 	mergeWindow        []string
 	mergeBotClaims     []string
 	approvalCheck      mergewindow.ApprovalCheck
+	ownCIJob           string
 	mergeableReadSince time.Time
 	batchQuery         string
 	resolvedQuery      string
@@ -682,6 +683,14 @@ func (a *Attributor) WithPageWaits(waits pageClock) *Attributor {
 // recordWindowChecks). It answers a.
 func (a *Attributor) WithApprovalCheck(check mergewindow.ApprovalCheck) *Attributor {
 	a.approvalCheck = check
+	return a
+}
+
+// WithOwnCIJob gives a the deployment's own CI job, the boot's ENVOY_MERGE_BOT_OWN_CI_JOB, empty
+// where none is configured. A window check read that a's intake records times it after Legion's own
+// CI cutover (mergewindow.RequiredCheckStartedAt). It answers a.
+func (a *Attributor) WithOwnCIJob(job string) *Attributor {
+	a.ownCIJob = job
 	return a
 }
 

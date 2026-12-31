@@ -17,13 +17,15 @@ import (
 
 // CIWindow is what the CI intake records the merge window's view of a head by, after each batch
 // it commits (RecordHead): the window's repositories (DISPATCH_MERGE_WINDOW_REPOS), each as the
-// setting spells it, empty for none; the deployment's approval check, Name "" for none; and the
-// verdict App's id (DISPATCH_VERDICT_APP_ID). Projections times the check states each batch marks
+// setting spells it, empty for none; the deployment's approval check, Name "" for none; the
+// verdict App's id (DISPATCH_VERDICT_APP_ID); and the deployment's own CI job
+// (ENVOY_MERGE_BOT_OWN_CI_JOB), "" for none. Projections times the check states each batch marks
 // owed, nil for none.
 type CIWindow struct {
 	Repos         []string
 	ApprovalCheck mergewindow.ApprovalCheck
 	VerdictAppID  string
+	OwnCIJob      string
 	ReadClock     func() time.Time
 	Projections   *ProjectionTimer
 }
@@ -112,7 +114,7 @@ func (w CIWindow) recordPull(ctx context.Context, pool *store.Pool, repo string,
 			}
 		}
 	}
-	_, err := recordWindowObservation(ctx, pool, repo, number, sha, view, ask)
+	_, err := recordWindowObservation(withWindowOwnCI(ctx, w.OwnCIJob), pool, repo, number, sha, view, ask)
 	return err
 }
 

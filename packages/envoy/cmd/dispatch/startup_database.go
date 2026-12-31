@@ -170,7 +170,7 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: read the mergeability process-start barrier", "error", err)
 		startup.exitBoot()
 	}
-	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
+	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).WithOwnCIJob(boot.MergeBotOwnCI.Job).
 		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// kept for one release: decisions-step

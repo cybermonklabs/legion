@@ -343,8 +343,8 @@ func (v View) WouldTake(ctx context.Context, s mergewindow.Snapshot, pr mergewin
 			requiredCIWaits := slices.Contains(s.RequiredChecks, results.CI.Job) && slices.ContainsFunc(waitingChecks, func(check mergewindow.RunningCheck) bool {
 				return check.Name == results.CI.Job
 			})
-			if mergewindow.OwnCIAfterCutover(s.Repo, s.RequiredChecks) {
-				waitingOwnCI = mergewindow.WaitingOwnCI(pr)
+			if mergewindow.OwnCIAfterCutover(s.Repo, s.RequiredChecks, results.CI.Job) {
+				waitingOwnCI = mergewindow.WaitingOwnCI(pr, results.CI.Job)
 			}
 			if !requiredCIWaits && waitingOwnCI.Name == "" {
 				take = takeOf(own, pr)

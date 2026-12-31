@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // HeadCheckPriority names the aggregate verdict and the pull request's own CI gate.
@@ -109,19 +108,20 @@ type RunningCheck struct {
 
 const ownCIApp int64 = 15368
 
-// OwnCIAfterCutover applies to Legion once its rules no longer require ci.
-func OwnCIAfterCutover(repo string, required []string) bool {
-	return strings.EqualFold(repo, "cybermonklabs/legion") && !slices.Contains(required, contracts.CIJob)
+// OwnCIAfterCutover applies to Legion once its rules no longer require its own CI job, job: the
+// deployment's ENVOY_MERGE_BOT_OWN_CI_JOB. With no job configured there is no own CI to ask for.
+func OwnCIAfterCutover(repo string, required []string, job string) bool {
+	return job != "" && strings.EqualFold(repo, "cybermonklabs/legion") && !slices.Contains(required, job)
 }
 
-// WaitingOwnCI reads the same check-run view used for ordinary required checks.
-// The caller also checks the merge bot's own-ci fact.
-func WaitingOwnCI(pr PullRequest) RunningCheck {
-	standing, evidence := requiredCheckStanding(pr, contracts.CIJob, []int64{ownCIApp})
-	if _, unread := pr.NotPassedChecks[contracts.CIJob]; unread || standing != checkRuns {
+// WaitingOwnCI reads the same check-run view used for ordinary required checks, for the own CI
+// job that OwnCIAfterCutover was asked about. The caller also checks the merge bot's own-ci fact.
+func WaitingOwnCI(pr PullRequest, job string) RunningCheck {
+	standing, evidence := requiredCheckStanding(pr, job, []int64{ownCIApp})
+	if _, unread := pr.NotPassedChecks[job]; unread || standing != checkRuns {
 		return RunningCheck{}
 	}
-	return RunningCheck{Name: contracts.CIJob, Evidence: evidence}
+	return RunningCheck{Name: job, Evidence: evidence}
 }
 
 type checkStanding int
@@ -308,7 +308,10 @@ func earliest(runs map[string]map[int64]time.Time, name string, byApp map[int64]
 	return runs
 }
 
-func RequiredCheckStartedAt(repo string, reads CheckReads, required []string, apps map[string][]int64) (time.Time, bool) {
+// RequiredCheckStartedAt is the earliest read of a check that the rules require. After Legion's own
+// CI cutover (OwnCIAfterCutover) a read of its own CI job, ownCIJob, or of a running GitHub Actions
+// run counts too.
+func RequiredCheckStartedAt(repo string, reads CheckReads, required []string, apps map[string][]int64, ownCIJob string) (time.Time, bool) {
 	var start time.Time
 	found := false
 	take := func(at time.Time, read bool) {
@@ -344,8 +347,8 @@ func RequiredCheckStartedAt(repo string, reads CheckReads, required []string, ap
 			take(at, read)
 		}
 	}
-	if OwnCIAfterCutover(repo, required) {
-		at, read := reads.Runs[contracts.CIJob][ownCIApp]
+	if OwnCIAfterCutover(repo, required, ownCIJob) {
+		at, read := reads.Runs[ownCIJob][ownCIApp]
 		take(at, read)
 		at, read = reads.Running[ownCIApp]
 		take(at, read)

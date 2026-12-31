@@ -399,6 +399,20 @@ func windowObservedAt(ctx context.Context) time.Time {
 	return time.Now()
 }
 
+type windowOwnCIKey struct{}
+
+// withWindowOwnCI gives a window check read the deployment's own CI job (ENVOY_MERGE_BOT_OWN_CI_JOB),
+// which mergewindow.RequiredCheckStartedAt times after Legion's own CI cutover. Where no job is
+// configured it is empty, and no cutover is timed.
+func withWindowOwnCI(ctx context.Context, job string) context.Context {
+	return context.WithValue(ctx, windowOwnCIKey{}, job)
+}
+
+func windowOwnCIJob(ctx context.Context) string {
+	job, _ := ctx.Value(windowOwnCIKey{}).(string)
+	return job
+}
+
 func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, number int, head string, read mergewindow.CheckReads) (bool, error) {
 	required, apps, known, err := windowCheckRulesOf(ctx, tx, repo)
 	if err != nil {
@@ -409,7 +423,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 		return false, err
 	}
 	var start *time.Time
-	if at, started := mergewindow.RequiredCheckStartedAt(repo, read, required, apps); known && started {
+	if at, started := mergewindow.RequiredCheckStartedAt(repo, read, required, apps, windowOwnCIJob(ctx)); known && started {
 		start = &at
 	}
 	tag, err := tx.Exec(ctx, `insert into pull_request_window_check_first_reads (repo, number, head_sha, records, required_check_started_at)
@@ -429,7 +443,7 @@ func recordWindowFirstCheckRead(ctx context.Context, tx pgx.Tx, repo string, num
 	}
 	merged := held.Merge(read)
 	if heldStart == nil && known {
-		if at, started := mergewindow.RequiredCheckStartedAt(repo, merged, required, apps); started {
+		if at, started := mergewindow.RequiredCheckStartedAt(repo, merged, required, apps, windowOwnCIJob(ctx)); started {
 			start = &at
 		}
 	}

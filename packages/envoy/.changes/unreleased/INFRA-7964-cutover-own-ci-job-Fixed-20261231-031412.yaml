@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After Legion's own CI cutover, the merge window reads the own CI job that
+  ENVOY_MERGE_BOT_OWN_CI_JOB names, not ci. The bot's wait for the pull
+  request's own CI and the start of its first required check both use that
+  job. A deployment that sets no own CI job times no cutover.
+time: 2026-12-31T03:14:12Z
+custom:
+  Issue: INFRA-7964
