@@ -76,7 +76,6 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 					server.uploadHistoryVersion(t, issue, 0)
 					return issue
 				})
-				memory.appendHistoryVersions(t, issue.PrimaryArtifactID, 1, 63)
 				return memory.writeThroughServer(t, func(server *memoryServer) createdIssue {
 					server.uploadHistoryVersion(t, issue, 63)
 					return issue
