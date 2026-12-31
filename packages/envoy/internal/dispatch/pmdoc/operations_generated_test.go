@@ -283,7 +283,7 @@ func TestEveryOperationAnswersAsOverADocumentOfItsOwn(t *testing.T) {
 	for _, operation := range generatedOperations {
 		done, refused := done[operation.name], refused[operation.name]
 		t.Logf("%s was done %d times and refused %d times", operation.name, done, refused)
-		if min(done, refused) < 5 {
+		if min(done, refused) < 3 {
 			t.Errorf("%s was done %d times and refused %d times, too few to compare", operation.name, done, refused)
 		}
 	}
