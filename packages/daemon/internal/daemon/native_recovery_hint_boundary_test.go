@@ -498,3 +498,62 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 		t.Errorf("lookups by ID of the verification approval = %d, want 1", board.reads)
 	}
 }
+
+// On the issue, b needs and attests a, and only b merges, so a works on its own stable branch, the one
+// its id gives, and its work reaches the base through b. A person approves Verification version 1,
+// whose check c names that branch: the architect gets one notice that names c and a. Version 2 changes only check d, and
+// its approval tells the architect nothing new. Neither approval queues any other outbox row.
+func TestAVerificationBranchEntryIsToldToTheArchitectOnce(t *testing.T) {
+	t.Parallel()
+	const key, artifact = "LEGION-216", "verification"
+	person := dispatch.Actor{Kind: "user", ID: "smoke"}
+	approved := func(seq int64) json.RawMessage {
+		return issueEvent(key, seq, "artifact.approved", person, map[string]any{"artifact_id": artifact, "version": seq, "kind": "person"})
+	}
+	board := &sharedEventBoard{
+		nativeStopBoard: &nativeStopBoard{events: map[int64]json.RawMessage{1001: approved(1), 1002: approved(2)}},
+		artifacts:       []dispatch.Artifact{{ID: artifact, Role: dispatch.ArtifactRoleVerification}},
+	}
+	check := func(id string, attributes map[string]string) dispatch.DocumentBlock {
+		return dispatch.DocumentBlock{ID: id, Type: record.CheckBlockType, Attributes: attributes}
+	}
+	pool := isolatedOutboxPool(t)
+	queue := nativeStopQueue(t, pool, record.NewStore(), board)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Status: "in_progress", Labeled: true,
+		Plan: &dispatch.WorkflowPlan{Tasks: []dispatch.WorkflowTask{
+			{ID: "a", Role: "implementer"},
+			{ID: "b", Role: "implementer", Needs: []string{"a"}, Attests: []string{"a"}, Merges: new(true)},
+		}},
+		Tasks: []dispatch.WorkflowTaskSlot{{ID: "a", Key: "default/a", Role: "implementer"}, {ID: "b", Key: "default/b", Role: "implementer"}}}
+	queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+	branch := taskbranch.Of(key, "a", snapshot.Plan.Generation)
+	for index, words := range []string{"The first words of d.", "Changed words of d."} {
+		seq := int64(index + 1)
+		board.blocks = []dispatch.DocumentBlock{
+			check("c", map[string]string{"branches": branch}),
+			check("d", map[string]string{"run": words}),
+		}
+		snapshot.Revision = seq
+		if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: key, Revision: seq, Event: 1000 + seq, Kind: "artifact.approved"}); err != nil {
+			t.Fatalf("reconcile the approval of Verification version %d: %v", seq, err)
+		}
+	}
+	type queued struct{ kind, notice, role, reason string }
+	rows, err := pool.Query(t.Context(), `select kind, coalesce(payload->>'kind', ''), coalesce(payload->>'role', ''), coalesce(payload->>'reason', '')
+		from outbox where issue = $1 order by id`, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (queued, error) {
+		var q queued
+		return q, row.Scan(&q.kind, &q.notice, &q.role, &q.reason)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := queued{kind: string(record.OutboxKindNotice), notice: string(record.VerificationBranchEntryNotice), role: string(claim.RoleArchitect),
+		reason: `A person approved Verification version 1 for LEGION-216. Check "c" names branch "` + branch + `". Task "a" uses that branch and does not merge separately.`}
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("outbox rows of %s after both approvals = %+v, want only %+v", key, got, want)
+	}
+}
