@@ -151,10 +151,20 @@ func withoutCachesSources(t *testing.T, body []byte) []byte {
 	return encoded
 }
 
+// populatedWithClaimsLeft is the populated fixture's state with claims left to the stale-plugin lane.
+// No claim of the fixture owes its process work it has not taken, so the lane counts none of them;
+// the count here lets a test see that each caller is served the lane's number, and not only a 0.
+func populatedWithClaimsLeft(t *testing.T) State {
+	t.Helper()
+	state := withGoldenProjectRelease(populatedState(t))
+	state.ClaimsToRefresh = 6
+	return state
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 	t.Parallel()
-	full := stateFrom(t, withGoldenProjectRelease(populatedState(t)), "192.0.2.1:41000", podClaims(ServingFloor))
+	full := stateFrom(t, populatedWithClaimsLeft(t), "192.0.2.1:41000", podClaims(ServingFloor))
 	fullWakes, fullCarried := wakesServed(t, full)
 	fullCalls, _ := stepsServed(t, full)
 	fullCount, fullCounted := claimsToRefreshServed(t, full)
@@ -174,7 +184,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			body := stateFrom(t, withGoldenProjectRelease(populatedState(t)), tc.remote, tc.claims)
+			body := stateFrom(t, populatedWithClaimsLeft(t), tc.remote, tc.claims)
 
 			wakes, carried := wakesServed(t, body)
 			if !carried {
