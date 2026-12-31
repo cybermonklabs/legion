@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"golang.org/x/sys/unix"
 )
 
@@ -228,8 +229,13 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			}
 		})
 	}
-	ticker := time.NewTicker(retirementPoll)
+	poll := c.retirementClock
+	if poll == nil {
+		poll = clock.Real()
+	}
+	ticker := clock.NewTicker(poll, retirementPoll, false)
 	defer ticker.Stop()
+	ticked := false
 	probedInSweep := make(map[string]bool)
 	hiddenInSweep := make(map[string]map[string]string)
 	var sweepStart time.Time
@@ -311,11 +317,11 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 					c.log("pending retirement %q: %v", entry.checkout, err)
 				}
 			})
-			probeWait := time.NewTimer(retirementPoll)
+			probeWait := poll.NewTimer(retirementPoll)
 			select {
 			case <-ctx.Done():
 			case <-probed:
-			case <-probeWait.C:
+			case <-probeWait.C():
 			}
 			probeWait.Stop()
 			latest, err := retirementQueueVersion(dir)
@@ -361,10 +367,16 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 			}
 		}
 		mu.Unlock()
+		if ticked {
+			ticker.Next()
+			ticked = false
+		}
 		select {
 		case <-ctx.Done():
 		case <-watch.wake:
-		case <-ticker.C:
+		case <-ticker.C():
+			ticker.Took()
+			ticked = true
 		}
 	}
 	return nil

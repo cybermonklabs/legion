@@ -2080,53 +2080,122 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 }
 
 func TestRetirementSchedulesOlderAttemptsAfterSeveralTimeouts(t *testing.T) {
-	firstConsumer, first, firstIndex, _ := retireFixture(t)
+	c, first, firstIndex, _ := retireFixture(t)
 	_, second, secondIndex, _ := retireFixture(t)
 	_, third, thirdIndex, _ := retireFixture(t)
-	type target struct{ checkout, index string }
-	checkouts := []target{{first, firstIndex}, {second, secondIndex}, {third, thirdIndex}}
-	slices.SortFunc(checkouts, func(a, b target) int {
-		return strings.Compare(checkoutHash(a.checkout), checkoutHash(b.checkout))
-	})
-	ready := checkouts[2]
-	t.Setenv("FAST_CHECKOUT", ready.checkout)
-	firstConsumer.CodeGraph = retirementStatusCLI(t, `
-if [ "$PWD" != "$FAST_CHECKOUT" ] && [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
-  exec sleep 60
-fi
-printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+	indexes := map[string]string{first: firstIndex, second: secondIndex, third: thirdIndex}
+	c.CodeGraph = retirementStatusCLI(t, `
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}\n' "$PWD"
 `)
 	old := time.Now().Add(-time.Minute)
-	for _, entry := range checkouts {
-		reader := lifecycleFlock(t, filepath.Join(entry.index, legacyLock), unix.LOCK_SH)
-		if err := firstConsumer.RetireIndex(t.Context(), entry.checkout); err != nil {
+	for checkout, index := range indexes {
+		reader := lifecycleFlock(t, filepath.Join(index, legacyLock), unix.LOCK_SH)
+		if err := c.RetireIndex(t.Context(), checkout); err != nil {
 			t.Fatal(err)
 		}
 		lifecycleRelease(t, reader)
-		if err := os.Chtimes(retirePendingFile(firstConsumer, entry.checkout), old, old); err != nil {
+		if err := os.Chtimes(retirePendingFile(c, checkout), old, old); err != nil {
 			t.Fatal(err)
 		}
 	}
+	steps := holdRetirementSteps(t)
+	for checkout := range indexes {
+		steps.hold(t, "status", checkout)
+		steps.hold(t, "verify", checkout)
+	}
+	c.CodeGraph = retirementStatusCLI(t, retirementStepShell+`
+if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
+  retirement_step verify
+  exit 0
+fi
+[ "$*" = 'status --json' ] || exit 11
+retirement_step status
+`)
+	fake := clocktest.New(time.Now())
+	c.retirementClock = fake
+	const checkoutBudget, roundBudget = time.Minute, 10 * time.Minute
 	previous := retirementCheckoutTimeout
-	retirementCheckoutTimeout = 600 * time.Millisecond
+	retirementCheckoutTimeout = checkoutBudget
 	t.Cleanup(func() { retirementCheckoutTimeout = previous })
-	for round := range 2 {
-		ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
-		err := firstConsumer.retryPendingRetirements(ctx)
-		cancel()
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("pass %d did not exercise its deadline: %v", round, err)
+	status := func(checkout string) string {
+		return fmt.Sprintf(`{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}`, checkout)
+	}
+	reply := func(checkout, check, extra string) string {
+		return fmt.Sprintf(`{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"%s"%s}`, checkout, check, extra)
+	}
+	done := startRetirementPass(t, fake, roundBudget, c.retryPendingRetirements)
+	var timedOut []string
+	untried := ""
+	seen := make(map[retirementStep]bool)
+	for untried == "" || len(seen) < 5 {
+		step := steps.next(t, "round 1")
+		switch {
+		case seen[step]:
+			t.Fatalf("round 1: %s started twice in %q", step.kind, step.checkout)
+		case step.kind == "status" && len(timedOut) < 2:
+			timedOut = append(timedOut, step.checkout)
+			steps.release(t, "status", step.checkout, status(step.checkout))
+		case step.kind == "status" && untried == "":
+			untried = step.checkout
+		case step.kind == "verify" && slices.Contains(timedOut, step.checkout):
+		default:
+			t.Fatalf("round 1: unexpected %s in %q", step.kind, step.checkout)
 		}
+		seen[step] = true
 	}
-	for _, entry := range checkouts[:2] {
-		assertLegacyIndex(t, entry.index, true)
-		lifecycleExists(t, retirePendingFile(firstConsumer, entry.checkout), true)
+	fake.Advance(checkoutBudget)
+	queued := func() (map[string]time.Time, string) {
+		pending, err := c.listPendingRetirements(filepath.Join(c.Root, pendingDeletions))
+		order := make(map[string]time.Time)
+		for _, entry := range pending {
+			order[entry.checkout] = entry.modified
+		}
+		return order, fmt.Sprintf("%+v (%v)", pending, err)
 	}
-	assertLegacyIndex(t, ready.index, false)
-	lifecycleExists(t, retirePendingFile(firstConsumer, ready.checkout), false)
+	awaitRetirementState(t, "round 1: both checkouts whose verification timed out move behind the untried one", func() (string, bool) {
+		order, listing := queued()
+		return listing, len(order) == 3 && order[timedOut[0]].After(old) && order[timedOut[1]].After(old)
+	})
+	endRetirementPass(t, fake, roundBudget-checkoutBudget, done, "round 1")
+	if order, listing := queued(); order[untried].IsZero() || order[untried].After(old) {
+		t.Fatalf("round 1 moved the checkout it never tried: %s", listing)
+	}
+	for checkout, index := range indexes {
+		assertLegacyIndex(t, index, true)
+		lifecycleExists(t, retirePendingFile(c, checkout), true)
+	}
+	done = startRetirementPass(t, fake, roundBudget, c.retryPendingRetirements)
+	steps.expect(t, "round 2, first step: the checkout that round 1 never tried", "status", untried)
+	steps.release(t, "status", untried, status(untried))
+	clear(seen)
+	for len(seen) < 5 {
+		step := steps.next(t, "round 2")
+		switch {
+		case seen[step]:
+			t.Fatalf("round 2: %s started twice in %q", step.kind, step.checkout)
+		case step.kind == "status" && slices.Contains(timedOut, step.checkout):
+			steps.release(t, "status", step.checkout, status(step.checkout))
+		case step.kind == "verify" && step.checkout == untried:
+			steps.release(t, "verify", untried, reply(untried, "match", ""))
+		case step.kind == "verify" && slices.Contains(timedOut, step.checkout):
+			steps.release(t, "verify", step.checkout, reply(step.checkout, "mismatch", `,"unreadable":["indexed.go"]`))
+		default:
+			t.Fatalf("round 2: unexpected %s in %q", step.kind, step.checkout)
+		}
+		seen[step] = true
+	}
+	if err := awaitRetirementPass(t, "round 2 to finish", done); err != nil {
+		t.Fatalf("round 2: %v", err)
+	}
+	for _, checkout := range timedOut {
+		assertLegacyIndex(t, indexes[checkout], true)
+		lifecycleExists(t, retirePendingFile(c, checkout), true)
+	}
+	assertLegacyIndex(t, indexes[untried], false)
+	lifecycleExists(t, retirePendingFile(c, untried), false)
 }
 
-// SLOW(>=2s): two deliberately time-limited passes through real verifier commands.
+// SLOW(>=2s): two retirement passes start real status and verifier commands for two checkouts.
 func TestRetirementGivesATruncatedCheckoutTheNextPass(t *testing.T) {
 	c, first, firstIndex, _ := retireFixture(t)
 	_, second, secondIndex, _ := retireFixture(t)
@@ -2134,17 +2203,15 @@ func TestRetirementGivesATruncatedCheckoutTheNextPass(t *testing.T) {
 		first, second = second, first
 		firstIndex, secondIndex = secondIndex, firstIndex
 	}
-	t.Setenv("READY_CHECKOUT", second)
-	c.CodeGraph = retirementStatusCLI(t, `
+	steps := holdRetirementSteps(t)
+	steps.hold(t, "verify", first)
+	steps.hold(t, "verify", second)
+	c.CodeGraph = retirementStatusCLI(t, retirementStepShell+`
 if [ "$*" = 'retirement-verifier --native-root-fd 3' ]; then
-  touch verification-started
-  sleep 0.65
-  if [ "$PWD" != "$READY_CHECKOUT" ]; then
-    printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"mismatch","unreadable":["indexed.go"]}\n' "$PWD"
-    exit 0
-  fi
+  retirement_step verify
+  exit 0
 fi
-printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"match"}\n' "$PWD"
+printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}\n' "$PWD"
 `)
 	sameAge := time.Now().Add(-time.Minute)
 	for _, entry := range []struct{ checkout, index string }{{first, firstIndex}, {second, secondIndex}} {
@@ -2157,22 +2224,29 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","conten
 			t.Fatal(err)
 		}
 	}
-	previous := retirementCheckoutTimeout
-	retirementCheckoutTimeout = time.Second
-	t.Cleanup(func() { retirementCheckoutTimeout = previous })
-	pass := func() {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		if err := c.collectPendingRetirements(ctx, 1); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("pass did not exercise its deadline: %v", err)
-		}
+	fake := clocktest.New(time.Now())
+	c.retirementClock = fake
+	const passBudget = time.Minute
+	pass := func() <-chan error {
+		return startRetirementPass(t, fake, passBudget, func(ctx context.Context) error { return c.collectPendingRetirements(ctx, 1) })
 	}
-	pass()
-	lifecycleExists(t, filepath.Join(second, "verification-started"), true)
+	reply := func(checkout, check, extra string) string {
+		return fmt.Sprintf(`{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready","contentCheck":"%s"%s}`, checkout, check, extra)
+	}
+	done := pass()
+	steps.expect(t, "pass 1, first step", "verify", first)
+	steps.release(t, "verify", first, reply(first, "mismatch", `,"unreadable":["indexed.go"]`))
+	steps.expect(t, "pass 1, the step after a reply with no verdict", "verify", second)
+	endRetirementPass(t, fake, passBudget, done, "pass 1")
+	assertLegacyIndex(t, firstIndex, true)
+	lifecycleExists(t, retirePendingFile(c, first), true)
 	assertLegacyIndex(t, secondIndex, true)
 	lifecycleExists(t, retirePendingFile(c, second), true)
-	pass()
+	done = pass()
+	steps.expect(t, "pass 2, first step: the checkout that pass 1 cut off", "verify", second)
+	steps.release(t, "verify", second, reply(second, "match", ""))
+	steps.expect(t, "pass 2, the step after the retirement", "verify", first)
+	endRetirementPass(t, fake, passBudget, done, "pass 2")
 	assertLegacyIndex(t, firstIndex, true)
 	lifecycleExists(t, retirePendingFile(c, first), true)
 	assertLegacyIndex(t, secondIndex, false)
@@ -2298,7 +2372,9 @@ func TestRetirementOwnerCanPassAnEarlierInvisibleMarkedReceipt(t *testing.T) {
 				t.Fatal(err)
 			}
 			receipt := retirePendingFile(c, checkout)
-			c.CodeGraph = lifecycleCLI(t, `
+			steps := holdRetirementSteps(t)
+			steps.hold(t, "status", checkout)
+			c.CodeGraph = lifecycleCLI(t, retirementStepShell+`
 if [ "$1" = retirement-verifier ]; then
 	[ "$*" = 'retirement-verifier --native-root-fd 3' ] && [ "/proc/$$/fd/3" -ef "$LIFECYCLE_CHECKOUT" ] || exit 12
 	while IFS= read -r request; do
@@ -2306,41 +2382,50 @@ if [ "$1" = retirement-verifier ]; then
 	done
 else
 	[ "$PWD" = "$LIFECYCLE_CHECKOUT" ] && [ "$*" = 'status --json' ] || exit 11
-	sleep 1
-	printf '{"indexPath":"%s","mode":"shared","state":"ready"}\n' "$LIFECYCLE_INDEX_PATH"
+	retirement_step status
 fi
 `)
-			bounded, stop := context.WithTimeout(t.Context(), 6*time.Second)
+			fake := clocktest.New(time.Now())
+			c.retirementClock = fake
+			start := fake.Now()
+			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			var log bytes.Buffer
 			c.Log = &log
 			done := make(chan error, 1)
-			go func() { done <- c.RunRetirementOwner(bounded, "fixture", nil) }()
-			ticker := time.NewTicker(25 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case err := <-done:
-					t.Fatalf("visible retirement did not complete while hidden=%t: %v\n%s", hidden, err, &log)
-				case <-ticker.C:
-					if _, err := os.Stat(receipt); errors.Is(err, os.ErrNotExist) {
-						stop()
-						if err := <-done; err != nil {
-							t.Fatal(err)
-						}
-						assertLegacyIndex(t, index, false)
-						if hidden {
-							record, err := readJSONFile[pendingIndexDeletion](olderReceipt)
-							if err != nil || record.ConservativeRollbacks == 0 {
-								t.Fatalf("the older receipt was not observed and retained: %+v, %v", record, err)
-							}
-							lifecycleExists(t, filepath.Join(parked, retirementMarker), true)
-						}
-						return
-					} else if err != nil {
-						t.Fatal(err)
-					}
+			go func() { done <- c.RunRetirementOwner(ctx, "fixture", nil) }()
+			steps.expect(t, "the visible checkout's preflight", "status", checkout)
+			fake.AwaitArmedCountAt(t, "the owner's poll and its wait for the held preflight", start.Add(retirementPoll), 2)
+			var counted []byte
+			if hidden {
+				var err error
+				if counted, err = os.ReadFile(olderReceipt); err != nil {
+					t.Fatal(err)
 				}
+			}
+			fake.Advance(retirementPoll + time.Millisecond)
+			fake.AwaitArmedAt(t, "the owner's poll after a sweep during the held preflight", start.Add(2*retirementPoll))
+			if hidden {
+				if again, err := os.ReadFile(olderReceipt); err != nil || !bytes.Equal(again, counted) {
+					t.Fatalf("a sweep during the visible checkout's preflight rewrote the invisible receipt:\nbefore: %s\nafter: %s (%v)", counted, again, err)
+				}
+			}
+			steps.release(t, "status", checkout, fmt.Sprintf(`{"indexPath":"%s","mode":"shared","state":"ready"}`, index))
+			awaitRetirementState(t, "the visible checkout retires", func() (string, bool) {
+				_, err := os.Stat(receipt)
+				return fmt.Sprint(err), errors.Is(err, os.ErrNotExist)
+			})
+			stop()
+			if err := awaitRetirementPass(t, "the owner to stop", done); err != nil {
+				t.Fatal(err)
+			}
+			assertLegacyIndex(t, index, false)
+			if hidden {
+				record, err := readJSONFile[pendingIndexDeletion](olderReceipt)
+				if err != nil || record.ConservativeRollbacks == 0 {
+					t.Fatalf("the older receipt was not observed and retained: %+v, %v", record, err)
+				}
+				lifecycleExists(t, filepath.Join(parked, retirementMarker), true)
 			}
 		})
 	}

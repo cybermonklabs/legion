@@ -1023,7 +1023,10 @@ func TestRetirementRouteSandboxRequiredOutsideTheNativeRouteIsAContractFault(t *
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, checkout, index, evidence := retirementRouteFixture(t, "sandbox-required", `,"sandboxOnly":["`+retirementRouteSandboxPath+`"]`)
-			ctx, stop := context.WithTimeout(t.Context(), 10*time.Second)
+			fake := clocktest.New(time.Now())
+			c.retirementClock = fake
+			start := fake.Now()
+			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			if err := c.QueueRetirement(ctx, checkout); err != nil {
 				t.Fatal(err)
@@ -1041,17 +1044,23 @@ func TestRetirementRouteSandboxRequiredOutsideTheNativeRouteIsAContractFault(t *
 			}
 			done := make(chan error, 1)
 			go func() { done <- c.RunRetirementOwner(ctx, "route-"+tc.name, native) }()
-			defer func() {
+			stopOwner := sync.OnceValue(func() error {
 				stop()
-				if err := <-done; err != nil {
-					t.Error(err)
-				}
-			}()
-			waitForRetirementDescriptor(t, ctx, evidence, func() bool {
-				_, err := os.Stat(pending)
-				return errors.Is(err, os.ErrNotExist)
+				return awaitRetirementPass(t, "the owner to stop", done)
 			})
-			time.Sleep(4 * retirementPoll)
+			defer stopOwner()
+			awaitRetirementState(t, "the contract fault cancels the pending retirement", func() (string, bool) {
+				_, err := os.Stat(pending)
+				return fmt.Sprint(err), errors.Is(err, os.ErrNotExist)
+			})
+			fake.Advance(time.Millisecond)
+			for sweep := 1; sweep <= 4; sweep++ {
+				fake.Advance(retirementPoll)
+				fake.AwaitArmedAt(t, fmt.Sprintf("the owner's poll after sweep %d", sweep), start.Add(time.Duration(sweep+1)*retirementPoll))
+			}
+			if err := stopOwner(); err != nil {
+				t.Fatal(err)
+			}
 			requests := retirementRouteRequests(t, evidence)
 			if len(requests) != 1 || requests[0].Route != tc.route || len(requests[0].Paths) != 0 {
 				t.Fatalf("verifier requests = %+v, want one %s request and no retry", requests, tc.route)
