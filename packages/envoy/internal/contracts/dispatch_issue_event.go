@@ -259,8 +259,11 @@ func decodeDispatchActor(raw json.RawMessage) (DispatchWorkflowActor, error) {
 
 func hiddenDispatchIssueKey(value json.RawMessage, sees func(project string) bool) bool {
 	var key string
-	if len(value) == 0 || json.Unmarshal(value, &key) != nil {
+	if len(value) == 0 {
 		return false
+	}
+	if json.Unmarshal(value, &key) != nil {
+		return true
 	}
 	project, ok := IssueProject(key)
 	return ok && !sees(project)
@@ -291,7 +294,9 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	}
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
-		if json.Unmarshal(raw, &cause) == nil && hidden(cause.Issue) {
+		err := json.Unmarshal(raw, &cause)
+		isWord := kind == DispatchIssueStopped && raw[0] == '"'
+		if (err != nil && !isWord) || hidden(cause.Issue) {
 			delete(payload, "cause")
 			delete(payload, "reason")
 			changed = true
@@ -313,7 +318,10 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	}
 	if raw := payload["forced"]; len(raw) != 0 {
 		var forced map[string]json.RawMessage
-		if json.Unmarshal(raw, &forced) == nil && redactIssueEventList(forced, "past", hiddenKey) {
+		if json.Unmarshal(raw, &forced) != nil {
+			delete(payload, "forced")
+			changed = true
+		} else if redactIssueEventList(forced, "past", hiddenKey) {
 			encoded, err := EncodeInStoredOrder(raw, forced)
 			if err != nil {
 				return false, err
@@ -373,7 +381,11 @@ func redactIssueEventList(payload map[string]json.RawMessage, field string, hidd
 		return false
 	}
 	var values []json.RawMessage
-	if json.Unmarshal(raw, &values) != nil || len(values) == 0 {
+	if json.Unmarshal(raw, &values) != nil {
+		payload[field] = json.RawMessage(`[]`)
+		return true
+	}
+	if len(values) == 0 {
 		return false
 	}
 	kept := slices.DeleteFunc(values, hidden)
