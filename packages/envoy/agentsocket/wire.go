@@ -12,8 +12,9 @@ import (
 )
 
 // Error describes a refused socket call or a local write with an unknown outcome. Retryable says
-// whether a second try of the same command can help: true for not_connected (503), false for
-// refused (403) and for every refusal the socket gives as final.
+// whether a second try of the same command can help: true for not_connected, the socket's 503 and
+// a socket that does not answer; false for every other refusal and for an unknown outcome. The
+// text says whether a second try can help for not_connected and for refused (403).
 type Error struct {
 	Code      string
 	Detail    string
@@ -22,7 +23,16 @@ type Error struct {
 	Retryable bool
 }
 
-func (e *Error) Error() string { return fmt.Sprintf("envoy socket: %s: %s", e.Code, e.Detail) }
+func (e *Error) Error() string {
+	text := fmt.Sprintf("envoy socket: %s: %s", e.Code, e.Detail)
+	switch {
+	case e.Retryable:
+		text += " (a second try can help)"
+	case e.Code == "refused":
+		text += " (a second try does not help)"
+	}
+	return text
+}
 
 // ReplyAddress distinguishes an absent member, a JSON null and an explicit address.
 type ReplyAddress struct {

@@ -3,6 +3,14 @@ package agentsockettest
 import (
 	"net/http"
 	"testing"
+
+	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
+)
+
+// The sessions of the cases: A is agentsessiontest.SessionA and B is agentsessiontest.SessionB.
+const (
+	sessionA = agentsessiontest.SessionA
+	sessionB = agentsessiontest.SessionB
 )
 
 // Session is a GET /session answer naming session, with extra JSON members (",\"k\":v" form)
@@ -18,15 +26,78 @@ func NewReconnectCase(t testing.TB) *Server {
 	t.Helper()
 	s := New(t)
 	turn := `,"turn_mode":"assigned"`
-	s.Script(http.MethodGet, "/session", Session("A", turn), Session("B", turn), Session("A", turn))
-	s.Script(http.MethodGet, "/inbox", Answer{Body: `{"messages":[{"id":"m-1","from":"agent:B","text":"for B"}]}`})
+	s.Script(http.MethodGet, "/session", Session(sessionA, turn), Session(sessionB, turn), Session(sessionA, turn))
+	s.Script(http.MethodGet, "/inbox", Answer{Body: `{"messages":[{"id":"m-1","from":"agent:` + sessionB + `","text":"for B"}]}`})
 	return s
 }
 
 // FirstBindingStarts are the first GET /session answers of required case C8 that bind nothing: a
-// refusal (no_session) and an answer with no session.
+// refusal (no_session), an answer with no session, and the answers of SessionRefusals.
 func FirstBindingStarts() []Answer {
-	return []Answer{{Status: http.StatusServiceUnavailable, Body: `{"code":"no_session","error":"waiting"}`}, {Body: `{"session":""}`}}
+	starts := []Answer{{Status: http.StatusServiceUnavailable, Body: `{"code":"no_session","error":"waiting"}`}, {Body: `{"session":""}`}}
+	for _, refusal := range SessionRefusals() {
+		starts = append(starts, refusal.Answer)
+	}
+	return starts
+}
+
+// RefusedReason is Envoy's reason in the refused answer of SessionRefusals.
+const RefusedReason = "Envoy refuses the reply address subagent~QQ~task: its owner is not this session"
+
+// SessionRefusal is one GET /session answer of local contract draft 11 for a subagent whose reply
+// address cannot be registered: the Answer, and the error's Code, Status, Detail (Envoy's text)
+// and whether a second try can help. The client binds nothing, and the caller sends nothing.
+type SessionRefusal struct {
+	Name      string
+	Answer    Answer
+	Code      string
+	Status    int
+	Detail    string
+	Retryable bool
+}
+
+// SessionRefusals are draft 11's refused (403) with Envoy's reason, which stays the same at a
+// second try, and not_connected (503), after which a second try can help.
+func SessionRefusals() []SessionRefusal {
+	return []SessionRefusal{
+		{
+			Name:   "refused",
+			Answer: Answer{Status: http.StatusForbidden, Body: `{"code":"refused","error":"` + RefusedReason + `"}`},
+			Code:   "refused", Status: http.StatusForbidden, Detail: RefusedReason,
+		},
+		{
+			Name:   "not_connected",
+			Answer: Answer{Status: http.StatusServiceUnavailable, Body: `{"code":"not_connected","error":"Envoy does not answer"}`},
+			Code:   "not_connected", Status: http.StatusServiceUnavailable, Detail: "Envoy does not answer", Retryable: true,
+		},
+	}
+}
+
+// InvalidSubscription is one invalid (400) answer of draft 11 to a POST /subscribe that names
+// Topic: a definite refusal with Envoy's text, Detail. Nothing is applied, and a second try gets
+// the same answer.
+type InvalidSubscription struct {
+	Name, Topic, Detail string
+}
+
+// InvalidSubscriptions are draft 11's invalid answers for a role's topic, whose mail goes to the
+// role's holder, and for another agent's inbox, B's.
+func InvalidSubscriptions() []InvalidSubscription {
+	role, inbox := "notifications.role.example-lead", "notifications.agent."+sessionB
+	return []InvalidSubscription{
+		{"a role's topic", role, role + " is a role's topic: its mail goes to who has the role, so take the role"},
+		{"another agent's inbox", inbox, inbox + " is another agent's inbox: its mail goes to that agent only"},
+	}
+}
+
+// NewInvalidSubscriptionCase starts a socket whose GET /session answers A and whose POST
+// /subscribe answers c's invalid refusal.
+func NewInvalidSubscriptionCase(t testing.TB, c InvalidSubscription) *Server {
+	t.Helper()
+	s := New(t)
+	s.Script(http.MethodGet, "/session", Session(sessionA, ""))
+	s.Script(http.MethodPost, "/subscribe", Answer{Status: http.StatusBadRequest, Body: `{"code":"invalid","error":"` + c.Detail + `"}`})
+	return s
 }
 
 // NewFirstBindingCase is case C8 for one refused start: GET /session answers start, then A, then
@@ -35,7 +106,7 @@ func FirstBindingStarts() []Answer {
 func NewFirstBindingCase(t testing.TB, start Answer) *Server {
 	t.Helper()
 	s := New(t)
-	s.Script(http.MethodGet, "/session", start, Session("A", ""), Session("B", ""))
+	s.Script(http.MethodGet, "/session", start, Session(sessionA, ""), Session(sessionB, ""))
 	s.Script(http.MethodPost, "/subscribe", Answer{Body: `{"added":["notifications.team.test"],"already":[],"refused":[],"warnings":[]}`})
 	return s
 }
@@ -49,8 +120,25 @@ var LocalWrites = []string{"/subscribe", "/unsubscribe", "/role"}
 func NewLostWriteCase(t testing.TB, route string) *Server {
 	t.Helper()
 	s := New(t)
-	s.Script(http.MethodGet, "/session", Session("A", ""))
+	s.Script(http.MethodGet, "/session", Session(sessionA, ""))
 	s.Script(http.MethodPost, route, Answer{Drop: true}, Answer{Body: `{}`})
+	return s
+}
+
+// NewLostBeforeWriteCase is the retry rule for a local write to route: the socket closes the
+// connection after each of the first drops GET /session reads, before it answers, and then answers
+// A. No byte of the write goes out on a closed connection, so the client tries the write once
+// more, and no more: with one drop it writes once on its second connection; with two it writes
+// nothing and reports not_connected, after which a second try can help.
+func NewLostBeforeWriteCase(t testing.TB, route string, drops int) *Server {
+	t.Helper()
+	s := New(t)
+	var answers []Answer
+	for range drops {
+		answers = append(answers, Answer{Drop: true})
+	}
+	s.Script(http.MethodGet, "/session", append(answers, Session(sessionA, ""))...)
+	s.Script(http.MethodPost, route, Answer{Body: `{}`})
 	return s
 }
 
@@ -71,7 +159,7 @@ func NewGrantCase(t testing.TB) GrantCase {
 	c := GrantCase{Server: New(t), Recipient: "recipient<&>", Delivery: "delivery\u2028one", Route: "envoy.send", Destination: "session-42", Key: "6041bc1025cc00a518507a9545f61e00"}
 	c.Server.Script(http.MethodGet, "/session",
 		Answer{Status: http.StatusConflict, Body: `{"code":"turn_over","error":"turn ended"}`},
-		Session("A", `,"turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"envoy.send","destination":"session-42"}`))
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"recipient<&>","delivery":"delivery\u2028one","route":"envoy.send","destination":"session-42"}`))
 	return c
 }
 
@@ -80,11 +168,11 @@ func NewGrantCase(t testing.TB) GrantCase {
 // a field or names a route that is no Envoy write.
 func UngrantedSessions() []Answer {
 	return []Answer{
-		Session("A", ""),
-		Session("A", `,"turn_mode":"message"`),
-		Session("A", `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.send"}`),
-		Session("A", `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.role","destination":"peer"}`),
-		Session("A", `,"turn_mode":"elsewhere"`),
+		Session(sessionA, ""),
+		Session(sessionA, `,"turn_mode":"message"`),
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.send"}`),
+		Session(sessionA, `,"turn_mode":"message","reply_grant":{"recipient":"r","delivery":"d","route":"envoy.role","destination":"peer"}`),
+		Session(sessionA, `,"turn_mode":"elsewhere"`),
 	}
 }
 

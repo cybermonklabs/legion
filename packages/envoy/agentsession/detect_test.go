@@ -41,9 +41,9 @@ func TestTheCasesOfThePredicate(t *testing.T) {
 			t.Parallel()
 			reads := &recordedLookup{env: c.Env}
 			got := agentsession.Detect(reads.lookup, c.Ancestry())
-			if got.Agent != c.WantAgent || got.Session != c.WantSession || got.Harness != c.WantHarness {
-				t.Fatalf("Detect = agent %t, session %q, harness %q (reason %q); want agent %t, session %q, harness %q",
-					got.Agent, got.Session, got.Harness, got.Reason, c.WantAgent, c.WantSession, c.WantHarness)
+			if got.Agent != c.WantAgent || got.Session != c.WantSession || got.UnknownIdentity != c.WantUnknownIdentity || got.Harness != c.WantHarness {
+				t.Fatalf("Detect = agent %t, session %q, unknown identity %t, harness %q (reason %q); want agent %t, session %q, unknown identity %t, harness %q",
+					got.Agent, got.Session, got.UnknownIdentity, got.Harness, got.Reason, c.WantAgent, c.WantSession, c.WantUnknownIdentity, c.WantHarness)
 			}
 			if got.ReplyAddress != c.WantSession {
 				t.Errorf("ReplyAddress = %q, want the session %q, which names the reply without a socket", got.ReplyAddress, c.WantSession)
@@ -53,6 +53,8 @@ func TestTheCasesOfThePredicate(t *testing.T) {
 			}
 			if (got.AncestryErr != nil) != (c.AncestryErr != nil && c.WantHarness == "") {
 				t.Errorf("AncestryErr = %v; want an error exactly when the read failed before any harness (%v)", got.AncestryErr, c.AncestryErr)
+			} else if got.AncestryErr != nil && !errors.Is(got.AncestryErr, c.AncestryErr) {
+				t.Errorf("AncestryErr = %v; want the ancestry's own error %v", got.AncestryErr, c.AncestryErr)
 			}
 			if got.Reason == "" || strings.Contains(got.Reason, "\n") {
 				t.Errorf("Reason = %q, want one line", got.Reason)
@@ -88,8 +90,8 @@ func TestASocketReadsNoSessionVariableAndNoAncestry(t *testing.T) {
 		walked = true
 		return agentsessiontest.UnderOhMyPi, nil
 	})
-	if !got.Agent || got.Socket != agentsessiontest.Socket || got.Session != "" || got.ReplyAddress != "" || got.Harness != "" {
-		t.Fatalf("Detect = %+v; want an agent with the socket and no session until the socket answers", got)
+	if !got.Agent || got.UnknownIdentity || got.Socket != agentsessiontest.Socket || got.Session != "" || got.ReplyAddress != "" || got.Harness != "" {
+		t.Fatalf("Detect = %+v; want an agent with the socket, whose answer names the session, and no session until it answers", got)
 	}
 	if walked {
 		t.Error("Detect read the ancestry with a socket set")
@@ -163,7 +165,7 @@ func TestWithoutASocketResolveIsDetectAndReadsNoSocket(t *testing.T) {
 			return agentsession.SocketSession{}, nil
 		})
 		want := agentsession.Detect(c.Lookup(), c.Ancestry())
-		if err != nil || got.Agent != want.Agent || got.Session != want.Session || got.ReplyAddress != want.ReplyAddress || got.Reason != want.Reason {
+		if err != nil || got.Agent != want.Agent || got.Session != want.Session || got.UnknownIdentity != want.UnknownIdentity || got.ReplyAddress != want.ReplyAddress || got.Reason != want.Reason {
 			t.Errorf("%s: Resolve = %+v, %v; want Detect's %+v", c.Name, got, err, want)
 		}
 		if got.Session != c.WantSession {
