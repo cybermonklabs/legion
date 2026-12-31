@@ -316,6 +316,8 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
 - **A file system that the work serves itself** (FUSE). The recorder looks at a file before the work opens it, and the calls of the
   program that serves the file wait for the recorder meanwhile. If that program needs one of them to answer the look, both wait for good.
   This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
+- **A file that a process holds for itself** (`F_SETLEASE` with `F_WRLCK`). To open it takes until that process lets go of it. The
+  recorder does not wait, so the content is not known and the record is incomplete.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than

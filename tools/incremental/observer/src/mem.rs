@@ -12,6 +12,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const PAGE: usize = 4096;
@@ -252,24 +253,30 @@ pub const MADE_WITHIN: Duration = Duration::from_secs(5);
 pub struct Way {
     call: Call,
     since: Instant,
-    /// How long its thread had run by then.
-    had: Option<Duration>,
+    /// How long its thread had run by then, or when somebody last saw it in the call.
+    had: Mutex<Option<Duration>>,
 }
 
 impl Way {
     pub fn of(call: &Call) -> Self {
-        Self { call: *call, since: Instant::now(), had: has_run(call.tid) }
+        Self { call: *call, since: Instant::now(), had: Mutex::new(has_run(call.tid)) }
     }
 
     /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
-    /// through once it has run for a while: no call that makes a file takes a processor for so long.
+    /// through once it has run for a while: no call that makes a file takes a processor for so long. But an `open` that waits until another
+    /// process lets go of the file looks for that at each tick of the clock. So the while begins anew when it is seen in the call.
     pub fn is_over(&self) -> bool {
         const RUNS_FOR: Duration = Duration::from_millis(2);
-        let has_run_on = || match (self.had, has_run(self.call.tid)) {
+        let mut had = self.had.lock().unwrap_or_else(|held| held.into_inner());
+        let is_in = is_in_call(&self.call);
+        if is_in == Some(true) {
+            *had = has_run(self.call.tid);
+        }
+        let has_run_on = || match (*had, has_run(self.call.tid)) {
             (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
             _ => self.since.elapsed() >= RUNS_FOR,                        // the kernel does not count it
         };
-        !is_in_call(&self.call).unwrap_or_else(|| !has_run_on())
+        !is_in.unwrap_or_else(|| !has_run_on())
     }
 }
 
