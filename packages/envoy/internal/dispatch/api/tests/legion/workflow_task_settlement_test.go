@@ -125,13 +125,15 @@ func TestGeneratedMergerWaitsForItsOwnChecksNotAnotherPulls(t *testing.T) {
 
 func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []string{"exact delivery", "changed head", "changed branch", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
+	for _, tc := range []string{"exact delivery", "exact delivery revision only", "changed head", "changed branch", "different input", "replaced checks", "revoked tester", "unrelated merge", "unprotected merge",
 		"after prune/changed head", "after prune/different input", "after prune/replaced checks", "after prune/revoked tester", "after prune/replaced launch",
 		"after prune/attestation becomes a need", "after prune/a recorded defect loses its attestation"} {
 		t.Run(tc, func(t *testing.T) {
 			t.Parallel()
 			buildTask := map[string]any{"id": "build", "role": "implementer", "merges": true}
 			testerTask := map[string]any{"id": "test", "role": "tester", "attests": []string{"build"}}
+			revisionOnly := tc == "exact delivery revision only"
+			exactDelivery := tc == "exact delivery" || revisionOnly
 			var f testserver.TaskSettlementFixture
 			var amendPlan func()
 			defectCase := tc == "after prune/a recorded defect loses its attestation"
@@ -139,8 +141,11 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				f = testserver.NewTaskSettlementFixture(t)
 				amendPlan = f.SelectSettlementAttestationPlan(t, buildTask, testerTask)
 			} else {
-				f = testserver.NewTaskSettlementFixture(t, buildTask, testerTask,
-					map[string]any{"id": "other", "role": "implementer", "merges": false})
+				tasks := []map[string]any{buildTask, testerTask, {"id": "other", "role": "implementer", "merges": false}}
+				if revisionOnly {
+					tasks = append(tasks, map[string]any{"id": "consume", "role": "implementer", "merges": false, "needs": []string{"test"}})
+				}
+				f = testserver.NewTaskSettlementFixture(t, tasks...)
 			}
 			ctx := t.Context()
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), apitest.SettlementRepo)
@@ -173,9 +178,19 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			})
 			test := take("test")
 			tester := f.Worker(t, "session-exact-tester")
-			binding := f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
+			var binding string
+			if revisionOnly {
+				binding = f.ConfirmRevision(t, test, tester, apitest.TaskWorkflowHead)
+				bound := apitest.TaskAttemptIn(t, f.Workflow(t), test)
+				if launch := bound.LatestLaunch(); launch == nil || launch.Placement == nil ||
+					launch.Placement.PullRequest != 0 || launch.Placement.Revision != apitest.TaskWorkflowHead {
+					t.Fatalf("tester was not launched at just the revision: %+v", bound)
+				}
+			} else {
+				binding = f.ConfirmAt(t, test, tester, apitest.TaskWorkflowHead)
+			}
 			branch := "legion/" + f.Issue.Key
-			if tc == "exact delivery" || tc == "changed branch" {
+			if exactDelivery || tc == "changed branch" {
 				document := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
 					apitest.CheckStatesBlock("proof", apitest.CiCheckOrdinary+` branches="`+branch+`"`, "Exercise the tested change."))
 				set := *apiMoveDelivery.NewHeadStatesForTest(apiMoveDelivery.HeadStatesFieldsForTest{Repo: apitest.SettlementRepo, Head: apitest.TaskWorkflowHead, VerificationVersion: 1,
@@ -263,16 +278,16 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 			finalize(apitest.SettlementPull, head, base, state)
 			before := f.Workflow(t)
 			switch tc {
-			case "exact delivery", "changed head", "unrelated merge", "unprotected merge":
+			case "exact delivery", "exact delivery revision only", "changed head", "unrelated merge", "unprotected merge":
 				if !before.Open || apitest.TaskSlotIn(t, before, "other").Attempt != "" {
 					t.Fatalf("the unrelated task did not keep the issue open: %+v", before)
 				}
 				slot := apitest.TaskSlotIn(t, before, "build")
-				if slot.DeliveryReady == nil || *slot.DeliveryReady != (tc == "exact delivery") {
+				if slot.DeliveryReady == nil || *slot.DeliveryReady != exactDelivery {
 					t.Fatalf("%s: the original attempt %s has wrong delivery standing: %+v", tc, source, slot)
 				}
 			}
-			if (tc == "exact delivery" || afterPrune) && (!apitest.TaskAttemptIn(t, before, source).Delivered ||
+			if (exactDelivery || afterPrune) && (!apitest.TaskAttemptIn(t, before, source).Delivered ||
 				!apitest.TaskAttemptIn(t, before, test).PassStands || len(before.Checks) != 1 || !before.Checks[0].Current) {
 				t.Fatalf("before pruning, expected protected delivery and the current tested check set: %+v", before)
 			}
@@ -281,12 +296,12 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				t.Fatalf("the protected merge changed only the applicability branch: %+v", before)
 			}
 			pruneMarks := f.ScopeMarks(t)
-			if (tc == "exact delivery" || tc == "changed branch") && len(pruneMarks) == 0 {
+			if (exactDelivery || tc == "changed branch") && len(pruneMarks) == 0 {
 				t.Fatal("the finalized pull left no applicability wake to prune")
 			}
 			computed, err := apiMoveDelivery.CheckStatesSettlerComputeForTest(f.Settler, ctx, f.Issue.Key)
 			if err != nil || len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)) != 0 {
-				t.Fatalf("a closed pull is still a live check subject: %d heads, %v", len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)), err)
+				t.Fatalf("the tester bound to the finalized pull is still a live check subject: %d heads, %v", len(apiMoveDelivery.CheckStatesComputedHeadsForTest(&computed)), err)
 			}
 			(*apiMoveDelivery.CheckStatesComputedPullScopeOwedForTest(&computed)) = pruneMarks
 			for range 2 {
@@ -303,9 +318,19 @@ func TestTaskTesterKeepsOnlyThePassOfItsProtectedDelivery(t *testing.T) {
 				result.CheckSerial != standing.CheckSerial {
 				t.Fatalf("the same report and check serial were not preserved: before %+v, after %+v", standing, result)
 			}
-			want := tc == "exact delivery" || afterPrune
+			want := exactDelivery || afterPrune
 			if result.PassStands != want || (result.Decision == "pass") != want {
 				t.Fatalf("after the live check set was pruned, recorded tester pass stands=%t decision=%q, want standing=%t", result.PassStands, result.Decision, want)
+			}
+			if revisionOnly {
+				var retained bool
+				if err := f.Database.Pool.QueryRow(ctx, `select protected_test_evidence is not null
+					from workflow_run_reports where issue_key = $1 and id = $2`, f.Issue.Key, receipt.ID).Scan(&retained); err != nil || !retained {
+					t.Fatalf("the exact tester receipt %s has no retained protected evidence: %v", receipt.ID, err)
+				}
+				if !apitest.TaskSlotIn(t, after, "consume").Ready {
+					t.Fatal("the retained tester receipt did not satisfy its successor")
+				}
 			}
 			if !afterPrune {
 				return

@@ -5,6 +5,7 @@ package legion_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -28,11 +29,14 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 		name, role, inputRepo string
 		join, namedPull       bool
 		needJoin              bool
+		falseJoin             string
 		replay, delegated     bool
 		want                  int
 	}{
 		{name: "independent tester inputs", role: "tester", inputRepo: "ACME/Widgets", want: http.StatusBadRequest},
 		{name: "independent reviewer inputs", role: "reviewer", want: http.StatusBadRequest},
+		{name: "planner cannot join work", role: "reviewer", falseJoin: "planner", want: http.StatusBadRequest},
+		{name: "review cannot join work", role: "reviewer", falseJoin: "reviewer", want: http.StatusBadRequest},
 		{name: "transitive join", role: "tester", join: true, want: http.StatusOK},
 		{name: "join is a normal dependency", role: "tester", join: true, needJoin: true, want: http.StatusOK},
 		{name: "independent repositories", role: "reviewer", inputRepo: "acme/other", replay: true, want: http.StatusOK},
@@ -63,6 +67,15 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 			if tc.needJoin {
 				check["needs"] = []string{"join"}
 			}
+			if tc.falseJoin != "" {
+				tasks[0]["merges"], b["merges"] = false, false
+				notAJoin := map[string]any{"id": "prerequisite", "role": tc.falseJoin, "needs": attests}
+				if tc.falseJoin == "reviewer" {
+					notAJoin["attests"] = []string{"build-a"}
+				}
+				tasks = append(tasks, notAJoin)
+				check["needs"] = []string{"prerequisite"}
+			}
 			if tc.namedPull {
 				check["repository"], check["pull_request"] = repo, pull
 			}
@@ -87,6 +100,145 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 				apitest.WantStatus(t, "replay the registered plan after both inputs resolve to the same repository",
 					rig.Call(t, http.MethodPut, path, rig.Daemon, body), http.StatusOK)
 				apitest.SeedExec(t, rig.Database, "restore repository inheritance", `update issues set repo = null where key = $1`, rig.Issue.Key)
+			}
+		})
+	}
+}
+
+func TestTaskJoinedCheckSelectsTheRevisionItAttests(t *testing.T) {
+	for _, tc := range []struct {
+		name, extra                  string
+		single, same, later, reverse bool
+	}{
+		{name: "planner before the join", extra: "audit"},
+		{name: "planner before the join in reversed order", extra: "audit", reverse: true},
+		{name: "planner after the join", extra: "survey", reverse: true},
+		{name: "planner after the join in forward order", extra: "survey"},
+		{name: "single input and earlier prerequisite", extra: "docs", single: true},
+		{name: "single input and earlier prerequisite in reversed order", extra: "docs", single: true, reverse: true},
+		{name: "single input and later prerequisite", extra: "zdocs", single: true, reverse: true},
+		{name: "single input and later prerequisite in forward order", extra: "zdocs", single: true},
+		{name: "two needed joins with later result first", extra: "final", later: true},
+		{name: "two needed joins with later result first in reversed order", extra: "final", later: true, reverse: true},
+		{name: "two needed joins with later result last", extra: "zfinal", later: true, reverse: true},
+		{name: "two needed joins with later result last in forward order", extra: "zfinal", later: true},
+		{name: "two reports of one commit", extra: "join", same: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t)
+			const head, other, joinedHead = apitest.TaskWorkflowHead, apitest.LifecycleNextHead, "3333333333333333333333333333333333333333"
+			review := map[string]any{"id": "review", "role": "reviewer"}
+			task := func(id, role string, needs ...string) map[string]any {
+				out := map[string]any{"id": id, "role": role, "merges": false}
+				if len(needs) != 0 {
+					out["needs"] = needs
+				}
+				return out
+			}
+			publish := func(id, sha string, pull bool) string {
+				t.Helper()
+				attempt := f.Take(t, id, f.Team)
+				worker := f.Worker(t, "session-join-regression-"+id)
+				facts := report.Facts{Summary: "Completed " + id, Commit: sha, Body: "{}"}
+				var binding string
+				if pull {
+					binding = f.ConfirmAt(t, attempt, worker, sha)
+					facts.PullRequest = &report.ResultPullRequest{Repository: apitest.SettlementRepo, Number: apitest.SettlementPull}
+				} else {
+					binding = f.ConfirmRevision(t, attempt, worker, sha)
+				}
+				f.ReportFor(t, attempt, binding, worker, facts)
+				return attempt
+			}
+			want := joinedHead
+			var wantID, initial string
+			if tc.single {
+				impl := task("impl", "implementer")
+				impl["merges"] = true
+				review["attests"], review["needs"] = []string{"impl"}, []string{tc.extra}
+				tasks := []map[string]any{impl, task(tc.extra, "joiner", "impl")}
+				if tc.reverse {
+					tasks[0], tasks[1] = tasks[1], tasks[0]
+				}
+				f.SetPlan(t, append(tasks, review)...)
+				apitest.SeedExec(t, f.Database, "identify the original pull for the issue", `
+					update pull_request_heads set attribution_complete = true where issue_key = $1`, f.Issue.Key)
+				publish("impl", head, true)
+				publish(tc.extra, other, false)
+				want, initial = head, head
+			} else {
+				parts := []string{"left", "right"}
+				if tc.reverse {
+					parts[0], parts[1] = parts[1], parts[0]
+				}
+				tasks := []map[string]any{task(parts[0], "implementer"), task(parts[1], "implementer"), task("join", "joiner", parts...)}
+				review["attests"] = parts
+				switch {
+				case tc.later:
+					tasks = append(tasks, task(tc.extra, "joiner", "join"))
+					needs := []string{"join", tc.extra}
+					if tc.reverse {
+						needs[0], needs[1] = needs[1], needs[0]
+					}
+					review["needs"] = needs
+				case tc.same:
+					review["needs"] = []string{"join"}
+				default:
+					tasks = append(tasks, task(tc.extra, "planner", "join"))
+					review["needs"] = []string{tc.extra}
+					review["attests"] = append([]string{"join"}, parts...)
+				}
+				f.SetPlan(t, append(tasks, review)...)
+				publish("left", head, false)
+				if tc.same {
+					publish("right", head, false)
+				} else {
+					publish("right", other, false)
+				}
+				wantID = publish("join", joinedHead, false)
+				initial = joinedHead
+				switch {
+				case tc.later:
+					want = "4444444444444444444444444444444444444444"
+					wantID = publish(tc.extra, want, false)
+				case tc.same:
+					want, initial, wantID = head, head, ""
+				default:
+					publish(tc.extra, "4444444444444444444444444444444444444444", false)
+				}
+			}
+			check := f.Take(t, "review", f.Team)
+			before := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+			if before.JoinedInputAttempt != wantID {
+				t.Errorf("snapshot chose %q, want joined input %q", before.JoinedInputAttempt, wantID)
+			}
+			worker := f.Worker(t, "session-check-joined-input")
+			binding := f.ConfirmRevision(t, check, worker, initial)
+			bound := apitest.TaskAttemptIn(t, f.Workflow(t), check)
+			got := bound.LatestLaunch()
+			if got == nil || got.Placement == nil {
+				t.Fatalf("review has no confirmed placement: %+v", got)
+			}
+			place := got.Placement
+			var pull int
+			if tc.single {
+				pull = apitest.SettlementPull
+			}
+			if place.Revision != want || place.PullRequest != pull {
+				t.Errorf("confirmed review at %s pull %d, want %s pull %d", place.Revision, place.PullRequest, want, pull)
+			}
+			f.ReportFor(t, check, binding, worker, report.Facts{
+				Summary: "Reviewed the confirmed revision", Commit: place.Revision, Verdict: "pass", Body: "{}",
+			})
+			if tc.single {
+				after := f.Workflow(t)
+				mergers := generatedRoleSlots(after, "impl", tc.extra, "review")
+				for _, merger := range mergers {
+					if strings.HasPrefix(merger.Key, "generated/merger/") && merger.Ready {
+						return
+					}
+				}
+				t.Fatalf("the single review left its producer's merger held: %+v", mergers)
 			}
 		})
 	}
@@ -152,6 +304,71 @@ func TestTaskPlanAcceptsAJoinThroughAnotherIssue(t *testing.T) {
 	}
 	apitest.WantStatus(t, "refuse a report that used A instead of the confirmed join", source.Submit(t, attempt, binding, worker,
 		report.Facts{Summary: "Checked only A", Commit: headA, Verdict: "pass", Body: "{}"}), http.StatusConflict)
+
+	testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(bridge.Issue.Key))
+	public := testserver.TourPerson("bob")
+	apitest.WantStatus(t, "the reader cannot see the intervening issue", bridge.Call(t, http.MethodGet, "", public, nil), http.StatusNotFound)
+	response := apitest.WantStatus(t, "read the workflow with the hidden dependency", source.Call(t, http.MethodGet, "/workflow", public, nil), http.StatusOK)
+	if strings.Contains(response.Body.String(), bridge.Issue.Key) {
+		t.Fatalf("workflow disclosed the intervening private issue: %s", response.Body)
+	}
+	view := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response)
+	if got := apitest.TaskAttemptIn(t, *view.TaskWorkflow, attempt).JoinedInputAttempt; got != joined {
+		t.Fatalf("filtered projection chose %q, want the public join attempt %q", got, joined)
+	}
+}
+
+func TestTaskJoinedCheckRefusesAJoinThatPredatesItsNewNeed(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t)
+	const content = ":::plan_task{#left}\nPrepare left.\n:::\n\n:::plan_task{#right}\nPrepare right.\n:::\n\n" +
+		":::plan_task{#join}\nJoin left.\n:::\n\n:::plan_task{#review}\nReview the work.\n:::\n"
+	doc := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "plan.md", content)
+	id := uuid.NewString()
+	selectPlan := func(version int, needs, attests []string) {
+		t.Helper()
+		apitest.WantStatus(t, "select this version of the task plan", f.Call(t, http.MethodPut, "/plans/"+id, f.Daemon, map[string]any{
+			"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": version,
+			"tasks": []map[string]any{
+				{"id": "left", "role": "implementer", "merges": false},
+				{"id": "right", "role": "implementer", "merges": false},
+				{"id": "join", "role": "joiner", "needs": needs, "merges": false},
+				{"id": "review", "role": "reviewer", "needs": []string{"join"}, "attests": attests},
+			},
+		}), http.StatusOK)
+	}
+	publish := func(id, sha string) string {
+		t.Helper()
+		attempt := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), id))
+		worker := f.Worker(t, "session-edited-join-"+id)
+		f.ReportFor(t, attempt, f.ConfirmRevision(t, attempt, worker, sha), worker,
+			report.Facts{Summary: "Completed " + id, Commit: sha, Body: "{}"})
+		return attempt
+	}
+	selectPlan(1, []string{"left"}, []string{"left"})
+	left := publish("left", apitest.TaskWorkflowHead)
+	const oldHead = "cccccccccccccccccccccccccccccccccccccccc"
+	join := publish("join", oldHead)
+	apitest.EditToVersion(t, f.Handler, doc.ID, 2, map[string]any{"op": "replace", "find": "Join left.", "with": "Join left and right."})
+	selectPlan(2, []string{"left", "right"}, []string{"left", "right"})
+	publish("right", apitest.LifecycleNextHead)
+	check := testserver.TakeGeneratedRolesTask(t, f, apitest.TaskSlotIn(t, f.Workflow(t), "review"))
+	before := f.Workflow(t)
+	original := apitest.TaskAttemptIn(t, before, join)
+	if original.Report == nil || original.Report.Commit != oldHead || len(original.Inputs) != 1 || original.Inputs[0].Attempt != left {
+		t.Fatalf("original join did not capture just the left attempt: %+v", original)
+	}
+	if candidate := apitest.TaskAttemptIn(t, before, check).JoinedInputAttempt; candidate != "" {
+		t.Errorf("snapshot advertises %s as the join of work it never took", candidate)
+	}
+	worker := f.Worker(t, "session-review-edited-join")
+	refused := f.Call(t, http.MethodPut, "/runs/"+check+"/launches/1"+apitest.DurableReportBind, f.Daemon, report.Binding{
+		Session: worker.Token, TeamRun: f.Team, BindingID: uuid.NewString(), ReadinessRevision: f.LaunchRevision(t, check),
+		Repository: apitest.SettlementRepo, Revision: oldHead, AgentKey: "reviewer",
+	})
+	apitest.RequireRefused(t, refused, http.StatusBadRequest, "RUN_REPORT_INPUT")
+	if after := apitest.TaskAttemptIn(t, f.Workflow(t), check); len(after.Launches) != 0 {
+		t.Fatalf("the refused review stored a launch: %+v", after)
+	}
 }
 
 func TestLegacyPlanWriteCannotReplaceSelectedTaskPlan(t *testing.T) {
@@ -302,4 +519,68 @@ func TestFixedPlanOnlyTheDefaultWorkTextCanChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While the implementer's task runs, the owner selects a version that changes that task and then a
+// version that adds a task needing it. Neither version ends or starts a step of the running task:
+// its attempt stays current with the definition it was granted, its one launch stays bound, and the
+// added task cannot start while the task it needs runs.
+func TestVersionsThatChangeAndAddTasksEndOrStartNoStepOfTheRunningTask(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	const firstText, changedText, followText = "Build the widget.", "Build the widget and its manual.", "Document the widget."
+	document := apitest.UploadVersionsTo(t, rig.Handler, rig.Issue.Key, "plan.md",
+		":::plan_task{#work}\n"+firstText+"\n:::\n",
+		":::plan_task{#work}\n"+changedText+"\n:::\n",
+		":::plan_task{#work}\n"+changedText+"\n:::\n\n:::plan_task{#follow}\n"+followText+"\n:::\n")
+	plan := "/plans/" + uuid.NewString()
+	work := func(agent, model, text string) map[string]any {
+		return map[string]any{"id": "work", "role": "implementer", "agent": agent, "model": model, "text": text}
+	}
+	selectVersion := func(n int, tasks ...map[string]any) {
+		t.Helper()
+		selected := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select a plan version", rig.Call(t, http.MethodPut, plan, rig.Daemon,
+			map[string]any{"source": "owner", "generation": 1, "artifact_id": document, "version": n, "tasks": tasks}), http.StatusOK))
+		if selected.Version == nil || *selected.Version != n {
+			t.Fatalf("the selected plan = %+v, want version %d", selected, n)
+		}
+	}
+	read := func() workflowstore.TaskWorkflow {
+		t.Helper()
+		return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the workflow",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	selectVersion(1, work("impl-a", "model-a", firstText))
+	team := uuid.NewString()
+	attempt := testserver.TakeDispositionTask(t, rig, apitest.TaskSlotIn(t, read(), "work"), team)
+	worker := rig.Worker(t, "session-running-work")
+	rig.Confirm(t, attempt, team, worker)
+	requireUntouched := func(when string) {
+		t.Helper()
+		now := read()
+		running := apitest.TaskAttemptIn(t, now, attempt)
+		launch := running.LatestLaunch()
+		definition := running.Definition
+		if apitest.TaskSlotIn(t, now, "work").Attempt != attempt || !running.Current ||
+			definition.Agent != "impl-a" || definition.Model != "model-a" || definition.Text != firstText {
+			t.Fatalf("%s the running task holds attempt %s, current=%t, agent %q, model %q, text %q; want attempt %s current with version 1's task",
+				when, apitest.TaskSlotIn(t, now, "work").Attempt, running.Current, definition.Agent, definition.Model, definition.Text, attempt)
+		}
+		if len(now.Attempts) != 1 || len(running.Launches) != 1 || launch == nil || launch.Retired || launch.EndedAt != nil || launch.Session != worker.Token {
+			t.Fatalf("%s the workflow holds attempts %+v and launches %+v; want the one attempt with its one launch bound to %s",
+				when, now.Attempts, running.Launches, worker.Token)
+		}
+	}
+
+	selectVersion(2, work("impl-b", "model-b", changedText))
+	requireUntouched("after the version that changes the running task")
+	selectVersion(3, work("impl-b", "model-b", changedText), map[string]any{"id": "follow", "role": "implementer", "text": followText, "needs": []string{"work"}})
+	requireUntouched("after the version that adds a task needing it")
+	follow := apitest.TaskSlotIn(t, read(), "follow")
+	if follow.Ready || follow.Attempt != "" {
+		t.Fatalf("the added task is ready=%t with attempt %q while the task it needs runs, want it waiting", follow.Ready, follow.Attempt)
+	}
+	apitest.WantStatus(t, "the added task cannot start while the task it needs runs", rig.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(follow.Key)+"/take",
+		rig.Daemon, apitest.TakeTaskBody(team, uuid.NewString(), max(follow.ReadinessRevision, 1))), http.StatusConflict)
+	requireUntouched("after the refused take of the added task")
 }
