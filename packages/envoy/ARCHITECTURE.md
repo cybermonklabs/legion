@@ -1515,6 +1515,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The other servers can still hold such a message whole, and a purge deletes their copies too, so the pass that purges old interest markers purges nothing beside an unread row (`kvwatch.ScanFailOnUnread`).
   A listener's copy of a bucket that starts beside one is not complete, and is not served until the leader reads the message again or holds it no more.
 
+- After its scan, a read of a listener's copy of a bucket waits for the newest record of its keys, as the stream's leader names it.
+  After a gap past its scan's end, or at its scan's end when that newest record is older than the last one in the leader's stream state, or when that state came from another server, the read lists the keys that the leader holds (`bus.KeyValue.StoredKeys`).
+  A list takes nothing off the wait for the newest record, since an older record of a key pays for that key in the list.
+  The leader's stream state is taken as current.
+  A server that is behind and wrongly calls itself the leader can end a read early.
+
 - The topology provisioner owns `envoy_private_projects`; Dispatch alone writes one key per project that is private or turns private, and the completion marker `synced`.
   Only a person's act removes a project from it, and the list can make a project private in Dispatch's database, never public: a restore of the database from an older backup must not open a private project.
   A switch's revision never stands for another switch, also after a restore, and no switch changes its state: that a key's switch is missing is the only sign that the database lost it.
