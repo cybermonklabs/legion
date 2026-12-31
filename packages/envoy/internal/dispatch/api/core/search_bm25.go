@@ -738,7 +738,7 @@ func searchBM25Counted(projects searchProjectScope, kinds SearchKinds, p searchB
 }
 
 func searchBM25CountSQL(projects searchProjectScope, kinds SearchKinds, p searchBM25Params) string {
-	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p)
+	matches := `select 1 from search_items s where ` + searchBM25Counted(projects, kinds, p) + ` and ` + `(jsonb_array_length(` + searchParam(p.viewer) + `::jsonb->'sees') > 1 or exists (select from projects hiding where hiding.key = s.project_key offset 0) and exists (select from projects again where again.key = s.project_key offset 0))`
 	if kinds&(1<<searchCommentKind) == 0 {
 		matches += ` and not ` + searchBM25StatusItem(p) + `
   union all
