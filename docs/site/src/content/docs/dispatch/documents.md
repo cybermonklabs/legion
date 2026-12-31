@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
+When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
+
 A list item in a priority description can start with a heading, also a heading that holds a line
 break. When Dispatch saves the description, the heading stays in its item.
 
@@ -216,9 +219,14 @@ and that the exact effect shows only against the live document. An entry whose e
 shows that text as **Position unknown**, with **Copy text**. Where the entry's edits fit the
 document and add to it, the entry also offers **Apply to this document**: your browser saves the
 edits again as edits of the document as it is now, and sends them. **Discard** removes
-that entry alone. **Discard** and **Apply to this document** are the only ways an entry goes;
+that entry alone. **Discard** and **Apply to this document** are the only ways a saved entry goes;
 signing in or out removes none. A document whose page you have open shows the same line beside its
 connection.
+
+An entry can hold a copy of the whole document as it was before a rebuild. It says so, and it offers
+no **Apply to this document**, since that would add the old text beside the new: copy only what is
+missing. Where your browser could not save an edit, its entry says that only this tab holds it, and
+closing or reloading the tab loses it.
 
 Edits saved while you were signed in show only to you, also when Dispatch does not let you read
 their document. Edits saved by an older version of Dispatch name no person, so they show to whoever
@@ -325,7 +333,7 @@ Choose the chip to see the review history. Beside it:
   names the latest one, for example **Approve v13**.
 - **Request changes** asks you for a reason, which goes back to the agent.
 
-The request also reaches your Inbox as an **Approval requested** card. Answering either one is the
+The request also reaches your Inbox as an **Approval request** card. Answering either one is the
 same review. When you approved an earlier version of the document, the card puts
 `Approved at version N on <date> by <who>.` under the question, with a **Show diff** control that
 shows what changed between that version and the one you are asked to approve, with every ask
