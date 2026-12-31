@@ -493,6 +493,8 @@ var backgroundOutLoops = []backgroundOut{
 	{"meaning vectors fill", "a boot fill that stops once its progress row says done (cmd/dispatch/startup_store_loops.go's startStoreLoops)"},
 	{"search counts", "one loop that fills the BM25 counts of the long items with none or with counts of another fingerprint, until that fill's own record says done, and then looks every minute for a project on the word counts' list, " +
 		"where the migration that made the counts puts each project once (internal/dispatch/api/search_items.go's RunSearchCounts); the triggers on search_items write both counts of each item a write stores"},
+	{"anchor artifact spelling fill", "a boot fill that reads the anchor of each comment and ask once, rewrites the ones that name their document in an older spelling, and stops once its record says done " +
+		"(internal/dispatch/api/anchor_artifact_spelling_fill.go's RunAnchorArtifactSpellingFill); a write of this build stores the canonical spelling, so the load owes it none, and seed-finish waits for its end"},
 	{"key fill", "gives each row stored before row security its project's keys, in batches at a set share of the database's time, and stops once every step of key_fills has its end " +
 		"(internal/dispatch/api/key_fill.go's RunKeyFill, internal/dispatch/store/key_fill_background.go's Store.FillKeysInBackground); a write of this build stores its row's keys, so the load owes it none"},
 	{"session tuples", "writes the keys of the graph's tuples of a session that more than 200 of them name, a step at a time, once a change of that session's own keys marks it " +

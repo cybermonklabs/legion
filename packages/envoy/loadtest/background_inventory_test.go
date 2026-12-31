@@ -120,6 +120,7 @@ var serverLeaseLoops = map[string]string{
 	"check states":                         "check states settler",
 	"boot repairs":                         "boot repairs",
 	"Legion facts":                         "Legion facts",
+	"anchor artifact spelling fill":        "anchor artifact spelling fill",
 	"key fill":                             "key fill",
 	"search counts":                        "search counts",
 	"search coverage report":               "search coverage report",
