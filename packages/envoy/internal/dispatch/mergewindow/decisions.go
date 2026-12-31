@@ -131,6 +131,15 @@ func missingSince(s Snapshot, v Evaluation, prior map[string]time.Time, now time
 	return missing
 }
 
+// unreadStacksSince and endUnreadStacks, as the tests-first commit has them: nothing keeps the time
+// a stack has been unread from and nothing marks it, as before, so the new tests show what the fix
+// changes.
+func unreadStacksSince(Snapshot, map[int]time.Time, time.Time) map[int]time.Time { return nil }
+
+func endUnreadStacks(s Snapshot, _ map[int]time.Time, _ time.Time, _ time.Duration) (Snapshot, time.Time) {
+	return s, time.Time{}
+}
+
 func (v Evaluation) waitForFacts(s Snapshot, missing map[string]time.Time, now time.Time, wait time.Duration) time.Time {
 	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) ||
 		slices.Contains(s.RequiredChecks, checknames.MergeOrderCheck) {

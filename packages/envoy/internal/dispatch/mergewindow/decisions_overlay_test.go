@@ -815,10 +815,6 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			}
 			return window(prs...)
 		}
-		// #3 with no issue can at best tie #1, outside the queue and out of flight, so no outcome
-		// lets it hold #1: the window asks the worker nothing of #1 and #3, and #1 neither lists
-		// #3's checks nor names #3. Without the fix the replay asks that question again and #1
-		// lists #3's checks.
 		for _, row := range []struct {
 			rank  mergewindow.DeliveryRank
 			named bool

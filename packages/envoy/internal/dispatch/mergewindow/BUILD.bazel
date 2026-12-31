@@ -65,6 +65,7 @@ go_test(
         "ask_order_test.go",
         "bot_boot_judgement_test.go",
         "budget_repair_test.go",
+        "caporder_internal_test.go",
         "carry_test.go",
         "check_producers_test.go",
         "check_writes_test.go",
