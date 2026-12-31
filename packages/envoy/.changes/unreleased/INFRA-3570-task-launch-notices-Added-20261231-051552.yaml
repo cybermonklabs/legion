@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch accepts design approval notices for the exact active task launch. A failed delivery can retry the same message and listener key while that launch holds the task.
+time: 2026-12-31T05:15:52Z
+custom:
+    Issue: INFRA-3570
