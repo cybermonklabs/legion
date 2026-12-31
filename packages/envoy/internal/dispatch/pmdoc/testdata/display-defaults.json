@@ -1,0 +1,64 @@
+{
+  "bullet_list": null,
+  "code_block": null,
+  "dispatchAsk": {
+    "by": "unknown",
+    "id": null
+  },
+  "emphasis": {
+    "marker": "*"
+  },
+  "footnote_definition": null,
+  "footnote_reference": null,
+  "hardbreak": null,
+  "heading": null,
+  "html": null,
+  "image": null,
+  "link": null,
+  "list_item": {
+    "spread": true
+  },
+  "ordered_list": null,
+  "proofApproved": {
+    "by": "unknown",
+    "id": null
+  },
+  "proofAuthored": {
+    "by": "human:unknown",
+    "id": null
+  },
+  "proofComment": {
+    "by": "unknown",
+    "id": null
+  },
+  "proofFlagged": {
+    "by": "unknown",
+    "id": null
+  },
+  "proofSuggestion": {
+    "agentId": null,
+    "by": "unknown",
+    "content": null,
+    "createdAt": null,
+    "debugAutoFixedQuotes": null,
+    "debugAutoFixedQuotesReason": null,
+    "focusAreaId": null,
+    "focusAreaName": null,
+    "id": null,
+    "kind": "replace",
+    "orchestrator": null,
+    "proposalId": null,
+    "provisional": null,
+    "runId": null,
+    "status": null
+  },
+  "strong": {
+    "marker": "*"
+  },
+  "table_cell": {
+    "alignment": "none"
+  },
+  "table_header": {
+    "alignment": "none"
+  }
+}
