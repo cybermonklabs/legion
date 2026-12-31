@@ -1,0 +1,5 @@
+kind: Fixed
+body: A handoff read that finishes after the channel shuts down no longer writes a Codex session note.
+time: 2026-12-31T11:46:02Z
+custom:
+  Issue: INFRA-3530

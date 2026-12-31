@@ -1066,6 +1066,8 @@ export type OpenHostRecords = (input: {
   readonly steps: HostFileSteps
 }) => Promise<HostRead<{ readonly records: DeliveryRecords; readonly view: RecordView }>>
 
+export type HandoffWatch = (handoffFile: string, changed: () => Promise<void>) => () => void
+
 interface ClaudeRecordsConfig {
   readonly configDir: string
   readonly requiresKeeper: boolean
@@ -4063,7 +4065,7 @@ function installSessionAdoption(
   const adoptHandoff = async (): Promise<string | undefined> => {
     if (handoffFile === undefined) return undefined
     const next = await readSessionHandoff(handoffFile)
-    if (next === undefined || next === identity.id) return undefined
+    if (vars.shuttingDown || next === undefined || next === identity.id) return undefined
     if (vars.connectionLost !== undefined) return undefined
     const previous = identity.id
     const { hostRecords } = options
@@ -4184,16 +4186,14 @@ function staleRolePrune(context: RolePruneContext): () => Promise<void> {
   return () => pruneStaleSessionRoles(options.stateDirectory, identity.id)
 }
 
-type HandoffWatch = (handoffFile: string, changed: () => Promise<void>) => () => void
-
 interface HandoffWatchContext {
   readonly handoffFile: string | undefined
   readonly requestHeartbeat: () => Promise<void>
-  readonly watch: HandoffWatch | undefined
+  readonly watch: HandoffWatch
 }
 
 function watchHandoffFile(context: HandoffWatchContext): () => void {
-  const { handoffFile, requestHeartbeat, watch = pollHandoffFile } = context
+  const { handoffFile, requestHeartbeat, watch } = context
   if (handoffFile === undefined) return () => undefined
   const unwatch = watch(handoffFile, requestHeartbeat)
   void requestHeartbeat()
@@ -4434,10 +4434,8 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     } finally {
       heartbeatInFlight = false
       const requested = heartbeatRequested
-      if (requested !== undefined) {
-        heartbeatRequested = undefined
-        void heartbeat().finally(requested.resolve)
-      }
+      heartbeatRequested = undefined
+      if (requested !== undefined) void heartbeat().then(requested.resolve, requested.reject)
     }
   }
   later.heartbeat = heartbeat
@@ -4489,7 +4487,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     const unwatchHandoffFile = watchHandoffFile({
       handoffFile,
       requestHeartbeat,
-      watch: options.watchHandoff,
+      watch: options.watchHandoff ?? pollHandoffFile,
     })
     endHeartbeats = () => {
       clearInterval(heartbeatTimer)
