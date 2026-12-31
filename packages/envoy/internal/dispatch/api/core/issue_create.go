@@ -772,9 +772,7 @@ type nearCopyOutcome struct {
 func (s *Server) runNearCopyGate(
 	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string, force bool,
 ) nearCopyOutcome {
-	if s.NearCopyGateRun != nil {
-		s.NearCopyGateRun()
-	}
+	s.Hooks.beforeNearCopyGate()
 	gate := s.duplicateGate(ctx, who, project, title, spec, ancestors)
 	refusals := gate.refusals()
 	check := &nearCopyCheck{force: force, candidates: gate.Candidates, readMS: gate.ReadMS, readStage: gate.ReadStage}

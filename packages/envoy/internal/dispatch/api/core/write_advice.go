@@ -92,7 +92,7 @@ func (s *Server) computeWriteAdvice(
 	row *adviceIssueRow,
 ) (*displaymodel.WriteAdvice, error) {
 	advice := &displaymodel.WriteAdvice{YourOpenAsks: []displaymodel.AdviceAsk{}, IssueStatus: status}
-	if err := s.runAdviceQueryHook(ctx, tx, "session_writes_since_human"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "session_writes_since_human"); err != nil {
 		return nil, &adviceQueryError{query: "session_writes_since_human", err: err}
 	}
 	count := 0
@@ -103,7 +103,7 @@ func (s *Server) computeWriteAdvice(
 		count = min(count+1, contracts.SessionWritesSinceHumanMax)
 	}
 	advice.SessionWritesSinceHuman = &count
-	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
 	rows, err := tx.Query(ctx, `
@@ -145,7 +145,7 @@ func (s *Server) computeWriteAdvice(
 func (s *Server) legionManagedStatusAdvice(ctx context.Context, tx pgx.Tx, route, issueKey string, row *adviceIssueRow) (*bool, error) {
 	var managed bool
 	readErr, lostErr := ReadOnSavepoint(ctx, tx, func(walk pgx.Tx) error {
-		if err := s.runAdviceQueryHook(ctx, walk, "legion_managed_status"); err != nil {
+		if err := s.Hooks.beforeAdviceQuery(ctx, walk, "legion_managed_status"); err != nil {
 			return err
 		}
 		var err error
@@ -196,7 +196,7 @@ func declinedAskHead(body string) string {
 const declinedResolution = `resolution->>'kind' = '` + model.AskResolutionDeclined + `'`
 
 func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey string) ([]displaymodel.AdviceDeclinedAsk, error) {
-	if err := s.runAdviceQueryHook(ctx, tx, "declined_asks"); err != nil {
+	if err := s.Hooks.beforeAdviceQuery(ctx, tx, "declined_asks"); err != nil {
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, `
@@ -223,13 +223,6 @@ func (s *Server) readDeclinedAsks(ctx context.Context, tx pgx.Tx, issueKey strin
 		return nil, err
 	}
 	return declined, nil
-}
-
-func (s *Server) runAdviceQueryHook(ctx context.Context, tx pgx.Tx, query string) error {
-	if s.AdviceQueryHook == nil {
-		return nil
-	}
-	return s.AdviceQueryHook(ctx, tx, query)
 }
 
 func (s *Server) WriteAdvice(

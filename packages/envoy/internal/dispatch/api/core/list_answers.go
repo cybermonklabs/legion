@@ -37,7 +37,7 @@ type ListAnswerBytes []byte
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
 
-	listAnswersTestHooks
+	hooks listAnswersTestHooks
 }
 
 func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool {
@@ -49,7 +49,7 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 		return false
 	}
 	writeListAnswerBytes(w, key.gzip, kept)
-	c.afterKeptAnswer()
+	c.hooks.afterKeptAnswer()
 	return true
 }
 

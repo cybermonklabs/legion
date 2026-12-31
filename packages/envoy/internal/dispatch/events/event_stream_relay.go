@@ -126,7 +126,7 @@ type EventStreamRelay struct {
 	clock                 clock.Clock
 	lagEvery              time.Duration
 
-	relayTestHooks
+	hooks relayTestHooks
 
 	running duty.Work
 
@@ -318,7 +318,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			}
 		}
 		gaps.stop()
-		ended := r.beforeRead()
+		ended := r.hooks.beforeRead()
 		started := timers.Now()
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
@@ -332,7 +332,7 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 		ended()
 		gaps.schedule(safe, gap)
 		r.measureLag(g, timers.Now(), timers.Now().Sub(started))
-		r.runAfterRead(safe, gap)
+		r.hooks.runAfterRead(safe, gap)
 	}
 }
 
@@ -386,7 +386,7 @@ func (r *EventStreamRelay) read(ctx context.Context, g *relayGeneration, checkRe
 }
 
 func (r *EventStreamRelay) page(ctx context.Context, after int64, afterAt time.Time, through int64) ([]model.Event, error) {
-	defer r.beforePage()()
+	defer r.hooks.beforePage()()
 	return r.deps.ReadLog(ctx, after, afterAt, through, r.deps.PageLimit)
 }
 

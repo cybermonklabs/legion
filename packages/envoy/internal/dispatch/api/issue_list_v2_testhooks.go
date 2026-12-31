@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -5,7 +7,7 @@ import (
 )
 
 // V2IssueListTexts returns every statement text the /api/v2 issue-list builder wrote, keyed by its
-// inventory name (v2IssueListTextKey.name), so tests can hold every generated text to the access
+// inventory name (v2IssueListTextKey.Name), so tests can hold every generated text to the access
 // rule.
 func (s *server) V2IssueListTexts() map[string]string {
 	texts := make(map[string]string, len(core.V2IssueListBuiltByKey))

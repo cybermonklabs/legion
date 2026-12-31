@@ -517,9 +517,7 @@ func (s *Server) readChecksOfClose(ctx context.Context, call *IssueWriteCall, wr
 	call.CloseRead = read
 	if read != nil && read.Refusal == nil {
 		s.SettleIssueBeforeClose(call.Outliving, call.Key)
-		if s.AfterCloseSettlement != nil {
-			s.AfterCloseSettlement(ctx, call.Key)
-		}
+		s.Hooks.afterCloseSettlement(ctx, call.Key)
 	}
 	return nil, nil
 }
@@ -827,9 +825,7 @@ func (s *Server) PrepareIssueWrite(
 			return IssueWriteResult{}, err
 		}
 	}
-	if s.AfterIssueLoad != nil {
-		s.AfterIssueLoad(ctx, key)
-	}
+	s.Hooks.afterIssueLoad(ctx, key)
 	if fold != nil && before.Status == "done" {
 		if err := fold.verifyRetry(ctx, tx, key, call.Writer); err != nil {
 			return IssueWriteResult{}, err
