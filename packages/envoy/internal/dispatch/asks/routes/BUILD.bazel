@@ -48,7 +48,10 @@ go_library(
 go_test(
     name = "routes_test",
     size = "small",
-    srcs = ["precondition_test.go"],
+    srcs = [
+        "open_test.go",
+        "precondition_test.go",
+    ],
     embed = [":routes"],
     deps = ["//packages/envoy/internal/dispatch/api/apicode"],
 )

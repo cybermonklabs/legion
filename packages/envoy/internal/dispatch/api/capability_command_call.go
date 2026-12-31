@@ -106,10 +106,14 @@ func commandCallOf(command string, given goingtools.Arguments) commandCall {
 	case "dispatch_ask":
 		call.uploadedPictures()
 	case "dispatch_edit_ask":
-		// --clear-images (images null) sends an empty list of pictures.
+		// --clear-images (images null) sends an empty list of pictures, and --clear-ref (ref null) an
+		// empty reference: on the route a null keeps either.
 		if images, given := call.arguments["images"]; given && goingtools.ArgumentKind(images) == jsontext.KindNull {
 			call.arguments["pictures"] = goingtools.ArgumentArray()
 			delete(call.arguments, "images")
+		}
+		if ref, given := call.arguments["ref"]; given && goingtools.ArgumentKind(ref) == jsontext.KindNull {
+			call.send("ref", "")
 		}
 		call.uploadedPictures()
 	case "dispatch_issue_update":

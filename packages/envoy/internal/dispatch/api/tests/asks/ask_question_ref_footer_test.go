@@ -129,7 +129,7 @@ func TestALegacyAsksFirstRewordRecordsWhatItAttached(t *testing.T) {
 	target := "dispatch://" + rig.otherIssue(t, "The legacy target")
 	ridge := rig.upload(t, "ridge.png")
 	paragraph := rig.paragraphOf(t, ridge)
-	askID := rig.ask(t, "Which way?\n\nRef: "+target, ridge)
+	askID := rig.ask(t, "Which way?\n\nRef: "+target+"\n\n"+paragraph)
 	requireQuestion(t, "the legacy ask", rig, askID, "Which way?\n\nRef: "+target+"\n\n"+paragraph)
 	if row := attachedRecordOf(t, rig.database, askID); row.found {
 		t.Fatalf("the ask opened as an older client opens it holds the attachments row %+v, want none", row)

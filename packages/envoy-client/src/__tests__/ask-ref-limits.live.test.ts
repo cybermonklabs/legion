@@ -223,6 +223,47 @@ describe.skipIf(!dispatchStackEnabled)("ask length and picture addresses through
     5_000
   );
 
+  test("a question at the combined limit that shows the address its picture's upload gets is taken, and one that shows an earlier version is refused before any upload", async () => {
+    const { key } = await createIssue(PROJECT, "Show a picture's planned address at the limit");
+    const ridge = await picture(key, "ridge.png");
+    await ask(key, QUESTION, "--image", ridge);
+    const showing = (version: number) =>
+      `Which ridge? ![ridge.png](dispatch://${key}/artifact/ridge-png@v${version})`;
+    const label = "Yes";
+    const options = JSON.stringify([
+      { label, description: "x".repeat(32_000 - showing(2).length - label.length) },
+    ]);
+    const listAsks = () =>
+      asPerson<AskRead["ask"][]>("GET", `/api/v1/issues/${key}/asks?state=all`);
+    const artifactsBefore = await readArtifacts(key);
+    const asksBefore = await listAsks();
+    expect(artifactsBefore.filter((row) => row.name.endsWith(".png"))).toMatchObject([
+      { name: "ridge.png", versions: [{ number: 1 }] },
+    ]);
+
+    const earlier = await runAs(SESSION, "ask", [
+      "--issue",
+      key,
+      "--question",
+      showing(1),
+      "--options-json",
+      options,
+      "--image",
+      ridge,
+    ]);
+    const earlierOutput = earlier.stdout + earlier.stderr;
+    expect(earlier.code, earlierOutput).not.toBe(0);
+    expect(earlierOutput).toMatch(/CAP_EXCEEDED.*32\d{3}/s);
+    expect(await readArtifacts(key), earlierOutput).toEqual(artifactsBefore);
+    expect(await listAsks(), earlierOutput).toEqual(asksBefore);
+
+    const id = await ask(key, showing(2), "--options-json", options, "--image", ridge);
+    await expectAsk(key, id, showing(2), [`dispatch://${key}/artifact/ridge-png`]);
+    expect((await readArtifacts(key)).filter((row) => row.name.endsWith(".png"))).toMatchObject([
+      { name: "ridge.png", versions: [{ number: 1 }, { number: 2 }] },
+    ]);
+  }, 10_000);
+
   test("an ask's picture gets the address Dispatch assigns when a retired document holds its slug", async () => {
     const { key } = await createIssue(
       PROJECT,

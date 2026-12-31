@@ -685,7 +685,7 @@ async function prepareEdit(
   const carried =
     question === undefined || blockBacked || current === undefined
       ? undefined
-      : legacyQuestionAttachments(current.question, question);
+      : legacyQuestionAttachments(current.question ?? "", question);
   const reference = ref ?? carried?.ref;
   const owner =
     pictureChange === "replace"

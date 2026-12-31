@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -121,10 +120,6 @@ func GoingRequestBody(entry GoingAction, route GoingRoute, arguments goingtools.
 		}
 	}
 	body := goingtools.Arguments{}
-	if value, given := arguments["ref"]; entry.Action == "dispatch_edit_ask" && given && goingtools.ArgumentKind(value) == jsontext.KindNull {
-		arguments = maps.Clone(arguments)
-		arguments["ref"] = goingtools.ArgumentString("")
-	}
 	for _, field := range entry.Request {
 		parent, _, nested := strings.Cut(route.Members[field.Name].To, ".")
 		if _, given := arguments[field.Name]; field.Required && nested && !given {

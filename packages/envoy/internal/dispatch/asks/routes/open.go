@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -250,19 +249,12 @@ func NewAskOf(input CreateAskInput, questionSent, picturesPending bool) (asking.
 			return asking.NewAsk{}, err
 		}
 	}
-	// A request that sends its authored wording, or a reference apart from it, comes from a client
-	// that knows the record of attachments, and its ask has one. Without either, the question is one
-	// that an older client rendered: it takes its pictures as before, and an edit infers what the ask
+	// A request that sends its authored wording, a reference or pictures apart from its question
+	// comes from a client that knows the record of attachments, and its ask has one. Without any of
+	// them, the question is one that an older client rendered, and an edit infers what the ask
 	// attached (asking.Edit).
-	switch {
-	case input.AuthoredQuestion != nil || input.Ref != "":
+	if input.AuthoredQuestion != nil || input.Ref != "" || len(input.Pictures) > 0 {
 		ask.Question, ask.Attachments = asking.RenderQuestion(ask.Question, input.Ref, pictures)
-	case len(pictures) > 0:
-		ask.Question = strings.TrimRightFunc(ask.Question, unicode.IsSpace)
-		if ask.Question != "" {
-			ask.Question += "\n\n"
-		}
-		ask.Question += strings.Join(pictures, "\n")
 	}
 	if questionSent && !picturesPending {
 		if err := asking.RefuseEmptyQuestion(ask.Question); err != nil {

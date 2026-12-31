@@ -11,13 +11,12 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { canonicalRepo } from "@legion/contracts/repo";
 import type { z } from "zod";
-import { askWordingProblem, withAskPictures } from "../dispatch-ask-input";
+import { askWordingProblem } from "../dispatch-ask-input";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
 import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
-import { pictureLine } from "../dispatch-pictures";
 import { formatZodIssues } from "../tool-input-errors";
 import { realZodSchemaApi } from "../zod-schema-api";
 import { RESULTS_AT_AS_OF_PROBLEM } from "./as-of";
@@ -736,16 +735,16 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
   const pictures =
     pictureSendingTools[tool] === true ? await localPictures(owner.args.images, cwd, problems) : [];
   const checkedArgs = parsed.success && !standIn ? (parsed.data as ToolArguments) : owner.args;
+  // Before any picture is uploaded, the authored question and options must fit an event, since
+  // Dispatch only adds to them. Whether a picture adds a line depends on whether the question
+  // already shows the address its upload gets, which the create or edit preflight, or the gate for
+  // an older server, works out.
   if (
     (tool === "dispatch_ask" || tool === "dispatch_edit_ask") &&
     typeof checkedArgs.question === "string" &&
     pictures.length > 0
   ) {
-    const minimum = withAskPictures(
-      checkedArgs.question,
-      pictures.map(({ name }) => pictureLine(name, "dispatch://x/artifact/x@v1"))
-    );
-    const problem = askWordingProblem(minimum, checkedArgs.options);
+    const problem = askWordingProblem(checkedArgs.question, checkedArgs.options);
     if (problem !== undefined) problems.push(problem);
   }
   return {

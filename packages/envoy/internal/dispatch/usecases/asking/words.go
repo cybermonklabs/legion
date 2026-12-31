@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -22,7 +21,9 @@ var questionPictureLine = regexp.MustCompile(`^!\[(?:\\[\\\[\]\x60]|[^\\\[\]\x60
 
 // RenderQuestion is the question that Dispatch stores for wording and its attachments: the wording
 // as written, then a footer for a reference that the wording does not cite, then a paragraph of the
-// attached pictures that it does not show. The record it returns says where it rendered each.
+// attached pictures that it does not show. Where the wording ends inside a fenced code block, what
+// Dispatch adds first closes the block, so the footer and the pictures are not code. The record it
+// returns says where it rendered each.
 func RenderQuestion(wording, ref string, pictures []string) (string, *model.AskAttachments) {
 	attached := &model.AskAttachments{Ref: ref, Pictures: slices.Clone(pictures)}
 	if attached.Pictures == nil {
@@ -31,7 +32,7 @@ func RenderQuestion(wording, ref string, pictures []string) (string, *model.AskA
 	question := wording
 	if ref != "" && !citesRef(question, ref) {
 		attached.FooterAt = new(len(question))
-		question += questionRefPrefix + ref
+		question += footerAfter(question, ref)
 	}
 	shown := shownPictures(question)
 	var missing []string
@@ -41,11 +42,49 @@ func RenderQuestion(wording, ref string, pictures []string) (string, *model.AskA
 		}
 	}
 	if len(missing) > 0 {
-		question = strings.TrimRightFunc(question, unicode.IsSpace)
 		attached.PicturesAt = new(len(question))
-		question = withQuestionPictures(question, strings.Join(missing, "\n"))
+		question += picturesAfter(question, strings.Join(missing, "\n"))
 	}
 	return question, attached
+}
+
+// footerAfter is what Dispatch adds after question for a reference footer.
+func footerAfter(question, ref string) string {
+	return fenceCloser(question) + questionRefPrefix + ref
+}
+
+// picturesAfter is what Dispatch adds after question for a paragraph of pictures.
+func picturesAfter(question, paragraph string) string {
+	if question == "" {
+		return paragraph
+	}
+	return fenceCloser(question) + "\n\n" + paragraph
+}
+
+// fenceCloser is the closing fence of the fenced code block that question ends inside, on a line
+// of its own, or "" where a paragraph after question is not code.
+func fenceCloser(question string) string {
+	probe := question + "\n\nx"
+	at := len(probe) - 1
+	for _, span := range text.CodeRanges(probe) {
+		if !span.Block || span.Start > at || span.End <= at {
+			continue
+		}
+		opener, _, _ := strings.Cut(probe[span.Start:], "\n")
+		opener = strings.TrimLeft(opener, " ")
+		if opener == "" || opener[0] != '`' && opener[0] != '~' {
+			return ""
+		}
+		fence := opener[:len(opener)-len(strings.TrimLeft(opener, opener[:1]))]
+		if len(fence) < 3 {
+			return ""
+		}
+		if strings.HasSuffix(question, "\n") {
+			return fence
+		}
+		return "\n" + fence
+	}
+	return ""
 }
 
 func citesRef(question, ref string) bool {
@@ -58,19 +97,23 @@ func citesRef(question, ref string) bool {
 }
 
 // wordingOf is question without what Dispatch added to it as attached records: first the
-// paragraph of pictures, then the reference footer, each only where question still ends with what
-// Dispatch added there. Text that no longer ends so is the author's, and stays.
+// paragraph of pictures, then the reference footer, each only where question still ends with
+// exactly what Dispatch added there. Text that no longer ends so is the author's, and stays.
 func wordingOf(question string, attached *model.AskAttachments) string {
 	if attached == nil {
 		return question
 	}
-	if at := attached.PicturesAt; at != nil {
-		body, paragraph := splitQuestionPictures(question)
-		if paragraph != "" && len(body) == *at && picturesAttached(paragraph, attached.Pictures) {
+	if at := attached.PicturesAt; at != nil && *at >= 0 && *at <= len(question) {
+		body := question[:*at]
+		paragraph, added := strings.CutPrefix(question[*at:], fenceCloser(body)+"\n\n")
+		if !added && body == "" {
+			paragraph, added = question, true
+		}
+		if added && paragraph != "" && picturesAttached(paragraph, attached.Pictures) {
 			question = body
 		}
 	}
-	if at := attached.FooterAt; at != nil && *at >= 0 && *at <= len(question) && question[*at:] == questionRefPrefix+attached.Ref {
+	if at := attached.FooterAt; at != nil && *at >= 0 && *at <= len(question) && question[*at:] == footerAfter(question[:*at], attached.Ref) {
 		question = question[:*at]
 	}
 	return question
@@ -155,16 +198,6 @@ func splitQuestionPictures(question string) (body, pictures string) {
 		return question, ""
 	}
 	return before, after
-}
-
-func withQuestionPictures(question, pictures string) string {
-	if question == "" {
-		return pictures
-	}
-	if pictures == "" {
-		return question
-	}
-	return question + "\n\n" + pictures
 }
 
 // shownPictures is the set of image addresses that question shows, wherever in it.

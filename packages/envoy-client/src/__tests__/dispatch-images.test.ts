@@ -1155,6 +1155,34 @@ describe("asks check their pictures before any upload", () => {
     expect(server.uploads).toEqual([]);
   });
 
+  test("the call's own check counts the authored question and options, and leaves picture lines to the preflight, which knows whether the question shows each", async () => {
+    const question = "Which ridge?";
+    const fill = DISPATCH_EVENT_BODY_MAX - question.length - "North".length;
+    const check = (description: string) =>
+      checkDispatchCall({
+        tool: "dispatch_ask",
+        args: {
+          issue: "DSP-41",
+          question,
+          options: [{ label: "North", description }],
+          images: [file("ridge.png", PNG)],
+        },
+        cwd: directory,
+        env: {},
+        exec: async () => {
+          throw new Error("no repository");
+        },
+        serverUrls: [config.url],
+      });
+
+    expect((await check("q".repeat(fill))).problems).toEqual([]);
+    expect((await check("q".repeat(fill + 1))).problems).toEqual([
+      expect.stringStartingWith(
+        `CAP_EXCEEDED: The question and options are ${DISPATCH_EVENT_BODY_MAX + 1} UTF-16 units.`
+      ),
+    ]);
+  });
+
   test("an ask's dry run on a server with no create preflight refuses a question its picture line takes over 1,000 units", async () => {
     const server = askDispatch([]);
 

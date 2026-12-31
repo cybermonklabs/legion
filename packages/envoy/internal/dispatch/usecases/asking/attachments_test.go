@@ -2,10 +2,12 @@ package asking
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 const (
@@ -47,6 +49,15 @@ func TestTheWordingComesBackFromWhatDispatchRendered(t *testing.T) {
 		{"a picture the wording shows", "This one: " + ridgeLine, "", []string{ridgeLine}, "This one: " + ridgeLine},
 		{"a typed paragraph of pictures and an attached picture", "Which way?\n\n" + cliffLine, "", []string{ridgeLine},
 			"Which way?\n\n" + cliffLine + "\n\n" + ridgeLine},
+		{"a wording that ends with spaces in code", "Which output?\n\n    value  ", "", []string{ridgeLine},
+			"Which output?\n\n    value  \n\n" + ridgeLine},
+		{"a wording that ends with a line break", "Which way?\n", "", []string{ridgeLine}, "Which way?\n\n\n" + ridgeLine},
+		{"a reference after a wording that ends with a line break", "Which way?\n", legacyTarget, []string{ridgeLine},
+			"Which way?\n\n\nRef: " + legacyTarget + "\n\n" + ridgeLine},
+		{"a wording that ends inside a fenced code block", "Which output?\n\n~~~text\nvalue", legacyTarget, []string{ridgeLine},
+			"Which output?\n\n~~~text\nvalue\n~~~\n\nRef: " + legacyTarget + "\n\n" + ridgeLine},
+		{"pictures after a wording that ends inside a fenced code block", "Which output?\n\n````\nvalue\n", "", []string{ridgeLine},
+			"Which output?\n\n````\nvalue\n````\n\n" + ridgeLine},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -56,6 +67,16 @@ func TestTheWordingComesBackFromWhatDispatchRendered(t *testing.T) {
 			}
 			if attached == nil || attached.Ref != row.ref || !slices.Equal(attached.Pictures, row.pictures) {
 				t.Fatalf("recorded %+v, want the reference %q and the pictures %q", attached, row.ref, row.pictures)
+			}
+			if footer := strings.LastIndex(question, questionRefPrefix+row.ref); attached.FooterAt != nil &&
+				(footer < 0 || text.InCode(text.CodeRanges(question), footer+len("\n\n"))) {
+				t.Fatalf("rendered no footer of %q outside code", question)
+			}
+			shown := shownPictures(question)
+			for _, line := range row.pictures {
+				if !shown[pictureAddress(line)] {
+					t.Fatalf("%q does not show the picture %s", question, line)
+				}
 			}
 			if wording := wordingOf(question, attached); wording != row.wording {
 				t.Fatalf("took back %q from %q, want the wording %q", wording, question, row.wording)
@@ -106,6 +127,16 @@ func TestAnEditRendersTheAttachmentsOfItsRecord(t *testing.T) {
 			rendered("Which way?", legacyTarget, ridgeLine), []Edit{{Ref: new("")}}, "Which way?\n\n" + ridgeLine},
 		{"a reference the wording cited, after a reword that drops it",
 			rendered("See "+legacyTarget+".", legacyTarget), []Edit{{Question: new("Which way now?")}}, "Which way now?\n\nRef: " + legacyTarget},
+		{"spaces that end the wording in code, after the pictures are cleared",
+			rendered("Which output?\n\n    value  ", "", ridgeLine), []Edit{{Pictures: &[]string{}}}, "Which output?\n\n    value  "},
+		{"a wording that ends inside a fenced code block, after its reference and pictures are cleared",
+			rendered("Which output?\n\n~~~text\nvalue", legacyTarget, ridgeLine), []Edit{{Ref: new(""), Pictures: &[]string{}}}, "Which output?\n\n~~~text\nvalue"},
+		{"a wording that ends inside a fenced code block, after its pictures are replaced",
+			rendered("Which output?\n\n~~~text\nvalue", legacyTarget, ridgeLine), []Edit{{Pictures: &[]string{cliffLine}}},
+			"Which output?\n\n~~~text\nvalue\n~~~\n\nRef: " + legacyTarget + "\n\n" + cliffLine},
+		{"a wording that ends inside a fenced code block, after its reference is cleared and its pictures attached again",
+			rendered("Which output?\n\n~~~text\nvalue", legacyTarget, ridgeLine), []Edit{{Ref: new("")}, {Pictures: &[]string{ridgeLine}}},
+			"Which output?\n\n~~~text\nvalue\n~~~\n\n" + ridgeLine},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

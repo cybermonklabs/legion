@@ -106,7 +106,7 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 		"InboxThreadFilters.urgency":    core.QueryNone,
 		"CreateMessageInput.urgency":    nil,
 		"EditAskV2Input.urgency":        nil,
-		"EditAskPreflightInput.urgency": nil,
+		"EditAskPreflightInput.urgency": nil, // TestAnEditPreflightTakesANullUrgencyAsThePatchDoes sends it and keeps the urgency.
 		"PatchIssueV2Input.status":      nil,
 	}
 
