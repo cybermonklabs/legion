@@ -250,6 +250,12 @@ function stopBeingFocusable(container: HTMLElement, record: FocusRecord): void {
   record.madeFocusable = false;
 }
 
+function laterDialogOwnsFocus(container: HTMLElement, active: Element | null): boolean {
+  const opened = [...focusRecords.keys()];
+  const later = opened.slice(opened.indexOf(container) + 1);
+  return later.some((dialog) => dialogOwnsFocus(dialog, active));
+}
+
 function focusFieldNextFrame(container: HTMLElement, record: FocusRecord): () => void {
   const frame = window.requestAnimationFrame(() => {
     record.firstFramePending = false;
@@ -258,7 +264,9 @@ function focusFieldNextFrame(container: HTMLElement, record: FocusRecord): () =>
     const active = document.activeElement;
     if (
       active === container ||
-      (!record.namedFieldTookFocus && !dialogOwnsFocus(container, active))
+      (!record.namedFieldTookFocus &&
+        !dialogOwnsFocus(container, active) &&
+        !laterDialogOwnsFocus(container, active))
     ) {
       field.focus();
     } else {

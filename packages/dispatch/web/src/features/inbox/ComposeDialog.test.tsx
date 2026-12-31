@@ -1741,6 +1741,26 @@ test("closing the dialog over a message asks before it discards it", async () =>
   }
 });
 
+test("a press beside a message to one session asks once, and Escape in its box then discards it", async () => {
+  const user = userEvent.setup();
+  const dialog = renderDialog();
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await write(user, "Comment", "Status, please.");
+    await user.click(backdropOf(screen.getByTestId("compose-dialog")));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Discard draft?");
+    const box = screen.getByRole("textbox", { name: "Comment" });
+    act(() => box.focus());
+    expect(dialog.onClose).not.toHaveBeenCalled();
+
+    await user.keyboard("{Escape}");
+    expect(screen.queryAllByText("Discard draft?").length).toBeLessThan(2);
+    expect(dialog.onClose).toHaveBeenCalledTimes(1);
+  } finally {
+    dialog.restore();
+  }
+});
+
 async function stopCompose(user: UserEvent, kind: keyof typeof STOPPED_NOTES): Promise<void> {
   const pane = within(screen.getByRole("dialog", { name: "New message" }));
   await user.click(pane.getByRole("button", { name: "Send" }));

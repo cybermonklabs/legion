@@ -517,6 +517,7 @@ function OutlineRefusal({
 }
 
 export interface HostDraft {
+  readonly asking: boolean;
   readonly starting: string;
   readonly onChange: (body: string) => void;
   readonly onDiscard: () => void;
