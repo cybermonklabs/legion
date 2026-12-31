@@ -32,6 +32,8 @@ type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
 
 type AgentInterruptResponseForTest = agentInterruptResponse
 
+type AgentRewindResponseForTest = agentRewindResponse
+
 type AgentSettingInputForTest = agentSettingInput
 
 type AgentSettingResponseForTest = agentSettingResponse

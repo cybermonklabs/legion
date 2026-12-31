@@ -69,6 +69,8 @@ api.agentMarkV2Input cleared_before none
 api.agentMarkV2Input pinned none
 api.agentMarkV2Input read_replies[] none
 api.agentMarkV2Input read_through none
+api.agentRewindInput cursor none
+api.agentRewindInput seq none
 api.agentSettingInput setting none
 api.agentSettingInput value none
 api.approvalRequestInput actor.act.agent none

@@ -235,6 +235,15 @@ func threadsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/rewinds", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.InterruptTestSession},
+					Body: map[string]any{"cursor": "before:1", "seq": 1}, As: alice,
+				}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/agents/{session_id}/settings", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{

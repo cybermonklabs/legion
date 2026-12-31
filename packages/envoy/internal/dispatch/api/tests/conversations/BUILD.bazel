@@ -18,6 +18,7 @@ go_test(
         "agent_message_repeat_test.go",
         "agent_messages_access_test.go",
         "agent_roles_privacy_test.go",
+        "agent_rewinds_test.go",
         "agent_settings_test.go",
         "agent_stream_history_test.go",
         "agent_stream_replay_bound_test.go",

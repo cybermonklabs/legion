@@ -201,7 +201,9 @@ func (r *reading) release() {
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {
-	if !bytes.Contains(raw, []byte(legionacp.UpdateTurnComplete)) && !bytes.Contains(raw, []byte(legionacp.UpdateSessionEnded)) {
+	if !slices.ContainsFunc([]string{legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded, legionacp.UpdateSessionRewound}, func(kind string) bool {
+		return bytes.Contains(raw, []byte(kind))
+	}) {
 		return 0
 	}
 	if l, ok := readLine(raw); ok && l.session == session && l.update.endsTurn() {
@@ -302,7 +304,15 @@ func (c *client) lines(ctx context.Context, session string, from, to int64) (int
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		return 0, nil, fmt.Errorf("the agent's earlier lines do not decode: %w", err)
 	}
-	return min(answer.From, to), answer.Updates, nil
+	return min(answer.From, to), slices.DeleteFunc(answer.Updates, c.wasTakenBack), nil
+}
+
+func (c *client) wasTakenBack(raw json.RawMessage) bool {
+	if len(c.takenBack) == 0 {
+		return false
+	}
+	l, _ := readLine(raw)
+	return slices.ContainsFunc(c.takenBack, func(back line) bool { return l.number >= back.update.Meta.From && l.number < back.number })
 }
 
 func goneUntil(err error) (first int64) {

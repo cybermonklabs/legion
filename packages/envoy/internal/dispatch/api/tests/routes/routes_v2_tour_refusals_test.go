@@ -280,6 +280,12 @@ var tourRefusals = map[string][]testserver.TourRefusal{
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
+	"POST /api/v2/agents/{session_id}/rewinds": {
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
+		{Name: "a seq that no view has", Change: refusalBody("seq", 0), Code: apicode.RewindInput},
+		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
 	"POST /api/v2/agents/{session_id}/settings": {
 		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.SessionIDInput},
 		{Name: "a setting that no agent has", Change: refusalBody("setting", "mode"), Code: apicode.SettingInput},

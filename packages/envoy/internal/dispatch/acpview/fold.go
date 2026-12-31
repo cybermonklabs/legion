@@ -35,6 +35,7 @@ type fold struct {
 	whole   bool
 
 	last      int64
+	stale     bool
 	at        int64
 	rows      []*row
 	open      *row
@@ -61,9 +62,10 @@ type fold struct {
 }
 
 type logID struct {
-	name  string
-	root  string
-	start int64
+	name      string
+	root      string
+	start     int64
+	takenBack int64
 }
 
 type row struct {
@@ -83,6 +85,7 @@ type row struct {
 	author     *shownAuthor
 	state      *sendState
 	model      string
+	takeBack   string
 }
 
 type part struct {
@@ -177,6 +180,14 @@ func (f *fold) add(l line) {
 		f.turn(l.number, u.Turn)
 	case legionacp.UpdateTurnComplete, legionacp.UpdateSessionEnded:
 		f.endTurn(l, u.stops())
+	case legionacp.UpdateSessionRewound:
+		f.endTurn(l, true)
+		f.stale = f.stale || l.number > f.log.takenBack
+	case legionacp.UpdateCursor:
+		if r := f.sent[u.Meta.DeliveryID]; r != nil && u.Capabilities.Rewind != nil && len(u.Cursor) <= contracts.AgentStreamHistoryCursorBytes {
+			r.takeBack = u.Cursor
+			r.touch(l)
+		}
 	default:
 		f.setState(l)
 	}
@@ -457,7 +468,7 @@ func (u update) ends() bool {
 }
 
 func (u update) endsTurn() bool {
-	return u.Kind == legionacp.UpdateTurnComplete || u.Kind == legionacp.UpdateSessionEnded
+	return u.Kind == legionacp.UpdateTurnComplete || u.Kind == legionacp.UpdateSessionEnded || u.Kind == legionacp.UpdateSessionRewound
 }
 
 func (u update) stops() bool {

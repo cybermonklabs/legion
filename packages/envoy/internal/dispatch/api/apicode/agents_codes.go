@@ -6,7 +6,7 @@ import (
 
 var (
 	AgentHistoryNoAnswer = both("AGENT_HISTORY_NO_ANSWER", http.StatusConflict, "The agent's session did not answer with a valid page of its conversation history.")
-	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent's session was absent, did not answer, or gave an invalid answer to the request to stop its turn or to change its model or thinking level.")
+	AgentNoAnswer        = both("AGENT_NO_ANSWER", http.StatusConflict, "The agent's session was absent, did not answer, or gave an invalid answer to the request to stop its turn, to change its model or thinking level, or to take back a message.")
 )
 
 var (
@@ -24,6 +24,7 @@ var (
 
 var (
 	SessionIDInput = both("SESSION_ID_INPUT", http.StatusBadRequest, "The session_id the request names is missing or is not a session's UUID.")
+	RewindInput    = v2Only("REWIND_INPUT", http.StatusBadRequest, "The message to take back has no valid cursor, or the caller's seq is missing.")
 	SettingInput   = v2Only("SETTING_INPUT", http.StatusBadRequest, "The setting to change is neither model nor thinking, or its value is empty.")
 )
 

@@ -18,6 +18,10 @@ const (
 	// MethodSessionHistory asks for a part of the lines, with SessionHistoryParams and a
 	// SessionHistoryResult.
 	MethodSessionHistory = "_session/history"
+	// MethodRewind takes back a message and all that came after it, with RewindParams and a RewindResult.
+	// The turn that runs is stopped first. Files stay as they are. claude-agent-acp and codex-acp have the
+	// method too, for a client that they know, without KeyHeadSeq.
+	MethodRewind = "_session/rewind"
 )
 
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
@@ -41,6 +45,11 @@ const (
 	// use of the context. It is a list with one update for each kind, and one for each subagent that
 	// runs, with the fields that the lines of that kind set last. The number is that of the newest one.
 	KeyState = Namespace + "/state"
+	// KeyHeadSeq is on a MethodRewind: the number of the last line that the client had.
+	KeyHeadSeq = Namespace + "/headSeq"
+	// KeyFrom is on UpdateSessionRewound: the messages, the thoughts and the tool calls from the line with
+	// this number up to that update are no longer in the conversation.
+	KeyFrom = Namespace + "/from"
 )
 
 // ActorLegion is KeyActingFor on a message of Legion itself. Each other value begins with "person:" or
@@ -62,6 +71,21 @@ const (
 	UpdateTurnStarted  = "_turn_started"
 	UpdateTurnComplete = "turn_complete"
 	UpdateSessionEnded = "_session_ended"
+
+	UpdateSessionRewound = "session_rewound"
+)
+
+// UpdateCursor is the kind of a session/update of the program that names a place in the conversation. The
+// launcher adds KeyDeliveryID to one with the capability "rewind": it lies before that message, and
+// MethodRewind takes it.
+const UpdateCursor = "cursor_update"
+
+// Why RewindResult says that nothing was taken back. ReasonNewerMessage: a message of somebody else came
+// after KeyHeadSeq. ReasonBackgroundWork: a job of the agent still runs, and the same request works when it
+// has ended. A program can have more reasons.
+const (
+	ReasonNewerMessage   = "newer_message"
+	ReasonBackgroundWork = "background_work"
 )
 
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
@@ -130,6 +154,20 @@ type TurnComplete struct {
 	StopReason    acp.StopReason `json:"stopReason"`
 	Message       string         `json:"messageId,omitempty"`
 	Meta          acp.Meta       `json:"_meta"`
+}
+
+// RewindParams is MethodRewind's request. Cursor is that of an UpdateCursor.
+type RewindParams struct {
+	SessionID string   `json:"sessionId"`
+	Cursor    string   `json:"cursorId"`
+	Meta      acp.Meta `json:"_meta,omitempty"`
+}
+
+// RewindResult says whether the message was taken back, and if not, why. The conversation is then as it
+// was, but the turn that ran can be stopped.
+type RewindResult struct {
+	Rewound bool   `json:"rewound"`
+	Reason  string `json:"reason,omitempty"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

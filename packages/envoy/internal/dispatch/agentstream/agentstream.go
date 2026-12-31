@@ -29,6 +29,10 @@ type Source interface {
 	// Set changes the model or the thinking level of the session, in the writer's name. A change that the
 	// session refuses answers a *Refused.
 	Set(ctx context.Context, sessionID, setting, value, writer string) error
+	// TakeBack takes the message at this cursor, and all that came after it, out of the conversation, in the
+	// writer's name. The seq is the highest that the writer had. A session that does not do it answers a
+	// *Refused.
+	TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) error
 	Watch(sessionID string) error
 	Disconnected() <-chan struct{}
 }
@@ -46,7 +50,7 @@ const (
 	Thinking = "thinking"
 )
 
-// Refused is a session's answer that it does not change a setting.
+// Refused is a session's answer that it does not do what Source.Set or Source.TakeBack asked.
 type Refused struct{ Reason string }
 
 func (r *Refused) Error() string { return "the session refused the change: " + r.Reason }
@@ -208,6 +212,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID, _ strin
 
 // Set answers ErrNoResponder: a session with a plugin takes such a change as a message.
 func (n *NATS) Set(context.Context, string, string, string, string) error { return ErrNoResponder }
+
+// TakeBack answers ErrNoResponder: no plugin does it.
+func (n *NATS) TakeBack(context.Context, string, string, int64, string) error { return ErrNoResponder }
 
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	if err := send.Err(); err != nil {

@@ -11,7 +11,10 @@ import (
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
-const SettingsTestPath = "/agents/" + InterruptTestSession + "/settings"
+const (
+	SettingsTestPath = "/agents/" + InterruptTestSession + "/settings"
+	RewindsTestPath  = "/agents/" + InterruptTestSession + "/rewinds"
+)
 
 func SetStopped(t *testing.T, stream *agentstream.Memory, session string, ids ...string) {
 	t.Helper()

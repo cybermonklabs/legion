@@ -42,8 +42,8 @@ var categories = map[string]acp.SessionConfigOptionCategory{
 type Dial func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error)
 
 // Source is the live stream of a session's plugin, and that of the agent that Dial reaches when no plugin
-// answers. Apart from Set, it dials no session whose plugin does, so a fault on the way to an agent costs a
-// terminal nothing.
+// answers. Apart from Set and TakeBack, it dials no session whose plugin does, so a fault on the way to an agent
+// costs a terminal nothing.
 type Source struct {
 	dial   Dial
 	others agentstream.Source
@@ -199,7 +199,10 @@ func (s *Source) Set(ctx context.Context, sessionID, setting, value, writer stri
 	if id == "" {
 		return &agentstream.Refused{Reason: "The agent has no such setting."}
 	}
-	err = c.conn.SetOption(ctx, c.log.root, acp.SessionConfigId(id), value)
+	return refused(c.conn.SetOption(ctx, c.log.root, acp.SessionConfigId(id), value))
+}
+
+func refused(err error) error {
 	if refusal := (*acp.RequestError)(nil); errors.As(err, &refusal) {
 		var data struct{ Details, Detail string }
 		_ = json.Unmarshal(refusal.Data, &data)
@@ -210,6 +213,34 @@ func (s *Source) Set(ctx context.Context, sessionID, setting, value, writer stri
 		return fmt.Errorf("%w: %w", agentstream.ErrNoAnswer, err)
 	}
 	return nil
+}
+
+// TakeBack asks the agent to take a message out of the conversation, with all that came after it, in the
+// writer's name. Like Set, it asks no plugin.
+func (s *Source) TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) error {
+	c, err := s.join(ctx, sessionID, writer, func(line) {})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = c.conn.Close() }()
+	raw, err := c.conn.Call(ctx, legionacp.MethodRewind, legionacp.RewindParams{
+		SessionID: c.log.root, Cursor: cursor, Meta: acp.Meta{legionacp.KeyHeadSeq: encode(seq - c.log.start*linesPerMillisecond)},
+	})
+	var answer legionacp.RewindResult
+	if err == nil {
+		err = json.Unmarshal(raw, &answer)
+	}
+	if refusal := (*acp.RequestError)(nil); errors.As(err, &refusal) && refusal.Code == acp.NewInvalidParams(nil).Code {
+		err = nil
+	}
+	if err := refused(err); err != nil || answer.Rewound {
+		return err
+	}
+	return &agentstream.Refused{Reason: cmp.Or(map[string]string{
+		legionacp.ReasonNewerMessage:   "Somebody else wrote to the agent after that. Read it, and then try again.",
+		legionacp.ReasonBackgroundWork: "A background job of the agent still runs. Try again when it has ended.",
+		"busy":                         "The agent did not end its turn in time. Try again.",
+	}[answer.Reason], "This message cannot be taken back.")}
 }
 
 // Watch keeps the plugin of the session publishing. An agent behind a launcher needs no such call.
@@ -304,6 +335,8 @@ type client struct {
 	state []line
 	take  func(line)
 
+	takenBack []line
+
 	mu   sync.Mutex
 	seen int64
 }
@@ -350,9 +383,18 @@ func (c *client) attach(ctx context.Context, writer string) error {
 	}
 	c.log.root = joined.SessionID
 	for _, raw := range state {
-		if l, ok := readLine(raw); ok {
-			c.state = append(c.state, l)
+		l, ok := readLine(raw)
+		if !ok {
+			continue
 		}
+		c.state = append(c.state, l)
+		if l.update.Kind == legionacp.UpdateSessionRewound {
+			c.takenBack = append(c.takenBack, l)
+			c.log.takenBack = max(c.log.takenBack, l.number)
+		}
+	}
+	if c.log.takenBack != 0 {
+		c.log.name += fmt.Sprintf("~%d", c.log.takenBack)
 	}
 	return nil
 }
@@ -560,7 +602,7 @@ func (v *view) start(ctx context.Context, f *fold) error {
 				v.take(l)
 			}
 		}
-		if again {
+		if again || f.stale {
 			v.sendSoon()
 		}
 		return nil, nil
@@ -653,9 +695,13 @@ func (v *view) send() {
 	frames := v.fold.since(v.sent)
 	v.sent, v.sentAt = v.fold.last, v.source.clock.Now()
 	v.fold.forget(v.source.rows)
+	stale, c := v.fold.stale, v.client
 	v.mu.Unlock()
 	for _, frame := range frames {
 		v.deliver(agentstream.Frame(frame))
+	}
+	if stale {
+		_ = c.conn.Close()
 	}
 }
 

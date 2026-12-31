@@ -50,6 +50,7 @@ type launcher struct {
 	options   json.RawMessage
 	sets      []string
 	refusal   string
+	rewound   string
 	silent    bool
 	hangsUp   bool
 	dials     int
@@ -133,6 +134,23 @@ func (l *launcher) serve(conn net.Conn) {
 				l.refuse(conn, asked.ID, l.refusal)
 			default:
 				l.write(conn, asked.ID, map[string]any{"configOptions": l.options})
+			}
+		case "_session/rewind":
+			var back struct {
+				SessionID, CursorID string
+				Meta                map[string]int64 `json:"_meta"`
+			}
+			if err := json.Unmarshal(asked.Params, &back); err != nil {
+				l.t.Errorf("a request to take back that does not decode: %v", err)
+			}
+			l.sets = append(l.sets, fmt.Sprintf("%s takes back %s of %s, having line %d", l.clients[conn], back.CursorID, back.SessionID, back.Meta["dev.theorem.legion/headSeq"]))
+			switch {
+			case l.hangsUp:
+				_ = conn.Close()
+			case l.refusal != "":
+				l.refuse(conn, asked.ID, l.refusal)
+			default:
+				l.write(conn, asked.ID, json.RawMessage(l.rewound))
 			}
 		case "_session/history":
 			var params legionacp.SessionHistoryParams
@@ -417,8 +435,9 @@ type shownFrame struct {
 			Reason string `json:"reason"`
 			At     int64  `json:"at"`
 		} `json:"state"`
-		Model  string `json:"model"`
-		Images []struct {
+		Model    string `json:"model"`
+		TakeBack string `json:"takeBackCursor"`
+		Images   []struct {
 			MimeType string `json:"mimeType"`
 			Bytes    int    `json:"bytes"`
 			Cursor   string `json:"cursor"`

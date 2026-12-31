@@ -5,6 +5,7 @@ package agentstream
 import (
 	"context"
 	"slices"
+	"strconv"
 	"sync"
 )
 
@@ -138,6 +139,11 @@ func (m *Memory) Set(_ context.Context, sessionID, setting, value, writer string
 		return ErrNoResponder
 	}
 	return answer
+}
+
+// TakeBack is a Set of the cursor to the seq.
+func (m *Memory) TakeBack(ctx context.Context, sessionID, cursor string, seq int64, writer string) error {
+	return m.Set(ctx, sessionID, cursor, strconv.FormatInt(seq, 10), writer)
 }
 
 // SetAnswer is what each later Set of the session answers, and nil is a change that the session made.

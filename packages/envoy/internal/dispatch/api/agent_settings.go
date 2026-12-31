@@ -49,24 +49,33 @@ func (s *server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	err := s.Deps.AgentStream.Set(wait, sessionID, input.Setting, input.Value, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
+	outcome, cause := writeAgentAnswer(w, r, err, "set", func(outcome, reason string) any {
+		return agentSettingResponse{Setting: input.Setting, Value: input.Value, Outcome: outcome, Reason: reason}
+	}, "the session did not answer the change in time. The setting may still change.")
+	logCtx := core.DetachedFrom(ctx)
+	s.Detached.Go(func() {
+		s.logAgentRequest(logCtx, "dispatch: agent setting", actor, sessionID, outcome, cause, elapsed,
+			slog.String("setting", input.Setting))
+	})
+}
 
-	answer := agentSettingResponse{Setting: input.Setting, Value: input.Value, Outcome: "set"}
-	outcome, cause := "no_answer", ""
+func writeAgentAnswer(w http.ResponseWriter, r *http.Request, err error, done string, answer func(outcome, reason string) any, late string) (outcome, cause string) {
 	var refused *agentstream.Refused
 	switch {
 	case err == nil, errors.As(err, &refused):
+		outcome, reason := done, ""
 		if refused != nil {
-			answer.Outcome, answer.Reason = "refused", refused.Reason
+			outcome, reason = "refused", refused.Reason
 		}
-		outcome = answer.Outcome
 		core.PartialWriteRecipients(r.Context())
-		core.WriteJSON(w, http.StatusOK, answer)
+		core.WriteJSON(w, http.StatusOK, answer(outcome, reason))
+		return outcome, ""
 	case errors.Is(err, agentstream.ErrNoResponder):
 		cause = "no_responder"
 		writeAgentInterruptNoAnswer(w, r, "no session is listening for the change", cause)
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
-		writeAgentInterruptNoAnswer(w, r, "the session did not answer the change in time. The setting may still change.", cause)
+		writeAgentInterruptNoAnswer(w, r, late, cause)
 	case errors.Is(err, agentstream.ErrTooManyViews):
 		cause = "too_many_views"
 		core.WriteError(w, r, apicode.StreamUnavailable, tooManyViews)
@@ -74,9 +83,5 @@ func (s *server) createAgentSetting(w http.ResponseWriter, r *http.Request) {
 		cause = "transport"
 		core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request the change")
 	}
-	logCtx := core.DetachedFrom(ctx)
-	s.Detached.Go(func() {
-		s.logAgentRequest(logCtx, "dispatch: agent setting", actor, sessionID, outcome, cause, elapsed,
-			slog.String("setting", input.Setting))
-	})
+	return "no_answer", cause
 }

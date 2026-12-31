@@ -49,13 +49,18 @@ type update struct {
 	Recipient         string          `json:"recipientSessionId"`
 	Turn              string          `json:"turn"`
 	StopReason        string          `json:"stopReason"`
-	Meta              updateMeta      `json:"_meta"`
+	Cursor            string          `json:"cursorId"`
+	Capabilities      struct {
+		Rewind json.RawMessage `json:"rewind"`
+	} `json:"capabilities"`
+	Meta updateMeta `json:"_meta"`
 }
 
 type updateMeta struct {
 	ActingFor  string `json:"dev.theorem.legion/actingFor"`
 	DeliveryID string `json:"dev.theorem.legion/deliveryId"`
 	Turn       string `json:"dev.theorem.legion/turn"`
+	From       int64  `json:"dev.theorem.legion/from"`
 	Model      string `json:"_claude/model"`
 	Claude     struct {
 		ToolName string `json:"toolName"`
