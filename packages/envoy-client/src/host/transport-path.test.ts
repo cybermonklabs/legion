@@ -710,7 +710,9 @@ test("stale live-view callbacks cannot reach the next path", async () => {
   host.answers.push(token("legacy"));
   await host.controller.start();
   const orders: number[][] = [];
-  host.controller.onOrder((order) => orders.push([...order]));
+  host.controller.onOrder((order) => {
+    orders.push([...order]);
+  });
   host.controller.sendFrame(Uint8Array.of(1));
   host.connections[0]?.order(11);
   host.connections[0]?.input.connection(false);
