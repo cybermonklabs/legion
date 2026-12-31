@@ -395,17 +395,16 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	setDispatchStatus(t, baseURL, pending, "in_progress")
 	verifyClose(pending)
 	closeEvent := verifiedCloseEvent(pending)
-	state, body = settled(t, d, "take in Dispatch's answer that "+free+" waits on nothing once "+pending+" closed", func(s api.State) bool {
-		kept := keptBlockers(t, pool, cfg.Project)[free]
-		return kept.Revision > shown.Revision && len(kept.Keys) == 0
-	})
-	t.Logf("the issue %s waited on closed through Dispatch, so %s runs on in the slot it kept:\n%s", pending, free, body)
-	keepsCommittedSlot("once "+pending+" closed", state, body)
-	testwait.Eventually(t, "the daemon to start the held implementer in "+free+"'s existing slot", func() bool {
+	// The verified close is the release: the held implementer starts in the slot free kept, granted on that close (R40).
+	// The test waits on that start and not on the daemon's kept answer for free: the live event of the close readies the
+	// task without an admission pass, and the kept answer changes only when an admission pass reads free again. Run
+	// 20261231T155346Z-f419e452092f-8578 started the implementer and ran no admission pass in the 68s after it.
+	testwait.Eventually(t, "the daemon to start the held implementer in "+free+"'s existing slot once "+pending+" closed", func() bool {
 		return slices.Contains(workerLaunches(free), claim.RoleImplementer)
 	})
 	state, body = settled(t, d, "observe the slot after the implementer starts", func(api.State) bool { return true })
-	keepsCommittedSlot("after the implementer started", state, body)
+	t.Logf("the issue %s waited on closed through Dispatch, so %s runs on in the slot it kept:\n%s", pending, free, body)
+	keepsCommittedSlot("after the implementer started once "+pending+" closed", state, body)
 	if want := append(slices.Clone(startedBeforeLink), claim.RoleImplementer); !slices.Equal(workerLaunches(free), want) {
 		t.Fatalf("worker starts after release = %v, want exactly %v", workerLaunches(free), want)
 	}
