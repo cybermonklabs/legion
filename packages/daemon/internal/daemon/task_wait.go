@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -189,5 +190,15 @@ func (r *outbox) forgetTaskWaitDeadline(ctx context.Context, issue, id string) e
 	if r.readAffectedIssue == nil {
 		return nil
 	}
-	return r.readAffectedIssue(ctx, issue)
+	read := r.readAffectedIssue(ctx, issue)
+	if read == nil {
+		return nil
+	}
+	if err := store.Transact(context.WithoutCancel(ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := r.records.MarkProcessed(ctx, tx, "task-wait-deadline", id)
+		return err
+	}); err != nil {
+		return errors.Join(read, err)
+	}
+	return read
 }
