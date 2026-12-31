@@ -1,10 +1,10 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: one `fireEvent.change` puts the reader's words in the box; user-event's own typing and paste let this shell's background reads land outside the harness's act, and the row needs the words, not the keystrokes. Every press of these rows is user-event's.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Suspense, useRef } from "react";
-import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
+import { type ReactNode, Suspense, useRef } from "react";
+import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
 import { api } from "../api/client";
 import { AuthGate } from "../app";
@@ -14,7 +14,7 @@ import {
   decisionsRead,
   issueDetails,
 } from "../features/issue-page/decisions-filter/decisions-fixtures";
-import { PageDrawings } from "../features/issue-page/drawing";
+import { PageDrawings, useRedrawLanding } from "../features/issue-page/drawing";
 import { presetPath } from "../features/issue-page/issue-address";
 import { THREADS_WORDS } from "../features/issue-page/page-words";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
@@ -22,7 +22,7 @@ import commentThreads from "../features/issue-page/threads/fixtures/comments-in.
 import { buildIssuePath } from "../features/refs/page-routes";
 import { focusPageMain } from "../features/shell/roving";
 import { ROUTE_LOADERS } from "../route-table";
-import { nextFrame } from "./frames";
+import { holdFrames, nextFrame } from "./frames";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
@@ -166,12 +166,13 @@ function shellAt(
 }
 
 /** The reader's trip away and Back, with the route they go to still loading its code. */
-async function awayAndBack(to = "/"): Promise<void> {
+async function awayAndBack(to = "/", whileAway?: () => void): Promise<void> {
   await act(async () => steer.navigate?.(to));
   expect(
     document.querySelector('main [aria-busy="true"]'),
     "the shell drew no fallback for the route whose code is held"
   ).not.toBeNull();
+  whileAway?.();
   await act(async () => steer.navigate?.(-1));
 }
 
@@ -406,61 +407,182 @@ test("a preset button the reader was on keeps the focus when the shell draws the
   );
 });
 
-test("a surviving outline control keeps focus while the addressed row is folded", async () => {
-  const hold = Promise.withResolvers<void>();
-  let hidden = false;
+function renderRedrawShell(children: ReactNode): void {
+  const routeCode = new Promise<never>(() => {});
 
-  function Hold(): null {
-    if (hidden) throw hold.promise;
+  function HoldRoute(): null {
+    if (useLocation().pathname === "/held") throw routeCode;
     return null;
   }
 
-  function Page() {
+  function Shell(): ReactNode {
     const main = useRef<HTMLElement>(null);
     return (
-      <main ref={main}>
-        <Suspense fallback={<p>Route loading</p>}>
+      <main ref={main} tabIndex={-1}>
+        <Suspense fallback={<p aria-busy="true">Route loading</p>}>
           <PageDrawings page={main}>
-            <Hold />
-            <div data-address-reveal="folded-reply" role="tree">
-              <div data-node-id="comment-1" data-node-row="" role="treeitem" tabIndex={-1}>
-                <button type="button">Let close</button>
-              </div>
-            </div>
+            <HoldRoute />
+            {children}
           </PageDrawings>
         </Suspense>
       </main>
     );
   }
 
-  const view = render(<Page />);
-  try {
-    const control = view.getByRole("button", { name: "Let close" });
-    act(() => control.focus());
-    expect(document.activeElement).toBe(control);
-    await act(async () => {
-      hidden = true;
-      view.rerender(<Page />);
-    });
-    expect(view.getByText("Route loading")).not.toBeNull();
-    expect(control.isConnected).toBe(true);
-    act(() => control.blur());
-    expect(document.activeElement).toBe(document.body);
+  render(
+    <MemoryRouter initialEntries={["/outline"]}>
+      <Shell />
+      <Steer />
+    </MemoryRouter>
+  );
+}
 
-    await act(async () => {
-      hidden = false;
-      hold.resolve();
-      view.rerender(<Page />);
+async function redrawHeldRoute(
+  saved?: HTMLElement,
+  beforeFrame?: () => Promise<void>
+): Promise<void> {
+  const release = holdFrames();
+  try {
+    await awayAndBack("/held", () => {
+      if (saved === undefined) return;
+      expect(saved.isConnected).toBe(true);
+      act(() => saved.blur());
+      expect(document.activeElement).toBe(document.body);
     });
-    expect(view.queryByText("Route loading")).toBeNull();
-    expect(view.getByRole("button", { name: "Let close" })).toBe(control);
-    await waitFor(() =>
-      expect(document.activeElement, "the outline took focus from the surviving control").toBe(
-        control
-      )
-    );
+    expect(screen.queryByText("Route loading")).toBeNull();
+    const main = screen.getByRole("main");
+    act(() => focusPageMain(main));
+    expect(document.activeElement).toBe(main);
+    await beforeFrame?.();
   } finally {
-    hold.resolve();
-    view.unmount();
+    await release();
   }
+}
+
+function RedrawDestination({
+  address,
+  children,
+  land,
+  placing,
+  refuse = () => {},
+}: {
+  address?: string;
+  children: ReactNode;
+  land: (until: AbortSignal) => void;
+  placing: "address" | "outline";
+  refuse?: () => void;
+}): ReactNode {
+  const surface = useRef<HTMLDivElement>(null);
+  useRedrawLanding(surface, placing, land, refuse);
+  return (
+    <div data-address-reveal={address} ref={surface}>
+      {children}
+    </div>
+  );
+}
+
+test("a claimed redraw is aborted when its visit ends", async () => {
+  const land = mock((_until: AbortSignal) => {});
+  renderRedrawShell(
+    <RedrawDestination land={land} placing="outline">
+      <button type="button">Outline target</button>
+    </RedrawDestination>
+  );
+  const target = screen.getByRole("button", { name: "Outline target" });
+
+  await redrawHeldRoute();
+  expect(land).toHaveBeenCalledTimes(1);
+  const until = land.mock.calls[0]?.[0];
+  expect(until?.aborted).toBe(false);
+
+  await act(async () => steer.navigate?.("/outline?visit=next"));
+  expect(screen.getByRole("button", { name: "Outline target" })).toBe(target);
+  expect(document.activeElement).toBe(screen.getByRole("main"));
+  expect(until?.aborted).toBe(true);
+});
+
+test("a second Back before the redraw frame leaves focus with the new visit", async () => {
+  const land = mock();
+  renderRedrawShell(
+    <>
+      <button type="button">Page tools</button>
+      <RedrawDestination land={land} placing="outline">
+        <button type="button">Outline target</button>
+      </RedrawDestination>
+    </>
+  );
+  const main = screen.getByRole("main");
+  const saved = screen.getByRole("button", { name: "Page tools" });
+  await act(async () => steer.navigate?.("/outline?visit=first"));
+  act(() => saved.focus());
+  expect(saved).toHaveFocus();
+
+  await redrawHeldRoute(saved, async () => {
+    await act(async () => steer.navigate?.(-1));
+    expect(main).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Page tools" })).toBe(saved);
+  });
+
+  expect(main).toHaveFocus();
+  expect(land).not.toHaveBeenCalled();
+});
+
+test("the addressed destination takes focus ahead of the outline fallback on Back", async () => {
+  const outlineLand = mock(() => screen.getByRole("button", { name: "Outline target" }).focus());
+  renderRedrawShell(
+    <>
+      <RedrawDestination land={outlineLand} placing="outline">
+        <button type="button">Outline target</button>
+      </RedrawDestination>
+      <RedrawDestination
+        address="reply"
+        land={() => screen.getByRole("button", { name: "Address target" }).focus()}
+        placing="address"
+      >
+        <button type="button">Address target</button>
+      </RedrawDestination>
+    </>
+  );
+  const addressed = screen.getByRole("button", { name: "Address target" });
+
+  await redrawHeldRoute();
+  expect(document.activeElement).toBe(addressed);
+  expect(outlineLand).not.toHaveBeenCalled();
+});
+
+test("a surviving outline control keeps focus while the addressed row is folded", async () => {
+  const land = mock();
+  const refuse = mock();
+  renderRedrawShell(
+    <>
+      <RedrawDestination address="folded-reply" land={land} placing="address" refuse={refuse}>
+        <div role="tree">
+          <div data-node-id="comment-1" data-node-row="" role="treeitem" tabIndex={-1}>
+            <button type="button">Let close</button>
+          </div>
+        </div>
+      </RedrawDestination>
+      <button type="button">Page tools</button>
+    </>
+  );
+  const control = screen.getByRole("button", { name: "Let close" });
+  const main = screen.getByRole("main");
+  const mainFocusOut: (EventTarget | null)[] = [];
+  main.addEventListener("focusout", (event) => {
+    if (event.target === main) mainFocusOut.push(event.relatedTarget);
+  });
+  act(() => control.focus());
+  expect(document.activeElement).toBe(control);
+
+  await redrawHeldRoute(control);
+  expect(screen.getByRole("button", { name: "Let close" })).toBe(control);
+  expect(document.activeElement).toBe(control);
+  expect(mainFocusOut).toEqual([control]);
+  expect(refuse).not.toHaveBeenCalled();
+  expect(land).not.toHaveBeenCalled();
+
+  const next = screen.getByRole("button", { name: "Page tools" });
+  act(() => next.focus());
+  expect(document.activeElement).toBe(next);
+  expect(refuse).not.toHaveBeenCalled();
 });

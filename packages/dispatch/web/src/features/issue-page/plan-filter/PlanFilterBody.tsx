@@ -29,6 +29,7 @@ import {
 } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
 import { conversationPath } from "../decisions-filter/decisions-parts";
+import { useRedrawLanding } from "../drawing";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
@@ -38,6 +39,7 @@ import type { OutlineReads } from "../outline-reads";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
+import { useFollowing } from "../slots/following";
 import type { FailedRead } from "../tree-read-state";
 import { GanttChart, type GanttChartProps } from "./GanttChart";
 import { useMinute } from "./gantt-clock";
@@ -184,23 +186,19 @@ export function PlanFilterBody({
     return { ...root, children: rows, held: heldBy(rows) };
   }, [entries, inView, root]);
   const revealed = tree.reveal?.at(-1)?.id;
-  const [taken, setTaken] = useState<string | undefined>(undefined);
-  // The shell draws one Suspense fallback while a route's code loads (`app.tsx`), which hides
-  // this page instead of taking it away, and draws it again where the reader comes back to it.
-  // The browser drops the focus of the row the chart landed on, so the landing belongs to each
-  // drawing of the page: React makes the layout effects again as it draws the page, which is how
-  // the chart knows to land again.
-  const drawnBefore = useRef(false);
-  useLayoutEffect(() => {
-    if (!drawnBefore.current) {
-      drawnBefore.current = true;
-      return;
-    }
-    setTaken(undefined);
-  }, []);
-  const landing = revealed !== undefined && revealed !== taken;
+  const following = useFollowing();
+  const [taken, setTaken] = useState<{ following: string; task: string | undefined }>({
+    following,
+    task: undefined,
+  });
+  if (taken.following !== following) setTaken({ following, task: undefined });
+  const take = useCallback(
+    (task: string | undefined) => setTaken({ following, task }),
+    [following]
+  );
+  const landing = revealed !== undefined && revealed !== taken.task;
   const show = (next: boolean): void => {
-    setTaken(revealed);
+    take(revealed);
     setSteps(next);
   };
   // A view with no row to draw - none in the view, or the reads not yet answered - draws no
@@ -209,6 +207,27 @@ export function PlanFilterBody({
   // order, holding the entry's own rows (`planChart`), so the entries say which rows it draws.
   const empty = !entries.some((entry) =>
     entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
+  );
+  const mayLandChart = !steps && tree.focusReveal && revealed !== undefined;
+  const chartAddress = mayLandChart && inView.has(revealed) ? revealed : undefined;
+  const body = useRef<HTMLDivElement | null>(null);
+  const redraw = useRef<
+    { readonly following: string; readonly key: string; readonly until: AbortSignal } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    if (redraw.current?.following !== following) redraw.current = undefined;
+  }, [following]);
+  const { addressActs } = tree;
+  const refuseChart = useCallback(() => addressActs?.current?.abort(), [addressActs]);
+  useRedrawLanding(
+    body,
+    chartAddress === undefined ? undefined : "address",
+    (until) => {
+      if (chartAddress === undefined) return;
+      redraw.current = { following, key: chartAddress, until };
+      take(undefined);
+    },
+    mayLandChart ? refuseChart : undefined
   );
   const unreadable = reads.state === "failed" ? reads.failed : [];
   const failedLines = [
@@ -270,7 +289,12 @@ export function PlanFilterBody({
   };
 
   const drawnBody = (
-    <div className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0" data-plan-body="">
+    <div
+      className="mt-3 mb-8 flex w-full min-w-0 flex-col max-[761px]:mt-0"
+      data-address-reveal={chartAddress}
+      data-plan-body=""
+      ref={body}
+    >
       {}
       {failedLines.map((line) => (
         <div className="mb-2.5" data-plan-unreadable={line.key} key={line.key}>
@@ -338,6 +362,7 @@ export function PlanFilterBody({
           <IssueTree
             {...tree}
             focusReveal={tree.focusReveal && landing}
+            focusRevealOnRedraw={tree.focusReveal}
             published={published}
             root={ordered}
           />
@@ -355,7 +380,8 @@ export function PlanFilterBody({
           onAxisTicks={setAxisTicks}
           onEnterRow={enterRow}
           onFocusRow={focusRow}
-          onLanded={setTaken}
+          onLanded={take}
+          redraw={redraw}
           renderCycle={(rows) => (
             <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
           )}
@@ -407,6 +433,7 @@ function PlanChart({
   due,
   entries,
   onLanded,
+  redraw,
   ...chart
 }: Omit<GanttChartProps, "layout" | "onLand"> & {
   readonly addressActs?: RefObject<AbortController | undefined>;
@@ -417,6 +444,9 @@ function PlanChart({
   /** The chart's rows in their order (`planOrder`). */
   readonly entries: readonly GanttEntry[];
   readonly onLanded: (key: string) => void;
+  readonly redraw: RefObject<
+    { readonly following: string; readonly key: string; readonly until: AbortSignal } | undefined
+  >;
 }): ReactNode {
   const now = useMinute();
   const { timeZone } = chart;
@@ -424,14 +454,19 @@ function PlanChart({
     () => planChart(entries, { due, now, ticks: axisTicks ?? 12, timeZone }),
     [axisTicks, due, entries, now, timeZone]
   );
+  const following = useFollowing();
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
   const land = useCallback(
     (row: HTMLElement, key: string) => {
       onLanded(key);
-      landOnRow(row, landingHold, undefined, addressActs?.current?.signal);
+      const pending = redraw.current;
+      const until =
+        pending?.following === following && pending.key === key ? pending.until : undefined;
+      redraw.current = undefined;
+      landOnRow(row, landingHold, undefined, addressActs?.current?.signal, until);
     },
-    [addressActs, onLanded]
+    [addressActs, following, onLanded, redraw]
   );
   return <GanttChart {...chart} layout={layout} onLand={land} />;
 }

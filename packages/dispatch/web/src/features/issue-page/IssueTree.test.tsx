@@ -90,6 +90,7 @@ import {
 import { DetailsHistory } from "./details-more";
 import { DocumentAdmissionProvider } from "./document-admission";
 import { DocumentStage, DocumentStages } from "./document-stage";
+import { PageDrawings } from "./drawing";
 import { type FocusedNode, FocusedNodeProvider, useFocusedNode } from "./focused-node";
 import { IssueTree, landOnRow, ZOOMED_TREE_QUERY } from "./IssueTree";
 import {
@@ -497,11 +498,13 @@ function renderPageTree(
     committed,
     following = false,
     messages = [],
+    wrap = (body) => body,
   }: {
     readonly comments?: readonly Comment[];
     readonly committed?: () => void;
     readonly following?: boolean;
     readonly messages?: readonly MessageRead[];
+    readonly wrap?: (body: ReactNode) => ReactNode;
   } = {}
 ) {
   const client = new QueryClient({
@@ -520,12 +523,14 @@ function renderPageTree(
             <OutlineWriterProvider issueKey={KEY} openAsks={[]}>
               <OutlineRequestProvider>
                 <IssueScope />
-                <PageBody
-                  {...(committed === undefined ? {} : { committed })}
-                  drawn={drawn}
-                  following={following}
-                  held={held}
-                />
+                {wrap(
+                  <PageBody
+                    {...(committed === undefined ? {} : { committed })}
+                    drawn={drawn}
+                    following={following}
+                    held={held}
+                  />
+                )}
               </OutlineRequestProvider>
             </OutlineWriterProvider>
           </MarginProvider>
@@ -8811,7 +8816,12 @@ test("Back to the address a kept outline opened on opens it on its row again, an
   }
 });
 
-test("a folded question the page opens on is held and taken back under the page's reader watch", async () => {
+test.each([
+  "the first drawing",
+  "a shell redraw",
+  "a shell redraw of the same focused row",
+  "a shell redraw with a newer waiting question ahead of the focused row",
+] as const)("a folded question the page opens on is held and taken back after %s", async (when) => {
   setViewport(1440);
   const sizes = sizesByHand();
   const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
@@ -8831,10 +8841,79 @@ test("a folded question the page opens on is held and taken back under the page'
     type: "ask",
     waiting: true,
   });
-  const page = (child: TreeNode) => node({ children: [child], id: KEY, type: "issue" });
-  const tree = renderPageTree(page(replaced("comment-1", question)), "alice", { following: true });
+  const page = (...children: TreeNode[]) => node({ children, id: KEY, type: "issue" });
+  const openedTree = page(replaced("comment-1", question));
+  const redraw = when !== "the first drawing";
+  const questionArrives =
+    when === "a shell redraw with a newer waiting question ahead of the focused row";
+  const keepsRow = when === "a shell redraw of the same focused row" || questionArrives;
+  const hold: { pending?: Promise<void>; set?: () => void } = {};
+  const shell: { land?: () => void } = {};
+  const history: { navigate?: NavigateFunction } = {};
+  function Navigator(): null {
+    history.navigate = useNavigate();
+    return null;
+  }
+  const wrap = (body: ReactNode) => (
+    <>
+      <Navigator />
+      <ShellMain landing={shell}>
+        <button type="button">Previous control</button>
+        {body}
+        <Suspending hold={hold} />
+      </ShellMain>
+    </>
+  );
+  const tree = renderPageTree(
+    redraw && !keepsRow ? page(node({ id: "comment-1", type: "comment" })) : openedTree,
+    "alice",
+    { following: true, ...(redraw ? { wrap } : {}) }
+  );
   const { container } = tree.view;
   try {
+    if (redraw) {
+      const control = tree.view.getByRole("button", {
+        name: "Previous control",
+      }) as HTMLButtonElement;
+      const previous = keepsRow
+        ? await waitFor(() => {
+            const row = rowsFor(container, "ask-mine")[0];
+            if (row === undefined) throw new Error("The waiting question did not draw");
+            expect(row).toHaveFocus();
+            return row;
+          })
+        : control;
+      if (keepsRow) await userEvent.keyboard("{Shift}");
+      else act(() => previous.focus());
+      expect(previous).toHaveFocus();
+      const loading = Promise.withResolvers<void>();
+      const navigate = history.navigate;
+      if (keepsRow && navigate === undefined) throw new Error("The history fixture did not draw");
+      await act(async () => {
+        hold.pending = loading.promise;
+        hold.set?.();
+        if (keepsRow) navigate?.("/away");
+      });
+      expect(tree.view.queryByTestId("fallback")).not.toBeNull();
+      act(() => {
+        if (!keepsRow) control.disabled = true;
+        previous.blur();
+      });
+      await act(async () => {
+        hold.pending = undefined;
+        loading.resolve();
+        if (keepsRow) navigate?.(-1);
+        else tree.redraw(openedTree);
+        if (questionArrives) {
+          const other = node({ ...question, id: "ask-new", text: "One more question?" });
+          tree.redraw(page(other, replaced("comment-1", question)));
+        }
+        shell.land?.();
+      });
+      expect(tree.view.queryByTestId("fallback")).toBeNull();
+      if (keepsRow) expect(rowsFor(container, "ask-mine")[0]).toBe(previous);
+      if (questionArrives) expect(rowsFor(container, "ask-new")).toHaveLength(1);
+    }
     await waitFor(() => expect(focusedRow(container)).toBe("ask-mine"));
     const expectHeld = async (when: string) => {
       const row = rowsFor(container, "ask-mine")[0];
@@ -8891,7 +8970,9 @@ function ShellMain({
   }, [arrival]);
   return (
     <main data-testid="page-main" ref={main} tabIndex={-1}>
-      {children}
+      <Suspense fallback={<p data-testid="fallback">Loading</p>}>
+        <PageDrawings page={main}>{children}</PageDrawings>
+      </Suspense>
     </main>
   );
 }
@@ -8928,10 +9009,8 @@ function renderBodyUnderFallback(
         <KeymapProvider>
           <MarginShell>
             <ShellMain landing={landing}>
-              <Suspense fallback={<p data-testid="fallback">Loading</p>}>
-                <AddressedBody details={details} held={held} issue={issue} Slot={BodySlot} />
-                <Suspending hold={hold} />
-              </Suspense>
+              <AddressedBody details={details} held={held} issue={issue} Slot={BodySlot} />
+              <Suspending hold={hold} />
             </ShellMain>
           </MarginShell>
         </KeymapProvider>
@@ -9113,16 +9192,23 @@ function MainBlurOutline({
   landing,
   navigation,
   targetPending,
+  withFoldControl,
 }: {
   readonly landing: MainBlurLanding;
-  readonly navigation: { navigate?: NavigateFunction };
+  readonly navigation: { navigate?: NavigateFunction; path?: string };
   readonly targetPending: boolean;
+  readonly withFoldControl: boolean;
 }): ReactNode {
   const acts = useFollowingReaderActs();
   const { key, pathname, search } = useLocation();
   navigation.navigate = useNavigate();
+  navigation.path = `${pathname}${search}`;
   const route = parseIssuePath(pathname, search);
-  const first = node({ id: "head-a", type: "comment" });
+  const first = node({
+    children: withFoldControl ? [node({ id: "reply-a", type: "comment" })] : [],
+    id: "head-a",
+    type: "comment",
+  });
   const addressed = node({ id: "head-b", type: "comment" });
   const question = node({ id: "ask-1", question: true, type: "ask", waiting: true });
   const children = [first];
@@ -9169,7 +9255,11 @@ function MainBlurOutline({
   );
 }
 
-function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) {
+function renderMainBlurOutline(
+  landing: MainBlurLanding,
+  startsPending = false,
+  previousControl?: "outside" | "fold"
+) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -9180,7 +9270,7 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
       : `/issues/${KEY}/conversation`;
   const hold: { pending?: Promise<void>; set?: () => void } = {};
   const shell: { land?: (blurAfterFocus?: boolean) => void } = {};
-  const navigation: { navigate?: NavigateFunction } = {};
+  const navigation: { navigate?: NavigateFunction; path?: string } = {};
   const draw = (targetPending = false) => (
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -9191,16 +9281,18 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
                 <OutlineRequestProvider>
                   <IssueScope />
                   <ShellMain landing={shell}>
-                    <Suspense fallback={<p data-testid="fallback">Loading</p>}>
-                      <FollowingReaderActsProvider>
-                        <MainBlurOutline
-                          landing={landing}
-                          navigation={navigation}
-                          targetPending={targetPending}
-                        />
-                      </FollowingReaderActsProvider>
-                      <Suspending hold={hold} />
-                    </Suspense>
+                    {previousControl === "outside" ? (
+                      <button type="button">Previous control</button>
+                    ) : null}
+                    <FollowingReaderActsProvider>
+                      <MainBlurOutline
+                        landing={landing}
+                        navigation={navigation}
+                        targetPending={targetPending}
+                        withFoldControl={previousControl === "fold"}
+                      />
+                    </FollowingReaderActsProvider>
+                    <Suspending hold={hold} />
                   </ShellMain>
                 </OutlineRequestProvider>
               </OutlineWriterProvider>
@@ -9213,11 +9305,15 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
   const view = render(draw(startsPending));
   const main = view.getByTestId("page-main");
   return {
+    address: () => navigation.path,
     back: () =>
       act(async () => {
         await navigation.navigate?.(-1);
       }),
-    async comeBack(heldOn?: HTMLElement, { blurInShell = false, targetPending = false } = {}) {
+    async comeBack(
+      heldOn?: HTMLElement,
+      { blurInShell = false, historyBack = false, targetPending = false } = {}
+    ) {
       const pending = Promise.withResolvers<void>();
       await act(async () => {
         hold.pending = pending.promise;
@@ -9237,6 +9333,7 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
           pending.resolve();
           hold.set?.();
           if (targetPending) view.rerender(draw(true));
+          if (historyBack) await navigation.navigate?.(-1);
           shell.land?.(blurInShell);
         });
       } finally {
@@ -9251,12 +9348,76 @@ function renderMainBlurOutline(landing: MainBlurLanding, startsPending = false) 
         await navigation.navigate?.(to);
       }),
     main,
+    view,
     unmount() {
       view.unmount();
       client.clear();
     },
   };
 }
+
+test.each([
+  [
+    "Back to an addressed Outline row takes focus over a remembered control outside the Outline",
+    "the addressed comment",
+    "outside",
+    "head-b",
+  ],
+  [
+    "Back to an addressed Outline row restores a remembered fold control inside the Outline",
+    "the addressed comment",
+    "fold",
+    "head-b",
+  ],
+  [
+    "Back to the root Outline restores a remembered outside control over a waiting question",
+    "the waiting question",
+    "outside",
+    "ask-1",
+  ],
+] as const)("%s", async (name, landing, previousControl, openedOn) => {
+  setViewport(1440);
+  const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+  const frames = framesByHand();
+  const page = renderMainBlurOutline(landing, false, previousControl);
+  try {
+    const outline = page.view.getByRole("tree");
+    const addressed = landing === "the addressed comment";
+    const controlName = previousControl === "fold" ? /^(Fold|Unfold)$/ : "Previous control";
+    await frames.run();
+    await frames.run();
+    expect(focusedRow(page.main)).toBe(openedOn);
+    const address = page.address();
+    const opened = addressed ? `/issues/${KEY}/comments/head-b` : `/issues/${KEY}/conversation`;
+    expect(address).toBe(opened);
+
+    await page.follow("/away");
+    expect(page.address()).toBe("/away");
+    const previous = page.view.getByRole("button", { name: controlName });
+    expect(page.main).toContainElement(previous);
+    expect(outline.contains(previous)).toBe(previousControl === "fold");
+    expect(previous).toBeEnabled();
+    act(() => previous.focus());
+    expect(previous).toHaveFocus();
+
+    await page.comeBack(undefined, { historyBack: true });
+    expect(page.address()).toBe(address);
+    expect(page.view.getByRole("tree")).toBe(outline);
+    expect(page.view.getByRole("button", { name: controlName })).toBe(previous);
+    expect(previous).toBeEnabled();
+    await frames.run();
+    await frames.run();
+
+    const row = rowsFor(page.main, openedOn)[0];
+    expect(row).toBeInTheDocument();
+    const addressedRowWins = addressed && previousControl === "outside";
+    expect(document.activeElement, name).toBe(addressedRowWins ? row : previous);
+  } finally {
+    page.unmount();
+    frames.restore();
+    names.mockRestore();
+  }
+});
 
 const mainBlurLandings = [
   ["the first row", '[data-node-row][data-node-id="head-a"]'],
@@ -9302,6 +9463,64 @@ test.each(mainBlurLandings)(
       await frames.run();
       expect(document.activeElement, `${landing} took focus after the blur`).toBe(document.body);
     } finally {
+      page.unmount();
+      frames.restore();
+      names.mockRestore();
+    }
+  }
+);
+
+test.each([
+  ["after the redraw claims the mounted comment", false, true],
+  ["before the redraw frame and while the comment is pending", true, true],
+  ["when main blurs before the redraw frame", true, false],
+] as const)(
+  "an addressed outline gives up its pending redraw %s",
+  async (_name, pending, historyMove) => {
+    setViewport(1440);
+    const user = userEvent.setup();
+    const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
+    const frames = framesByHand();
+    const page = renderMainBlurOutline("the addressed comment", pending);
+    const history = document.createElement("button");
+    history.dataset.testid = "issue-history";
+    document.body.append(history);
+    try {
+      await frames.run();
+      await frames.run();
+      if (!pending) {
+        expect(focusedRow(page.main)).toBe("head-b");
+        await user.keyboard("{Shift}");
+      }
+
+      await page.comeBack(undefined, { targetPending: pending });
+      if (pending) {
+        expect(rowsFor(page.main, "head-b")).toHaveLength(0);
+      } else {
+        await frames.run();
+      }
+      expect(document.activeElement).toBe(page.main);
+      expect(frames.asked()).not.toHaveLength(0);
+      if (historyMove) {
+        act(() => history.focus());
+        expect(document.activeElement).toBe(history);
+        act(() => history.blur());
+      } else {
+        act(() => page.main.blur());
+      }
+      expect(document.activeElement).toBe(document.body);
+      if (pending) {
+        await page.drawTarget();
+        expect(rowsFor(page.main, "head-b"), "the waiting comment did not draw").toHaveLength(1);
+      }
+      await frames.run();
+      await frames.run();
+      expect(
+        document.activeElement,
+        "the addressed row took back focus after the reader blurred"
+      ).toBe(document.body);
+    } finally {
+      history.remove();
       page.unmount();
       frames.restore();
       names.mockRestore();
@@ -9405,12 +9624,15 @@ test.each([
   [
     "a blur on the return to the addressed comment ends only that following: following B lands, and Back to A lands again",
     false,
+    false,
   ],
   [
     "a blur while the addressed comment is pending does not stop a following to another drawn comment",
     true,
+    false,
   ],
-] as const)("%s", async (_name, targetPending) => {
+  ["a claimed redraw that blurs does not veto a later Back to the same comment", false, true],
+] as const)("%s", async (_name, targetPending, claimBeforeBlur) => {
   setViewport(1440);
   const user = userEvent.setup();
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);
@@ -9435,6 +9657,11 @@ test.each([
         expect(rowsFor(main, addressB), "address B was also pending").toHaveLength(1);
       }
       if (blur) {
+        if (claimBeforeBlur) {
+          await frames.run();
+          expect(document.activeElement).toBe(main);
+          expect(frames.asked()).not.toHaveLength(0);
+        }
         act(() => main.blur());
         expect(document.activeElement).toBe(document.body);
       }

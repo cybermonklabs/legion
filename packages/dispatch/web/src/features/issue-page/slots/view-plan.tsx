@@ -18,6 +18,7 @@ import { standsFailed } from "../../refs/reference-target";
 import { StepHistory, TaskSection } from "../../steps/StepsTab";
 import { useStepsCatchUp } from "../../steps/steps-catch-up";
 import { useAddressTarget } from "../address-target";
+import { useRedrawLanding } from "../drawing";
 import { drawnLine, firstLineOf } from "../first-line";
 import { IssuePresetPanels, useOutlineEditing } from "../IssuePresetPanels";
 import { landOnRow } from "../IssueTree";
@@ -227,6 +228,7 @@ export function ViewPlanSlot({
                             acts={acts}
                             arrival={rows === otherTask ? arrival : undefined}
                             key={rows.task}
+                            restoreOnBack={fromSteps && reveal === undefined}
                           >
                             <TaskSection standalone task={rows} />
                           </AddressedRuns>
@@ -297,13 +299,25 @@ function AddressedRuns({
   acts,
   arrival,
   children,
+  restoreOnBack = false,
 }: {
   acts: RefObject<AbortController | undefined> | undefined;
   arrival: string | undefined;
   children: ReactNode;
+  restoreOnBack?: boolean;
 }): ReactNode {
   const section = useRef<HTMLDivElement>(null);
   const held = useRef<AbortController | undefined>(undefined);
+  const redrawAddress = restoreOnBack ? arrival : undefined;
+  useRedrawLanding(
+    section,
+    redrawAddress === undefined ? undefined : "address",
+    (until) => {
+      const row = section.current;
+      if (row !== null) landOnRow(row, held, undefined, acts?.current?.signal, until);
+    },
+    redrawAddress === undefined ? undefined : () => acts?.current?.abort()
+  );
   useEffect(() => {
     const row = section.current;
     if (arrival === undefined || row === null) return;
@@ -316,7 +330,7 @@ function AddressedRuns({
     };
   }, [acts, arrival]);
   return (
-    <div ref={section} tabIndex={-1}>
+    <div data-address-reveal={redrawAddress} ref={section} tabIndex={-1}>
       {children}
     </div>
   );
