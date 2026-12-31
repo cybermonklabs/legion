@@ -456,7 +456,8 @@ class RequiredTest(RequiredFixture):
 
     def test_broker_check_follows_the_dispatch_client_and_its_live_fixture(self):
         broker = '//scripts:dispatch_broker_role_test'
-        self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule //scripts:other',
+        proof = '//scripts:proof_selection_test'
+        self.results(f'source file //scripts:BUILD\nsh_test rule {broker}\nsh_test rule {proof}\nsh_test rule //scripts:other',
                      path='script_tests')
         client = 'packages/daemon/internal/dispatch'
         daemon = 'packages/daemon/internal/daemon'
@@ -487,9 +488,9 @@ class RequiredTest(RequiredFixture):
             (changed, dispatch_rows, [broker]),
             (deleted, dispatch_rows, [broker]),
             (added, dispatch_rows, [broker]),
-            (fixture, daemon_rows, [broker]),
-            (both, dispatch_rows + daemon_rows, [broker]),
-            (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', []),
+            (fixture, daemon_rows, [broker, proof]),
+            (both, dispatch_rows + daemon_rows, [broker, proof]),
+            (unrelated, daemon_rows + 'source file //:BUILD.bazel\n', [proof]),
         ):
             with self.subTest(head=head):
                 self.git('checkout', '-q', '--detach', head)

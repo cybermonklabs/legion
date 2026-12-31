@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -1168,7 +1169,7 @@ func preparedPullBranchBase(t *testing.T, tour *testserver.RouteTour, route core
 		"source": "owner", "artifact_id": plan.ID, "version": 1, "generation": 1,
 		"tasks": []map[string]any{{"id": "d", "steps": []string{"implementer"}}},
 	}), http.StatusOK)
-	checked := apitest.DecodeBody[api.PreparedPullCheckResultForTest](t, apitest.WantStatus(t, "check the branch of the existing issue",
+	checked := apitest.DecodeBody[legion.PreparedPullCheckResultForTest](t, apitest.WantStatus(t, "check the branch of the existing issue",
 		tour.Send(t, route, request, ""), http.StatusOK))
 	if checked.Reason != "pull_missing" {
 		t.Fatalf("the branch of the existing issue should pass its owner check and reach the pull lookup, got %+v", checked)
