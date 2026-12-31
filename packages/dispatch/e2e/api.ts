@@ -819,18 +819,18 @@ export function rewriteAskWithInstructions(
   );
 }
 
-export function defineWords(input: Body<"/api/v1/definitions", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/definitions", { body: input }, options);
+export function defineWords(input: Body<"/api/v2/definitions", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/definitions", { body: input }, options);
 }
 
 export function getDefinition(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/definitions/{id}", { params: { id } }, options);
+  return get("/api/v2/definitions/{id}", { params: { id } }, options);
 }
 
 export function openModelDraft(subject: "definition" | "rewrite", id: string, options: ApiOptions) {
   const pattern: PathsOf<"get"> =
     subject === "definition"
-      ? "/api/v1/definitions/{id}/stream"
+      ? "/api/v2/definitions/{id}/stream"
       : "/api/v1/asks/{id}/rewrites/stream";
   return requestResponse(routeUrl(pattern, { id }), "GET", undefined, {
     ...options,
@@ -945,10 +945,10 @@ export function getAsk(id: string, options: ApiOptions = {}) {
 }
 
 export function listMyDefinitions(
-  query: Query<"/api/v1/me/definitions", "get"> = {},
+  query: Query<"/api/v2/me/definitions", "get"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/me/definitions", { query }, options);
+  return get("/api/v2/me/definitions", { query }, options);
 }
 
 export function getReaderWords(
