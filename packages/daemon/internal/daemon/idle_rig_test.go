@@ -114,6 +114,7 @@ type idleRigOptions struct {
 	unpacedKubeRequests      bool
 	workspaces               bool
 	secondCluster, aimSecond bool
+	dispatchBeside           bool
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
 	launchTools              func(*sandbox.Options)
@@ -182,7 +183,11 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
 	natsURL := testnats.URL(t)
-	listener := startIdleRigListener(t, natsURL, "idlerig", "-private-projects-synced", options.ListenerEnv...)
+	privateProjects := "-private-projects-synced"
+	if options.dispatchBeside {
+		privateProjects = "-private-projects"
+	}
+	listener := startIdleRigListener(t, natsURL, "idlerig", privateProjects, options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url

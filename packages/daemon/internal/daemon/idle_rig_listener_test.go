@@ -202,6 +202,31 @@ func (l *idleRigListener) freeClaims(session string) (int, string) {
 	return l.answer(request)
 }
 
+func (l *idleRigListener) privateProjectsUnknown() string {
+	l.t.Helper()
+	replies, cancelReplies := replyContext(l.t)
+	defer cancelReplies()
+	request, err := http.NewRequestWithContext(replies, http.MethodGet, l.url+"/metrics", nil)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		return "unread (" + err.Error() + ")"
+	}
+	defer response.Body.Close()
+	read, err := io.ReadAll(response.Body)
+	if err != nil || response.StatusCode != http.StatusOK {
+		return fmt.Sprintf("unread (GET /metrics = %d, %v)", response.StatusCode, err)
+	}
+	for line := range strings.SplitSeq(string(read), "\n") {
+		if value, ok := strings.CutPrefix(line, "envoy_private_projects_unknown "); ok {
+			return value
+		}
+	}
+	return "unread (no envoy_private_projects_unknown series in /metrics)"
+}
+
 func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 	l.t.Helper()
 	encoded, err := json.Marshal(body)
