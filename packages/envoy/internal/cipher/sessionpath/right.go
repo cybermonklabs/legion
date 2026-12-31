@@ -6,5 +6,5 @@ import (
 	"github.com/sjawhar/envoy/internal/login/people/rights"
 )
 
-// MemberOf classifies a represented person from the shared project-access answer.
+// MemberOf tells whether a person is a full or a limited member (projectaccess.Members).
 type MemberOf func(context.Context, string) (rights.Member, error)
