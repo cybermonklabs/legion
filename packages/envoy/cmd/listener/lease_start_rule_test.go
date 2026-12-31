@@ -154,10 +154,20 @@ func TestAListenerStateBucketConnectionWhoseCredentialIsRefusedWaitsItOutThenEnd
 	if leaseStartChild(t, bound) {
 		return
 	}
+	setup := time.Now()
 	seed, _ := testnats.User(t)
 	_, admitted := testnats.User(t)
 	uri := testnats.StartNkeyAuthorized(t, admitted)
+	starting := time.Now()
 	output, took, err := runLeaseStartChild(t, uri, 90*time.Second, leaseStartChildSeedEnv+"="+seed)
+	t.Logf("state bucket refusal phases: setup %s, child %s, child started %s, child returned %s",
+		starting.Sub(setup), took, starting.UTC().Format(time.RFC3339Nano), time.Now().UTC().Format(time.RFC3339Nano))
+	for _, retry := range linesIn(output, listenerStateCredentialRefusedLine, map[string]any{"level": "WARN"}) {
+		t.Logf("state bucket refusal retry: time %v, wait %v", retry["time"], retry["retry_in"])
+	}
+	for _, ended := range linesIn(output, listenerStateEndedLine, map[string]any{"level": "ERROR"}) {
+		t.Logf("state bucket refusal end: time %v", ended["time"])
+	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 		t.Fatalf("the start whose credential the server refuses ended %v after %s, want exit 1:\n%s", err, took, output)

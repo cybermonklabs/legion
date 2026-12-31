@@ -28,17 +28,22 @@ import (
 func (r *linesRun) drive(t *testing.T) {
 	t.Helper()
 	var kept linesKept
-	r.gap(t, func() { kept = r.keptWithNoHolder(t) })
-	r.sessionOutcomes(t)
-	r.handoverReceipt(t)
-	r.keptCopies(t, kept)
-	r.roleRecipients(t)
-	r.limited(t)
-	r.releasedClaim(t)
-	r.webhooks(t)
-	r.deregistrations(t)
-	r.handoff(t)
-	r.settle(t)
+	phase := func(name string, step func(*testing.T)) {
+		began := time.Now()
+		step(t)
+		t.Logf("event ledger phase %s: %s", name, time.Since(began))
+	}
+	phase("stream gap", func(t *testing.T) { r.gap(t, func() { kept = r.keptWithNoHolder(t) }) })
+	phase("session outcomes", r.sessionOutcomes)
+	phase("handover receipt", r.handoverReceipt)
+	phase("kept copies", func(t *testing.T) { r.keptCopies(t, kept) })
+	phase("role recipients", r.roleRecipients)
+	phase("rate limit", r.limited)
+	phase("released claim", r.releasedClaim)
+	phase("webhooks", r.webhooks)
+	phase("deregistrations", r.deregistrations)
+	phase("handoff", r.handoff)
+	phase("settlement", r.settle)
 }
 
 func (r *linesRun) gap(t *testing.T, meanwhile func()) {
@@ -428,6 +433,7 @@ func (r *linesRun) keptCopies(t *testing.T, kept linesKept) {
 	seq, _ := strconv.ParseUint(frame.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)
 	r.ledger.caused(seq, roleRecipient(linesKeptRole))
 	awaitConsumerFloor(t, r.publisher, keptHolder, seq)
+	waiting := time.Now()
 	timer := time.NewTimer(time.Until(kept.until.Add(time.Second)))
 	defer timer.Stop()
 	select {
@@ -435,6 +441,7 @@ func (r *linesRun) keptCopies(t *testing.T, kept linesKept) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("the kept copy's window outlasted the test")
 	}
+	t.Logf("event ledger kept expiry wait: %s", time.Since(waiting))
 	r.claim(t, lateHolder, linesUnheldRole)
 	dead := nextOf(t, kept.stand, "")
 	deadSeq, _ := strconv.ParseUint(dead.Msg.Header.Get(bus.RelayHeaderStreamSeq), 10, 64)

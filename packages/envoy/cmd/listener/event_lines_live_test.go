@@ -99,7 +99,9 @@ func TestARoleSendUnderNoCredentialIsOfTheClassOther(t *testing.T) {
 
 func TestTheListenerWritesOneLineForEachEvent(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	r := newLinesRun(t)
+	t.Logf("event ledger setup: %s", time.Since(started))
 	r.drive(t)
 	windowEnd := time.Now().UTC().Add(time.Second)
 	r.endReads()
