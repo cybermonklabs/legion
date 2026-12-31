@@ -22,6 +22,7 @@ const (
 	CatchupStoreAccount   = "CATCHUP_STORE"
 	ServingAccount        = "SERVING"
 	IntakeAccount         = "INTAKE"
+	MoveToolAccount       = "MOVETOOL"
 	BrokerWakeAccount     = "BROKER_WAKE"
 	MailboxesAccount      = "MAILBOXES"
 	LegacyAccount         = "LEGACY"
@@ -34,8 +35,8 @@ const (
 	StoreAccount          = "STORE"
 )
 
-// SystemAccount is nats-server's system account, which no step declares: the hold's census user
-// sits in it at every step.
+// SystemAccount is nats-server's system account, which no step declares: the hold's census user and
+// the connection-cut login sit in it at every step.
 const SystemAccount = "$SYS"
 
 // SourceGlobal is nats-server's global account, where every store and client sits with no layout.
@@ -208,7 +209,8 @@ type ContextService struct {
 
 // CatchupStorageCall is one call of catch-up's storage grant: Call, the subject of a request or a
 // stored publish; Target, the store it names (a bucket by its stream, KV_<bucket>) or the durable
-// it names, by its name; and the Response its answer takes.
+// it names, by its name; and the Response its answer takes. On the records of session moves
+// (native.TransfersBucket) Call is a read, since the move tool's account alone writes them.
 type CatchupStorageCall struct {
 	Call, Target string
 	Response     topology.ResponseType
