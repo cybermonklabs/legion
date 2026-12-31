@@ -314,7 +314,7 @@ func TestSupersessionRequiresIndependentAuthentication(t *testing.T) {
 	writer := testserver.NewBrokerCaller(t)
 	const writerToken = "result-writer"
 	rig.Broker.Says(writerToken, apitest.LiveNamedToken(writer.Jkt))
-	recording := rig.Serve(writer.Presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/results", writerToken,
+	recording := rig.Serve(writer.Presenting(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", writerToken,
 		apitest.ResultBody("c9", "pass", apitest.HeadCommit, map[string]any{"run_branch": "main"})))
 	if recording.Code != http.StatusCreated {
 		t.Fatalf("record the writer's result: %d %s", recording.Code, recording.Body.String())
@@ -362,7 +362,7 @@ func TestSupersessionRejectsARecorderSwitchingToSharedBearer(t *testing.T) {
 	rig := newBranchNewestRig(t)
 	fail := apitest.RecordResultAsSession(t, rig.rig.Handler, rig.issue, "ses-gateway-failure",
 		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run": "git switch main && check-gateway"}))
-	posted := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
+	posted := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/results",
 		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run": "git switch main && check-gateway"}), "alice")
 	if posted.Code != http.StatusCreated {
 		t.Fatalf("record the operator's authenticated pass: %d %s", posted.Code, posted.Body.String())
@@ -395,7 +395,7 @@ func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 		if verdict == "fail" {
 			fields["failed"] = 1
 		}
-		response := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
+		response := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/results",
 			apitest.ResultBody("c9", verdict, branchNewestC, fields), actor)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("record the %s run on %s: %d %s", verdict, branch, response.Code, response.Body.String())
@@ -416,12 +416,12 @@ func TestSupersessionRejectsARelabelledRunBranch(t *testing.T) {
 		t.Fatalf("declaring both runs as main returned %d and pass_stands=%s/%s, want 400 and unknown/pass_and_fail for a recorded release run",
 			relabelled.Code, stands.Answer, stands.Reason)
 	}
-	conflicting := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.issue+"/results",
+	conflicting := apitest.DispatchRequest(t, rig.rig.Handler, http.MethodPost, "/api/v2/issues/"+rig.issue+"/results",
 		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{
 			"run": "git switch release && check-gateway", "run_branch": "main",
 		}), "bob")
-	if conflicting.Code != http.StatusBadRequest {
-		t.Fatalf("recording accepted a branch that disagrees with the run: %d %s", conflicting.Code, conflicting.Body.String())
+	if code := apitest.ResponseCode(t, conflicting); conflicting.Code != http.StatusBadRequest || code != "RESULT_INPUT" {
+		t.Fatalf("record a branch that disagrees with the run: %d %s, want 400 RESULT_INPUT", conflicting.Code, conflicting.Body.String())
 	}
 }
 

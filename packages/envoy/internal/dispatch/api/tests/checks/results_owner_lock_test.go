@@ -140,7 +140,7 @@ func TestResultRecordedAfterAnOwnerLockWaitHasTheLaterTime(t *testing.T) {
 	path := "/api/v1/issues/" + issue.Key
 	apitest.UploadDocument(t, handler, path, "verification.md", ":::check{#k1 when=\"after_merge\"}\nThe gateway returns the expected response.\n:::\n")
 
-	request := apitest.NewDispatchRequest(t, http.MethodPost, path+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", apitest.ResultBody("k1", "pass", apitest.HeadCommit, nil), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recording := apitest.StartResultRequest(handler, request)
 	testwait.Receive(t, "the passing request to begin its transaction and reach the owner lock", reads.held)
@@ -223,7 +223,7 @@ func TestAPinnedPreviewRefusesAnEditDuringTheRequest(t *testing.T) {
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
 	body := apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil)
 	delete(body, "negative_control")
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results/dry-run", body, "alice").WithContext(t.Context())
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results/dry-run", body, "alice").WithContext(t.Context())
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -256,7 +256,7 @@ func TestAPinnedResultDoesNotRetryForIndexedEditsOutsideItsCheck(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	document := apitest.UploadDocument(t, handler, owner, "verification.md", siblingChecks).Artifact.ID
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v1"
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
@@ -303,7 +303,7 @@ func TestAPinnedResultWaitsAtMostOnceAcrossItsWriteAttempts(t *testing.T) {
 	large := siblingChecksReworded + "\n" + strings.Repeat("- A list item.\n", blockBound)
 	apitest.UploadDocument(t, handler, owner, "verification.md", large)
 	ref := "dispatch://" + issue.Key + "/artifact/verification-md#b-k1@v2"
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", apitest.ResultBody(ref, "pass", apitest.HeadCommit, nil), "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	done := apitest.StartResultRequest(handler, request)
 	retryAt := clock.awaitWait(t, done)
@@ -362,7 +362,7 @@ func checkPinAcrossResultWrite(t *testing.T, restoreBeforeRetry, deferIndex bool
 	if deferIndex && !restoreBeforeRetry {
 		reworded += large
 	}
-	request := apitest.NewDispatchRequest(t, http.MethodPost, owner+"/results", body, "alice").
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body, "alice").
 		WithContext(context.WithValue(t.Context(), heldCheckReadKey{}, true))
 	recorded := apitest.StartResultRequest(handler, request)
 
@@ -619,7 +619,7 @@ func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
 			body := apitest.ResultBody("receipt", "pass", apitest.HeadCommit, nil)
 			delete(body, "role")
 			go func() {
-				recorded <- apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/results", body, "alice")
+				recorded <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/results", body, "alice")
 			}()
 			testwait.Receive(t, "the resolved result write to check the commit before locking the issue", checked)
 			switch action {
