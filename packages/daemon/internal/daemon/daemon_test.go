@@ -1553,11 +1553,23 @@ func TestRigActivityRefusalMatchesTheWorkerClient(t *testing.T) {
 	}
 }
 
+// state reads the daemon's state. The API answers 503 "state changed while reading" when a write lands
+// between the reads its answer joins, as a task roster reconciliation on each controller tick does; that
+// read is taken again, as pauseDaemonRig.state does.
 func (d *daemon) state() api.State {
 	d.t.Helper()
-	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, true)
-	if status != http.StatusOK {
-		d.t.Fatalf("GET the state = %d; body %s", status, body)
+	var body []byte
+	for deadline := time.Now().Add(30 * time.Second); ; {
+		var status int
+		status, body = d.request(http.MethodGet, "/legion/v1/state", nil, true)
+		if status == http.StatusOK {
+			break
+		}
+		if status != http.StatusServiceUnavailable || strings.TrimSpace(string(body)) != `{"error":"state changed while reading"}` ||
+			time.Now().After(deadline) {
+			d.t.Fatalf("GET the state = %d; body %s", status, body)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	var state api.State
 	if err := json.Unmarshal(body, &state); err != nil {
