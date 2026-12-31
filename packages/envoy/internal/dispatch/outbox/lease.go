@@ -173,6 +173,7 @@ func New(deps Deps) *Outbox {
 		deps.batches = &batchCapability{}
 	}
 	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
+	deps.late = &lateCopies{store: deps.Store, kept: map[lateCopyKey]lateCopy{}}
 	o := &Outbox{
 		deps:        deps,
 		instance:    cmp.Or(deps.Instance, uuid.New()),
@@ -254,6 +255,10 @@ func (o *Outbox) OneAtATime() bool {
 // a period. Two other reads run on one: the expiry notices' (keptExpiryReadEvery,
 // passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
 // of the attempts an older build left (adoptEvery).
+//
+// A process keeps each session's copy that arrived and that its own record of the pass does not hold
+// (lateCopies), and names the session once the copy's event is published. It tries before each wait
+// for the hold and after each scan of a turn that goes on, and sends no statement while it keeps none.
 //
 // On ctx's end the holder takes no further batch. Each batch in flight makes no further send and
 // stops its window, which ends each lane batch it sent; an answer counts only if it came before
@@ -437,6 +442,7 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 			lapse = o.clock.NewTimer(wait)
 			lapsed = lapse.C()
 		}
+		o.recordLateCopies(ctx)
 		o.runBeforeStandbyWait()
 		select {
 		case <-ctx.Done():
@@ -705,6 +711,7 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold, passLost <-chan str
 				case end.fenced:
 					return holdLost
 				}
+				o.recordLateCopies(ctx)
 				fullExpiries, failedExpiries, silent := o.passKeptExpiriesWhileNATSAnswers(ctx, hold)
 				if ctx.Err() != nil {
 					return stopping
@@ -794,9 +801,9 @@ type scanEnd struct {
 // another process is not held by a send waiting out a connection that will not come back; each
 // stops its window there, records what NATS answered before that stop, settles every other send
 // that went out lost and releases it, whatever answer comes after. It returns why it stopped, once
-// every batch it started has returned, each fenced
-// by the hold's deadline itself, and, where a batch's own failure ended it, once a probe one of the
-// others left unanswered has answered (probeFails). A wake it took and did not use is given back
+// every batch it started has returned, each fenced by the hold's deadline itself, and, where a
+// batch's own failure ended it, once every probe that the others left unanswered has answered or
+// one of them finds NATS lost (probeFails). A wake it took and did not use is given back
 // (signal), so the scan serve starts next sees it, and so is one spent on a batch that read past
 // the owners the others held, however that batch ended, when the scan stopped before reading them
 // again: that wake may be a reconnect's, which a batch releasing its events for the new connection

@@ -29,17 +29,24 @@ func (e windowEndedBeforePublish) Unwrap() []error {
 }
 
 func (c *Client) publishConfirmed(ctx context.Context, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
-	return c.publishConfirmedWith(ctx, false, conn, msg, publish)
+	err := c.publishConfirmedWith(ctx, false, conn, msg, publish)
+	releasePlace(err)
+	return err
 }
 
 var errHeldStateUnread = errors.New("bus: the read of the connection's state before the publish did not answer within ConnLockWait")
 
-func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) error {
+func (c *Client) publishConfirmedWith(ctx context.Context, held bool, conn *nats.Conn, msg *nats.Msg, publish func(*nats.Msg) error) (err error) {
 	deadline, _ := ctx.Deadline()
 	if err := windowSpent(ctx, deadline); err != nil {
 		return windowEndedBeforePublish{fmt.Errorf("%w: %w", errWindowElapsed(msg.Subject), err)}
 	}
-	before, answered := readHeldWithin(ctx, held, conn, func() connState { return observe(conn) })
+	before, answered := c.observeSend(ctx, held, conn)
+	defer func() {
+		if !errors.As(err, new(undecidedPublish)) {
+			before.place.stop()
+		}
+	}()
 	if !answered {
 		if held {
 			if ctx.Err() == nil {
@@ -158,12 +165,31 @@ type connState struct {
 	lastError  error
 	connected  bool
 	reconnects uint64
+	place      *errorWatch
 }
 
 func observe(conn *nats.Conn) connState {
 	lastError := conn.LastError()
 	connected := conn.IsConnected()
 	return connState{lastError: lastError, connected: connected, reconnects: conn.Stats().Reconnects}
+}
+
+func (c *Client) observeSend(ctx context.Context, held bool, conn *nats.Conn) (before connState, answered bool) {
+	if c == nil {
+		c = clientOwning(conn)
+	}
+	for {
+		before, answered = readHeldWithin(ctx, held, conn, func() connState {
+			if c == nil {
+				return observe(conn)
+			}
+			place := c.heard.read(conn)
+			return connState{lastError: place.before, reconnects: reconnectsOf(conn), place: place}
+		})
+		if !answered || before.place == nil || c.heard.open(before.place) {
+			return before, answered
+		}
+	}
 }
 
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
@@ -186,8 +212,9 @@ func confirmedAcross(subject string, before, after connState) error {
 	if denied := publishDenial(after.lastError, subject); denied != nil {
 		return denied
 	}
-	return fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
-		ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))
+	return undecidedPublish{subject: subject, last: after.lastError, place: before.place,
+		error: fmt.Errorf("bus: %w: NATS reported an error during the publish to %q: %w",
+			ErrPublishUnconfirmed, subject, natsconn.ConnectionError(after.lastError))}
 }
 
 func publishDenial(err error, subject string) error {
