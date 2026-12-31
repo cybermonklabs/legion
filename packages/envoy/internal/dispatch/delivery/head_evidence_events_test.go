@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 func headEvidenceRevision(t *testing.T, ctx context.Context, pool *store.Pool, issue string) [2]int64 {
@@ -302,6 +303,44 @@ func TestHeadEvidenceDefersEveryFencedCreditEndpointUntilRefresh(t *testing.T) {
 				if owner != nil {
 					requireHeadEvidenceMove(t, ctx, pool, *owner, creditedTo(from), creditedTo(to), old.Repo, old.Number)
 				}
+			}
+		})
+	}
+}
+
+func TestHeadEvidenceMarksTheRowThatItMakesAndLeavesUnread(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		stored bool
+		marks  int
+		pullID int64
+	}{
+		{name: "a row that only the evidence made", marks: 1},
+		{name: "a row that was stored before", stored: true, pullID: testPullRequestID("acme/widgets", 2201)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			left, fenced := seedHeadIssue(t, ctx, pool, 108), seedHeadIssue(t, ctx, pool, 109)
+			if tc.stored {
+				if err := UpsertPullRequestHead(ctx, pool, nil, attributedHeadRow(2201, &left, sourceTitleBody)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			head := attributedHeadRow(2201, &fenced, sourceBranch)
+			head.commitRead = true
+			if accepted, err := StoreHeadEvidence(ctx, pool, events.NewBroker(), CommitPulls{Heads: []PullRequestHead{head}}, []string{fenced}); err != nil || accepted != 0 {
+				t.Fatalf("fenced evidence = %d, %v; want zero accepted rows", accepted, err)
+			}
+			if row, found := readParentRow(t, ctx, pool, head.Repo, head.Number); !found || row.checkedAt != nil {
+				t.Fatalf("the row = %+v, found %v; want it stored and unread", row, found)
+			}
+			if marks := resultReadMarkKeys(t, ctx, pool, head.Number); len(marks) != tc.marks {
+				t.Errorf("the commit read marks of the row = %v, want %d", marks, tc.marks)
+			}
+			if identity, err := workflowstore.ReadNamedPullIdentity(ctx, pool, fenced, head.Repo, head.Number); err != nil || identity.PullID != tc.pullID {
+				t.Errorf("the identity that a report takes = %+v, %v; want pull request %d", identity, err, tc.pullID)
 			}
 		})
 	}
