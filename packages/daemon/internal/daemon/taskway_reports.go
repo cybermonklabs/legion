@@ -39,16 +39,20 @@ type attemptLaunches interface {
 
 type reportBodies interface {
 	SubmitRunReportBody(ctx context.Context, issue, run, key string, body []byte) (dispatch.ReportAnswer, error)
+	WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
 }
 
 // savedReports sends the reports that agents saved to Dispatch, with the daemon's own login. Dispatch
 // lets that login report for each session, so send takes only a report whose launch the daemon
 // recorded for the role that asks, and it sends the launch, the binding and the session of the record.
 type savedReports struct {
-	launches      attemptLaunches
-	dispatch      reportBodies
-	tellArchitect func(ctx context.Context, issue, key, reason string) error
-	log           *slog.Logger
+	launches        attemptLaunches
+	dispatch        reportBodies
+	tellArchitect   func(ctx context.Context, issue, key, reason string) error
+	log             *slog.Logger
+	now             func() time.Time
+	keepNotice      func(context.Context, string, string, string, time.Time) error
+	noticeProcessed func(context.Context, string) (bool, error)
 }
 
 func wireAgentReports(runs *taskwayRuns, client dispatch.Client, st *store.Store, log *slog.Logger) error {
@@ -59,7 +63,16 @@ func wireAgentReports(runs *taskwayRuns, client dispatch.Client, st *store.Store
 	if !ok {
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot send a saved report")
 	}
-	runs.sends(savedReports{launches: st, dispatch: sender, log: log, tellArchitect: noticeKeeper(st)})
+	records := record.NewStore()
+	runs.sends(savedReports{
+		launches: st, dispatch: sender, log: log, now: time.Now, tellArchitect: noticeKeeper(st),
+		keepNotice: func(ctx context.Context, issue, key, reason string, at time.Time) error {
+			return api.KeepSavedReportNotice(ctx, st.Pool(), records, issue, key, reason, at)
+		},
+		noticeProcessed: func(ctx context.Context, key string) (bool, error) {
+			return api.SavedReportNoticeProcessed(ctx, st.Pool(), records, key)
+		},
+	})
 	return nil
 }
 
@@ -78,7 +91,7 @@ func (s savedReports) send(ctx context.Context, role claim.Token, file json.RawM
 		status, body, err = s.answer(ctx, role, file)
 	}
 	issue, held := role.IssueKey()
-	if !held || err == nil && status/100 == 2 {
+	if !held || err == nil && (status/100 == 2 || lostToACorrection(status, body)) {
 		return status, body, err
 	}
 	key := string(role) + "/" + reportKey(file)
@@ -107,7 +120,7 @@ func reportKey(file json.RawMessage) string {
 func (s savedReports) tellUnanswered(ctx context.Context, role claim.Token, issue, key string, file json.RawMessage, cause error) {
 	request, _ := launcherwire.DecodeSavedRequest(file)
 	saved, is := request.(launcherwire.SavedReport)
-	if !is || time.Since(saved.SavedAt) < reportUnansweredAfter {
+	if !is || s.now().Sub(saved.SavedAt) < reportUnansweredAfter {
 		return
 	}
 	ctx, done := context.WithTimeout(context.WithoutCancel(ctx), unansweredNoticeBound)
@@ -166,20 +179,79 @@ func (s savedReports) answer(ctx context.Context, role claim.Token, file json.Ra
 		return 0, "", errors.New("the launch of the saved report has no session in the daemon's record yet")
 	}
 	content, err := reportOfLaunch(launch, saved.Body)
+	at := s.now().UTC()
+	var answer dispatch.ReportAnswer
+	var said reportReply
 	if err != nil {
 		log.Error("the body of a saved report is no object, and nothing went to Dispatch", "error", err)
-		return refusedReport(http.StatusBadRequest, "SAVED_REPORT_NOT_READABLE", fmt.Sprintf("the body of this saved report is no object: %v", err))
+		said = reportReply{Code: "SAVED_REPORT_NOT_READABLE", Error: fmt.Sprintf("the body of this saved report is no object: %v", err)}
+		status, body, err = refusedReport(http.StatusBadRequest, said.Code, said.Error)
+	} else {
+		answer, err = s.dispatch.SubmitRunReportBody(ctx, launch.Issue, launch.Attempt, uuid.NewString(), content)
+		if err != nil {
+			return 0, "", err
+		}
+		_ = json.Unmarshal(answer.Body, &said)
+		status, body, err = judgedReport(ctx, log, answer, said)
 	}
-	answer, err := s.dispatch.SubmitRunReportBody(ctx, launch.Issue, launch.Attempt, uuid.NewString(), content)
-	if err != nil {
-		return 0, "", err
+	if noticeErr := s.notice(ctx, saved, launch, answer.Status, said, at); noticeErr != nil {
+		return 0, "", errors.Join(err, fmt.Errorf("queue an architect notice for the saved report: %w", noticeErr))
 	}
-	return judgedReport(ctx, log, answer)
+	return status, body, err
 }
 
-func judgedReport(ctx context.Context, log *slog.Logger, answer dispatch.ReportAnswer) (status int, body string, err error) {
-	var said struct{ ID, Status, Code, Error string }
-	_ = json.Unmarshal(answer.Body, &said)
+type reportReply struct{ ID, Status, Code, Error string }
+
+func lostToACorrection(status int, body string) bool {
+	var said reportReply
+	return status == http.StatusConflict && json.Unmarshal([]byte(body), &said) == nil &&
+		said.Code == "RUN_REPORT_CONFLICT" && said.Error == "this submission already holds different report facts"
+}
+
+func (s savedReports) notice(ctx context.Context, saved launcherwire.SavedReport, launch store.SavedTaskLaunch,
+	httpStatus int, said reportReply, at time.Time) error {
+	if uuid.Validate(saved.Key) != nil || httpStatus != http.StatusServiceUnavailable || said.Code != "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+		return nil
+	}
+	waited := at.Sub(saved.SavedAt)
+	if saved.SavedAt.IsZero() || waited < 10*time.Minute {
+		return nil
+	}
+	key := "pull-wait/" + saved.Key
+	if processed, err := s.noticeProcessed(ctx, key); err != nil || processed {
+		return err
+	}
+	snapshot, err := s.dispatch.WorkflowSnapshot(ctx, launch.Issue)
+	if err != nil {
+		return fmt.Errorf("read the workflow for the saved report wait notice: %w", err)
+	}
+	attempt, _ := taskAttemptOf(snapshot, launch.Attempt)
+	if slices.ContainsFunc(attempt.Launches, func(remote dispatch.WorkflowLaunch) bool {
+		return remote.Number == launch.Launch && remote.Retired
+	}) {
+		return nil
+	}
+	var facts struct {
+		Pull struct {
+			Repository string
+			Number     int
+		} `json:"pull_request"`
+	}
+	waitsFor := ""
+	if json.Unmarshal([]byte(saved.Body), &facts) == nil && facts.Pull.Repository != "" && facts.Pull.Number > 0 {
+		waitsFor = fmt.Sprintf(" names %s#%d and", storetext.FarSideText(facts.Pull.Repository), facts.Pull.Number)
+	}
+	reason := fmt.Sprintf(
+		"Check whether task %s of %s already has an accepted report. If it does, or if the launch was stopped or replaced, nothing more is needed. "+
+			"The saved report for attempt %s%s has waited %s. "+
+			"Check that the named pull request is open in the named repository. If the repository or number is wrong, tell the agent to correct it and report again with the same task launch. "+
+			"If both are right, the GitHub event may be missing. A new event on that pull request, such as a push or an edit, lets the saved report settle.\n\n"+
+			"Dispatch says %s",
+		launch.Task, launch.Issue, launch.Attempt, waitsFor, waited.Truncate(time.Second), storetext.FarSideError(said.Error))
+	return s.keepNotice(ctx, launch.Issue, key, reason, at)
+}
+
+func judgedReport(ctx context.Context, log *slog.Logger, answer dispatch.ReportAnswer, said reportReply) (status int, body string, err error) {
 	attrs := []any{"http", answer.Status}
 	if said.Code == "" {
 		attrs = append(attrs, "receipt", said.ID, "status", said.Status)
