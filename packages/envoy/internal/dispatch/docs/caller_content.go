@@ -35,9 +35,6 @@ func refuseStaleContentAt(ctx context.Context, deletes int64) error {
 	if webcaps.EarlierPage(ctx) {
 		return ErrEarlierPageRefused
 	}
-	if content.deletes > deletes {
-		return DeleteCountNotReadError{Sent: content.deletes, Document: deletes}
-	}
 	return ErrDocumentDeletedSinceRead
 }
 
