@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/githubbody"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -79,6 +80,9 @@ type windowSource struct {
 	readinessStatus *windowReadinessStatus
 	// wakes names the repositories whose decisions a ruleset delivery starts (windowRulesetSource).
 	wakes []string
+	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
+	// (writeRulesetWake).
+	delivery string
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
@@ -113,11 +117,17 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		}
 		return windowSource{repo: repo, readinessStatus: &s}, nil
 	}
-	if payload["kind"] == "ruleset" {
+	// The listener of the release before this one (legion-envoy-v67.4.1) sends a ruleset delivery as
+	// kind policy, which names the repository as this build's kind ruleset does. While the two
+	// releases run, this build takes it as the same wake, whether it carries GitHub's body or the
+	// marker of an omitted body, before the reads of a body below, which would drop both.
+	if payload["kind"] == "ruleset" || payload["kind"] == "policy" {
 		if !readinessTopic {
 			return windowSource{}, nil
 		}
-		return windowRulesetSource(repos, envelope.Topic, payload), nil
+		source := windowRulesetSource(repos, envelope.Topic, payload)
+		source.delivery = envelope.SourceEventID
+		return source, nil
 	}
 	if repo, number, ok := windowMergeConflictOf(repos, envelope.Topic); ok {
 		return windowSource{repo: repo, owes: windowRepairMergeConflict, number: number}, nil
@@ -141,8 +151,18 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 			return windowSource{}, nil
 		}
 		if body.Event == "push" {
-			return windowSource{repo: repo, p: map[string]string{"kind": "push", "repo": repo, "ref": marker.ObjectName,
-				"before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}}, nil
+			ref := marker.ObjectName
+			p := map[string]string{"kind": "push", "repo": repo, "ref": ref, "before": marker.Before, "after": marker.HeadSha, "code_owners_owed": "true"}
+			if windowPushMarkerFields(repos, repo, ref, marker, payload) {
+				p["after"] = payload["after"]
+				if forced := payload[contracts.GithubPushForcedField]; forced == "true" || forced == "false" {
+					p[contracts.GithubPushForcedField] = forced
+				}
+				if pushedAt := envelopeTime(payload["pushed_at"]); pushedAt != nil && pushedAt.Unix() > 0 {
+					p["pushed_at"] = payload["pushed_at"]
+				}
+			}
+			return windowSource{repo: repo, p: p}, nil
 		}
 		number, _ := strconv.Atoi(marker.Number)
 		if number <= 0 {
@@ -211,6 +231,18 @@ func windowRulesetSource(repos []string, topic string, payload map[string]string
 func windowSubjectNames(subject, repo string) bool {
 	_, _, ok := windowSubjectOf([]string{repo}, subject)
 	return ok
+}
+
+func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.EnvelopeGithubBodyOmitted, payload map[string]string) bool {
+	fieldsRepo, ok := windowRepoOf(repos, payload["repo"])
+	if !ok || fieldsRepo != repo || payload["kind"] != "push" || payload["ref"] != ref || marker.Before == "" || payload["before"] != marker.Before {
+		return false
+	}
+	after := payload["after"]
+	if marker.HeadSha == "" {
+		return commitid.Zero(after) && len(after) == len(marker.Before)
+	}
+	return after == marker.HeadSha
 }
 
 func windowPayloadSource(repos []string, payload map[string]string, fields map[string]json.RawMessage) windowSource {
@@ -471,59 +503,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheck
 
 func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, source windowSource, queueAt *time.Time) error {
 	if len(source.wakes) > 0 {
-		// A ruleset change can change what each pull request's GitHub facts answer: a review
-		// decision or the runs a read kept answer the rules read with them. So the change drops the
-		// rules each observation was read under and GitHub's review decision, which no reader then
-		// takes as current (the window's judgment, a workflow task's readiness, whose write trigger
-		// owes the task a new answer), and owes a readiness read of each pull request of the woken
-		// repositories, one with no observation yet too: the read stores facts only under rules
-		// read after this invalidation, and after the settle margin past it
-		// (storeReadinessSubject).
-		//
-		// The wake first takes, shared, the lock each repository's record of its default branch holds
-		// alone (LockRepositoryHeadWrites), the record that creates the repository's merge window
-		// row (writeRepositoryBranch): a row created before the wake is seen by the wake's row lock,
-		// and one created after waits for the wake's fence. The repository's row is locked next, as
-		// a push to its default branch locks it before the facts rows (recordWindowPush, then
-		// invalidateWindowReadiness), so the two wait in one order. A readiness write holds the row
-		// shared from before it inserts a pull request's first facts row until it commits, and
-		// stores nothing without the row (storeReadinessSubject): a write that committed first is
-		// among the rows this wake drops, and one that waits reads this wake's fence. Facts rows
-		// lock in key order, as every other writer of them takes them.
-		if err := LockRepositoryHeadWrites(ctx, tx, source.wakes); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `select from merge_window_repositories where repo = any($1::text[])
-			order by repo for no key update`, source.wakes); err != nil {
-			return err
-		}
-		const drop = `with owed as (
-				select repo, number from pull_request_window_facts
-				where repo = any($3::text[])
-				order by repo, number for update),
-			invalidated as (
-				update pull_request_window_facts f
-				set github_readiness = jsonb_set(jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
-					github_readiness_invalidated_at = clock_timestamp()
-				from owed where f.repo = owed.repo and f.number = owed.number)
-			select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`
-		if _, err := tx.Exec(ctx, drop, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel, source.wakes); err != nil {
-			return err
-		}
-		// The repository's own fence holds the wake for a pull request with no facts row yet, whose
-		// first read may have begun before it, and times the settle margin. The rules recorded on
-		// the repository's row are unread until a read of them after the margin
-		// (mergewindow.recordBranchRules): until then the intake journals each status, not only
-		// those of the checks the old rules required.
-		if _, err := tx.Exec(ctx, `insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-			select repo, 0, clock_timestamp(), '{}'::jsonb from unnest($1::text[]) repo
-			on conflict (repo, ruleset_id) do update set recorded_at = greatest(p.recorded_at, excluded.recorded_at)`,
-			source.wakes); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, `update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
-			source.wakes)
-		return err
+		return writeRulesetWake(ctx, tx, source)
 	}
 	if source.owes != "" || source.readinessStatus != nil {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
@@ -633,6 +613,13 @@ func (in *Intake) windowLog() *slog.Logger {
 }
 
 func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
+	return parkWindowEvents(ctx, pool, []string{repo}, number, reason, cause, baseRef)
+}
+
+// parkWindowEvents records, in one transaction that claims the delivery, what a parked delivery
+// leaves owed in each repository it names, repos in the order their positions lock (an
+// organization's ruleset wake names each repository of the organization the window reads).
+func parkWindowEvents(ctx context.Context, pool *store.Pool, repos []string, number int, reason string, cause error, baseRef string) (alreadyRecorded bool, err error) {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
@@ -641,23 +628,25 @@ func parkWindowEvent(ctx context.Context, pool *store.Pool, repo string, number 
 	if claimed, err := claimEffect(ctx, tx, effectMergeWindow); err != nil || !claimed {
 		return err == nil, err
 	}
-	if number > 0 && reason != windowRepairMalformed {
-		err = oweWindowRepair(ctx, tx, repo, number, reason)
-	} else {
-		err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
-	}
-	if err != nil {
-		return false, err
-	}
-	if baseRef != "" {
-		if _, err := tx.Exec(ctx, `
-			insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
-			on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+	for _, repo := range repos {
+		if number > 0 && reason != windowRepairMalformed {
+			err = oweWindowRepair(ctx, tx, repo, number, reason)
+		} else {
+			err = recordWindowGap(ctx, tx, repo, fmt.Sprintf("a %s event of %s#%d was parked: %v", reason, repo, number, cause))
+		}
+		if err != nil {
 			return false, err
 		}
-	}
-	if err := recordWindowPosition(ctx, tx, repo); err != nil {
-		return false, err
+		if baseRef != "" {
+			if _, err := tx.Exec(ctx, `
+				insert into merge_window_base_moves_owed (repo, base_ref, owed_at) values ($1, $2, clock_timestamp())
+				on conflict (repo, base_ref) do update set owed_at = excluded.owed_at`, repo, baseRef); err != nil {
+				return false, err
+			}
+		}
+		if err := recordWindowPosition(ctx, tx, repo); err != nil {
+			return false, err
+		}
 	}
 	return false, tx.Commit(ctx)
 }
@@ -680,7 +669,11 @@ func (in *Intake) parkPastCap(ctx context.Context, subject string, window *windo
 	if errors.As(window.err, &owed) {
 		baseRef = owed.ref
 	}
-	alreadyRecorded, err := parkWindowEvent(ctx, in.pool, source.repo, source.number, reason, window.err, baseRef)
+	repos := source.wakes
+	if len(repos) == 0 {
+		repos = []string{source.repo}
+	}
+	alreadyRecorded, err := parkWindowEvents(ctx, in.pool, repos, source.number, reason, window.err, baseRef)
 	return err == nil && !alreadyRecorded, err
 }
 

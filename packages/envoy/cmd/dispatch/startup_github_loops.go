@@ -178,8 +178,7 @@ func (startup *startupState) startGitHubLoops() func() {
 			slog.Error("dispatch: open the merge window's label writer", "error", err)
 			startup.exitBoot()
 		}
-		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
-		bot.Rules = judgeRules
+		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer, judgeRules)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), primaryApp, mergeWindow, bot, attributor, worker, judgeRules)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
 		if startup.natsClient != nil {
@@ -252,7 +251,7 @@ func (startup *startupState) startGitHubLoops() func() {
 		slog.Info("dispatch: publishing the process's GitHub API use every minute", "process", identity.Process, "deployment", identity.Deployment)
 		gitHubRateStopped = runner.startTrackedJob(jobGitHubRatePublisher, func() {
 			githubRatePass(busGitHubRate(natsClient), busGitHubRateReady(natsClient), gitHubCalls, rateScopes, identity,
-				startup.githubRatePublications, nil, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
+				startup.githubRatePublications, nil, startup.githubRateFirstAfter, func() time.Time { return startup.exitDeadline }, slog.Default()).RunEvery(rates, period)
 		})
 	} else {
 		gitHubCalls.SetAccumulator(nil, false)

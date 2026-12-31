@@ -207,6 +207,7 @@ type recorder struct {
 	inboxPage                                        InboxPage
 	ciHeads                                          CIHeads
 	ciHeadsSet                                       bool
+	edit                                             editFacts
 }
 
 type streamFacts struct {
@@ -822,6 +823,25 @@ func ActingSession(ctx context.Context) string {
 		}
 	}
 	return ""
+}
+
+// ChargedSession is the session the request's line is charged to, cut as the line cuts it (Clip):
+// the session a broker token proved, whether or not the request names it, the one a token acts for
+// (NoteActingSession), or the one a Note of KindSession named. It is "" for a line charged to no
+// session, and for a context no request made. A search's record stores it beside its caller, which
+// for a broker token is the person or the service that many sessions share (Caller).
+func ChargedSession(ctx context.Context) string {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return ""
+	}
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	kind, id, _ := rec.caller.lineFields()
+	if kind != KindSession {
+		return ""
+	}
+	return Clip(id)
 }
 
 // WithCaller is ctx for a request the server makes itself for a caller it already resolved, such
@@ -1769,6 +1789,14 @@ const (
 
 	fieldStreamEnd = "stream_end"
 
+	fieldEditQueueWaitMS   = "edit_queue_wait_ms"
+	fieldEditLockWaitMS    = "edit_lock_wait_ms"
+	fieldEditLockHeldMS    = "edit_lock_held_ms"
+	fieldEditLoadMS        = "edit_load_ms"
+	fieldEditServersWaitMS = "edit_servers_wait_ms"
+	fieldEditDocumentOpen  = "edit_document_open"
+	fieldEditHistoryBytes  = "edit_history_bytes"
+
 	fieldRequestID = "request_id"
 
 	fieldLogID = "log_id"
@@ -1825,6 +1853,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	inboxGated, inboxGatedSet := rec.inboxGated, rec.inboxGatedSet
 	inboxQuoted, inboxQuotedSet := rec.inboxQuoted, rec.inboxQuotedSet
 	ciHeads, ciHeadsSet := rec.ciHeads, rec.ciHeadsSet
+	edit := rec.edit
 	overloadRefusal := rec.overloadRefusal
 	rec.mu.Unlock()
 	status, closed := rec.status, rec.closedByClient.Load()
@@ -1938,6 +1967,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	} else if rec.stream.end != "" {
 		attrs = append(attrs, slog.String(fieldStreamEnd, rec.stream.end))
 	}
+	attrs = edit.attrs(attrs)
 	if rec.browserTimingID != "" && caller.kind == KindUser && !aborted && !closed && rec.request.Err() == nil {
 		attrs = append(attrs, slog.String(fieldRequestID, rec.browserTimingID))
 	}

@@ -3936,10 +3936,27 @@ func TestAPullRequestThatLeftTheMergeQueueCarriesGitHubsReason(t *testing.T) {
 // TestARulesetDeliveryWakesItsRepositoryOrItsOrganization holds GithubReadinessEnvelope's answer to
 // a repository_ruleset delivery: a repository's ruleset wakes that repository's readiness subject,
 // an organization's, which names no repository, wakes the organization's subject, and neither
-// carries the ruleset's rules.
+// carries the ruleset's rules. A tag or push ruleset applies no rule to a branch, so it wakes
+// nothing; a ruleset whose target the delivery omits wakes as a branch ruleset does. A delivery
+// whose body holds a repository is a repository's ruleset, whatever the repository's name, an
+// organization's login beside it too.
+//
+// Fails where a tag or push ruleset's delivery wakes its repository or its organization, or where
+// the repository named "unknown" is taken for no repository and its delivery wakes the
+// organization.
 func TestARulesetDeliveryWakesItsRepositoryOrItsOrganization(t *testing.T) {
 	t.Parallel()
 	ruleset := map[string]any{"id": float64(71), "target": "branch", "rules": []any{map[string]any{"type": "required_status_checks"}}}
+	targeted := func(target string) map[string]any {
+		out := maps.Clone(ruleset)
+		if target == "" {
+			delete(out, "target")
+		} else {
+			out["target"] = target
+		}
+		return out
+	}
+	widgets := map[string]any{"full_name": "acme/widgets", "name": "widgets", "owner": map[string]any{"login": "acme"}}
 	for _, tc := range []struct {
 		name    string
 		body    map[string]any
@@ -3956,6 +3973,17 @@ func TestARulesetDeliveryWakesItsRepositoryOrItsOrganization(t *testing.T) {
 			map[string]string{"kind": "ruleset", "action": "deleted", "ruleset_id": "71", "org": "acme"}},
 		{"no ruleset", map[string]any{"action": "edited", "repository": map[string]any{"full_name": "acme/widgets"}}, "", nil},
 		{"no repository and no organization", map[string]any{"action": "edited", "repository_ruleset": ruleset}, "", nil},
+		{"a repository's tag ruleset", map[string]any{"action": "edited", "repository_ruleset": targeted("tag"), "repository": widgets}, "", nil},
+		{"an organization's push ruleset", map[string]any{"action": "created", "repository_ruleset": targeted("push"),
+			"organization": map[string]any{"login": "acme"}}, "", nil},
+		{"control: a ruleset with no target", map[string]any{"action": "edited", "repository_ruleset": targeted(""), "repository": widgets},
+			"notifications.github.acme.widgets.readiness",
+			map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}},
+		{"a repository named unknown, beside its organization", map[string]any{"action": "edited", "repository_ruleset": ruleset,
+			"repository":   map[string]any{"full_name": "acme/unknown", "name": "unknown", "owner": map[string]any{"login": "acme"}},
+			"organization": map[string]any{"login": "acme"}},
+			"notifications.github.acme.unknown.readiness",
+			map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/unknown"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			item, ok := GithubReadinessEnvelope(GithubEnvelopeInput{Event: "repository_ruleset", Delivery: "d-1", EventID: "e-1", TraceID: "t-1", Body: tc.body})

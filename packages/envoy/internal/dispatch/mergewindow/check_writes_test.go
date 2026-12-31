@@ -409,12 +409,13 @@ func TestEvaluatorKeepsWriteBudgetForAMergeGroupAfterAnUnreadRelabel(t *testing.
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.FactWait = -1
 	head, group := strings.Repeat("a", 40), strings.Repeat("f", 40)
+	base := h.Origin.SHA("main")
 	s := mergewindow.Snapshot{
-		Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: h.Origin.SHA("main"),
+		Repo: mergewindowtest.Repo, DefaultBranch: "main", BaseSHA: base,
 		RequiredChecks: []string{"ci-ok", checknames.MergeWindowCheck},
-		PullRequests: []mergewindow.PullRequest{
-			pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(head), failedChecks),
-		},
+		// windowAt records #1's GitHub readiness at the snapshot's base, so its ci-ok failure is
+		// read and its Dispatch issue is the one fact the relabel waits for.
+		PullRequests: windowAt(base, pull(1, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #1"}, atHead(head), failedChecks)).PullRequests,
 	}
 	h.Evaluator.Load = func(context.Context, string, time.Time) (mergewindow.Snapshot, error) { return s, nil }
 	const oldTitle = "Not judged: the code owners of #1"

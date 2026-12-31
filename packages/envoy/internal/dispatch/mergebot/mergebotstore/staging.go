@@ -4,21 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
 // staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
-
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
-const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
@@ -95,6 +92,16 @@ func (s *Store) DayStagings(ctx context.Context, repo string, day time.Time) ([]
 	return s.stagingList(ctx, stagingHistorySelect+`where s.repo=$1 and s.started_at >= $2 and s.started_at < $3 order by s.started_at,s.id`, repo, from, to)
 }
 
+// StagingMembers is the pull requests of repo's stagings ids, each with the rank that the staging recorded.
+func (s *Store) StagingMembers(ctx context.Context, repo string, ids []uuid.UUID) ([]mergebot.Member, error) {
+	rows, err := s.pool.Query(ctx, `select members from merge_bot_stagings where repo=$1 and id=any($2)`, repo, ids)
+	if err != nil {
+		return nil, err
+	}
+	members, err := pgx.CollectRows(rows, pgx.RowTo[[]memberRow])
+	return membersOf(slices.Concat(members...)), err
+}
+
 // StartStaging starts staging. A half's start (HalfOf) consumes its half of the split and records
 // drops, each a member the half's selection or a read of its head left out, as departures of the
 // split, in the same transaction (consumeStartedHalfTx). Any other start takes no drops.
@@ -111,24 +118,27 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
-	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
+	if _, err = advisorystore.LockMergeBotStagingStart(staging.Repo).Exec(ctx, tx); err != nil {
 		return false, err
 	}
 	members := memberRowsOf(staging.Members)
 	// A member whose GitHub facts hold no rules (null) has no facts the window can judge now: a
 	// ruleset wake drops them until a readiness read under the rules GitHub applies now, as does a
-	// read whose rules read failed. The judgment the bot holds read them under rules that may have
-	// changed, so no staging starts until the window judges the member again. Nor does one start
-	// where a member's facts of the judged rules' branch were read again under rules of another
+	// read whose rules read failed. Nor does a member whose facts row holds no GitHub facts at all
+	// (github_readiness SQL null, or JSON that is not an object): bool_or skips a SQL null, so the
+	// check answers false for it, never null. The judgment the bot holds read them under rules that
+	// may have changed, so no staging starts until the window judges the member again. Nor does one
+	// start where a member's facts of the judged rules' branch were read again under rules of another
 	// Version (HeldRulesVersion) since the judgment: the judgment chose the group by other facts.
-	// The members' facts rows stay locked shared, in key order as the wake locks them, until the
-	// start commits: a wake that commits first is read here, and one that commits after waits for
-	// the start.
+	// Facts that hold no rules key are read. The members' facts rows stay locked shared, in key order
+	// as the wake locks them, until the start commits: a wake that commits first is read here, and
+	// one that commits after waits for the start.
 	var unread bool
 	if err = tx.QueryRow(ctx, `with held as (
-			select f.github_readiness ? 'rules' and (f.github_readiness->'rules' = 'null'::jsonb
-				or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
-					and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4) as unread
+			select coalesce(jsonb_typeof(f.github_readiness), 'null') <> 'object'
+				or coalesce(f.github_readiness->'rules' = 'null'::jsonb
+					or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
+						and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4, false) as unread
 			from pull_request_window_facts f
 			where f.repo = lower($1) and f.number in (select (m->>'number')::int from jsonb_array_elements($2::jsonb) m)
 			order by f.number for share of f)
@@ -367,8 +377,4 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
 	return tag.RowsAffected() == 1, err
-}
-
-func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

@@ -53,11 +53,37 @@ Only rulesets apply: GitHub's endpoint returns the active rules of every ruleset
 A `repository_ruleset` delivery of the webhook of the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`), for the repository or for its organization, carries no rules: it starts a decision of each window repository the ruleset can reach, and owes a readiness read of each of their pull requests that has GitHub facts.
 GitHub sends that event only to an App with Administration read, of the repository or of the organization ([GitHub's webhook events](https://docs.github.com/en/webhooks/webhook-events-and-payloads#repository_ruleset)); the Envoy App's manifest (`scripts/github-apps/envoy.json`) asks for both and subscribes to the event.
 Without the event, a changed rule reaches the next decision that the window makes for another reason, and the readiness census reads each candidate's facts again within its 5-minute interval.
+The listener of the release before this one (legion-envoy-v67.4.1) sends that delivery with the kind `policy`, and this build's Dispatch takes it as the same wake, so a ruleset change reaches this build while the two releases run.
+Each `repository_ruleset` delivery records the repository's wake in `merge_window_readiness_policy_fences`, with the ruleset id 9223372036854775807 and the witness `{"action":"deleted","id":9223372036854775807}`; this build reads only the time of that row.
+A release before this one (legion-envoy-v67.4.1) reads each row of that table as a ruleset that GitHub delivered, and reads the row of a wake as a deleted ruleset that no effective rule names, so after a roll back it reads each pull request's facts over that row as it does where no wake was recorded.
+That release also stores a row of its own for each ruleset delivered to it, under the ruleset's id and with the ruleset's rules, and fails each read of the repository where those rules are not the rules GitHub applies now: after a roll back, a rule changed since such a row was stored leaves every pull request of the repository unread.
+So each wake also deletes every other row of the repositories it wakes, in its own transaction.
+In production that covers the row of ruleset 30826390 that the release before recorded at 2026-12-31 01:34:44Z, the table's only row when read at 10:50:55Z.
+
+A rule can change with no wake after it: a delivery can be lost, and a change can come from where no delivery reports it.
+So before you roll back to that release after a ruleset edit, read the time of each window repository's last wake:
+
+```sql
+select recorded_at from merge_window_readiness_policy_fences where repo = '<owner/name>' and ruleset_id = 9223372036854775807;
+```
+
+Where it answers no row, or a time before the edit, no wake has run since the edit: delete every row of that repository, before the roll back.
+
+```sql
+delete from merge_window_readiness_policy_fences where repo = '<owner/name>';
+```
+
+The delete takes every row of the repository, not only a wake's, since that release refuses the row of any ruleset whose rules changed after it stored them.
+If you did not run it before the roll back, and that release logs `a pull request's facts are left unread` with `effective branch rules do not show the delivered policy of ruleset <id>`, run it for the repository in the log line.
+Run it once only: if the error comes back after the delete, do not delete again, and roll forward to a build that has the fix.
 
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 The window reads no changed-file list and no CODEOWNERS file.
-It still records each invalidation of a base branch in `merge_window_base_force_pushes`, which an earlier release that reads file lists heeds after a roll back.
+It still records each invalidation of a base branch in `merge_window_base_force_pushes`: a repair whose read came before that invalidation stays owed, and an earlier release that reads file lists heeds the record after a roll back.
+A push whose body was too large for one message arrives as a marker.
+Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would: an ordinary push records no invalidation.
+Where its fields name no `forced` flag, or another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
 
 When you add draft or stack fields of a pull request, roll the listener before Dispatch, or Dispatch can judge a new head by a missing or an old value.
 Do not roll the listener back alone to a build that omits the push's `forced` flag: where the envelope carries no GitHub body, a changed branch tip without that flag invalidates its saved file lists even for an ordinary push.
@@ -73,7 +99,8 @@ So before you return to one, switch the window off:
 4. Empty `DISPATCH_MERGE_WINDOW_REPOS` and unset the queue-cap and merge-bot settings, which Dispatch refuses at startup while the window serves no repository.
 
 Set them again only with a build that heeds invalidations.
-No push was recorded meanwhile, so where the rules require a code owner's review, require `merge-window` again only once this query, with the time at which you set them again, answers 0:
+A build that reads no changed-file list, as this one, takes code owners from GitHub's `reviewDecision`, so with it require `merge-window` again at once: it writes no row of `pull_request_window_files`, and the query below would never answer 0.
+With an earlier build that reads file lists, no push was recorded meanwhile, so where the rules require a code owner's review, require `merge-window` again only once this query, with the time at which you set them again, answers 0:
 
 ```sql
 select count(*)
@@ -126,7 +153,7 @@ A pass reads up to `windowHeadReads` of each repository's attributions already o
 An issue link's change and the read it owes commit together, so neither a late head nor a process that stops after the commit loses the read.
 That owed-read statement must not lock a head row: an issue write holds the issue's owner, and a head write locks its row before its owners, so each could wait for the other.
 A link read ends only the generation it selected, so a concurrent link change keeps its own read owed.
-Before the pass parks a pull request's pending link read, it takes the advisory lock that a head write takes (`store.PullRequestHeadsLock`), so it cannot park a read that the head write has just made due.
+Before the pass parks a pull request's pending link read, it takes the advisory lock that a head write takes (`advisorystore.LockPullRequestLinkReads`), so it cannot park a read that the head write has just made due.
 
 GitHub can return a review with no author after its account is deleted ([a reported null author](https://github.com/anthropics/claude-code-action/pull/1490)), so the window has no reviewer to credit and leaves the review out.
 The write after a cut-off review listing has a bound of its own, so the end of the pass does not also lose the pull request's window facts.
@@ -227,6 +254,7 @@ Where the bot's facts as a whole cannot be read, the pass does not complete, and
 No other unread fact sets a retry of its own, though the retry of another issue's read reads it again too.
 One of the snapshot's moves the input when its read works, and the pull request's own `ci`, which the bot reads at GitHub, is asked for again at the next pass that judges the repository.
 It then asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
+GitHub drops its conflict result (`mergeable`) for many pull requests at each push to the default branch. Until it answers again, the bot's answer is unread only for a pull request that nothing else keeps out: one that GitHub's other facts, its own CI, its design gate or its issue's results keep out holds nothing meanwhile. The window can still ask conflict questions about such a pull request until GitHub answers.
 
 A changed pass clears the shared completed input before it posts, and only a complete pass writes it again, so neither a partial pass nor another replica skips a stale verdict.
 An evaluator must run and reach its database and GitHub to replace an existing conclusion.

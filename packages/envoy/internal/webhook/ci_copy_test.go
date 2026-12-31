@@ -868,8 +868,12 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 
 // TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone holds a repository_ruleset delivery to one
 // readiness envelope from the readiness App's webhook alone, of a repository's ruleset or an
-// organization's, of every target: the envelope only starts the merge window's decisions, so it
-// carries no rules and no body, and a hub that refuses large bodies changes nothing.
+// organization's, of a branch target or of none: the envelope only starts the merge window's
+// decisions, so it carries no rules and no body, and a hub that refuses large bodies changes
+// nothing. A tag or push ruleset changes no rule of a branch, so its delivery publishes nothing.
+//
+// Fails where a tag or push ruleset's delivery wakes the window, which then judges every pull
+// request of the repository or organization again with no rule changed.
 func TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone(t *testing.T) {
 	t.Parallel()
 	const ready = "notifications.github.acme.widgets.readiness"
@@ -877,6 +881,9 @@ func TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone(t *testing.T) {
 	const branchRuleset = `{"action":"edited","repository":{"full_name":"acme/widgets"},"repository_ruleset":{"id":71,"target":"branch","updated_at":"2026-09-03T12:03:00Z"}}`
 	const orgRuleset = `{"action":"created","organization":{"login":"acme"},"repository_ruleset":{"id":72,"target":"branch","source_type":"Organization"}}`
 	tagRuleset := strings.Replace(branchRuleset, `"branch"`, `"tag"`, 1)
+	orgTagRuleset := strings.Replace(orgRuleset, `"branch"`, `"tag"`, 1)
+	pushRuleset := strings.Replace(branchRuleset, `"branch"`, `"push"`, 1)
+	untargeted := strings.Replace(branchRuleset, `,"target":"branch"`, ``, 1)
 	repoWake := map[string]string{"kind": "ruleset", "action": "edited", "ruleset_id": "71", "repo": "acme/widgets"}
 	for _, row := range []struct {
 		name, event, targetID, body string
@@ -887,7 +894,10 @@ func TestRulesetReadinessWakesFromTheAuthorizedWebhookAlone(t *testing.T) {
 		{name: "authorized with copies off", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, topic: ready, payload: repoWake},
 		{name: "a hub that refuses large bodies", event: "repository_ruleset", targetID: ciCopyStatusApp, body: branchRuleset, tooLarge: true, topic: ready, payload: repoWake},
 		{name: "another app", event: "repository_ruleset", targetID: "5341240", body: branchRuleset, copies: true},
-		{name: "a tag ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true, topic: ready, payload: repoWake},
+		{name: "a tag ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: tagRuleset, copies: true},
+		{name: "a push ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: pushRuleset, copies: true},
+		{name: "an organization's tag ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: orgTagRuleset, copies: true},
+		{name: "control: a ruleset that names no target", event: "repository_ruleset", targetID: ciCopyStatusApp, body: untargeted, topic: ready, payload: repoWake},
 		{name: "an organization's ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: orgRuleset, topic: orgReady,
 			payload: map[string]string{"kind": "ruleset", "action": "created", "ruleset_id": "72", "org": "acme"}},
 		{name: "a ruleset delivery that names no ruleset", event: "repository_ruleset", targetID: ciCopyStatusApp, body: `{"action":"edited","repository":{"full_name":"acme/widgets"}}`},

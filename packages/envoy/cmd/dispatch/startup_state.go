@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -48,17 +50,15 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	signals      context.Context
-	stopSignals  context.CancelFunc
-	lines        eventline.StopWindow
-	grace        time.Duration
-	marks        []eventline.Option
-	holdLines    bool
-	serveFailure bool
-	holdStop     bool
-	ctx          context.Context
-	cancel       context.CancelFunc
-	cancelWork   context.CancelCauseFunc
+	signals     context.Context
+	stopSignals context.CancelFunc
+	lines       eventline.StopWindow
+	grace       time.Duration
+	marks       []eventline.Option
+	holds       testHolds
+	ctx         context.Context
+	cancel      context.CancelFunc
+	cancelWork  context.CancelCauseFunc
 
 	listener     net.Listener
 	server       *http.Server
@@ -87,6 +87,8 @@ type startupState struct {
 	database                  *store.Store
 	mergeWindow               []string
 	attributor                *delivery.Attributor
+	intakeLimits              delivery.IntakeLimits
+	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string
@@ -109,6 +111,7 @@ type startupState struct {
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
+	meaningVectorResidency *core.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	built                  routes.AppContextOptions
@@ -123,8 +126,10 @@ type startupState struct {
 	outboxStopped   <-chan struct{}
 
 	listenerHub             *pglisten.Hub
+	logWaker                *events.LogWaker
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
+	privateProjects         *privateprojects.Writer
 	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
@@ -171,8 +176,8 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents                                 <-chan struct{}
-	fileText                                          api.FileTextWakes
+	searchItemsEvents, outboxEvents                   <-chan struct{}
+	fileText                                          documents.FileTextWakes
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

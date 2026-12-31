@@ -59,7 +59,7 @@ func TestAColdWriteLoadsNoRoom(t *testing.T) {
 			if err != nil {
 				t.Fatalf("apply the edit: %v", err)
 			}
-			if write.fork != nil || write.tree != nil || write.updates != nil || write.renderings != nil || write.forkMarkdown != nil {
+			if write.fork != nil || write.rendered != nil || write.updates != nil || write.renderings != nil || write.forkRendering != nil {
 				t.Error("the committed write kept its fork, its rendering, its updates or the renderings beside them")
 			}
 			if service.roomHeld(artifactID) {
@@ -233,7 +233,7 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 	var tree *pmdoc.Node
 	var history [][]byte
 	for version := 1; version <= versions; version++ {
-		next, err := pmdoc.ParseForWrite(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
+		next, _, _, err := pmdoc.ParseWritten(strings.Repeat("A paragraph of the stored history.\n\n", added*version), tree)
 		if err != nil {
 			t.Fatalf("parse version %d: %v", version, err)
 		}

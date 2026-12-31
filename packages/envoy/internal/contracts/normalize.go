@@ -138,17 +138,28 @@ const GithubOrganizationSegment = "~organization"
 // githubRulesetWake is the readiness envelope of a repository_ruleset delivery: kind "ruleset", with
 // repo where a repository's ruleset changed and org where an organization's did. Dispatch reads a
 // branch's rules from GitHub where it decides on them, so the envelope carries no rules: it only
-// starts a decision of each repository the change can reach.
+// starts a decision of each repository the change can reach. A tag or push ruleset applies no rule
+// to a branch, so its delivery makes no envelope; one whose target the delivery omits is taken as a
+// branch ruleset. A body that holds a repository is a repository's ruleset, whatever the repository
+// is named.
 func githubRulesetWake(input GithubEnvelopeInput) (Envelope, bool) {
-	if _, ok := input.Body["repository_ruleset"].(map[string]any); !ok {
+	ruleset, ok := input.Body["repository_ruleset"].(map[string]any)
+	if !ok {
+		return Envelope{}, false
+	}
+	if target, named := ruleset["target"]; named && target != "branch" {
 		return Envelope{}, false
 	}
 	data := map[string]string{"kind": "ruleset", "action": stringValue(input.Body["action"]),
 		"ruleset_id": nestedNumberString(input.Body, "repository_ruleset", "id")}
-	owner, repo := githubRepo(input.Body)
+	_, repository := input.Body["repository"].(map[string]any)
 	var topic string
 	switch org := nestedString(input.Body, "organization", "login"); {
-	case owner != "unknown" && repo != "unknown":
+	case repository:
+		owner, repo := githubRepoNamed(input.Body)
+		if owner == "" || repo == "" {
+			return Envelope{}, false
+		}
 		data["repo"] = owner + "/" + repo
 		topic = GithubSubject(owner, repo, GithubReadinessKind)
 	case org != "":
@@ -792,16 +803,23 @@ func GithubIsBotSender(body map[string]any) bool {
 }
 
 func githubRepo(body map[string]any) (string, string) {
-	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
-	if owner == "" || repo == "" {
-		owner = nestedString(body, "repository", "owner", "login")
-		repo = nestedString(body, "repository", "name")
-	}
+	owner, repo := githubRepoNamed(body)
 	if owner == "" {
 		owner = "unknown"
 	}
 	if repo == "" {
 		repo = "unknown"
+	}
+	return owner, repo
+}
+
+// githubRepoNamed is the owner and name of the repository a delivery's body holds, each empty where
+// the body names none.
+func githubRepoNamed(body map[string]any) (string, string) {
+	owner, repo, _ := strings.Cut(nestedString(body, "repository", "full_name"), "/")
+	if owner == "" || repo == "" {
+		owner = nestedString(body, "repository", "owner", "login")
+		repo = nestedString(body, "repository", "name")
 	}
 	return owner, repo
 }

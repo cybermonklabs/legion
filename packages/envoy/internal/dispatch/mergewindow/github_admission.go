@@ -32,7 +32,9 @@ const (
 	RequireHeadCIOK
 )
 
-const unreadMergeability = "mergeable"
+// UnreadMergeability identifies a readiness answer whose facts GitHub answered at the head and
+// base, but with no conflict result: GitHub drops that answer at each push to the base.
+const UnreadMergeability = "mergeable"
 
 func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
@@ -86,7 +88,7 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return Readiness{Reason: "GitHub reports changes requested"}
 	}
 	if o.Conflict != MergeableYes {
-		return pr.unreadAs(unreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
+		return pr.unreadAs(UnreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
 	}
 	ref := pr.BaseRef
 	if pr.Stack != nil {

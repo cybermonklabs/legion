@@ -272,6 +272,45 @@ func TestARulesRecordWithinTheSettleOfAWakeKeepsTheRulesUnread(t *testing.T) {
 	}
 }
 
+// A record of changed rules within the settle margin of a ruleset wake writes the rules it read and
+// keeps them unread: the read may still answer some of the rules from before the change. Only the
+// first record after the margin makes them read.
+//
+// Fails where a record that changes the row within the margin marks the rules read: a record of
+// unchanged rules leaves the row as it is, so TestARulesRecordWithinTheSettleOfAWakeKeepsTheRulesUnread
+// cannot see that.
+func TestARulesChangeRecordedWithinTheSettleOfAWakeKeepsTheRulesUnread(t *testing.T) {
+	t.Parallel()
+	h, _ := readyUnderRules(t)
+	h.Pass()
+	recorded := func() (required []string, read bool) {
+		t.Helper()
+		if err := h.Store.Pool.QueryRow(t.Context(), `select required_checks, reviews_read from merge_window_repositories where repo = $1`,
+			mergewindowtest.Repo).Scan(&required, &read); err != nil {
+			t.Fatal(err)
+		}
+		return required, read
+	}
+	if _, read := recorded(); !read {
+		t.Fatal("setup: the window's record of the rules left them unread")
+	}
+	h.DeliverRuleset(false)
+	h.GitHub.ChangeRequiredChecks("ci-ok", "new-check")
+	h.Pass()
+	required, read := recorded()
+	if !slices.Contains(required, "new-check") {
+		t.Fatalf("setup: within the settle margin the window recorded the required checks %v, not those its read answered", required)
+	}
+	if read {
+		t.Fatal("a record of changed rules within the settle margin of a ruleset wake marked them read")
+	}
+	h.SettleRulesetWake()
+	h.Pass()
+	if _, read := recorded(); !read {
+		t.Fatal("the first record of the rules after the settle margin left them unread")
+	}
+}
+
 // A read of the rules that started within the settle margin of a ruleset wake keeps them unread
 // however late the window records its answer: the record judges the margin at the read's start,
 // on the database's clock, which times the wake's fence too, not at the time of the write.

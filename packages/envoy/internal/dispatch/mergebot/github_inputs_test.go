@@ -618,7 +618,7 @@ func replaceRequiredRun(t *testing.T, o *mergewindow.GitHubReadiness, name strin
 }
 
 // The gate reads an issue's before_merge checks from Dispatch's CI record at the head
-// (api.GateReader.ResultsAt). A failure recorded after that read appends no issue event and
+// (delivery.GateReader.ResultsAt). A failure recorded after that read appends no issue event and
 // waits for the window's next pass, and GitHub requires no such check, so only a fence of the
 // record itself stops the write.
 func TestLandingWaitsWhenTheIssuesCIResultFailsAtSend(t *testing.T) {

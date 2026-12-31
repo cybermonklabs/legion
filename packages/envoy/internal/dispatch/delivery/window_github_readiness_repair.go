@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
 const windowReadinessRepairLease = "merge-window-github-readiness-repair"
@@ -70,9 +72,11 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 // refreshGitHubReadiness reads again the GitHub facts each repository owes, and answers when to run
 // again: soon where more stays owed than one run reads, or a landing member's read did not cover
 // it; at the end of the settle margin of a ruleset wake (mergewindow.RulesSettle) where one waits
-// for it, since no read stores facts until then (storeReadinessSubject); windowReadinessRetryAfter
-// after a run that failed or left a pull request's read uncovered, whose facts then stay owed
-// (Retry) with no wake to come; and never (zero) where nothing is owed.
+// for it, since no read stores facts until then (storeReadinessSubject); at the earliest time a pull
+// request whose read stayed uncovered after an invalidation asked for (Retry), whose facts stay owed
+// with no wake to come, later after each such read in a row (windowReadinessRetry);
+// windowReadinessRetryAfter after a run that failed and stored nothing; and never (zero) where
+// nothing is owed.
 func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time, error) {
 	outer := githubapp.WithInstallationReadRetry(githubrate.WithCaller(ctx, mergewindow.GitHubCaller), pageRetry(r.clock))
 	ctx, cancel := r.clock.WithTimeout(outer, windowPassTimeout)
@@ -108,10 +112,11 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 				or (select max(p.recorded_at) from merge_window_readiness_policy_fences p where p.repo = f.repo)
 					>= coalesce((f.github_readiness->>'read_at')::timestamptz, '-infinity')
 				or f.github_readiness_fence->>'retry' = 'true'
+					and coalesce((f.github_readiness_fence->>'retry_at')::timestamptz, '-infinity') <= $3
 				or l.number is not null and h.base_ref = w.default_branch and (
 					f.github_readiness->>'base' is distinct from w.base_sha
 					or f.github_readiness->>'conflict' = 'UNKNOWN'))
-			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowRepairReads+1)
+			order by landing desc, (f.github_readiness->>'read_at')::timestamptz nulls first, f.number limit $2`, full, windowRepairReads+1, r.clock.Now())
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -127,6 +132,9 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 		}
 		n := min(len(due), windowRepairReads)
 		if n == 0 {
+			if err := r.readinessRetryAt(ctx, full, r.clock.Now(), &settleAt); err != nil {
+				errs = append(errs, err)
+			}
 			continue
 		}
 		var numbers [windowRepairReads]int
@@ -139,6 +147,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			continue
 		}
 		r.readinessRulesFirst(cost.requests.Observe(ctx, repo.full), scope, numbers[:n], &cost)
+		read := r.clock.Now()
 		for start := 0; start < n; start += windowReadinessCheckBatch {
 			end := min(n, start+windowReadinessCheckBatch)
 			uncovered, err := r.readReadinessBatch(cost.requests.Observe(ctx, repo.full), scope, numbers[start:end], nil, &cost)
@@ -156,17 +165,45 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			more = more || due[start].landing
 		}
 		more = more || len(due) > n
+		if err := r.readinessRetryAt(ctx, full, read, &settleAt); err != nil {
+			errs = append(errs, err)
+		}
 	}
 	r.logUnread(&cost)
 	if more {
 		settleAt = earlierOf(settleAt, r.clock.Now().Add(windowWakeGap))
 	}
-	if len(errs) > 0 {
+	if slices.ContainsFunc(errs, func(err error) bool { return !errors.Is(err, errReadinessIncomplete) }) {
 		settleAt = earlierOf(settleAt, r.clock.Now().Add(windowReadinessRetryAfter))
 	}
 	return settleAt, errors.Join(errs...)
 }
 
-// windowReadinessRetryAfter is how long the readiness repair waits to read again facts that a run
-// failed to read or left uncovered.
+// readinessRetryAt moves settleAt to the earliest time after since that an open pull request of full
+// whose read stayed uncovered after an invalidation asked to be read again
+// (windowReadinessFence.RetryAt). A time not after since is left out: the run read that pull request,
+// or failed to (windowReadinessRetryAfter), or read more than its share (windowWakeGap).
+func (r *WindowReconcile) readinessRetryAt(ctx context.Context, full string, since time.Time, settleAt *time.Time) error {
+	var at *time.Time
+	if err := r.pool.QueryRow(ctx, `select min((f.github_readiness_fence->>'retry_at')::timestamptz)
+		from pull_request_window_facts f
+		join pull_request_heads h on lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open'
+		where f.repo = $1 and f.github_readiness_fence->>'retry' = 'true'
+			and (f.github_readiness_fence->>'retry_at')::timestamptz > $2`, full, since).Scan(&at); err != nil {
+		return err
+	}
+	if at != nil {
+		*settleAt = earlierOf(*settleAt, *at)
+	}
+	return nil
+}
+
+// windowReadinessRetry is how long the readiness repair waits to read again facts whose read stayed
+// uncovered after an invalidation, by the count of such reads in a row: a pull request no read
+// covers, as one whose head has more check contexts than a read takes, is read less often each
+// time, at least once an hour.
+var windowReadinessRetry = retry.Backoff{Base: time.Minute, Cap: time.Hour}
+
+// windowReadinessRetryAfter is how long the readiness repair waits to run again after a run that
+// failed and stored nothing, as where a query failed.
 const windowReadinessRetryAfter = time.Minute

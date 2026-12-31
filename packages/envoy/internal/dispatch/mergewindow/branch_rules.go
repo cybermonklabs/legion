@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"context"
 	"maps"
+	"math"
 	"slices"
 	"time"
 
@@ -31,6 +32,15 @@ func UnreadBranchRules(branch string) string {
 // facts (delivery's storeReadinessSubject), and a record of the rules does not make the
 // repository's rules read (recordBranchRules).
 const RulesSettle = 10 * time.Second
+
+// RulesetWakeFenceID is the ruleset id of a repository's ruleset wake in
+// merge_window_readiness_policy_fences, recorded with the witness {"action":"deleted","id":<it>}.
+// This build reads only the row's time. The release before this one (legion-envoy-v67.4.1) reads
+// each row as a ruleset policy GitHub delivered and leaves a pull request's facts unread until the
+// branch's effective rules show that policy; it refuses a ruleset id of 0 or below. It accepts a
+// deleted ruleset whose id no effective rule names, and GitHub gives no ruleset this id, so a
+// rollback to that release reads the rules over a wake's row as it reads them over no row.
+const RulesetWakeFenceID int64 = math.MaxInt64
 
 // WithBranchRules is s judged under rules, the rules GitHub applies to its default branch now, or
 // under no rules where err says that read failed.
@@ -184,7 +194,7 @@ func (e *Evaluator) boundRulesFailure(repo string, err error, now time.Time) tim
 // the row's rules unread (reviews_read); rules whose read started, at started on the database's
 // clock, within RulesSettle of the latest wake keep them unread, since that read may have answered
 // the rules from before the change, however late its answer is written. The write first locks the
-// row, which a ruleset wake holds from before its fence until it commits (writeWindowSource in
+// row, which a ruleset wake holds from before its fence until it commits (writeRulesetWake in
 // delivery): the update then reads the fence of a wake it waited for, which a statement that began
 // before that wake committed could not see.
 func (e *Evaluator) recordBranchRules(ctx context.Context, repo, branch string, rules GitHubReadinessRules, started time.Time) error {

@@ -81,7 +81,6 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
 		return
 	}
-	b.forgetRules(repo)
 	if records, ok := b.Stagings.(LandStore); ok {
 		defer func() {
 			if err := b.advanceMainBuild(ctx, records, repo); err != nil {
@@ -92,7 +91,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 	if err := b.finishStagings(ctx, repo); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
-	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand && b.judgedLandingAllowed(repo) {
+	// The sweep settles recorded merges and takes back successes no merge holds, whatever the
+	// rules: only new posts and merges wait for a judgment that lets the bot land (landing.step).
+	if mode := b.Modes.Of(repo); mode == ModeDrain || mode == ModeLand {
 		b.sweepUnmergedChecks(ctx, repo)
 	}
 	cache := causeCache{}
@@ -328,9 +329,6 @@ func (b *Bot) stagingRequest(ctx context.Context, s Staging) (conflicts.StageReq
 func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
 	mode := b.Modes.Of(s.Repo)
 	if (finishesLanding(mode) || mode == ModeStage) && (s.Verdict == StagingPassed || s.Verdict == StagingLands) {
-		if mode == ModeLand && !b.judgedLandingAllowed(s.Repo) {
-			return false, nil
-		}
 		return b.landStaging(ctx, s)
 	}
 	moved, err := b.tryStagingTransition(ctx, s, dbNow, cache)
@@ -543,7 +541,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	case CauseLands:
 		return b.endStaging(ctx, s, push.N, push.Run, StagingLands, nil, nil)
 	case CauseRunsAgain:
-		var works []string
+		works := slices.Clone(cause.NoResult)
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled {
 				works = append(works, job.Name)
@@ -654,17 +652,14 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
-	counts, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
+	_, ok, err := b.Stagings.ObserveCancels(ctx, s.Repo, s.ID, push.N, push.Run, works)
 	if err != nil {
 		return false, err
 	}
 	if !ok {
 		return true, nil
 	}
-	for _, count := range counts {
-		if count < CancelLimit {
-			continue
-		}
+	if noResultRuns(s, push.N) >= CancelLimit {
 		numbers := make([]int, len(s.Members))
 		for i, m := range s.Members {
 			numbers[i] = m.Number
@@ -672,6 +667,15 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
+}
+func noResultRuns(s Staging, n int) int {
+	runs := 1
+	for _, p := range s.Pushes {
+		if p.N <= n && (p.Reason == PushOutsideCancel || p.Reason == PushRunsAgain) {
+			runs++
+		}
+	}
+	return runs
 }
 func splitStaging(members []Member) [][]int {
 	units := StagingUnits(members)

@@ -125,13 +125,17 @@ func TestARulesRecordWaitsForARulesetWakeThatHoldsTheRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = wake.Rollback(context.WithoutCancel(ctx)) }()
-	for _, statement := range []string{
-		`select from merge_window_repositories where repo = $1 for no key update`,
-		`insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-			values ($1, 0, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`,
-		`update merge_window_repositories set reviews_read = false where repo = $1`,
+	for _, statement := range []struct {
+		sql  string
+		args []any
+	}{
+		{`select from merge_window_repositories where repo = $1 for no key update`, []any{mergewindowtest.Repo}},
+		{`insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
+			values ($1, $2, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`,
+			[]any{mergewindowtest.Repo, mergewindow.RulesetWakeFenceID}},
+		{`update merge_window_repositories set reviews_read = false where repo = $1`, []any{mergewindowtest.Repo}},
 	} {
-		if _, err := wake.Exec(ctx, statement, mergewindowtest.Repo); err != nil {
+		if _, err := wake.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatal(err)
 		}
 	}

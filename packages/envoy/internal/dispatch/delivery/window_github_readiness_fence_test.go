@@ -22,6 +22,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
@@ -56,7 +57,7 @@ func earlierApprovalReadiness(t *testing.T) (r *WindowReconcile, fake *windowTes
 	pull = readinessTestPull("MERGEABLE", "base")
 	alice = map[string]any{"id": "review-701", "databaseId": 701, "state": "APPROVED", "submittedAt": "2026-09-03T12:00:00Z",
 		"author": map[string]any{"login": "alice"}, "commit": map[string]any{"oid": "approved-7"}}
-	pull["latestOpinionatedReviews"].(map[string]any)["nodes"] = []any{alice}
+	pull["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{alice}}
 	fake.readinessBranchRules = []any{map[string]any{"ruleset_id": 71, "type": "pull_request",
 		"parameters": map[string]any{"required_approving_review_count": 1}}}
 	fake.pulls = []map[string]any{pull}
@@ -260,7 +261,7 @@ func TestReadinessFenceRefusesRulesReadBeforeARulesetWake(t *testing.T) {
 }
 
 // deliverRulesetWake routes a repository_ruleset delivery of acme/widgets, which wakes the
-// window and the readiness repair (writeWindowSource).
+// window and the readiness repair (writeRulesetWake).
 func deliverRulesetWake(t *testing.T, r *WindowReconcile) {
 	t.Helper()
 	if err := rulesetWake(t, r)(t.Context()); err != nil {
@@ -309,6 +310,86 @@ func settleRulesetWake(t *testing.T, r *WindowReconcile) {
 	if _, err := r.pool.Exec(t.Context(), `update merge_window_readiness_policy_fences
 		set recorded_at = recorded_at - interval '1 hour' where repo = 'acme/widgets'`); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// releaseBeforePolicy is a row of merge_window_readiness_policy_fences as the release before this
+// reader, legion-envoy-v67.4.1, decodes it: each row is a delivered ruleset policy
+// (readReadinessPolicies there), its witness a windowReadinessPolicy of action and ruleset.
+type releaseBeforePolicy struct {
+	Action      string            `json:"action"`
+	ID          int64             `json:"id"`
+	Enforcement string            `json:"enforcement"`
+	Rules       []json.RawMessage `json:"rules"`
+	UpdatedAt   time.Time         `json:"updated_at"`
+}
+
+// acceptedByReleaseBefore is legion-envoy-v67.4.1's check of a policy row against the branch's
+// effective rules of that ruleset (windowReadinessPolicy.matches and verifyReadinessPolicies
+// there), copied: a row with no positive ruleset id never matches, a deleted, disabled or evaluate
+// ruleset matches while GitHub applies no rule of it. The copy is stricter for an active ruleset,
+// which here never matches, as a wake's fence holds no rules to compare; the release re-reads from
+// GitHub only a positive, not deleted ruleset with no rules and an update time. The two-build case
+// TestTheReleaseBeforeReadsTheRulesOverARulesetWakesFence runs the release itself.
+func acceptedByReleaseBefore(p releaseBeforePolicy, effective int) bool {
+	if p.ID <= 0 {
+		return false
+	}
+	if p.Action == "deleted" || p.Enforcement == "disabled" || p.Enforcement == "evaluate" {
+		return effective == 0
+	}
+	return false
+}
+
+// A ruleset wake's fence is a row of a table the release before this reader also reads, as a
+// delivered ruleset policy that the branch's effective rules must show. Rolled back to that
+// release, a row it cannot accept fails each of its rules reads, so every pull request's rules stay
+// unread. The fence is the policy of a deleted ruleset no rule of GitHub's carries, which that
+// release accepts, and a later wake keeps it so.
+//
+// Fails where the wake's fence is a row the release before rejects, as a ruleset id of 0 is.
+func TestARulesetWakesFenceIsAPolicyTheReleaseBeforeAccepts(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	fake.readinessBranchRules = []any{readinessBranchRule("ci-ok")}
+	effective := func(id int64) int {
+		n := 0
+		for _, rule := range fake.readinessBranchRules {
+			if ruleset, _ := rule.(map[string]any)["ruleset_id"].(int); int64(ruleset) == id {
+				n++
+			}
+		}
+		return n
+	}
+	for wake := range 2 {
+		deliverRulesetWake(t, r)
+		rows, err := r.pool.Query(ctx, `select ruleset_id, witness from merge_window_readiness_policy_fences
+			where repo = 'acme/widgets' order by ruleset_id`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type fence struct {
+			id      int64
+			witness releaseBeforePolicy
+		}
+		fences, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fence, error) {
+			var f fence
+			err := row.Scan(&f.id, &f.witness)
+			return f, err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(fences) != 1 {
+			t.Fatalf("after wake %d the repository holds %d fence rows, want the wake's one: %+v", wake+1, len(fences), fences)
+		}
+		f := fences[0]
+		if f.witness.ID != f.id || !acceptedByReleaseBefore(f.witness, effective(f.witness.ID)) {
+			t.Fatalf("after wake %d the release before rejects the wake's fence of ruleset %d, witness %+v: "+
+				"it would fail each rules read with \"effective branch rules do not show the delivered policy of ruleset %d\"",
+				wake+1, f.id, f.witness, f.witness.ID)
+		}
 	}
 }
 
@@ -527,11 +608,11 @@ func TestARulesetWakeDropsTheRulesOfAFirstWriteItWaitedFor(t *testing.T) {
 	}
 }
 
-// A ruleset wake that has locked the repository's row holds a readiness write of a pull request with
-// no facts row: the write waits for the wake, then reads its fence and stores nothing.
+// A ruleset wake (writeRulesetWake) that has not committed holds a readiness write of a pull request
+// with no facts row: the write waits for the wake, then reads its fence and stores nothing.
 //
-// Fails where the write takes no lock that orders it with the wake, so it inserts the row where the
-// wake's update cannot see it, before the wake writes its fence.
+// Fails where the write takes no lock that orders it with the wake, so it reads no fence of the wake,
+// which has not committed, and stores facts under the rules it read before the wake.
 func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -547,7 +628,8 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = wake.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := wake.Exec(ctx, `select from merge_window_repositories where repo = 'acme/widgets' for no key update`); err != nil {
+	if err := writeRulesetWake(ctx, wake, windowSource{repo: "acme/widgets", p: map[string]string{"kind": "ruleset"},
+		wakes: []string{"acme/widgets"}}); err != nil {
 		t.Fatal(err)
 	}
 	stored := make(chan error, 1)
@@ -556,10 +638,6 @@ func TestAFirstReadinessWriteWaitsForARulesetWakeOfItsRepository(t *testing.T) {
 		stored <- err
 	}()
 	queuedBehind(t, wake, "the readiness write", stored)
-	if _, err := wake.Exec(ctx, `insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
-		values ('acme/widgets', 0, clock_timestamp(), '{}') on conflict (repo, ruleset_id) do update set recorded_at = excluded.recorded_at`); err != nil {
-		t.Fatal(err)
-	}
 	if err := wake.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -677,7 +755,7 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 	// The fence of an earlier wake, past its settle margin: the test holds its row to stop the wake
 	// before it writes its own fence. The wake is the test's one delivery, as each has one id.
 	if _, err := r.pool.Exec(ctx, `insert into merge_window_readiness_policy_fences (repo, ruleset_id, recorded_at, witness)
-		values ('acme/widgets', 0, clock_timestamp() - interval '1 hour', '{}')`); err != nil {
+		values ('acme/widgets', $1, clock_timestamp() - interval '1 hour', '{}')`, mergewindow.RulesetWakeFenceID); err != nil {
 		t.Fatal(err)
 	}
 	scope, p, started, o := readFirstObservation(t, r, fake)
@@ -698,7 +776,8 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = fence.Rollback(context.WithoutCancel(ctx)) }()
-	tag, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = 'acme/widgets' and ruleset_id = 0 for update`)
+	tag, err := fence.Exec(ctx, `select from merge_window_readiness_policy_fences where repo = 'acme/widgets' and ruleset_id = $1 for update`,
+		mergewindow.RulesetWakeFenceID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -754,15 +833,16 @@ func TestARulesetWakeWaitsForTheRecordOfItsRepository(t *testing.T) {
 }
 
 // A failed read of the rules leaves a pull request's facts uncovered. Where a ruleset wake owes the
-// read, the facts stay owed: the readiness repair runs again on its own, with no wake to come, and
-// the read after the rules answer stores them.
+// read, the facts stay owed: the readiness repair runs again on its own, at the time it asked for,
+// with no wake to come, and the read after the rules answer stores them.
 //
 // Fails where the observation the failed read stores, with no rules and newer than the wake, drops
 // the pull request from the repair, or where the repair asks for no later run.
 func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	r, fake := newReadinessTestReconcile(t)
+	clk := clocktest.New(windowTestStart)
+	r, fake := newReadinessTestReconcileWithClock(t, clk)
 	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-old")}
 	primeReadiness(t, r)
@@ -783,6 +863,7 @@ func TestReadinessRepairReadsAgainAfterAFailedRulesReadOfAWake(t *testing.T) {
 	fake.rulesRefused = false
 	fake.readinessBranchRules = []any{readinessBranchRule("ci-new")}
 	fake.mu.Unlock()
+	clk.Set(next)
 	_, _ = r.refreshGitHubReadiness(ctx)
 	if required := readinessRequired(t, r); !slices.Equal(required, []string{"ci-new"}) {
 		t.Fatalf("after the rules answered, the repair stored the rules %v; want [ci-new], read again", required)

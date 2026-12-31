@@ -598,7 +598,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		return false, err
 	}
 	// The repository's row, held shared until this write commits, orders it with a ruleset wake,
-	// which locks the row before the facts rows (writeWindowSource): a wake that commits first
+	// which locks the row before the facts rows (writeRulesetWake): a wake that commits first
 	// leaves its fence for the read below, and one that commits after drops the rules this write
 	// stores, in a facts row this write inserts too, which the wake's update would not see before
 	// this write commits. Without the row there is nothing to hold: a wake may be dropping the
@@ -690,14 +690,22 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	covered := repo.covered(p, o)
-	// A read after an invalidation that kept no rules, as where the rules read failed, owes another
-	// read: the repair reads it again (Retry) until one keeps the rules.
+	// A read after an invalidation that left the pull request uncovered owes another read, whether
+	// it kept no rules, as where the rules read failed, or kept them and not all else, as where the
+	// check rollup answered another commit: the repair reads it again (Retry) with no event to come,
+	// each time in a row later than the time before (windowReadinessRetry), until a read covers it.
 	owed := invalidated != nil || settled != nil
-	if o != nil && o.Rules == nil && !covered && owed && fence == nil {
+	if o != nil && !covered && owed && fence == nil {
 		fence = &windowReadinessFence{Head: o.Head}
 	}
 	if fence != nil {
 		fence.Retry = !covered && (owed || o != nil && o.Rules != nil && len(fence.Statuses) > 0)
+		if fence.Retry {
+			fence.Retries++
+			fence.RetryAt = r.clock.Now().Add(windowReadinessRetry.Ceiling(fence.Retries)).Truncate(time.Microsecond)
+		} else {
+			fence.Retries, fence.RetryAt = 0, time.Time{}
+		}
 	}
 	if o != nil && o.BaseRef != "" && o.Base != "" {
 		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, o.Base, o.ReadAt)
