@@ -435,7 +435,14 @@ test("a running Define has no Pending changes row at 30 seconds", async () => {
   });
 });
 
-test("a reload sends no kept Define again", async () => {
+function keptWrites(): string[] {
+  return Array.from(
+    { length: sessionStorage.length },
+    (_, at) => sessionStorage.key(at) ?? ""
+  ).filter((key) => key.startsWith("dispatch.write:"));
+}
+
+test("a running Define is not stored, so a reload sends none again", async () => {
   const held = Promise.withResolvers<Definition>();
   const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
     bounds.sent?.({ body: input, method: "POST", path: "/api/v1/definitions" });
@@ -445,6 +452,9 @@ test("a reload sends no kept Define again", async () => {
   restores.push(send, replay);
   const client = signedIn();
   const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  await settle();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(keptWrites()).toEqual([]);
   const reloaded = new Writes(client);
   reloaded.resume("alice");
   await settle();
