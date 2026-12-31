@@ -166,15 +166,17 @@ go_test(
     ],
 )
 
-# The check of every text of the repository against the migration table and the command tree, so
-# its data is the whole tree; envoy_test reads none of it.
 # keep
 go_test(
     name = "envoy_callers_test",
     size = "small",
     srcs = ["callers_test.go"],
-    data = ["//:tree"],
+    data = [
+        "//:tree",
+        "@legion_workspace_packages//:tracked-files",
+    ],
     embed = [":envoy_lib"],
+    env = {"ENVOY_TRACKED_FILES": "$(rlocationpath @legion_workspace_packages//:tracked-files)"},
     deps = [
         "//packages/envoy/testcheckout",
         "@com_github_spf13_cobra//:cobra",
