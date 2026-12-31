@@ -271,6 +271,7 @@ func copiedAskSourcesQuery(ctx context.Context, owner artifactOwner) (string, st
 	ofItsOwner := ""
 	switch {
 	case atCut && owner.IssueKey != nil:
+		asks = `(with all_asks as materialized (select * from ` + asks + ` all_rows) select * from all_asks)`
 		ofItsOwner = ` and a.issue_key = $3`
 	case atCut:
 		ofItsOwner = ` and a.artifact_id = any(array(select d.id from artifacts d where ` + documents + `))`
