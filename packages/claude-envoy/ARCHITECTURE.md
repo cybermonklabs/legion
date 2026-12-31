@@ -418,6 +418,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A session without records passes such a question over (`passOverLateBtw`).
 
 - Subscribe to the session's relay subject before registering its ID.
+  While nothing is subscribed to it, a registration sends nothing and fails, since the listener would accept it and the session would be told that it receives again.
+  Each heartbeat subscribes to it again while the connection is open, whatever left it without a subscription.
   In Claude Code, read the ID from the shared `SessionIdentity` at each use, since `/clear` opens a new session ID.
   Pass the original NATS `Msg` to the relay's consumer because an object spread drops its `data`, `headers` and `reply` getters.
 

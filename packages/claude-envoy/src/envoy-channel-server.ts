@@ -2961,6 +2961,13 @@ interface Relay {
   stopped: { readonly error: unknown } | undefined
 }
 
+function unsubscribedReason(relay: Relay | undefined): string | undefined {
+  if (relay === undefined || relay.subscription !== undefined) return undefined
+  return relay.stopped === undefined
+    ? "nothing is subscribed to it on the current connection"
+    : natsFailureReason(relay.stopped.error)
+}
+
 interface TurnRoutingContext {
   readonly vars: Pick<ChannelSessionState, "routing" | "recordRouting">
 }
@@ -3384,8 +3391,8 @@ function installRelay(
     }
     vars.relay = owner
     consumer.adoptFollows(topics)
-    subscribeRelay(owner)
     vars.removals?.start()
+    subscribeRelay(owner)
   }
 
   const subscribeRelay = (owner: Relay): void => {
@@ -3397,6 +3404,16 @@ function installRelay(
     owner.subscription = subscription
     owner.stopped = undefined
     void pumpRelay(owner, subscription)
+  }
+
+  const subscribeAgain = (owner: Relay): boolean => {
+    try {
+      subscribeRelay(owner)
+      return true
+    } catch (error) {
+      owner.stopped = { error }
+      return false
+    }
   }
 
   const pumpRelay = async (owner: Relay, subscription: ChannelTopicSubscription): Promise<void> => {
@@ -3420,15 +3437,11 @@ function installRelay(
 
   const resubscribeRelay = async (): Promise<void> => {
     const owner = vars.relay
-    const previous = owner?.stopped
-    if (owner === undefined || previous === undefined || owner.sessionID !== identity.id) return
+    if (owner === undefined || owner.subscription !== undefined) return
+    if (owner.sessionID !== identity.id) return
     if (vars.connectionLost !== undefined || vars.connection.isClosed()) return
-    try {
-      subscribeRelay(owner)
-    } catch (error) {
-      owner.stopped = { error }
-      return
-    }
+    const previous = owner.stopped
+    if (!subscribeAgain(owner)) return
     const taken = owner.subscription
     const confirmed = await withTimeout(
       vars.connection.flush(),
@@ -3673,13 +3686,8 @@ function installRelay(
     stampSessionTitle(title)
     const sessionID = identity.id
     const lost = vars.connectionLost
-    const stopped = vars.relay?.stopped
     const relayMissing =
-      lost !== undefined
-        ? lostConnectionReason(lost)
-        : stopped === undefined
-          ? undefined
-          : natsFailureReason(stopped.error)
+      lost !== undefined ? lostConnectionReason(lost) : unsubscribedReason(vars.relay)
     const asking =
       relayMissing === undefined && vars.relay?.sessionID === sessionID ? vars.relay : undefined
     return registerWithRelay({
@@ -3738,7 +3746,7 @@ function installRelay(
   return {
     closingRelays,
     openRelay,
-    subscribeRelay,
+    subscribeAgain,
     resubscribeRelay,
     closeRelay,
     renewRelayEpoch,
@@ -4066,13 +4074,13 @@ function installDeliveryOpening(
     if (vars.shuttingDown) return
     await vars.recordDelivery?.showOwed()
     if (vars.shuttingDown) return
+    vars.unopened = undefined
+    void vars.recorded?.displaysConfirmed().catch(() => undefined)
+    void vars.tellUntold?.()
     openRelay(
       delivery,
       followedTopics.topics().filter((topic) => topic !== vars.directSubject),
     )
-    vars.unopened = undefined
-    void vars.recorded?.displaysConfirmed().catch(() => undefined)
-    void vars.tellUntold?.()
   }
   later.openDelivery = openDelivery
 
@@ -4558,7 +4566,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     openDelivery,
     restoreTurns,
     closingRelays,
-    subscribeRelay,
+    subscribeAgain,
     resubscribeRelay,
     closeRelay,
     renewRelayEpoch,
@@ -4779,7 +4787,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     vars.connection = live
     vars.followSession = reopened.followSession
     reopened.reportOutagesTo?.(inboundOutage)
-    if (vars.relay !== undefined && !vars.handoffDeliveryPending) subscribeRelay(vars.relay)
+    if (vars.relay !== undefined) subscribeAgain(vars.relay)
     watchConnection(live)
     const reconnected = await serialized(async () => {
       await withTimeout(
