@@ -3883,6 +3883,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	settled := standing && storeAnswer(err) && !errors.Is(err, session.ErrRecordWrittenSince)
 	stored = err == nil && d.known != nil
 	landed = landed || stored
+	owed := err == nil && d.expiryOwed(*body, streamFirst, answer.Delivery)
 	var completionErr error
 	if d.known != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {
 		reconcileCtx, cancelReconcile := d.clk().WithDeadline(r.Context(), final)
@@ -3927,7 +3928,7 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 		}
 	}
 	var told func()
-	if err == nil {
+	if owed {
 		told = d.tellExpiry(r.Context(), final, *body, streamFirst, &answer, logger)
 	}
 	notice.answeredOK()

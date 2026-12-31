@@ -1802,6 +1802,8 @@ It checks that again before a frame with a key is sent again after a pause; a fr
 Where the session may not, the notice comes later, with its next registration, and no loss goes untold.
 A registration judges this within 1 s of what is left of its 4.5 s (`knownRecordWriteBound`); where that is too short, it answers without the notice, and the next one judges again (`tellExpiry`).
 It tells the losses that are due, and it asks the server nothing about the session's consumer.
+A full registration decides when its record lands whether it has anything to judge: a front gap on its answer, a gap it confirms, or mail its record holds as owed (`expiryOwed`); it judges after the reconcile of the record's topics (`answerRegistration`).
+Where it had nothing then, a front gap that the relay's first frame records in between is told by that frame alone.
 While the server still makes the session's consumer, a registration judges nothing and sends no request for it (`sessionDelivery.inFlight`).
 The server answers a read of that consumer only once the create has ended, so the read would hold back the answer for its whole second.
 What the session is owed stays on the record, and the relay's start after the create judges it.

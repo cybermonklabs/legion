@@ -273,6 +273,18 @@ func confirmedGap(body listenerwire.SubscribeRequest) *session.ExpiryKey {
 	return &session.ExpiryKey{StreamID: key.StreamID, Sequence: key.Sequence}
 }
 
+func (d *listenerDeps) expiryOwed(body listenerwire.SubscribeRequest, streamFirst uint64, delivery *listenerwire.DeliveryAnswer) bool {
+	relays := d.consumers.expiryRelays()
+	if relays == nil || delivery == nil || delivery.StreamID == "" {
+		return false
+	}
+	if frontGone(delivery, streamFirst) != nil || confirmedGap(body) != nil {
+		return true
+	}
+	held, known := relays.cfg.known.Get(body.SessionID)
+	return known && expiryPending(held.Expiry)
+}
+
 func (d *listenerDeps) tellExpiry(ctx context.Context, ends time.Time, body listenerwire.SubscribeRequest, streamFirst uint64, answer *listenerwire.SubscribeResponse, logger *logging.Logger) (told func()) {
 	relays := d.consumers.expiryRelays()
 	if relays == nil || answer.Delivery == nil || answer.Delivery.StreamID == "" {
