@@ -372,11 +372,12 @@ func TestAMessageThatTheProgramKeepsForItsNextTurnIsSentOnce(t *testing.T) {
 func TestAMessageWhoseTurnFailsIsSentOnce(t *testing.T) {
 	for _, row := range []struct {
 		name  string
-		inOne bool // the message goes into a turn that runs
+		inOne bool   // the message goes into a turn that runs
+		again string // the message that the launcher's new try names: the one that started the turn
 		calls []string
 	}{
-		{"its own turn", false, []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt}},
-		{"the turn that it went into", true, []string{legionacp.MethodSteering}},
+		{"its own turn", false, "m1", []string{legionacp.MethodSteering, acp.AgentMethodSessionPrompt}},
+		{"the turn that it went into", true, "m0", []string{legionacp.MethodSteering}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			h := startHub(t)
@@ -388,7 +389,7 @@ func TestAMessageWhoseTurnFailsIsSentOnce(t *testing.T) {
 			h.waitFor("m1")
 			for range 3 {
 				h.fail()
-				h.retry("m1")
+				h.retry(row.again)
 				r.catchUp(h)
 			}
 			h.wantCalls("m1", row.calls...)
@@ -471,21 +472,38 @@ func TestTheConnectionEndsWhileAMessageIsSent(t *testing.T) {
 }
 
 func TestAnAnswerThatTheLauncherTookAMessageCanComeAfterTheTurn(t *testing.T) {
-	h := startHub(t)
-	h.begin()
-	h.fates["m1"] = "slow"
-	r := join(t, h)
-	r.put("m1")
-	h.awaitAsked(1)
-	h.end(acp.StopReasonEndTurn)
-	h.begin()
-	h.mu.Lock()
-	h.late(wentIn)
-	h.mu.Unlock()
-	r.catchUp(h)
-	h.wantCalls("m1", legionacp.MethodSteering)
-	h.save()
-	r.wantSettled("m1")
+	for _, row := range []struct {
+		name   string
+		repeat bool // the launcher has it from an earlier connection, and does not say its line again
+		calls  []string
+	}{
+		{"the first time", false, []string{legionacp.MethodSteering}},
+		{"a repeat over a new connection", true, []string{legionacp.MethodSteering, legionacp.MethodSteering}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			h := startHub(t)
+			h.begin()
+			if !row.repeat {
+				h.fates["m1"] = "slow"
+			}
+			r := join(t, h)
+			r.put("m1")
+			if row.repeat {
+				h.waitFor("m1")
+				h.breakOff("m1", "silent")
+			}
+			h.awaitAsked(len(row.calls))
+			h.fail()
+			h.retry("m0")
+			h.mu.Lock()
+			h.late(wentIn)
+			h.mu.Unlock()
+			r.catchUp(h)
+			h.wantCalls("m1", row.calls...)
+			h.save()
+			r.wantSettled("m1")
+		})
+	}
 }
 
 // The launcher's answer can come after lines that say more: a stop, and the next turn.
