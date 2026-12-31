@@ -260,6 +260,7 @@ go_library(
         "related_terms_refresh.go",
         "release1_senders.go",
         "removed_in_batch.go",
+        "repeat_issue_db_probe.go",
         "reply_quote.go",
         "request_keys.go",
         "request_keys_unkeyed.go",

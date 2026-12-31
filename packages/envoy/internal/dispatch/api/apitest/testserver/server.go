@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -324,6 +325,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	checksTestCIRecord(options.checksTestOptions, database)
 	if options.Tracer != nil {
+		if repeatIssueDBCase(t) {
+			options.Tracer = multitracer.New(options.Tracer, repeatIssueDBTracer{})
+		}
 		traced := &store.Store{Pool: storetest.Traced(t, database.Pool, options.Tracer, nil)}
 		traced.FileSearch = database.FileSearch
 		database = traced
@@ -457,6 +461,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	if options.Serve != nil {
 		return options.Serve(served), database, deps, served
+	}
+	if repeatIssueDBCase(t) {
+		return repeatIssueDBProbe(t, mux, database), database, deps, served
 	}
 	return mux, database, deps, served
 }

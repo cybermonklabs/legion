@@ -38,7 +38,11 @@ type CommandWitness struct {
 
 func NewCommandWitness(t *testing.T) CommandWitness {
 	t.Helper()
-	return NewCookieCommandWitness(t, storetest.Open(t), false)
+	database := storetest.Open(t)
+	if repeatIssueDBCase(t) {
+		database = repeatIssueDBStore(t, database)
+	}
+	return NewCookieCommandWitness(t, database, false)
 }
 
 func NewCookieCommandWitness(t *testing.T, db *store.Store, testHooks bool) CommandWitness {
