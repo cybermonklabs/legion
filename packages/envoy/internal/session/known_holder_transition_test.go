@@ -130,7 +130,7 @@ func TestAnEarlierBuildsChunkedHeadNamesNoHolderAfterARewriteOrAClear(t *testing
 					holds := func(context.Context) (SessionEntry, bool, error) {
 						return SessionEntry{AdmissionToken: claim.AdmissionToken, UpdatedAt: claim.UpdatedAt}, true, nil
 					}
-					if err := known.RecordClaimScopeWithin(ctx, id, []string{"PRIV"}, claim, holds, nil); err != nil {
+					if err := known.RecordClaimScopeWithin(ctx, id, TokenProjects{Named: []string{"PRIV"}}, claim, holds, nil); err != nil {
 						t.Fatal(err)
 					}
 				case "expiry rewrite":

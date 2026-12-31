@@ -171,12 +171,12 @@ func TestTheWritesStatementStaysWithinItsBudgetOverALargeDocumentAndAWideThread(
 	seedCrowd(t, database, "PP-2")
 	person := model.Actor{Kind: "user", ID: "alice"}
 	writes := map[string]model.Event{
-		replyWrite: {IssueKey: new("PP-1"), Type: "comment.created", Actor: person, Payload: map[string]any{
-			"id": "00000000-0000-4000-8000-0000000073e2", "body": "Below the deepest reply.", "reply_to": deepest,
-		}},
-		documentWrite: {IssueKey: new("PP-1"), Type: "comment.created", Actor: person, Payload: map[string]any{
-			"id": "00000000-0000-4000-8000-0000000073e3", "body": "On the spec.", "anchor": map[string]any{"artifact_id": spec},
-		}},
+		replyWrite: {IssueKey: new("PP-1"), Type: "comment.created", Actor: person, Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: "00000000-0000-4000-8000-0000000073e2", Body: "Below the deepest reply.", ReplyTo: &deepest,
+		}}},
+		documentWrite: {IssueKey: new("PP-1"), Type: "comment.created", Actor: person, Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: "00000000-0000-4000-8000-0000000073e3", Body: "On the spec.", Anchor: &model.Anchor{ArtifactID: spec},
+		}}},
 	}
 	noSetup := func(pgx.Tx) {}
 

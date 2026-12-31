@@ -26,7 +26,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"without after stands after every node under under made before it, and after each node an earlier op of the same write " +
 			"placed under under, so creates keep the order of their ops; a move without after stands after every node under " +
 			"under; a move to the parent the node already has, without after, changes nothing. An after that names no such node is " +
-			"400 UNDER_INPUT. fields are a " +
+			"400 UNDER_INPUT. In serves and under of a create, op:N names the node that op N of the same write made, N counting " +
+			"from 1, so one write proposes a requirement and the check that serves it. fields are a " +
 			"check's, every attribute of the check block but serves, each a string; an empty value clears one in set, and a " +
 			"before_merge check, the default when, needs negative_control (400 NEGATIVE_CONTROL_REQUIRED). informed_by is a " +
 			"requirement's alone: the asks, comments, messages and constraints of this issue that informed it beside its " +
@@ -65,12 +66,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"REQUIREMENT_HAS_CHECKS naming the checks, so a requirement and the checks that serve it alone are deleted, and " +
 			"restored, in one write. A closed issue is 409 ISSUE_CLOSED. Answers 200 one {address, state, revision} per op, " +
 			"in order, as the store holds the node after the last op; the state of an ask or a comment is live. A write that " +
-			"changes a requirement or a check appends one node.changed event of the issue naming each requirement and check it " +
-			"changed, its words, the node it stands under, its state before and after and the act; a node whose revision " +
-			"changed is in it, and its act is edited where nothing else says more, as for a change of informed_by alone, which " +
-			"the event does not name. A write that changes none, the same words again and a move of an ask or a comment " +
-			"alone included, appends none. A person's write notifies the sessions a person's " +
-			"comment on the issue reaches and the author session of each node it changed; an agent's notifies nobody.",
+			"changes a node appends one node.changed event of the issue naming each requirement and check it changed and each " +
+			"ask and comment it moved, its words, the node it stands under (the issue itself at the top of the tree), its state " +
+			"before and after and the act, which for an ask or a comment is moved, and edited where nothing else says more, as for " +
+			"a change of informed_by alone, which the event does not name. A node that the write leaves as it was is not in it, " +
+			"also where its revision changed, as by a delete and a restore in one write. A write that changes none, the same " +
+			"words again and a move that leaves a node where it stands included, appends none. A person's write notifies the sessions a person's comment on the issue reaches and " +
+			"the author session of each requirement and check it changed; a write that only moves asks and comments, and an " +
+			"agent's write, notify nobody, and a move of a post is no reason to notify its author.",
 		Handler:  (&server{Server: s}).writeNodeOperations,
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},

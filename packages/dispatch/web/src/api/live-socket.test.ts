@@ -423,6 +423,30 @@ test("a view refused after its answer is subscribed again without what the page 
   }
 });
 
+test("a view that is read again and refused as hidden loses the data that the page held", async () => {
+  const { observer, unsubscribe } = observe();
+  try {
+    const { socket, sub } = await opened();
+    socket.receive(snapshot(sub));
+    await settle();
+    expect(observer.getCurrentResult().data).toEqual(body);
+
+    void observer.refetch();
+    await settle();
+    const again = socket.subscribed("timeline").sub;
+    expect(again).not.toBe(sub);
+    socket.receive({ type: "error", sub: again, code: "NOT_FOUND", message: "not found" });
+    await settle();
+    expect(observer.getCurrentResult()).toMatchObject({
+      error: { code: "NOT_FOUND" },
+      status: "error",
+    });
+    expect(observer.getCurrentResult().data).toBeUndefined();
+  } finally {
+    unsubscribe();
+  }
+});
+
 test("a delta after an error brings the view back, and the next subscribe resumes from it", async () => {
   jest.useFakeTimers();
   const random = spyOn(Math, "random").mockReturnValue(0.25);

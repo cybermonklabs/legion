@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -198,7 +199,7 @@ func resolvedRoleWrite(t *testing.T, deps Deps, role string, event int64, holder
 	routed := &batchEvent{
 		pendingEvent: pendingEvent{event: model.Event{ID: event}},
 		destinationsOf: []destination{{
-			subject: contracts.RoleTopicPrefix + role, role: role,
+			subject: subjectnamestest.RoleTopic(role), role: role,
 			forward: forwardOf("", role, contracts.Envelope{}, resolution, nil, resolvedAt),
 		}},
 	}

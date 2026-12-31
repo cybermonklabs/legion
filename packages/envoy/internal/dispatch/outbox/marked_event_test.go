@@ -500,7 +500,7 @@ func TestTheBatchThatReachesARoleLogsTheSubjectItLeavesOut(t *testing.T) {
 	comment := uuid.NewString()
 	seedMentionDelivery(t, database, comment, next, "sent")
 	event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.created",
-		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": comment, "mentions": mentionsOf(next)}})
+		Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": comment, "mentions": []any{map[string]any{"target": "session:" + next, "delivery": "steer", "session_id": next}}}})
 	storetest.MarkWithRows(t, database, event.ID, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
 		{Kind: "role", Addressee: role, Reason: model.RecipientReasonRoute, Place: 1},
 		{Kind: "session", Addressee: claimant, Reason: model.RecipientReasonClaimant, Place: 2},

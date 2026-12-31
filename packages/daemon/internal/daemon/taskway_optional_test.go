@@ -100,7 +100,7 @@ func TestABootThatRestoresAgentRunsReadsTheLiveClaimsOnce(t *testing.T) {
 	}
 	claims, runs := 0, 0
 	for _, statement := range boot.sent {
-		if (claimsRead{tracedStatement: statement}).matches("internal/store Store.LiveClaimsTx 1") {
+		if claimsRelation.MatchString(statement.SQL) && (claimsRead{tracedStatement: statement}).matches("internal/store Store.LiveClaimsTx 1") {
 			claims++
 		}
 		if strings.Contains(statement.SQL, "taskway_runs") {
