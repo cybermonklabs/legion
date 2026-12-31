@@ -158,6 +158,10 @@ func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edg
 	return &relayRig{sessionConsumerRig: rig, relays: relays, url: url}
 }
 
+func (r *relayRig) serve(known *session.KnownSessions) {
+	r.deps.known, r.deps.delivery.known, r.relays.cfg.known = known, known, known
+}
+
 func consumerRegistration(sessionID, epoch string, topics ...string) string {
 	body, err := json.Marshal(map[string]any{
 		"session_id":      sessionID,
