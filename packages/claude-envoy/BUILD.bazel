@@ -725,6 +725,786 @@ bun_test(
     ],
 )
 
+bun_test(
+    name = "bun_test_pair_ours_1",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_1",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_2",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_2",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_3",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_3",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_4",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_4",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_5",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_5",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_6",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_6",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_7",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_7",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_8",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_8",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_9",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_9",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_10",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_10",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_11",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_11",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_12",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_12",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_13",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_13",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_14",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_14",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_15",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_15",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_16",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_16",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_17",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_17",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_18",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_18",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_19",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_19",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_ours_20",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    data = _TEST_DATA + _CODEX_STAGED,
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
+bun_test(
+    name = "bun_test_pair_main_20",
+    size = "large",
+    timeout = "long",
+    srcs = _ALONE,
+    case_caps = "//bazel/casecap/fragments:packages/claude-envoy/bun_test_alone.tsv",
+    before = "rm -f packages/claude-envoy/.changes/unreleased/INFRA-7057-program-source-Added-20261229-063000.yaml packages/claude-envoy/.changes/unreleased/INFRA-9913-Added-20261227-205000.yaml packages/contracts/.changes/unreleased/INFRA-8535-Added-20261228-134500.yaml packages/contracts/.changes/unreleased/INFRA-8535-Removed-20261228-053000.yaml && tar -xf packages/claude-envoy/tests/main-form.tar",
+    data = _TEST_DATA + _CODEX_STAGED + ["tests/main-form.tar"],
+    script = "test:alone",
+    services = ["nats"],
+    tags = [
+        "cpu:4",
+    ],
+    tmpdir_left_empty = True,
+    tools = [
+        "claude",
+        "codex",
+    ],
+)
+
 bun_script_test(
     name = "pack",
     before = _BUILT,

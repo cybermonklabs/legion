@@ -682,20 +682,49 @@ function codexTests(group: "exec" | "terminal"): void {
 
     function typist({
       running,
+      screen,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal">) {
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "screen" | "terminal">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
+        const before = screen().length
+        const began = performance.now()
+        const seen: [number, number][] = []
+        let enters = 0
+        const show = (end: string) =>
+          console.log(
+            `TYPED ${JSON.stringify({
+              end,
+              words,
+              ms: Math.round(performance.now() - began),
+              enters,
+              seen: seen.slice(0, 40),
+              before: screen().slice(Math.max(0, before - 1500), before),
+              after: screen().slice(before, before + 5000),
+            })}`,
+          )
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
         return until(what, async () => {
           running()
+          const grown = screen().length - before
+          if (grown !== (seen.at(-1)?.[1] ?? 0)) seen.push([Math.round(performance.now() - began), grown])
           const found = await read()
           if (found === undefined && performance.now() >= enterAt) {
             terminal.write("\r")
+            enters++
             enterAt = performance.now() + ENTER_AGAIN_MS
           }
           return found
-        })
+        }).then(
+          (value) => {
+            show("found")
+            return value
+          },
+          (error) => {
+            show("gave up")
+            throw error
+          },
+        )
       }
     }
 
