@@ -18,10 +18,11 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// PostgreSQL parses the queries of a PL/pgSQL or SQL function body each time the function runs, so a
-// new column can change what a name that the body writes without a table name reads. Views, defaults,
-// constraints and SQL-standard bodies (BEGIN ATOMIC, RETURN) hold queries that PostgreSQL resolved
-// when it created them, and a new column does not change those.
+// PostgreSQL analyzes the queries of a PL/pgSQL or SQL function body when it runs them, and keeps no
+// analysis past a change of a table that they read, so a new column can change what a name that the
+// body writes without a table name reads. Views, defaults, constraints and SQL-standard bodies (BEGIN
+// ATOMIC, RETURN) hold queries that PostgreSQL resolved when it created them, and a new column does
+// not change those.
 
 // schemaFunction is a function or procedure of the schema after the migrations the check has read.
 type schemaFunction struct {
