@@ -1282,3 +1282,6 @@ html[data-issue-page-drawn]
 .dispatch-doc code::after {
   content: none;
 }
+
+/* INFRA-9347 plant p4-yellow-after-icons: a fault the stub rows must catch. */
+a[data-dispatch-ref] svg[data-status-glyph] { color: rgb(0, 0, 255); }
