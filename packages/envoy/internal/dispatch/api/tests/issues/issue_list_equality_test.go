@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -185,11 +187,11 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	for _, listing := range []struct {
 		name     string
 		oracle   string
-		text     api.ListingTextForTest
+		text     apiMoveIssues.ListingTextForTest
 		pinnedBy string
 	}{
-		{name: "the listing", oracle: mainListIssuesQuery, text: (*api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest)))},
-		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, text: (*api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), pinnedBy: "alice"},
+		{name: "the listing", oracle: mainListIssuesQuery, text: (*apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest)))},
+		{name: "the pinned listing", oracle: mainListPinnedIssuesQuery, text: (*apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))), pinnedBy: "alice"},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
 			oracleArguments := slices.Clone(filters)
@@ -203,13 +205,13 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 			if len(want) < 4 {
 				t.Fatalf("%s answered %d rows, too few for the comparison to decide anything", listing.name, len(want))
 			}
-			whole, total, err := readKeyedListing(t.Context(), fixture.server, api.ListingTextKeysForTest(&listing.text), arguments, nil)
+			whole, total, err := readKeyedListing(t.Context(), fixture.server, apiMoveIssues.ListingTextKeysForTest(&listing.text), arguments, nil)
 			if err != nil || total != len(want) {
 				t.Fatalf("read %s: %d issues (%v), want %d", listing.name, total, err, len(want))
 			}
 			holdToMainsIssues(t, listing.name, whole, want)
 			for _, page := range []struct{ limit, offset int }{{2, 0}, {2, 2}, {3, 1}, {len(want), 0}, {2, len(want)}, {2, len(want) + 40}} {
-				issues, total, err := api.ServerReadIssuePageForTest(fixture.server, t.Context(), listing.text, arguments, api.NewIssuePageForTest(api.IssuePageFieldsForTest{Limit: page.limit, Offset: page.offset}), false)
+				issues, total, err := api.ServerReadIssuePageForTest(fixture.server, t.Context(), listing.text, arguments, apiMoveIssues.NewIssuePageForTest(apiMoveIssues.IssuePageFieldsForTest{Limit: page.limit, Offset: page.offset}), false)
 				if err != nil {
 					t.Fatalf("read %s limit %d offset %d: %v", listing.name, page.limit, page.offset, err)
 				}
@@ -343,17 +345,17 @@ var main8d354c25PinnedPagedListing string
 func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStatement {
 	t.Helper()
 	switch sent.Sql {
-	case api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))), api.ListingTextKeysForTest(api.ListingTextPairEveryForTest(api.ListingTextsRoutedForTest(&api.ListingTextsV1ForTest))):
-		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: sent.Arguments[:api.IssueListFiltersParametersForTest]}
-	case api.ListingTextPageForTest(api.ListingTextPairEveryForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):
+	case apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))), apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsRoutedForTest(&apiMoveIssues.ListingTextsV1ForTest))):
+		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: sent.Arguments[:apiMoveIssues.IssueListFiltersParametersForTest]}
+	case apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairEveryForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: sent.Arguments}
-	case api.ListingTextKeysForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):
+	case apiMoveIssues.ListingTextKeysForTest(apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PinnedListing, Arguments: withoutPinVisibility(sent.Arguments)}
-	case api.ListingTextPageForTest(api.ListingTextPairPinnedForTest(api.ListingTextsNowForTest(&api.ListingTextsV1ForTest))):
+	case apiMoveIssues.ListingTextPageForTest(apiMoveIssues.ListingTextPairPinnedForTest(apiMoveIssues.ListingTextsNowForTest(&apiMoveIssues.ListingTextsV1ForTest))):
 		return apitest.SpeedStatement{Sql: main8d354c25PinnedPagedListing, Arguments: withoutPinVisibility(sent.Arguments)}
-	case api.PriorityListingTextsKeysForTest(&api.PriorityListingsForTest):
+	case apiMoveIssues.PriorityListingTextsKeysForTest(&apiMoveIssues.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25Listing, Arguments: priorityListingArguments(t, sent.Arguments)}
-	case api.PriorityListingTextsAtOffsetForTest(&api.PriorityListingsForTest):
+	case apiMoveIssues.PriorityListingTextsAtOffsetForTest(&apiMoveIssues.PriorityListingsForTest):
 		return apitest.SpeedStatement{Sql: main8d354c25PagedListing, Arguments: priorityListingArguments(t, sent.Arguments)}
 	}
 	t.Fatalf("the listing sent a statement that is none of its keys' and no indexed page of one priority from an offset")
@@ -363,7 +365,7 @@ func mainListing(t *testing.T, sent apitest.SpeedStatement) apitest.SpeedStateme
 // withoutPinVisibility drops the viewer the pinned listing binds after its login, which main's
 // pinned statement did not take.
 func withoutPinVisibility(arguments []any) []any {
-	visibility := api.IssueListFiltersParametersForTest + 1
+	visibility := apiMoveIssues.IssueListFiltersParametersForTest + 1
 	return slices.Delete(slices.Clone(arguments), visibility, visibility+1)
 }
 
@@ -480,8 +482,8 @@ func priorityListingArguments(t *testing.T, sent []any) []any {
 
 func factsResolvedApart(t *testing.T) string {
 	t.Helper()
-	apart := strings.Replace(api.IssueFactsQueryForTest, "listed as materialized", "listed as not materialized", 1)
-	if apart == api.IssueFactsQueryForTest {
+	apart := strings.Replace(apiMoveIssues.IssueFactsQueryForTest, "listed as materialized", "listed as not materialized", 1)
+	if apart == apiMoveIssues.IssueFactsQueryForTest {
 		t.Fatal("the values beside a listing's rows hold no materialized read of issue_resolved to take apart")
 	}
 	return apart
@@ -531,7 +533,7 @@ func TestNoListingShapeReadsMoreThanMainsText(t *testing.T) {
 			for _, statement := range sent {
 				read := countSpeedStatement(t, connection.Conn(), shape.name, statement.Sql, statement.Arguments, false).Buffers
 				today += read
-				if statement.Sql == api.IssueFactsQueryForTest {
+				if statement.Sql == apiMoveIssues.IssueFactsQueryForTest {
 					facts += read
 					apart += countSpeedStatement(t, connection.Conn(), shape.name+" with a lookup in issue_resolved for each value",
 						factsResolvedApart(t), statement.Arguments, false).Buffers
@@ -634,7 +636,7 @@ func TestTheOtherResolvedReadsAnswerWhatMainsLateralsDid(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read main's tree facts: %v", err)
 	}
-	tree, err := api.LoadTreeIssuesForTest(ctx, pool, "LIST")
+	tree, err := checks.LoadTreeIssuesForTest(ctx, pool, "LIST")
 	if err != nil {
 		t.Fatalf("read the tree's issues: %v", err)
 	}
