@@ -132,18 +132,22 @@ func (s *Server) CreateStoredMessage(
 	connectedOnly bool,
 	actor model.Actor,
 ) (model.Message, *displaymodel.WriteAdvice, error) {
-	var status string
+	var opening messageOpening
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
+		var status string
 		if issueKey != nil {
-			status, err = s.LockIssue(ctx, tx, *issueKey)
+			if status, err = s.LockIssue(ctx, tx, *issueKey); err != nil {
+				return err
+			}
 		}
+		opening, err = openMessage(ctx, tx, status, chosenID, issueKey, input, actor)
 		return err
 	})
 	if err != nil {
 		return model.Message{}, nil, err
 	}
 	defer tx.Rollback(ctx)
-	plan, err := s.PrepareStoredMessage(ctx, tx, status, chosenID, issueKey, input, delivery, connectedOnly, actor)
+	plan, err := s.prepareOpenedMessage(ctx, tx, opening, chosenID, issueKey, input, delivery, connectedOnly, actor)
 	if err != nil {
 		return model.Message{}, nil, err
 	}
@@ -195,13 +199,48 @@ func (s *Server) PrepareStoredMessage(
 	ctx context.Context, tx pgx.Tx, status, chosenID string, issueKey *string, input CreateMessageInput,
 	delivery string, connectedOnly bool, actor model.Actor,
 ) (*StoredMessagePlan, error) {
-	parent, err := LoadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo)
+	opening, err := openMessage(ctx, tx, status, chosenID, issueKey, input, actor)
 	if err != nil {
 		return nil, err
 	}
-	if err := WithdrawnMessageRefusal(parent.Deleted); err != nil {
-		return nil, err
+	return s.prepareOpenedMessage(ctx, tx, opening, chosenID, issueKey, input, delivery, connectedOnly, actor)
+}
+
+type messageOpening struct {
+	status, login  string
+	parent         MessageReplyParent
+	directLogins   []string
+	marksAgentRead bool
+}
+
+func openMessage(
+	ctx context.Context, tx pgx.Tx, status, chosenID string, issueKey *string, input CreateMessageInput, actor model.Actor,
+) (opening messageOpening, err error) {
+	opening.status = status
+	if opening.parent, err = LoadMessageReplyParent(ctx, tx, issueKey, input.Target, input.InReplyTo); err != nil {
+		return opening, err
 	}
+	if err := WithdrawnMessageRefusal(opening.parent.Deleted); err != nil || issueKey != nil {
+		return opening, err
+	}
+	if opening.directLogins, err = directThreadLogins(ctx, tx, model.Message{Author: actor, InReplyTo: input.InReplyTo}); err != nil {
+		return opening, err
+	}
+	opening.login = threads.DirectLogin(actor)
+	opening.marksAgentRead = chosenID == "" && input.InReplyTo != nil && opening.login != "" &&
+		slices.Contains(opening.directLogins, opening.login)
+	if opening.marksAgentRead {
+		err = LockPersonMarks(ctx, tx, opening.login, MarksBesideTheInbox)
+	}
+	return opening, err
+}
+
+func (s *Server) prepareOpenedMessage(
+	ctx context.Context, tx pgx.Tx, opening messageOpening, chosenID string, issueKey *string, input CreateMessageInput,
+	delivery string, connectedOnly bool, actor model.Actor,
+) (*StoredMessagePlan, error) {
+	parent, login, marksAgentRead := opening.parent, opening.login, opening.marksAgentRead
+	var err error
 	var block *NamedBlock
 	var parentRepair refs.ItemRepair
 	if input.InReplyToBlock != nil {
@@ -249,7 +288,7 @@ func (s *Server) PrepareStoredMessage(
 			return nil, err
 		}
 		logins = events.ThreadLoginsOf(root)
-		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, status, kind.Type(), false)
+		advice = s.WriteAdvice(ctx, tx, RouteName(ctx), *issueKey, actor, adviceAsks{}, opening.status, kind.Type(), false)
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
 	if err != nil {
@@ -257,12 +296,6 @@ func (s *Server) PrepareStoredMessage(
 	}
 	message.RepliesToBlock = block.NodeID()
 	message.ReplyBlock = block.ReplyBlock(issueKey, "", "")
-	var directLogins []string
-	if issueKey == nil {
-		if directLogins, err = directThreadLogins(ctx, tx, message); err != nil {
-			return nil, err
-		}
-	}
 	cites := issueKey != nil
 	var referenceChanges model.ReferenceChanges
 	var indexWrite writequeue.Step
@@ -285,17 +318,6 @@ func (s *Server) PrepareStoredMessage(
 	messageNode, err := PlanMessageNode(ctx, tx, messageID, issueKey, input.InReplyTo, actor, input.Target, createdAt)
 	if err != nil {
 		return nil, err
-	}
-	var marksAgentRead bool
-	var login string
-	if chosenID == "" && input.InReplyTo != nil && issueKey == nil {
-		login = threads.DirectLogin(actor)
-		marksAgentRead = login != "" && slices.Contains(directLogins, login)
-		if marksAgentRead {
-			if err := LockPersonMarks(ctx, tx, login, MarksBesideTheInbox); err != nil {
-				return nil, err
-			}
-		}
 	}
 	quote, occurrence := ReplyQuote(message.ReplyBlock)
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
@@ -336,7 +358,7 @@ func (s *Server) PrepareStoredMessage(
 			return err
 		}
 		payload := thread.Payload(message, referenceChanges)
-		payload.ThreadLogins = directLogins
+		payload.ThreadLogins = opening.directLogins
 		stamped := ""
 		if issueKey != nil {
 			stamped = "message"
