@@ -594,6 +594,13 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PUT", "/api/v2/issues/{key}/check-in"]]),
+    fields: exclusions(
+      ["session_id", "attribution or recipients (the agent session that the check-in reminds)"],
+      ["thread_id", "references to other records (a comment of the thread the check-in takes)"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       ["ops.[].op ops.[].kind", "state or routing tags (the operation and the node's kind)"],
