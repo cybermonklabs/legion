@@ -2778,3 +2778,56 @@ test("the head's priority of an issue with no priority says so in its name at ev
       .toBeVisible();
   }
 });
+
+// SLOW(>=2s): a question on an issue that takes its priority from its parent seeded, its card read at 1440, 1024 and 390 px.
+test("an inherited priority's origin is centred on the priority it follows and stands clear of the urgency word, and the priority's description still names it", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const parent = await createIssue({ project: "CARD", title: "Rotate every signing key" });
+  await patchIssue(parent.key, { priority: 1 });
+  const child = await createIssue({
+    parent: parent.key,
+    project: "CARD",
+    title: "Revoke the leaked deploy token",
+  });
+  const ask = await createAsk(child.key, { options: OPTIONS, question: QUESTION }, agent);
+  await sql(`UPDATE asks SET urgency = 'high' WHERE id = ${sqlLiteral(ask.id)}`);
+  for (const width of [1440, 1024, 390]) {
+    const at = `at ${width} px`;
+    const card = await openCard(page, width, ask.id);
+    const head = card.locator("[data-ask-card-head]");
+    await expect
+      .soft(head.locator("[data-ask-head-priority] [data-issue-priority]"), `${at} its description`)
+      .toHaveAccessibleDescription(new RegExp(`from ${parent.key}\\b`));
+    await expect(head.locator("[data-ask-head-urgency]"), `${at} the urgency word`).toBeVisible();
+    const read = await head.evaluate((node) => {
+      const control = node.querySelector("[data-ask-head-priority] [data-priority-control]");
+      const press = control?.querySelector("[data-issue-priority]");
+      const source = [...(control?.children ?? [])].find(
+        (part) => !part.classList.contains("sr-only") && (part.textContent ?? "").includes("from")
+      );
+      const urgency = node.querySelector("[data-ask-head-urgency]");
+      if (press == null || source === undefined || urgency === null) return null;
+      const words = document.createRange();
+      words.selectNodeContents(source);
+      const text = words.getBoundingClientRect();
+      const button = press.getBoundingClientRect();
+      const next = urgency.getBoundingClientRect();
+      return {
+        gap: next.left - text.right,
+        offset: Math.abs((text.top + text.bottom) / 2 - (button.top + button.bottom) / 2),
+        sameLine: next.top < button.bottom && next.bottom > button.top,
+      };
+    });
+    expect(read, `${at} the origin, the priority and the urgency word`).not.toBeNull();
+    if (read === null) continue;
+    expect.soft(read.offset, `${at} the origin off the priority's centre`).toBeLessThanOrEqual(1);
+    expect
+      .soft(read.sameLine || width < 768, `${at} the urgency word on the priority's line`)
+      .toBe(true);
+    if (read.sameLine) {
+      expect.soft(read.gap, `${at} the origin's gap to the urgency word`).toBeGreaterThanOrEqual(4);
+    }
+  }
+});
