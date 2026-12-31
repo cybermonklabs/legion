@@ -298,11 +298,9 @@ export function createClaudeRecordRows(options: {
           await directory.close()
         }
       }
-      const transcript =
-        addressed ?? (checkpoint?.fileId === undefined ? undefined : await options.path())
       let fileId: string | undefined
       try {
-        if (transcript !== undefined) fileId = await realpath(transcript)
+        if (addressed !== undefined) fileId = await realpath(addressed)
       } catch (error) {
         if (
           !hasErrnoCode(error, "ENOENT") ||
