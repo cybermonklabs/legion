@@ -121,7 +121,7 @@ function StateLabel({ shown }: { shown: ShownState }): ReactNode {
     case "running":
       return (
         <span
-          className={`rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+          className={`-my-1 inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
         >
           running
         </span>
@@ -190,7 +190,7 @@ export function noRunLine(task: string): string {
 
 export function TaskSection({
   standalone = false,
-  task: { needs, planned, rows, task },
+  task: { needs, planned, planVersions, rows, runsInHistory, task },
 }: {
   standalone?: boolean;
   task: StepTaskRows;
@@ -199,6 +199,7 @@ export function TaskSection({
   return (
     <section
       aria-label={`Task ${task}`}
+      // biome-ignore lint/plugin/literal-style: INFRA-8370: room for the lines above a task's runs when the page lands here
       className="min-w-0 scroll-mt-20 space-y-2"
       data-step-task={task}
     >
@@ -220,9 +221,11 @@ export function TaskSection({
         </ol>
       )}
       {rows.length === 0 ? (
-        <p className={`text-xs ${textMutedOnCanvas}`}>{noRunLine(task)}</p>
+        <p className={`text-xs ${textMutedOnCanvas}`}>
+          {runsInHistory === true ? "See this task’s runs under Other task runs." : noRunLine(task)}
+        </p>
       ) : (
-        <RunsTable rows={rows} task={task} />
+        <RunsTable planVersions={planVersions} rows={rows} task={task} />
       )}
     </section>
   );
@@ -243,9 +246,17 @@ function Commits({ commits }: { commits: StepCommits | null }): ReactNode {
   );
 }
 
-function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): ReactNode {
+function RunsTable({
+  planVersions,
+  rows,
+  task,
+}: {
+  planVersions: StepTaskRows["planVersions"];
+  rows: readonly StepRow[];
+  task: string;
+}): ReactNode {
   return (
-    <div className={`overflow-hidden rounded-xl border ${card}`}>
+    <div className={`overflow-hidden rounded-lg border ${card}`}>
       <TableShell fadeTrailing label={`Steps of task ${task}`} size="dense">
         <TableHead>
           {COLUMNS.map((column) => (
@@ -257,9 +268,14 @@ function RunsTable({ rows, task }: { rows: readonly StepRow[]; task: string }): 
             <TableRow key={row.id}>
               <TableCell tone="primary" top weight="medium" wrap="nowrap">
                 {row.label}
+                {planVersions?.has(row.id) === true ? (
+                  <span className={`block text-xs ${textMutedOnSurface}`}>
+                    {planVersions.get(row.id)}
+                  </span>
+                ) : null}
                 {row.fixOf === null ? null : (
                   <span
-                    className={`mt-0.5 block w-fit rounded-sm px-1.5 py-0.5 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
+                    className={`mt-1 flex min-h-5 w-fit items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
                   >
                     Fix of {row.fixOf}
                   </span>
@@ -323,7 +339,7 @@ export function StepReadNotice({
     return (
       <QueryError
         message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-        onRetry={() => void query.refetch()}
+        onRetry={() => query.refetch()}
         retrying={query.isFetching}
       />
     );
@@ -331,11 +347,17 @@ export function StepReadNotice({
   return query.data === undefined ? <p className={textMutedOnCanvas}>Loading steps…</p> : null;
 }
 
-export function StepHistory({ tasks }: { tasks: readonly StepTaskRows[] }): ReactNode {
+export function StepHistory({
+  hasPlan = false,
+  tasks,
+}: {
+  hasPlan?: boolean;
+  tasks: readonly StepTaskRows[];
+}): ReactNode {
   return tasks.length === 0 ? (
     <EmptyState
       label="Other task runs empty state"
-      message="No runs for tasks without a Plan card."
+      message={hasPlan ? "No other task runs." : "No runs for tasks without a Plan card."}
     />
   ) : (
     <div className="min-w-0 space-y-4">

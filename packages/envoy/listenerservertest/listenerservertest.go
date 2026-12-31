@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,10 +93,10 @@ type Server struct {
 	http    *http.Client
 }
 
-// Start starts the listener on a NATS server of its own, provisioned with the stream and the
-// buckets a listener copies, behind its shared token (SharedToken) and a projected-token verifier
-// over an issuer of its own that lists Dispatch's account (DispatchPrincipal) alone, and returns
-// once the listener answers /healthz healthy. The listener stops when the test ends.
+// Start provisions the operator-managed buckets on a NATS server of its own, then starts the
+// listener with its shared token (SharedToken) and a projected-token verifier over an issuer
+// that lists Dispatch's account (DispatchPrincipal) alone. It returns once the listener answers
+// /healthz healthy. The listener stops when the test ends.
 func Start(t *testing.T, options ...Option) *Server {
 	t.Helper()
 	var set settings
@@ -193,15 +194,6 @@ func (s *Server) Token(t testing.TB, subject string) string {
 	return s.issuer.Mint(t, s.key, s.issuer.Claims(subject, audience))
 }
 
-// TokenUntil is Token expiring at exp, as a projected token the kubelet rewrote later is: two
-// tokens minted for one subject in one second differ only by their exp.
-func (s *Server) TokenUntil(t testing.TB, subject string, exp time.Time) string {
-	t.Helper()
-	claims := s.issuer.Claims(subject, audience)
-	claims["exp"] = exp.Unix()
-	return s.issuer.Mint(t, s.key, claims)
-}
-
 // AccountTokenFile is a file of its own holding Dispatch's token (Token of DispatchPrincipal), as
 // the kubelet projects Dispatch's service-account token, which a client presents as Dispatch's
 // identity.
@@ -294,8 +286,8 @@ func (s *Server) ReleaseRole(role string) error {
 	return claims.Delete(role)
 }
 
-// EndSession removes sessionID's registration from the session bucket, as its plugin does when
-// the agent stops: nothing is left for the listener to read.
+// EndSession removes sessionID's registration from the session bucket and waits until
+// the listener's registry lookup no longer finds it among live or unresponsive sessions.
 func (s *Server) EndSession(t testing.TB, sessionID string) {
 	t.Helper()
 	sessions, err := s.client.JS().KeyValue(bus.SessionBucket)
@@ -305,6 +297,15 @@ func (s *Server) EndSession(t testing.TB, sessionID string) {
 	if err := sessions.Delete(sessionID); err != nil {
 		t.Fatalf("end %s: %v", sessionID, err)
 	}
+	path := "/v1/registry/" + url.PathEscape(sessionID) + "?include=" + string(session.Unresponsive)
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, fmt.Sprintf("the listener to forget session %.16s", sessionID), func() (string, bool) {
+		status, answer, err := s.call(reading, http.MethodGet, path, nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("status %d %.300s", status, answer), status == http.StatusNotFound
+	})
 }
 
 // Crash stops stand as a process that died does: its relay subscription goes with its connection,
@@ -392,11 +393,11 @@ func (s *Server) StoreSession(t testing.TB, sessionID, title string) {
 	if _, err := s.client.JS().Publish("$KV."+bus.SessionBucket+"."+sessionID, entry, natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store the %d-byte session %.16s by a direct bucket write: %v", len(sessionID), sessionID, err)
 	}
-	ctx := testwait.Context(t)
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the listener's GET /v1/sessions to list the %d-byte session %.16s", len(sessionID), sessionID), func() (string, bool) {
-		status, answer, err := s.call(ctx, http.MethodGet, "/v1/sessions", nil)
+		status, answer, err := s.call(reading, http.MethodGet, "/v1/sessions", nil)
 		if err != nil {
-			t.Fatal(err)
+			return err.Error(), false
 		}
 		var rows []listenerwire.SessionInfo
 		if status != http.StatusOK || json.Unmarshal(answer, &rows) != nil {

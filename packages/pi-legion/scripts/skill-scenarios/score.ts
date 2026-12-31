@@ -116,6 +116,7 @@ import {
   sessionId,
   shellSource,
   subagentSessions,
+  toolCommands,
   toolResults,
   withoutBodies,
 } from "./transcript";
@@ -271,7 +272,7 @@ function liveRead(runDir: string, skillsDir: string, logsDir: string) {
     }
     const expected =
       file && existsSync(file) ? [...readFileSync(file, "utf8").replace(/\n$/, "")].length : -1;
-    const spilled = got.includes("artifact://");
+    const spilled = /\b(?:artifact:\/\/|local:\/\/\d+\.log\b)/.test(got);
     const ok = !spilled && [...got].length === expected;
     if (ok) whole += 1;
     console.log(`${target}\t${[...got].length}\t${expected}\t${spilled}\t${ok}`);
@@ -2430,6 +2431,9 @@ function runCalls(runDir: string, matchCallResults = false): RunCall[] {
           if (started !== undefined && ended !== undefined && started <= ended)
             pending.call.window = { sourceSession, started, ended };
         }
+        const window = pending?.call.window;
+        for (const { name, args } of toolCommands(message))
+          calls.push({ tool: name, args, texts: [], ...(window === undefined ? {} : { window }) });
       }
       if (message?.role !== "assistant") continue;
       const started =
@@ -3103,22 +3107,17 @@ const FORWARD_CLAUSES: Record<string, Record<string, string>> = {
 
 type AgentPart = { tool: string | undefined; args: unknown; text: string };
 
+function callPart(tool: string, args: unknown): AgentPart {
+  return { tool, args, text: [JSON.stringify(args ?? {}), ...strings(args)].join("\n") };
+}
+
 function agentParts(runDir: string, entries: SessionEntry[]): AgentPart[] {
   return [entries, ...subagentSessions(runDir, true).map((sub) => sub.entries)].flatMap((entries) =>
     entries.flatMap((entry) =>
       entry.message?.role !== "assistant"
-        ? []
+        ? toolCommands(entry.message).map(({ name, args }) => callPart(name, args))
         : (entry.message.content ?? []).flatMap((part): AgentPart[] => {
-            if (part.type === "toolCall")
-              return [
-                {
-                  tool: part.name ?? "tool",
-                  args: part.arguments,
-                  text: [JSON.stringify(part.arguments ?? {}), ...strings(part.arguments)].join(
-                    "\n"
-                  ),
-                },
-              ];
+            if (part.type === "toolCall") return [callPart(part.name ?? "tool", part.arguments)];
             const said = part.type === "thinking" ? field(part, "thinking") : part.text;
             return typeof said === "string"
               ? [{ tool: undefined, args: undefined, text: said }]

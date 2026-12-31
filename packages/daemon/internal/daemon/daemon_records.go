@@ -222,7 +222,9 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
 	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
 	if err == nil && ok && given.NoticeID != 0 {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: s.project})
+		if issue, owned := record.GiveUpIssue(s.project, given.Subject); owned {
+			s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindNotice, Issue: issue})
+		}
 	}
 	return given, ok, err
 }
@@ -262,6 +264,20 @@ func (s projectRecords) EnqueueID(ctx context.Context, tx pgx.Tx, row record.Out
 	}
 	s.wakeOnCommit(ctx, row)
 	return id, nil
+}
+
+func (s projectRecords) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row record.OutboxRow) (bool, error) {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return false, nil
+	}
+	queued, err := s.Store.EnqueueUnder(ctx, tx, id, row)
+	if err != nil {
+		return false, err
+	}
+	if queued {
+		s.wakeOnCommit(ctx, row)
+	}
+	return queued, nil
 }
 
 func (s projectRecords) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (bool, error) {

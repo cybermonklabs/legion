@@ -48,6 +48,27 @@ func boundInterest(key string, value []byte) (Interest, error) {
 	return item, nil
 }
 
+// ReadInterestRow reads a session's whole row from the leader of kv's stream, for a reader that keeps no
+// Registry and so opens no watch. It answers nats.ErrKeyNotFound for a session without a row, and
+// ErrInterestUnbound or a decoding error for what is no row of the session.
+func ReadInterestRow(ctx context.Context, kv bus.KeyValue, sessionID string) (Interest, error) {
+	head, err := kv.ReadFromLeader(ctx, sessionID)
+	if err != nil {
+		return Interest{}, err
+	}
+	switch head.Kind {
+	case bus.LeaderAbsent, bus.LeaderMarker:
+		return Interest{}, nats.ErrKeyNotFound
+	case bus.LeaderServerWritten:
+		return Interest{}, fmt.Errorf("%w: stored under %s, it is a message the server wrote", ErrInterestUnbound, sessionID)
+	}
+	whole, _, _, err := kvchunk.Read(ctx, kv, sessionID, head.Value, head.Revision)
+	if err != nil {
+		return Interest{}, err
+	}
+	return boundInterest(sessionID, whole)
+}
+
 func (r *Registry) Get(ctx context.Context, sessionID string) (Interest, error) {
 	item, _, err := r.getWithRevision(ctx, sessionID, readCache)
 	return item, err
@@ -116,7 +137,11 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 			return item, revision, nil
 		}
 	}
+	readKV := r.interestReadKV.Load()
 	kv, epoch := r.watcher.Handle()
+	if readKV != nil {
+		kv = *readKV
+	}
 	var value []byte
 	var revision uint64
 	if read == readLeader || read == readCompensation {
@@ -175,9 +200,11 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 		}
 		return fresh, revision, err
 	}
-	r.mu.Lock()
-	r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
-	r.mu.Unlock()
+	if readKV == nil {
+		r.mu.Lock()
+		r.cache.Put(r.watcher, epoch, sessionID, fresh, revision)
+		r.mu.Unlock()
+	}
 	return fresh, revision, nil
 }
 

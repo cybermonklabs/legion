@@ -6,10 +6,19 @@ import (
 
 type property struct {
 	name   string
-	schema any
+	schema structuredSchema
 }
 
 type properties []property
+
+type structuredSchema struct {
+	AdditionalProperties *bool             `json:"additionalProperties,omitempty"`
+	Enum                 []string          `json:"enum,omitempty"`
+	Items                *structuredSchema `json:"items,omitempty"`
+	Properties           *properties       `json:"properties,omitempty"`
+	Required             []string          `json:"required,omitempty"`
+	Type                 string            `json:"type"`
+}
 
 func (p properties) MarshalJSON() ([]byte, error) {
 	encoded := []byte{'{'}
@@ -30,21 +39,22 @@ func (p properties) MarshalJSON() ([]byte, error) {
 	return append(encoded, '}'), nil
 }
 
-func object(props ...property) map[string]any {
+func object(props ...property) structuredSchema {
 	required := make([]string, len(props))
 	for i, prop := range props {
 		required[i] = prop.name
 	}
-	return map[string]any{"type": "object", "properties": properties(props), "required": required, "additionalProperties": false}
+	declared := properties(props)
+	return structuredSchema{AdditionalProperties: new(false), Properties: &declared, Required: required, Type: "object"}
 }
 
-func arrayOf(items any) map[string]any {
-	return map[string]any{"type": "array", "items": items}
+func arrayOf(items structuredSchema) structuredSchema {
+	return structuredSchema{Items: &items, Type: "array"}
 }
 
 var (
-	stringSchema  = map[string]any{"type": "string"}
-	booleanSchema = map[string]any{"type": "boolean"}
+	stringSchema  = structuredSchema{Type: "string"}
+	booleanSchema = structuredSchema{Type: "boolean"}
 )
 
 func textProperties(kind Kind) []property {
@@ -67,7 +77,7 @@ func rewriteSchema(kind Kind, instructions bool) json.RawMessage {
 		for _, keep := range rules {
 			names = append(names, string(keep))
 		}
-		props = append(props, property{"kept", arrayOf(map[string]any{"type": "string", "enum": names})})
+		props = append(props, property{"kept", arrayOf(structuredSchema{Type: "string", Enum: names})})
 	}
 	return mustJSON(object(props...))
 }

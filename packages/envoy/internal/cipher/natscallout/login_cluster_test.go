@@ -207,11 +207,6 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 			ticker := time.NewTicker(20 * time.Millisecond)
 			defer ticker.Stop()
 			for turn := worker; ; turn++ {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-				}
 				h.signInsHeld.RLock()
 				err := h.signIn(turn % len(h.cluster.Servers))
 				h.signInsHeld.RUnlock()
@@ -221,6 +216,11 @@ func (h *levelHubs) signIns(t *testing.T) (stop func()) {
 					mu.Unlock()
 				} else {
 					admitted.Add(1)
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
 				}
 			}
 		})
@@ -608,7 +608,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	files := newLevelFiles(t)
 	hub := withHubTimeout(t, "jetstream {}\n"+files.text(t, 1, false), patientTimeout(t))
 	server, url := testnats.StartConfig(t, hub, []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
-	r := newPlacementRig(t, hubServiceKinds(t)...)
+	r := newPlacementRig(t, config.NATSServiceKinds()...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	settings := serviceSettings(t, url, files.keys)
 	settings.Services = r.services
@@ -617,7 +617,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	_, err := connectSession(t, url, r.session, nil)
 	require.NoError(t, err)
 	users := map[string]nats.Option{natsgrant.KindClickHouse: nats.UserInfo(natscred.ClickHouseUser, r.clickHouse)}
-	for _, kind := range hubServiceKinds(t) {
+	for _, kind := range config.NATSServiceKinds() {
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {

@@ -94,6 +94,13 @@ type TaskWorkflowImportReceipt struct {
 	Plan string `json:"plan_id"`
 }
 
+// HasTaskImport says whether issue's workflow was imported. An issue is imported once, so Import then
+// writes nothing: it answers the saved receipt, or refuses another import.
+func HasTaskImport(ctx context.Context, tx pgx.Tx, issue string) (imported bool, err error) {
+	err = tx.QueryRow(ctx, `select exists (select 1 from workflow_task_imports where issue_key = $1)`, issue).Scan(&imported)
+	return imported, err
+}
+
 func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflowImport, actor model.Actor, at time.Time) (TaskWorkflowImportReceipt, bool, error) {
 	answer := TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID}
 	body, err := json.Marshal(input)
@@ -304,18 +311,27 @@ func importedTaskDefinitions(input TaskImportPlan) []PlanTask {
 	return tasks
 }
 
+// ImportedPlan is the plan of issue that input selects, before any write stores it.
+func ImportedPlan(issue string, input TaskImportPlan) Plan {
+	plan := Plan{Issue: issue, Tasks: importedTaskDefinitions(input)}
+	if input.ArtifactID != nil && input.Version != nil {
+		plan.Document = &PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
+	}
+	return plan
+}
+
 func putImportedPlan(ctx context.Context, tx pgx.Tx, w *TaskWorkflow, input TaskImportPlan, actor model.Actor, at time.Time) (Plan, error) {
 	if input.ID == "" || input.Generation < 1 || input.Issue != "" && input.Issue != w.Issue || w.Plan != nil && input.Generation < w.Plan.Generation {
 		return Plan{}, ErrTaskStale
 	}
+	plan := ImportedPlan(w.Issue, input)
 	var document PlanDocument
-	if input.ArtifactID != nil && input.Version != nil {
-		document = PlanDocument{ArtifactID: *input.ArtifactID, Version: *input.Version}
+	if plan.Document != nil {
+		document = *plan.Document
 	}
-	tasks := importedTaskDefinitions(input)
 	written, changed, err := PutPlan(ctx, tx, PlanWrite{
 		ID: input.ID, Issue: w.Issue, Group: input.PlanGroup, Generation: &input.Generation,
-		Project: &w.Project, Source: &input.Source, Document: document, Tasks: tasks,
+		Project: &w.Project, Source: &input.Source, Document: document, Tasks: plan.Tasks,
 		ProductionCheckRole: input.ProductionCheckRole,
 	}, actor, at)
 	if err != nil {

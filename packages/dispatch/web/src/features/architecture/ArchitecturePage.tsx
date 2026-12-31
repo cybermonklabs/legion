@@ -1,10 +1,10 @@
 import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
-import { architectureSourcesQuery } from "../../api/queries";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type {
   ArchitectureTree,
@@ -25,6 +25,7 @@ import {
   useAddressFields,
   useAddressNavigate,
   useAddressParams,
+  useHistoryEntry,
   usePageAddress,
   withAddressFields,
 } from "../../lib/page-address";
@@ -49,6 +50,8 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
+  pressClearance,
+  pressClearanceCompact,
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnCanvas,
@@ -148,7 +151,9 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const readTree = () =>
     Promise.all([
       queryClient.invalidateQueries({ queryKey: ["architecture", project] }),
-      queryClient.invalidateQueries({ queryKey: architectureSourcesQuery().queryKey }),
+      queryClient.invalidateQueries({
+        queryKey: projectArchitectureSourcesQuery(project).queryKey,
+      }),
     ]);
   const refresh = useKeyedWrite({
     label: (repo: string) => `Refresh of ${project}'s architecture source ${repo}`,
@@ -167,7 +172,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
+        onRetry={() => tree.refetch()}
         retrying={tree.isFetching}
       />
     );
@@ -176,35 +181,21 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     <ArchitectureTreeView
       onRefresh={(repo) => refresh.mutate(repo)}
       project={project}
-      refresh={
-        refresh.isPending
-          ? {
-              error: null,
-              pending: true,
-              repo: refresh.variables,
-            }
-          : null
-      }
+      refreshingRepo={refresh.isPending ? refresh.variables : null}
       tree={tree.data}
     />
   );
 }
 
-interface RefreshState {
-  readonly error: string | null;
-  readonly pending: boolean;
-  readonly repo: string;
-}
-
 function ArchitectureTreeView({
   onRefresh,
   project,
-  refresh,
+  refreshingRepo,
   tree,
 }: {
   onRefresh: (repo: string) => void;
   project: string;
-  refresh: RefreshState | null;
+  refreshingRepo: string | null;
   tree: ArchitectureTree;
 }): ReactNode {
   const { component: selectedId, componentLink, moveTo, setView, view } = usePaneState();
@@ -232,6 +223,55 @@ function ArchitectureTreeView({
   const distrusted = distrustedSources(sources, now);
   const neverImported =
     components.length === 0 && sources.every((source) => source.last_commit === null);
+
+  const { key: entryKey, navigationType } = useHistoryEntry();
+  const detailsHeading = useRef<HTMLHeadingElement>(null);
+  const previousEntry = useRef(entryKey);
+  const keyboardDestination = useRef<string | null>(null);
+  const dependencyReturns = useRef(new Map<string, { entryKey: string; dependencyId: string }>());
+  const dependencyLink = (id: string): ComponentLinkProps => {
+    const link = componentLink(id);
+    return {
+      ...link,
+      onClick: (event) => {
+        if (
+          !event.defaultPrevented &&
+          isPlainClick(event.nativeEvent) &&
+          event.detail === 0 &&
+          id !== selectedId
+        ) {
+          keyboardDestination.current = id;
+        }
+        link.onClick(event);
+      },
+    };
+  };
+  useLayoutEffect(() => {
+    const departedEntry = previousEntry.current;
+    if (departedEntry === entryKey) return;
+    previousEntry.current = entryKey;
+    const destination = keyboardDestination.current;
+    keyboardDestination.current = null;
+    const heading = detailsHeading.current;
+    if (navigationType === "PUSH" && destination !== null && destination === selectedId) {
+      dependencyReturns.current.set(entryKey, {
+        entryKey: departedEntry,
+        dependencyId: destination,
+      });
+      heading?.focus();
+      return;
+    }
+    if (navigationType !== "POP" || document.activeElement !== document.body) return;
+    const origin = dependencyReturns.current.get(departedEntry);
+    if (origin?.entryKey !== entryKey) return;
+    const links = heading
+      ?.closest("section")
+      ?.querySelectorAll<HTMLAnchorElement>("[data-dependency-target]");
+    const link = Array.from(links ?? []).find(
+      (anchor) => anchor.dataset.dependencyTarget === origin.dependencyId
+    );
+    (link ?? heading)?.focus();
+  }, [entryKey, navigationType, selectedId]);
 
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
@@ -354,17 +394,22 @@ function ArchitectureTreeView({
   const path = levelId === null ? [] : componentPath(index, levelId);
   return (
     <div className="space-y-4" data-testid="architecture-pane">
-      <header className={`space-y-1 text-sm ${textSecondaryOnCanvas}`}>
+      <header
+        className={`flex flex-col gap-y-1 text-sm ${pressClearanceCompact} ${textSecondaryOnCanvas}`}
+      >
         {sources.map((source) => (
           <SourceLine
             key={source.repo}
             now={now}
             onRefresh={() => onRefresh(source.repo)}
-            refresh={refresh}
+            refreshingRepo={refreshingRepo}
             source={source}
           />
         ))}
-        <p className="flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="architecture-scope">
+        <p
+          className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${pressClearanceCompact}`}
+          data-testid="architecture-scope"
+        >
           <span>
             {tree.totals.issues_done}/{tree.totals.issues_total} issues done
           </span>
@@ -491,6 +536,8 @@ function ArchitectureTreeView({
         <ComponentDetails
           component={selected}
           componentLink={componentLink}
+          dependencyLink={dependencyLink}
+          headingRef={detailsHeading}
           key={selected.id}
           project={project}
           tree={tree}
@@ -503,20 +550,21 @@ function ArchitectureTreeView({
 function SourceLine({
   now,
   onRefresh,
-  refresh,
+  refreshingRepo,
   source,
 }: {
   now: number;
   onRefresh: () => void;
-  refresh: RefreshState | null;
+  refreshingRepo: string | null;
   source: ArchitectureTreeSource;
 }): ReactNode {
   const state = sourceState(source, now);
-  const mine = refresh !== null && refresh.repo === source.repo;
-  const refreshing = mine && refresh.pending;
+  const refreshing = refreshingRepo === source.repo;
   return (
     <div data-testid="architecture-source">
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11">
+      <p
+        className={`flex flex-wrap items-center gap-x-2 gap-y-1 xl:any-pointer-coarse:min-h-11 ${pressClearance}`}
+      >
         <span className={`font-medium ${textSecondaryOnCanvas}`}>
           {source.repo}/{source.branch}
         </span>
@@ -544,16 +592,14 @@ function SourceLine({
             armHeldClick(event);
             onRefresh();
           }}
-          pending={refresh?.pending === true}
+          pending={refreshing}
+          refused={
+            refreshingRepo === null || refreshing ? undefined : "Another source is refreshing."
+          }
           variant="link"
         >
           {refreshing ? "Refreshing…" : "Refresh"}
         </Button>
-        {mine && refresh.error !== null ? (
-          <span className={`text-xs ${dangerText}`} role="alert">
-            {refresh.error}
-          </span>
-        ) : null}
       </p>
       {source.last_error === null ? null : (
         <div

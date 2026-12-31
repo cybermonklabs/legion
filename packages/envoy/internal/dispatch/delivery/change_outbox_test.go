@@ -265,18 +265,19 @@ type drainTransaction struct {
 	txid  int64
 	moved int
 	holds bool
+	bound string
 }
 
 func recordDrainTransactions(t *testing.T, ctx context.Context, pool *store.Pool) func() []drainTransaction {
 	t.Helper()
 	for _, statement := range []string{
-		`create table outbox_test_drains (id bigserial primary key, txid bigint not null, moved integer not null, holds boolean not null)`,
+		`create table outbox_test_drains (id bigserial primary key, txid bigint not null, moved integer not null, holds boolean not null, bound text not null)`,
 		fmt.Sprintf(`create function outbox_test_record_drain() returns trigger language plpgsql as $$
 		begin
-			insert into outbox_test_drains (txid, moved, holds)
+			insert into outbox_test_drains (txid, moved, holds, bound)
 			select txid_current(), count(*), exists (
 				select 1 from pg_locks where locktype = 'advisory' and classid = %d and objid = %d and objsubid = 2
-				  and pid = pg_backend_pid() and granted)
+				  and pid = pg_backend_pid() and granted), current_setting('statement_timeout')
 			from inserted;
 			return null;
 		end $$`, changeLockClass, changeLockObject),
@@ -291,13 +292,13 @@ func recordDrainTransactions(t *testing.T, ctx context.Context, pool *store.Pool
 		t.Helper()
 		rows, err := pool.Query(ctx, `
 			with taken as (delete from outbox_test_drains returning *)
-			select txid, moved, holds from taken order by id`)
+			select txid, moved, holds, bound from taken order by id`)
 		if err != nil {
 			t.Fatalf("read the drain's transactions: %v", err)
 		}
 		recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (drainTransaction, error) {
 			var transaction drainTransaction
-			err := row.Scan(&transaction.txid, &transaction.moved, &transaction.holds)
+			err := row.Scan(&transaction.txid, &transaction.moved, &transaction.holds, &transaction.bound)
 			return transaction, err
 		})
 		if err != nil {
@@ -851,10 +852,4 @@ func TestEveryChangeKindIsAdmittedByTheChangeLog(t *testing.T) {
 			t.Errorf("%s admits %v; want %v", tc.table, got, tc.want)
 		}
 	}
-}
-
-var changeLockGoTakers = map[string]string{
-	"changes.go:queueLockChanges -> lockChangesStatement": "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:writeSessionGroup -> queueLockChanges":     "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
-	"groups.go:DeleteSessionGroup -> queueLockChanges":    "TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows",
 }

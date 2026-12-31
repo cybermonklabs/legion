@@ -127,8 +127,6 @@ interface TargetAttempt {
   readonly target?: string;
 }
 
-/** Whether the listener took a later attempt to the same target, which leaves this one nothing to
- *  retry. */
 export function takenLater(row: TargetAttempt, rows: readonly TargetAttempt[]): boolean {
   return rows.some(
     (later) =>
@@ -159,7 +157,7 @@ export function resendable(deleted: PostDeletion | null | undefined): boolean {
   return deleted === null || deleted === undefined;
 }
 
-export const duplicateText = `Delivered by an earlier attempt, so not delivered again ${unlessRestarted}`;
+export const duplicateText = `Already sent by an earlier attempt, so not sent again ${unlessRestarted}`;
 
 export const endedByDeleteText = "Ended by the post's delete";
 
@@ -168,6 +166,49 @@ export const queuedWait = `is stopped; it gets the message if it runs again with
 export function queuedParts(session: AgentPart): AgentPart[] {
   return ["Queued: ", session, ` ${queuedWait}`];
 }
+
+export function acceptedParts(session: AgentPart, mode: MessageDeliveryMode): AgentPart[] {
+  return [
+    "Accepted by ",
+    session,
+    ` (${MODE_LABELS[mode]}), not yet confirmed in its conversation`,
+  ];
+}
+
+const acceptedTurn = "Accepted as a turn of the live conversation";
+
+export const acceptedTurnText = `${acceptedTurn}, not yet confirmed in it.`;
+
+export const answeredTurnText = `${acceptedTurn}.`;
+
+const runsTwice = "Sending it again may run it twice.";
+
+export const unknownReadFact = "Dispatch does not know whether the agent read this message.";
+
+export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
+
+export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
+
+export function answeredErrorText(error: string | null | undefined): string {
+  return `The session answered: ${error ?? "the attempt failed"}`;
+}
+
+export const withdrawnText = "A stop withdrew this message before it ran.";
+
+export function acceptedAttemptFailure(row: {
+  readonly accepted_as?: string | null;
+  readonly envelope_id: string | null;
+  readonly error: string | null;
+  readonly state: string;
+  readonly withdrawn_at?: string | null;
+}): string | undefined {
+  if (row.state !== "failed" || row.withdrawn_at != null) return undefined;
+  if (rowAnsweredWithError(row)) return answeredErrorText(row.error);
+  if (row.accepted_as !== "user_turn") return undefined;
+  return `${acceptedTurn}. The attempt failed${row.error === null ? "." : `: ${row.error}`}`;
+}
+
+export const KEPT_FOR_ROLE_WINDOW_MS = 3_600_000;
 
 export const keptForRoleWait =
   "the role's next session gets it if one takes the role within one hour";

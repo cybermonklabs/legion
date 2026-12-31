@@ -27,6 +27,7 @@ The build Job of `scripts/e2e/daemon-go-job.sh`, which has no Docker, runs the d
 
 The Envoy callout expiry test (`//packages/envoy/internal/cipher/natscallout:natscallout_natslive_test`) extracts `nats-server` from the digest-pinned nats-hub image (`@ci_nats_hub`), which runs the nats-server fork's release.
 It runs the executable on loopback without Docker, requires it to announce the commit of the nats-server that `packages/envoy/go.mod` replaces, and checks that the server admits the capped credential and keeps the connection open.
+The same target's notification-source refusal test starts that server through the same helper, `testnats.StartHubImageServerWithCallout`.
 
 A test that needs a NATS server with no JetStream, such as a Bun suite that reads `LEGION_TEST_NATS_URL`, names the `nats` service (`services = ["nats"]`): nats-server 2.15.4.
 The `nats` service gives the test `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `nats_jetstream` and `nats_jetstream_pool` give `LEGION_TEST_NATS_URLS` and `LEGION_TEST_NATS_MONITOR_URLS`.

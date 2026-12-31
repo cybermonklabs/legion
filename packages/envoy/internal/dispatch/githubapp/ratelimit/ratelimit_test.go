@@ -213,8 +213,10 @@ func rowHeldBy(t *testing.T, store *Store) (cause, setBy string) {
 // names neither, takes the first write's however short its end.
 func TestTheRowNamesTheCauseAndTheProcessOfTheHoldInForce(t *testing.T) {
 	database := storetest.Open(t)
-	a := New(database.Pool, SetBy("dispatch-a/1"))
-	b := New(database.Pool, SetBy("dispatch-b/1"))
+	a := New(database.Pool)
+	a.SetBy = "dispatch-a/1"
+	b := New(database.Pool)
+	b.SetBy = "dispatch-b/1"
 	if _, err := a.Record(t.Context(), scope, time.Hour, githubrate.CausePrimaryLimit); err != nil {
 		t.Fatalf("A's record: %v", err)
 	}
@@ -255,8 +257,10 @@ func TestTheRowNamesTheCauseAndTheProcessOfTheHoldInForce(t *testing.T) {
 // an older build wrote, with no start, takes the start of the first write of this build.
 func TestALiveHoldKeepsItsStartWhileItsCauseExtendsIt(t *testing.T) {
 	database := storetest.Open(t)
-	a := New(database.Pool, SetBy("dispatch-a/1"))
-	b := New(database.Pool, SetBy("dispatch-b/1"))
+	a := New(database.Pool)
+	a.SetBy = "dispatch-a/1"
+	b := New(database.Pool)
+	b.SetBy = "dispatch-b/1"
 	record := func(store *Store, wait time.Duration) Limit {
 		t.Helper()
 		if _, err := store.Record(t.Context(), scope, wait, githubrate.CausePrimaryLimit); err != nil {
@@ -451,8 +455,10 @@ func TestSharedWaitLeavesOutOnlyTheRESTPrimaryPartOfAHold(t *testing.T) {
 func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
 	const installation = "installation:7"
 	database := storetest.Open(t)
-	a := New(database.Pool, SetBy("dispatch-a/1"))
-	b := New(database.Pool, SetBy("dispatch-b/1"))
+	a := New(database.Pool)
+	a.SetBy = "dispatch-a/1"
+	b := New(database.Pool)
+	b.SetBy = "dispatch-b/1"
 	rest, err := a.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit)
 	if err != nil {
 		t.Fatalf("A's REST primary limit: %v", err)
@@ -509,8 +515,10 @@ func TestEachHoldOfARowKeepsItsOwnCauseAndStart(t *testing.T) {
 func TestASharedHoldWithNoStartOfItsOwnStartsAtTheNextWrite(t *testing.T) {
 	const installation = "installation:7"
 	database := storetest.Open(t)
-	a := New(database.Pool, SetBy("dispatch-a/1"))
-	b := New(database.Pool, SetBy("dispatch-b/1"))
+	a := New(database.Pool)
+	a.SetBy = "dispatch-a/1"
+	b := New(database.Pool)
+	b.SetBy = "dispatch-b/1"
 	rest, err := a.RecordRESTPrimary(t.Context(), installation, time.Hour, githubrate.CausePrimaryLimit)
 	if err != nil {
 		t.Fatalf("A's REST primary limit: %v", err)
@@ -579,7 +587,7 @@ func TestClearLeavesAWriteMadeAfterItsReadInTheSameMicrosecond(t *testing.T) {
 				t.Fatalf("begin: %v", err)
 			}
 			defer tx.Rollback(t.Context())
-			read, err := scan(tx.QueryRow(t.Context(), strike, scope, 0, StrikeReset.Seconds(), githubrate.CauseOwnBackoff, store.setBy))
+			read, err := scan(tx.QueryRow(t.Context(), strike, scope, 0, StrikeReset.Seconds(), githubrate.CauseOwnBackoff, store.SetBy))
 			if err != nil {
 				t.Fatalf("strike %s: %v", scope, err)
 			}

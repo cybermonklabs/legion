@@ -33,8 +33,7 @@ import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { Comment, CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
-import { inputClasses, pageInkText, pageMutedText } from "../../../theme/shell-classes";
+import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { saveCommentEdit } from "../../conversation/send-request";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -306,6 +305,35 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  test.each([
+    ["a comment's Reply and Edit", REMARK.comment.id, [CONTROL_LABELS.reply, CONTROL_LABELS.edit]],
+    ["an answered ask's Reply", SETTLED?.id ?? "", [CONTROL_LABELS.reply]],
+  ] as const)(
+    "%s: the shared link button in the page's palette, in that order",
+    async (_, id, all) => {
+      const window = stubWindow(1440);
+      answerThreads();
+      const drawn = drawThreads(threadsAt(id));
+      try {
+        await waitFor(() => expect(entry(id)).toBeDefined());
+        const controls = [
+          ...(entry(id)?.querySelectorAll<HTMLElement>("[data-entry-reply], [data-entry-edit]") ??
+            []),
+        ];
+        expect(
+          controls.map((one) => ({
+            palette: one.getAttribute("data-palette"),
+            shared: one.hasAttribute("data-design-focus"),
+            words: one.textContent,
+          }))
+        ).toEqual(all.map((words) => ({ palette: "page", shared: true, words })));
+      } finally {
+        drawn.done();
+        window.restore();
+      }
+    }
+  );
 
   test("a reply to a non-root comment names that comment in reply_to", async () => {
     const [parent] = REMARK.replies ?? [];
@@ -1094,12 +1122,7 @@ describe("the renderer of an entry (R9)", () => {
 });
 
 function expectPageField(field: HTMLElement, which: string): void {
-  expect(field, `${which} draws no field of the new page`).toHaveClass(
-    pageHairBorder,
-    pagePaperBg,
-    pageInkText
-  );
-  expect(field, `${which} draws main's field`).not.toHaveClass(inputClasses(true));
+  expect(field, `${which} draws no field of the new page`).toHaveAttribute("data-palette", "page");
 }
 
 describe("the new page's palette (R9, root R42)", () => {

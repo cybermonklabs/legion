@@ -1,25 +1,33 @@
 package shim_test
 
 import (
+	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const fakeThumbprint = "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
 
 const fakeRenewRestartDelay = 5 * time.Second
 
+const sameEnrollmentSettles = 250 * time.Millisecond
+
 const fakeRenewRecordsEnv = "AGENT_SECRETS_TEST_RECORD_ENV"
+
+const fakeRenewRefuseEnv = "AGENT_SECRETS_TEST_RENEW_REFUSE"
 
 func writeFakeAgentSecrets(t *testing.T, dir string) string {
 	t.Helper()
@@ -36,6 +44,10 @@ case "$1" in
     if [ -n "$` + fakeRenewRecordsEnv + `" ]; then
       printf '%s|%s' "${BUN_OPTIONS-unset}" "${LEGION_NOT_DUMPABLE_PARENT-unset}" >"$AGENT_SECRETS_KEY_DIR/renew.env.tmp"
       mv "$AGENT_SECRETS_KEY_DIR/renew.env.tmp" "$AGENT_SECRETS_KEY_DIR/renew.env"
+    fi
+    if [ -n "$` + fakeRenewRefuseEnv + `" ] && [ "$` + fakeRenewRefuseEnv + `" = "$(cat "$AGENT_SECRETS_KEY_DIR/enrollment")" ]; then
+      printf 'agent-secrets renew: enrollment %s permanently refused by broker: HTTP 403 POD_TOKEN_REQUIRED: fake refusal\n' "$` + fakeRenewRefuseEnv + `" >&2
+      exit 76
     fi
     if [ "$AGENT_SECRETS_TEST_RENEW_EXIT" = 76 ]; then
       printf 'agent-secrets renew: enrollment %s permanently refused by broker: HTTP 403 POD_TOKEN_REQUIRED: fake refusal\n' "$(cat "$AGENT_SECRETS_KEY_DIR/enrollment")" >&2
@@ -170,6 +182,128 @@ func TestPermanentlyRefusedRenewerStopsWithoutRestarting(t *testing.T) {
 	clock.idle(t)
 	if r.log.count("renewer started") != 1 || r.log.count("renewer exited") != 0 {
 		t.Fatalf("permanently refused renewer log:\n%s", r.log)
+	}
+	r.stop(t)
+}
+
+func renewerPIDs(t *testing.T, keyDir string) []int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(keyDir, "renew.log"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	var pids []int
+	for _, line := range strings.Split(string(raw), "\n") {
+		rest, ok := strings.CutPrefix(line, "renew ")
+		if !ok {
+			continue
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(rest))
+		if err != nil {
+			t.Fatalf("renew.log holds %q, want each record to begin with the renewer's process id", line)
+		}
+		pids = append(pids, pid)
+	}
+	return pids
+}
+
+func TestAnEnrollmentAfterARefusedOneGetsARenewerOfItsOwn(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	stub := listen(t, path)
+	o := newOMP(t)
+	cfg, keyDir, _ := agentSecretsConfig(t, path, o)
+	cfg.Env = append(cfg.Env, fakeRenewRefuseEnv+"=enr-1")
+	clock := newClock()
+	r := run(t, cfg, clock)
+	peer := stub.accept(t)
+	peer.open(t)
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
+	r.log.await(t, "renewer permanently refused for enrollment enr-1", 1)
+
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-1"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-2", OK: true})
+	time.Sleep(sameEnrollmentSettles)
+	clock.idle(t)
+	if started := r.log.count("renewer started"); started != 1 {
+		t.Fatalf("the shim ran %d renewers, want the refused enrollment to get none again:\n%s", started, r.log)
+	}
+
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-3", EnrollmentID: "enr-2"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-3", OK: true})
+	r.log.await(t, "for enrollment enr-2", 1)
+	if got, err := os.ReadFile(filepath.Join(keyDir, "enrollment")); err != nil || strings.TrimSpace(string(got)) != "enr-2" {
+		t.Fatalf("enrollment file %q (%v), want the enrollment the daemon made after the refusal", got, err)
+	}
+	clock.idle(t)
+	if started := r.log.count("renewer started"); started != 2 {
+		t.Fatalf("the shim ran %d renewers, want one for each enrollment:\n%s", started, r.log)
+	}
+	r.stop(t)
+}
+
+func TestASecondEnrollmentWithTheSameIDStartsNoSecondRenewer(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	stub := listen(t, path)
+	o := newOMP(t)
+	cfg, keyDir, _ := agentSecretsConfig(t, path, o)
+	clock := newClock()
+	r := run(t, cfg, clock)
+	peer := stub.accept(t)
+	peer.open(t)
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
+	r.log.await(t, "renewer started", 1)
+	testwait.Eventually(t, "the renewer of the first enrollment to record itself", func() bool {
+		return len(renewerPIDs(t, keyDir)) == 1
+	})
+	renewer := renewerPIDs(t, keyDir)[0]
+
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-1"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-2", OK: true})
+	time.Sleep(sameEnrollmentSettles)
+	if err := syscall.Kill(renewer, 0); err != nil {
+		t.Fatalf("the renewer (pid %d) of the enrollment the shim already renews is gone (%v):\n%s", renewer, err, r.log)
+	}
+	clock.idle(t)
+	if started := r.log.count("renewer started"); started != 1 {
+		t.Fatalf("the shim ran %d renewers for the one enrollment, want the one it already had:\n%s", started, r.log)
+	}
+	r.stop(t)
+}
+
+func TestAnEnrollmentWithAnotherIDGetsARenewerOfItsOwn(t *testing.T) {
+	t.Parallel()
+	path := socketPath(t)
+	stub := listen(t, path)
+	o := newOMP(t)
+	cfg, keyDir, _ := agentSecretsConfig(t, path, o)
+	clock := newClock()
+	r := run(t, cfg, clock)
+	peer := stub.accept(t)
+	peer.open(t)
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-1", EnrollmentID: "enr-1"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-1", OK: true})
+	r.log.await(t, "renewer started (pid", 1)
+	testwait.Eventually(t, "the renewer of the first enrollment to record itself", func() bool {
+		return len(renewerPIDs(t, keyDir)) == 1
+	})
+
+	peer.send(t, shimwire.AgentSecretsEnrollment{ID: "req-2", EnrollmentID: "enr-2"})
+	peer.expect(t, shimwire.AgentSecretsEnrollmentResult{ID: "req-2", OK: true})
+	r.log.await(t, "for enrollment enr-2", 1)
+	if got, err := os.ReadFile(filepath.Join(keyDir, "enrollment")); err != nil || strings.TrimSpace(string(got)) != "enr-2" {
+		t.Fatalf("enrollment file %q (%v), want the enrollment that came second", got, err)
+	}
+	gone := renewerPIDs(t, keyDir)[0]
+	testwait.Eventually(t, "the renewer of the enrollment that is no longer this pod's to be gone", func() bool {
+		return syscall.Kill(gone, 0) != nil
+	})
+	clock.idle(t)
+	if started, first := r.log.count("renewer started"), r.log.count("for enrollment enr-1"); started != 2 || first != 1 {
+		t.Fatalf("the shim ran %d renewers, %d of them for the enrollment that is no longer the pod's; want one for each enrollment:\n%s", started, first, r.log)
 	}
 	r.stop(t)
 }

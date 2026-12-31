@@ -8,12 +8,13 @@ import {
   type AgentStreamConversationFrame,
   type AgentStreamFrame,
 } from "@legion/contracts";
-
+import { FIRST_SCREEN_BOUND_MS } from "../web/src/lib/timing-contract";
 import { type FakeSession, getSentMessages, setLiveSessions } from "./agents";
 import {
   disconnectLiveSockets,
   publishAgentStreamFrame,
   publishAgentStreamHistory,
+  publishAgentStreamImagePiece,
   rebuildThroughResubscribe,
   rotateLiveSockets,
   setAgentStreamResponder,
@@ -135,7 +136,7 @@ test("earlier turns load one page at a time and stay on screen after a smaller r
     const load = thread.getByRole("button", { name: "Load earlier turns" });
     const line = thread.getByText("Earlier turns are available.");
     const jump = view.getByTestId("jump-to-latest");
-    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    const tool = thread.getByTestId("agent-tool-call").getByTestId("agent-tool-header");
     await expect(line).toBeVisible();
     await expect(turns).toHaveCount(2);
     await tool.click();
@@ -449,7 +450,7 @@ test("a live branch notice replaces the transcript and its cursor without losing
     await expect(oldTurn).toBeVisible();
     await load.click();
     await expect(oldPage).toBeVisible();
-    const tool = thread.getByTestId("agent-tool-call").getByRole("button");
+    const tool = thread.getByTestId("agent-tool-call").getByTestId("agent-tool-header");
     await tool.click();
     await expect(thread.getByTestId("agent-tool-result")).toHaveText("The live tool result.");
 
@@ -872,3 +873,248 @@ for (const rebuild of socketRebuilds) {
     }
   });
 }
+
+test("a picture in a person's message shows from its pieces, read through the history route @phone", async ({
+  browser,
+}, testInfo) => {
+  const id = crypto.randomUUID();
+  await setLiveSessions([{ ...session, session_id: id }]);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ height: 180, width: 320 });
+    await page.setContent(
+      '<body style="margin:0;background:#1d4ed8;color:#fff;font:600 32px sans-serif;display:grid;place-items:center;height:100vh">Build 42 passed</body>'
+    );
+    const png = await page.screenshot({ scale: "css", type: "png" });
+    const data = png.toString("base64");
+    const cut = Math.floor(data.length / 8) * 4;
+    await page.setViewportSize(
+      testInfo.project.name === "iphone" ? phone : { height: 900, width: 1440 }
+    );
+    await publishAgentStreamImagePiece(id, "picture-1", data.slice(0, cut), "picture-2");
+    await publishAgentStreamImagePiece(id, "picture-2", data.slice(cut));
+    await publishAgentStreamFrame(
+      id,
+      {
+        earlier: null,
+        frames: [
+          {
+            kind: "message",
+            message: {
+              at: 1_000,
+              id: "turn-picture",
+              images: [{ bytes: png.length, cursor: "picture-1", mimeType: "image/png" }],
+              parts: [
+                { text: "The build page after the fix.", type: "text" },
+                { text: "[image]", type: "text" },
+              ],
+              role: "user",
+              streaming: false,
+            },
+            seq: 2,
+            v: 1,
+          },
+        ],
+        session_id: id,
+        v: AGENT_STREAM_PROTOCOL,
+      },
+      "replay"
+    );
+    const pieces: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === `/api/v1/agents/${id}/stream/history`) {
+        pieces.push(url.searchParams.get("before") ?? "");
+      }
+    });
+
+    await page.goto(`/agents/${id}/live`);
+    const message = frontLiveView(page)
+      .getByTestId("agent-thread")
+      .locator('[data-message-id="turn-picture"]');
+    const picture = message.getByRole("img", { name: /^PNG from the conversation, / });
+    await expect(message).toContainText("The build page after the fix.");
+    await expect(picture).toBeVisible();
+    await expect
+      .poll(() => picture.evaluate((image: HTMLImageElement) => image.naturalWidth))
+      .toBe(320);
+    await expect(message).not.toContainText("[image]");
+    expect(pieces).toEqual(["picture-1", "picture-2"]);
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(picture).toBeVisible();
+      await page.screenshot({
+        path: testInfo.outputPath(`agent-picture-${testInfo.project.name}-${colorScheme}.png`),
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
+  } finally {
+    await context.close();
+  }
+});
+
+const MEASURED_PICTURES = 20;
+const PICTURE_SIDE = 366;
+
+function noisePictures([count, side]: readonly [number, number]): string[] {
+  return Array.from({ length: count }, () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = side;
+    canvas.height = side;
+    const context = canvas.getContext("2d");
+    if (context === null) throw new Error("No 2D canvas");
+    const pixels = context.createImageData(side, side);
+    for (let at = 0; at < pixels.data.length; at += 65_536) {
+      crypto.getRandomValues(pixels.data.subarray(at, at + 65_536));
+    }
+    for (let at = 3; at < pixels.data.length; at += 4) pixels.data[at] = 255;
+    context.putImageData(pixels, 0, 0);
+    return canvas.toDataURL("image/png").slice("data:image/png;base64,".length);
+  });
+}
+
+function recordPictureScreen(): void {
+  const record: { textAt?: number; shownAt?: number } = {};
+  Object.assign(window, { __pictureScreen: record });
+  const observer = new MutationObserver(() => {
+    if (document.querySelector('[data-message-id="measured-19"]') === null) return;
+    record.textAt = performance.now();
+    observer.disconnect();
+  });
+  observer.observe(document, { childList: true, subtree: true });
+}
+
+function picturesInViewShown(): boolean {
+  const record = (window as unknown as { __pictureScreen: { shownAt?: number } }).__pictureScreen;
+  const roots = [...document.querySelectorAll('[data-testid="agent-image"]')].filter((root) => {
+    const box = root.getBoundingClientRect();
+    return box.bottom > 0 && box.top < window.innerHeight;
+  });
+  const shown =
+    roots.length > 0 &&
+    roots.every((root) => {
+      const image = root.querySelector("img");
+      return image?.complete === true && image.naturalWidth > 0;
+    });
+  if (shown) record.shownAt ??= performance.now();
+  return shown;
+}
+
+test("twenty pictures of about 400 KB show in the live view within its first-screen bound, fastest of three loads", async ({
+  browser,
+}, testInfo) => {
+  const pictured = crypto.randomUUID();
+  const plain = crypto.randomUUID();
+  await setLiveSessions([
+    { ...session, session_id: pictured },
+    { ...session, session_id: plain },
+  ]);
+  const maker = await asUser(browser, "alice");
+  const pictures = await (await maker.newPage()).evaluate(noisePictures, [
+    MEASURED_PICTURES,
+    PICTURE_SIDE,
+  ] as const);
+  await maker.close();
+  const sizes = pictures.map((data) => Buffer.from(data, "base64").length);
+  for (const [index, data] of pictures.entries()) {
+    const cut = Math.floor(data.length / 8) * 4;
+    await publishAgentStreamImagePiece(
+      pictured,
+      `measured-${index}-a`,
+      data.slice(0, cut),
+      `measured-${index}-b`
+    );
+    await publishAgentStreamImagePiece(pictured, `measured-${index}-b`, data.slice(cut));
+  }
+  const replay = (withPictures: boolean, id: string): Record<string, unknown> => ({
+    earlier: null,
+    frames: pictures.map((_, index) => ({
+      kind: "message",
+      message: {
+        at: 1_000 + index * 100,
+        id: `measured-${index}`,
+        ...(withPictures && {
+          images: [
+            { bytes: sizes[index] ?? 0, cursor: `measured-${index}-a`, mimeType: "image/png" },
+          ],
+        }),
+        parts: [
+          { text: `Picture ${index + 1} of the run.`, type: "text" },
+          { text: "[image]", type: "text" },
+        ],
+        role: "user",
+        streaming: false,
+      },
+      seq: index + 2,
+      v: 1,
+    })),
+    session_id: id,
+    v: AGENT_STREAM_PROTOCOL,
+  });
+  await publishAgentStreamFrame(pictured, replay(true, pictured), "replay");
+  await publishAgentStreamFrame(plain, replay(false, plain), "replay");
+
+  const load = async (id: string, withPictures: boolean) => {
+    const context = await asUser(browser, "alice");
+    try {
+      await context.addInitScript(recordPictureScreen);
+      const page = await context.newPage();
+      await page.setViewportSize({ height: 900, width: 1440 });
+      const reads: string[] = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === `/api/v1/agents/${id}/stream/history`) {
+          reads.push(url.searchParams.get("before") ?? "");
+        }
+      });
+      await page.goto(`/agents/${id}/live`, { waitUntil: "commit" });
+      await expect(
+        frontLiveView(page).getByTestId("agent-thread").locator('[data-message-id="measured-19"]')
+      ).toBeVisible();
+      if (withPictures) {
+        await page.waitForFunction(picturesInViewShown, undefined, { timeout: 15_000 });
+        await page.waitForFunction(
+          (count) =>
+            [...document.querySelectorAll('[data-testid="agent-image"] img')].filter(
+              (image) =>
+                image instanceof HTMLImageElement && image.complete && image.naturalWidth > 0
+            ).length === count,
+          MEASURED_PICTURES,
+          { timeout: 30_000 }
+        );
+      }
+      const allAt = withPictures ? await page.evaluate(() => performance.now()) : undefined;
+      const record = await page.evaluate(
+        () =>
+          (window as unknown as { __pictureScreen: { textAt?: number; shownAt?: number } })
+            .__pictureScreen
+      );
+      if (withPictures) {
+        await page.screenshot({ path: testInfo.outputPath("agent-pictures-measured.png") });
+      }
+      return { ...record, allAt, reads: reads.length };
+    } finally {
+      await context.close();
+    }
+  };
+
+  type Sample = { textAt?: number; shownAt?: number; allAt?: number; reads: number };
+  const samples: { plain: Sample; pictured: Sample }[] = [];
+  for (let sample = 0; sample < 3; sample += 1) {
+    samples.push({ pictured: await load(pictured, true), plain: await load(plain, false) });
+  }
+  const measured = JSON.stringify({ samples, sizes });
+  console.log(`picture-screen ${measured}`);
+  await testInfo.attach("picture-screen.json", {
+    body: measured,
+    contentType: "application/json",
+  });
+  for (const { pictured: shown } of samples) {
+    expect(shown.reads).toBe(MEASURED_PICTURES * 2);
+  }
+  expect(
+    Math.min(...samples.map((sample) => sample.pictured.shownAt ?? Number.POSITIVE_INFINITY)),
+    measured
+  ).toBeLessThanOrEqual(FIRST_SCREEN_BOUND_MS);
+});

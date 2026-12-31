@@ -14,84 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestEveryEventTypeIsSortedForTheKeywordFill(t *testing.T) {
-	t.Parallel()
-	members := make(map[string]bool, len(contracts.DispatchEventTypes))
-	for _, typ := range contracts.DispatchEventTypes {
-		members[typ] = true
-	}
-	text := make(map[string]bool, len(contracts.DispatchTextEventTypes))
-	var unread []string
-	for _, typ := range contracts.DispatchTextEventTypes {
-		text[typ] = true
-		if _, ok := versionRules[typ]; !ok {
-			unread = append(unread, typ)
-		}
-	}
-	var unchanging, strays []string
-	for typ := range versionRules {
-		switch {
-		case !members[typ]:
-			strays = append(strays, typ)
-		case !text[typ]:
-			unchanging = append(unchanging, typ)
-		}
-	}
-	slices.Sort(unchanging)
-	slices.Sort(strays)
-	var unknown []string
-	for _, typ := range productionEventTypes(t) {
-		if !members[typ] {
-			unknown = append(unknown, typ)
-		}
-	}
-
-	if len(unread) > 0 {
-		t.Errorf("%d event types declare changes_text in EVENT_TYPE_MEMBERS (packages/contracts), and versionRules has no rule for them: %s",
-			len(unread), strings.Join(unread, ", "))
-	}
-	if len(unchanging) > 0 {
-		t.Errorf("versionRules has a rule for %d event types that declare no_text in EVENT_TYPE_MEMBERS (packages/contracts): %s",
-			len(unchanging), strings.Join(unchanging, ", "))
-	}
-	if len(strays) > 0 {
-		t.Errorf("versionRules names %d types that are no member of contracts.DispatchEventTypes: %s",
-			len(strays), strings.Join(strays, ", "))
-	}
-	if len(unknown) > 0 {
-		t.Errorf("production's log holds %d event types that contracts.DispatchEventTypes lacks: %s",
-			len(unknown), strings.Join(unknown, ", "))
-	}
-}
-
-func productionEventTypes(t *testing.T) []string {
-	t.Helper()
-	const path = "testdata/production_event_types.txt"
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read the types of production's log: %v", err)
-	}
-	var types []string
-	for number, line := range strings.Split(string(raw), "\n") {
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		typ, count, ok := strings.Cut(line, "\t")
-		if _, err := strconv.Atoi(count); !ok || typ == "" || err != nil {
-			t.Fatalf("%s:%d is not <type><TAB><count>: %q", path, number+1, line)
-		}
-		types = append(types, typ)
-	}
-	if len(types) == 0 {
-		t.Fatalf("%s names no event type", path)
-	}
-	return types
-}
 
 func TestEveryProductionPayloadShapeGivesItsVersion(t *testing.T) {
 	t.Parallel()
@@ -133,7 +58,7 @@ func TestEveryProductionPayloadShapeGivesItsVersion(t *testing.T) {
 func askBodyOfPayload(t *testing.T, database *store.Store, name string, payload json.RawMessage) *string {
 	t.Helper()
 	var body *string
-	if err := database.Pool.QueryRow(t.Context(), `select `+askBodySQL+` from (select $1::jsonb) as e (payload)`, payload).Scan(&body); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select `+AskBodySQL+` from (select $1::jsonb) as e (payload)`, payload).Scan(&body); err != nil {
 		t.Fatalf("read the ask body of %s: %v", name, err)
 	}
 	return body

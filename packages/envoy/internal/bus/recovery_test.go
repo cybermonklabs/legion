@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus_test
 
 import (
@@ -7,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,16 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func startNATS(t *testing.T) (*testnats.Server, string) {
-	t.Helper()
-	return testnats.Start(t)
-}
-
-func waitFor(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	testwait.Until(t, desc, func() (struct{}, bool) { return struct{}{}, cond() })
-}
 
 var recoveryBackOffs = func() []time.Duration {
 	var backOffs []time.Duration
@@ -99,64 +90,6 @@ func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func
 	})
 }
 
-func callbackDispatchersIdle() bool {
-	dispatchers := 0
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
-			return false
-		}
-		if !strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") {
-			continue
-		}
-		dispatchers++
-		if traceState(trace) != "sync.Cond.Wait" {
-			return false
-		}
-	}
-	return dispatchers > 0
-}
-
-func callbackLinesWritten() bool {
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
-			return false
-		}
-	}
-	return true
-}
-
-func subscriptionsOn(t *testing.T, srv *testnats.Server, subject string) []string {
-	t.Helper()
-	endpoint := srv.MonitorURL() + "/subsz?subs=1&test=" + url.QueryEscape(subject)
-	response, err := http.Get(endpoint)
-	if err != nil {
-		t.Fatalf("read %s: %v", endpoint, err)
-	}
-	defer response.Body.Close()
-	var subsz struct {
-		Subscriptions []struct {
-			Subject string `json:"subject"`
-			CID     uint64 `json:"cid"`
-		} `json:"subscriptions_list"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&subsz); err != nil {
-		t.Fatalf("decode the subscriptions on %s: %v", subject, err)
-	}
-	held := make([]string, 0, len(subsz.Subscriptions))
-	for _, subscription := range subsz.Subscriptions {
-		held = append(held, fmt.Sprintf("%s (connection %d)", subscription.Subject, subscription.CID))
-	}
-	return held
-}
-
-func awaitOneSubscriptionOn(t *testing.T, srv *testnats.Server, subject string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the server to hold one subscription on %s", subject), func() ([]string, bool) {
-		held := subscriptionsOn(t, srv, subject)
-		return held, len(held) == 1
-	})
-}
-
 func awaitMarkerAfterDelivery(t *testing.T, srv *testnats.Server, deliverSubject string, publish func() error, markers *atomic.Int32) {
 	t.Helper()
 	awaitOneSubscriptionOn(t, srv, deliverSubject)
@@ -164,42 +97,6 @@ func awaitMarkerAfterDelivery(t *testing.T, srv *testnats.Server, deliverSubject
 		t.Fatalf("publish the marker: %v", err)
 	}
 	waitFor(t, "the marker published after the message to reach the handler", func() bool { return markers.Load() >= 1 })
-}
-
-func deliverSubjectOf(t *testing.T, client *bus.Client, durable string) string {
-	t.Helper()
-	info, err := client.JS().ConsumerInfo(bus.Stream, durable)
-	if err != nil {
-		t.Fatalf("read the durable %s: %v", durable, err)
-	}
-	if info.Config.DeliverSubject == "" {
-		t.Fatalf("the durable %s delivers to no subject", durable)
-	}
-	return info.Config.DeliverSubject
-}
-
-func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
-	t.Helper()
-	select {
-	case answer := <-answered:
-		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
-	default:
-	}
-}
-
-func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, policy natsgo.DeliverPolicy) string {
-	t.Helper()
-	config := natsgo.ConsumerConfig{
-		Durable:        durable,
-		DeliverSubject: client.Connection().NewInbox(),
-		DeliverPolicy:  policy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		FilterSubjects: bus.StreamSubjects(),
-	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
-		t.Fatalf("create the durable %s: %v", durable, err)
-	}
-	return durable
 }
 
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
@@ -304,6 +201,10 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	})
 }
 
+// A client whose JetStream registration cannot bind, since another connection holds its durable
+// bound (waitOutHeldDurable), keeps that registration unbound while its core subscription already
+// delivers. A recovery onto a new connection in that window must restore the core subscription
+// though the durable still refuses the bind: nothing else re-subscribes it.
 func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
@@ -331,12 +232,17 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 		}
 		return received.Load() > 0
 	})
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while another connection holds it")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// The reconnect hooks re-point state no subscription holds, a listener's interest, session and
+// role stores among it, at the connection the bus now has. That state is read whether or not a
+// registration of the client can bind, and a JetStream one whose durable another connection holds
+// bound cannot, so the hooks run once at each reconnect and on each replacement connection
+// whatever that restore returned: gated on it, a replaced connection left every store on the
+// closed one until the durable bound.
 func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -373,8 +279,8 @@ func TestReconnectHooksRunWhileTheDurableCannotBind(t *testing.T) {
 			if conn := testwait.Receive(t, "the reconnect hook to run while the durable refuses the bind", hooked); conn != client.Conn {
 				t.Fatal("the reconnect hook ran on a connection the client no longer has")
 			}
-			if client.SubOK() {
-				t.Fatal("SubOK reports the durable bound while another connection holds it")
+			if client.SubOKForTest() {
+				t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 			}
 			now := start
 			for _, backOff := range recoveryBackOffs[:2] {
@@ -461,8 +367,8 @@ func TestReconnectHooksRunOneAtATimeOnceForEachEventBetweenRuns(t *testing.T) {
 	if got, most := runs.Load(), mostAtOnce.Load(); got != 2 || most != 1 {
 		t.Fatalf("the hooks ran %d time(s) for two connection events between runs, at most %d at once; want 2 runs, one at a time", got, most)
 	}
-	if client.SubOK() {
-		t.Fatal("SubOK reports the durable bound while another connection holds it")
+	if client.SubOKForTest() {
+		t.Fatal("SubOKForTest reports the durable bound while another connection holds it")
 	}
 }
 
@@ -511,6 +417,105 @@ func TestAFailedRunOfTheReconnectHooksRunsAgainWithoutAnotherConnectionEvent(t *
 	}
 }
 
+func TestReconnectHookFailureDoesNotSkipLaterHooks(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	start := time.Now()
+	clock := clocktest.New(start)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithClock(clock), bus.WithReconnectErrClock(clock.Now))...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer client.Close()
+	conn := client.Connection()
+	covered := client.HookedConnectionEvents()
+	firstErr := errors.New("the first reconnect hook failed")
+	secondErr := errors.New("the second reconnect hook failed")
+	type hookRun struct {
+		pass int32
+		hook int
+		conn *natsgo.Conn
+	}
+	ran := make(chan hookRun, 16)
+	var runs atomic.Int32
+	var succeed atomic.Bool
+	for i, hookErr := range []error{firstErr, secondErr, nil} {
+		client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+			if i == 0 && runs.Add(1) == 1 {
+				client.AddReconnectHook(func(_ context.Context, conn *natsgo.Conn) error {
+					ran <- hookRun{pass: runs.Load(), hook: 4, conn: conn}
+					return nil
+				})
+			}
+			ran <- hookRun{pass: runs.Load(), hook: i + 1, conn: conn}
+			if succeed.Load() {
+				return nil
+			}
+			return hookErr
+		})
+	}
+
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place: %v", err)
+	}
+	backoff := start.Add(bus.RecoveryFirstBackoff)
+	clock.AwaitArmedAt(t, "the recovery's backoff after the hooks failed again", backoff)
+	requireHooks := func(pass int32, hooks ...int) {
+		t.Helper()
+		for _, hook := range hooks {
+			select {
+			case got := <-ran:
+				if got.pass != pass || got.hook != hook || got.conn != conn {
+					t.Fatalf("got hook %d on pass %d, original connection %t; want hook %d on pass %d on the original connection", got.hook, got.pass, got.conn == conn, hook, pass)
+				}
+			default:
+				t.Fatalf("hook %d did not run on pass %d", hook, pass)
+			}
+		}
+	}
+	requireHooks(1, 1, 2, 3)
+	requireHooks(2, 1, 2, 4)
+	if extra := len(ran); extra != 0 {
+		t.Fatalf("successful hooks ran %d extra time(s) before the recovery backoff", extra)
+	}
+	if got := client.HookedConnectionEvents(); got != covered {
+		t.Fatalf("the failed runs covered %d connection events; want %d", got, covered)
+	}
+	if _, hookErr := client.HookStall(); !errors.Is(hookErr, firstErr) || !errors.Is(hookErr, secondErr) {
+		t.Fatalf("HookStall() error = %v; want both hook failures despite the later successful hook", hookErr)
+	}
+
+	succeed.Store(true)
+	clock.Set(backoff)
+	waitFor(t, "the successful retry to cover the reconnect without another connection event", func() bool {
+		return client.HookedConnectionEvents() == covered+1
+	})
+	requireHooks(3, 1, 2)
+	if got, extra := runs.Load(), len(ran); got != 3 || extra != 0 {
+		t.Fatalf("the first hook ran %d time(s), with %d extra hook calls; want three attempts and no repeated successful hooks", got, extra)
+	}
+	if stall, hookErr := client.HookStall(); stall != 0 || hookErr != nil {
+		t.Fatalf("HookStall() = (%v, %v) after the successful retry; want (0, nil)", stall, hookErr)
+	}
+	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 1 {
+		t.Fatalf("after recovery, original connection %t, reconnects %d; want the original connection and only the one in-place reconnect", current == conn, reconnects)
+	}
+
+	if err := conn.ForceReconnect(); err != nil {
+		t.Fatalf("reconnect in place again: %v", err)
+	}
+	waitFor(t, "every hook to cover the next real reconnect", func() bool {
+		return client.HookedConnectionEvents() == covered+2
+	})
+	requireHooks(4, 1, 2, 3, 4)
+	if got, extra := runs.Load(), len(ran); got != 4 || extra != 0 {
+		t.Fatalf("the first hook ran %d time(s), with %d extra hook calls; want four attempts and every hook run once on the second reconnect", got, extra)
+	}
+	if current, reconnects := client.Connection(), conn.Stats().Reconnects; current != conn || reconnects != 2 {
+		t.Fatalf("after the next reconnect, original connection %t, reconnects %d; want the original connection and two in-place reconnects", current == conn, reconnects)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	t.Parallel()
@@ -552,7 +557,9 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
+// reconnect hooks do not wait for it. A reconnect can lose that request, the consumer lookup a
+// bind without nats.SkipConsumerLookup sends, which JetStream then waits out for 10 s; a restore
+// that waited for the bind left the state the hooks move on the old watchers for those 10 s.
 func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	srv, uri := startNATS(t)
@@ -588,14 +595,14 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
 	go func() {
-		_, err := client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) {
+		_, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
 				markers.Add(1)
 			} else {
 				delivered.Add(1)
 			}
 			_ = msg.Ack()
-		}, natsgo.ManualAck())
+		})
 		bindReturned.Store(true)
 		bound <- err
 	}()
@@ -631,7 +638,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 		t.Fatal("the bind whose lookup the link lost succeeded, so nothing was in flight across the reconnect")
 	}
 
-	waitForRecovery(t, clock, "the recovery to bind the registration the lost bind left", client.SubOK)
+	waitForRecovery(t, clock, "the recovery to bind the registration the lost bind left", client.SubOKForTest)
 	data, _ := json.Marshal(map[string]string{"test": "bind-in-flight"})
 	if _, err := client.JS().Publish(subject, data); err != nil {
 		t.Fatalf("publish: %v", err)
@@ -762,7 +769,7 @@ func waitOutHeldDurable(t *testing.T, client *bus.Client, uri string) {
 		info, err := holderJS.ConsumerInfo(bus.Stream, consumer)
 		return err == nil && info.PushBound
 	})
-	_, err = client.Subscribe("", bus.Stream, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() }, natsgo.ManualAck())
+	_, err = client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) { _ = msg.Ack() })
 	if err == nil {
 		t.Fatal("bound a durable another connection holds")
 	}
@@ -825,7 +832,8 @@ func TestCoreSubscriptionsShareQueueGroup(t *testing.T) {
 	}
 }
 
-func TestSubOK_AfterSubscribe(t *testing.T) {
+// TestSubOKForTest_AfterSubscribe verifies SubOKForTest is true after subscribing.
+func TestSubOKForTest_AfterSubscribe(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
@@ -834,20 +842,16 @@ func TestSubOK_AfterSubscribe(t *testing.T) {
 	}
 	defer client.Close()
 
-	if client.SubOK() {
-		t.Fatal("SubOK should be false without a subscription")
+	if client.SubOKForTest() {
+		t.Fatal("the client reported a healthy subscription before subscribing")
 	}
 
-	allNotificationsDurable(t, client, "sub-ok", natsgo.DeliverNewPolicy)
-	_, err = client.Subscribe("", bus.Stream, "sub-ok", func(msg *natsgo.Msg) {
+	subscribeAllNotifications(t, client, "sub-ok", func(msg *natsgo.Msg) {
 		_ = msg.Ack()
-	}, natsgo.ManualAck())
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	})
 
-	if !client.SubOK() {
-		t.Fatal("SubOK should be true after Subscribe")
+	if !client.SubOKForTest() {
+		t.Fatal("SubOKForTest should be true after Subscribe")
 	}
 }
 
@@ -863,25 +867,21 @@ func TestRecovery_AtMostOneSubscription(t *testing.T) {
 
 	const marker = "notifications.github.test.dedup-marker"
 	var received, markers atomic.Int32
-	allNotificationsDurable(t, client, "dedup-sub-test", natsgo.DeliverNewPolicy)
-	_, err = client.Subscribe("", bus.Stream, "dedup-sub-test", func(msg *natsgo.Msg) {
+	subscribeAllNotifications(t, client, "dedup-sub-test", func(msg *natsgo.Msg) {
 		if msg.Subject == marker {
 			markers.Add(1)
 		} else {
 			received.Add(1)
 		}
 		_ = msg.Ack()
-	}, natsgo.ManualAck())
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
+	})
 	deliverSubject := deliverSubjectOf(t, client, "dedup-sub-test")
 
 	client.Conn.Close()
-	waitForRecovery(t, clock, "first recovery", client.SubOK)
+	waitForRecovery(t, clock, "first recovery", client.SubOKForTest)
 
 	client.Conn.Close()
-	waitForRecovery(t, clock, "second recovery", client.SubOK)
+	waitForRecovery(t, clock, "second recovery", client.SubOKForTest)
 
 	received.Store(0)
 	data, _ := json.Marshal(map[string]string{"test": "dedup"})
@@ -931,6 +931,35 @@ func TestDisconnectHookRunsBeforeTheReconnectHook(t *testing.T) {
 	}
 }
 
+func TestDisconnectHooksRunOnlyForTheClientsOwnConnection(t *testing.T) {
+	t.Parallel()
+	_, uri := startNATS(t)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t)...)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+
+	replaced := client.Connection()
+	report := replaced.DisconnectErrHandler()
+	replaced.SetDisconnectErrHandler(nil)
+	replaced.Close()
+	current := testwait.Until(t, "the client to replace its closed connection", func() (*natsgo.Conn, bool) {
+		conn := client.Connection()
+		return conn, conn != replaced && conn.IsConnected()
+	})
+	var ran atomic.Int32
+	client.AddDisconnectHook(func() { ran.Add(1) })
+	report(replaced, nil)
+	if got := ran.Load(); got != 0 {
+		t.Fatalf("the replaced connection's late disconnect ran the hook %d times, want 0", got)
+	}
+	current.DisconnectErrHandler()(current, nil)
+	if got := ran.Load(); got != 1 {
+		t.Fatalf("the client's own disconnect ran the hook %d times, want 1", got)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // its rows read every goroutine of the process (callbackDispatchersIdle).
@@ -956,96 +985,6 @@ func TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen(t *testing.T) {
 			}
 		}
 	})
-}
-
-func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus.ConnectOption) {
-	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	const name = "replaced-once"
-	byName := serverConnections(t, srv)
-	connections := func() int {
-		t.Helper()
-		return len(byName()[name])
-	}
-	settle := func(want int, when string) {
-		t.Helper()
-		testwait.Until(t, fmt.Sprintf("%d connection(s) open %s", want, when), func() (int, bool) {
-			open := connections()
-			return open, open == want
-		})
-	}
-
-	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
-	if through != nil {
-		options = append(options, through(uri)...)
-	} else {
-		options = append(options, bus.WithEnvironment(lookupOf(nil)))
-	}
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	observer := testnats.Connect(t, uri)
-	t.Cleanup(observer.Close)
-	var mu sync.Mutex
-	arrived := map[string]int{}
-	if _, err := observer.Subscribe("notifications.github.acme.widgets.push.branch.main", func(msg *natsgo.Msg) {
-		var item contracts.Envelope
-		if json.Unmarshal(msg.Data, &item) == nil {
-			mu.Lock()
-			arrived[item.DedupeKey]++
-			mu.Unlock()
-		}
-	}); err != nil {
-		t.Fatalf("observer subscribe: %v", err)
-	}
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("observer flush: %v", err)
-	}
-	arrivals := func(key string) int {
-		mu.Lock()
-		defer mu.Unlock()
-		return arrived[key]
-	}
-	publishOnce(t, client, "before-the-close")
-
-	const maxRounds = 5
-	rounds := 0
-	for logs.count(name, "envoy nats discarded a second replacement connection") == 0 {
-		if rounds == maxRounds {
-			t.Fatalf("in %d closes the publish never raced the recovery to replace the connection", maxRounds)
-		}
-		rounds++
-		key := fmt.Sprintf("after-close-%d", rounds)
-		client.Conn.Close()
-		publishOnce(t, client, key)
-		waitFor(t, "the publish after the close to reach the observer", func() bool { return arrivals(key) > 0 })
-		waitFor(t, fmt.Sprintf("the recovery close %d started to end", rounds), func() bool {
-			return logs.count(name, "envoy nats recovery successful") == rounds
-		})
-		settle(1, "once the publish and the recovery have replaced the closed one")
-		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("observer flush: %v", err)
-		}
-		if got := arrivals(key); got != 1 {
-			t.Fatalf("the publish after close %d arrived %d times, want 1", rounds, got)
-		}
-	}
-	t.Logf("close %d raced: the publish and the recovery each replaced the closed connection", rounds)
-	waitFor(t, "every nats.go callback dispatcher to have run what it was handed", callbackDispatchersIdle)
-	for _, msg := range []string{"envoy nats connection closed", "envoy nats disconnected", "envoy nats recovery attempt"} {
-		if got := logs.count(name, msg); got != rounds {
-			t.Errorf("%d %q records after %d close(s), want one each: the discarded connection's callbacks ran", got, msg, rounds)
-		}
-	}
-	if got := logs.count(name, "envoy nats recovery: already healthy"); got != 0 {
-		t.Errorf("%d %q records, want none: the discarded connection's close started a recovery", got, "envoy nats recovery: already healthy")
-	}
-
-	observer.Close()
-	client.Close()
-	settle(0, "after Close")
 }
 
 // If this test fails because it is brittle, delete it.

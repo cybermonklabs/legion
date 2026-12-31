@@ -13,7 +13,7 @@ const workspaceTask = ":::plan_task{#build steps=\"implementer\" workspace=\"wor
 
 //nolint:paralleltest // it installs a process-wide manifest at each tested schema version.
 func TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion(t *testing.T) {
-	const since, creates = 22, 26
+	const since, creates = 22, 27
 	requireReadFromAndWrittenFrom(t, Element{Kind: AttributeElement, Block: "plan_task", Name: "workspace"}, since, creates,
 		workspaceTask, strings.ReplaceAll(workspaceTask, "#build", "#review"))
 }
@@ -29,8 +29,8 @@ func TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt(t *testing.T) {
 	if _, err := ParseForWrite(workspaceTask, nil); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), refusal) {
 		t.Fatalf("this build writing a task whose workspace is \"worktree\" into no document = %v, want ErrSchema saying %q", err, refusal)
 	}
-	if _, err := ParseForWrite(workspaceTask, nil); !strings.Contains(err.Error(), "once Dispatch serves block schema version 26") {
-		t.Errorf("the refusal of a task's workspace = %v, want it to name block schema version 26, the version that creates it", err)
+	if _, err := ParseForWrite(workspaceTask, nil); !strings.Contains(err.Error(), "once Dispatch serves block schema version 27") {
+		t.Errorf("the refusal of a task's workspace = %v, want it to name block schema version 27, the version that creates it", err)
 	}
 	attribute, declared := embedded.types["plan_task"].Attributes.Lookup("workspace")
 	if !declared || attribute.Kind != BlockAttributeEnum || !slices.Equal(attribute.Choices, []string{"issue", "worktree", "pod"}) || attribute.Default != nil {

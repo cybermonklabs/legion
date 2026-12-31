@@ -15,7 +15,7 @@ var (
 	// PersonPodDecision is a person's own decision on an ask, an answer, an approval, a decline, a
 	// hand-on to another person or the close of another session's approval request, made under a
 	// person's pod's broker token: an agent in that person's pod, which acts for them but is not
-	// the person deciding (recordAnswer, recordDecline, handAskOn, recordResolution).
+	// the person deciding.
 	PersonPodDecision = Condition{"a person's decision on an ask made under a person's pod's token"}
 )
 
@@ -41,7 +41,7 @@ var (
 	// BrokerUnreachable is a credential route's call the secrets broker did not answer.
 	BrokerUnreachable = Condition{"secrets broker unreachable"}
 	// ServiceAccountTokenUnreadable is a credential route's call that stopped at Dispatch's own
-	// ServiceAccount token, which it cannot read.
+	// ServiceAccount token, which it cannot read or which is at its expiry.
 	ServiceAccountTokenUnreadable = Condition{"service account token unreadable"}
 	// BrokerRefusalUndeclared is a credential route's call the secrets broker refused under a
 	// code, or at a status, that the call does not declare (brokerCall in the api package).

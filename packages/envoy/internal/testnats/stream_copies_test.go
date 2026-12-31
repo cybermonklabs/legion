@@ -18,6 +18,7 @@ import (
 type copiesAnswer struct {
 	after time.Duration
 	info  *natsgo.StreamInfo
+	err   error
 }
 
 type scriptedCopies struct {
@@ -25,19 +26,30 @@ type scriptedCopies struct {
 	began  time.Time
 	sent   atomic.Int32
 	open   atomic.Int32
+	most   atomic.Int32
 	answer func(read int, at time.Duration) copiesAnswer
 }
 
 func (js *scriptedCopies) StreamInfo(_ string, opts ...natsgo.JSOpt) (*natsgo.StreamInfo, error) {
-	js.open.Add(1)
+	open := js.open.Add(1)
 	defer js.open.Add(-1)
+	for most := js.most.Load(); open > most && !js.most.CompareAndSwap(most, open); most = js.most.Load() {
+	}
 	ended := context.Background()
 	for _, opt := range opts {
-		if bound, ok := opt.(natsgo.ContextOpt); ok {
+		switch bound := opt.(type) {
+		case natsgo.ContextOpt:
 			ended = bound.Context
+		case natsgo.MaxWait:
+			var cancel context.CancelFunc
+			ended, cancel = context.WithTimeout(context.Background(), time.Duration(bound))
+			defer cancel()
 		}
 	}
 	scripted := js.answer(int(js.sent.Add(1)), time.Since(js.began))
+	if scripted.err != nil {
+		return nil, scripted.err
+	}
 	var answered <-chan time.Time
 	if scripted.info != nil {
 		answered = time.After(scripted.after)
@@ -74,6 +86,12 @@ func TestACopiesWaitEndsAtTheFirstAnswerThatShowsItsFact(t *testing.T) {
 			}
 			return copiesAnswer{info: threeCopies("n1", true)}
 		}, 2 * time.Second},
+		{"a first read answered 10008", func(read int, _ time.Duration) copiesAnswer {
+			if read == 1 {
+				return copiesAnswer{err: &natsgo.APIError{Code: 503, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}}
+			}
+			return copiesAnswer{info: threeCopies("n1", true)}
+		}, testwait.Poll},
 		{"every read answered 8 s after it was sent", func(int, time.Duration) copiesAnswer {
 			return copiesAnswer{after: 8 * time.Second, info: threeCopies("n1", true)}
 		}, 8 * time.Second},
@@ -189,10 +207,24 @@ func TestACopiesWaitThatGivesUpNamesTheLastCopiesItRead(t *testing.T) {
 		}}
 		wait := &waitThatFails{TB: t, deadline: time.Now().Add(time.Minute)}
 		_, failure := awaitCopies(t, wait, js)
-		for _, want := range []string{"3 copies configured", context.DeadlineExceeded.Error()} {
+		for _, want := range []string{"3 copies configured", "n2", context.DeadlineExceeded.Error()} {
 			if !strings.Contains(failure, want) {
 				t.Errorf("the wait failed with %q, want it to hold %q", failure, want)
 			}
+		}
+	})
+}
+
+func TestAWaitWhoseReadsAreNeverAnsweredKeepsItsOpenReadsBounded(t *testing.T) {
+	testwait.Bubble(t, func(t testing.TB) {
+		js := &scriptedCopies{began: time.Now(), answer: func(int, time.Duration) copiesAnswer { return copiesAnswer{} }}
+		wait := &waitThatFails{TB: t, deadline: time.Now().Add(2 * time.Minute)}
+		if _, failure := awaitCopies(t, wait, js); failure == "" {
+			t.Fatal("the wait whose reads were never answered did not give up")
+		}
+		const bound = 21
+		if most := js.most.Load(); most < 2 || most > bound {
+			t.Fatalf("the wait held up to %d reads open at once, want between 2 and %d: while a turn's read is open, an extra read starts every 500 ms, and each read stays open at most 10 s", most, bound)
 		}
 	})
 }

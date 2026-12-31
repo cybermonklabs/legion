@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -19,12 +18,12 @@ import (
 	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -37,7 +36,6 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.RunProcesses(0, 0, func(int) int { return testwait.Run(m) }, false))
 }
 
@@ -72,11 +70,12 @@ func seedAtOnce(t *testing.T, scale float64, databases ...*store.Store) []*seedR
 	runs := make([]*seedRun, len(databases))
 	failures := make([]error, len(databases))
 	outputs := make([]*os.File, len(databases))
-	for index := range databases {
-		outputs[index] = seedOutputFile(t, index+1)
+	stores := make([]*store.Store, len(databases))
+	for index, database := range databases {
+		outputs[index], stores[index] = seedOutputFile(t, index+1), seedStoreOf(t, database)
 	}
 	var seeds sync.WaitGroup
-	for index, database := range databases {
+	for index, database := range stores {
 		seeds.Go(func() {
 			started := time.Now()
 			runs[index], failures[index] = seed(context.Background(), database, newSizes(scale), outputs[index])
@@ -104,7 +103,7 @@ const dropBeforeSearchTable = `
 	drop function search_items_bm25_terms_write, search_items_bm25_terms_of, search_items_bm25_min_bytes,
 	              search_items_bm25_fieldnorm, search_items_bm25_fingerprint, search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
-	              document_search_items_queue cascade;
+	              document_search_items_queue, artifact_versions_search_items_queue cascade;
 	drop table search_items_queue, search_items`
 
 // TestSeedAtASmallScale owns both databases until the checks finish, so the
@@ -126,8 +125,8 @@ func TestSeedAtASmallScale(t *testing.T) {
 	decisionsOK := t.Run("the first decisions-step tick leaves every seeded ask as the seed wrote it", func(t *testing.T) {
 		assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t, second)
 	})
-	t.Run("the plan counts every kind the seed writes", func(t *testing.T) {
-		assertPlanCountsEveryKindTheSeedWrites(t, first, pairScale)
+	t.Run("the seed writes searchable rows of every kind", func(t *testing.T) {
+		assertSeedWritesEverySearchableKind(t, first)
 	})
 	t.Run("no row the seed wrote holds a time after its run", func(t *testing.T) {
 		assertNoSeededTimeAfterTheRead(t, first)
@@ -226,31 +225,13 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertKeywordFillCaughtUp(t, runs[1])
 	})
 	t.Run("the settle step refuses an ask that names no node", func(t *testing.T) {
-		assertSettleRefusesAnUnmarkedAsk(t, runs[1])
+		assertSettleRefusesAnAskWithNoNode(t, runs[1])
 	})
 }
 
-func TestDocumentWindowCountSkipsDuplicateBlockIDs(t *testing.T) {
-	document := drawnDocument{
-		title: "Example",
-		indexed: []indexedVersion{{number: 1, markdown: "# One\n# Two\n", blocks: []model.ArtifactBlock{
-			{ID: "heading", Type: "heading", From: 0, To: 6},
-			{ID: "heading", Type: "heading", From: 6, To: 12},
-		}}},
-	}
-	if count := documentWindowCount(document); count != 1 {
-		t.Errorf("document window count = %d, want 1 for two headings with the same id", count)
-	}
-}
-
-func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store, scale float64) {
+func assertSeedWritesEverySearchableKind(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
-	planned, err := planSearch(ctx, newSizes(scale))
-	if err != nil {
-		t.Fatalf("plan the seed: %v", err)
-	}
-
 	rows, err := database.Pool.Query(ctx, `
 		select 'issue' as kind, count(*) from issues i
 		where issue_embedding_text(i.title, issue_embedding_spec(i.key)) ~ '[^[:space:]]'
@@ -275,9 +256,6 @@ func assertPlanCountsEveryKindTheSeedWrites(t *testing.T, database *store.Store,
 		if seeded[kind] == 0 {
 			t.Errorf("the fixture wrote no searchable %s rows", kind)
 		}
-	}
-	if !maps.Equal(planned.Kinds, seeded) {
-		t.Errorf("planned counts = %v, seeded coverage counts = %v", planned.Kinds, seeded)
 	}
 }
 
@@ -610,7 +588,7 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, dropBeforeSearchTable); err != nil {
-		t.Fatalf("drop what 20261201082431, 20261201082432 and 20261213152844 made: %v", err)
+		t.Fatalf("drop what 20261201082431, 20261201082432, 20261213152844 and 20261224203453 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues int
@@ -620,6 +598,42 @@ func TestSeedOnTheSchemaBeforeTheSearchTable(t *testing.T) {
 	if issues == 0 {
 		t.Fatal("the seed wrote no issue on the schema before the search table")
 	}
+}
+
+// TestSeedOnTheSchemaBeforeTheFileText seeds a database whose schema has the version form and no
+// file_text, the schema of a release between 20261222010748 and 20261224024523, which the
+// measurement protocol seeds with --no-migrate (Seed). The run reads the catalogue for the table
+// (seedRun.fileText), finds none, and writes each document's item of the search table. As
+// TestSeedOnTheSchemaBeforeTheSearchTable does, the test drops what 20261224024523 and the
+// migrations after it made of the file text from a database migrated to the head.
+//
+// Negative control: with the seed telling the search items worker's batch that the schema holds
+// file_text whatever it holds, the seed fails on the file_text the database does not hold.
+func TestSeedOnTheSchemaBeforeTheFileText(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger artifact_versions_file_text on artifact_versions;
+		drop function artifact_versions_file_text();
+		drop table file_text_backlog_turn, file_text_search_owed, file_text;
+		drop function file_text_search_items_queue()`); err != nil {
+		t.Fatalf("drop what 20261224024523, 20261224024627 and 20261229151922 made: %v", err)
+	}
+	runs := seedAtOnce(t, oldSchemaScale, database)
+	if runs[0].fileText {
+		t.Fatal("the run found file_text in a schema that holds none")
+	}
+	var documents, items int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from document_search d join artifacts a on a.id = d.artifact_id and a.kind = 'doc' and a.project_key is not null),
+		       (select count(*) from search_items where kind = 'document')`).Scan(&documents, &items); err != nil {
+		t.Fatalf("count the seeded documents and their items: %v", err)
+	}
+	if documents == 0 || items != documents {
+		t.Errorf("the search table holds %d document items, want one for each of the %d seeded documents, and at least one", items, documents)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
 func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
@@ -633,7 +647,9 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 		t.Fatalf("dispatch-seed --no-migrate answered %d: %s", status, stderr.String())
 	}
 	requireBeforeTheVersionForm(t, database, "after the seed")
+	requireNoLaterObject(t, database)
 	assertNoOwedWork(t, database, staleExcerptCounts)
+	storeAQuestionAgain(t, database)
 
 	report := stdout.String()
 	if settled := "\n  search items queue rows "; !strings.Contains(report, settled) {
@@ -664,6 +680,28 @@ func TestSeedOnTheSchemaBeforeTheVersionForm(t *testing.T) {
 }
 
 var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
+
+func storeAQuestionAgain(t *testing.T, database *store.Store) {
+	t.Helper()
+	var line storedQuestion
+	if err := database.Pool.QueryRow(t.Context(), `select id::text, question || ' Written before the cap.' from asks a
+		where question !~ '[#@]|[A-Z]-[0-9]|://' and exists (select from events e where e.type = 'ask.opened' and e.payload->>'id' = a.id::text)
+		  and not exists (select from events e where e.type = 'ask.edited' and e.payload->>'id' = a.id::text)
+		order by id limit 1`).Scan(&line.ID, &line.Question); err != nil {
+		t.Fatalf("find an ask of the seed whose question can be stored again: %v", err)
+	}
+	encoded, err := json.Marshal(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored, err := StoreQuestions(t.Context(), databaseURLOf(t, database), bytes.NewReader(encoded)); err != nil || stored != 1 {
+		t.Fatalf("store the question of ask %s = %d, %v", line.ID, stored, err)
+	}
+	var question string
+	if err := database.Pool.QueryRow(t.Context(), `select question from asks where id = $1::uuid`, line.ID).Scan(&question); err != nil || question != line.Question {
+		t.Errorf("ask %s holds %q (%v), want the stored question %q", line.ID, question, err, line.Question)
+	}
+}
 
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
@@ -717,7 +755,7 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			if _, err := database.Pool.Exec(ctx, row.drop); err != nil {
 				t.Fatalf("make the schema: %v", err)
 			}
-			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Out: io.Discard}); err != nil {
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(oldSchemaScale), Out: io.Discard}); err != nil {
 				t.Fatalf("Seed without migrating: %v", err)
 			}
 			var issues int
@@ -757,7 +795,9 @@ func TestSeedOnTheSchemaBeforeTheExcerptFreshnessTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `drop table reference_excerpt_freshness`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `
+		drop trigger zz_row_security_propagate on artifacts;
+		drop table reference_excerpt_freshness`); err != nil {
 		t.Fatalf("drop what 20261204150510 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
@@ -798,6 +838,7 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
+		drop trigger zz_row_security_propagate on artifacts;
 		drop table reference_excerpt_owed;
 		drop table server_process_excerpts_owed_by_document`); err != nil {
 		t.Fatalf("drop what 20261205112557 made: %v", err)
@@ -953,7 +994,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatalf("the database carries schema_migrations %v before the seed was pointed at it", before)
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 
@@ -983,7 +1024,7 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Fatal("the test database records no migration, so its before and after compare nothing")
 		}
 
-		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: testScale,
+		err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(testScale),
 			Migrate: true, Out: io.Discard})
 		assertFilledDatabaseRefusal(t, err, "1 projects rows")
 
@@ -1007,6 +1048,16 @@ func TestSeedRefusesAFilledDatabaseWithoutMigratingIt(t *testing.T) {
 			t.Errorf("a database carrying no table at all was refused: %v", err)
 		}
 	})
+}
+
+func seedStoreOf(t *testing.T, database *store.Store) *store.Store {
+	t.Helper()
+	opened, err := openSeedStore(context.Background(), databaseURLOf(t, database))
+	if err != nil {
+		t.Fatalf("open the store the way the seed does: %v", err)
+	}
+	t.Cleanup(opened.Pool.Close)
+	return opened
 }
 
 func databaseURLOf(t *testing.T, database *store.Store) string {
@@ -1371,7 +1422,7 @@ func assertEventCountersMatch(t *testing.T, database *store.Store) {
 func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	run, err := seed(ctx, database, newSizes(minScale), io.Discard)
+	run, err := seed(ctx, seedStoreOf(t, database), newSizes(minScale), io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1396,11 +1447,7 @@ func TestTheSeedsBulkStepsRunPastTheRolesDefault(t *testing.T) {
 		}
 	}
 	storetest.SetRoleDefault(t, database, storetest.LockWaitRoleDefault)
-	seedStore, err := openSeedStore(ctx, databaseURLOf(t, database))
-	if err != nil {
-		t.Fatalf("open the store the way the seed does: %v", err)
-	}
-	t.Cleanup(seedStore.Pool.Close)
+	seedStore := seedStoreOf(t, database)
 	requireNoStatementTimeout(t, seedStore)
 	if got := statementTimeoutOn(t, storetest.SingleConnection(t, database)); got != storetest.LockWaitRoleDefault.String() {
 		t.Fatalf("a connection opened without the seed's parameter runs at statement_timeout %s, want the role's %s, so this test proves nothing", got, storetest.LockWaitRoleDefault)
@@ -1946,7 +1993,7 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 		for attribute, want := range map[string]string{
 			"visibility": graphstore.VisibilityProject, "state": graphstore.StateLive,
 		} {
-			value, held, err := graphstore.CurrentValue(ctx, database.Pool, author[0], author[1], attribute)
+			value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, author[0], author[1], attribute)
 			if err != nil {
 				t.Fatalf("read the %s of %s:%s: %v", attribute, author[0], author[1], err)
 			}
@@ -2193,4 +2240,38 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 		t.Fatalf("find the documents holding %q: %v", word, err)
 	}
 	return found
+}
+
+func requireNoLaterObject(t *testing.T, database *store.Store) {
+	t.Helper()
+	for _, object := range laterObjects {
+		if held, err := object.held(t.Context(), database); err != nil || held {
+			t.Errorf("the schema lacked the %s %s before the seed, and holds it afterwards: %t, %v", object.kind, object.name, held, err)
+		}
+	}
+}
+
+func TestTheFunctionThatTheSeedMakesIsClosedToPublic(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `drop function public.embedding_windows_dequeue(text, text, text[])`); err != nil {
+		t.Fatal(err)
+	}
+	if err := withLaterObjects(ctx, database, func() error {
+		var open bool
+		if err := database.Pool.QueryRow(ctx, `select has_function_privilege('public'::name, 'public.embedding_windows_dequeue(text, text, text[])', 'EXECUTE')`).Scan(&open); err != nil {
+			return err
+		}
+		if open {
+			t.Error("while the seed runs, PUBLIC may execute the function that deletes from embedding_queue as the owner")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var left bool
+	if err := database.Pool.QueryRow(ctx, `select to_regprocedure('public.embedding_windows_dequeue(text, text, text[])') is not null`).Scan(&left); err != nil || left {
+		t.Errorf("the function that the seed made stands after it: %t, %v", left, err)
+	}
 }

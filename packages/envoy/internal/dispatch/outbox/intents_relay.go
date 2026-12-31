@@ -18,15 +18,13 @@ import (
 // sent (sendState waiting): nothing failed, and the next read decides who sends the attempt.
 var errIntentLeftToLaterRelease = errors.New("delivery intent relay: a later release sends this attempt")
 
+var errIntentSettledUnsent = errors.New("delivery intent relay: settled without a send")
+
 // relayIntentDestination relays one intent destination inside an event batch (sendChains): it
 // checks the hold's deadline first, then relays the intent with turn - its turn on its chain
 // (model.SendTurn), nil where no turn applies - in a goroutine (relayWithTurn) answering on a
-// buffered channel (as roleForward.forward does). afterIntentSend fires from the fence once the
-// listener answered (model.Fence.Answered), before the settle writes, and afterIntentSettle once
-// the relay returns a settled outcome, before the answer is sent and so before recordBatch runs. Every path
-// that runs no Relay releases turn as not sent, so the intents behind it on its chain send
-// nothing; a relay its turn stopped (model.ErrSendTurnStopped) made no send, and answers the
-// retryable failure an intent that did not settle answers.
+// buffered channel (as roleForward.forward does). Every path that runs no Relay releases turn as
+// not sent, so the intents behind it on its chain send nothing.
 func relayIntentDestination(
 	ctx context.Context,
 	deps Deps,
@@ -37,7 +35,7 @@ func relayIntentDestination(
 ) <-chan error {
 	if deps.Intents == nil {
 		turn.Release(false)
-		return failedAnswer(intentRetryError{text: "delivery intent relay is not configured"})
+		return failedAnswer(model.RelayUnsent(intentRetryError{text: "delivery intent relay is not configured"}))
 	}
 	if hold != nil {
 		if !time.Now().Before(hold.Deadline()) {
@@ -55,33 +53,30 @@ func relayIntentDestination(
 		}
 		outcome, err := relayWithTurn(ctx, deps, holder, intent, turn)
 		if err != nil {
-			switch {
-			case errors.Is(err, model.ErrSendTurnStopped):
-				answer <- intentRetryError{text: err.Error()}
-			default:
-				answer <- err
-			}
+			answer <- err
 			return
 		}
 		if outcome.Settled {
+			if outcome.Unsent {
+				answer <- errIntentSettledUnsent
+				return
+			}
 			answer <- nil
 			return
 		}
-		if outcome.LeftToLaterRelease {
-			answer <- errIntentLeftToLaterRelease
-			return
+		var failure error = intentRetryError{text: outcome.Error}
+		switch {
+		case outcome.LeftToLaterRelease:
+			failure = errIntentLeftToLaterRelease
+		case outcome.AwaitsRoleService:
+			failure = roleServiceWait{text: outcome.Error}
+		case !outcome.Retry:
+			failure = intentRetryError{text: "delivery intent attempt is held by another sender"}
 		}
-		if outcome.AwaitsRoleService {
-			answer <- roleServiceWait{text: outcome.Error}
-			return
+		if outcome.Unsent {
+			failure = model.RelayUnsent(failure)
 		}
-		if outcome.Retry {
-			answer <- intentRetryError{text: outcome.Error}
-			return
-		}
-		// Another sender holds the attempt's claim after a lapse; retry on back-off without
-		// treating it as a NATS failure.
-		answer <- intentRetryError{text: "delivery intent attempt is held by another sender"}
+		answer <- failure
 	}()
 	return answer
 }
@@ -95,18 +90,19 @@ func relayIntentDestination(
 // relayIntent), and this release then does nothing; every other turn is released here, a relay's
 // that returned without reaching the API's relay among them - cmd/dispatch's, before the API
 // server registered - whose turn would otherwise hold every relay behind it until its context
-// ends. It then fires afterIntentSettle, when set, for a settled intent, before its caller answers.
+// ends.
 //
 // An intent another relay of this outbox runs for now (Deps.relaying) is not relayed a second
-// time: this one makes no send, releases turn as not sent and answers the intent unsettled, as a
-// relay that finds the attempt's claim another sender's does, so the batch backs its event off
-// and the pass stops the lane until that relay has settled the intent.
+// time: this one makes no send, releases turn as not sent and answers the intent unsettled and
+// unsent (model.IntentOutcome's Unsent), as a relay that finds the attempt's claim another
+// sender's before its send does, so the batch backs its event off and the pass stops the lane
+// until that relay has settled the intent.
 func relayWithTurn(
 	ctx context.Context, deps Deps, holder uuid.UUID, intent model.DeliveryIntent, turn *model.SendTurn,
 ) (model.IntentOutcome, error) {
 	if !deps.relaying.take(intent.ID) {
 		turn.Release(false)
-		return model.IntentOutcome{}, nil
+		return model.IntentOutcome{Unsent: true}, nil
 	}
 	defer deps.relaying.release(intent.ID)
 	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))
@@ -115,9 +111,7 @@ func relayWithTurn(
 	}
 	settled := err == nil && outcome.Settled
 	turn.Release(settled)
-	if settled && deps.afterIntentSettle != nil {
-		deps.afterIntentSettle(intent)
-	}
+	deps.runAfterIntentSettle(settled, intent)
 	return outcome, err
 }
 
@@ -165,10 +159,7 @@ func (r *relayingIntents) release(id string) {
 
 // intentFence is the fence of holder's hold passed to deps.Intents (model.Fence): its Hold locks
 // the publisher hold for share (lockPublisherHold) and refuses once this process lost it
-// (errIntentFenced), and its OnAnswered fires afterIntentSend, when set, once the relay's listener
-// send is answered. A relay that settles with no send - a deleted post, a mention an edit
-// removed, an attempt another sender finished - fires nothing. A nil holder - a batch a test runs
-// with no outbox - holds nothing.
+// (errIntentFenced). A nil holder - a batch a test runs with no outbox - holds nothing.
 func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model.Fence {
 	fence := model.Fence{Deadline: deps.holdDeadline}
 	if intent.EventCreatedAt != nil {
@@ -179,9 +170,7 @@ func intentFence(deps Deps, holder uuid.UUID, intent model.DeliveryIntent) model
 			}
 		}
 	}
-	if deps.afterIntentSend != nil {
-		fence.OnAnswered = func() { deps.afterIntentSend(intent) }
-	}
+	deps.armAfterIntentSend(&fence, intent)
 	if holder != uuid.Nil {
 		fence.Hold = func(ctx context.Context, tx pgx.Tx) error {
 			mine, err := lockPublisherHold(ctx, tx, holder)

@@ -8,5 +8,6 @@ depends_on:
   dispatch-server: runtime
   envoy: runtime
   envoy-listener: runtime
+  test-fixtures: build
 paths: [packages/envoy-client]
 ---
