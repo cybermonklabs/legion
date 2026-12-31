@@ -173,9 +173,9 @@ func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	}
 }
 
-// A deletion sent as a marker moves its base at the push time its envelope's fields carry. Where
-// those fields carry the push's force flag, the move is known; without it, the move is one the
-// window cannot judge.
+// A deletion sent as a marker moves its base as a confirmed rewrite at the push time its envelope's
+// fields carry, whether or not those fields carry the push's force flag: a push that deletes the
+// branch confirms the rewrite by itself.
 func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) {
 	t.Parallel()
 	const pushedAt = 1788433500
@@ -185,7 +185,7 @@ func TestAPushWithoutItsBodyThatDeletesABranchMarksItsBaseAsMoved(t *testing.T) 
 			keep       bool
 		}{
 			{"with its force flag", "release uncertain=false at the push time=true", true},
-			{"without a force flag", "release uncertain=true at the push time=true", false},
+			{"without a force flag", "release uncertain=false at the push time=true", false},
 		} {
 			t.Run(format+" "+flag.name, func(t *testing.T) {
 				t.Parallel()
