@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -51,9 +52,19 @@ func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) 
 	return apitest.DecodeBody[map[string]core.UserAgentStateForTest](t, response)[sessionID]
 }
 
+func AgentConversations(t *testing.T, handler http.Handler, sessionID, login string) []conversations.AgentConversationReadForTest {
+	t.Helper()
+	rows := apitest.ReadWholeList[json.RawMessage](t, handler, "/api/v2/agents/"+sessionID+"/messages", login)
+	reads := make([]conversations.AgentConversationReadForTest, len(rows))
+	for index, row := range rows {
+		reads[index] = apitest.DecodeThread(t, row, func(read *conversations.AgentConversationReadForTest) any { return &read.Message })
+	}
+	return reads
+}
+
 func WindowEntry(t *testing.T, handler http.Handler, login, sessionID, rootID string) conversations.AgentConversationReadForTest {
 	t.Helper()
-	window := apitest.DecodeBody[[]conversations.AgentConversationReadForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/agents/"+sessionID+"/messages", nil, login))
+	window := AgentConversations(t, handler, sessionID, login)
 	for _, read := range window {
 		if read.Message.ID == rootID {
 			return read

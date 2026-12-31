@@ -184,7 +184,7 @@ func TestShutdownWaitsForTheRedeliveryHandBackUntilTheExitDeadline(t *testing.T)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server, documentService, database.Pool, func() {}, func() {}, func() {
+		shutdown(stopProgressOn(t, clock.Real()), server, documentService, database.Pool, nil, func() {
 			_, err := database.Pool.Exec(context.Background(), "select 1")
 			poolOpen <- err
 			deregistered <- time.Now()

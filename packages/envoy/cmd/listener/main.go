@@ -1323,6 +1323,7 @@ func main() {
 		consumerHold:           consumerCopyHold,
 		deferredUnplaceable:    newUnplaceableDeferrals(max(unplaceableRetryWindow, consumerCopyHold)),
 		roleKeepDrains:         newRoleKeepGuards(),
+		privateProjects:        walkedPrivateProjects(cfg, private),
 		followedWakes:          &followedWakeMemo{},
 		undecided:              newUndecidedMessages(copiesRead),
 		reports:                reports,
@@ -1392,7 +1393,7 @@ func main() {
 		repositories = newEdgeRepositories(brokerConfig.BrokerURL, brokerConfig.account(), cfg.EdgeProjects, newEdgeWithheldCounter(met), logger)
 		repositories.renames = renames
 		relays.repositories = repositories
-		sockets.repositories, sockets.laneRefused = repositories, laneRefused
+		sockets.repositories, sockets.entries, sockets.laneRefused = repositories, relays.entries, laneRefused
 		repositories.refresh(context.Background())
 	}
 

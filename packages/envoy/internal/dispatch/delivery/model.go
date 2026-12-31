@@ -103,8 +103,6 @@ const (
 	DeliveryRunKindPRChecks DeliveryRunKind = "pr_checks"
 )
 
-var DeliveryRunKinds = []DeliveryRunKind{DeliveryRunKindDeploy, DeliveryRunKindPRChecks}
-
 type DeliveryRunConclusion string
 
 const (

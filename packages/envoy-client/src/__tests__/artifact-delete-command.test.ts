@@ -154,7 +154,11 @@ const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: Req
     }
     return Response.json(served(document));
   }
-  const byId = /^\/api\/v1\/artifacts\/([^/]+)(\/restores)?$/.exec(pathname);
+  const byId = (
+    request.method === "GET"
+      ? /^\/api\/v1\/artifacts\/([^/]+)$/
+      : /^\/api\/v2\/artifacts\/([^/]+)(\/restores)?$/
+  ).exec(pathname);
   const document = documents.find((candidate) => candidate.id === byId?.[1]);
   if (byId !== null && document === undefined) return notFound();
   if (byId !== null && document !== undefined) {
@@ -273,11 +277,11 @@ describe("a command that names a deleted document", () => {
       if (command === "artifact-delete") {
         expect(code, stdout).toBe(0);
         expect(stdout).toContain("was already deleted by session ses-other");
-        expect(requests.at(-1)).toBe("DELETE /api/v1/artifacts/runbook-3");
+        expect(requests.at(-1)).toBe("DELETE /api/v2/artifacts/runbook-3");
       } else {
         expect(code).not.toBe(0);
         expect(stdout).toContain("RESTORE_NOT_AVAILABLE");
-        expect(requests.at(-1)).toBe("POST /api/v1/artifacts/runbook-3/restores");
+        expect(requests.at(-1)).toBe("POST /api/v2/artifacts/runbook-3/restores");
       }
       expect(requests.slice(0, -1)).toEqual([
         "GET /api/v1/projects/DSP/artifacts/runbook.md",
@@ -371,7 +375,7 @@ describe("dispatch artifact-delete", () => {
     expect(documents.find((document) => document.id === "design-2")).toBeUndefined();
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
-      "DELETE /api/v1/artifacts/design-2",
+      "DELETE /api/v2/artifacts/design-2",
     ]);
   });
 
@@ -394,7 +398,7 @@ describe("dispatch artifact-delete", () => {
     expect(requests).toEqual([
       "GET /api/v1/issues/DSP-1?referenced_by_count=none",
       "GET /api/v1/issues/DSP-1/artifacts?include_deleted=true",
-      "DELETE /api/v1/artifacts/design-2",
+      "DELETE /api/v2/artifacts/design-2",
     ]);
   });
 
@@ -429,7 +433,7 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).toContain(`TRANSACTION_TIMEOUT: ${stopped}`);
     expect(stdout).not.toContain("may or may not have taken effect");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v1/artifacts/design-2",
+      "DELETE /api/v2/artifacts/design-2",
     ]);
   });
 
@@ -457,7 +461,7 @@ describe("dispatch artifact-delete", () => {
     expect(stdout).toContain("sending it again is safe");
     expect(stdout).not.toContain("may or may not have taken effect");
     expect(requests.filter((request) => request.startsWith("DELETE "))).toEqual([
-      "DELETE /api/v1/artifacts/design-2",
+      "DELETE /api/v2/artifacts/design-2",
     ]);
   });
 });
@@ -485,7 +489,7 @@ describe("dispatch artifact-restore", () => {
       expect(stdout).toContain(
         "RESTORE_NOT_AVAILABLE: artifact design-md (design.md) is not restored: this Dispatch does not restore documents yet"
       );
-      expect(requests.slice(-1)).toEqual(["POST /api/v1/artifacts/design-2/restores"]);
+      expect(requests.slice(-1)).toEqual(["POST /api/v2/artifacts/design-2/restores"]);
       expect(documents.find((document) => document.id === "design-2")?.deleted).toBeDefined();
     }
   );

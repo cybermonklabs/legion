@@ -1285,12 +1285,7 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 			return 0, true
 		default:
 		}
-		var waiting int
-		if err := h.pool.QueryRow(h.ctx, `
-			select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
-		`).Scan(&waiting); err != nil {
-			h.t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
-		}
+		waiting := h.advisoryLockWaiters()
 		return waiting, waiting > 0
 	})
 	select {
@@ -1299,6 +1294,16 @@ func (h *harness) pushWhileLocked(repository string, number int64, before, after
 	default:
 		return false, pushed
 	}
+}
+
+func (h *harness) advisoryLockWaiters() (waiting int) {
+	h.t.Helper()
+	if err := h.pool.QueryRow(h.ctx, `
+		select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+`
+	`).Scan(&waiting); err != nil {
+		h.t.Fatalf("read the sessions waiting on an advisory lock: %v", err)
+	}
+	return waiting
 }
 
 var errNoProbe = errors.New("the CI bucket did not answer a look at a head's record")
