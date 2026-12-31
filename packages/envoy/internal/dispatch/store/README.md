@@ -1146,6 +1146,7 @@ While nobody is a limited member, a request whose session's use is not recorded 
 What that request writes can keep the session alone as its owner, so each case is a warning, `dispatch: a session's use was not recorded, so the request goes on without the record`, with its `reason` (`lock`, `time` or `error`) and the `count` of such cases with that reason since the server started.
 Once a person is a limited member, such a request is refused instead.
 A private project refuses none, so a record that cannot be written holds up no agent of another project.
+An agent whose first use is missing counts as one of no project until its next use, so the issue records of another project can name its session that long.
 
 A change that adds a step to the fill is released before the fill starts, or its migration sets `paused = true` in `key_fill_control`.
 After the fill has ended the row is not paused, because the walk of later session tuple marks needs that, so the servers of such a release would begin the new step at once, with nobody watching it.
