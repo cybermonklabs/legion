@@ -78,14 +78,14 @@ func (w *TaskWorkflow) retroHolds(source *TaskAttempt, pull *TaskPull) bool {
 		if !w.HeldRetro(retro) || retro.Report != nil {
 			continue
 		}
-		duty, _ := generatedTaskOf(retro.TaskKey)
+		_, origin := w.retroOrigin(retro)
 		launch := retro.LatestLaunch()
-		if duty.serves != source.TaskKey || launch == nil || launch.Retired || launch.Session == "" || launch.Placement == nil {
+		if origin != source || launch == nil || launch.Retired || launch.Session == "" || launch.Placement == nil {
 			continue
 		}
 		place := launch.Placement
 		if place.PullRequest == pull.Number && strings.EqualFold(place.Repository, pull.Repository) &&
-			place.Revision == pull.Head && slices.Contains(retro.Inputs, AttemptInput{Attempt: source.ID}) {
+			place.Revision == pull.Head {
 			return true
 		}
 	}

@@ -138,7 +138,17 @@ func (w *TaskWorkflow) generatedPlanTask(id string) *PlanTask {
 func (w *TaskWorkflow) deriveGeneratedTaskSlot(slot *TaskSlot) bool {
 	duty, generated := generatedTaskOf(slot.Key)
 	if !generated {
-		return false
+		if !w.byTaskKey[slot.Key].retainedRetro {
+			return false
+		}
+		attempt := w.TaskResultAttempt(slot)
+		if duty, source := w.retroOrigin(attempt); source != nil {
+			slot.Role, slot.Serves, slot.MergeOccurrence = generatedRetro, new(duty.serves), new(duty.occurrence(w.Issue))
+			if slot.Attempt == attempt.ID {
+				w.deriveHeldTaskSlot(slot, attempt)
+			}
+		}
+		return true
 	}
 	definition := w.generatedPlanTask(slot.ID)
 	if definition == nil {
@@ -175,13 +185,12 @@ func (w *TaskWorkflow) mergeDutyElsewhere(key, source string) *TaskAttempt {
 	var held *TaskAttempt
 	for i := range w.Tasks {
 		other := &w.Tasks[i]
-		task, generated := generatedTaskOf(other.Key)
-		if !generated || other.Key == key || task.role != duty.role || task.serves != duty.serves {
+		attempt := w.TaskResultAttempt(other)
+		task, prior := w.retroOrigin(attempt)
+		if prior == nil || other.Key == key || task.serves != duty.serves || prior.ID != source {
 			continue
 		}
-		attempt := w.TaskResultAttempt(other)
 		switch {
-		case !takenFor(attempt, source):
 		case attempt.Report != nil:
 			return attempt
 		case other.Attempt == attempt.ID:
@@ -239,7 +248,11 @@ func (w *TaskWorkflow) RevokedByFold(a *TaskAttempt) bool {
 
 // HeldRetro allows a current generated retro to finish through a non-cancelling close.
 func (w *TaskWorkflow) HeldRetro(attempt *TaskAttempt) bool {
-	return !w.cancelledClose && attempt != nil && attempt.Current && !w.RevokedByFold(attempt) && IsGeneratedRetro(attempt)
+	if w.cancelledClose || attempt == nil || !attempt.Current || w.RevokedByFold(attempt) {
+		return false
+	}
+	_, source := w.retroOrigin(attempt)
+	return source != nil && (source.Delivered || source.PassStands)
 }
 
 // ProductionMerge gives the pull request a generated production attempt checks and the one merge it
@@ -295,18 +308,50 @@ func (w *TaskWorkflow) ProductionSource(attempt *TaskAttempt) (*TaskAttempt, boo
 	return nil, true
 }
 
+func (w *TaskWorkflow) retroOrigin(a *TaskAttempt) (generatedTask, *TaskAttempt) {
+	if a == nil || a.Definition.Role != generatedRetro {
+		return generatedTask{}, nil
+	}
+	if prior := w.byAttempt[a.ID].retainedRetro; prior != nil {
+		return prior.generatedTask, w.Attempt(prior.source)
+	}
+	duty, generated := generatedTaskOf(a.TaskKey)
+	if !generated || duty.role != generatedRetro || duty.key() != a.TaskKey {
+		return duty, nil
+	}
+	var source *TaskAttempt
+	for _, edge := range a.Inputs {
+		input := w.Attempt(edge.Attempt)
+		if edge.Attests || input == nil || input.TaskKey != duty.serves {
+			continue
+		}
+		if source != nil {
+			return duty, nil
+		}
+		source = input
+	}
+	return duty, source
+}
+
 func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
-	latest := a.LatestLaunch()
-	if a.Definition.PullRequest == 0 || latest != nil && !latest.Retired {
+	_, source := w.retroOrigin(a)
+	state := w.byAttempt[a.ID]
+	if !state.imported {
+		latest := a.LatestLaunch()
+		return a.Definition.PullRequest == 0 || latest != nil && !latest.Retired || source != nil &&
+			(source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report))
+	}
+	if source == nil || source.Report == nil || !source.PassStands && !source.Delivered {
+		return false
+	}
+	if source.Delivered || state.retainedRetro != nil {
 		return true
 	}
-	duty, _ := generatedTaskOf(a.TaskKey)
-	for _, edge := range a.Inputs {
-		if source := w.Attempt(edge.Attempt); source != nil && source.TaskKey == duty.serves {
-			return source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report)
-		}
+	if ResultPullRequest(source) == nil {
+		return source.Definition.Merges != nil && *source.Definition.Merges
 	}
-	return false
+	pull := w.ReportedPull(source)
+	return pull != nil && pull.State == "open" && w.pullHoldsReport(pull, source.Report)
 }
 
 func (w *TaskWorkflow) convertedMergerMayLaunch(a *TaskAttempt) bool {

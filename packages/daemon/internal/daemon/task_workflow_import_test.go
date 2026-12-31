@@ -32,6 +32,163 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 	return convertTaskWorkflowReadingSteps(issue, stage, team, source, bindings, nil, nil)
 }
 
+func TestTaskWorkflowImportKeepsOnlyTheSelectedPlanRole(t *testing.T) {
+	t.Parallel()
+	const (
+		id  = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		art = "dc71e194-aeb3-45ee-991c-29a9859e8cc2"
+	)
+	stage := store.TaskWorkflowImportStage{
+		ID: id, Generation: 2,
+		Tasks: json.RawMessage(`[
+			{"id":"change","role":"implementer","type":"implementation","generation":2,"legacy_task":"change","legacy_place":1},
+			{"id":"probe","role":"prober","type":"testing","generation":2,"legacy_task":"change","legacy_place":2},
+			{"id":"verify","role":"observer","type":"testing","generation":2,"legacy_task":"change","legacy_place":3},
+			{"id":"missing","role":"missing","type":"testing","generation":2,"legacy_task":"change","legacy_place":4}
+		]`),
+		Legacy: json.RawMessage(`{
+			"plan_versions":[{"generation":2,"version":3,"source":"owner","artifact_id":"dc71e194-aeb3-45ee-991c-29a9859e8cc2"}]
+		}`),
+	}
+	source, err := decodeTaskImportSource("LEGION-209", stage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source.readPlanRoles = func(generation int64, artifact string) ([]legacyImportRole, error) {
+		if generation != 2 || artifact != art {
+			t.Fatalf("read roles of %s generation %d, want %s generation 2", artifact, generation, art)
+		}
+		return []legacyImportRole{
+			{Generation: 2, Version: 3, Name: "prober", Type: "testing", Prompt: "Probe the original artifact.", Model: "listed-model"},
+			{Generation: 2, Version: 3, Name: "observer", Type: "testing", Prompt: "Check the original artifact."},
+			{Generation: 2, Version: 4, Name: "missing", Type: "testing", Prompt: "This edit has not been selected.", Model: "wrong-model"},
+		}, nil
+	}
+	imported, err := convertTaskWorkflow("LEGION-209", stage, id, source, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if imported.Plan == nil || len(imported.Plan.Tasks) != 4 {
+		t.Fatalf("unexpected converted plan: %+v", imported.Plan)
+	}
+	for i, want := range []struct{ role, prompt, model string }{
+		{role: "implementer"},
+		{role: "prober", prompt: "Probe the original artifact.", model: "listed-model"},
+		{role: "observer", prompt: "Check the original artifact."},
+		{role: "missing"},
+	} {
+		got := imported.Plan.Tasks[i]
+		var prompt string
+		if got.RolePrompt != nil {
+			prompt = *got.RolePrompt
+		}
+		if got.Role != want.role || (got.RolePrompt == nil) != (want.prompt == "") || prompt != want.prompt || got.Model != want.model {
+			t.Errorf("role %q: prompt = %q (set: %t), model = %q; want prompt %q and model %q",
+				got.Role, prompt, got.RolePrompt != nil, got.Model, want.prompt, want.model)
+		}
+	}
+}
+
+func TestCommittedTaskImportRestoresOnlyItsRecordedRole(t *testing.T) {
+	t.Parallel()
+	const (
+		issue     = "LEGION-209"
+		id        = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+		planID    = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcb"
+		art       = "dc71e194-aeb3-45ee-991c-29a9859e8cc2"
+		attemptID = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcc"
+		team      = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcd"
+		prompt    = "Measure the original build."
+	)
+	pool := isolatedOutboxPool(t)
+	ctx := t.Context()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+			values ($1, 'LEGION', $1, 'Converted tester', 'testing', 2, 'testing', 'A', 1)`, issue); err != nil {
+			return err
+		}
+		for _, generation := range []uint64{1, 2} {
+			version := record.PlanVersion{Issue: issue, Generation: generation, Version: 3, Source: record.PlanSourceOwner, ArtifactID: art, GivenAt: time.Now().UTC()}
+			if err := putLegacyPlan(ctx, tx, version, nil, nil); err != nil {
+				return err
+			}
+			role := record.PlanRole{Issue: issue, Generation: generation, PlanVersion: 3, Role: "prober", Type: "testing", Prompt: prompt, Model: "listed-model"}
+			if generation == 1 {
+				role.Prompt, role.Model = "Probe the earlier build.", "earlier-model"
+			}
+			if err := record.NewStore().PutPlanRoles(ctx, tx, issue, generation, 3, []record.PlanRole{role}); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy, payload, receipt, imported_at)
+			values ($1, 'LEGION', $2::text::uuid, 2, '[{"id":"check","generation":2}]', '{}',
+			jsonb_build_object('import_id', $2::text, 'plan', jsonb_build_object(
+				'id', $3::text, 'generation', 2, 'source', 'owner', 'artifact_id', $4::text, 'version', 3,
+				'tasks', '[{"id":"check","role":"prober","type":"testing","needs":[]}]'::jsonb),
+				'attempts', jsonb_build_array(jsonb_build_object('id', $5::text, 'team_run', $6::text,
+					'task', 'check', 'current', true, 'plan_version', 2, 'role', 'prober', 'type', 'testing'))),
+			jsonb_build_object('import_id', $2::text, 'plan_id', $3::text), now())`, issue, id, planID, art, attemptID, team)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stage, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := dispatch.WorkflowTask{ID: "check", Role: "prober", Type: "testing"}
+	for _, tc := range []struct {
+		name           string
+		plan           string
+		version        int
+		textEditBase   *int
+		attempt        string
+		attemptVersion int
+		recordedModel  string
+		wantRole       bool
+		wantModel      string
+	}{
+		{name: "original", plan: planID, version: 3, attempt: attemptID, attemptVersion: 3, recordedModel: "recorded-attempt-model", wantRole: true, wantModel: "recorded-attempt-model"},
+		{name: "text-only edit", plan: planID, version: 4, textEditBase: new(3), attempt: attemptID, attemptVersion: 3, wantRole: true, wantModel: "listed-model"},
+		{name: "older live attempt", plan: planID, version: 3, attempt: attemptID, attemptVersion: 2, wantRole: true, wantModel: "listed-model"},
+		{name: "older live attempt already recorded its model", plan: planID, version: 3, attempt: attemptID, attemptVersion: 2, recordedModel: "recorded-attempt-model", wantRole: true, wantModel: "recorded-attempt-model"},
+		{name: "unbound older attempt", plan: planID, version: 3, attempt: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fce", attemptVersion: 2, wantRole: true},
+		{name: "rewritten plan", plan: planID, version: 4, attempt: attemptID, attemptVersion: 3},
+		{name: "another plan", plan: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fcf", version: 3, attempt: attemptID, attemptVersion: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			snapshot := dispatch.WorkflowSnapshot{Issue: issue, Plan: &dispatch.WorkflowPlan{
+				ID: tc.plan, Generation: 2, Source: "owner", ArtifactID: new(art), Version: &tc.version,
+				TextEditBaseVersion: tc.textEditBase, Tasks: []dispatch.WorkflowTask{task},
+			}, Attempts: []dispatch.WorkflowAttempt{{
+				ID: tc.attempt, PlanID: planID, PlanVersion: tc.attemptVersion, Task: task.ID, TeamRun: team, Current: true, Definition: task,
+			}}}
+			snapshot.Attempts[0].Definition.Model = tc.recordedModel
+			if err := restoreImportedWorkflowRoles(ctx, pool, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			selected := snapshot.Plan.Tasks[0]
+			if !tc.wantRole {
+				if selected.RolePrompt != nil || selected.Model != "" || snapshot.Attempts[0].Definition.RolePrompt != nil {
+					t.Fatalf("another selection gained the old role: %+v / %+v", selected, snapshot.Attempts[0].Definition)
+				}
+				return
+			}
+			attempt := snapshot.Attempts[0]
+			if selected.RolePrompt == nil || *selected.RolePrompt != prompt || selected.Model != "listed-model" ||
+				(tc.wantModel != "" && (attempt.Definition.RolePrompt == nil || *attempt.Definition.RolePrompt != prompt)) ||
+				(tc.wantModel == "" && attempt.Definition.RolePrompt != nil) ||
+				attempt.Definition.Model != tc.wantModel || attempt.ID != tc.attempt || attempt.PlanVersion != tc.attemptVersion || !attempt.Current {
+				t.Fatalf("wrong role, model or attempt after recovery: %+v / %+v", selected, attempt)
+			}
+		})
+	}
+	after, err := store.ReadTaskWorkflowImport(ctx, pool, issue)
+	if err != nil || !after.Imported || after.ID != stage.ID || !bytes.Equal(after.Payload, stage.Payload) {
+		t.Fatalf("the saved import changed on read: %v", err)
+	}
+}
+
 func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 	t.Parallel()
 	const id = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"

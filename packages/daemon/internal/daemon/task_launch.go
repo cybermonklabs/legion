@@ -1262,7 +1262,7 @@ func resolvedTaskRole(ctx context.Context, builder supervise.Specs, worker super
 	return resolved, err == nil, err
 }
 
-func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string) (reason, roleType string, err error) {
+func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role, launch taskLaunchSpec, answeredModel string, priorType func() (string, error)) (reason, roleType string, err error) {
 	requestedModel := launch.Definition.Model
 	var requestedBackend runtime.Backend
 	resolved, ok, err := resolvedTaskRole(ctx, builder, worker, role, launch)
@@ -1274,12 +1274,19 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)
-		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && launch.Definition.RolePrompt == nil {
+		if len(launch.Definition.Attests) != 0 || !claim.IsBuiltin(role) && (launch.Definition.RolePrompt == nil || priorType != nil) {
 			roleType = string(resolved.def.Type)
 		}
 	}
-	if roleType != "" && worker.SessionRun.RoleType != roleType && !(claim.IsBuiltin(role) && worker.SessionRun.RoleType == "") {
-		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, worker.SessionRun.RoleType), "", nil
+	recordedType := worker.SessionRun.RoleType
+	if roleType != "" && recordedType == "" && priorType != nil && !claim.IsBuiltin(role) {
+		recordedType, err = priorType()
+		if err != nil {
+			return "", "", err
+		}
+	}
+	if roleType != "" && recordedType != roleType && !(claim.IsBuiltin(role) && recordedType == "") {
+		return fmt.Sprintf("the task requires repository role type %q and the previous session recorded %q", roleType, recordedType), "", nil
 	}
 	if now := worker.SessionRun.Backend; requestedBackend != "" && now != "" && runtime.Of(now) != runtime.Of(requestedBackend) {
 		return fmt.Sprintf("the task uses backend %s and the previous session used %s", requestedBackend, now), "", nil
@@ -1432,11 +1439,11 @@ func attestedTaskRevision(snapshot dispatch.WorkflowSnapshot, check dispatch.Wor
 
 func (w *workflowRuntime) importedQueuedTaskDelivery(ctx context.Context, issue, attempt string) (store.LegacyTaskDelivery, error) {
 	imported, stage, err := w.importedTaskAttempt(ctx, issue, attempt)
-	if err != nil || imported == nil || len(imported.Launches) != 0 {
+	if err != nil || imported == nil || imported.Report != nil || len(imported.Launches) != 0 {
 		return store.LegacyTaskDelivery{}, err
 	}
-	var source store.LegacyTaskSource
-	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+	source, err := decodeTaskImportSource(issue, stage)
+	if err != nil {
 		return store.LegacyTaskDelivery{}, err
 	}
 	queued, err := source.QueuedTaskRuns(issue)
@@ -1457,6 +1464,66 @@ func (w *workflowRuntime) importedTaskAttempt(ctx context.Context, issue, attemp
 		return nil, stage, nil
 	}
 	return imported, stage, nil
+}
+
+func (w *workflowRuntime) importedQueuedSessionRoleType(ctx context.Context, issue string, attempt dispatch.WorkflowAttempt, worker supervise.Claim) (string, error) {
+	original, stage, err := w.importedTaskAttempt(ctx, issue, attempt.ID)
+	if err != nil || original == nil {
+		return "", err
+	}
+	if len(original.Launches) != 0 || original.TeamRun != attempt.TeamRun || original.Task != attempt.Task ||
+		attempt.PlanID != importUUID(stage.ID, "plan") || original.PlanVersion == nil || *original.PlanVersion != attempt.PlanVersion ||
+		original.Role != string(worker.Role) {
+		return "", nil
+	}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal(stage.Legacy, &source); err != nil {
+		return "", err
+	}
+	typ := retainedServedRoleType(source, worker)
+	if original.Type != "" && original.Type != typ {
+		return "", nil
+	}
+	return typ, nil
+}
+
+func retainedServedRoleType(source legacyTaskWorkflow, worker supervise.Claim) string {
+	var generation, entry int64
+	for _, kept := range source.Claims {
+		if kept.Token != string(worker.Token) {
+			continue
+		}
+		if entry != 0 || kept.Session == "" || kept.Session != worker.Session || kept.Generation == 0 ||
+			kept.Generation != worker.Generation || kept.EndedGeneration == kept.Generation ||
+			kept.Role != string(worker.Role) || kept.ServingGeneration <= 0 || kept.ServedEntry <= 0 {
+			return ""
+		}
+		generation, entry = kept.ServingGeneration, kept.ServedEntry
+	}
+	if entry == 0 {
+		return ""
+	}
+	var served *store.LegacyTaskRun
+	for i := range source.Runs {
+		run := &source.Runs[i]
+		if run.Claim != string(worker.Token) || run.Generation != generation || run.Entry != entry {
+			continue
+		}
+		if served != nil || run.State != "ended" || run.Kind != "step" || run.Role != string(worker.Role) ||
+			run.Record.Type == "" || run.Record.Session != "" && run.Record.Session != worker.Session ||
+			run.PlanVersion == nil || *run.PlanVersion <= 0 {
+			return ""
+		}
+		served = run
+	}
+	if served != nil {
+		for _, plan := range source.PlanVersions {
+			if plan.Generation == generation && plan.Version == *served.PlanVersion && plan.Source == "owner" && plan.Artifact != "" {
+				return served.Record.Type
+			}
+		}
+	}
+	return ""
 }
 
 func (w *workflowRuntime) passedImportedTaskDelivery(ctx context.Context, launch store.SavedTaskLaunch, delivery string) (bool, error) {

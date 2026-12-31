@@ -3,13 +3,16 @@
 package workflow_test
 
 import (
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -177,5 +180,207 @@ func TestImportedAttesterDoesNotOweDeliveryForItsReportedPull(t *testing.T) {
 	if count := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_slots
 		where issue_key = $1 and task_key = 'generated/merger/1/default/check'`, issue); count != 0 {
 		t.Fatalf("the imported attester has %d generated merger slots", count)
+	}
+}
+
+func TestRetroImportRequiresItsOriginalEligibleSource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, edge, sourceResult, retroResult                              string
+		planGeneration, workGeneration                                     int
+		oldAlias, hasRetroRecord, protectedPull, hasRetroReport, priorPass bool
+		want                                                               int
+	}{
+		{"valid source without a pull", "work", "pass", "", 1, 1, false, true, false, false, false, http.StatusOK},
+		{"retained earlier generation", "work", "pass", "", 2, 1, false, true, true, false, false, http.StatusOK},
+		{"same name in the wrong generation", "work", "pass", "", 2, 2, false, true, true, false, false, http.StatusConflict},
+		{"missing source edge", "", "pass", "", 1, 1, false, true, false, false, false, http.StatusConflict},
+		{"other source", "other", "pass", "", 1, 1, false, true, false, false, false, http.StatusConflict},
+		{"failed source", "work", "fail", "", 1, 1, false, true, false, false, false, http.StatusConflict},
+		{"unpassed source", "work", "", "", 1, 1, false, true, false, false, false, http.StatusConflict},
+		{"sealed earlier legacy alias", "", "pass", "", 2, 1, true, true, true, false, false, http.StatusOK},
+		{"legacy alias after a second pass", "", "pass", "", 2, 1, true, true, true, false, true, http.StatusOK},
+		{"sealed earlier legacy alias already reported", "", "pass", "passed", 2, 1, true, true, true, true, false, http.StatusOK},
+		{"legacy alias without a qualifying run", "", "", "", 1, 1, true, true, false, false, false, http.StatusOK},
+		{"fabricated legacy alias", "", "pass", "", 1, 1, true, false, true, false, false, http.StatusOK},
+		{"fabricated generated duty", "work", "pass", "", 1, 1, false, false, false, false, false, http.StatusConflict},
+		{"stopped legacy alias", "", "pass", "stopped", 2, 1, true, true, true, false, false, http.StatusOK},
+		{"stopped legacy alias with a claimed pass", "", "pass", "stopped", 2, 1, true, true, true, true, false, http.StatusConflict},
+		{"stopped generated duty", "work", "pass", "stopped", 2, 1, false, true, true, false, false, http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			issue := rig.Issue.Key
+			team, importID, planID := uuid.NewString(), uuid.New(), uuid.NewString()
+			work, retro := uuid.NewString(), uuid.NewString()
+			const slot = "generated/retro/1/default/work"
+			taskKey := slot
+			tasks := []map[string]any{
+				{"id": "work", "role": "implementer", "merges": true},
+				{"id": "other", "role": "implementer", "merges": true},
+			}
+			if tc.oldAlias {
+				taskKey = "converted-" + uuid.NewSHA1(importID, []byte("retro/work")).String()
+				tasks = append(tasks, map[string]any{"id": taskKey, "role": "retro", "merges": false})
+			}
+			placement := map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": apitest.TaskWorkflowHead}
+			if tc.protectedPull {
+				rig.HoldSettlementRepository(t)
+				apitest.SeedExec(t, rig.Database, "the protected default branch",
+					`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+					values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+				apitest.WriteKnownMergeOnBase(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, issue, "main", apitest.MergeCommit)
+				apitest.SeedExec(t, rig.Database, "attribute the verified pull",
+					`update pull_request_heads set attribution_complete = true where repo = $1 and number = $2 and issue_key = $3`,
+					apitest.SettlementRepo, apitest.SettlementPull, issue)
+				apitest.VerifyFixturePullRepository(t, rig.Database, apitest.SettlementRepo, apitest.SettlementPull)
+				placement["repository"], placement["pull_request"] = apitest.SettlementRepo, apitest.SettlementPull
+				placement["repository_id"], placement["pull_id"] = apitest.TestPullIDs(apitest.SettlementRepo, apitest.SettlementPull)
+			}
+			worker := rig.Worker(t, "session-before-retro")
+			const rating, ratingReason = 4, "The plan named the queue's owner."
+			if tc.sourceResult != "" {
+				end := map[string]string{"pass": "passed", "fail": "failed"}[tc.sourceResult]
+				rig.WriteStep(t, rig.Issue, work, map[string]any{
+					"task": "work", "step": 1, "kind": "step", "role": "implementer", "type": "implementation",
+					"generation": tc.workGeneration, "agent": "legion-worker", "session": worker.Token,
+					"started_at": apitest.At(0), "ended_at": apitest.At(1), "result": end,
+				})
+				apitest.WantStatus(t, "record the positional source's commit", rig.Send(t,
+					rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
+					testserver.StepWriteOf(rig.Issue, work, map[string]any{"end_commit": apitest.TaskWorkflowHead}), ""), http.StatusOK)
+			}
+			if tc.hasRetroRecord {
+				record := map[string]any{
+					"task": "work", "step": 0, "kind": "retro", "role": "implementer",
+					"generation": 1, "agent": "legion-worker", "started_at": apitest.At(2),
+				}
+				if tc.retroResult != "" {
+					record["ended_at"], record["result"], record["session"] = apitest.At(3), tc.retroResult, worker.Token
+					if tc.retroResult == "passed" {
+						record["rating"], record["rating_reason"] = rating, ratingReason
+					}
+				}
+				rig.WriteStep(t, rig.Issue, retro, record)
+			}
+			source := map[string]any{
+				"id": work, "task": "work", "team_run": team, "current": tc.planGeneration == tc.workGeneration,
+				"legacy_task": "work", "legacy_place": 1,
+			}
+			if tc.sourceResult != "" {
+				source["decision"] = tc.sourceResult
+				source["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "retired": true,
+					"binding_id": uuid.NewString(), "placement": placement}}
+				receipt := map[string]any{
+					"id": uuid.NewString(), "issue": issue, "run": work, "launch": 1, "session": worker.Token,
+					"status": "applied", "verdict": tc.sourceResult, "commit": apitest.TaskWorkflowHead,
+				}
+				if tc.protectedPull {
+					receipt["pull_request"] = map[string]any{"repository": apitest.SettlementRepo, "number": apitest.SettlementPull}
+				}
+				source["report"] = receipt
+				if tc.planGeneration != tc.workGeneration {
+					source["result"] = true
+				}
+			}
+			duty := map[string]any{"id": retro, "task": taskKey, "team_run": team, "current": true, "legacy_task": "work"}
+			if tc.hasRetroReport {
+				duty["decision"] = "pass"
+				duty["launches"] = []map[string]any{{"number": 1, "session": worker.Token, "retired": true,
+					"binding_id": uuid.NewString(), "placement": placement}}
+				duty["report"] = map[string]any{
+					"id": uuid.NewString(), "issue": issue, "run": retro, "launch": 1, "session": worker.Token,
+					"status": "applied", "verdict": "pass", "summary": "Retrospective recorded.",
+					"rating": rating, "rating_reason": ratingReason,
+				}
+			}
+			attempts := []map[string]any{source, duty}
+			if tc.priorPass {
+				previous, oldHead := uuid.NewString(), strings.Repeat("d", 40)
+				rig.WriteStep(t, rig.Issue, previous, map[string]any{
+					"task": "work", "step": 1, "kind": "step", "role": "implementer", "type": "implementation",
+					"generation": tc.workGeneration, "agent": "legion-worker", "session": worker.Token,
+					"started_at": apitest.At(-2), "ended_at": apitest.At(-1), "result": "passed",
+				})
+				apitest.WantStatus(t, "record the earlier pass at another commit", rig.Send(t,
+					rig.StepRoute(t, testserver.TourStep{Method: http.MethodPut, Pattern: "/issues/{key}/steps/{id}/commit-set"}),
+					testserver.StepWriteOf(rig.Issue, previous, map[string]any{"end_commit": oldHead}), ""), http.StatusOK)
+				source["previous_attempt"] = previous
+				attempts = append(attempts[:0], map[string]any{
+					"id": previous, "task": "work", "team_run": team, "legacy_task": "work", "legacy_place": 1, "decision": "pass",
+					"launches": []map[string]any{{"number": 1, "session": worker.Token, "retired": true, "binding_id": uuid.NewString(),
+						"placement": map[string]any{"workspace": "issue", "place_key": "legion/" + issue, "revision": oldHead}}},
+					"report": map[string]any{"id": uuid.NewString(), "issue": issue, "run": previous, "launch": 1, "session": worker.Token,
+						"status": "applied", "verdict": "pass", "commit": oldHead},
+				}, source, duty)
+			}
+			switch tc.edge {
+			case "work":
+				duty["inputs"] = []map[string]any{{"attempt": work}}
+			case "other":
+				unrelated := uuid.NewString()
+				duty["inputs"] = []map[string]any{{"attempt": unrelated}}
+				attempts = append(attempts, map[string]any{"id": unrelated, "task": "other", "team_run": team, "current": true})
+			}
+			input := map[string]any{
+				"import_id": importID.String(), "team_run": team,
+				"plan":     map[string]any{"id": planID, "source": "default", "generation": tc.planGeneration, "tasks": tasks},
+				"attempts": attempts,
+			}
+			put := func() *httptest.ResponseRecorder {
+				return rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, input)
+			}
+			answer := apitest.WantStatus(t, "receive the retrospective import", put(), tc.want)
+			if tc.want != http.StatusOK {
+				if n := apitest.CountRows(t, rig.Database, `select count(*) from workflow_task_imports where issue_key = $1`, issue); n != 0 {
+					t.Fatalf("a refused import changed its receipt: got %d rows", n)
+				}
+				return
+			}
+			apitest.CheckImportReceipt(t, answer, importID.String(), planID, 1)
+			apitest.CheckImportReceipt(t, put(), importID.String(), planID, 0)
+			f := testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: team}
+			view := f.Workflow(t)
+			got := apitest.TaskAttemptIn(t, view, retro)
+			if !got.Current || (got.Report != nil) != tc.hasRetroReport ||
+				tc.hasRetroReport && (got.Report.Status != report.Applied || got.Report.Rating == nil || *got.Report.Rating != rating ||
+					got.Report.RatingReason == nil || *got.Report.RatingReason != ratingReason) {
+				t.Fatalf("import changed the original retrospective: %+v", got)
+			}
+			if tc.oldAlias && (!tc.hasRetroRecord || tc.sourceResult != "pass" || tc.retroResult == "stopped") {
+				legacy := apitest.TaskSlotIn(t, view, got.Task)
+				if legacy.LaunchReady || legacy.Serves != nil {
+					t.Fatalf("an unproved alias gained a retrospective duty: %+v", legacy)
+				}
+				if tc.protectedPull {
+					next := fmt.Sprintf("generated/retro/%d/default/work", tc.planGeneration)
+					slot := apitest.TaskSlotIn(t, view, next)
+					if !slot.Ready {
+						t.Fatal("the unproved alias suppressed the real protected merge's retrospective")
+					}
+					apitest.WantStatus(t, "take the real protected merge's retrospective", f.Call(t, http.MethodPost,
+						"/tasks/"+url.PathEscape(next)+"/take", f.Daemon,
+						apitest.TakeTaskBody(f.Team, uuid.NewString(), slot.ReadinessRevision)), http.StatusOK)
+				}
+				return
+			}
+			kept := apitest.TaskSlotIn(t, view, got.Task)
+			if kept.Serves == nil || *kept.Serves != "default/work" || kept.LaunchReady == tc.hasRetroReport {
+				t.Fatalf("the retained attempt does not hold the original work: %+v", kept)
+			}
+			if tc.protectedPull && !apitest.TaskAttemptIn(t, view, work).Delivered {
+				t.Fatal("the fixture has not established protected delivery")
+			}
+			next := fmt.Sprintf("generated/retro/%d/default/work", tc.planGeneration)
+			var revision int64
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select readiness_revision from workflow_task_slots
+				where issue_key = $1 and task_key = $2`, issue, next).Scan(&revision); err != nil {
+				t.Fatal(err)
+			}
+			apitest.WantStatus(t, "refuse another retrospective take for the same merge",
+				f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(next)+"/take", f.Daemon,
+					apitest.TakeTaskBody(f.Team, uuid.NewString(), revision)), http.StatusConflict)
+		})
 	}
 }

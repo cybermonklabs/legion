@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -63,6 +64,50 @@ func TestATaskQueuedBeforeReadyIsDeliveredOnceAtReady(t *testing.T) {
 	h.advance(10 * testRPC)
 	h.wantPrompts(1)
 	h.wantBudgets(Budgets{})
+}
+
+func TestAnImportedDeliveryDoesNotTakeAnAcknowledgmentFromTheCurrentProcess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, markedBy string
+		generation     uint64
+		legacy, adopt  bool
+	}{
+		{name: "the earlier process", markedBy: "sent-1", generation: 1, adopt: true},
+		{name: "the current process", markedBy: "sent-1", generation: 2},
+		{name: "an unrelated send", markedBy: "another-send", generation: 1},
+		{name: "the earlier shim copy", markedBy: runtime.NewSend("outbox:12").ID, generation: 1, legacy: true, adopt: true},
+		{name: "the current shim copy", markedBy: runtime.NewSend("outbox:12").ID, generation: 2, legacy: true},
+		{name: "another message's shim copy", markedBy: runtime.NewSend("outbox:11").ID, generation: 1, legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newBareHarness(t)
+			c := fixture(StateReady)
+			c.Generation = 2
+			const id, task = "outbox:12", "Run the exact checks."
+			c.Pending = &Delivery{ID: id, Task: task, QueuedAt: h.clock.Now(), DeliveredAt: h.clock.Now(), MarkedBy: tc.markedBy, Prompted: true}
+			if tc.legacy {
+				c.Pending.ShimRecord = ShimRecord{Generation: tc.generation, Known: true}
+			} else {
+				c.Pending.IssuedSends = []IssuedSend{{Request: "sent-1", Generation: tc.generation}}
+			}
+			if _, err := h.store.PutClaimAndDelivery(h.ctx, c, *c.Pending); err != nil {
+				t.Fatal(err)
+			}
+			h.start(c)
+			binding := claim.TaskLaunch{Issue: c.Issue, Task: "check", Attempt: "original", Launch: 1}
+			err := h.m.AdoptQueuedTaskDelivery(h.ctx, id, RequestDeliver{Claim: c.Token, Task: task, TaskLaunch: &binding}, false, c.Generation)
+			pending := h.pending()
+			if tc.adopt {
+				if err != nil || pending.TaskLaunch == nil || *pending.TaskLaunch != binding || pending.ID != id || pending.Task != task {
+					t.Fatalf("adopting the earlier send = %v, pending %+v; want the same message bound to the task", err, pending)
+				}
+			} else if !errors.Is(err, ErrDeliveryPending) || pending.TaskLaunch != nil || pending.ID != id || pending.Task != task {
+				t.Fatalf("adoption = %v, pending %+v; want a refusal leaving the same message unbound", err, pending)
+			}
+		})
+	}
 }
 
 func TestARetiredTasksEntryStaysOnTheClaimAndAResumeLeavesIt(t *testing.T) {
