@@ -45,14 +45,20 @@ func (e *Engine) Run(ctx context.Context) {
 // It ends the old messages of a role that a listener serves too: they stay here when the group of the role goes
 // back, and no holder reads them here. Until a move is finished no message ends by its age, since its copy can
 // lie on the other side too, and be read there.
+//
+// It makes the groups' records whole first, whoever serves the roles.
 func (e *Engine) Pass(ctx context.Context) error {
+	wholeErr := e.stores.Groups.MakeWhole(ctx)
+	if wholeErr != nil {
+		wholeErr = fmt.Errorf("make the groups' records whole: %w", wholeErr)
+	}
 	groups, err := e.passGroups(ctx)
 	if err != nil {
-		return err
+		return errors.Join(wholeErr, err)
 	}
 	mailErr := e.passMail(ctx)
 	held, heldErr := e.heldLeases(ctx)
-	err = errors.Join(mailErr, heldErr, e.passGaps(ctx, groups, held))
+	err = errors.Join(wholeErr, mailErr, heldErr, e.passGaps(ctx, groups, held))
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
 	}

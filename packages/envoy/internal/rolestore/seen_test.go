@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
@@ -205,9 +206,14 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 		return stores
 	}
 	first := opens(r.cluster.Servers[0].URL(), seen)
-	records := func(side roleservice.Side, restored time.Time) {
-		group := roleservice.Group{Side: side, RestoredAt: restored}
-		r.serve(t, roleservice.Groups{Small: group, Rest: group})
+	stores := map[string]string{groupsStream: bus.RoleGroupsBucket, copyStream: bus.RoleGroupsCopyBucket}
+	records := func(side roles.GroupSide, restored time.Time) {
+		t.Helper()
+		for _, bucket := range stores {
+			for _, key := range []string{bus.RoleGroupSmall, bus.RoleGroupRest} {
+				rolestoretest.PutGroup(t, r.conn, bucket, key, roles.Group{Side: side, RestoredAt: restored})
+			}
+		}
 	}
 	names := func(when string, stores roleservice.Stores, want roleservice.Side) {
 		t.Helper()
@@ -226,38 +232,46 @@ func TestAnOlderGroupRecordIsNotFollowed(t *testing.T) {
 		}
 	}
 
-	records(roleservice.SideListener, time.Time{})
-	records(roleservice.SideService, time.Time{})
+	records(roles.GroupListener, time.Time{})
+	records(roles.GroupService, time.Time{})
 	names("the newest", first, roleservice.SideService)
 
 	r.spoil(t, groupsStream, bus.RoleGroupRest, "an error")
 	names("a spoiled value on top", first, roleservice.SideService)
-	records(roleservice.SideListener, time.Time{})
+	records(roles.GroupListener, time.Time{})
 	names("a move back", first, roleservice.SideListener)
-	records(roleservice.SideService, time.Time{})
+	records(roles.GroupService, time.Time{})
 	names("a move again", first, roleservice.SideService)
 
-	newest := r.last(t, groupsStream)
-	for _, sequence := range []uint64{newest, newest - 1} {
-		if err := r.js.DeleteMsg(groupsStream, sequence); err != nil {
-			t.Fatal(err)
+	for stream := range stores {
+		newest := r.last(t, stream)
+		for _, sequence := range []uint64{newest, newest - 1} {
+			if err := r.js.DeleteMsg(stream, sequence); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	refuses("the leader names the older records")
 	names("a process that has read nothing", opens(r.cluster.URL(), rolestore.NewSeen(time.Now)), roleservice.SideListener)
-	r.spoil(t, groupsStream, bus.RoleGroupSmall, "an error")
-	last := r.last(t, groupsStream)
-	refuses("a spoiled value lies on an older record")
-	if now := r.last(t, groupsStream); now != last {
-		t.Errorf("an older record was put back: the stream went from %d to %d", last, now)
+	last := map[string]uint64{}
+	for stream := range stores {
+		r.spoil(t, stream, bus.RoleGroupSmall, "an error")
+		last[stream] = r.last(t, stream)
 	}
-	r.empty(t, groupsStream)
+	refuses("a spoiled value lies on an older record")
+	for stream := range stores {
+		if now := r.last(t, stream); now != last[stream] {
+			t.Errorf("an older record was put back: %s went from %d to %d", stream, last[stream], now)
+		}
+	}
+	r.empty(t, groupsStream, copyStream)
 	refuses("the leader names none")
 
-	rolestoretest.Delete(t, r.conn, groupsStream)
-	rolestoretest.Make(t, r.cluster, r.conn, rolestoretest.Configs()[groupsStream])
-	records(roleservice.SideListener, time.Time{})
+	for stream := range stores {
+		r.lose(t, stream)
+	}
+	records(roles.GroupListener, time.Time{})
 	refuses("the store was made again without a note")
-	records(roleservice.SideListener, time.Now().Truncate(time.Millisecond))
+	records(roles.GroupListener, time.Now().Truncate(time.Millisecond))
 	names("the store was made again and a restore is noted", opens(r.cluster.URL(), seen), roleservice.SideListener)
 }

@@ -5,9 +5,11 @@ _PARTS = {
     "rolestore_closed_block_test": "TestARecordThatCannotBeReadIsNotAbsent",
     "rolestore_contract_test": "TestStoreContract",
     "rolestore_copy_test": "TestTheCopyOfTheLeasesLeavesNoneOut",
+    "rolestore_groups_test": "TestTheGroupsWithTwoStores",
     "rolestore_leaderless_test": "TestAStreamWithoutALeader",
     "rolestore_records_test": "TestRecordsOfOthers",
     "rolestore_reread_test": "TestTheCopyOfTheLeasesIsReadAgain",
+    "rolestore_silent_test": "TestTheFirstStoreOfTheGroupsDoesNotAnswer",
     "rolestore_standstill_test": "TestAStreamThatStandsStill",
 }
 
@@ -36,6 +38,7 @@ go_library(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/presence",
         "//packages/envoy/rolelease",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@org_golang_x_sync//errgroup",
@@ -50,6 +53,7 @@ go_test(
         "cutoff_test.go",
         "export_test.go",
         "faults_test.go",
+        "groups_test.go",
         "held_test.go",
         "records_test.go",
         "rig_test.go",

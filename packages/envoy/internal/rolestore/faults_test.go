@@ -56,7 +56,7 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 	const broken = 2
 	r := start(t)
-	streams := []string{leasesStream, groupsStream, presenceStream, projectsStream}
+	streams := []string{leasesStream, groupsStream, copyStream, presenceStream, projectsStream}
 	for _, stream := range streams {
 		small := rolestoretest.Configs()[stream]
 		small.MaxBytes = 100_000

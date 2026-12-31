@@ -27,6 +27,7 @@ const (
 	linksStream    = "KV_" + bus.RoleSuccessionBucket
 	outcomesStream = "KV_" + bus.RoleOutcomesBucket
 	groupsStream   = "KV_" + bus.RoleGroupsBucket
+	copyStream     = "KV_" + bus.RoleGroupsCopyBucket
 	presenceStream = "KV_" + native.PresenceBucket
 	projectsStream = "KV_" + bus.PrivateProjectsBucket
 )
@@ -42,12 +43,13 @@ func rights() []string {
 		"$KV." + bus.RoleSuccessionBucket + ".>",
 		"$KV." + bus.RoleOutcomesBucket + ".>",
 		"$KV." + bus.RoleGroupsBucket + ".>",
+		"$KV." + bus.RoleGroupsCopyBucket + ".>",
 		storetest.NoticeSubject,
 	}
 	for n := range topology.RoleMailStreams {
 		allow = append(allow, "$JS.API.STREAM.INFO."+n.Name())
 	}
-	for _, stream := range []string{leasesStream, linksStream, groupsStream} {
+	for _, stream := range []string{leasesStream, linksStream, groupsStream, copyStream} {
 		allow = append(allow, "$JS.API.STREAM.PURGE."+stream)
 	}
 	for _, bucket := range rolestoretest.Buckets() {

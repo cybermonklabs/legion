@@ -70,6 +70,9 @@ func (b *Bucket) info(ctx context.Context) (jetstream.StreamInfo, error) {
 //
 // What was seen is asked for first, and anew before each try: a write that came in between would make a right
 // answer look old, and what another call has learned since makes an old one look right.
+//
+// With an error that says that the values are spoiled or older, the answer has the newest revision, for a write
+// of a record from elsewhere, and the older value.
 func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, error) {
 	record, err := atLeader(ctx, func(ctx context.Context) (roleservice.Record, error) {
 		for {
@@ -79,7 +82,7 @@ func (b *Bucket) Read(ctx context.Context, key string) (roleservice.Record, erro
 				err = judge(last.Revision, last.Value)
 			}
 			if err != nil {
-				return roleservice.Record{}, err
+				return roleservice.Record{Value: last.Value, Revision: newest}, err
 			}
 			if last.Revision == newest {
 				return roleservice.Record{Found: last.Kind == bus.LeaderPut, Value: last.Value, Revision: newest}, nil

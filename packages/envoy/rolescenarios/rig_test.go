@@ -185,9 +185,11 @@ func (r *rig) dropSmallGroup() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	record := &nats.StreamPurgeRequest{Subject: "$KV." + bus.RoleGroupsBucket + "." + bus.RoleGroupSmall}
-	if err := js.PurgeStream("KV_"+bus.RoleGroupsBucket, record); err != nil {
-		r.t.Fatal(err)
+	for _, bucket := range []string{bus.RoleGroupsBucket, bus.RoleGroupsCopyBucket} {
+		record := &nats.StreamPurgeRequest{Subject: "$KV." + bucket + "." + bus.RoleGroupSmall}
+		if err := js.PurgeStream("KV_"+bucket, record); err != nil {
+			r.t.Fatal(err)
+		}
 	}
 }
 

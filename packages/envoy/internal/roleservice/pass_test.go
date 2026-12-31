@@ -370,6 +370,9 @@ func TestAnErrorAtOneStoreCallStopsNoOtherRole(t *testing.T) {
 			if roles := left(all); len(roles) > 1 {
 				t.Errorf("%s leaves the work of %v (Pass = %v)", what, roles, err)
 			}
+			if call.Name == "Groups.MakeWhole" && (err == nil || left(all) != nil) {
+				t.Errorf("%s: Pass = %v, and it leaves the work of %v, want an error and no work left", what, err, left(all))
+			}
 			s.world.Pass(time.Hour)
 			if err := engine.Pass(t.Context()); err != nil || left(all) != nil {
 				t.Errorf("the pass after %s = %v, and leaves the work of %v", what, err, left(all))
