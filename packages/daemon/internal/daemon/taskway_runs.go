@@ -95,11 +95,14 @@ func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, lau
 func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.now == nil || r.held[launch] {
+	if r.held[launch] {
 		delete(r.refusing, launch)
 		return false
 	}
-	at, span := r.now(), r.refusing[launch]
+	at, span := time.Now(), r.refusing[launch]
+	if r.now != nil {
+		at = r.now()
+	}
 	if at.Sub(span.last) > refusalGap {
 		span.since = at
 	}
@@ -576,7 +579,7 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	}
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
 	w.custodyRefusals.mu.Lock()
-	w.custodyRefusals.tell, w.custodyRefusals.now = noticeKeeper(st), time.Now
+	w.custodyRefusals.tell = noticeKeeper(st)
 	w.custodyRefusals.mu.Unlock()
 	p.agentRuns.mu.Lock()
 	p.agentRuns.refusals = &w.custodyRefusals
