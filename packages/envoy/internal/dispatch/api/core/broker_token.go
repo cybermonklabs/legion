@@ -60,8 +60,12 @@ func (s *Server) HoldJudgeToQueries(admission *JudgeAdmission, decode func(*http
 			next(w, r)
 			return
 		}
+		timed := AuthTimeOf(r.Context())
+		timed.Start()
 		decoded, err := decode(r)
-		if err != nil || !slices.Contains(admission.Queries, V2QueryValues(decoded).Encode()) {
+		admitted := err == nil && slices.Contains(admission.Queries, V2QueryValues(decoded).Encode())
+		timed.Stop()
+		if !admitted {
 			noteLimitedCaller(r)
 			s.WriteHandlerError(w, r, judgeRefusal())
 			return
