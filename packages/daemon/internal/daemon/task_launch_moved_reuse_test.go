@@ -28,7 +28,9 @@ import (
 // child left, and it charges no failed launch. The move ends a worker still there (outbox.stopElsewhere), and
 // the next passes start the task in the child's tree: for the kept worker, after Dispatch retired its launch.
 // A move's end that comes while Dispatch confirms the kept worker's session waits for the launch to record the
-// session and its process (settleBeforeMove), so it stops nothing until the launch is settled.
+// session and its process (settleBeforeMove), so it stops nothing until the launch is settled. Another end that
+// comes then, which waits for nothing, leaves the launch the process it saw before the confirmation, so the
+// next passes end that launch and start the next one in the child's tree.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
 	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
@@ -38,12 +40,14 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		before     bool
 		moveAt     int
 		stopWithin bool
+		endWithin  bool
 		launch     uint64
 	}{
 		{name: "a kept worker, the child not moved", kept: true},
 		{name: "a kept worker, the child moved before the launch", kept: true, before: true, launch: 1},
 		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1, launch: 2},
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
+		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -121,6 +125,13 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
 			}
+			if row.endWithin {
+				client.during = func(ctx context.Context) {
+					stops := len(r.rt.CallsOf("Stop"))
+					_, within.err = endClaim(ctx, m, supervise.RequestEnd{Claim: worker, Reason: "an end that is not the move's"})
+					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
+				}
+			}
 			prompts, earlier := len(conn.Prompts()), movedTaskMark(r.rt)
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
@@ -153,6 +164,9 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					t.Errorf("the move's end tried while Dispatch confirmed the kept worker's session stopped %d processes and left the worker %s, want no stop and the worker running until its launch records the session",
 						within.stops, within.state)
 				}
+			}
+			if row.endWithin {
+				t.Logf("the end during the confirmation answered %v, stopped %d processes and left the worker %s", within.err, within.stops, within.state)
 			}
 			if len(first) > 0 {
 				r.sayReady(worker, m)

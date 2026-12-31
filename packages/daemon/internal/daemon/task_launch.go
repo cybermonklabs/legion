@@ -1030,6 +1030,9 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	}
 	var replaceSession string
 	var reuseRoleType string
+	// seen is the process of the live session the confirmation names, read before Dispatch confirms it; an end
+	// that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
+	var seen *runtime.Locator
 	heldSession := launch.Session
 	confirmedReportRoute := false
 	for _, prior := range attempt.Launches {
@@ -1069,7 +1072,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	restartReview := readyProcess && !outside && replaceSession == "" && heldSession == "" && launch.ProcessGeneration == 0 &&
 		binding.PullRequest > 0 && reviewTask
 	if readyProcess && replaceSession == "" && !restartReview {
-		binding.Session = c.Session
+		binding.Session, seen = c.Session, c.Locator
 		if !claim.IsBuiltin(role) && attempt.Definition.RolePrompt == nil {
 			binding.RoleType = cmp.Or(reuseRoleType, c.SessionRun.RoleType)
 		}
@@ -1169,7 +1172,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 				}
 			}
 		}
-		if err := w.bootStore.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+		if err := w.bootStore.BindTaskProcessSeen(ctx, launch, c.Generation, seen); err != nil {
 			return err
 		}
 		if adopted != "" {
