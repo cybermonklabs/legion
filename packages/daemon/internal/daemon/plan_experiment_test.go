@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,15 +23,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
+	natsURL := testnats.URL(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
+	t.Logf("experiment scratch Dispatch booted at %dns", time.Since(start).Nanoseconds())
 	t.Run("owner", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "a")}, start)
+		issues := tenIssuesUnder(t, board, "EXPOWNER", []config.Experiment{planningExperiment(config.ExperimentOn, "a")}, start)
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "a" || issue.plan != string(config.PlanGroupOwner) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm a, whose plan is owner", issue.key, issue)
@@ -43,7 +48,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("default", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, []config.Experiment{planningExperiment(config.ExperimentOn, "b")}, start)
+		issues := tenIssuesUnder(t, board, "EXPDEFAULT", []config.Experiment{planningExperiment(config.ExperimentOn, "b")}, start)
 		for _, issue := range issues {
 			if !issue.drawn || issue.variant != "b" || issue.plan != string(config.PlanGroupDefault) {
 				t.Fatalf("%s holds the row %+v of the experiment planning; want the arm b, whose plan is default", issue.key, issue)
@@ -57,7 +62,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Run("shares", func(t *testing.T) {
 		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := tenIssuesUnder(t, []config.Experiment{declared}, start)
+		issues := tenIssuesUnder(t, board, "EXPSHARES", []config.Experiment{declared}, start)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +91,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 	t.Run("children", func(t *testing.T) {
 		t.Parallel()
 		declared := planningExperiment(config.ExperimentRandom, "")
-		issues := childrenUnder(t, declared, start)
+		issues := childrenUnder(t, board, "EXPCHILD", declared, start)
 		if err := drawnAsTheSeed(issues, declared, 11); err != nil {
 			t.Fatal(err)
 		}
@@ -95,7 +100,7 @@ func TestTheExperimentSetsHowEachIssueIsDone(t *testing.T) {
 
 	t.Run("control-no-experiment", func(t *testing.T) {
 		t.Parallel()
-		issues := tenIssuesUnder(t, nil, start)
+		issues := tenIssuesUnder(t, board, "EXPCONTROL", nil, start)
 		err := drawnAsTheSeed(issues, planningExperiment(config.ExperimentRandom, ""), 11)
 		if err == nil {
 			t.Fatal("the comparison of the recorded arms with the seed's draws passed for a project that declares no experiment; want it to fail, since no issue holds a row of planning")
@@ -163,16 +168,41 @@ type planAnswer struct {
 	failure api.Failure
 }
 
-func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Time) []drawnIssue {
+func bootExperimentRig(t *testing.T, board *scratchDispatch, project string, experiments []config.Experiment, admissionCap int, logPhase func(string)) *personHandoverRig {
 	t.Helper()
-	logPhase := experimentPhaseLog(t, start)
-	defer t.Cleanup(func() { logPhase("body done") })
-	r := newPersonHandoverRig(t, len(experimentTitles))
-	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: experiments}
+	r := newProjectRigOn(t, board, board.natsURL, project, "acme/widgets", admissionCap)
+	if r.cfg.Project != project {
+		t.Fatalf("experiment fixture has project %q, want its own project %q", r.cfg.Project, project)
+	}
+	r.cfg.Projects[project] = config.Project{Experiments: experiments}
 	r.experimentSource = seeded(11)
 	logPhase("fixture created")
 	r.boot()
 	logPhase("daemon booted")
+	wantProjectToken, err := claim.ProjectToken(project)
+	if err != nil {
+		t.Fatalf("the daemon token for experiment project %q: %v", project, err)
+	}
+	status, body := r.d.request(http.MethodGet, "/healthz", nil, false)
+	var health api.Health
+	if err := json.Unmarshal(body, &health); status != http.StatusOK || err != nil || health.Project != wantProjectToken {
+		t.Fatalf("experiment daemon health is HTTP %d %s (%v), want its own project token %q", status, body, err, wantProjectToken)
+	}
+	return r
+}
+
+func requireExperimentIssueProject(t *testing.T, key, project string) {
+	t.Helper()
+	if !strings.HasPrefix(key, project+"-") {
+		t.Fatalf("Dispatch returned experiment issue %q, want an issue in project %q", key, project)
+	}
+}
+
+func tenIssuesUnder(t *testing.T, board *scratchDispatch, project string, experiments []config.Experiment, start time.Time) []drawnIssue {
+	t.Helper()
+	logPhase := experimentPhaseLog(t, start)
+	defer t.Cleanup(func() { logPhase("body done") })
+	r := bootExperimentRig(t, board, project, experiments, len(experimentTitles), logPhase)
 	drawInOrder := slices.ContainsFunc(experiments, func(e config.Experiment) bool {
 		return e.Mode == config.ExperimentRandom
 	})
@@ -181,6 +211,7 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	keys := make([]string, len(experimentTitles))
 	for i, title := range experimentTitles {
 		created[i] = r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
+		requireExperimentIssueProject(t, created[i].Key, project)
 		setDispatchStatus(t, r.baseURL, created[i].Key, "todo")
 		if drawInOrder {
 			r.waitForExperimentRecord(created[i].Key)
@@ -242,17 +273,13 @@ func tenIssuesUnder(t *testing.T, experiments []config.Experiment, start time.Ti
 	return issues
 }
 
-func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []drawnIssue {
+func childrenUnder(t *testing.T, board *scratchDispatch, project string, declared config.Experiment, start time.Time) []drawnIssue {
 	t.Helper()
 	logPhase := experimentPhaseLog(t, start)
 	defer t.Cleanup(func() { logPhase("body done") })
-	r := newPersonHandoverRig(t, len(experimentTitles)+1)
-	r.cfg.Projects[r.cfg.Project] = config.Project{Experiments: []config.Experiment{declared}}
-	r.experimentSource = seeded(11)
-	logPhase("fixture created")
-	r.boot()
-	logPhase("daemon booted")
+	r := bootExperimentRig(t, board, project, []config.Experiment{declared}, len(experimentTitles)+1, logPhase)
 	root := r.create(asSession, "Platform migration umbrella", map[string]any{"labels": []string{"legion"}})
+	requireExperimentIssueProject(t, root.Key, project)
 	setDispatchStatus(t, r.baseURL, root.Key, "todo")
 	rootSlotted := r.allExperimentRows([]string{root.Key}, experimentSlotCount)
 	settledAfter(t, r.d, "admit "+root.Key+" into a slot", rootSlotted, func(s api.State) bool {
@@ -263,6 +290,7 @@ func childrenUnder(t *testing.T, declared config.Experiment, start time.Time) []
 	issues := []drawnIssue{{key: root.Key}}
 	for _, title := range experimentTitles {
 		child := r.create(asPerson, title, map[string]any{"labels": []string{"legion"}, "parent": root.Key})
+		requireExperimentIssueProject(t, child.Key, project)
 		r.setStatus(child.Key, "todo")
 		r.waitForExperimentRecord(child.Key)
 		issues = append(issues, drawnIssue{key: child.Key})
