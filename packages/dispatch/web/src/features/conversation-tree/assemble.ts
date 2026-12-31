@@ -1,4 +1,4 @@
-import type { Actor, Ask, DisplayTree } from "../../api/types";
+import type { Actor, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import {
   type ConversationNode,
@@ -49,8 +49,6 @@ export interface AssembledTree {
   readonly order: readonly string[];
   readonly byAddress: ReadonlyMap<string, string>;
 }
-
-const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
 
 export function rowIdOf(kind: string, id: string): string {
   return `${kind}/${id}`;
@@ -291,8 +289,7 @@ function liveRequirement(row: TreeRow): boolean {
 export function treeMap(
   tree: AssembledTree,
   maySettle: boolean,
-  reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  reader: string | undefined
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
   const walk = (row: TreeRow, depth: number): { requirements: number; waits: boolean } => {
@@ -309,7 +306,7 @@ export function treeMap(
       requirements += below.requirements;
       waitsBelow ||= below.waits;
     }
-    const waits = waitsOnReader(row, maySettle, reader, askedBack);
+    const waits = waitsOnReader(row, maySettle, reader);
     if (listed) {
       entries[slot] = {
         depth,
@@ -355,19 +352,12 @@ export function askedBy(row: TreeRow, reader: string | undefined): boolean {
   return row.kind === "question" && wroteBy(row, reader);
 }
 
-export function isAskedBack(ask: Pick<Ask, "state" | "waiting_on">): boolean {
-  return ask.state === "open" && ask.waiting_on !== undefined && ask.waiting_on !== "human";
-}
-
 export function waitsOnReader(
   row: TreeRow,
   maySettle: boolean,
-  reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  reader: string | undefined
 ): boolean {
-  if (row.kind === "question") {
-    return isOpenQuestion(row) && !askedBy(row, reader) && !askedBack.has(row.node.id);
-  }
+  if (row.kind === "question") return isOpenQuestion(row) && !askedBy(row, reader);
   return rowWaits(row, maySettle);
 }
 
@@ -383,8 +373,7 @@ function asNewAs(at: string | null, other: string | null): boolean {
 export function hereOf(
   tree: AssembledTree,
   reader: string | undefined,
-  maySettle: boolean,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  maySettle: boolean
 ): string | undefined {
   let last = -1;
   let lastAt: string | null = null;
@@ -403,7 +392,7 @@ export function hereOf(
       newest = id;
       newestAt = at;
     }
-    if (waitsOnReader(row, maySettle, reader, askedBack)) waiting.push({ at, id, index });
+    if (waitsOnReader(row, maySettle, reader)) waiting.push({ at, id, index });
   });
   const lastId = tree.order[last];
   if (lastId !== undefined) {

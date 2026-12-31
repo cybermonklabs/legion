@@ -33,7 +33,6 @@ import {
   closedOf,
   firstLineIn,
   hereOf,
-  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
@@ -193,16 +192,10 @@ export default function ConversationTreeTab({
   const itemOf = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
   const shown = useMemo(() => items.map((item) => item.id), [items]);
   const lineOf = useMemo(() => new Map(lines.lines.map((line) => [line.key, line])), [lines.lines]);
-  const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
-  const entries = useMemo(
-    () => treeMap(tree, maySettle, reader, askedBack),
-    [askedBack, maySettle, reader, tree]
-  );
+  const entries = useMemo(() => treeMap(tree, maySettle, reader), [maySettle, reader, tree]);
   const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
   const here =
-    liveItem !== undefined
-      ? (liveItem.parent ?? liveItem.id)
-      : hereOf(tree, reader, maySettle, askedBack);
+    liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -359,16 +352,13 @@ export default function ConversationTreeTab({
     }
     if (lines.live === null) {
       const id =
-        target !== null && tree.rows.has(target)
-          ? target
-          : hereOf(tree, reader, maySettle, askedBack);
+        target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
         focusRowSoon(id, true);
       }
     }
   }, [
-    askedBack,
     focusRowSoon,
     lines,
     maySettle,
@@ -652,7 +642,7 @@ export default function ConversationTreeTab({
         return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
       }
       const held = standing;
-      if (held === null || held === nodeAbove(zoom)) return TREE_WORDS.reports.topLevel;
+      if (held === null) return TREE_WORDS.reports.topLevel;
       const parent = tree.rows.get(held);
       if (parent === undefined) return TREE_WORDS.reports.standsNowhere;
       const out = nodeAbove(parent.parent);
@@ -662,7 +652,7 @@ export default function ConversationTreeTab({
       const to = placeIn(out, parent.id);
       return to === undefined ? TREE_WORDS.reports.standsNowhere : { address, back, to };
     },
-    [issueKey, mayWrite, reader, tree, zoom]
+    [issueKey, mayWrite, reader, tree]
   );
 
   const standingPlace = useCallback(
@@ -810,11 +800,10 @@ export default function ConversationTreeTab({
     (row: TreeRow): boolean =>
       mayWrite &&
       row.kind === "post" &&
-      row.id !== zoom &&
       row.node.kind === "comment" &&
       !isRemoved(row.state) &&
       kindsAt(row.parent).includes("post"),
-    [kindsAt, mayWrite, zoom]
+    [kindsAt, mayWrite]
   );
 
   const openBeside = useCallback(
@@ -948,8 +937,8 @@ export default function ConversationTreeTab({
     ]
   );
 
-  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown, zoom });
-  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown, zoom };
+  const linesNow = useRef({ itemOf, kindsAt, lineOf, lines, shown });
+  linesNow.current = { itemOf, kindsAt, lineOf, lines, shown };
 
   const lineHands = useMemo<LineHands>(() => {
     const previousOf = (key: string): string | undefined => {
@@ -1004,7 +993,7 @@ export default function ConversationTreeTab({
           }
           if (line.create !== undefined) return;
           if (event.shiftKey) {
-            if (item.parent === null || item.parent === linesNow.current.zoom) return;
+            if (item.parent === null) return;
             const up = items.get(item.parent);
             held.move(key, { after: item.parent, parent: up?.parent ?? null });
             return;
