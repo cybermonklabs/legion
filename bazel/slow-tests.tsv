@@ -1,9 +1,11 @@
 # Test cases that may run longer than 60 s, each up to the seconds its row gives: the limit today's
 # case ledger gave it when this file began, or, for a case no ledger timed (Playwright's), its
 # target's Bazel limit. bazel/slow_tests.py refuses a case over 60 s (Go, Bun, or another runner's)
-# that no row names, and a listed case over its row's seconds. bazel/test-inventory.sh refuses any
-# row a change adds and any raise of a row's seconds. The one row a change may add is a move, once
-# per removed row, with no more seconds than that row: a renamed case, whose note reads
+# that no row names, and a listed case over its row's seconds. A command case (the one `command` case
+# of a `command` suite, as a command-result writer writes it) that no row names may take up to the
+# legion.command-deadline its report records, where that is over 60 s. bazel/test-inventory.sh
+# refuses any row a change adds and any raise of a row's seconds. The one row a change may add is a
+# move, once per removed row, with no more seconds than that row: a renamed case, whose note reads
 # `moved from <label> <case>` and whose old row the same change removes; or a new test that takes
 # over the limit of a test above 60 s that the same change removes or cuts, with case - and seconds -
 # and the note `moved from <label>`. Remove a row once its case runs in 60 s or less, and once its
@@ -77,7 +79,6 @@
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
 //packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
-//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTourRefusalsAreListedOnTheirOperations
@@ -96,6 +97,8 @@
 //packages/envoy/internal/dispatch/api/tests/search:search_test	TestSearchAnswersMainsRowsOrderTotalAndReachable	300	moved from //packages/envoy/internal/dispatch/api:api_test TestSearchAnswersMainsRowsOrderTotalAndReachable
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_3	-	-	moved from //packages/envoy/internal/dispatch/api/tests/search:no_database_test
 //packages/envoy/internal/dispatch/api/tests/search:search_test_shard_4	-	-	moved from //packages/daemon/internal/api:api_test_shard_12
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_5	-	-	moved from //packages/daemon/internal/api:api_test_shard_10
+//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_6	-	-	moved from //packages/daemon/internal/api:api_test_shard_11
 //packages/envoy/internal/dispatch/pmdoc:pmdoc_counted_test	TestParseIsLinearInFootnoteReferences	300	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestEveryNodeKindAnswersAVisibilityPredicate	900	no repair named yet
 //packages/envoy/internal/dispatch/refs:refs_test	TestTheReferencesReadAnswersMainsDepthOneMembers	900	no repair named yet
