@@ -552,6 +552,7 @@ type daemon struct {
 	answer   agentrun.StartAnswer
 	onEnd    func()
 	onChange func(agentrun.State)
+	onReport func(json.RawMessage) (int, string, error)
 	takes    agentrun.Orders
 
 	sendTakes, askTakes time.Duration
@@ -652,6 +653,9 @@ func (d *daemon) SendReport(ctx context.Context, report json.RawMessage) (int, s
 	defer d.mu.Unlock()
 	if d.down || d.noReport {
 		return 0, "", errDown
+	}
+	if d.onReport != nil {
+		return d.onReport(report)
 	}
 	return 200, cmp.Or(d.receipt, receipt), nil
 }

@@ -560,7 +560,8 @@ export type LauncherSavedRequest = z.infer<typeof LauncherSavedRequestSchema>;
  * After that, only the project's daemon sends it. The launcher gives the daemon each report without
  * a final answer: when the launcher starts, at each end of a turn and before that end goes to the
  * daemon, before it passes start-task on, when an agent ends, and again after a growing delay, also
- * when the agent is idle.
+ * when the agent is idle. To correct a saved report, write a new file with a new key and leave the
+ * original file as it was saved.
  *
  * The daemon first checks that the launch of the report belongs to this agent's role. It sends the
  * report with its own login and with a new key each time, and it adds the session of that launch to

@@ -148,12 +148,30 @@ func KeepForwardReportRefusal(ctx context.Context, pool store.TxPool, records re
 	if err != nil {
 		return err
 	}
+	reason := "Dispatch refused a forwarded task report. " + storetext.FarSideError(refusal.Message)
+	return keepReportNotice(ctx, pool, records, "dispatch-report-refused", issue, key, reason, at)
+}
+
+const savedReportNoticeSource = "dispatch-saved-report-notice"
+
+// SavedReportNoticeProcessed reports whether the daemon already queued this saved report notice.
+func SavedReportNoticeProcessed(ctx context.Context, pool store.TxPool, records record.Store, key string) (bool, error) {
+	return store.ReadOnly(ctx, pool, "read the saved report notice marker", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return records.Processed(ctx, tx, savedReportNoticeSource, key)
+	})
+}
+
+// KeepSavedReportNotice queues an architect notice once for a saved report and its notice reason.
+func KeepSavedReportNotice(ctx context.Context, pool store.TxPool, records record.Store, issue, key, reason string, at time.Time) error {
+	return keepReportNotice(ctx, pool, records, savedReportNoticeSource, issue, key, reason, at)
+}
+
+func keepReportNotice(ctx context.Context, pool store.TxPool, records record.Store, source, issue, key, reason string, at time.Time) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		fresh, err := records.MarkProcessed(ctx, tx, "dispatch-report-refused", key)
+		fresh, err := records.MarkProcessed(ctx, tx, source, key)
 		if err != nil || !fresh {
 			return err
 		}
-		reason := "Dispatch refused a forwarded task report. " + storetext.FarSideError(refusal.Message)
 		row, err := record.NewOutboxRow(issue, record.Notice{Kind: "message-refused", Role: claim.RoleArchitect, Reason: reason}, at.UTC())
 		if err != nil {
 			return err
