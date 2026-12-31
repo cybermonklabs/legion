@@ -1,0 +1,104 @@
+[
+ {
+  "case": "control 32",
+  "build": "32 a topic in later makes no change while its old answer is being saved",
+  "test": "FO17: a restored topic that has to wait stays a change, though an earlier follow of it whose answer waits for its save",
+  "expects": "expect(",
+  "variants": true,
+  "files": [
+   "packages/envoy-client/src/__tests__/native-follows-whole-list.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "    if (isOver(topic) || wordsOnceSaved(state, topic).length > 0) continue;\n",
+    "to": "    if (isOver(topic) || changes.has(topic)) continue;\n"
+   }
+  ]
+ },
+ {
+  "case": "control 78",
+  "build": "78 a stored list loses the topic that its own try has added",
+  "test": "a stored answer with the topic in later ends the removal too, so the next one and a list with it are told",
+  "expects": "expect(",
+  "variants": true,
+  "files": [
+   "packages/envoy-client/src/__tests__/native-follows-removals.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-answer.ts",
+    "from": "stillTold(state, list, call, call.add);",
+    "to": "stillTold(state, list, call);"
+   }
+  ]
+ },
+ {
+  "case": "control 129",
+  "build": "129 a gap that a page names after its receipt is told again",
+  "test": "a confirmed gap stays known: a page that names it much later tells nothing, and a receipt names it again",
+  "expects": "expect(",
+  "variants": true,
+  "files": [
+   "packages/envoy-client/src/__tests__/native-mailbox-facts.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "  current = heldBack(renewGaps(current, page), after, page, now, random);\n",
+    "to": "  current = heldBack(current, after, page, now, random);\n"
+   }
+  ]
+ },
+ {
+  "case": "control 168",
+  "build": "168 an id is forgotten while a read from the start is owed",
+  "test": "a receipt that is answered while it is owed lets no message be forgotten",
+  "expects": "expect(",
+  "variants": true,
+  "files": [
+   "packages/envoy-client/src/__tests__/native-mailbox-facts.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/mailbox.ts",
+    "from": "    reasonToStartOver(state) !== undefined ||\n    [...state",
+    "to": "    [...state"
+   }
+  ]
+ },
+ {
+  "case": "control 182",
+  "build": "182 the ask for the list is over while the host is asked once more",
+  "test": "an end of the mark that no write has begun waits behind that save",
+  "expects": "expect(",
+  "variants": true,
+  "files": [
+   "packages/envoy-client/src/__tests__/native-follows-debts.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/list-save.ts",
+    "from": "    state.hostQuestion !== undefined ||\n    state.news.some(",
+    "to": "    state.news.some("
+   }
+  ]
+ },
+ {
+  "case": "control 274",
+  "build": "274 list_too_large to an older try of a replaced list leaves its newer tries out",
+  "test": "rule 11: list_too_large to an older try of a replaced list ends its newer try too, so the sign-in goes at once",
+  "expects": "expect(",
+  "variants": true,
+  "files": [
+   "packages/envoy-client/src/__tests__/native-session-list-kept.test.ts"
+  ],
+  "edits": [
+   {
+    "file": "packages/envoy-client/src/native/session-answers.ts",
+    "from": "else settle(turn, \"list\", lastTry(turn, attempt));\n      return;",
+    "to": "else settle(turn, \"list\", attempt.call);\n      return;"
+   }
+  ]
+ }
+]
