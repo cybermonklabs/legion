@@ -76,8 +76,8 @@ test("a token declared only in the dark block is no light token", () => {
   expect(planted.dark).toContain("--color-canvas");
 });
 
-test("collectClassTokens visits nested class records like pageComposer.chipOff.ask and skips CONTRAST_CHECKS, ColorPair, PAGE_COLORS, THEME_COLORS, and THEME_TINTS", () => {
-  expect(classes.pageComposer.chipOff.ask.split(" ")).toContain("border-page-question");
+test("collectClassTokens visits nested class records like askBlockPill.blocking.text and skips CONTRAST_CHECKS, ColorPair, PAGE_COLORS, THEME_COLORS, and THEME_TINTS", () => {
+  expect(classes.askBlockPill.blocking.text).toBe("text-badge-danger-ink");
   expect(classes.CONTRAST_CHECKS.map(({ description }) => description)).toContain(
     "urgency:blocking badge"
   );
@@ -87,7 +87,7 @@ test("collectClassTokens visits nested class records like pageComposer.chipOff.a
   expect(classes.THEME_TINTS).toContain("details-scrim");
 
   const tokens = collectClassTokens(...DISPATCH_CLASS_MODULES);
-  expect(tokens).toContain("border-page-question");
+  expect(tokens).toContain("text-badge-danger-ink");
   expect(tokens).toContain("bg-details-scrim");
   for (const skipped of ["urgency:blocking", "badge", "slate-50", "page-paper", "details-scrim"]) {
     expect(tokens).not.toContain(skipped);

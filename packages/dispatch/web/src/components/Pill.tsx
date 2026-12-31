@@ -10,16 +10,13 @@ import {
 import type { ArtifactApproval } from "../api/types";
 import {
   approvalPill,
-  pageHairBorder,
   pageLabelChip,
   pageMarkBg,
-  pagePaperBg,
   statusPill,
   surfaceMutedStrongBg,
 } from "../theme/classes";
 import {
   pageInkText,
-  pageMutedText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
@@ -141,8 +138,4 @@ export function approvalPillClassName(
   size: ApprovalPillSize = "default"
 ): string {
   return `${approvalPillShape(size)} ${approvalPill[approvalTone(state)]}`;
-}
-
-export function pageDraftPillClassName(size: ApprovalPillSize): string {
-  return `${approvalPillShape(size)} border-dashed ${pageHairBorder} ${pagePaperBg} ${pageMutedText}`;
 }

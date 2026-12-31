@@ -176,7 +176,7 @@ function kinds(): { kind: string | undefined; name: string | null; pressed: stri
     .filter((chip) => chip.closest("[hidden]") === null)
     .map((chip) => ({
       kind: chip.dataset.composerKind,
-      name: chip.querySelector("[data-page-chrome]")?.textContent ?? null,
+      name: chip.getAttribute("aria-label"),
       pressed: chip.getAttribute("aria-pressed"),
     }));
 }

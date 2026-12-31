@@ -1,5 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip, CLEARANCE_FOR_28, PaletteScope, type StatedTone } from "@legion/design/ui";
+import {
+  Button,
+  Chip,
+  PaletteScope,
+  type StatedTone,
+  XL_CLEARANCE_FOR_28,
+} from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import {
@@ -14,7 +20,7 @@ import { artifactReviewsQuery } from "../../api/queries";
 import { readWithinBound } from "../../api/read-bound";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { pressOfWrite, useFocusLossOwner, type WritePress } from "../../components/focus-place";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
@@ -602,12 +608,6 @@ export function ApprovalChip({
               : `${approveLabel} ${actionsDocument}`,
           requestChanges: `${requestChangesLabel} ${page.CONTROL_LABELS.approval_request_changes_to} ${actionsDocument}`,
         };
-  const requestChangesPress = heldPress(pending, () => {
-    settledAction.current = null;
-    sentWatch.take();
-    if (page === null || isReviewVersionMoved(review.error)) clearChangeRequestRefusal();
-    setChangesFor(shownVersion);
-  });
 
   const refusalLine = (words: string): ReactNode => (
     <p
@@ -672,7 +672,7 @@ export function ApprovalChip({
       className={
         layout === "contents"
           ? "contents"
-          : `inline-flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_28}`
+          : `inline-flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`
       }
       ref={chipRef}
     >
@@ -697,27 +697,26 @@ export function ApprovalChip({
             {!approve || approval.state === "approved" ? null : (
               <Button
                 aria-label={actionNames?.approve}
-                onClick={
-                  heldPress(pending, () =>
-                    submitGuard.guard(() => {
-                      settledAction.current = null;
-                      setKeptRefusal(null);
-                      setFormRefusal(formRefusalKey, undefined);
-                      if (page !== null) sendWatched("approved");
-                      const chip = chipRef.current;
-                      review.mutate({
-                        artifact,
-                        at: pressOn(
-                          refusalSurface,
-                          formRefusalVersions,
-                          (node) => chip?.contains(node) === true
-                        ),
-                        input: { state: "approved", version: shownVersion },
-                        refusalKey: formRefusalKey,
-                      });
-                    })
-                  ).onClick
-                }
+                onClick={(event) => {
+                  armHeldClick(event);
+                  submitGuard.guard(() => {
+                    settledAction.current = null;
+                    setKeptRefusal(null);
+                    setFormRefusal(formRefusalKey, undefined);
+                    if (page !== null) sendWatched("approved");
+                    const chip = chipRef.current;
+                    review.mutate({
+                      artifact,
+                      at: pressOn(
+                        refusalSurface,
+                        formRefusalVersions,
+                        (node) => chip?.contains(node) === true
+                      ),
+                      input: { state: "approved", version: shownVersion },
+                      refusalKey: formRefusalKey,
+                    });
+                  });
+                }}
                 pending={pending}
                 ref={approveButton}
                 refused={refused}
@@ -730,8 +729,16 @@ export function ApprovalChip({
             <Button
               aria-label={submittingChanges ? requestChangesLabel : actionNames?.requestChanges}
               onClick={(event) => {
+                armHeldClick(event);
+                settledAction.current = null;
+                sentWatch.take();
+                if (page === null || isReviewVersionMoved(review.error)) {
+                  clearChangeRequestRefusal();
+                }
+                setChangesFor(shownVersion);
+              }}
+              onClickCapture={(event) => {
                 if (event.detail > 0) event.currentTarget.focus();
-                requestChangesPress.onClick(event);
               }}
               pending={pending}
               ref={requestChangesButton}

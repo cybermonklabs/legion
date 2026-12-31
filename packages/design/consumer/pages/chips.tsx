@@ -58,6 +58,18 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
           />
         ))}
       </div>
+      <div className={CONTROL_WRAP} data-row="kinds">
+        {[false, true].map((selected) => (
+          <Chip
+            key={String(selected)}
+            label="Question"
+            onClick={onPress}
+            selected={selected}
+            size="page"
+            tone="question"
+          />
+        ))}
+      </div>
       <div className={CONTROL_WRAP} data-row="stated">
         <Chip label="3 new replies" onClick={onPress} size="page" />
         <Chip
@@ -99,6 +111,7 @@ function PageChips({ name, onPress }: { readonly name: string; readonly onPress:
       </div>
       <div className={CONTROL_WRAP} data-row="text">
         <ChipText label="Owner" value={{ value: "Ada" }} wrap />
+        <ChipText label="Not requested" tone="draft" wrap />
       </div>
       <div className="flex w-48 flex-col items-start gap-6" data-row="narrow">
         <Chip label="Owner" onClick={onPress} size="page" value={{ value: LONG_NAME }} wrap />

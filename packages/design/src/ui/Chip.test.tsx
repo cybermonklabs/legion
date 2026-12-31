@@ -75,6 +75,16 @@ test("a chip that a press takes away has no value, which the cross would seem to
   expect(both.props).toMatchObject({ label: "Owner", value: { value: "Ada" } });
 });
 
+test("a question's colour is for a choice alone, and a draft's dashed edge for text alone", () => {
+  const wrong = [
+    // @ts-expect-error a chip that is no choice states nothing in the question's colour
+    <Chip key="1" label="Question" size="page" tone="question" />,
+    // @ts-expect-error a draft has nothing to press
+    <Chip key="2" label="Not requested" size="page" tone="draft" />,
+  ];
+  expect(wrong).toHaveLength(2);
+});
+
 test("a chip takes the palette and the tooltips of the page around it", () => {
   const chip = <Chip label="Mine" selected={false} size="page" title="Threads that you wrote in" />;
   const { rerender } = render(<PaletteScope name="page">{chip}</PaletteScope>);

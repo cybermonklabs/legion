@@ -1,4 +1,4 @@
-import { PaletteScope, TextButton } from "@legion/design/ui";
+import { ChipText, MD_CLEARANCE_FOR_28, PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 
@@ -6,7 +6,6 @@ import type { Artifact, IssueChild, IssueDetails } from "../../api/types";
 import { HeaderLabelChip } from "../../components/list/labels";
 import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelect } from "../../components/list/status-select";
-import { approvalPillClassName } from "../../components/Pill";
 import {
   pageSegmentBg,
   pageSegmentProgressBg,
@@ -67,7 +66,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 pt-1 pb-2 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 min-[761px]:pb-1 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 pt-1 pb-2 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 min-[761px]:pb-1 ${MD_CLEARANCE_FOR_28} md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
@@ -111,8 +110,10 @@ export function IssuePropertiesRow({
       {}
       {documentArtifact === undefined || stepHoldsPrimaryDocument ? null : approval === undefined ||
         approval.state === "draft" ? (
-        <span className={approvalPillClassName("draft", "compact")} {...pageChrome}>
-          {CONTROL_LABELS.not_requested}
+        <span className="flex min-w-0" {...pageChrome}>
+          <PaletteScope name="page">
+            <ChipText label={CONTROL_LABELS.not_requested} tone="draft" wrap />
+          </PaletteScope>
         </span>
       ) : (
         <ApprovalChip

@@ -749,15 +749,6 @@ export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
   box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
-  chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",
-  chipOff: {
-    ask: "border-page-question bg-page-paper text-page-question",
-    comment: "border-page-ink bg-page-paper text-page-ink",
-  },
-  chipOn: {
-    ask: "border-page-question bg-page-question text-page-paper",
-    comment: "border-page-ink bg-page-ink text-page-paper",
-  },
   controls: "flex flex-none flex-wrap items-center gap-[5px] pb-px",
   field: `${pageLineField} max-[761px]:group-focus-within:basis-full`,
   foot: "bg-[linear-gradient(transparent,var(--color-page-paper)_8px)] pt-2 pb-2 max-[761px]:pt-2.5",

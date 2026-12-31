@@ -79,6 +79,22 @@ for (const scheme of SCHEMES) {
         ["Failing 1", "14px 600", `solid ${roles[chosen]}`, roles[chosen], roles[onChosen]],
         ["Passing 2", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
       ]);
+      expect(await looks(row(page, set, "kinds"))).toEqual([
+        [
+          "Question",
+          "14px 600",
+          `solid ${roles["page-question"]}`,
+          roles[face],
+          roles["page-question"],
+        ],
+        [
+          "Question",
+          "14px 600",
+          `solid ${roles["page-question"]}`,
+          roles["page-question"],
+          roles["page-paper"],
+        ],
+      ]);
       expect(await looks(row(page, set, "stated"))).toEqual([
         ["3 new replies", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
         ["Owner Ada", "12px 500", `solid ${NO_LINE}`, roles[stated], roles[muted]],
@@ -101,7 +117,10 @@ for (const scheme of SCHEMES) {
         .locator('[data-row="text"] > span');
       const [owner] = await looks(row(page, set, "stated").nth(1));
       expect(owner).toBeDefined();
-      expect(await looks(text)).toEqual([owner]);
+      expect(await looks(text)).toEqual([
+        owner,
+        ["Not requested", "12px 500", `dashed ${roles[edge]}`, NO_FILL, roles[muted]],
+      ]);
       const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
       await expect(value).toHaveCSS("font-size", "12px");
       await expect(value).toHaveCSS("font-weight", "500");
@@ -235,7 +254,7 @@ test.describe("with a touch screen", () => {
   for (const width of [1440, 390]) {
     test(`each chip keeps a 44 px target of its own at ${width} px`, async ({ page }) => {
       await open(page, width);
-      await expectOwnTouchTargets(page, 58);
+      await expectOwnTouchTargets(page, 62);
     });
   }
 });

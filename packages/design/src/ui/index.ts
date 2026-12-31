@@ -175,7 +175,7 @@ export {
   SelectValue,
   type SelectValueProps,
 } from "./Select";
-export { CLEARANCE_FOR_28, CLEARANCE_FOR_32 } from "./control-size";
+export { MD_CLEARANCE_FOR_28, XL_CLEARANCE_FOR_28, XL_CLEARANCE_FOR_32 } from "./control-size";
 export { CONTROL_TARGET } from "./control-size";
 export { SortButton, type SortButtonProps, type SortDirection } from "./SortButton";
 export { Switch, type SwitchProps } from "./Switch";

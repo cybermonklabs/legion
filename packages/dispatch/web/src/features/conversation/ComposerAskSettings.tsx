@@ -1,7 +1,8 @@
+import { Chip } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import type { AskUrgency } from "../../api/types";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../../components/list/urgency-words";
 import { checkboxAccent, focusRing } from "../../theme/classes";
 import {
@@ -37,13 +38,13 @@ export function ComposerAskSettings({
         <div className="mt-1 flex flex-wrap gap-1">
           {ASK_URGENCIES_ASCENDING.map((value) => (
             <Chip
+              data-control={CONTROL.chip}
               key={value}
+              label={URGENCY_LABELS[value]}
               onClick={() => onUrgencyChange(value)}
               selected={urgency === value}
-              tone={value}
-            >
-              {URGENCY_LABELS[value]}
-            </Chip>
+              tone={value === "blocking" ? "danger" : "muted"}
+            />
           ))}
         </div>
       </fieldset>

@@ -462,26 +462,6 @@ const BASE_COLOUR_ENTRIES: Readonly<Record<string, readonly string[]>> = {
     "border=page-hair/slate-700",
     "focus-within:border=page-ink/slate-100",
   ],
-  "classes.ts › pageComposer.chipOff.ask": [
-    "bg=page-paper/slate-950",
-    "border=page-question/blue-400",
-    "text=page-question/blue-400",
-  ],
-  "classes.ts › pageComposer.chipOff.comment": [
-    "bg=page-paper/slate-950",
-    "border=page-ink/slate-100",
-    "text=page-ink/slate-100",
-  ],
-  "classes.ts › pageComposer.chipOn.ask": [
-    "bg=page-question/blue-400",
-    "border=page-question/blue-400",
-    "text=page-paper/slate-950",
-  ],
-  "classes.ts › pageComposer.chipOn.comment": [
-    "bg=page-ink/slate-100",
-    "border=page-ink/slate-100",
-    "text=page-paper/slate-950",
-  ],
   "classes.ts › pageComposer.field": ["text=page-ink/slate-100"],
   "classes.ts › pageComposer.option": [
     "aria-pressed:bg=page-waiting-tint/orange-950",

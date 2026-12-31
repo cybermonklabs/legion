@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, PaletteScope, ToolbarButton } from "@legion/design/ui";
+import { PaletteScope, ToolbarButton, XL_CLEARANCE_FOR_32 } from "@legion/design/ui";
 import {
   type ComponentType,
   type KeyboardEvent,
@@ -195,7 +195,7 @@ export function PanelTrigger({
             panelClassName ??
             (fields
               ? FIELDS_FRAME
-              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${CLEARANCE_FOR_32}` : ""}`)
+              : `${PANEL_FRAME} ${stacked ? `items-start gap-2 p-2 ${XL_CLEARANCE_FOR_32}` : ""}`)
           }
           focusOnOpen={focusOnOpen}
           label={title ?? panelLabel ?? (typeof label === "string" ? label : undefined)}

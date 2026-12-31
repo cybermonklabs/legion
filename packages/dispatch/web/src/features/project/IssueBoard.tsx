@@ -11,7 +11,7 @@ import {
   useSensors,
 } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import { Button } from "@legion/design/ui";
+import { Button, Chip } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -30,7 +30,7 @@ import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/
 import { projectLabelsQuery, userStateQuery } from "../../api/queries";
 import type { UserState } from "../../api/types";
 import { useOpenedGroups } from "../../components/CappedGroup";
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
@@ -903,14 +903,17 @@ export function IssueBoard({
               />
               <IssueFlagChips />
               <Chip
+                data-control={CONTROL.chip}
+                label="Unclaimed"
                 onClick={() => filters.setUnclaimed(!filters.unclaimed)}
                 selected={filters.unclaimed}
-              >
-                Unclaimed
-              </Chip>
-              <Chip onClick={() => filters.setRoots(!filters.roots)} selected={filters.roots}>
-                Roots only
-              </Chip>
+              />
+              <Chip
+                data-control={CONTROL.chip}
+                label="Roots only"
+                onClick={() => filters.setRoots(!filters.roots)}
+                selected={filters.roots}
+              />
             </>
           ),
           count: activeFilterCount,

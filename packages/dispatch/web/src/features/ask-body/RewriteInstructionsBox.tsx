@@ -1,4 +1,4 @@
-import { CLEARANCE_FOR_32, GrowingTextarea, PaletteScope } from "@legion/design/ui";
+import { Chip, GrowingTextarea, PaletteScope, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import {
   createContext,
   type KeyboardEvent,
@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 
-import { Chip } from "../../components/Chip";
+import { CONTROL } from "../../components/control-names";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { pageFailedText, pageHairBorder } from "../../theme/classes";
@@ -122,24 +122,24 @@ export function RewriteInstructionsBox({
           ref={field}
           value={text}
         />
+        <div className={`flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28}`}>
+          {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
+            <Chip
+              data-control={CONTROL.chip}
+              data-rewrite-instructions-choice={choice.id}
+              key={choice.id}
+              label={choice.label}
+              onClick={() => send(choice.instructions)}
+              size="page"
+            />
+          ))}
+          {length > COUNT_SHOWN_FROM ? (
+            <span className={`ml-auto text-xs ${muted}`} data-rewrite-instructions-count="">
+              {`${length.toLocaleString("en-US")} / ${INSTRUCTIONS_MAX.toLocaleString("en-US")}`}
+            </span>
+          ) : null}
+        </div>
       </PaletteScope>
-      <div className={`flex flex-wrap items-center gap-2 ${CLEARANCE_FOR_32}`}>
-        {REWRITE_INSTRUCTIONS_WORDS.choices.map((choice) => (
-          <Chip
-            hooks={{ "data-rewrite-instructions-choice": choice.id }}
-            key={choice.id}
-            onClick={() => send(choice.instructions)}
-            size="compact"
-          >
-            {choice.label}
-          </Chip>
-        ))}
-        {length > COUNT_SHOWN_FROM ? (
-          <span className={`ml-auto text-xs ${muted}`} data-rewrite-instructions-count="">
-            {`${length.toLocaleString("en-US")} / ${INSTRUCTIONS_MAX.toLocaleString("en-US")}`}
-          </span>
-        ) : null}
-      </div>
       {notice === null ? null : (
         <p
           className={`text-xs ${running ? muted : tooltips ? dangerText : ON_PAGE.failed}`}

@@ -8,19 +8,30 @@ import { useTooltipsOn } from "./TooltipsOff";
 
 export type ChipTone = "danger" | "muted" | "neutral";
 export type StatedTone = ChipTone | "refused" | "success" | "waiting";
+type TextTone = StatedTone | "draft";
+type ChoiceTone = "neutral" | "question";
 
 const RESTING = "border-border bg-surface-hover text-ink-muted-strong";
 
-const SELECTED: Readonly<Partial<Record<StatedTone, string>>> = {
+const SELECTED: Readonly<Partial<Record<Look["tone"], string>>> = {
   danger: "border-transparent bg-badge-danger-raised text-badge-danger-ink",
   muted: "border-transparent bg-surface-hover text-text-muted",
   neutral: "border-border-strong bg-surface-muted-strong text-text-muted",
 } satisfies Record<ChipTone, string>;
 
-const PAGE_RESTING = "border-border-strong bg-surface text-text-muted";
-const PAGE_SELECTED = "border-primary bg-primary text-on-primary";
-const PAGE_STATED: Readonly<Record<StatedTone, string>> = {
+const PAGE_CHOICE: Readonly<Record<ChoiceTone, { chosen: string; resting: string }>> = {
+  neutral: {
+    chosen: "border-primary bg-primary text-on-primary",
+    resting: "border-border-strong bg-surface text-text-muted",
+  },
+  question: {
+    chosen: "border-page-question bg-page-question text-page-paper",
+    resting: "border-page-question bg-surface text-page-question",
+  },
+};
+const PAGE_STATED: Readonly<Record<TextTone, string>> = {
   danger: "border-border bg-surface-hover text-danger",
+  draft: "border-dashed border-border-strong bg-transparent text-text-muted",
   muted: RESTING,
   neutral: "border-transparent bg-surface-muted-strong text-text-muted",
   refused: "border-danger bg-transparent text-danger",
@@ -35,7 +46,7 @@ const WRAPPED = "min-h-9 min-w-0 py-1 text-left wrap-anywhere md:min-h-7";
 interface Look {
   readonly selected: boolean | undefined;
   readonly size: BarSize | "page";
-  readonly tone: StatedTone;
+  readonly tone: TextTone | "question";
   readonly wrap: boolean;
 }
 
@@ -45,8 +56,11 @@ function lookOf({ selected, size, tone, wrap }: Look): string {
     return `${ONE_LINE} ${BAR_FACE[size]} text-xs font-medium ${edge} ${selected ? SELECTED[tone] : RESTING}`;
   }
   const face = wrap ? WRAPPED : `${ONE_LINE} ${CONTROL_FACE}`;
-  if (selected === undefined) return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
-  return `${face} px-3 text-sm font-semibold ${edge} ${selected ? PAGE_SELECTED : PAGE_RESTING}`;
+  if (selected === undefined && tone !== "question") {
+    return `${face} px-2 text-xs font-medium ${PAGE_STATED[tone]}`;
+  }
+  const colours = PAGE_CHOICE[tone === "question" ? tone : "neutral"];
+  return `${face} px-3 text-sm font-semibold ${edge} ${selected ? colours.chosen : colours.resting}`;
 }
 
 interface WordsProps {
@@ -75,7 +89,7 @@ function Words({ label, title, value, wrap }: WordsProps) {
 
 export interface ChipTextProps {
   readonly label: string;
-  readonly tone?: StatedTone;
+  readonly tone?: TextTone;
   readonly value?: MarkedValue | undefined;
   readonly wrap?: boolean;
 }
@@ -115,7 +129,7 @@ export type ChipProps = Omit<
         readonly removable?: never;
         readonly selected: boolean;
         readonly size: "page";
-        readonly tone?: never;
+        readonly tone?: ChoiceTone;
         readonly value?: MarkedValue | undefined;
         readonly wrap?: never;
       }
