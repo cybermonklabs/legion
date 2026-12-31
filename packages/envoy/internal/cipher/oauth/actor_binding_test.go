@@ -646,6 +646,23 @@ func TestPilotRenewalWaitingOnAnEndIsRefused(t *testing.T) {
 	expectTrade(t, "the renewal that waited on an end", status, body, http.StatusBadRequest, "invalid_grant", "")
 }
 
+func TestPilotRenewalWhoseWriteFailsTellsNoAuthority(t *testing.T) {
+	t.Parallel()
+	f := pilotFixture(t)
+	key := newKey(t)
+	b := registerPilot(t, f, key, 1)
+	status, body := f.exchange(t, exchangeForm(f.machineToken(t, signInMachine, machineAudience, true), oauthwire.SubjectTokenTypeGoogle, pilotSession), key)
+	if accessTokenOf(t, status, body); body[oauthwire.ExtraAuthority] == nil {
+		t.Fatalf("the first trade tells no authority: %v", body)
+	}
+	if _, err := f.pool.Exec(t.Context(), `create function refuse_commit() returns trigger language plpgsql as $$ begin raise exception 'example outage'; end $$;
+		create constraint trigger refuse_commit after insert on oauth_access_tokens deferrable initially deferred for each row execute function refuse_commit()`); err != nil {
+		t.Fatal(err)
+	}
+	status, _, body = f.post(t, "/actor-bindings/"+b.ID+"/renew", nil, key)
+	expectTrade(t, "the renewal whose write fails", status, body, http.StatusInternalServerError, "server_error", "")
+}
+
 func TestPilotIssuanceWaitingOnAnEndIsRefused(t *testing.T) {
 	t.Parallel()
 	f := pilotFixture(t)
