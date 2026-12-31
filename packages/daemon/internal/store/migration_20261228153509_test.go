@@ -168,7 +168,8 @@ func TestTheStopMarksWayBackRefusesWhileAStopIsHeld(t *testing.T) {
 				t.Parallel()
 				var st *Store
 				if at == ownVersion {
-					st = cloneStore(t, &issueStoppedByTemplate, issueStoppedByPrefix)
+					st = emptyStore(t)
+					migrateThrough(t, st, IssueStoppedByVersion)
 				} else {
 					st = migratedStore(t)
 				}

@@ -38,12 +38,11 @@ The name does not cover other changes to how `Migrate` applies the files, so suc
 Both use `packages/daemon/internal/testpg/testdb.Template`, which migrates once, makes separate file-copy clones and waits for every drop:
 `testpg.Main` supplies the daemon's migration for the packages that clone through `testpg`, and `internal/store`'s own `TestMain` supplies it for the store's tests.
 The store's `migratedStore` takes a clone of that migrated schema.
-Its `TestMain` holds a second template, `issueStoppedByTemplate`, with the migrations through `IssueStoppedByVersion` (20261228153509) and none after it: `TestTheStopMarksWayBackRefusesWhileAStopIsHeld` clones it (`cloneStore`) to run that version's way back, and a test binary builds it only when a test first asks for a clone of it.
 Its `emptyStore` makes an empty database and runs no migration, for the migration, upgrade and rollback tests.
 For a historical fixture, `migrateThrough` passes the whole migration prefix to the runner, so it reads recorded versions once and still runs each missing migration in its own transaction.
 `bazel test //packages/daemon/internal/store:all` runs all Store shards and their partition check; `:store_test` runs only the first shard.
 `testdb` imports no package of the module except `internal/testwait`.
-A panic, timeout or kill can leave `legion_store_test_template_<hex>`, `legion_store_stopped_by_template_<hex>` and pending clones behind.
+A panic, timeout or kill can leave `legion_store_test_template_<hex>` and pending clones behind.
 After the test binary stops, remove each leftover with `drop database <name> with (force)`.
 Each of those tests runs beside the others on databases and pools of its own, four at a time unless the command line names a `-parallel` (`storeTestParallelism`).
 A pool writes its refusals, and `Transact`'s lines about a commit over that `*Pool` itself, to its own log (`Pool.log`), so a test reads its own lines there (`captureLog`) and never swaps the default logger.
