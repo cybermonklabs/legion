@@ -279,8 +279,8 @@ func TestPublicIssueHandoffsHideIdentitiesFromAnUnreadableExecutingTeam(t *testi
 	const body = `{"summary":"Public handoff body"}`
 	const privateBody = `{"summary":"Private owning issue's handoff body"}`
 	daemon := core.LegionDaemonSessionPrefixForTest + apitest.BrokerTestProject
-	apitest.SeedExec(t, rig.Database, "place the executing step in the private team",
-		`insert into session_projects (session_id, project_key) values ($1, $2)`, privateStep, apitest.PrivateTestProject)
+	apitest.SeedExec(t, rig.Database, "place the executing step and the handoff's author in the private team",
+		`insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3)`, privateStep, foreignAuthor, apitest.PrivateTestProject)
 	apitest.SeedExec(t, rig.Database, "tie the step to the private project owner",
 		`insert into session_owners (session_id, login) values ($1, $2)`, privateStep, apitest.BrokerTestPerson)
 	apitest.SeedExec(t, rig.Database, "mark session projects complete",

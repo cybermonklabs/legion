@@ -223,6 +223,9 @@ func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
 			"readiness_revision": source.LaunchRevision(t, attempt),
 		}), http.StatusOK)
 	root := seedStepConversation(t, source.Database, executor.Issue.Key, session, "The private team's implementation.")
+	apitest.SeedExec(t, source.Database, "record the private team's project as the one its worker works in",
+		`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`,
+		session, core.LegionProjectOfForTest(executor.Issue.Key))
 
 	login := apitest.SnapshotReader
 	reader := testserver.TourPerson(login)
@@ -286,7 +289,7 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "record where the sessions worked", `
 		insert into session_projects (session_id, project_key) values ($1, $3), ($2, $3), ($2, $4)
 		on conflict do nothing`, publicWorker, bothWorker, publicProject, privateProject)
-	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
 
 	check := func(t *testing.T, login string, want []string) {
 		t.Helper()
