@@ -154,6 +154,9 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 		}
 	}
 	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent, repo)
+	if manualResults {
+		results.NoBranchNoResult = withoutManualChecks(atHead, results.NoBranchNoResult)
+	}
 	if len(results.NoBranchNoResult) > 0 {
 		pullHeads, err := g.pullHeadsOf(ctx, row)
 		if err != nil {
@@ -513,6 +516,19 @@ const gateReadAtHead = "at head"
 
 func namesBranches(check displaymodel.CheckBlock) bool {
 	return len(check.Branches) > 0
+}
+
+// withoutManualChecks drops from the interim waiver (NoBranchNoResult) each check that CI does
+// not run. With DISPATCH_FORWARD_MERGE_MANUAL_RESULTS on, a merge of the base leaves such a check
+// with no result at the merge commit until its decider records a result or a carry there (R41),
+// so the waiver would let that head merge undecided: the setting ends the waiver for these checks.
+// A CI check whose ci-ok run proves no check keeps its waiver; the setting does not change how CI
+// results count.
+func withoutManualChecks(checks []displaymodel.CheckBlock, waived []string) []string {
+	return slices.DeleteFunc(slices.Clone(waived), func(id string) bool {
+		at := slices.IndexFunc(checks, func(check displaymodel.CheckBlock) bool { return check.BlockID == id })
+		return at >= 0 && checks[at].CI == nil
+	})
 }
 
 func withoutNewestFailures(checks []displaymodel.CheckBlock, waived []string, pullHeads map[string]bool) []string {
