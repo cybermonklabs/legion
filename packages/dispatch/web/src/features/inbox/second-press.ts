@@ -6,14 +6,15 @@ import { MODIFIER_KEYS } from "../shell/keymap";
 
 const SECOND_PRESS_MS = 1_000;
 const SAME_SPOT_PX = 24;
+const SAME_TOUCH_PX = 100;
 
 type Act =
   | { readonly ctrl: boolean; readonly key: string }
-  | { readonly x: number; readonly y: number };
+  | { readonly touch: boolean; readonly x: number; readonly y: number };
 
 interface Presses {
-  latest?: Act;
-  sent?: { readonly askId: string; readonly by: Act; at: number } | undefined;
+  run?: Act;
+  sent?: { readonly askId: string | undefined; readonly by: Act; at: number } | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
@@ -22,7 +23,9 @@ function isSameAct(first: Act, second: Act): boolean {
   if ("key" in first) {
     return "key" in second && first.key === second.key && first.ctrl === second.ctrl;
   }
-  return "x" in second && Math.hypot(second.x - first.x, second.y - first.y) <= SAME_SPOT_PX;
+  if (!("x" in second)) return false;
+  const apart = Math.hypot(second.x - first.x, second.y - first.y);
+  return apart <= (second.touch ? SAME_TOUCH_PX : SAME_SPOT_PX);
 }
 
 function pressesIn(queryClient: QueryClient): Presses {
@@ -31,13 +34,14 @@ function pressesIn(queryClient: QueryClient): Presses {
   const presses: Presses = {};
   pressesOf.set(queryClient, presses);
   const note = (act: Act): void => {
-    presses.latest = act;
-    if (presses.sent !== undefined && !isSameAct(presses.sent.by, act)) presses.sent = undefined;
+    if (presses.run !== undefined && isSameAct(presses.run, act)) return;
+    presses.run = act;
+    presses.sent = undefined;
   };
   window.addEventListener(
     "pointerdown",
-    ({ clientX, clientY, isPrimary }) => {
-      if (isPrimary) note({ x: clientX, y: clientY });
+    ({ clientX, clientY, isPrimary, pointerType }) => {
+      if (isPrimary) note({ touch: pointerType === "touch", x: clientX, y: clientY });
     },
     true
   );
@@ -56,34 +60,55 @@ function pressesIn(queryClient: QueryClient): Presses {
   return presses;
 }
 
+export function useNotedPresses(): void {
+  const queryClient = useQueryClient();
+  useLayoutEffect(() => {
+    pressesIn(queryClient);
+  }, [queryClient]);
+}
+
 export interface AskSubmitGuard extends SubmitGuard {
   press: (fn: () => void) => void;
+  cancelled: () => void;
 }
 
 export function useAskSubmitGuard(askId: string): AskSubmitGuard {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
-  const came = useRef(0);
+  const came = useRef<{ readonly at: number; readonly by: Act | undefined }>({
+    at: 0,
+    by: undefined,
+  });
   const press = useMemo(() => {
     const presses = pressesIn(queryClient);
+    const start = (sender: string | undefined) => {
+      const by = presses.run;
+      presses.sent = by === undefined ? undefined : { askId: sender, at: performance.now(), by };
+    };
     return {
+      came: () => {
+        came.current = { at: performance.now(), by: presses.run };
+      },
       isSecond: () => {
-        const { sent } = presses;
+        const { run, sent } = presses;
+        const now = performance.now();
+        const justCame = now - came.current.at < SECOND_PRESS_MS;
+        if (justCame && run !== undefined && run === came.current.by) return true;
         if (sent === undefined || sent.askId === askId) return false;
-        return performance.now() - Math.max(sent.at, came.current) < SECOND_PRESS_MS;
+        return justCame || now - sent.at < SECOND_PRESS_MS;
       },
       restart: () => {
         if (presses.sent?.askId === askId) presses.sent.at = performance.now();
       },
       send: (fn: () => void) => {
-        const by = presses.latest;
-        presses.sent = by === undefined ? undefined : { askId, at: performance.now(), by };
+        start(askId);
         fn();
       },
+      cancelled: () => start(undefined),
     };
   }, [askId, queryClient]);
   useLayoutEffect(() => {
-    came.current = performance.now();
+    press.came();
     return press.restart;
   }, [press]);
   return useMemo(() => {
@@ -98,6 +123,7 @@ export function useAskSubmitGuard(askId: string): AskSubmitGuard {
       press: (fn) => {
         if (!press.isSecond()) press.send(fn);
       },
+      cancelled: press.cancelled,
       retryLast: ({ retry, variables }) => variables !== undefined && guard(retry),
     };
   }, [press, submitGuard]);

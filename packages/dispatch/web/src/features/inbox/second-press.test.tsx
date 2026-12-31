@@ -5,7 +5,7 @@ import { type ReactNode, useState } from "react";
 
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { userOnFakeClock } from "../../__tests__/user";
-import { useAskSubmitGuard } from "./second-press";
+import { useAskSubmitGuard, useNotedPresses } from "./second-press";
 
 const SPOT = { clientX: 300, clientY: 200 };
 
@@ -42,6 +42,9 @@ function Card({ askId, landing, sent }: Outbox & { askId: string }): ReactNode {
       <button onClick={() => submitGuard.press(send)} type="button">
         Retry kept {askId}
       </button>
+      <button onClick={submitGuard.cancelled} type="button">
+        Cancel {askId}
+      </button>
     </>
   );
 }
@@ -60,6 +63,11 @@ const pressKeys = (keys: string) => userOnFakeClock().keyboard(keys);
 async function press(name: string, coords = SPOT): Promise<void> {
   const target = screen.getByRole("button", { name });
   await userOnFakeClock().pointer([{ coords, keys: "[MouseLeft]", target }]);
+}
+
+async function tap(name: string, coords = SPOT): Promise<void> {
+  const target = screen.getByRole("button", { name });
+  await userOnFakeClock().pointer([{ coords, keys: "[TouchA]", target }]);
 }
 
 beforeEach(() => {
@@ -120,6 +128,56 @@ test("a kept answer sent again by its Retry counts as the first press", async ()
   await press("Retry kept first");
   show("second");
   await press("Answer second");
+  expect(sent).toEqual(["first"]);
+});
+
+test.each([
+  ["click", press, 20],
+  ["tap", tap, 90],
+] as const)(
+  "the second %s on a row never sends the question that the first one opens",
+  async (_, pressOn, apart) => {
+    const box = outbox();
+    function List(): ReactNode {
+      useNotedPresses();
+      const [open, setOpen] = useState(false);
+      return open ? (
+        <Card askId="first" {...box} />
+      ) : (
+        <button onClick={() => setOpen(true)} type="button">
+          Open first
+        </button>
+      );
+    }
+    renderIn(<List />);
+    const beside = { ...SPOT, clientX: SPOT.clientX + apart };
+    await pressOn("Open first");
+    await tick(300);
+    await pressOn("Answer first", beside);
+    expect(box.sent).toEqual([]);
+
+    await tick(750);
+    await pressOn("Answer first", beside);
+    expect(box.sent).toEqual(["first"]);
+  }
+);
+
+test("a question that a press just opened is sent at once from another spot", async () => {
+  const { sent, show } = onePlace();
+  await tap("Cancel first", { clientX: 300, clientY: 600 });
+  show("second");
+  await tap("Answer second");
+  expect(sent).toEqual(["second"]);
+});
+
+test("a second press on Cancel never sends the question of its own card", async () => {
+  const { sent } = onePlace();
+  await press("Cancel first");
+  await press("Answer first");
+  expect(sent).toEqual([]);
+
+  await tick(1_100);
+  await press("Answer first");
   expect(sent).toEqual(["first"]);
 });
 
