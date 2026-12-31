@@ -196,6 +196,9 @@ func (s *Server) JudgeIssueWrite(ctx context.Context, q Queryer, caller RuleCall
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseEndedCloseWithOpenChildren(ctx, q, read.fold, key); err != nil {
+		return nil, err
+	}
 	if rule.On() {
 		conflict, err := ParentStatusConflictOf(ctx, q, plan, rule.Holds, callerProject)
 		if err != nil {

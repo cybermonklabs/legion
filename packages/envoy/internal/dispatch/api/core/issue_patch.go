@@ -978,6 +978,9 @@ func (s *Server) PrepareIssueWrite(
 	if err != nil {
 		return IssueWriteResult{}, err
 	}
+	if err := refuseEndedCloseWithOpenChildren(ctx, tx, fold, key); err != nil {
+		return IssueWriteResult{}, err
+	}
 	if s.Deps.ParentStatusRule.On() {
 		judged := plan
 		if joined != nil {

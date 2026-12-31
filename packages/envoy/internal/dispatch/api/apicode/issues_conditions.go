@@ -5,6 +5,7 @@ var (
 	CloseCallerNotPermitted   = Condition{"close request by a caller without the issue's close right for the requested disposition"}
 	CloseRevisionMoved        = Condition{"verified close of an issue whose revision moved since its caller read it"}
 	CloseChildNotDone         = Condition{"verified close of an issue with a child that is not done"}
+	EndedCloseChildNotDone    = Condition{"ended close of an issue with a child that is not done"}
 	ClosePullRequestStillOpen = Condition{"verified close of an issue with an attributed pull request still open"}
 	CloseDeliveryAbsent       = Condition{"verified close of an issue with a planned merge not delivered, or with no protected merge and no approved check"}
 )

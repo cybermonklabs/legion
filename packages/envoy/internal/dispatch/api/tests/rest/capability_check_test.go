@@ -700,6 +700,15 @@ func TestACallValueTheToolSpecRefusesIsRefusedWithNoVerdict(t *testing.T) {
 			`argument "components" holds no valid value: argument "ids" must be an array`},
 		{"a name in both targets and policy", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled}, map[string]any{"issue": apitest.CapabilityOwnP0, "title": "Two issues"}), "issue"},
 		{"actor in targets", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled, "actor": apitest.BrokerTestSession}, map[string]any{"title": "Named by two actors"}), "actor"},
+		{"ended beside folded_into", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled},
+			map[string]any{"status": "done", "ended": true, "folded_into": apitest.CapabilityOwnP0, "reason": "Moved to another issue.", "expected_sequence": 1}),
+			"ended goes with status done and without folded_into: an ended close closes work that ended without delivery and names no carrier. Use folded_into alone for a fold."},
+		{"ended without status done", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled},
+			map[string]any{"status": "in_progress", "ended": true, "expected_sequence": 1}),
+			"ended goes with status done and without folded_into"},
+		{"ended without a reason", apitest.CapabilityRequest(writer, "dispatch_issue_update", map[string]string{"issue": apitest.CapabilityTitled},
+			map[string]any{"status": "done", "ended": true, "expected_sequence": 1}),
+			"status done requires a nonblank reason. An ordinary close posts it before closing; a fold or an ended close records it on the event."},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := rig.Send(t, writer, row.body, nil).Response

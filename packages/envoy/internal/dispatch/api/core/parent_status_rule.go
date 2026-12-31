@@ -107,7 +107,7 @@ type IssueWriteStep struct {
 	ParentBefore *string `json:"-" dispatch:"private"`
 	Reparent     bool    `json:"-" dispatch:"private"`
 	ParentAfter  *string `json:"-" dispatch:"private"`
-	fold         bool
+	fold, ended  bool
 }
 
 func (step IssueWriteStep) ChangesStatus() bool {
@@ -139,6 +139,7 @@ func issueWritePlanOfPatch(call IssueWriteCall, read issueWriteRead, before mode
 		Reparent:     read.parentProvided,
 		ParentAfter:  read.parent,
 		fold:         read.fold != nil,
+		ended:        read.fold != nil && read.fold.target == "",
 	}}}
 }
 

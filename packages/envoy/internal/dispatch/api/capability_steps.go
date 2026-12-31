@@ -134,6 +134,9 @@ func goingSteps(routes []core.ApiRoute, entry core.GoingAction, arguments goingt
 	if reason := core.CheckGoingOneOf(entry.Action, called); reason != "" {
 		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
 	}
+	if reason := commandArgumentProblem(entry.Action, called); reason != "" {
+		return nil, nil, core.Errorf(apicode.InvalidBody, "%s: %s", entry.Action, reason)
+	}
 	var steps []plannedStep
 	for _, call := range commandCallsOf(entry.Action, called) {
 		step, uncovered := goingStep(routes, entry, call, session)

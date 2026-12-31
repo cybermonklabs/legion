@@ -543,8 +543,12 @@ request closes as before. See [Statuses](/legion/dispatch/issues-and-projects/#s
 codes.
 
 Work that ended without delivery does not wait for its checks.
-The proven architect of its current parent, or of an ancestor that manages it, closes it as ended:
+The proven architect of its current parent closes it as ended:
 `dispatch issue-update --issue <KEY> --status done --ended --reason '<why>' --expected-sequence <last_seq>`.
+When the issue has no other proven architect, the proven architect of the nearest issue above it
+in its Legion tree that has one can close it too.
+That walk up stops at an issue that the Legion daemon reports as its own tree root.
+Dispatch refuses the ended close with `409 CLOSE_CHILD_OPEN` while a direct child of the issue is not done.
 Dispatch records the issue as cancelled with that reason, never as passed, and the checks keep their results.
 
 ## References

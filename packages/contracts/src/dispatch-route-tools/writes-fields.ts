@@ -210,15 +210,17 @@ export const issueFieldWrites = ({
         folded_into: z
           .string()
           .describe(
-            "The issue that carries the work of a cancelled child. From the proven session of the architect of its current parent, or of an ancestor that manages it, run " +
+            "The issue that carries the work of a cancelled child. From its current parent's proven session, run " +
               "dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>."
           )
           .optional(),
         ended: z
           .boolean()
           .describe(
-            "Close a child whose work ended without delivery. From the proven session of the architect of its current parent, or of an ancestor that manages it, run " +
+            "Close a child whose work ended without delivery. From the proven session of the architect of its current parent, or of the nearest issue above it " +
+              "in its Legion tree that has a proven architect when the child has no other proven architect, run " +
               "dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>. " +
+              "Dispatch refuses it with 409 CLOSE_CHILD_OPEN while a direct child of the issue is not done. " +
               "Dispatch records the reason on the cancelled close event, names no carrier, keeps the check results and does not refuse the close for checks that do not pass. " +
               "Give ended without folded_into, with status done, a reason and expected_sequence. The CLI sends the reason as fold_reason and posts no separate message."
           )

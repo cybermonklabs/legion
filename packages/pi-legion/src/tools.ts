@@ -880,25 +880,29 @@ export function createLegionTool(deps: {
         "`CLOSE_CHECK_FAILED`, `CLOSE_CHECK_PENDING`, `CLOSE_DEFECT_OPEN` or `CLOSE_ASK_OPEN`) to resolve the hold before calling `close_root` again. " +
         "On `CLOSE_REVISION_STALE`, read the issue again before deciding.\n" +
         "\n#### Children\n\n" +
-        "- To end a child whose work is done, folded into another issue or no longer needed, first preserve its work and move its dependents as below. " +
-        "Then message the child's own architect with the reason. " +
-        "That architect stops the child's remaining tasks with `stop_task`, which holds the child. " +
-        "To close a child you own before its work merges, write the status in Dispatch. " +
-        "Use `dispatch issue-update --issue <KEY> --status done --reason '<why>'` for finished work or work no longer needed. " +
-        "To fold a child, read its last_seq with `dispatch api --path /api/v1/issues/<child>`. " +
-        "From the proven session of the architect of its current parent, or of an ancestor that manages it, run " +
+        "- A child ends one of three ways. " +
+        "Work that is done and delivered closes by Dispatch's verified close: call `close_root` for the child, and do not write its status. " +
+        "Work that moves to another issue is folded into that carrier. " +
+        "Work that ended without delivery, or that is no longer needed, is closed as ended. " +
+        "Before a fold or an ended close, preserve the child's work and move its dependents as below. " +
+        "If the child has its own architect, message that architect with the reason first: it stops the child's remaining tasks with `stop_task`, which holds the child. " +
+        "Read the child's last_seq with `dispatch api --path /api/v1/issues/<child>`. " +
+        "To fold the child, from the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "The carrier is the issue that takes over the work. " +
-        "To close a child whose work ended without delivery, run `dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>` " +
-        "from that same session: Dispatch records a cancelled close with the reason, never a pass, and the child's checks need not pass. " +
+        "To close the child as ended, run `dispatch issue-update --issue <child> --status done --ended --reason '<why>' --expected-sequence <last_seq>` " +
+        "from the proven session of the architect of its current parent, or of the nearest issue above it in its tree that has a proven architect when the child has no other proven architect. " +
+        "Dispatch records a cancelled close with the reason, never a pass, and the child's checks need not pass. " +
+        "Dispatch refuses the ended close with `CLOSE_CHILD_OPEN` while a child of that child is not done: end that one first. " +
         "If the reply is lost, repeat the same command with the original sequence. " +
-        "Otherwise ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
-        "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
+        "If Dispatch refuses the fold or the ended close with `STATUS_WRITE_NOT_PERMITTED`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch. " +
+        "For each issue that waits on this child, change its blocker before the fold: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
+        "Before an ended close, decide for each such issue whether it can run without the child's work, since the close meets its blocker. " +
         "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
-        "Have the worker push any work the carrier needs before you message the child's architect.\n" +
+        "Have the worker push any work the carrier needs before the fold.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
-        "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
+        "Close it with your own GitHub App (`gh pr close`) before the fold or the ended close, or immediately if the child already closed.\n" +
         "- When the child leaves the workflow, Legion stops other workers but keeps any open retro and the merged child's production check. " +
         "Legion keeps their current turns and pods they still need. The notice to a kept worker ends its phase work and tells a retro worker that the retro follows.\n" +
         "- An agent's exit write (`done`, `backlog`, `icebox` or `triage`) stands and takes the issue out of the workflow; Legion writes no status back.\n" +

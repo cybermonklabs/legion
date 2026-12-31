@@ -86,6 +86,25 @@ func bareReply(command string, given goingtools.Arguments) (string, bool) {
 	return core.CommandUUID(given.Text("reply_to"))
 }
 
+const (
+	issueUpdateDoneRule     = "status done requires a nonblank reason. An ordinary close posts it before closing; a fold or an ended close records it on the event."
+	issueUpdateEndedRefusal = "ended goes with status done and without folded_into: an ended close closes work that ended without delivery and names no carrier. Use folded_into alone for a fold."
+)
+
+func commandArgumentProblem(command string, given goingtools.Arguments) string {
+	if command != "dispatch_issue_update" || !given.Picks("ended", goingtools.GuardTrue{}) {
+		return ""
+	}
+	_, folds := given["folded_into"]
+	switch {
+	case given.Text("status") != "done" || folds:
+		return issueUpdateEndedRefusal
+	case strings.TrimSpace(given.Text("reason")) == "":
+		return issueUpdateDoneRule
+	}
+	return ""
+}
+
 func commandCallOf(command string, given goingtools.Arguments) commandCall {
 	call := commandCall{arguments: maps.Clone(given)}
 	call.addLines(command)
