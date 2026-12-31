@@ -195,15 +195,20 @@ var otherPoliciesTables = []string{
 
 func matchOtherPolicies(t *testing.T) {
 	t.Helper()
-	var policies strings.Builder
-	for _, table := range otherPoliciesTables {
-		policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
-		if err != nil {
-			t.Fatal(err)
+	for path, tables := range map[string][]string{
+		"migrations/20261229080524_other_policies.up.sql":               otherPoliciesTables,
+		"migrations/20261230225800_file_text_search_owed_closed.up.sql": {"file_text_search_owed"},
+	} {
+		var policies strings.Builder
+		for _, table := range tables {
+			policy, err := rowSecurityPolicySQL(RowSecurityClasses, table)
+			if err != nil {
+				t.Fatal(err)
+			}
+			policies.WriteString(policy)
 		}
-		policies.WriteString(policy)
+		matchContentMigration(t, path, RowSecurityClasses.readsStopped(contentPolicies.Wait, tables, policies.String()))
 	}
-	matchContentMigration(t, "migrations/20261229080524_other_policies.up.sql", RowSecurityClasses.readsStopped(contentPolicies.Wait, otherPoliciesTables, policies.String()))
 }
 
 // TestContentMigrationColumnsPrecedeStampers: a stamp reads the columns of other tables too, so each of them has to be there
