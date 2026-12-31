@@ -85,7 +85,7 @@ func (s *Store) IssueRevisions(ctx context.Context, repo string, issues []string
 	), placements as (
 		select c.key, md5(string_agg(h.placement, ';' order by h.number)) as digest
 		from candidates c join head_placements h on h.number = c.number
-		where h.issue_key = c.key or h.unread or h.issue_key is null
+		where h.issue_key = c.key or h.issue_key is null
 		group by c.key
 	)
 	select i.key,
