@@ -4,8 +4,7 @@ body: |-
   lenses, limit set, members, OpenAPI document, priorities, request-key receipt counts,
   server processes, source maps and users are RFC 9457 problems under application/problem+json.
   Their code, error and richer refusal members remain available beside type, title, status
-  and detail. The router's cookie-origin 403, invalid X-Forwarded-For 400 and dev-host 421
-  remain plain {code, error} under application/json until the final refusal part.
+  and detail.
   A broadcast whose recipient lookup fails answers a fixed ENVOY_UNAVAILABLE message on
   both API versions instead of the listener's error text.
 time: 2026-12-29T07:30:00Z

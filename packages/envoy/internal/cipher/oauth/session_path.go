@@ -143,8 +143,8 @@ func (p *Provider) IntrospectStoredPathAs(ctx context.Context, token string, rea
 
 // IntrospectServedPathAs is IntrospectStoredPathAs for a listener that is about to serve the token's
 // session on sessionpath.Legacy. It first stores that path for a session without one, or keeps it
-// from lapsing (PathSettings.Serves). It stores no first path for a token that the hub refuses before
-// it asks for the path (ciphertoken.HubRefusal), and nothing for one that the hub takes for no
+// from lapsing (PathSettings.Serves). It stores no first path for a token that ciphertoken.HubRefusal
+// refuses, and nothing for one that the hub takes for no
 // session's. A session without a path is then answered sessionpath.TryAgain too. A token whose entry
 // names this listener and leaves the hub out is judged like any other, although the hub refuses it:
 // the listener alone serves its session, which then keeps its path if the entry names the hub later.

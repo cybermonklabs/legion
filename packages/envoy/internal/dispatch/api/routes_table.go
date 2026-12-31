@@ -1,7 +1,6 @@
 package api
 
 import (
-	"fmt"
 	"net/http"
 	"slices"
 	"sort"
@@ -133,7 +132,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	rows := s.registeredRows()
 	size := 2 * len(rows)
 	for index := range declared {
-		if declared[index].Decl.TestHook {
+		if declared[index].Decl.TestHook.Marked() {
 			size += 2
 		} else {
 			size++
@@ -141,7 +140,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	}
 	routes := make([]core.ApiRoute, 0, size)
 	for _, declaration := range declared {
-		if !declaration.Decl.TestHook {
+		if !declaration.Decl.TestHook.Marked() {
 			route := core.V1Route(s.Server, declaration.Decl)
 			route.Ref = declaration.Ref
 			routes = append(routes, route)
@@ -181,25 +180,7 @@ func (s *server) routesWithBrokerReplays() ([]core.ApiRoute, map[string]bool) {
 	if faults := core.DelegationPolicyFaults(routes); len(faults) > 0 {
 		panic("api: the route table's grants to a delegation-only token are invalid: " + strings.Join(faults, "; "))
 	}
-	if faults := applyRefusalForms(routes, s.Registries()); len(faults) > 0 {
-		panic("api: the route table's refusal forms are invalid: " + strings.Join(faults, "; "))
-	}
 	return routes, s.mountBrokerReplays(routes)
-}
-
-func applyRefusalForms(routes []core.ApiRoute, registries core.RouteRegistries) []string {
-	var faults []string
-	for index := range routes {
-		route := &routes[index]
-		if route.RefusalForm == 0 {
-			route.RefusalForm = registries.Of(route.Ref.Module).Defaults.RefusalForm
-		}
-		if route.RefusalForm == core.RefusalProblem && !route.Decoded() {
-			faults = append(faults, fmt.Sprintf("%s %s states the problem form, which only a row the rules of /api/v2 bind answers in",
-				route.Method, route.Pattern))
-		}
-	}
-	return faults
 }
 
 func (s *server) registeredRows() []core.RegisteredRow {
@@ -210,15 +191,6 @@ func (s *server) registeredRows() []core.RegisteredRow {
 		rows = append(rows, core.RegisteredRow{Row: build(s.Server), Ref: core.RouteRef{Module: registry.Module, Row: true, Index: index}})
 	}
 	slices.SortFunc(rows, func(left, right core.RegisteredRow) int { return core.ByRowPatternThenMethod(left.Row, right.Row) })
-	return rows
-}
-
-func (s *server) routeRows() []core.RouteRow {
-	refs := s.registeredRows()
-	rows := make([]core.RouteRow, len(refs))
-	for index, row := range refs {
-		rows[index] = row.Row
-	}
 	return rows
 }
 

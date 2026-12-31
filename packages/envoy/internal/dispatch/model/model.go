@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -121,8 +122,9 @@ func (a *ActorAct) Holds(scope string) bool {
 
 // Credential is the request's credential as optionalActor resolved it: the scopes it holds, the
 // agent it names, what a broker-issued token's project scope lets it write, and whether it may
-// only read. A pointer, so Actor stays comparable with ==, which this package's callers and its
-// tests rely on.
+// only read. LostProjects is a broker token that listed projects and may reach none of them any
+// more, which one that never listed any is not. A pointer, so Actor stays comparable with ==, which
+// this package's callers and its tests rely on.
 type Credential struct {
 	Scopes               []string
 	Session              string
@@ -141,6 +143,7 @@ type Credential struct {
 	BoxMachine           string `json:"-"`
 	KeyThumbprint        string `json:"-"`
 	Projects             []string
+	LostProjects         bool
 	ResultsOnly          bool
 	CI                   *cipheroauth.Run
 	DeploysOnly          bool
@@ -174,8 +177,9 @@ func (c *Credential) IsPerson() bool {
 // that token and never from a request body. It is nil for every other
 // credential and for a token whose scope names no single project. A token that
 // names a project writes every project's objects that a credential naming none
-// may write, a private project it does not name excepted. A target that
-// resolves to no project or to nothing is refused it (api/project_scope.go).
+// may write, except a private project that it does not name or that the person
+// it acts for does not see. A target that resolves to no project or to nothing
+// is refused it (api/project_scope.go).
 type Actor struct {
 	Kind       string       `json:"kind"`
 	ID         string       `json:"id"`
@@ -454,12 +458,7 @@ func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 }
 
 // AnchorInput selects document text by quote or identifies a browser-owned mark.
-type AnchorInput struct {
-	Artifact   string  `json:"artifact" required:"true"`
-	Quote      *string `json:"quote,omitempty"`
-	Occurrence *int    `json:"occurrence,omitempty"`
-	MarkID     *string `json:"mark_id,omitempty"`
-}
+type AnchorInput = posts.AnchorInput
 
 //carry:part projects_model.go
 

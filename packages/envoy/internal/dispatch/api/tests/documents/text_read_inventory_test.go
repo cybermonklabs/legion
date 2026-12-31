@@ -598,12 +598,12 @@ func scopedReadInventory() []scopedRead {
 				{path: "decisions[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
 			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
-		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: ask,
-			target: issueV2("/decisions?include=open_questions"),
-			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder},
-				{path: "open_questions[].thread.replies[]", kind: "comment"},
+		{route: "/api/v2/issues/{key}/decisions", form: "open questions and entries", kinds: ask,
+			target: issueV2("/decisions?include=open_questions,entries"),
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
+				{path: "items[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
-			expect: scopedNames("bq1", "bq2")},
+			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 
 		{route: "/api/v1/agents/{session_id}/messages", kinds: message,
 			target: fixed("/api/v1/agents/" + scopedReadSession + "/messages"), texts: scopedMessageRows, expect: agentConversations},
@@ -687,6 +687,11 @@ func scopedReadInventory() []scopedRead {
 		{route: "/api/v2/issues/{key}/references", form: "linked from", kinds: every(),
 			target: func(f *scopedReadFixture) string {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "three lists", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 
@@ -996,7 +1001,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	onProject := func(name, kind, collection, login string, input map[string]any) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/"+collection, input, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/"+collection, input, login)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
 		}

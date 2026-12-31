@@ -366,7 +366,7 @@ for (const label of ["Reason box", "Request changes opener"] as const) {
     const dialog = page.getByRole("dialog", { name: "Request changes" });
     const opener = button(page, "Request changes");
     const reason = dialog.getByLabel("Reason");
-    const url = new RegExp(`/api/v1/artifacts/${artifact}/reviews$`);
+    const url = new RegExp(`/api/v1/artifacts/${artifact}/versions/\\d+/reviews$`);
     if (label === "Request changes opener") {
       await checkOpener({
         opener,

@@ -454,12 +454,16 @@ func TestProvisionTraceAgentChild(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &a); err != nil {
 		t.Fatal(err)
 	}
+	// The volume's git drops each -c pair before it starts the real git, so the agent's identity goes
+	// in the environment: a runner with no global git identity would refuse the commit otherwise.
+	env := append(slices.Clone(a.Env), "GIT_AUTHOR_NAME=Agent", "GIT_AUTHOR_EMAIL=agent@example.invalid",
+		"GIT_COMMITTER_NAME=Agent", "GIT_COMMITTER_EMAIL=agent@example.invalid")
 	for _, argv := range [][]string{
-		{"git", "-c", "user.name=Agent", "-c", "user.email=agent@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "the agent's work"},
+		{"git", "commit", "--quiet", "--allow-empty", "-m", "the agent's work"},
 		{"git", "push", "--quiet", "--force", a.Push, "HEAD:refs/heads/" + a.Branch},
 	} {
 		command := exec.Command(a.Git, argv[1:]...)
-		command.Dir, command.Env = a.Workspace, a.Env
+		command.Dir, command.Env = a.Workspace, env
 		if out, err := command.CombinedOutput(); err != nil {
 			t.Fatalf("the agent's %s: %v\n%s", strings.Join(argv, " "), err, out)
 		}

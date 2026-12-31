@@ -153,6 +153,7 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateAdviceProject(t, handler, "EXCLA")
 	document := apitest.UploadDocument(t, handler, "/api/v1/projects/EXCLA", "notes.md", "# Notes\n\nOne.\n")
+	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "GET /api/v2/artifacts/{id}/events")
 	appendFeedEvents(t, database, model.Event{ArtifactID: new(document.Artifact.ID)},
 		"comment.created", model.PlanRecorded.Type(), "comment.edited", "comment.created", model.PlanRecorded.Type(),
 		"comment.created", "comment.created", "comment.created")
@@ -163,7 +164,11 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 		{"/api/v1", "order=desc", func(target string) pagedEventsV2 {
 			return pagedEventsV2{Items: apitest.ReadFeed(t, handler, target)}
 		}},
-		{"/api/v2", "sort=-seq", func(target string) pagedEventsV2 { return readFeedV2(t, handler, target) }},
+		{"/api/v2", "sort=-seq", func(target string) pagedEventsV2 {
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			contract.Hold(t, route, response)
+			return feedPageV2Of(t, target, response)
+		}},
 	} {
 		feed := version.prefix + "/artifacts/" + document.Artifact.ID + "/events"
 		whole := version.read(feed)

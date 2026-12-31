@@ -16,7 +16,6 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -157,11 +156,11 @@ func (r *ciRig) makeDurable() {
 	}
 }
 
-func newCIIntake(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
+func newCIIntake(tuning *ciIntakeTuning, client *envoybustest.Client, pool *store.Pool, leases DurableLeases, registry *cievents.Registry, met *metrics.Registry) *CIIntake {
 	if met == nil {
 		met = metrics.New()
 	}
-	intake := newCILane(tuning, client, pool, leases, registry, bus.Stream, ciIntakeDurable, ciIntakeDurable)
+	intake := newCILane(tuning, client, pool, leases, registry, testnatsstream.NotificationsStream, ciIntakeDurable, ciIntakeDurable)
 	intake.metrics = registerCIIntakeMetrics(met, intake.heldCount, intake.replayer.Attempts)
 	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake
@@ -260,6 +259,14 @@ func (r *ciRig) publish(item contracts.Envelope) uint64 {
 		r.t.Fatalf("publish %s: %v", item.Topic, err)
 	}
 	return ack.Sequence
+}
+
+func (r *ciRig) awaitExpired(seq uint64) {
+	r.t.Helper()
+	testwait.Until(r.t, fmt.Sprintf("message %d to expire", seq), func() (error, bool) {
+		_, err := r.js.GetMsg(testnatsstream.NotificationsStream, seq)
+		return err, errors.Is(err, natsgo.ErrMsgNotFound)
+	})
 }
 
 func (r *ciRig) publishDelivery(kind, delivery, body string) uint64 {

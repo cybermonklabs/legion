@@ -146,8 +146,8 @@ function stillHolds(record: ProjectAccess, change: RefusedChange): boolean {
   return !asWanted(record, change.input);
 }
 
-function refusalText(project: string, change: RefusedChange): string {
-  const { error, input } = change;
+function refusalText(change: RefusedChange): string {
+  const { error } = change;
   if (envoyIsBehind(change)) {
     return "The project is private in Dispatch. Envoy has not confirmed yet that it holds the project's messages back. Dispatch keeps trying.";
   }
@@ -158,8 +158,10 @@ function refusalText(project: string, change: RefusedChange): string {
     return "Dispatch is still sending an approval for this person. Try again in a moment.";
   }
   if (error instanceof SendStoppedError) {
-    const request = accessRequest(project, input);
-    return stoppedWriteNote("the access change", "saved", { ...request, stopped: error });
+    return stoppedWriteNote("the access change", "saved", {
+      anew: "Making the change again is a new write, so check first that nobody has made a newer change.",
+      stopped: error,
+    });
   }
   return apiErrorMessage(error, "Could not change project access.");
 }
@@ -187,6 +189,7 @@ export function ProjectAccessPanel({
   const transferSection = useRef<HTMLElement>(null);
   const peopleHeading = useRef<HTMLHeadingElement>(null);
   const removing = useRef<HTMLButtonElement>(null);
+  const [askingPublic, setAskingPublic] = useState(false);
   const [newOwner, setNewOwner] = useState<string>();
   const [openList, setOpenList] = useState<"people" | "owner">();
   const [pickedHere, setPickedHere] = useState<readonly string[]>([]);
@@ -263,9 +266,7 @@ export function ProjectAccessPanel({
   const refusals = new Set(
     refused
       .filter((change) => stillHolds(record, change))
-      .map(
-        (change) => `${accessChangeLabel(project, change.input)}: ${refusalText(project, change)}`
-      )
+      .map((change) => `${accessChangeLabel(project, change.input)}: ${refusalText(change)}`)
   );
   const restricted = me.data?.member_kind === "restricted";
   const person = me.data?.person;
@@ -312,12 +313,10 @@ export function ProjectAccessPanel({
               aria-checked={isPrivate}
               aria-label="Private project"
               className="inline-flex min-h-11 shrink-0 items-center md:min-h-9"
-              {...heldPress(busy, () =>
-                submit({
-                  kind: "visibility",
-                  visibility: isPrivate ? "public" : "private",
-                })
-              )}
+              {...heldPress(busy, () => {
+                if (isPrivate) setAskingPublic(true);
+                else submit({ kind: "visibility", visibility: "private" });
+              })}
               role="switch"
               type="button"
             >
@@ -448,6 +447,19 @@ export function ProjectAccessPanel({
             without={record.owner}
           />
         </section>
+      ) : null}
+      {askingPublic && canEdit ? (
+        <ConfirmDialog
+          body="Everybody can then read it."
+          confirmLabel="Make public"
+          focusFirst="cancel"
+          onCancel={() => setAskingPublic(false)}
+          onConfirm={() => {
+            submit({ kind: "visibility", visibility: "public" });
+            setAskingPublic(false);
+          }}
+          title={`Make ${project} public?`}
+        />
       ) : null}
       {newOwner === undefined || !canEdit ? null : (
         <ConfirmDialog

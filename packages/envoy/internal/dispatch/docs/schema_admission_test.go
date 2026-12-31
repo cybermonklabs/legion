@@ -389,6 +389,68 @@ func TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates(t
 	}
 }
 
+// A page that connects while a process that cannot read what it creates is live is held read-only,
+// and nothing on its connection says when that process has gone. So the pass that finds the page
+// admitted closes the socket, and the page connects again and writes. It closes no socket that is
+// read-only for another reason: its reconnect would be answered the same, and every pass after it
+// would close it again.
+//
+//nolint:paralleltest // it stages a block in pmdoc's schema manifest for the whole process (pmdoc.UseStagedBlockForTest in newAdmissionServer).
+func TestAdmissionRecheckClosesASocketThatOnlyTheFleetHeldReadOnly(t *testing.T) {
+	person := PersonCaller("alice")
+	for _, row := range []struct {
+		name        string
+		caller      SocketCaller
+		closedIssue bool
+		above       int
+		closed      int64
+	}{
+		{name: "a page that the fleet admits by now", caller: person, closed: 1},
+		{name: "a page that the fleet still does not admit", caller: person, above: 1},
+		{name: "a person who may only read", caller: SocketCaller{Actor: person.Actor, ReadOnly: true}},
+		{name: "an agent", caller: SocketCaller{Actor: model.Actor{Kind: "session", ID: "reader", Proven: true}}},
+		{name: "a person on a closed issue", caller: person, closedIssue: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID, _ := newAdmissionServer(t, false)
+			server := handedCallerServer(t, service, row.caller)
+			if row.closedIssue {
+				if _, err := service.store.Pool.Exec(context.Background(), `update issues set closed_at = now() where key = 'DOC-1'`); err != nil {
+					t.Fatalf("close the document's issue: %v", err)
+				}
+			}
+			fleetProcess(t, service, pmdoctest.BeforeLinkedImagesSchemaVersion, pmdoctest.BeforeLinkedImagesSchemaCreatable, 0)
+			query := page(pmdoc.SchemaVersion()+row.above, pmdoc.SchemaCreatable()+row.above)
+			token := query.Get("schema_version")
+			connection := mustDialPage(t, server.URL, artifactID, query)
+			if tokenWritable(t, connection, artifactID, token) {
+				t.Fatal("the page is writable beside a live process that cannot read what it creates")
+			}
+			recheck := func(when string, passes, closed int64) {
+				t.Helper()
+				if err := service.recheckSchemaAdmissions(context.Background()); err != nil {
+					t.Fatalf("%s: re-check the sockets' admission: %v", when, err)
+				}
+				requireRecheckCounts(t, service, when, passes, closed)
+			}
+			recheck("while the older process is live", 1, 0)
+
+			if _, err := service.store.Pool.Exec(context.Background(), `delete from server_processes`); err != nil {
+				t.Fatalf("stop the older build's process: %v", err)
+			}
+			recheck("once the older process has gone", 2, row.closed)
+			if row.closed > 0 {
+				requireRevokedClose(t, connection, "the socket that only the fleet held read-only")
+				connection = mustDialPage(t, server.URL, artifactID, query)
+			}
+			if writable := tokenWritable(t, connection, artifactID, token); writable != (row.closed > 0) {
+				t.Errorf("after the older process has gone the page is writable=%t, want %t", writable, row.closed > 0)
+			}
+			recheck("on the pass after that", 3, row.closed)
+		})
+	}
+}
+
 // Each pass of the re-check is counted with the sockets that pass closed: none on a pass over a
 // fleet that admits both pages; the older page's socket on the pass after a process of the next
 // build joins; and none on a pass after that, which finds the older page's socket closing and the
