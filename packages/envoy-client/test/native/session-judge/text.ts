@@ -125,6 +125,7 @@ export function textOf(
         newerThan(last),
       ]),
     bad: [...facts.bad].sort(byName).map(([key, call]) => [key, newerThan(call)]),
+    isListMalformed: facts.isListMalformed,
     freed: [...facts.freed].sort(),
     answeredCalls: [...facts.answeredCalls]
       .filter(([key]) => openKeys.has(key))

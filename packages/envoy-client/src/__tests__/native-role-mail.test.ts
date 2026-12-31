@@ -831,13 +831,13 @@ describe("the end of the program", () => {
     expect([rig.since(), ended]).toEqual([["end", "end"], true]);
   });
 
-  test("E4: an end that is refused is told in the log, and ends it", async () => {
+  test("E4: an end that is refused is told to the host and in the log, and ends it", async () => {
     const rig = new Rig().holds();
     void rig.mail.close();
     await rig.wait(300);
     rig.beats.at(-2)?.answer({ result: "refused", code: "no_session" });
     await rig.wait(MINUTE);
-    expect(rig.since()).toEqual(["end", "end"]);
+    expect(rig.since()).toEqual(["end", "end", "presence-refused"]);
     expect(rig.logged).toHaveLength(1);
     expect(rig.logged[0]).toContain("no_session");
   });

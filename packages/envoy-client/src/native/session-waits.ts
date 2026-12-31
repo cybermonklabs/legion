@@ -135,6 +135,12 @@ export function idle(before: Pace, now: number): Pace {
     : { ...before, wait: { ...wait, since: until, missingSince: until, tries: 0 } };
 }
 
+/** @internal The call is wanted and waits for something else than its own pause. */
+export function heldUp(before: Pace, now: number): Pace {
+  const wait = { since: now, missingSince: now, tries: 0, until: now };
+  return before.wait === undefined ? { ...before, wait } : before;
+}
+
 export function wanted(before: Pace, now: number): Pace {
   const { hold, wait } = before;
   if (hold !== "blocked" || (wait !== undefined && wait.since <= now)) return before;
