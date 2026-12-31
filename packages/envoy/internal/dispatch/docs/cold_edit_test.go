@@ -266,6 +266,9 @@ func TestAColdEditDecodesTheStoredHistoryOnce(t *testing.T) {
 					t.Fatal("the appended history changed which earlier blocks kept their IDs")
 				}
 			}
+			if version == versions {
+				next.Children = next.Children[:len(next.Children)-1]
+			}
 			tree = &next
 		}
 		held := writer.StateVector()
