@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/search/coverage",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightFilteredForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightFiltered,
 	Description: core.RouteDescriptionNumbers.Sprintf("Meaning search's coverage {identity, place, model, total, kinds, not_indexed}: the configured embedder's identity, its place (bedrock, azure, or dev for a local harness) and model, all three null with none configured; then, in total and for each kind (issue, document_block, comment_block, message_block, ask_part), the searchable items, how many carry a current vector from that identity, how many lack one, how many failed for good, and how many seconds the oldest lacking item has waited (null when none lacks). not_indexed names every kind of node neither leg of search holds a row of - component, session, document_version, result and handoff - each {kind, items}, items being how many of it the database holds, counted from the table that holds it; such a kind is named rather than left out, so a reader never reads it as a covered kind with nothing lacking, and it is in no total. Every number reads one database snapshot, under a 10 s statement_timeout. A statement that runs past it does not finish, so its counts are unknown, and answers 503 SEARCH_COVERAGE_TIMEOUT, which is no count of zero. The route answers 503 SEARCH_COVERAGE_NOT_FILLED until the selected counts are ready. More than %[1]d relevant unapplied marks or unfolded deltas returns 503 SEARCH_COVERAGE_FOLD_BEHIND. Each refusal is to be asked again later."+
 		" The report counts every project and answers only a caller that may read every project; "+
 		"any other caller receives 404 NOT_FOUND and no counts."+
@@ -37,6 +38,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: apiMoveServer}).searchCoverage(arg0, arg1)
 	},
 	Successor: core.SuccessorIs(http.MethodGet, "/search-coverage"),
-	Read:      core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI},
+	Read:      routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 	Shape:     core.RouteShape{Status: http.StatusOK, Response: model.SearchCoverage{}},
 })

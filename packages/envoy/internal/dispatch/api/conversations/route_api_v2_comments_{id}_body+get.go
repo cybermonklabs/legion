@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/comments/{id}/body", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/comments/{id}/body", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  core.ReadNoHistory,
 		Description: "Read a comment's body, the singleton under the comment that the dashboard editor reads and saves: " +
 			"id, the comment's id; body, the text it stores; " +
@@ -29,10 +30,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"do). 404 COMMENT_NOT_FOUND for an id no comment has. A process of a build that has no body route " +
 			"answers this method 404 NO_ROUTE.",
 		Handler:  (&Server{Server: s}).getCommentBodyV2,
-		Resource: "body", Kind: core.KindSingletonForAPI,
+		Resource: "body", Kind: routing.KindSingleton,
 		Shape:       core.RouteShape{Status: http.StatusOK, Response: commentBodyV2{}},
 		IDs:         v2CommentIDs(),
 		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, commentMissingRefusal},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

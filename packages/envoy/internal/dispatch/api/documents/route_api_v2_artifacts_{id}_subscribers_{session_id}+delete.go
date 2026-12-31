@@ -4,12 +4,13 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Caller: core.CallerRule{Kind: core.CallerSubscriptionRemoverForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodDelete, Pattern: "/artifacts/{id}/subscribers/{session_id}", Caller: routing.Caller{Kind: routing.CallerSubscriptionRemover}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Ask a session's own program to end the session's subscription to a project document. A person asks it " +
 			"for any session, at a browser or with a credential that holds the person scope; a session asks it for itself " +
 			"alone, with a credential that proves the session and needs no scope. Every other credential is " +
@@ -27,12 +28,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"does not exist. A document of a project the caller does not see, whatever scopes its credential holds, is " +
 			"answered exactly as one that does not exist, and the Envoy listener is not asked.",
 		Handler:  (&Server{Server: s}).unsubscribeArtifactSessionV2,
-		Resource: "subscribers", Kind: core.KindItemForAPI, Key: "{session_id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.ActorInput{}, Optional: true},
+		Resource: "subscribers", Kind: routing.KindItem, Key: "{session_id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: core.ActorInput{}, Optional: true},
 		Shape: core.RouteShape{Status: http.StatusAccepted, Response: core.UnsubscribeAnswer{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI, SessionPath: "session_id",
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact, SessionPath: "session_id",
 		IDs:         core.V2DocumentIDs(),
 		Refusals:    core.UnsubscribeRefusals(core.ProjectDocumentRefusals(core.UndeclaredKeyRefusal, core.UnsubscribeUnprovenRefusal, core.DocumentDeletedRefusal)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

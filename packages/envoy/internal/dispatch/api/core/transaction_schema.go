@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type decodedWriteSchemaKey struct{}
@@ -56,7 +57,7 @@ func (answer *SchemaAnswer) Write(body []byte) (int, error) {
 	return answer.body.Write(body)
 }
 
-func (answer *SchemaAnswer) WriteJSON(status int, body any) {
+func (answer *SchemaAnswer) routing.WriteJSON(status int, body any) {
 	if answer.status != 0 {
 		return
 	}
@@ -95,7 +96,7 @@ func UnderDecodedWriteSchema[T any](s *Server, w http.ResponseWriter, r *http.Re
 		apirefusal.RecordCode(w, made.answer.code, made.answer.callStatus)
 	}
 	if made.answer.holdsJSON {
-		WriteJSON(w, made.answer.status, made.answer.json)
+		routing.WriteJSON(w, made.answer.status, made.answer.json)
 	} else if made.answer.status != 0 {
 		w.WriteHeader(made.answer.status)
 		_, _ = w.Write(made.answer.body.Bytes())

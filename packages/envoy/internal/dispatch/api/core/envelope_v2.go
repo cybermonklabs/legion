@@ -41,7 +41,7 @@ const SessionOrderText = "sort=-last_seen (the default) lists the newest heartbe
 
 type SessionListQuery struct {
 	PageQuery `dispatch:"private"`
-	Sort      QuerySort `query:"sort" enum:"last_seen,session_id" default:"-last_seen"`
+	Sort      routing.QuerySort `query:"sort" enum:"last_seen,session_id" default:"-last_seen"`
 	After     *string   `query:"after"`
 }
 
@@ -49,7 +49,7 @@ func (query SessionListQuery) CheckPosition() error {
 	if query.After == nil {
 		return nil
 	}
-	if query.Sort != (QuerySort{Field: "session_id"}) {
+	if query.Sort != (routing.QuerySort{Field: "session_id"}) {
 		return Errorf(apicode.InvalidQuery, "after reads the order of sort=session_id alone: send sort=session_id beside it")
 	}
 	if query.Offset > 0 {
@@ -77,37 +77,7 @@ func SessionPage[T any](newestFirst []T, query SessionListQuery, sessionID func(
 
 const IncludedPageMax = 20
 
-func IncludedPageDefault(bounds ListBounds) int {
-	_, fallback, _ := bounds.Limits()
-	if fallback == 0 || fallback > IncludedPageMax {
-		return IncludedPageMax
-	}
-	return fallback
-}
-
-func includeMembersText(members []string, conjunction string) string {
-	words := make([]string, len(members))
-	for index, member := range members {
-		words[index] = "include=" + member
-	}
-	if len(words) < 2 {
-		return strings.Join(words, "")
-	}
-	return strings.Join(words[:len(words)-1], ", ") + " " + conjunction + " " + words[len(words)-1]
-}
-
-func RendersEachRowText(members []string) string {
-	if len(members) > 1 {
-		return ", which render each listed row"
-	}
-	return ", which renders each listed row"
-}
-
-func IncludedPageText(bounds ListBounds, members []string) string {
-	return fmt.Sprintf("1 to %d (default %d) with %s", IncludedPageMax, IncludedPageDefault(bounds), includeMembersText(members, "or"))
-}
-
-func IncludedPageLimitText(bounds ListBoundsForAPI, query any) string {
+func IncludedPageLimitText(bounds routing.ListBounds, query any) string {
 	schema, err := CompileV2Query(query)
 	if err != nil {
 		panic(fmt.Sprintf("includedPageLimitText(%T): %v", query, err))
@@ -117,5 +87,5 @@ func IncludedPageLimitText(bounds ListBoundsForAPI, query any) string {
 	}
 	least, fallback, most := bounds.Limits()
 	return fmt.Sprintf("limit %d to %d (default %d), and %s, and offset;", least, most, fallback,
-		IncludedPageText(bounds, schema.Rendering.Renders))
+		routing.IncludedPageText(bounds, schema.Rendering.Renders))
 }

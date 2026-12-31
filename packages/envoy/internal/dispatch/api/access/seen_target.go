@@ -16,6 +16,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -111,7 +112,7 @@ func MarkedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
+func missingAskAnswer(ids routing.IDRoute) http.HandlerFunc {
 	if ids.NoNotFound {
 		return noContentAnswer
 	}

@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-// refuseEdit sends ops to the document and returns the refusal's body, failing the test when the
 func RefuseEdit(t *testing.T, handler http.Handler, artifactID string, ops []map[string]any) core.ErrorBodyForTest {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{

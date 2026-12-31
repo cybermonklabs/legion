@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 func init() { addTourSteps("issues", issuesTourSteps) }
@@ -408,7 +409,7 @@ func issuesTourSteps() []TourStep {
 				project, _, _ := strings.Cut(issue.Key, "-")
 				SetDefaultRepository(t, tour.Handler, project, repo)
 				tour.Github.Answer(http.MethodGet, "/repos/"+repo+"/commits/"+apitest.ShaOne, func(w http.ResponseWriter, _ *http.Request) {
-					core.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.ShaOne})
+					routing.WriteJSON(w, http.StatusOK, map[string]string{"sha": apitest.ShaOne})
 				})
 				tour.IssueDocument(t, issue.Key, "verification.md", apitest.TourChecks)
 				earlier := apitest.RecordBranchResultAsPerson(t, tour.Handler, issue.Key, "bob",
@@ -524,8 +525,6 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
-	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
-	tour.Listener.Mu.Unlock()
+	tour.Set(t, sidebyside.State{Interests: &sidebyside.Interests{Session: session, Topics: []string{contracts.LegacyDispatchIssueSubject(key, ">")}}})
 	return session
 }

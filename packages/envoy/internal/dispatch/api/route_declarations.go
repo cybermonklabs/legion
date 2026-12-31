@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // RouteDeclaration is one route /api/v2 serves, with three declarations of its row that GET /api/v2
@@ -28,7 +29,7 @@ func RouteDeclarations() []RouteDeclaration {
 			Path:                route.Pattern,
 			NoRequestKey:        route.NoRequestKey,
 			CallerIntrospection: route.CallerIntrospection,
-			AnswersAsOf:         route.Read.AsOf == core.AsOfAnswersForAPI,
+			AnswersAsOf:         route.Read.AsOf == routing.AsOfAnswers,
 		}
 	}
 	return declarations

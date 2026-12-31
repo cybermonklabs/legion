@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/lenses", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Invoke a lens on one visible node under its canonical owning issue: " +
 			"{on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from GET /api/v2/lens-kinds. " +
 			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result. " +
@@ -21,10 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"410 ARTIFACT_DELETED, naming who deleted the document and when; a lens invoked on the document before " +
 			"its delete stays. " +
 			"No event is appended and no delivery is sent.",
-		Handler: (&Server{Server: s}).invokeLensV2, Resource: "lenses", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: LensInvocationInput{}},
+		Handler: (&Server{Server: s}).invokeLensV2, Resource: "lenses", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: LensInvocationInput{}},
 		Shape: core.RouteShape{Status: http.StatusCreated, Response: lensInvoked{}},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
 			core.DocumentDeletedRefusal,
@@ -40,6 +41,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.LensVisibilityInvalid, Code: apicode.InvalidAttributeValue},
 			{Condition: apicode.AuthorProvedByNobody, Code: apicode.AuthorNamesNobody},
 		},
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })

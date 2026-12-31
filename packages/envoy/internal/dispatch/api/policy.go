@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var operationOnlyFields = []string{
@@ -16,7 +17,7 @@ var operationOnlyFields = []string{
 	"Delegation", "DelegationState", "DelegationRead", "TargetsPathIssue", "SendsOnLaterPost", "OutsideTeam", "HidesRow",
 }
 
-func defaultRefusals(module string, defaults core.Policy) []string {
+func defaultRefusals(module string, defaults routing.Policy) []string {
 	value := reflect.ValueOf(defaults)
 	var refused []string
 	for _, name := range operationOnlyFields {
@@ -27,10 +28,10 @@ func defaultRefusals(module string, defaults core.Policy) []string {
 	return refused
 }
 
-func routeFromPolicy(method, pattern string, p core.Policy, query any, body core.RequestBodyForAPI, out reflect.Type) core.ApiRoute {
+func routeFromPolicy(method, pattern string, p routing.Policy, query any, body routing.RequestBody, out reflect.Type) core.ApiRoute {
 	row := core.RouteRow{
 		Method: method, Pattern: pattern, Caller: p.Caller, Sight: p.Sight, OwnerRules: p.OwnerRules, VariesOnAsks: p.VariesOnAsks,
-		Versions: p.Versions, OfINFRA979: p.OfINFRA979, Resource: p.Resource, Kind: p.Kind,
+		Versions: p.Versions, Undecoded: p.Undecoded, Resource: p.Resource, Kind: p.Kind,
 		Key: p.Key, TimeFields: p.TimeFields, Position: p.Position, CrossProject: p.CrossProject,
 		Query: query, Body: body, Refusals: p.Refusals, RefusalForm: p.RefusalForm, List: p.List,
 		AdminsReach: p.AdminsReach, AccessAccountsReach: p.AccessAccountsReach, PrivacyStoresReach: p.PrivacyStoresReach,
