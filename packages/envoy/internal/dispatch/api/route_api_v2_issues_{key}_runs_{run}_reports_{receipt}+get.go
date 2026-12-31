@@ -16,6 +16,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"With Dispatch-Trees: 1, field_trees holds the display trees of the body as a handoff read does.",
 		Handler: (&server{Server: s}).getRunReport, Resource: "reports", Kind: core.KindItemForAPI, Key: "{run}/{receipt}",
 		Shape: core.RouteShape{Status: http.StatusOK, Response: runReportRead{}}, NoCommand: "program-only:run-report",
-		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal, runReportMissingRefusal},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.IssueMissingRefusal, runReportInputRefusal, runReportForbiddenRefusal,
+			runReportNoSessionRefusal, runReportMissingRefusal,
+			{Condition: apicode.ProjectNotCovered, Code: apicode.ProjectScope}},
+		RefusalForm: core.RefusalProblem,
 	}
 })

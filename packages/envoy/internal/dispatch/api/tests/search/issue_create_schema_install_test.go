@@ -110,6 +110,7 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 	type stored struct {
 		rows     map[string]int64
 		spec     string
+		version  string
 		versions int
 		key      string
 	}
@@ -139,19 +140,20 @@ func TestAnIssueCreateTwoInstallsOvertakeStoresWhatACreateMadeAfterThemStores(t 
 		}
 		return stored{
 			rows: rows, spec: testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
+			version:  apitest.LatestVersionText(t, database, issue.PrimaryArtifactID),
 			versions: len(apitest.DocumentVersions(t, handler, issue.PrimaryArtifactID)), key: issue.Key,
 		}, gateRuns
 	}
 	for _, route := range []string{"/api/v1/issues", "/api/v2/issues"} {
-		if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1)); err != nil {
+		if err := pmdoc.Install(pmdoctest.CalloutKindDefault(t, pmdoc.BuiltSchemaVersion()+1, "note")); err != nil {
 			t.Fatalf("install the schema that the create starts under: %v", err)
 		}
-		got, gates := create(route, pmdoctest.CalloutKindCreatableSince(t, 1), apitest.CalloutKindDefault(t, "warning"))
+		got, gates := create(route, pmdoctest.CalloutKindDefault(t, 1, "note"), pmdoctest.CalloutKindDefault(t, 1, "warning"))
 		if gates != 3 {
 			t.Errorf("POST %s that two installs overtook ran its duplicate gate %d times, want 3", route, gates)
 		}
 		want, undisturbed := create(route)
-		if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 || !strings.Contains(want.spec, `kind="warning"`) {
+		if undisturbed != 1 || want.rows["issues"] != 1 || want.rows["near_copy_checks"] != 1 || want.versions != 1 || want.version != want.spec || !strings.Contains(want.version, `kind="warning"`) {
 			t.Fatalf("POST %s after the installs ran %d gates and stored %+v, want one gate, issue, near-copy check and version", route, undisturbed, want)
 		}
 		if !reflect.DeepEqual(got, want) {
