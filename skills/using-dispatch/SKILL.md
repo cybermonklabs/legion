@@ -93,14 +93,15 @@ Update your file before the save in each of these cases:
 To update your file:
 
 1. Read the document with `dispatch doc-read`.
-   The lines from `Document token:` on are not part of its text.
+   The lines from `Document token:` on are not part of its text, and in a version the lines from `Content:` on are not.
 
 2. Compare it with the version that your file came from.
    That is the read that you made your file from, or `dispatch doc-read --version <n>` where an upload printed version `<n>`.
-   If you have neither, `dispatch read --issue KEY` lists each version with its author: use the newest one that your session wrote.
+   If you have neither, or your file came from no version of the document, compare the document with your file:
+   keep each passage that your file lacks, unless you removed it yourself.
 
 3. Put each difference in your file, deletions too.
-   Only a version shows the state and the answer of an ask, so do not count those.
+   Ignore the state and the answer of an ask, which only a version shows.
    If no text differs, a comment or an answer changed the token: leave your file as it is.
 
 4. Save the file with the token of that read.

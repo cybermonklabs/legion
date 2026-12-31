@@ -12,12 +12,12 @@ export function dispatch_doc_read() {
     example: { issue: "DSP-1" },
     description:
       "Read a live document, an uploaded file, or a version of either. Use dispatch read for issue status, events or an individual ask. " +
-      "For a live document, use its `Document token:` and, if shown, `Delete count:` to guard a dispatch doc-edit, or a save of the whole file with dispatch artifact. " +
+      "For a live document, use its `Document token:` and, if shown, `Delete count:` to guard a dispatch doc-edit, or a save with dispatch artifact of a file that holds this text. " +
       "Use --blocks for IDs, block tokens and table indexes.\n\n" +
       "Live Markdown omits ask states and answers. `Answered` names the block, answerer, time, selected options and answer. `Resolved` names the block. " +
       "After the Markdown, Dispatch prints every open comment or ask thread anchored to the document. It omits answered and resolved asks. " +
       "Read a version for the stored Markdown that the approval hash describes. A version read has no separate `Answered` or `Resolved` lines.\n\n" +
-      "For uploaded files and pictures, use the latest `Document token:` to guard a replacement with dispatch artifact. " +
+      "For uploaded files and pictures, use the latest `Document token:` to guard a replacement that you made from this version with dispatch artifact. " +
       "A version read prints `Content: sha256:…` instead. Text keeps its stored bytes except for a final line feed Dispatch adds if missing. " +
       "Claude Code and Codex name a file containing the full output when they cut it at 25,000 characters. " +
       "Dispatch shows each requested PNG, JPEG, GIF or WebP up to 3,750,000 bytes with its name, type, size and version. Repeat reads show it again. " +

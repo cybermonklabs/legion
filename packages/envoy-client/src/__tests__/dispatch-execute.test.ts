@@ -15831,7 +15831,6 @@ describe("executeDispatchTool", () => {
       "issue DSP-42 already holds plan.md (slug plan-md, kind doc) at version 2, which user alice wrote. " +
         ARTIFACT_NAME_EXISTS_RULE,
     ]);
-    expect(failure.problems[0]).toContain("--precondition-json");
     await expect(upload({ issue: "DSP-42", name: "plan-md", content: "# Plan\n" })).rejects.toThrow(
       "already holds plan.md"
     );

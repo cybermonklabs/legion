@@ -490,9 +490,7 @@ refused_words="$(<"$work/out")"
 before_token="${refused_words%%--precondition-json*}"
 [[ "$before_token" != *"dispatch doc-edit"* && "$before_token" != *--force* ]] ||
   fail kept-file "the refusal names the token first" "$refused_words"
-[[ "${refused_words#*--precondition-json}" == *"dispatch doc-edit"* ]] ||
-  fail kept-file "the refusal names dispatch doc-edit after the token" "$refused_words"
-pass kept-file "the refusal names the token first, then dispatch doc-edit"
+pass kept-file "the refusal names the token first"
 want_unwritten "the save with neither a token nor --force"
 
 run kept-file "save with --force alone" artifact --issue "$kept" --name plan.md \

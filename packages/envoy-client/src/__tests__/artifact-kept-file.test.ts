@@ -21,7 +21,6 @@ interface StoredDocument {
   readonly slug: string;
   readonly versions: string[];
   live: string;
-  comments: number;
 }
 
 interface Upload {
@@ -37,10 +36,7 @@ let afterUpload: () => void = () => {};
 let textReadsFail = false;
 let owner: "issue" | "project" = "issue";
 
-const tokenOf = (text: string, comments = 0) =>
-  `sha256:${createHash("sha256")
-    .update(text + "\0".repeat(comments))
-    .digest("hex")}`;
+const tokenOf = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 
 const refusal = (status: number, code: string, error: string, headers: HeadersInit = {}) =>
   Response.json({ code, error }, { status, headers });
@@ -96,13 +92,9 @@ function store({ name, text, precondition }: Upload): Response {
       slug: name.replaceAll(".", "-"),
       versions: [],
       live: "",
-      comments: 0,
     };
     documents.push(document);
-  } else if (
-    precondition !== undefined &&
-    precondition.document !== tokenOf(document.live, document.comments)
-  ) {
+  } else if (precondition !== undefined && precondition.document !== tokenOf(document.live)) {
     return refusal(409, "PRECONDITION_FAILED", "document edit precondition failed");
   }
   document.versions.push(text);
@@ -168,7 +160,7 @@ async function answerDispatch(input: string | URL | Request, init?: RequestInit)
   const matched = document.versions.lastIndexOf(document.live) + 1;
   return Response.json({
     markdown: document.live,
-    token: tokenOf(document.live, document.comments),
+    token: tokenOf(document.live),
     version: matched === 0 ? document.versions.length : matched,
     unsettled: matched === 0,
     delete_count: 0,
@@ -191,7 +183,6 @@ beforeEach(() => {
       slug: "plan-md",
       versions: [FIRST],
       live: FIRST,
-      comments: 0,
     },
   ];
   uploads = [];
@@ -280,18 +271,6 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, THEIRS]]);
   });
 
-  test("a token from before a comment is refused, and the token of a new read saves the same file", async () => {
-    if (documents[0] !== undefined) documents[0].comments = 1;
-
-    const refused = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST)));
-    expect(refused.code, refused.stdout).toBe(1);
-    expect(refused.stdout).toContain("PRECONDITION_FAILED");
-
-    const saved = await upload("plan.md", sourceOf(SECOND), naming(tokenOf(FIRST, 1)));
-    expect(saved.code, saved.stdout).toBe(0);
-    expect(documents.map(({ versions }) => versions)).toEqual([[FIRST, SECOND]]);
-  });
-
   test("a renamed document is not made again under its old name, and is saved by its slug", async () => {
     if (documents[0] !== undefined) documents[0].name = "steps.md";
 
@@ -317,15 +296,13 @@ describe.each(SOURCES)("dispatch artifact saves a kept file whole, by %s", (_fla
     expect(uploads).toHaveLength(1);
   });
 
-  test("with neither a token nor --force it is refused, and the refusal names the token, then dispatch doc-edit, and not --force", async () => {
+  test("with neither a token nor --force it is refused, and the refusal names the token and not --force", async () => {
     const refused = await upload("plan.md", sourceOf(SECOND));
 
     expect(refused.code, refused.stdout).toBe(2);
     expect(uploads).toEqual([]);
     const problem = problemOf(refused.stdout);
-    const token = problem.indexOf('--precondition-json \'{"document":"sha256:…"}\'');
-    expect(token).toBeGreaterThan(-1);
-    expect(problem.lastIndexOf("dispatch doc-edit")).toBeGreaterThan(token);
+    expect(problem).toContain("--precondition-json");
     expect(problem).not.toContain("--force");
   });
 

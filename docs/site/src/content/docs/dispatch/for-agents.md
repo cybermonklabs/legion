@@ -351,17 +351,21 @@ Never delete and insert text that did not change: it gets new block ids, and its
 The token for a save comes only from the `dispatch doc-read` or the upload that your file came from.
 Both print it as `Document token: sha256:…`, so after an upload the next save of the same file needs no read before it.
 The token that `dispatch doc-edit` prints is for the next `dispatch doc-edit`, not for a save: an edit without a token applies over what others wrote since your last read, so its token can stand for text that your file does not hold, and a save with it would remove that text with no refusal.
-After a `dispatch doc-edit`, read the document with `dispatch doc-read`, compare it with the version your file came from, and put each difference in your file before the next save.
+After a `dispatch doc-edit`, update your file before the next save.
+Read the document with `dispatch doc-read`, compare it with the version your file came from, and put each difference in your file, deletions too.
+That version is the read that you made your file from, or `dispatch doc-read --version <n>` where an upload printed version `<n>`.
+If you have neither, compare the document with your file, and keep each passage that your file lacks, unless you removed it yourself.
+Ignore the states and answers of asks, which only a version shows.
 Dispatch checks the token against the live document under the write's own lock.
 An upload prints no token where somebody wrote to the document after it or where the token could not be read: read the document and update your file in the same way.
-That version is the read that you made your file from, or `dispatch doc-read --version <n>` where an upload printed version `<n>`; `dispatch read --issue KEY` lists each version with its author.
-Only a version shows the states and answers of asks, so a difference there needs no change of your file.
 A token under a name the owner does not hold is refused before the upload is sent, so a mistyped name makes no second document; a renamed document is saved under its new name or its slug.
 The read also prints `Delete count: <n>` under the token, the document's count of deletes; send it with the token as `--delete-count <n>`, so the upload is judged at the read its content was made at, and Dispatch refuses it `409 DOCUMENT_DELETED_SINCE_READ` if the document was deleted since that read.
 The count goes in that flag alone: `--precondition-json` holds no count, and a `delete_count` inside it is refused before anything is sent.
 `dispatch doc-edit` and `dispatch edit-ask` take the count the same way, and `dispatch doc-edit` prints the token and the count it was made at, which the next guarded edit sends.
 A call that names no count reads the document's text just before it writes and sends that read's count.
-An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written: the refusal names the document and tells you to read the document again with `dispatch doc-read`, to put each difference from the version your file came from in your file, deletions too, and then to upload the file with the token of that read, since that token with the old file would remove what somebody else wrote.
+An upload naming a token the document has moved past is refused `409 PRECONDITION_FAILED` and nothing is written.
+The refusal names the document and tells you to update your file in the same way and to upload it with the token of that read.
+That token with the old file would remove what somebody else wrote.
 A comment on the document or an answer to one of its asks changes its token too, and then no text differs.
 An upload that names no token is taken for now, unchecked, since older `dispatch` commands cannot name one; name it anyway, because Dispatch will refuse a replacement naming none again once every deployed command sends one.
 An upload that replaces a file or a picture names the token of the version it replaces the same way: `dispatch doc-read` of the file prints its latest version's `Document token: sha256:…` line in the header, before the file's text, and an upload naming any other token is refused `409 PRECONDITION_FAILED` as a document's is; a named version's read prints its hash as `Content: sha256:…` instead.

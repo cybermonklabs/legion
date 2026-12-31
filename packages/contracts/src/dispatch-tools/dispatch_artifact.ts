@@ -42,8 +42,8 @@ export function dispatch_artifact() {
       "PRECONDITION_FAILED means that somebody changed the artifact or commented on it after that token, and nothing was written. " +
       "To update your file, read the document and compare it with the version your file came from. " +
       "That is the read that you made your file from, or dispatch doc-read --version <n> where an upload printed version <n>. " +
-      "Put each difference in your file, deletions too. Only a version shows the states and answers of asks, so do not count those. " +
-      "For a document, leave out the lines that dispatch doc-read prints from `Document token:` on. For a file, leave out its first line. " +
+      "Put each difference in your file, deletions too. Ignore the states and answers of asks, which only a version shows. " +
+      "Of a document that dispatch doc-read prints, leave out the lines from `Document token:` or `Content:` on. Of a file, leave out the lines up to the first empty one. " +
       "If no text differs, a comment or an answer changed the token, so leave your file as it is. Then save with the token of that read. " +
       "A new token with your old file removes what others wrote, and Dispatch does not refuse it.\n\n" +
       "If the owner holds nothing under the name, the command refuses the token and uploads nothing. " +
@@ -85,7 +85,7 @@ export function dispatch_artifact() {
       force: z
         .boolean()
         .describe(
-          "Without a token, write the next version and do not check the version it replaces. Use it only where dispatch doc-read of a file or picture prints no token, or a refusal names it. The command checks the text before checking for an existing name."
+          "Without a token, write the next version and do not check the version it replaces. Use it only where dispatch doc-read of a file or picture prints no token, to replace a document that answers DOC_SCHEMA, or where a refusal names it. The command checks the text before checking for an existing name."
         )
         .optional(),
       precondition: uploadPreconditionArgument(z),

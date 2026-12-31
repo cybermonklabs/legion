@@ -61,7 +61,9 @@ export const ARTIFACT_NAME_EXISTS_RULE =
   'To save a file that you keep, upload it whole with the token of the version it came from: --precondition-json \'{"document":"sha256:…"}\'. ' +
   "The dispatch doc-read or the upload of that version printed that token. " +
   "If you do not have it, or you ran dispatch doc-edit since, read the document and compare it with that version. " +
-  "Put each difference in your file, deletions too, and use the token of that read. To change a few words, use dispatch doc-edit.";
+  "Put each difference in your file, deletions too, and use the token of that read. " +
+  "If your file came from no version of this document, choose another name, or add your text to that read. " +
+  "To change a few words, use dispatch doc-edit.";
 
 function artifactKindWord(kind: string): string {
   return { doc: "document", file: "file", image: "picture" }[kind] ?? kind;
