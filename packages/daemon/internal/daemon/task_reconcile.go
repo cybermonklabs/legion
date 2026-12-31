@@ -287,6 +287,11 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 		if err != nil {
 			return err
 		}
+		if hint.ParentChanged {
+			if _, err := q.applyTaskParentChange(ctx, snapshot, hint, readEvent); err != nil {
+				return err
+			}
+		}
 		if snapshot.Open && before < snapshot.Revision {
 			var applied int64
 			if hint.Kind == intake.StopReachedEventType {
@@ -349,6 +354,37 @@ func (q *taskIssueQueue) wakeQueuedRootsAfterParentChange(ctx context.Context, a
 		q.wakeLifecycleIssue(ctx, root.Key)
 	}
 	return nil
+}
+
+func (q *taskIssueQueue) applyTaskParentChange(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
+	change, fact, err := intake.ReadTaskIssueLifecycle(ctx, readEvent, hint)
+	if err != nil || !change.ParentChanged {
+		return false, err
+	}
+	if !snapshot.Open || fact.StatusChanged || change.RemovedLabel || len(q.lifecycleHandlers) == 0 || q.work.records == nil ||
+		!claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
+		return true, nil
+	}
+	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issue whose Dispatch parent moved", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return q.work.records.Issue(ctx, tx, hint.Issue)
+	})
+	if err != nil || recorded == nil {
+		return true, err
+	}
+	if snapshot.Revision > fact.Seq {
+		superseded, err := intake.TaskParentSuperseded(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision)
+		if err != nil || superseded {
+			return true, err
+		}
+	}
+	if !snapshot.PositionalPlan() {
+		fact.Blockers = nil
+	}
+	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
+		return true, err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), fact, q.lifecycleHandlers...)
+	return true, err
 }
 
 const (
@@ -878,12 +914,30 @@ func (q *taskIssueQueue) catchUpTaskClosedPeriod(ctx context.Context, snapshot d
 }
 
 func (q *taskIssueQueue) applyTaskCloseFact(ctx context.Context, snapshot dispatch.WorkflowSnapshot, id int64, fact intake.Fact) error {
-	if closed, ok := fact.(intake.DispatchIssue); ok && closed.VerifiedCloseAt != nil && closed.Parent == "" &&
-		snapshot.Issue == closed.Key && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
-		closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+	if closed, ok := fact.(intake.DispatchIssue); ok && snapshot.Issue == closed.Key {
+		if closed.VerifiedCloseAt != nil && closed.Parent == "" && snapshot.Parent == nil && snapshot.Status == record.DoneStatus && !snapshot.Open {
+			closed.TaskCloseRetros = heldTaskCloseRetros(snapshot)
+		}
+		closed.DeliveredCommits = taskDeliveredCommits(snapshot)
 		fact = closed
 	}
 	return q.applyTaskCloseFactFrom(ctx, "dispatch", id, fact)
+}
+
+func taskDeliveredCommits(snapshot dispatch.WorkflowSnapshot) []string {
+	var commits []string
+	for _, attempt := range snapshot.Attempts {
+		if attempt.Delivered && attempt.Report != nil && attempt.Report.Commit != "" {
+			commits = append(commits, attempt.Report.Commit)
+		}
+	}
+	for _, pull := range snapshot.PullRequests {
+		if pull.State == "merged" && pull.Protected && pull.Head != "" {
+			commits = append(commits, pull.Head)
+		}
+	}
+	slices.Sort(commits)
+	return slices.Compact(commits)
 }
 
 func heldTaskCloseRetros(snapshot dispatch.WorkflowSnapshot) []intake.TaskCloseRetro {

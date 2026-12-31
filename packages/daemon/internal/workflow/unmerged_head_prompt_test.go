@@ -18,8 +18,9 @@ import (
 
 // TestTheNextChangesStartInstructionsNameNoUnprovableUnmergedHead states the rule the removal of the
 // daemon's GitHub reads (INFRA-3570 DEL-4 part 3) owes the rows that removal strands. A live
-// unmerged_head reason can no longer be proved: nothing records its proof once outbox_close_read.go
-// is deleted. It can no longer be withdrawn either: the withdrawal refuses by
+// unmerged_head reason can no longer be proved by the next change: since outbox_close_read.go is
+// deleted, only an agent's done that brings Dispatch's delivery of the head proves it
+// (record.ProveCarriedUnmergedHeads). It can no longer be withdrawn either: the withdrawal refuses by
 // kind (workflow/defects.go, DEFECT_HEAD_NOT_MERGED) and tells the architect to merge a commit that
 // is already merged. So its text must not reach the next change's start instructions. An ordinary
 // reported defect must still reach them: that is the control.
@@ -95,14 +96,26 @@ func TestTheNextChangesStartInstructionsNameNoUnprovableUnmergedHead(t *testing.
 	}
 }
 
-func TestAnAgentsOwnDoneOfAVerifyingIssueIsADoneThoughItCarriesAnUnmergedHead(t *testing.T) {
+// TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarriedHeadsDelivered: an
+// agent's done of a verifying issue whose change carries an unmerged head ends the run only where the
+// Dispatch workflow read at the done shows that head delivered, and that proof is recorded on the head.
+// A head the read does not show delivered keeps the issue in verifying, as before. No carried head,
+// and a close Dispatch ended as folded, end the run whatever the read shows.
+func TestAnAgentsOwnDoneOfAVerifyingIssueEndsTheRunOnlyWhereDispatchShowsItsCarriedHeadsDelivered(t *testing.T) {
 	t.Parallel()
+	const head = "9999999999999999999999999999999999999999"
 	for _, tc := range []struct {
-		name    string
-		carried bool
+		name      string
+		carried   bool
+		delivered []string
+		folded    bool
+		ends      bool
 	}{
-		{name: "a pending unmerged head", carried: true},
-		{name: "no unmerged head", carried: false},
+		{name: "a carried head Dispatch shows delivered", carried: true, delivered: []string{"1111111111111111111111111111111111111111", head}, ends: true},
+		{name: "a carried head Dispatch shows no delivery of", carried: true, delivered: []string{"1111111111111111111111111111111111111111"}},
+		{name: "a carried head and no Dispatch read", carried: true},
+		{name: "no carried head", ends: true},
+		{name: "a folded close of a carried head", carried: true, folded: true, ends: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -120,7 +133,6 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueIsADoneThoughItCarriesAnUnmergedHead(t 
 			}
 			engine := testEngine(config.DesignGateOff, nil)
 			if tc.carried {
-				const head = "9999999999999999999999999999999999999999"
 				reported := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					_, err := tx.Exec(t.Context(), `insert into defects (issue, generation, kind, text, head, reported_at, carried_by, merged_at)
@@ -128,13 +140,32 @@ func TestAnAgentsOwnDoneOfAVerifyingIssueIsADoneThoughItCarriesAnUnmergedHead(t 
 					return err
 				})
 			}
+			done := intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.closed", Status: record.DoneStatus,
+				Title: "a verifying change", Rank: "U", HandedOver: true, ActorSession: "ses-architect", StatusChanged: true, DeliveredCommits: tc.delivered}
+			if tc.folded {
+				done.FoldedCloseSeq = done.Seq
+			}
 
-			applyMirrored(t, pool, engine, "own-done", intake.DispatchIssue{Key: key, ResolvedRepo: "sjawhar/legion", Seq: 5, Type: "issue.closed",
-				Status: record.DoneStatus, Title: "a verifying change", Rank: "U", HandedOver: true, ActorSession: "ses-architect", StatusChanged: true})
+			applyMirrored(t, pool, engine, "own-done", done)
 
-			if got := storedIssue(t, pool, key); got.Status != record.DoneStatus || got.Phase == phase.Verifying {
+			got := storedIssue(t, pool, key)
+			if tc.ends && (got.Status != record.DoneStatus || got.Phase == phase.Verifying) {
 				t.Fatalf("%s with %s after an agent's own done = %s/%s, Dispatch's %s; want it done here, out of verifying",
 					key, tc.name, got.Phase, got.Status, got.DispatchStatus)
+			}
+			if !tc.ends && (got.Phase != phase.Verifying || got.Status != "testing") {
+				t.Fatalf("%s with %s after an agent's own done = %s/%s, Dispatch's %s; want it kept in verifying at testing",
+					key, tc.name, got.Phase, got.Status, got.DispatchStatus)
+			}
+			if !tc.carried {
+				return
+			}
+			var proved bool
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				return tx.QueryRow(t.Context(), `select unmerged_head_proved_at is not null from defects where issue = $1 and head = $2`, key, head).Scan(&proved)
+			})
+			if want := slices.Contains(tc.delivered, head); proved != want {
+				t.Fatalf("the carried head of %s with %s is proved delivered = %t, want %t", key, tc.name, proved, want)
 			}
 		})
 	}

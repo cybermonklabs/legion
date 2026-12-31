@@ -178,11 +178,31 @@ func TestAParentReadThatFailsIsNoEvidenceThatAMemberLeftItsTree(t *testing.T) {
 			t.Fatalf("%s under %s (%s) = outside %v, %v; want outside %v", row.member.Key, row.parent, row.name, outside, err, row.outside)
 		}
 	}
+	for _, row := range []struct {
+		name      string
+		parent    string
+		ancestors []string
+		left      bool
+	}{
+		{name: "control: no parent and no ancestors", parent: "", ancestors: []string{}, left: true},
+		{name: "a parent recorded in another tree, beneath that tree's root", parent: "LEGION-300", ancestors: []string{"LEGION-300"}, left: true},
+		{name: "a hidden parent beneath its own root", parent: "", ancestors: []string{"LEGION-208"}, left: false},
+		{name: "a parent recorded in another tree, beneath its own root", parent: "LEGION-300", ancestors: []string{"LEGION-300", "LEGION-208"}, left: false},
+	} {
+		left, err := engine.LeftTree(ctx, tx, member, row.parent, row.ancestors)
+		if err != nil || left != row.left {
+			t.Fatalf("%s under %s with ancestors %v (%s) = left %v, %v; want left %v", member.Key, row.parent, row.ancestors, row.name, left, err, row.left)
+		}
+	}
 	failing, cancel := context.WithCancel(ctx)
 	cancel()
 	outside, err := engine.ParentOutsideTree(failing, tx, member, "LEGION-300")
 	if err == nil || outside {
 		t.Fatalf("%s under LEGION-300 on a read that fails = outside %v, %v; want an error and no move out of %s", member.Key, outside, err, member.Tree)
+	}
+	left, err := engine.LeftTree(failing, tx, member, "", []string{"LEGION-300"})
+	if err == nil || left {
+		t.Fatalf("%s with no parent and an ancestor read that fails = left %v, %v; want an error and no move out of %s", member.Key, left, err, member.Tree)
 	}
 }
 

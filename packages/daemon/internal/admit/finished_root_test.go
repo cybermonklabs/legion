@@ -964,16 +964,21 @@ const (
 func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name   string
-		parent string
-		known  bool
-		leaves bool
+		name        string
+		parent      string
+		known       bool
+		ancestors   []string
+		noAncestors bool
+		leaves      bool
 	}{
-		{name: "no parent, on the event that moved it", parent: "", known: true, leaves: true},
-		{name: "a parent in another live tree", parent: ltElsewhereChild, known: true, leaves: true},
-		{name: "a null on an event that did not move the parent, as Dispatch writes a parent it does not show", parent: "", known: false, leaves: false},
-		{name: "a parent the daemon does not record", parent: "LEGION-999", known: true, leaves: false},
-		{name: "a parent in the same tree", parent: ltSibling, known: true, leaves: false},
+		{name: "no parent, on the event that moved it", parent: "", known: true, ancestors: []string{}, leaves: true},
+		{name: "a parent in another live tree", parent: ltElsewhereChild, known: true, ancestors: []string{ltElsewhereChild, ltElsewhere}, leaves: true},
+		{name: "a null on an event that did not move the parent, as Dispatch writes a parent it does not show", parent: "", known: false, ancestors: []string{ltRoot}, leaves: false},
+		{name: "a parent the daemon does not record", parent: "LEGION-999", known: true, ancestors: []string{"LEGION-999"}, leaves: false},
+		{name: "a parent in the same tree", parent: ltSibling, known: true, ancestors: []string{ltSibling, ltRoot}, leaves: false},
+		{name: "a hidden parent beneath the old root, which Dispatch writes as a null with the old root among the ancestors", parent: "", known: true, ancestors: []string{ltRoot}, leaves: false},
+		{name: "a hidden parent beneath a member of the old tree, which Dispatch writes as a null with that member among the ancestors", parent: "", known: true, ancestors: []string{ltSibling}, leaves: false},
+		{name: "no parent on an event without ancestors, as Dispatch stored before it wrote them", parent: "", known: true, noAncestors: true, leaves: false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -982,7 +987,8 @@ func TestAMemberWhoseDispatchParentLeavesItsTreeRunsAsATreeOfItsOwn(t *testing.T
 			seedMirrorChild(t, pool, ltSibling, "in_progress", ltRoot)
 
 			applyMirrored(t, pool, admission, "moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-				Status: "in_progress", Title: ltMember, Parent: row.parent, ParentKnown: row.known, Rank: "B", HandedOver: true}, engine)
+				Status: "in_progress", Title: ltMember, Parent: row.parent, ParentKnown: row.known, Ancestors: row.ancestors, AncestorsKnown: !row.noAncestors,
+				Rank: "B", HandedOver: true}, engine)
 			spPass(t, pool, admission)
 			applyMirrored(t, pool, admission, "sibling-edited", intake.DispatchIssue{Key: ltSibling, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 				Status: "in_progress", Title: ltSibling, Parent: ltRoot, ParentKnown: true, Rank: "C", HandedOver: true}, engine)
@@ -1099,7 +1105,7 @@ func TestAChildOfAMemberThatLeftItsTreeLeavesOnItsOwnNextEvent(t *testing.T) {
 		LastDispatchSeq: 1, HandedOver: true})
 
 	applyMirrored(t, pool, admission, "member-moved", intake.DispatchIssue{Key: ltMember, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "in_progress", Title: ltMember, ParentKnown: true, Rank: "B", HandedOver: true}, engine)
+		Status: "in_progress", Title: ltMember, ParentKnown: true, Ancestors: []string{}, AncestorsKnown: true, Rank: "B", HandedOver: true}, engine)
 	if moved := issue(t, pool, ltMember); moved.Tree != ltMember {
 		t.Fatalf("%s after its move = tree %s, want its own", ltMember, moved.Tree)
 	}
@@ -1108,7 +1114,7 @@ func TestAChildOfAMemberThatLeftItsTreeLeavesOnItsOwnNextEvent(t *testing.T) {
 	}
 
 	applyMirrored(t, pool, admission, "child-edited", intake.DispatchIssue{Key: ltChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "in_progress", Title: ltChild, Parent: ltMember, ParentKnown: true, Rank: "C", HandedOver: true}, engine)
+		Status: "in_progress", Title: ltChild, Parent: ltMember, ParentKnown: true, Ancestors: []string{ltMember}, AncestorsKnown: true, Rank: "C", HandedOver: true}, engine)
 	child := issue(t, pool, ltChild)
 	if child.Tree != ltChild || child.Generation != 2 || child.Phase != phase.Planning {
 		t.Fatalf("the child %s after its own event = tree %s, generation %d, phase %s; want its own tree at generation 2 in planning",

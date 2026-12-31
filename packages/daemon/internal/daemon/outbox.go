@@ -1634,6 +1634,11 @@ func (handOverRule) firstAttempt(ctx context.Context, r *outbox, row record.Outb
 	if holds, err := r.handOverHolds(ctx, row, payload); err != nil || !holds {
 		return false, err
 	}
+	if payload.HandOverLeft {
+		if stands, err := r.leftHandOverStands(ctx, row, payload, issue); err != nil || !stands {
+			return false, err
+		}
+	}
 	if issue.Status == payload.Status && issue.HandedOver {
 		return false, r.consumeHandover(ctx, row, payload, issue)
 	}
@@ -2006,6 +2011,45 @@ func (r *outbox) handOverHolds(ctx context.Context, row record.OutboxRow, payloa
 	r.log.Info("outbox hand-over no longer holds; finished without writing", "row", row.ID, "issue", row.Issue,
 		"tree", payload.HandOverTree, "linger", payload.HandOverLinger)
 	return false, nil
+}
+
+func (r *outbox) leftHandOverStands(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	var member, root *record.Issue
+	outside := false
+	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if member, err = r.records.Issue(ctx, tx, row.Issue); err != nil || member == nil {
+			return err
+		}
+		if root, err = r.records.Issue(ctx, tx, payload.HandOverTree); err != nil {
+			return err
+		}
+		parent := intake.ParentKey(member.Parent)
+		if parent == "" {
+			return nil
+		}
+		recorded, err := r.records.Issue(ctx, tx, parent)
+		outside = recorded != nil && recorded.Tree != payload.HandOverTree
+		return err
+	}); err != nil {
+		return false, fmt.Errorf("read whether %s still left the tree of %s: %w", row.Issue, payload.HandOverTree, err)
+	}
+	var why string
+	switch {
+	case member == nil:
+		why = "the member is not recorded"
+	case !read.HandedOver:
+		why = "the member no longer carries the legion label"
+	case member.StoppedBy != "":
+		why = "the member is stopped"
+	case !outside && root != nil && record.Lingering(*root, r.now()):
+		why = "the member's recorded parent is no longer outside the tree"
+	default:
+		return true, nil
+	}
+	r.log.Info("outbox: a root's close-time hand-over of a member whose Dispatch parent left its tree is dropped unwritten: "+why,
+		"row", row.ID, "issue", row.Issue, "tree", payload.HandOverTree, "linger", payload.HandOverLinger)
+	return false, r.dropHandover(ctx, row.Issue, payload)
 }
 
 func (r *outbox) dropHandover(ctx context.Context, issue string, payload record.StatusWrite) error {

@@ -1228,12 +1228,27 @@ func (e *Engine) mergeToLand(ctx context.Context, tx pgx.Tx, member record.Issue
 }
 
 func (e *Engine) handOver(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
+	return e.queueHandOver(ctx, tx, root, child, false)
+}
+
+func (e *Engine) queueHandOver(ctx context.Context, tx pgx.Tx, root, child record.Issue, left bool) error {
+	pending, err := e.store.Handover(ctx, tx, child.Key)
+	if err != nil {
+		return err
+	}
+	if pending != nil && !pending.Cancelled && pending.Tree == root.Tree && pending.Generation == root.Generation {
+		e.logOnCommit(ctx, "workflow: a finished root's hand-over of its child is already queued; it queues no second one", "issue", child.Key,
+			"tree", root.Key, "linger", root.Generation)
+		return nil
+	}
 	if err := e.store.PutHandover(ctx, tx, record.Handover{Issue: child.Key, Tree: root.Tree, Generation: root.Generation}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a finished root hands its unfinished child to Legion", "issue", child.Key, "tree", root.Key,
 		"phase", child.Phase, "status", child.Status)
-	return e.enqueue(ctx, tx, child.Key, record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation))
+	write := record.HandOverStatusWrite("todo", child.Status, root.Tree, root.Generation)
+	write.HandOverLeft = left
+	return e.enqueue(ctx, tx, child.Key, write)
 }
 
 type treeStop struct {

@@ -205,6 +205,30 @@ func (e *Engine) ParentOutsideTree(ctx context.Context, tx pgx.Tx, member record
 	return recorded != nil && recorded.Tree != member.Tree, nil
 }
 
+// LeftTree reports whether an event puts member outside its tree: none of the event's ancestors is
+// the tree's root or an issue the daemon records in that tree, and its parent is outside the tree
+// (ParentOutsideTree). Dispatch shows a parent the daemon cannot see as null but keeps its visible
+// ancestors, so a hidden parent beneath the tree keeps member in it.
+func (e *Engine) LeftTree(ctx context.Context, tx pgx.Tx, member record.Issue, parent string, ancestors []string) (bool, error) {
+	outside, err := e.ParentOutsideTree(ctx, tx, member, parent)
+	if err != nil || !outside {
+		return false, err
+	}
+	for _, ancestor := range ancestors {
+		if ancestor == member.Tree {
+			return false, nil
+		}
+		recorded, err := e.store.Issue(ctx, tx, ancestor)
+		if err != nil {
+			return false, fmt.Errorf("read %s, a Dispatch ancestor of %s: %w", ancestor, member.Key, err)
+		}
+		if recorded != nil && recorded.Tree == member.Tree {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // TellLeftTree tells the architect of left, the tree member left, and the architect of a live tree that holds its new
 // Dispatch parent, that member is a tree of its own. Admission calls it once it has re-admitted member as that tree.
 func (e *Engine) TellLeftTree(ctx context.Context, tx pgx.Tx, member *record.Issue, fact intake.DispatchIssue, left string) error {
@@ -248,7 +272,7 @@ func (e *Engine) handOverAtDone(ctx context.Context, tx pgx.Tx, root, member rec
 	}
 	e.logOnCommit(ctx, "workflow: a finished root hands over at its close a member whose Dispatch parent is outside its tree, not at the end of its linger",
 		"issue", member.Key, "tree", root.Key, "parent", parent)
-	return true, e.handOver(ctx, tx, root, member)
+	return true, e.queueHandOver(ctx, tx, root, member, true)
 }
 
 func (e *Engine) reparentRead(ctx context.Context, tx pgx.Tx, fact intake.ReparentRead) (intake.Result, error) {

@@ -111,3 +111,89 @@ func TestAnOutboxHandOverReadmitsOnlyOnTheMoveItsEventProves(t *testing.T) {
 			child, got.StoppedBy, got.Generation, source)
 	}
 }
+
+// TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree: a root's done queues a
+// hand-over of a member whose recorded Dispatch parent is in another tree (HandOverLeft). The outbox
+// runs it later. It writes the todo only where the member still carries the legion label, is not
+// stopped, and still has its recorded parent outside the tree. A member moved back under the old
+// tree, unlabelled or stopped meanwhile is left unwritten and its hand-over fence is dropped. A move
+// back after the linger window passed is written: the linger's expiry queued no second hand-over of
+// a member whose hand-over was already queued.
+func TestARootsCloseTimeHandOverIsWrittenOnlyWhileTheMemberStillLeftItsTree(t *testing.T) {
+	t.Parallel()
+	const root, member, elsewhere = "LEGION-207", "LEGION-208", "LEGION-230"
+	for _, tc := range []struct {
+		name      string
+		parent    string
+		unlabeled bool
+		stopped   bool
+		lingerEnd time.Duration
+		writes    bool
+	}{
+		{name: "control: the member's parent is still outside the tree", parent: elsewhere, lingerEnd: time.Hour, writes: true},
+		{name: "the member moved back under the old root", parent: root, lingerEnd: time.Hour},
+		{name: "the member lost its legion label", parent: elsewhere, unlabeled: true, lingerEnd: time.Hour},
+		{name: "the member is stopped", parent: elsewhere, stopped: true, lingerEnd: time.Hour},
+		{name: "the member moved back after the linger window passed", parent: root, lingerEnd: -time.Hour, writes: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			until := time.Now().Add(tc.lingerEnd)
+			parent := tc.parent
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}, phase.Done); err != nil {
+					return err
+				}
+				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: elsewhere, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: elsewhere, Project: "LEGION", Title: elsewhere, Phase: phase.Planning, Generation: 1, Status: "in_progress", HandedOver: true}, phase.Planning); err != nil {
+					return err
+				}
+				if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: member, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Tree: root, Project: "LEGION", Title: member, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress",
+					DispatchStatus: "in_progress", Rank: "B", LastDispatchSeq: 4, HandedOver: true}, phase.Planning); err != nil {
+					return err
+				}
+				if tc.stopped {
+					if _, err := tx.Exec(ctx, `update issues set stopped_by = 'OTHER-1' where key = $1`, member); err != nil {
+						return err
+					}
+				}
+				return records.PutHandover(ctx, tx, record.Handover{Issue: member, Tree: root, Generation: 1})
+			}); err != nil {
+				t.Fatalf("seed the close-time hand-over: %v", err)
+			}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+			labels := []string{dispatch.LegionLabel}
+			if tc.unlabeled {
+				labels = []string{}
+			}
+			client := &outboxDispatch{issue: dispatch.Issue{Key: member, Project: "LEGION", Title: member, Status: "in_progress", Parent: &parent, Rank: "B", LastSeq: 4,
+				ResolvedRepo: "acme/widgets", Labels: labels, HandedOver: !tc.unlabeled}}
+			write := record.HandOverStatusWrite("todo", "in_progress", root, 1)
+			write.HandOverLeft = true
+			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, member, write, time.Now()))
+			runner := &outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("run the close-time hand-over: %v", err)
+			}
+			if wrote := len(client.handOvers) == 1; wrote != tc.writes || len(client.handOvers) > 1 {
+				t.Fatalf("the outbox wrote hand-overs %v for %s; want one written %v", client.handOvers, tc.name, tc.writes)
+			}
+			if tc.writes {
+				return
+			}
+			var fences int
+			if err := pool.QueryRow(ctx, `select count(*) from handovers where issue = $1`, member).Scan(&fences); err != nil {
+				t.Fatal(err)
+			}
+			if fences != 0 {
+				t.Fatalf("the hand-over fences of %s after the unwritten hand-over = %d, want it dropped", member, fences)
+			}
+		})
+	}
+}

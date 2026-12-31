@@ -463,6 +463,43 @@ func TestADispatchIssueEventReadsANullParentAsNoneOnlyWhereTheEventMovedIt(t *te
 	}
 }
 
+func TestADispatchIssueEventReadsItsAncestorsOnlyWhereItCarriesThem(t *testing.T) {
+	t.Parallel()
+	original := string(capturedIssueUpdatedEnvelope(t))
+	with := func(fields string) string {
+		return strings.Replace(original, `\"parent\":null`, fields+`,\"parent\":null`, 1)
+	}
+	for _, tc := range []struct {
+		name        string
+		data        string
+		ancestors   []string
+		known       bool
+		parentKnown bool
+	}{
+		{name: "an event stored before Dispatch wrote ancestors", data: original},
+		{name: "null ancestors", data: with(`\"ancestors\":null`)},
+		{name: "a root's empty ancestors", data: with(`\"ancestors\":[]`), ancestors: []string{}, known: true},
+		{name: "a parent chain", data: with(`\"ancestors\":[\"CAPTURE-2\",\"CAPTURE-1\"]`), ancestors: []string{"CAPTURE-2", "CAPTURE-1"}, known: true},
+		{name: "a hidden parent Dispatch writes as null on its move, with its visible ancestor kept",
+			data: with(`\"changed\":[\"parent\"],\"ancestors\":[\"CAPTURE-1\"]`), ancestors: []string{"CAPTURE-1"}, known: true, parentKnown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name != "an event stored before Dispatch wrote ancestors" && tc.data == original {
+				t.Fatal("the captured issue.updated fixture carries no null parent to write the ancestors beside")
+			}
+			decoded, err := decodeMessage("notifications.dispatch.issue.CAPTURE-3.issue.updated", "CAPTURE", []byte(tc.data), nil)
+			if err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			issue, ok := decoded.Fact.(DispatchIssue)
+			if !ok || issue.AncestorsKnown != tc.known || !slices.Equal(issue.Ancestors, tc.ancestors) || (issue.Ancestors == nil) != (tc.ancestors == nil) ||
+				issue.Parent != "" || issue.ParentKnown != tc.parentKnown {
+				t.Fatalf("fact = %#v, want ancestors %#v known %v, no parent, parent known %v", decoded.Fact, tc.ancestors, tc.known, tc.parentKnown)
+			}
+		})
+	}
+}
+
 func TestADispatchIssueEventWithoutResolvedRepoDecodesWithItsRepositoryMissing(t *testing.T) {
 	t.Parallel()
 	original := string(capturedIssueUpdatedEnvelope(t))

@@ -278,8 +278,8 @@ func TestAStopReachesAnOpenIssueBeneathAClosedOneAndLeavesTheClosedOneUnmarked(t
 				rig.applyEvent("closed-by-the-controller", intake.DispatchIssue{Key: closedLeaf, ResolvedRepo: leaf.Repo, Seq: leaf.LastDispatchSeq + 1,
 					Type: "issue.closed", Status: record.DoneStatus, Title: leaf.Title, Rank: leaf.Rank, Parent: ownerChild, ActorSession: "ses-controller",
 					StatusRole: claim.RoleController, StatusChanged: true})
-				if got := issue(t, rig.pool, closedLeaf); got.Status != record.DoneStatus || got.DispatchStatus != record.DoneStatus {
-					t.Fatalf("premise: %s after the controller's own done stands at %s/%s, Dispatch's %s; want it done here and in Dispatch: a carried unmerged head holds no done",
+				if got := issue(t, rig.pool, closedLeaf); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != record.DoneStatus {
+					t.Fatalf("premise: %s after the controller's own done stands at %s/%s, Dispatch's %s; want it verifying here and done in Dispatch",
 						closedLeaf, got.Phase, got.Status, got.DispatchStatus)
 				}
 				rig.personMove(stopped, "backlog", stopped == ownerRoot)

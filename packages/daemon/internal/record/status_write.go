@@ -13,7 +13,9 @@ var StatusRowKinds = []StatusRowKind{OrdinaryStatusRow, PersonHandoverStatusRow,
 
 // StatusWrite is the payload of a status row. ApprovalSeq is the sequence of the person's approval
 // that a person's handover of a stopped root names, which the writer checks before it attributes
-// the todo.
+// the todo. HandOverLeft marks the hand-over a root's done queues for a member whose Dispatch parent
+// is outside the tree: the writer drops it unless the member still carries the legion label, is not
+// stopped, and has its recorded parent outside the tree while the tree lingers.
 type StatusWrite struct {
 	Kind            StatusRowKind `json:"kind"`
 	Status          string        `json:"status"`
@@ -21,6 +23,7 @@ type StatusWrite struct {
 	Reason          string        `json:"reason,omitempty"`
 	HandOverTree    string        `json:"handOverTree,omitempty"`
 	HandOverLinger  uint64        `json:"handOverLinger,omitempty"`
+	HandOverLeft    bool          `json:"handOverLeft,omitempty"`
 	CloseGeneration uint64        `json:"closeGeneration,omitempty"`
 	ApprovalSeq     int64         `json:"approvalSeq,omitempty"`
 }

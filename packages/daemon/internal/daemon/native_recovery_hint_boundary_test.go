@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -22,7 +25,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -495,5 +500,173 @@ func TestNativeReconciliationSharesTheVerificationApprovalWithTheReviewFact(t *t
 	}
 	if board.reads != 1 {
 		t.Errorf("lookups by ID of the verification approval = %d, want 1", board.reads)
+	}
+}
+
+// TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn drives a person's parent-only
+// edit of the running member nativeParkChild through the native issue worker, while its root is live.
+// Dispatch's event names only the parent as changed, so the notification carries no lifecycle, and
+// before this the worker read it only to wake queued roots. A move to no parent, or under a member of
+// another live tree, makes the member a tree of its own at generation 2, and the live root's close
+// then waits neither on its work nor on it as an open child. A move under its sibling, a hidden parent
+// whose visible ancestors hold its root, and a parent change a later event moved back, keep it in
+// its tree at generation 1. The sibling, which never moved, is the control that the root's close
+// can see a member in both its work and its open children.
+func TestANativeParentOnlyMoveOutOfALiveTreeMakesTheMemberATreeOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const elsewhere, elsewhereChild = "LEGION-300", "LEGION-301"
+	person := dispatch.Actor{Kind: "user", ID: "reviewer"}
+	move := func(seq int64, parent any, ancestors []string) json.RawMessage {
+		return nativeStatusMove(nativeParkChild, seq, person, "in_progress",
+			map[string]any{"parent": parent, "changed": []string{"parent"}, "ancestors": ancestors})
+	}
+	for _, tc := range []struct {
+		name     string
+		events   map[int64]json.RawMessage
+		revision int64
+		leaves   bool
+	}{
+		{name: "no parent", events: map[int64]json.RawMessage{1002: move(2, nil, []string{})}, revision: 2, leaves: true},
+		{name: "a parent in another live tree", events: map[int64]json.RawMessage{1002: move(2, elsewhereChild, []string{elsewhereChild, elsewhere})},
+			revision: 2, leaves: true},
+		{name: "a parent beside it in its own tree", events: map[int64]json.RawMessage{1002: move(2, nativeParkSibling, []string{nativeParkSibling, nativeParkRoot})},
+			revision: 2},
+		{name: "a hidden parent beneath its own root", events: map[int64]json.RawMessage{1002: move(2, nil, []string{nativeParkRoot})}, revision: 2},
+		{name: "a later move back under its root", events: map[int64]json.RawMessage{1002: move(2, nil, []string{}),
+			1003: move(3, nativeParkRoot, []string{nativeParkRoot})}, revision: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			seedNativeParkTree(t, pool, records)
+			under := func(key string) *string { return &key }
+			putOutboxIssue(t, pool, records, record.Issue{Key: elsewhere, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: elsewhere, Title: elsewhere, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "M",
+				LastDispatchSeq: 1, HandedOver: true})
+			putOutboxIssue(t, pool, records, record.Issue{Key: elsewhereChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+				Project: "LEGION", Tree: elsewhere, Parent: under(elsewhere), Title: elsewhereChild, Phase: phase.Implementing, Generation: 1,
+				Status: "in_progress", DispatchStatus: "in_progress", Rank: "N", LastDispatchSeq: 1})
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				for _, key := range []string{nativeParkChild, nativeParkSibling} {
+					if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+						Status: record.Carry("in_progress"), Parent: record.Carry(nativeParkRoot), Blockers: record.Carry[[]string](nil)}); err != nil {
+						return err
+					}
+				}
+				token, err := claim.ProjectToken("LEGION")
+				if err != nil {
+					return err
+				}
+				if err := testpg.TakeExclusive(ctx, tx); err != nil {
+					return err
+				}
+				for _, root := range []string{nativeParkRoot, elsewhere} {
+					if _, err := records.OpenTreeLifecycle(ctx, tx, token, root, treelifecycle.AuthorityWorkflow); err != nil {
+						return err
+					}
+				}
+				return nil
+			})
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			admission := admit.New(records, engine, 3, "LEGION", quietLogger())
+			queue := nativeStopQueue(t, pool, records, nativeParkBoard(tc.events), admit.Handlers(records, "LEGION", engine, admission)...)
+			queue.work.engine, queue.work.admission = engine, admission
+			snapshot := dispatch.WorkflowSnapshot{Issue: nativeParkChild, Project: "LEGION", Open: true, Labeled: true, Status: "in_progress", Revision: tc.revision}
+			queue.client = oneIssueSnapshots{nativeRecoverySnapshots{snapshot: &snapshot}}
+			if before := readIssue(t, pool, nativeParkChild); before == nil || before.Tree != nativeParkRoot || before.Generation != 1 {
+				t.Fatalf("premise: %s before the parent-only event = %+v, want it in %s at generation 1", nativeParkChild, before, nativeParkRoot)
+			}
+
+			if err := queue.reconcile(ctx, intake.IssueHint{Issue: nativeParkChild, Kind: "issue.updated", Revision: 2, Event: 1002, ParentChanged: true}); err != nil {
+				t.Fatalf("reconcile the parent-only event of %s: %v", nativeParkChild, err)
+			}
+
+			moved := readIssue(t, pool, nativeParkChild)
+			if tc.leaves && (moved.Tree != nativeParkChild || moved.Generation != 2) {
+				t.Fatalf("%s after its parent-only move to %s = tree %s, generation %d, cursor %d; want its own tree at generation 2",
+					nativeParkChild, tc.name, moved.Tree, moved.Generation, moved.LastDispatchSeq)
+			}
+			if !tc.leaves && (moved.Tree != nativeParkRoot || moved.Generation != 1) {
+				t.Fatalf("%s after its parent-only move to %s = tree %s, generation %d; want it kept in %s at generation 1",
+					nativeParkChild, tc.name, moved.Tree, moved.Generation, nativeParkRoot)
+			}
+			var beneath, open []string
+			var live bool
+			var root *record.Issue
+			seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+				var err error
+				if root, err = records.Issue(ctx, tx, nativeParkRoot); err != nil || root == nil {
+					return fmt.Errorf("read %s: %+v, %w", nativeParkRoot, root, err)
+				}
+				if live, err = record.TreeLive(ctx, records, tx, *root, nil); err != nil {
+					return err
+				}
+				members, err := records.TreeIssues(ctx, tx, nativeParkRoot)
+				if err != nil {
+					return err
+				}
+				beneath = record.WorkBeneath(*root, members)
+				children, err := engine.ChildrenOpen(ctx, tx, *root)
+				for _, child := range children {
+					open = append(open, child.Key)
+				}
+				return err
+			})
+			if !live || root.Status != "in_progress" {
+				t.Fatalf("the root %s after the parent-only event of %s = live %v, status %s, phase %s, linger until %v; want it live and in_progress",
+					nativeParkRoot, nativeParkChild, live, root.Status, root.Phase, root.LingerUntil)
+			}
+			if !slices.Contains(beneath, nativeParkSibling) || !slices.Contains(open, nativeParkSibling) {
+				t.Fatalf("the close of %s waits on the work beneath %v and the open children %v; want the sibling %s in both", nativeParkRoot, beneath, open, nativeParkSibling)
+			}
+			if slices.Contains(beneath, nativeParkChild) == tc.leaves {
+				t.Fatalf("the close of %s after the move to %s waits on the work beneath %v; want %s in it %v", nativeParkRoot, tc.name, beneath, nativeParkChild, !tc.leaves)
+			}
+			if tc.leaves && slices.Contains(open, nativeParkChild) {
+				t.Fatalf("the close of %s waits on the open children %v; want no %s, which left", nativeParkRoot, open, nativeParkChild)
+			}
+		})
+	}
+}
+
+// TestANativeCloseCarriesTheCommitsItsWorkflowShowsDelivered: the issue worker applies a root's done
+// with the commits the workflow snapshot it read shows delivered, the reported commit of each delivered
+// attempt and the head of each merged pull request on a protected base, once each. An undelivered
+// attempt, a delivered attempt with no report, a merged pull request on an unprotected base and an
+// open one add none.
+func TestANativeCloseCarriesTheCommitsItsWorkflowShowsDelivered(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-216"
+	commit := func(c string) string { return strings.Repeat(c, 40) }
+	closed := issueEvent(key, 3, "issue.closed", dispatch.Actor{Kind: "session", ID: "ses-architect"}, map[string]any{"key": key, "title": key,
+		"status": record.DoneStatus, "rank": "A", "labels": []string{dispatch.LegionLabel}, "resolved_repo": "acme/widgets",
+		"changed": []string{"status", "closed_at"}, "closed_at": time.Date(2026, 12, 31, 6, 0, 0, 0, time.UTC)})
+	board := &nativeStopBoard{events: map[int64]json.RawMessage{1003: closed}}
+	var applied intake.DispatchIssue
+	capture := taskLifecycleFactWrite(func(_ context.Context, _ pgx.Tx, fact intake.Fact) error {
+		applied, _ = fact.(intake.DispatchIssue)
+		return nil
+	})
+	pool, records := isolatedOutboxPool(t), record.NewStore()
+	queue := nativeStopQueue(t, pool, records, board, capture)
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Status: record.DoneStatus, Revision: 3,
+		Attempts: []dispatch.WorkflowAttempt{
+			{ID: "delivered", Delivered: true, Report: &report.Receipt{Facts: report.Facts{Commit: commit("a")}}},
+			{ID: "undelivered", Report: &report.Receipt{Facts: report.Facts{Commit: commit("b")}}},
+			{ID: "unreported", Delivered: true},
+		},
+		PullRequests: []dispatch.WorkflowPull{
+			{Repository: "acme/widgets", Number: 1, Head: commit("c"), State: "merged", Protected: true},
+			{Repository: "acme/widgets", Number: 2, Head: commit("d"), State: "merged"},
+			{Repository: "acme/widgets", Number: 3, Head: commit("e"), State: "open", Protected: true},
+			{Repository: "acme/widgets", Number: 4, Head: commit("a"), State: "merged", Protected: true},
+		}}
+
+	if err := queue.applyTaskCloseObservation(t.Context(), intake.IssueHint{Issue: key, Kind: "issue.closed", Revision: 3, Event: 1003}, snapshot, board.IssueEvent); err != nil {
+		t.Fatalf("apply the done of %s: %v", key, err)
+	}
+	if want := []string{commit("a"), commit("c")}; applied.Key != key || applied.Type != "issue.closed" || !slices.Equal(applied.DeliveredCommits, want) {
+		t.Fatalf("the applied done of %s = %q %s with delivered commits %v; want %v", key, applied.Key, applied.Type, applied.DeliveredCommits, want)
 	}
 }

@@ -1,8 +1,8 @@
 kind: Fixed
 body: |-
-  An agent's own done of an issue in verifying (`issue.closed` with status done, from a session or the daemon, with no person and no verified close) is now an ordinary done, also where the issue carries a pending `unmerged_head` reason.
-  Before, such a reason held the issue in verifying while Dispatch showed done, and nothing could end the reason: nothing proves it, and the withdrawal refuses it (`DEFECT_HEAD_NOT_MERGED`).
-  `CarriedUnmergedHeads` and `ProveCarriedUnmergedHeads`, which nothing else called, are deleted from the record store.
+  An agent's own done of an issue in verifying (`issue.closed` with status done, from a session or the daemon, with no person and no verified close) now ends the run where the Dispatch workflow read at the done shows each carried `unmerged_head` delivered: the reported commit of a delivered attempt, or the head of a merged pull request on a protected base. The daemon records that proof on the head (`unmerged_head_proved_at`).
+  Before, nothing proved such a head after the daemon's own close read was removed, so the reason held the issue in verifying while Dispatch showed done.
+  A head that the read does not show delivered still keeps the issue in verifying. Only the native root close carries the read; a done that reaches the daemon another way is judged as before. A close that Dispatch ended as cancelled or folded ends the run whatever the carried heads are.
 time: 2026-12-31T02:36:51Z
 custom:
     Issue: SAMI-1

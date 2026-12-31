@@ -503,6 +503,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			Status            string                     `json:"status"`
 			Title             string                     `json:"title"`
 			Parent            json.RawMessage            `json:"parent"`
+			Ancestors         json.RawMessage            `json:"ancestors"`
 			Rank              string                     `json:"rank"`
 			RankRevision      *int64                     `json:"rank_revision"`
 			Priority          json.RawMessage            `json:"priority"`
@@ -546,6 +547,13 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			parent = *parentKey
 		}
 		parentKnown := parent != "" || issue.Parent != nil && slices.Contains(issue.Changed, "parent")
+		var ancestors []string
+		ancestorsKnown := issue.Ancestors != nil && string(issue.Ancestors) != "null"
+		if ancestorsKnown {
+			if err := json.Unmarshal(issue.Ancestors, &ancestors); err != nil {
+				return nil, fmt.Errorf("decode Dispatch issue payload ancestors: %w", err)
+			}
+		}
 		actorSession := ""
 		daemonActor := event.daemonActor()
 		if event.Actor.Kind == "session" && !daemonActor {
@@ -584,7 +592,8 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if requester != "" {
 			moveSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, ParentKnown: parentKnown, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, CreatedAt: issue.CreatedAt.Time, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, ParentKnown: parentKnown,
+			Ancestors: ancestors, AncestorsKnown: ancestorsKnown, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, Requester: requester, StatusRole: statusRole, ResolvedRepo: deref(resolved),
