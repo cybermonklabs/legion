@@ -37,7 +37,7 @@ func proveCapabilitySessions(t *testing.T, rig testserver.CapabilityRig) {
 		for _, twin := range []*testserver.BrokerTokenRig{rig.Check, rig.Call} {
 			twin.Broker.Says(token, answer)
 			apitest.WantStatus(t, person+"'s broker token proves "+session,
-				twin.Serve(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)), http.StatusOK)
+				twin.Serve(caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)), http.StatusOK)
 			if ties := apitest.CountRows(t, twin.Database, `select count(*) from session_owners where session_id = $1 and login = $2`, session, person); ties != 1 {
 				t.Fatalf("%d rows tie %s to %s, want one", ties, session, person)
 			}

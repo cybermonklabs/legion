@@ -217,7 +217,7 @@ func TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem(t *testing.T) {
 		if want := map[string]int{"200": 2, "400": 1, "404": 1, "503": 1}; !mapsEqualCensusStatuses(report, want) {
 			t.Errorf("census reads: %v, want comment=%v", report.Reads, want)
 		}
-		if report.Reader.Owner != "alice" || report.WithNoneShare != 0.5 {
+		if report.Reader.Person != "alice" || report.WithNoneShare != 0.5 {
 			t.Errorf("census report: %+v, want alice with half unreferenced", report)
 		}
 	})

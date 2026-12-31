@@ -286,7 +286,7 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 	proxy.forward(board.base)
 	home := newProjectRigOn(t, board, nats, ciphertest.DelegationProject, "example-org/source", 8)
 	other := newProjectRigOn(t, board, nats, ciphertest.OtherProject, "example-org/contributor", 8)
-	if status, body := dispatchAnswerWith(t, board.base, http.MethodGet, "/api/v1/whoami", nil, func(req *http.Request) {
+	if status, body := dispatchAnswerWith(t, board.base, http.MethodGet, "/api/v2/me", nil, func(req *http.Request) {
 		req.Header.Set("X-Dispatch-User", ciphertest.DelegationDaemonPerson)
 	}); status != http.StatusOK {
 		t.Fatalf("sign in the broker fixture's operator: HTTP %d %s", status, body)

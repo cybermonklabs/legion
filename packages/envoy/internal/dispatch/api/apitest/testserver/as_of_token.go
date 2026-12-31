@@ -20,7 +20,7 @@ import (
 func SayCutToken(t *testing.T, rig *BrokerTokenRig, caller *BrokerCaller, token string, cut asof.Cut) *model.Credential {
 	t.Helper()
 	rig.Broker.Says(token, apitest.CutTokenAnswer(t, caller.Jkt, cut))
-	actor, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	actor, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil))
 	if credential := actor.Credential; err != nil || credential == nil || !credential.ReadOnly ||
 		!credential.Holds(model.ScopePerson) || !credential.Cut.Equal(cut.Time()) {
 		t.Fatalf("the token cut at %s: Dispatch's actor is %+v (%v), want a read-only credential holding person and carrying the cut", cut, actor, err)

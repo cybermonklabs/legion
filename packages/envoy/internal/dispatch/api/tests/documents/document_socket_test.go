@@ -140,8 +140,8 @@ func TestADocumentSocketResolvesOnlyItsSupportedBearer(t *testing.T) {
 	}
 
 	for _, authorization := range []string{"Bearer " + writer, "Bearer " + serviceAccount} {
-		if whoami := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v1/whoami", nil, authorization, "")); whoami.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/whoami on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
+		if whoami := rig.Serve(apitest.BrokerRequest(t, http.MethodGet, "/api/v2/me", nil, authorization, "")); whoami.Code != http.StatusOK {
+			t.Fatalf("GET /api/v2/me on the same server: status=%d body=%s", whoami.Code, whoami.Body.String())
 		}
 	}
 	if rig.ServiceVerifies.Calls.Load() == 0 {

@@ -428,7 +428,7 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 	})
 
 	once("a cut token is refused 403 AS_OF_TOKEN_NOT_SERVED on first and later pages of both routes", func(t *testing.T) {
-		whoami := sendBroker(t, "/api/v1/whoami")
+		whoami := sendBroker(t, "/api/v2/me")
 		if whoami.status != http.StatusOK || !strings.Contains(string(whoami.body), cutAt.Format(time.RFC3339)) {
 			t.Fatalf("cut token whoami control: %s, want 200 naming %s", whoami, cutAt.Format(time.RFC3339))
 		}
@@ -585,7 +585,7 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 		t.Fatalf("mint read-only personal token: %s", mintResp)
 	}
 	readOnlyHeader := http.Header{"Authorization": {"Bearer " + mintedReadOnly.Token}}
-	roWhoami := process.send(t, http.MethodGet, "/api/v1/whoami", "", readOnlyHeader)
+	roWhoami := process.send(t, http.MethodGet, "/api/v2/me", "", readOnlyHeader)
 	if roWhoami.status != http.StatusOK || !strings.Contains(string(roWhoami.body), `"`+model.ScopeRead+`"`) {
 		t.Fatalf("read-only personal token whoami: %s, want 200 naming %s", roWhoami, model.ScopeRead)
 	}

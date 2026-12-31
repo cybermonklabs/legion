@@ -169,7 +169,7 @@ func TestADocumentSocketWhoseAdmissionOutlastsAHeartbeatIsAdmitted(t *testing.T)
 	answer.ProjectScope, answer.Projects = ciphertoken.ProjectScopePerson, nil
 	rig.Broker.Says(token, answer)
 	rig.CreateSpec(t)
-	if _, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v1/whoami", token, nil)); err != nil {
+	if _, _, err := api.ServerBrokerTokenActorForTest(rig.Served, caller.Presenting(t, http.MethodGet, "/api/v2/me", token, nil)); err != nil {
 		t.Fatalf("record the session's first use, which needs the projects table too: %v", err)
 	}
 

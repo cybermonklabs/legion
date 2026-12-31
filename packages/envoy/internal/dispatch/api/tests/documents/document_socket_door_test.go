@@ -177,14 +177,14 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			return door.Presenting(t, caller, "a-token-the-broker-never-issued")
 		}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "a source whose bucket is empty", door: limitedDoor, headers: func(t *testing.T) http.Header {
-			spend, err := http.NewRequestWithContext(t.Context(), http.MethodGet, limited.Server.URL+"/api/v1/whoami", nil)
+			spend, err := http.NewRequestWithContext(t.Context(), http.MethodGet, limited.Server.URL+"/api/v2/me", nil)
 			if err != nil {
 				t.Fatalf("build the request that empties the bucket: %v", err)
 			}
-			spend.Header = apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/api/v1/whoami", "a-token-that-empties-the-bucket", nil))
+			spend.Header = apitest.PresentedHeaders(caller.Presenting(t, http.MethodGet, "/api/v2/me", "a-token-that-empties-the-bucket", nil))
 			response, err := limited.Server.Client().Do(spend)
 			if err != nil {
-				t.Fatalf("GET /api/v1/whoami to empty the bucket: %v", err)
+				t.Fatalf("GET /api/v2/me to empty the bucket: %v", err)
 			}
 			defer response.Body.Close()
 			var refusal apitest.RefusalAnswer

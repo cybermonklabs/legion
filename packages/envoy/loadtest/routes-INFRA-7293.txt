@@ -46,10 +46,6 @@
 0.25 cli agent GET /api/v1/issues/LS-1/events?order=desc&limit=1
 0.25 cli-trees agent GET /api/v1/issues/LS-1/events?order=desc&limit=1 trees
 
-# GET /api/v1/whoami: 33.3, the shared token and a personal token
-16.65 pod agent GET /api/v1/whoami
-16.65 cli token GET /api/v1/whoami
-
 # GET /api/v1/agents: 12.6, the roster of 22,890 sessions the front answers
 12.6 browser person GET /api/v1/agents
 
@@ -108,7 +104,9 @@
 0.5 cli token GET /api/v2/events?limit=200
 0.5 cli-trees token GET /api/v2/events?limit=200 trees
 
-# GET /api/v2/me: 1.0, each credential kind
+# GET /api/v2/me: 34.3, each credential kind: its own 1.0, and the 33.3 the table gives
+# GET /api/v1/whoami, half on the shared token and half on personal tokens, since clients read who they
+# are from this route
 0.34 browser person GET /api/v2/me
-0.33 pod agent GET /api/v2/me
-0.33 cli token GET /api/v2/me
+16.98 pod agent GET /api/v2/me
+16.98 cli token GET /api/v2/me

@@ -113,10 +113,10 @@ func TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration(t *testing.T
 			t.Fatalf("move the token's expiry into the past: %v", err)
 		}
 		bearer := http.Header{"Authorization": {"Bearer " + during.token}}
-		if answer := current.send(t, http.MethodGet, "/api/v1/whoami", "", bearer); answer.status != http.StatusUnauthorized || answer.code() != "TOKEN_EXPIRED" {
+		if answer := current.send(t, http.MethodGet, "/api/v2/me", "", bearer); answer.status != http.StatusUnauthorized || answer.code() != "TOKEN_EXPIRED" {
 			t.Errorf("the %s answers a token past its expiry %s, want 401 TOKEN_EXPIRED", builds.currentName(), answer)
 		}
-		answer := previous.send(t, http.MethodGet, "/api/v1/whoami", "", bearer)
+		answer := previous.send(t, http.MethodGet, "/api/v2/me", "", bearer)
 		switch {
 		case previousKnowsExpiry && (answer.status != http.StatusUnauthorized || answer.code() != "TOKEN_EXPIRED"):
 			t.Errorf("the %s, which carries the expiry, answers a token past its expiry %s, want 401 TOKEN_EXPIRED", builds.previousName(), answer)

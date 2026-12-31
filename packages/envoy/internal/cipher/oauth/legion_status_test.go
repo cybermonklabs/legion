@@ -213,7 +213,7 @@ func newDispatchVerifier(t *testing.T, adjust ...func(*ciphertoken.Options)) (*c
 
 func liveCaller(t *testing.T, verifier *ciphertoken.Verifier, token string) ciphertoken.Caller {
 	t.Helper()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/whoami", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/v2/me", nil)
 	request.Header.Set("Authorization", "DPoP "+token)
 	caller, _, err := verifier.LiveUntil(t.Context(), request)
 	if err != nil {
