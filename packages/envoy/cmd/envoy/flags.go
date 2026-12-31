@@ -95,14 +95,6 @@ func broadcastArgs(cmd *cobra.Command, _ []string) error {
 	return usageProblems(append(filterProblems(cmd), bodyProblems(cmd, !dryRun)...))
 }
 
-func slackArgs(cmd *cobra.Command, _ []string) error {
-	problems := bodyProblems(cmd, true)
-	if channel, _ := cmd.Flags().GetString("channel"); channel == "" {
-		problems = append(problems, "--channel needs a channel ID.")
-	}
-	return usageProblems(problems)
-}
-
 func usageProblems(problems []string) error {
 	if len(problems) > 0 {
 		return clikit.Usage(problems...)

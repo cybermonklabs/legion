@@ -23,7 +23,7 @@ type programCall struct {
 	stdout, stderr string
 }
 
-func callWith(table []migrationRow, args ...string) programCall {
+func callWith(table []clikit.MigrationRow, args ...string) programCall {
 	program := newProgram(table)
 	var stdout, stderr bytes.Buffer
 	program.Root.SetOut(&stdout)
