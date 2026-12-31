@@ -545,7 +545,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await page.goto(notesPath);
     const cached = await initialNotes;
     expect(cached.status()).toBe(200);
-    expect(await cached.json()).toEqual(
+    expect((await cached.json()).items).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ id: answer.id, state: "open" }),
         pendingRow,
@@ -570,7 +570,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     );
     await answeredCard.getByRole("button", { exact: true, name: "Answer" }).click();
     expect((await written).ok()).toBe(true);
-    const specRows: AskListRow[] = await (await freshSpecRead).json();
+    const { items: specRows }: { items: AskListRow[] } = await (await freshSpecRead).json();
     expect(specRows).toEqual(expect.arrayContaining([pendingRow]));
     expect(specRows.some((row) => row.id === answer.id)).toBe(false);
     await expectQueriesSettled(page, traffic, () => expect(answeredCard).toHaveCount(0));
@@ -606,7 +606,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     await failure.getByRole("button", { exact: true, name: "Retry" }).click();
     const retried = await retriedNotes;
     expect(retried.status()).toBe(200);
-    const notesRows: AskListRow[] = await retried.json();
+    const { items: notesRows }: { items: AskListRow[] } = await retried.json();
     expect(notesRows).toEqual(expect.arrayContaining([pendingRow]));
     expect(notesRows.some((row) => row.id === answer.id)).toBe(false);
     await expect(failure).toHaveCount(0);
@@ -679,7 +679,7 @@ test("a later-started document read keeps the pending question that an earlier r
       } else if (isSpec(url) && !tookSpec) {
         tookSpec = true;
         const response = await route.fetch();
-        specSample.resolve(await response.json());
+        specSample.resolve((await response.json()).items);
         await sendSpec.promise;
         await route.fulfill({ response });
       } else {
@@ -724,7 +724,7 @@ test("a later-started document read keeps the pending question that an earlier r
     sendSpec.resolve();
     const spec = await specResponse;
     expect(spec.status()).toBe(200);
-    expect(await spec.json()).toEqual(earlierRows);
+    expect((await spec.json()).items).toEqual(earlierRows);
     await refusedRefresh;
     await expectQueriesSettled(page, traffic, () =>
       expect(pinned).toHaveAttribute("aria-selected", "true")
@@ -742,7 +742,7 @@ test("a later-started document read keeps the pending question that an earlier r
     await failure.getByRole("button", { exact: true, name: "Retry" }).click();
     const refreshed = await refreshedSpec;
     expect(refreshed.status()).toBe(200);
-    expect(await refreshed.json()).toEqual(expect.arrayContaining([driverRow, pendingRow]));
+    expect((await refreshed.json()).items).toEqual(expect.arrayContaining([driverRow, pendingRow]));
     await expect(failure).toHaveCount(0);
     await expect(needsYouCards(page).getByTestId(`ask-${pending.id}`)).toBeVisible();
     await expect(needsYouCards(page).getByTestId(`ask-${driver.id}`)).toBeVisible();
@@ -903,7 +903,7 @@ async function expectExternalAnswerStaysOut(browser: Browser, anchorDocument?: "
     readSpec.resolve();
     const fresh = await freshResponse;
     expect(fresh.status()).toBe(200);
-    const freshRows: AskListRow[] = await fresh.json();
+    const { items: freshRows }: { items: AskListRow[] } = await fresh.json();
     expect(freshRows).toEqual(
       expect.arrayContaining([expect.objectContaining({ id: driver.id, state: "open" })])
     );

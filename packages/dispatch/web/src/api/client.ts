@@ -1802,20 +1802,17 @@ export class DispatchApiClient {
     document?: string,
     withOpen = false
   ): Promise<IssueAskRow[]> {
-    if (document !== undefined) {
-      const answer = await this.read(
-        "/api/v1/issues/{key}/asks",
+    const rows = await wholeAskList((page) =>
+      this.read(
+        "/api/v2/issues/{key}/asks",
         { key },
         {
+          ...page,
+          artifact: document,
+          include_issue_open: withOpen || undefined,
           state,
-          document,
-          include_issue_open: withOpen ? "1" : undefined,
         }
-      );
-      return (Array.isArray(answer) ? answer : (answer.threads ?? [])) as IssueAskRow[];
-    }
-    const rows = await wholeAskList((page) =>
-      this.read("/api/v2/issues/{key}/asks", { key }, { ...page, state })
+      )
     );
     return rows.map(askRow);
   }

@@ -79,6 +79,22 @@ test("an issue's asks are all read, each once and in the server's order, past on
   expect(statesOf(urls)).toEqual(["open"]);
 });
 
+test("the asks about an issue's document are all read past one page, the issue's other open asks with them", async () => {
+  const asks = asksNamed(250);
+  const { client, urls } = askServer(() => asks);
+
+  const rows = await client.listIssueAsks("CORE-1", "all", "spec-doc", true);
+
+  expect(idsOf(rows)).toEqual(idsOf(asks));
+  expect(urls.length).toBeGreaterThan(1);
+  for (const { pathname, searchParams } of urls) {
+    expect(pathname).toBe("/api/v2/issues/CORE-1/asks");
+    expect(searchParams.get("artifact")).toBe("spec-doc");
+    expect(searchParams.get("include_issue_open")).toBe("true");
+    expect(searchParams.get("state")).toBe("all");
+  }
+});
+
 test("an ask that leaves the list while its pages are read hides no other ask", async () => {
   const asks = asksNamed(450);
   let reads = 0;

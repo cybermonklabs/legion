@@ -23,19 +23,22 @@ export function isLiveSocket(url: URL): boolean {
 }
 
 export function issueAskReads(key: string) {
-  const list = `/issues/${encodeURIComponent(key)}/asks`;
-  const ofDocuments = (url: URL) => url.pathname === `/api/v1${list}`;
-  const ofIssue = (url: URL) => url.pathname === `/api/v2${list}`;
+  const list = `/api/v2/issues/${encodeURIComponent(key)}/asks`;
+  const any = (url: URL) => url.pathname === list;
   const everyState = (url: URL) => (url.searchParams.get("state") ?? "all") === "all";
   return {
-    any: (url: URL) => ofDocuments(url) || ofIssue(url),
+    any,
     document: (id: string | null | undefined) => (url: URL) =>
       id != null &&
-      ofDocuments(url) &&
+      any(url) &&
       everyState(url) &&
-      url.searchParams.get("document") === id &&
-      url.searchParams.get("include_issue_open") === "1",
-    whole: (url: URL) => ofIssue(url) && everyState(url) && !url.searchParams.has("include"),
+      url.searchParams.get("artifact") === id &&
+      url.searchParams.get("include_issue_open") === "true",
+    whole: (url: URL) =>
+      any(url) &&
+      everyState(url) &&
+      !url.searchParams.has("artifact") &&
+      !url.searchParams.has("include"),
   };
 }
 

@@ -37,7 +37,7 @@ answerTextReadsWithTheSeededText();
 
 beforeEach(() => {
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", () => Response.json([] satisfies IssueAskRow[])),
+    http.get("/api/v2/issues/:key/asks", ({ request }) => askPage(request, [])),
     http.get("/api/v2/artifacts/:id/asks", ({ request }) => askPage(request, [])),
     ...decisionsAndReadMarkHandlers()
   );

@@ -50,7 +50,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=493bbbe4-356b-4c94-ae60-6ad62b254cff&include_issue_open=1&state=all",
+      "GET //stub/api/v2/issues/CORE-1/asks?artifact=493bbbe4-356b-4c94-ae60-6ad62b254cff&include_issue_open=true&limit=200&offset=0&state=all",
     row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
   },
   {
@@ -92,7 +92,7 @@ const abortsUnanswered = knownMisses(
   {
     project: "stub",
     request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=571cc565-e976-4e5f-b74d-7363e06cba51&include_issue_open=1&state=all",
+      "GET //stub/api/v2/issues/CORE-1/asks?artifact=571cc565-e976-4e5f-b74d-7363e06cba51&include_issue_open=true&limit=200&offset=0&state=all",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
