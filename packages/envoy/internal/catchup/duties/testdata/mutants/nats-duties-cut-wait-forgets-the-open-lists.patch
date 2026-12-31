@@ -3,11 +3,11 @@
 # must fail: TestAListThatANewLoginCutsIsFinishedInTheSamePass/a_login_that_is_followed_during_the_wait
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -101,7 +101,6 @@
+@@ -150,7 +150,6 @@
  	left, open := renew(sessions)
- 	if len(open) > 0 {
+ 	if len(open) > 0 && !log.ended() {
  		if c.Sleep(ctx, lists.WriterHas) != nil {
 -			left = append(open, left...)
+ 			open = nil
  		} else {
  			left, open = renew(open)
- 			for range open {

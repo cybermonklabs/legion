@@ -3,12 +3,12 @@
 # must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -61,7 +61,7 @@
- 			return false, nil
+@@ -69,7 +69,7 @@
+ 			return c.took, nil
  		}
  		if state.Copy.Writing != nil {
--			return false, ErrBeingWritten
-+			return false, nil
+-			return c.took, ErrBeingWritten
++			return c.took, nil
  		}
  		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
- 		if due = mailrules.RenewList(facts); due {
+ 		if mailrules.RenewList(facts) {

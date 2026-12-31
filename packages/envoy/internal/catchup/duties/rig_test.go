@@ -153,15 +153,33 @@ func writeID(seq uint64) string { return fmt.Sprintf("%032x", seq) }
 
 func (h *hub) list(t *testing.T, session string) uint64 {
 	t.Helper()
-	list, err := listentry.DecodeList([]byte(listBody))
+	return h.entry(t, session, listBody, 0)
+}
+
+func (h *hub) entry(t *testing.T, session, body string, after uint64) uint64 {
+	t.Helper()
+	list, err := listentry.DecodeList([]byte(body))
 	require.NoError(t, err)
 	next := h.logLast(t) + 1
-	header, body, err := listentry.Encode(listentry.Entry{Write: writeID(next), Count: 1, List: list})
+	entry := listentry.Entry{Write: writeID(next), Count: 1, Before: after, List: list}
+	if after != 0 {
+		entry.Count, entry.WriteBefore = 2, writeID(after)
+	}
+	header, encoded, err := listentry.Encode(entry)
 	require.NoError(t, err)
-	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), h.admin, native.SessionListPrefix+session, body, header, 0)
+	seq, err := kvpublish.UpdateHeaders(testnats.Context(t), h.admin, native.SessionListPrefix+session, encoded, header, after)
 	require.NoError(t, err)
 	require.Equal(t, next, seq)
 	return seq
+}
+
+func (h *hub) logWith(t *testing.T, change func(config *nats.StreamConfig)) {
+	t.Helper()
+	info, err := h.js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	change(&info.Config)
+	_, err = h.js.UpdateStream(&info.Config)
+	require.NoError(t, err)
 }
 
 const listBody = `{"context_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","scope":{},"topics":["notifications.github.>"],"list_id":"list-a","rests_on":null,"taken_off":{},"left_out":0,"sign_in":true}`
@@ -177,10 +195,14 @@ func (h *hub) row(t *testing.T, session string, seq uint64) {
 
 func (h *hub) copyList(t *testing.T, session string, seq uint64, wanted *stores.WholeWanted) time.Time {
 	t.Helper()
-	body, err := stores.EncodeListCopy(stores.ListCopy{
-		RecordsID: "records-a", LogID: logName("1"), WholeWanted: wanted,
-		Newest: &stores.FinishedList{Seq: seq, FirstSeq: seq, Write: writeID(seq), FirstWrite: writeID(seq), Count: 1, List: json.RawMessage(listBody)},
-	})
+	return h.copyWith(t, session, seq, listBody, stores.ListCopy{WholeWanted: wanted})
+}
+
+func (h *hub) copyWith(t *testing.T, session string, seq uint64, list string, copied stores.ListCopy) time.Time {
+	t.Helper()
+	copied.RecordsID, copied.LogID = "records-a", logName("1")
+	copied.Newest = &stores.FinishedList{Seq: seq, FirstSeq: seq, Write: writeID(seq), FirstWrite: writeID(seq), Count: 1, List: json.RawMessage(list)}
+	body, err := stores.EncodeListCopy(copied)
 	require.NoError(t, err)
 	h.put(t, recordsPrefix+"list."+session, body)
 	stored, err := h.js.GetLastMsg(recordsStream, recordsPrefix+"list."+session)

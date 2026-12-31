@@ -87,6 +87,9 @@ var ErrBeingWritten = &TryAgain{Why: "the list is being written"}
 // ErrChanged says that another writer was first. The caller settles again.
 var ErrChanged = errors.New("lists: the copy has changed since it was read")
 
+// ErrLogTakesNothing says that the log itself refused or did not answer, so that the next list has little hope either.
+var ErrLogTakesNothing = errors.New("lists: the log refuses or does not answer")
+
 // Ask is what a call brings.
 type Ask struct {
 	Base      *mailrules.LogPosition
@@ -163,4 +166,11 @@ func (k *Keeper) failed(session, why string, err error) error {
 		k.settings.Found(ValueTooLarge, session)
 	}
 	return &TryAgain{Why: why, Err: err, Crowded: errors.Is(err, stores.ErrNoPlace)}
+}
+
+func fromLog(err error) error {
+	if stores.LogTakesNothing(err) {
+		return fmt.Errorf("%w: %w", ErrLogTakesNothing, err)
+	}
+	return err
 }

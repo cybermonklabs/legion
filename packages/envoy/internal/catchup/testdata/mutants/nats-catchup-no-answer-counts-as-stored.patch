@@ -3,11 +3,11 @@
 # must fail: TestAWriteOutlivesTheLossOfItsLeader
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -293,7 +293,10 @@
- 		return false, &TryAgain{Why: "the log is full", Err: got.WriteError}
+@@ -283,7 +283,10 @@
+ 		return false, &TryAgain{Why: "the log is full", Err: fromLog(got.WriteError)}
  	}
  	if got.Attempt != stores.NotStored || got.Current.Value.Seq == attempt.After {
--		return false, k.failed(r.Session, "nobody can say whether the log took the list", got.WriteError)
+-		return false, k.failed(r.Session, "nobody can say whether the log took the list", fromLog(got.WriteError))
 +		found := attempt.Entry
 +		found.LogID, found.Number = attempt.LogID, *last+1
 +		r.know(c, &found, r.bodies[found.WriteID], c.now)

@@ -3,7 +3,7 @@
 # must fail: TestOnlyAFullLogProvesThatTheListWasNotStored
 --- a/packages/envoy/internal/catchup/stores/outcome.go
 +++ b/packages/envoy/internal/catchup/stores/outcome.go
-@@ -68,6 +68,5 @@
+@@ -73,8 +73,7 @@
  // anything. The code alone proves nothing, since the server gives it for each failure of a store.
  func LogFull(err error) bool {
  	var refused *jetstream.APIError
@@ -11,3 +11,5 @@
 -		(refused.Description == "maximum bytes exceeded" || refused.Description == "maximum messages exceeded")
 +	return errors.As(err, &refused) && refused.ErrorCode == streamStoreFailed
  }
+ 
+ // LogTakesNothing reports whether err, the error of a read or a write of the log, is the log's own refusal or silence,

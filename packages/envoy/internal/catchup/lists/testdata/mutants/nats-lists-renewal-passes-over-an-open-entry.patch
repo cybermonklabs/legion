@@ -3,12 +3,12 @@
 # must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -57,7 +57,7 @@
- 		facts.LastPresent = seen.Last.UnixMilli()
+@@ -59,7 +59,7 @@
  	}
+ 	c := &call{store: store}
  	due, written := mailrules.RenewList(facts), at.Value.StoredAt
 -	if due || held.Writing != nil {
 +	if due {
- 		state, err := k.Settle(ctx, store, session, Ask{})
+ 		state, err := k.settle(ctx, session, c)
  		if err != nil {
- 			k.countOld(ctx, session, facts, err)
+ 			k.countOld(ctx, c, session, facts, err)

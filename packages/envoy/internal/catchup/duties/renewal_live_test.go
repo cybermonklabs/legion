@@ -361,6 +361,184 @@ func TestAPassThatEndsDuringItsWaitTellsItsFailures(t *testing.T) {
 	require.Contains(t, warnings, "the log cannot be read")
 }
 
+type script func(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error)
+
+func (s script) Renew(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
+	return s(ctx, store, session, seen)
+}
+
+func (r *replica) runs() *atomic.Int64 {
+	runs := new(atomic.Int64)
+	r.settings.Ran = func(name string) {
+		runs.Add(1)
+		r.ran.Add(name)
+	}
+	return runs
+}
+
+func TestAPassEndsOnceTheLogTakesNothing(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	const sessions = 100
+	for n := range sessions {
+		hub.follow(t, fmt.Sprintf("ses_%03d", n), nil)
+	}
+	hub.places(t, "1")
+	only := hub.replica(t, "a")
+	only.clock.Advance(7 * time.Hour)
+	runs, keeper := only.runs(), only.keeper()
+	var tries atomic.Int64
+	counting := script(func(ctx context.Context, store *stores.Store, session string, seen lists.Attendance) (bool, error) {
+		tries.Add(1)
+		return keeper.Renew(ctx, store, session, seen)
+	})
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	last := hub.logLast(t)
+	hub.logWith(t, func(config *nats.StreamConfig) { config.MaxMsgs, config.Discard = int64(last), nats.DiscardNew })
+	held := only.take(t, "renewal")
+	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, counting, here)(ctx, hub.open, held) })
+	for pass := range 2 {
+		if pass > 0 {
+			only.clock.Advance(5 * time.Minute)
+		}
+		only.rests(t, 5*time.Minute)
+		tried := tries.Swap(0)
+		require.GreaterOrEqual(t, tried, int64(logTriesAtMost))
+		require.Less(t, tried, int64(logTriesAtMost+atOnce))
+		require.Zero(t, runs.Load(), "a pass that the log ended counts as a run")
+		warnings := only.logs.Lines("level=WARN")
+		require.Equal(t, pass+1, strings.Count(warnings, "\n"), warnings)
+		require.Contains(t, warnings, fmt.Sprintf("lists=%d failed=%d not_tried=%d ", sessions, tried, sessions-tried))
+	}
+	require.Equal(t, last, hub.logLast(t))
+
+	hub.logWith(t, func(config *nats.StreamConfig) { config.MaxMsgs = -1 })
+	only.pass(t)
+	require.Equal(t, last+sessions, hub.logLast(t), "the pass after the log takes entries again leaves a list out")
+	require.Equal(t, int64(1), runs.Load())
+}
+
+func TestAnEntryThatTheLogTakesBeginsTheCountAnew(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	const sessions, taken = 3 * logTriesAtMost, 50
+	for n := range uint64(sessions) {
+		hub.copyList(t, fmt.Sprintf("ses_%03d", n), n+1, nil)
+	}
+	only := hub.replica(t, "a")
+	runs := only.runs()
+	var tries atomic.Int64
+	arrived := make(chan struct{})
+	keeper := script(func(ctx context.Context, _ *stores.Store, _ string, _ lists.Attendance) (bool, error) {
+		switch n := tries.Add(1); {
+		case n == 1:
+			return false, lists.ErrBeingWritten
+		case n == taken:
+			return true, nil
+		case n == taken+atOnce:
+			close(arrived)
+		case n > taken:
+			select {
+			case <-arrived:
+			case <-ctx.Done():
+			}
+		}
+		return false, lists.ErrLogTakesNothing
+	})
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	held := only.take(t, "renewal")
+	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, keeper, here)(ctx, hub.open, held) })
+	only.rests(t, 5*time.Minute)
+	tried := tries.Load()
+	require.Greater(t, tried, int64(taken+logTriesAtMost-atOnce))
+	require.Less(t, tried, int64(taken+logTriesAtMost+atOnce))
+	require.Zero(t, runs.Load())
+	require.Contains(t, only.logs.Lines("level=WARN"), fmt.Sprintf("failed=%d not_tried=%d ", tried-1, sessions-tried))
+}
+
+func TestTheCountOfTheLogsRefusalsOutlivesALogin(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	const sessions, before = 3 * logTriesAtMost, 40
+	for n := range uint64(sessions) {
+		hub.copyList(t, fmt.Sprintf("ses_%03d", n), n+1, nil)
+	}
+	only := hub.replica(t, "a")
+	runs := only.runs()
+	var tries atomic.Int64
+	waiting := make(chan struct{}, atOnce)
+	keeper := script(func(ctx context.Context, _ *stores.Store, _ string, _ lists.Attendance) (bool, error) {
+		if n := tries.Add(1); n > before && n <= before+atOnce {
+			waiting <- struct{}{}
+			<-ctx.Done()
+			return false, ctx.Err()
+		}
+		return false, lists.ErrLogTakesNothing
+	})
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	only.start(t, "Keep", func(ctx context.Context) { Keep(ctx, only.settings, "renewal", renewal(only.clock, keeper, here)) })
+	for range atOnce {
+		testwait.Receive(t, "a renewal to wait on the first login", waiting)
+	}
+	only.signIn(hub.connect(t, hub.cluster.URL()))
+	only.clock.Advance(2 * time.Second)
+	only.rests(t, 5*time.Minute-2*time.Second)
+	more := tries.Load() - before - atOnce
+	require.GreaterOrEqual(t, more, int64(logTriesAtMost-before))
+	require.Less(t, more, int64(logTriesAtMost-before+atOnce))
+	require.Zero(t, runs.Load())
+	require.Contains(t, only.logs.Lines("level=WARN"), fmt.Sprintf("failed=%d not_tried=%d ", more, sessions-before-more))
+}
+
+func TestAListThatFailsByItselfEndsNoPass(t *testing.T) {
+	t.Parallel()
+	hub := startHub(t)
+	hub.createLists(t)
+	const enough = logTriesAtMost + atOnce
+	large := strings.Replace(listBody, `"scope":{}`, `"scope":{"filler":"`+strings.Repeat("x", 8<<10)+`"}`, 1)
+	want, first := map[string]int{}, map[string]uint64{}
+	follow := func(session, list string) uint64 {
+		t.Helper()
+		seq := hub.entry(t, session, list, 0)
+		hub.row(t, session, seq)
+		hub.copyWith(t, session, seq, list, stores.ListCopy{})
+		return seq
+	}
+	for n := range enough {
+		follow(fmt.Sprintf("ses_large_%02d", n), large)
+	}
+	for n := range enough {
+		session := fmt.Sprintf("ses_overtaken_%02d", n)
+		first[session] = follow(session, listBody)
+	}
+	for n := range 5 {
+		session := fmt.Sprintf("ses_good_%02d", n)
+		follow(session, listBody)
+		want[session] = 1
+	}
+	for n := range enough {
+		hub.put(t, fmt.Sprintf("%slist.ses_unread_%02d", recordsPrefix, n), []byte(`{"v":2}`))
+	}
+	hub.places(t, "1")
+	for session, seq := range first {
+		hub.entry(t, session, listBody, seq)
+	}
+	hub.logWith(t, func(config *nats.StreamConfig) { config.MaxMsgSize = 4 << 10 })
+
+	only := hub.replica(t, "a")
+	only.clock.Advance(7 * time.Hour)
+	keeper := &counted{renewer: only.keeper(), times: map[string]int{}}
+	here := func(context.Context, string) (lists.Attendance, error) { return lists.Attendance{Present: true}, nil }
+	held := only.take(t, "renewal")
+	only.start(t, "the renewal", func(ctx context.Context) { _ = renewal(only.clock, keeper, here)(ctx, hub.open, held) })
+	only.passed(t)
+	require.Equal(t, want, keeper.renewed())
+	warnings := only.logs.Lines("level=WARN")
+	require.Equal(t, 1, strings.Count(warnings, "\n"), warnings)
+	require.Contains(t, warnings, fmt.Sprintf("failed=%d not_tried=0 ", 3*enough))
+}
+
 type asking chan error
 
 func (k asking) Renew(ctx context.Context, store *stores.Store, _ string, _ lists.Attendance) (bool, error) {

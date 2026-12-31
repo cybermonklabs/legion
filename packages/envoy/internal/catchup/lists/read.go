@@ -21,6 +21,7 @@ type call struct {
 	now    int64
 	holder bool
 	gap    *mailrules.Gap
+	took   bool
 }
 
 type reading struct {
@@ -74,7 +75,7 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 		return nil, k.failed(session, "the session's record was not read", err)
 	}
 	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
-		return nil, k.failed(session, "the log's identity was not read", err)
+		return nil, k.failed(session, "the log's identity was not read", fromLog(err))
 	}
 	if r.Mailboxes, err = c.store.ReadMailboxIdentity(ctx); err != nil {
 		return nil, k.failed(session, "the mailboxes' identity was not read", err)
@@ -173,7 +174,7 @@ func (k *Keeper) readAt(ctx context.Context, c *call, r *reading, seq uint64) (*
 		r.know(c, entry, landed.List, r.loggedAt(entry, got.Value.StoredAt))
 		at.SessionMatches, at.Entry, at.storedAt = true, entry, got.Value.StoredAt
 	case !errors.Is(err, bus.ErrNoMessage):
-		return nil, k.failed(r.Session, "a number of the log was not read", err)
+		return nil, k.failed(r.Session, "a number of the log was not read", fromLog(err))
 	case seq > got.Info.State.LastSeq:
 		at.NothingForTenMinutes = true
 	}

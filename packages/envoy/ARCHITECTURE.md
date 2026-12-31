@@ -70,6 +70,8 @@ The four share one module, which pins their dependency versions, and one image; 
   It goes by the time at which the log took the entry, which the copy holds as `logged_at`: a try that fails writes the copy too, so the time of the copy's own key makes an old list look new.
   Each of its passes also finishes the entries that still stand in a copy as being written after 5 seconds, whatever the age of the list.
   A list that is due and that a pass could not write is the case `list_old` once the log took it more than 48 hours ago.
+  A pass ends early, and does not count as a run, once the log has refused or not answered 64 tries since the last entry that it took: the rest would only wait at it, and the next pass begins with the oldest list again.
+  What fails at one list alone does not count there, and neither does the silence of another store.
   `duty.lists` compares every list with the log after the log or the records have a new identity.
 
 - The read service's storage login, `catchup-store`, has these rights on the stores and no others (`natsgrant.CatchupStore`):

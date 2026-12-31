@@ -30,7 +30,11 @@ func writeTimeout(ctx context.Context) time.Duration {
 //
 // Each write has at most half of the time that is left, since one without an answer needs a reading after it.
 func (k *Keeper) Write(ctx context.Context, store *stores.Store, at State, next Next) (State, error) {
-	c := &call{store: store, ask: at.ask, now: k.settings.Clock.Now().UnixMilli(), gap: at.Gap}
+	return k.write(ctx, &call{store: store, ask: at.ask, gap: at.Gap}, at, next)
+}
+
+func (k *Keeper) write(ctx context.Context, c *call, at State, next Next) (State, error) {
+	c.now = k.settings.Clock.Now().UnixMilli()
 	r := &reading{State: at}
 	if err := k.derive(c, r); err != nil {
 		return State{}, err
@@ -228,7 +232,7 @@ func (k *Keeper) sending(c *call, r *reading, takeover bool) (mailrules.ListSend
 func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (bool, error) {
 	var err error
 	if r.Log, err = c.store.ReadLogIdentity(ctx); err != nil {
-		return false, k.failed(r.Session, "the log's identity was not read", err)
+		return false, k.failed(r.Session, "the log's identity was not read", fromLog(err))
 	}
 	if Why(r.Copy.Writing.Why) == Lost {
 		placed, err := k.placedEverywhere(ctx, c, r)
@@ -246,7 +250,7 @@ func (k *Keeper) send(ctx context.Context, c *call, r *reading, again bool) (boo
 	attempt := decision.Write
 	got, err := c.store.WriteList(ctx, writeTimeout(ctx), r.Session, r.Log.Info.ID, attempt.After, forms.Entry(attempt, r.bodies[attempt.Entry.WriteID]), again)
 	if err != nil {
-		return false, k.failed(r.Session, "the log did not take the list", err)
+		return false, k.failed(r.Session, "the log did not take the list", fromLog(err))
 	}
 	return k.landed(ctx, c, r, attempt, got, again)
 }
@@ -256,6 +260,7 @@ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailru
 	last := &r.Log.Info.State.LastSeq
 	*last = max(*last, got.Revision, got.Current.Value.Seq)
 	if got.Operation == stores.Stored {
+		c.took = true
 		found, loggedAt := attempt.Entry, c.now
 		found.LogID, found.Number, found.Before, found.BeforeID = attempt.LogID, got.Revision, 0, ""
 		if got.Current.Value.Seq == got.Revision {
@@ -275,10 +280,10 @@ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailru
 		if err := k.copy(ctx, c, r, next); err != nil {
 			return false, err
 		}
-		return false, &TryAgain{Why: "the log is full", Err: got.WriteError}
+		return false, &TryAgain{Why: "the log is full", Err: fromLog(got.WriteError)}
 	}
 	if got.Attempt != stores.NotStored || got.Current.Value.Seq == attempt.After {
-		return false, k.failed(r.Session, "nobody can say whether the log took the list", got.WriteError)
+		return false, k.failed(r.Session, "nobody can say whether the log took the list", fromLog(got.WriteError))
 	}
 	if r.landing, err = k.entry(c, r, got.Current); err != nil {
 		return false, err

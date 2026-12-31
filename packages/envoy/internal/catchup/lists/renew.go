@@ -20,8 +20,9 @@ type Attendance struct {
 	Replaced bool
 }
 
-// Renew writes the session's list once more if it is due, and its record with it. It reports whether it has written the
-// list. An end is not renewed, and neither is a handover.
+// Renew writes the session's list once more if it is due, and its record with it. It reports whether the log has taken
+// an entry of the session meanwhile, also where an error follows. Where the log itself refused or did not answer, the
+// error is an ErrLogTakesNothing. An end is not renewed, and neither is a handover.
 //
 // The age of a list is that of its entry in the log, since a try that fails writes the copy too. An entry that is being
 // written is finished whatever that age, once its writer has had WriterHas. Until then the answer is ErrBeingWritten.
@@ -56,40 +57,41 @@ func (k *Keeper) Renew(ctx context.Context, store *stores.Store, session string,
 	if !seen.Last.IsZero() {
 		facts.LastPresent = seen.Last.UnixMilli()
 	}
+	c := &call{store: store}
 	due, written := mailrules.RenewList(facts), at.Value.StoredAt
 	if due || held.Writing != nil {
-		state, err := k.Settle(ctx, store, session, Ask{})
+		state, err := k.settle(ctx, session, c)
 		if err != nil {
-			k.countOld(ctx, session, facts, err)
-			return false, err
+			k.countOld(ctx, c, session, facts, err)
+			return c.took, err
 		}
 		if state.Newest == nil || state.Newest.Kind != "list" {
-			return false, nil
+			return c.took, nil
 		}
 		if state.Copy.Writing != nil {
-			return false, ErrBeingWritten
+			return c.took, ErrBeingWritten
 		}
 		facts.LastWritten, facts.WholeWanted = state.Copy.Newest.LoggedAt, state.Mark
-		if due = mailrules.RenewList(facts); due {
-			if _, err := k.Write(ctx, store, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
+		if mailrules.RenewList(facts) {
+			if _, err := k.write(ctx, c, state, Next{List: state.NewestList, Kind: "list", Why: Renewal}); err != nil {
 				if !errors.Is(err, ErrChanged) {
-					k.countOld(ctx, session, facts, err)
+					k.countOld(ctx, c, session, facts, err)
 				}
-				return false, &TryAgain{Why: "the list was not renewed", Err: err}
+				return c.took, &TryAgain{Why: "the list was not renewed", Err: err}
 			}
 			k.settings.Done(Renewed)
 		}
 		written = k.settings.Clock.Now()
 	}
 	if !seen.Replaced {
-		return due, nil
+		return c.took, nil
 	}
-	return due, k.keepReplaced(ctx, store, session, written)
+	return c.took, k.keepReplaced(ctx, store, session, written)
 }
 
-func (k *Keeper) countOld(ctx context.Context, session string, facts mailrules.RenewalFacts, err error) {
+func (k *Keeper) countOld(ctx context.Context, c *call, session string, facts mailrules.RenewalFacts, err error) {
 	old := mailrules.RenewList(facts) && facts.Now-facts.LastWritten > listOldAfter.Milliseconds()
-	if old && !errors.Is(err, ErrBeingWritten) && !errors.Is(ctx.Err(), context.Canceled) {
+	if old && !c.took && !errors.Is(err, ErrBeingWritten) && !errors.Is(ctx.Err(), context.Canceled) {
 		k.settings.Found(ListOld, session)
 	}
 }

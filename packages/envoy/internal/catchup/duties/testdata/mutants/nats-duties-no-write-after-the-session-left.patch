@@ -3,13 +3,13 @@
 # must fail: TestALeftSessionsListIsWrittenOnceMore
 --- a/packages/envoy/internal/catchup/duties/renewal.go
 +++ b/packages/envoy/internal/catchup/duties/renewal.go
-@@ -103,6 +103,9 @@
- 	here, err := seen(ctx, session)
+@@ -176,6 +176,9 @@
  	if err != nil {
  		here = lists.Attendance{Present: true}
-+	}
-+	if !here.Present {
-+		return nil
  	}
++	if !here.Present {
++		return false, nil
++	}
  	here.Replaced = replaced
- 	_, err = k.Renew(ctx, store, session, here)
+ 	return k.Renew(ctx, store, session, here)
+ }

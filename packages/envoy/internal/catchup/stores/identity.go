@@ -2,6 +2,7 @@ package stores
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 
@@ -37,6 +38,10 @@ func (i Identity) Previous() (name string, through uint64, known bool) {
 	return id + "." + i.Loss.Before, through, true
 }
 
+// ErrLossUnread says that fan-out's store did not give the part of an identity that fan-out draws. The store that the
+// identity names was not asked.
+var ErrLossUnread = errors.New("stores: read fan-out's loss value")
+
 // ReadLogIdentity reads the log's identity. It returns ErrRecoveryNotSettled while fan-out has drawn no value for
 // the store.
 func (s *Store) ReadLogIdentity(ctx context.Context) (Identity, error) {
@@ -53,7 +58,7 @@ func (s *Store) readIdentity(ctx context.Context, stream string) (Identity, erro
 	connection := s.connection()
 	_, loss, err := s.ReadFanoutLoss(ctx, recoveryStore(stream))
 	if err != nil {
-		return Identity{}, fmt.Errorf("stores: read fan-out's loss value for %s: %w", stream, err)
+		return Identity{}, fmt.Errorf("%w for %s: %w", ErrLossUnread, stream, err)
 	}
 	info, err := s.afterInfo(ctx, stream)
 	if err != nil {

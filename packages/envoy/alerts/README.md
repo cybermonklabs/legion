@@ -184,9 +184,16 @@ Look at `envoy_catchup_duty_held{duty="renewal"}` of each replica:
   Without that line a pass is still under way, and the store is slow: each list has up to 10 seconds, 16 of them at a time.
 - It moves from replica to replica: `catch-up has lost a duty` names the reason.
 
-The time moves at the end of each pass, also of one that could renew no list.
-So the alert says nothing of writes that fail.
-The log line `catch-up could not renew some lists and tries again in the next pass` does so from the first pass on, with their number and the first error, and [`envoy_catchup_list_old`](#envoy_catchup_list_old) fires once such a list is 48 hours old.
+The time moves at the end of a pass that came to every list, also where it could renew none of them.
+It does not move where the log takes nothing: a pass ends early once the log has refused or not answered 64 tries since the last entry that it took, and the next one begins on time.
+So the alert fires too where that lasts for an hour, and then names no list.
+
+The log line `catch-up could not renew some lists and tries again in the next pass` tells of writes that fail from the first pass on.
+It has the number of lists that failed in `failed`, the first error in `error`, and in `not_tried` the number of lists to which the pass did not come.
+`not_tried` is above 0 only where the pass ended early: look then at the stream `ENVOY_NOTIFICATIONS`, as for [`envoy_catchup_list_old`](#envoy_catchup_list_old).
+Where fewer than 64 lists have to be renewed, a log that takes nothing ends no pass early, so the time moves.
+Only that line tells of it then, until `envoy_catchup_list_old` fires once such a list is 48 hours old.
+A list that fails by itself ends no pass either: its copy cannot be read, it is too large, or somebody else was first.
 
 ### envoy_catchup_replaced_unread
 
@@ -277,7 +284,7 @@ The write was not made, and the session hears `unavailable`.
 The log last took the list of at least one session more than 48 hours ago, and two passes one after the other could not renew it.
 A list ends 72 hours after the log took it, so less than a day is left.
 The log names one session a minute for each replica, and in `left_out` how many findings had no line since the last one.
-The reason stands in another line, `catch-up could not renew some lists and tries again in the next pass`, with the number of lists that failed and the first error.
+The reason stands in another line, `catch-up could not renew some lists and tries again in the next pass`, with the number of lists that failed, the first error, and in `not_tried` the number of lists to which the pass did not come since the log took nothing.
 Where all lists fail, look at the stream `ENVOY_NOTIFICATIONS`: whether it is full, whether it has a leader, and whether `catchup-store` may write to it.
 Where only a few fail, look at the keys `list.<session>` and `session.<session>` of the named session in `envoy_session_records`.
 

@@ -7,8 +7,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 func TestAWriteOutcomeKeepsAttemptAndOperationApart(t *testing.T) {
@@ -78,6 +81,40 @@ func TestOnlyAFullLogProvesThatTheListWasNotStored(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, row.full, LogFull(row.failure))
+		})
+	}
+}
+
+func TestOnlyTheLogsOwnRefusalOrSilenceSpeaksForTheNextEntry(t *testing.T) {
+	t.Parallel()
+	answer := func(code jetstream.ErrorCode) error {
+		return fmt.Errorf("publish: %w", &jetstream.APIError{Code: 400, ErrorCode: code, Description: "said by the server"})
+	}
+	for name, row := range map[string]struct {
+		failure error
+		nothing bool
+	}{
+		"a full log":                         {answer(10077), true},
+		"a log that is not there":            {answer(10059), true},
+		"no answer in time":                  {fmt.Errorf("read: %w", context.DeadlineExceeded), true},
+		"nobody listens":                     {fmt.Errorf("read: %w", nats.ErrNoResponders), true},
+		"no leader":                          {fmt.Errorf("read: %w", bus.ErrNoLeaderAnswered), true},
+		"no failure":                         {nil, false},
+		"a caller that has left":             {fmt.Errorf("read: %w", context.Canceled), false},
+		"fan-out does not answer":            {fmt.Errorf("%w for log: %w", ErrLossUnread, context.DeadlineExceeded), false},
+		"no place here":                      {fmt.Errorf("%w: %w", ErrNoPlace, context.DeadlineExceeded), false},
+		"a subject that cannot be read":      {fmt.Errorf("%w: %w", bus.ErrUnreadableSubject, context.DeadlineExceeded), false},
+		"a conflict at the number":           {fmt.Errorf("publish: %w: %w", answer(10071), jetstream.ErrKeyRevisionMismatch), false},
+		"an entry that is too large":         {answer(10054), false},
+		"an entry that no server would take": {nats.ErrMaxPayload, false},
+		"a store that is not settled":        {ErrRecoveryNotSettled, false},
+		"another store":                      {bus.ErrStreamIdentityChanged, false},
+		"no time left to write":              {ErrPublishTimeout, false},
+		"anything else":                      {errors.New("not said by the log"), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, row.nothing, LogTakesNothing(row.failure))
 		})
 	}
 }

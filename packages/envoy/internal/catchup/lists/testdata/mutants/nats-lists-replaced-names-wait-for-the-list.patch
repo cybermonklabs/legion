@@ -3,12 +3,12 @@
 # must fail: TestTheReplacedNamesLiveAsLongAsTheList
 --- a/packages/envoy/internal/catchup/lists/renew.go
 +++ b/packages/envoy/internal/catchup/lists/renew.go
-@@ -79,7 +79,7 @@
+@@ -83,7 +83,7 @@
  		}
  		written = k.settings.Clock.Now()
  	}
 -	if !seen.Replaced {
 +	if !seen.Replaced || !due {
- 		return due, nil
+ 		return c.took, nil
  	}
- 	return due, k.keepReplaced(ctx, store, session, written)
+ 	return c.took, k.keepReplaced(ctx, store, session, written)

@@ -3,8 +3,8 @@
 # must fail: TestAWritingIsFinishedByWhoeverMeetsIt
 --- a/packages/envoy/internal/catchup/lists/write.go
 +++ b/packages/envoy/internal/catchup/lists/write.go
-@@ -258,9 +258,6 @@
- 	if got.Operation == stores.Stored {
+@@ -263,9 +263,6 @@
+ 		c.took = true
  		found, loggedAt := attempt.Entry, c.now
  		found.LogID, found.Number, found.Before, found.BeforeID = attempt.LogID, got.Revision, 0, ""
 -		if got.Current.Value.Seq == got.Revision {

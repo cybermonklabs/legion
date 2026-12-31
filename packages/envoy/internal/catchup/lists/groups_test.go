@@ -99,6 +99,9 @@ func TestASignInWaitsForItsGroupOnce(t *testing.T) {
 		require.ErrorAs(t, err, &again)
 		require.ErrorIs(t, err, broken)
 		require.False(t, again.Crowded)
+		require.NotErrorIs(t, err, ErrLogTakesNothing)
+		err = g.await(t.Context(), c, 1, func(context.Context, uint64) error { return context.DeadlineExceeded })
+		require.ErrorIs(t, err, ErrLogTakesNothing)
 		require.NoError(t, g.await(t.Context(), c, 1, func(context.Context, uint64) error { return nil }))
 	})
 	t.Run("a session without a number does not wait", func(t *testing.T) {

@@ -16,9 +16,10 @@ import (
 )
 
 const (
-	passEvery = 5 * time.Minute
-	stepLimit = 10 * time.Second
-	atOnce    = 16
+	passEvery      = 5 * time.Minute
+	stepLimit      = 10 * time.Second
+	atOnce         = 16
+	logTriesAtMost = 64
 
 	wholeListFor = time.Minute
 	wantedAtOnce = 4096
@@ -37,6 +38,10 @@ type attendance func(ctx context.Context, session string) (lists.Attendance, err
 // goes in the order of the log, so that the server loads each block of the log once. It asks once for all sessions that
 // have replaced others, since most have not. Where lists are being written, it waits once for all of them and looks at
 // them again, since a new login cuts the pass in its own writings.
+//
+// A pass ends early, and is no run of the duty, once the log has refused or not answered 64 tries since the last entry
+// that it took. The rest would only wait at it, and the next pass begins with the oldest list again. What concerns one
+// list alone does not count there: a copy that nobody can read, a list that is too large, or a writer that was first.
 func Renewal(c clock.Clock, k *lists.Keeper, seen func(ctx context.Context, session string) (lists.Attendance, error)) Work {
 	return renewal(c, k, seen)
 }
@@ -45,6 +50,7 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 	var of *Held
 	var next time.Time
 	var left, replacing []string
+	var log logTries
 	return func(ctx context.Context, open func() (*stores.Store, error), held *Held) error {
 		if held != of {
 			of, next, left = held, c.Now(), nil
@@ -71,24 +77,63 @@ func renewal(c clock.Clock, k renewer, seen attendance) Work {
 					return nil
 				}
 				next, left = began.Add(passEvery), sessions
+				log.begin()
 			}
-			left = renewAll(ctx, c, k, seen, store, held, left, replacing)
+			left = renewAll(ctx, c, k, seen, store, held, &log, left, replacing)
 			if ctx.Err() != nil {
 				return nil
 			}
-			held.ran()
+			if !log.ended() {
+				held.ran()
+			}
 		}
 	}
 }
 
-func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, sessions, replacing []string) []string {
+type logTries struct {
+	mu   sync.Mutex
+	lost int
+}
+
+func (l *logTries) begin() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lost = 0
+}
+
+func (l *logTries) tried(took bool, err error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.lost == logTriesAtMost {
+		return
+	}
+	if took {
+		l.lost = 0
+	}
+	if errors.Is(err, lists.ErrLogTakesNothing) {
+		l.lost++
+	}
+}
+
+func (l *logTries) ended() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lost == logTriesAtMost
+}
+
+func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, held *Held, log *logTries, sessions, replacing []string) []string {
 	var failures failures
 	renew := func(sessions []string) (left, open []string) {
 		reached, errs := make([]bool, len(sessions)), make([]error, len(sessions))
 		each(ctx, len(sessions), func(i int) {
+			if log.ended() {
+				return
+			}
 			_, replaced := slices.BinarySearch(replacing, sessions[i])
-			errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
+			var took bool
+			took, errs[i] = renewOne(ctx, c, k, seen, store, sessions[i], replaced)
 			reached[i] = ctx.Err() == nil
+			log.tried(took, errs[i])
 		})
 		for i, session := range sessions {
 			switch {
@@ -103,23 +148,28 @@ func renewAll(ctx context.Context, c clock.Clock, k renewer, seen attendance, st
 		return left, open
 	}
 	left, open := renew(sessions)
-	if len(open) > 0 {
+	if len(open) > 0 && !log.ended() {
 		if c.Sleep(ctx, lists.WriterHas) != nil {
 			left = append(open, left...)
+			open = nil
 		} else {
 			left, open = renew(open)
-			for range open {
-				failures.add(lists.ErrBeingWritten)
-			}
 		}
 	}
+	for range open {
+		failures.add(lists.ErrBeingWritten)
+	}
+	notTried := 0
+	if log.ended() {
+		notTried, left = len(left), nil
+	}
 	if failed, first := failures.all(); failed > 0 {
-		held.settings.Logger.Warn("catch-up could not renew some lists and tries again in the next pass", "lists", len(sessions), "failed", failed, "error", first)
+		held.settings.Logger.Warn("catch-up could not renew some lists and tries again in the next pass", "lists", len(sessions), "failed", failed, "not_tried", notTried, "error", first)
 	}
 	return left
 }
 
-func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, session string, replaced bool) error {
+func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, store *stores.Store, session string, replaced bool) (bool, error) {
 	ctx, cancel := clock.WithShownTimeout(c, ctx, stepLimit)
 	defer cancel()
 	here, err := seen(ctx, session)
@@ -127,8 +177,7 @@ func renewOne(ctx context.Context, c clock.Clock, k renewer, seen attendance, st
 		here = lists.Attendance{Present: true}
 	}
 	here.Replaced = replaced
-	_, err = k.Renew(ctx, store, session, here)
-	return err
+	return k.Renew(ctx, store, session, here)
 }
 
 func recorded(ctx context.Context, c clock.Clock, store *stores.Store, kind string) ([]string, error) {
@@ -246,7 +295,8 @@ func (w *Wanted) renew(ctx context.Context, s Settings, k renewer, seen attendan
 			return
 		}
 		err := s.on(ctx, stepLimit, func(ctx context.Context, store *stores.Store) error {
-			return renewOne(ctx, w.clock, k, seen, store, next.session, true)
+			_, err := renewOne(ctx, w.clock, k, seen, store, next.session, true)
+			return err
 		})
 		if err != nil && ctx.Err() == nil {
 			s.Logger.Warn("catch-up could not renew the older list of a session whose whole list is wanted", "session", next.session, "error", err)

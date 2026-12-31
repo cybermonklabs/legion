@@ -128,7 +128,7 @@ func (k *Keeper) readLast(ctx context.Context, c *call, r *reading, above uint64
 	}
 	got, err := c.store.ReadList(ctx, r.Session)
 	if err != nil {
-		return nil, k.failed(r.Session, "the last entry was not read", err)
+		return nil, k.failed(r.Session, "the last entry was not read", fromLog(err))
 	}
 	return k.entry(c, r, got)
 }

@@ -63,7 +63,7 @@ func (g *groups) await(ctx context.Context, c clock.Clock, seq uint64, load func
 	select {
 	case got := <-read:
 		if got.Err != nil {
-			return &TryAgain{Why: "the numbers around the session's list were not read", Err: got.Err, Crowded: errors.Is(got.Err, stores.ErrNoPlace)}
+			return &TryAgain{Why: "the numbers around the session's list were not read", Err: fromLog(got.Err), Crowded: errors.Is(got.Err, stores.ErrNoPlace)}
 		}
 		return nil
 	case <-ctx.Done():
